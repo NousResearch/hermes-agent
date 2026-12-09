@@ -14,7 +14,7 @@ import {
   type SessionTombstoneGenerationSnapshot
 } from '@/store/session-removal'
 
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 
 // A successful remote pin must outlive the search and the sidebar mount that discovered it.
 interface CachedPin {
@@ -41,6 +41,9 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
   const sessions = useStore($sessions)
   const cron = useStore($cronSessions)
   const messaging = useStore($messagingSessions)
+  // The retention filter below reads the ambient owner; subscribing keys its memo on that scope,
+  // so a connection switch re-filters a search-only pin instead of holding the old machine's row.
+  const requestConnection = useAmbientOwnerConnectionId()
   const [writes, setWrites] = useState<ReadonlyMap<string, PinWrite>>(new Map())
   const inflight = useRef(new Set<string>())
   const superseded = useRef(new Set<string>())
@@ -95,8 +98,18 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
       [...retained.values(), ...writes.values()]
         .filter(pin => !removed.has(pin.row.id) && !pinRowWasRemoved(pin))
         .map(pin => pin.row)
-        .filter(row => row.connection_id || owner === null),
-    [writes, retained, owner, removed]
+        .filter(row => {
+          if (row.connection_id || owner === null) {
+            return true
+          }
+
+          // An untagged row is this machine while the window's ambient request is local (or bare):
+          // keep the search-only local hit in Pinned instead of dropping it when the search clears
+          // (HADESK-608). A non-local request connection means the bare row answers that remote
+          // backend, not this one, so it stays out.
+          return owner === 'local' && (!requestConnection || requestConnection === 'local')
+        }),
+    [writes, retained, owner, removed, requestConnection]
   )
 
   useEffect(() => {

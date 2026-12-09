@@ -47,6 +47,7 @@
 :root[data-shell='portal'] .portal-panel-floating-tools {
   position: absolute;
   z-index: var(--portal-layer-stage-overlay);
+  /* Shares the simple toggle wrap's 0.5rem top inset, so the "+" sits on the chat bar's line. */
   inset-block-start: 0.5rem;
   inset-inline-end: 0.75rem;
   display: flex;

@@ -50,7 +50,12 @@ function meaningfulNextSibling(node: ChildNode | null): ChildNode | null {
   return next
 }
 
-/** The live collapsed selection container, if it belongs to this editor. */
+/** The live collapsed selection container, if it belongs to this editor.
+ *
+ *  `getSelection` / `getRangeAt` flush style and layout. Tab switches normalize
+ *  the composer while the transcript is already dirty, and an unconditional
+ *  read here was hundreds of milliseconds. Call only when a removal would
+ *  delete the caret's own container — never for a placeholder break. */
 function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
   const selection = window.getSelection()
 
@@ -840,11 +845,15 @@ export function placeCaretAtOffset(editor: HTMLElement, offset: number) {
   placeCaretEnd(editor)
 }
 
-/** Snapshot only when cleanup actually removes the focused caret's container;
- * cloning the draft on every input flush makes ordinary typing needlessly costly. */
-function removeComposerJunk(editor: HTMLElement, node: ChildNode) {
-  const selected = composerCollapsedSelectionContainer(editor)
-
+/** Drop `node`. When `selected` is the focused caret's container and this node
+ *  holds it, put the caret back at the same plain-text offset.
+ *
+ *  Does not read the live selection. Tab-switch cleanup removes a placeholder
+ *  `<br>` while serializing the draft, and `getSelection` / `getRangeAt` there
+ *  flush layout. A break is not the caret container — the caret is an offset
+ *  on its parent — so those removals pass null. A focused phantom block the
+ *  caret sits in passes the container already resolved by the caller. */
+function removeComposerJunk(editor: HTMLElement, node: ChildNode, selected: Node | null) {
   const offset =
     document.activeElement === editor && selected && node.contains(selected) ? caretOffsetInEditor(editor) : null
 
@@ -878,24 +887,72 @@ function isBlankNode(node: ChildNode | null): boolean {
   return false
 }
 
+function unwrapLoneBlockWrapper(editor: HTMLElement) {
+  if (editor.childNodes.length !== 1 || editor.firstChild?.nodeType !== Node.ELEMENT_NODE) {
+    return
+  }
+
+  const wrapper = editor.firstChild as HTMLElement
+
+  if ((wrapper.tagName !== 'DIV' && wrapper.tagName !== 'P') || wrapper.dataset.slot === RICH_INPUT_SLOT) {
+    return
+  }
+
+  // Moving the text nodes out resets Chromium's selection to the editor's
+  // start. Keep DOM endpoints (and direction), not serialized text offsets:
+  // chips are atomic and the wrapper's trailing newline is being removed.
+  const selection = editor.ownerDocument.getSelection()
+  const anchorNode = selection?.anchorNode
+  const focusNode = selection?.focusNode
+  const anchorOffset = selection?.anchorOffset ?? 0
+  const focusOffset = selection?.focusOffset ?? 0
+  const ownsSelection = anchorNode && focusNode && wrapper.contains(anchorNode) && wrapper.contains(focusNode)
+
+  editor.replaceChildren(...Array.from(wrapper.childNodes))
+
+  if (ownsSelection && editor.isConnected) {
+    selection?.setBaseAndExtent(
+      anchorNode === wrapper ? editor : anchorNode,
+      anchorOffset,
+      focusNode === wrapper ? editor : focusNode,
+      focusOffset
+    )
+  }
+}
+
 /** Drop contenteditable junk that serializes as `\n` and falsely expands the
  *  composer. Editing around a contenteditable=false chip makes Chromium wrap the
  *  remainder in stray block <div>s / trailing <br>s — none of which our own
  *  rendering emits (we use text nodes + <br> + chips). Real <br> line breaks
  *  (Shift+Enter, which sit after actual text) are preserved. */
 export function normalizeComposerEditorDom(editor: HTMLElement) {
-  const selectedContainer = composerCollapsedSelectionContainer(editor)
+  // Resolved only if some removal below can delete the caret's container.
+  // Tab switches call this to serialize a draft; they are not removing a chip,
+  // and reading the selection here flushes layout for the whole transcript.
+  let selectedContainer: Node | null | undefined
+
+  const collapsedSelection = (): Node | null => {
+    if (selectedContainer === undefined) {
+      selectedContainer = composerCollapsedSelectionContainer(editor)
+    }
+
+    return selectedContainer
+  }
 
   // Chromium's zero-length text nodes first: every check below reads siblings,
   // and litter between them makes a chip look like it has text either side.
+  // Only the caret's own empty node must stay, so the selection is read only
+  // when one of these nodes actually exists.
   for (const child of Array.from(editor.childNodes)) {
-    if (isEmptyTextNode(child) && child !== selectedContainer) {
+    if (isEmptyTextNode(child) && child !== collapsedSelection()) {
       child.remove()
     }
   }
 
   // A trailing block wrapper holding only a break/whitespace is the phantom
-  // "new line" Chromium adds after a chip on backspace — drop it.
+  // "new line" Chromium adds after a chip on backspace — drop it. Focused, the
+  // caret may sit inside that block, so the selection is read then. A hidden
+  // keep-alive composer is not the active element and drops it without a read.
   const tailBlock = editor.lastChild as HTMLElement | null
 
   if (
@@ -903,36 +960,11 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
     (tailBlock.tagName === 'DIV' || tailBlock.tagName === 'P') &&
     isBlankNode(tailBlock)
   ) {
-    removeComposerJunk(editor, tailBlock)
+    removeComposerJunk(editor, tailBlock, document.activeElement === editor ? collapsedSelection() : null)
   }
 
   // Unwrap a lone block wrapper back to inline content.
-  if (editor.childNodes.length === 1 && editor.firstChild?.nodeType === Node.ELEMENT_NODE) {
-    const wrapper = editor.firstChild as HTMLElement
-
-    if ((wrapper.tagName === 'DIV' || wrapper.tagName === 'P') && wrapper.dataset.slot !== RICH_INPUT_SLOT) {
-      // Moving the text nodes out resets Chromium's selection to the editor's
-      // start. Keep DOM endpoints (and direction), not serialized text offsets:
-      // chips are atomic and the wrapper's trailing newline is being removed.
-      const selection = editor.ownerDocument.getSelection()
-      const anchorNode = selection?.anchorNode
-      const focusNode = selection?.focusNode
-      const anchorOffset = selection?.anchorOffset ?? 0
-      const focusOffset = selection?.focusOffset ?? 0
-      const ownsSelection = anchorNode && focusNode && wrapper.contains(anchorNode) && wrapper.contains(focusNode)
-
-      editor.replaceChildren(...Array.from(wrapper.childNodes))
-
-      if (ownsSelection && editor.isConnected) {
-        selection?.setBaseAndExtent(
-          anchorNode === wrapper ? editor : anchorNode,
-          anchorOffset,
-          focusNode === wrapper ? editor : focusNode,
-          focusOffset
-        )
-      }
-    }
-  }
+  unwrapLoneBlockWrapper(editor)
 
   // A trailing <br> right after a chip / only whitespace is a phantom line.
   const last = editor.lastChild
@@ -945,7 +977,14 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
     }
 
     if (!prev || (prev as HTMLElement).dataset?.refText) {
-      removeComposerJunk(editor, last)
+      // The break is not a chip. A collapsed caret beside it is an offset on
+      // the parent and survives removal, so the placeholder break tab switches
+      // drop — and the phantom break after a chip — must not read the selection.
+      // A container already resolved for the empty-text sweep is reused when
+      // the caret really does sit on this break.
+      const selected = selectedContainer && last.contains(selectedContainer) ? selectedContainer : null
+
+      removeComposerJunk(editor, last, selected)
     }
   }
 

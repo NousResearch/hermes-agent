@@ -48,10 +48,10 @@ export interface FirstTimeCopy {
     checkIn: { title: string; description: string; action: string }
   }
   landing: {
-    /** Over a newcomer's empty chat: Hermes' name where sign up is required (the hosted Portal), and
-     *  the splash's own eyebrow elsewhere. */
-    eyebrowPortal: string
+    /** Over a newcomer's empty chat: the agent's name in the one-line heading. */
     title: string
+    /** The same heading where sign up is required: it names the hosted Portal instead. */
+    titlePortal: string
     /** In the composer while sign up is required. */
     signUp: string
     /** The composer's resting text before a first task, and after. */
@@ -224,8 +224,8 @@ const en: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Welcome to Hermes',
+    title: 'Welcome to Hermes Agent',
+    titlePortal: 'Welcome to Hermes Portal',
     signUp: 'Sign up to start',
     placeholderIdeas: 'Give Hermes a task',
     placeholderRetired: 'Give your agent a task',
@@ -387,8 +387,8 @@ const fr: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Bienvenue dans Hermes',
+    title: 'Bienvenue dans Hermes Agent',
+    titlePortal: 'Bienvenue dans Hermes Portal',
     signUp: 'S’inscrire pour commencer',
     placeholderIdeas: 'Confiez une tâche à Hermes',
     placeholderRetired: 'Confiez une tâche à votre agent',
@@ -550,8 +550,8 @@ const de: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Willkommen bei Hermes',
+    title: 'Willkommen bei Hermes Agent',
+    titlePortal: 'Willkommen bei Hermes Portal',
     signUp: 'Registrieren und loslegen',
     placeholderIdeas: 'Gib Hermes eine Aufgabe',
     placeholderRetired: 'Gib deinem Agenten eine Aufgabe',
@@ -714,8 +714,8 @@ const es: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Te damos la bienvenida a Hermes',
+    title: 'Te damos la bienvenida a Hermes Agent',
+    titlePortal: 'Te damos la bienvenida a Hermes Portal',
     signUp: 'Regístrate para empezar',
     placeholderIdeas: 'Dale una tarea a Hermes',
     placeholderRetired: 'Dale una tarea a tu agente',
@@ -877,8 +877,8 @@ const ja: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Hermes へようこそ',
+    title: 'Hermes Agent へようこそ',
+    titlePortal: 'Hermes Portal へようこそ',
     signUp: '登録して始める',
     placeholderIdeas: 'Hermes にタスクを任せる',
     placeholderRetired: 'エージェントにタスクを任せる',
@@ -1040,8 +1040,8 @@ const zh: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: '欢迎使用 Hermes',
+    title: '欢迎使用 Hermes Agent',
+    titlePortal: '欢迎使用 Hermes Portal',
     signUp: '注册并开始',
     placeholderIdeas: '给 Hermes 布置任务',
     placeholderRetired: '给你的智能体布置任务',
@@ -1203,8 +1203,8 @@ const zhHant: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: '歡迎使用 Hermes',
+    title: '歡迎使用 Hermes Agent',
+    titlePortal: '歡迎使用 Hermes Portal',
     signUp: '註冊並開始',
     placeholderIdeas: '交辦任務給 Hermes',
     placeholderRetired: '交辦任務給你的代理',
@@ -1366,8 +1366,8 @@ const ru: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Добро пожаловать в Hermes',
+    title: 'Добро пожаловать в Hermes Agent',
+    titlePortal: 'Добро пожаловать в Hermes Portal',
     signUp: 'Зарегистрироваться',
     placeholderIdeas: 'Дайте Hermes задачу',
     placeholderRetired: 'Дайте агенту задачу',
@@ -1529,8 +1529,8 @@ const ar: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'مرحبًا بك في Hermes',
+    title: 'مرحبًا بك في Hermes Agent',
+    titlePortal: 'مرحبًا بك في Hermes Portal',
     signUp: 'سجّل للبدء',
     placeholderIdeas: 'أعطِ Hermes مهمة',
     placeholderRetired: 'أعطِ وكيلك مهمة',

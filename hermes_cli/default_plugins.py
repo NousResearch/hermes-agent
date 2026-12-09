@@ -110,8 +110,9 @@ def default_entries() -> list:
 _UNPATCHED_DEFAULT_ENTRIES = default_entries
 
 
-def _cached_default_entries() -> Optional[list]:
-    """Default entries readable without network I/O, or ``None`` when the live cache is missing/expired.
+def _cached_default_entries(max_age: Optional[float] = None) -> Optional[list]:
+    """Default entries readable without network I/O, or ``None`` when the live cache is missing or older
+    than *max_age* (default: the catalog TTL).
 
     Honours a monkeypatched :func:`default_entries` in tests; otherwise reads ``cache/plugin-catalog.json``
     via :func:`hermes_cli.plugin_catalog.load_catalog_cached` so startup never blocks on HTTP.
@@ -119,7 +120,7 @@ def _cached_default_entries() -> Optional[list]:
     if default_entries is not _UNPATCHED_DEFAULT_ENTRIES:
         return default_entries()
     from hermes_cli.plugin_catalog import load_catalog_cached
-    merged = load_catalog_cached()
+    merged = load_catalog_cached() if max_age is None else load_catalog_cached(max_age)
     return None if merged is None else _filter_defaults(merged)
 
 
@@ -462,6 +463,11 @@ def install_defaults_all_homes(*, say: Callable[[str], None] = print, wait: floa
     return _install_defaults_for_homes(list(dependency_homes()), say=say, wait=wait)
 
 
+_LOCAL_LOCK_GUARD = threading.Lock()
+_LOCAL_LOCK_DEPTH: dict[Path, int] = {}
+
+
+@contextmanager
 def installer_lock(wait: float):
     """The OS-held lock every unattended plugin installer holds: this default set, the left-core migrator
     and the gateway-start catalog platform install (the kernel frees it when its holder dies). Raises
@@ -469,8 +475,36 @@ def installer_lock(wait: float):
     pass, never around a call that takes it again."""
     from hermes_cli.auth import _file_lock
     from pm.environments import dependency_home_root
-    return _file_lock(_state(Path(dependency_home_root()), "lock"), threading.local(), wait,
-                      "another default plugin install is running")
+    lock_path = _state(Path(dependency_home_root()), "lock").resolve()
+    with _file_lock(lock_path, threading.local(), wait, "another default plugin install is running"):
+        with _LOCAL_LOCK_GUARD:
+            _LOCAL_LOCK_DEPTH[lock_path] = _LOCAL_LOCK_DEPTH.get(lock_path, 0) + 1
+        try:
+            yield
+        finally:
+            with _LOCAL_LOCK_GUARD:
+                remaining = _LOCAL_LOCK_DEPTH.get(lock_path, 1) - 1
+                if remaining <= 0:
+                    _LOCAL_LOCK_DEPTH.pop(lock_path, None)
+                else:
+                    _LOCAL_LOCK_DEPTH[lock_path] = remaining
+
+
+def wait_out_other_pass(wait: float, *, on_wait: Callable[[], object] = lambda: None) -> bool:
+    """Wait up to *wait* seconds for an unattended installer pass another process runs (it holds
+    :func:`installer_lock`) to end, calling *on_wait* first when one does. A pass enables what it installs,
+    so a user's selection write read before one of those enables is refused as raced; the write waits here
+    before reading instead. This process's own pass is never waited on (an installer's own enable runs
+    under it). True once none runs."""
+    from pm.environments import dependency_home_root
+    if not _pass_in_flight(Path(dependency_home_root())):
+        return True
+    on_wait()
+    try:
+        with installer_lock(wait):
+            return True
+    except TimeoutError:
+        return False
 
 
 @contextmanager
@@ -518,9 +552,17 @@ def _pass_in_flight(root: Path) -> bool:
     """Another live process holds :func:`installer_lock` (a holder stamps its pid into the lock file
     while it holds it). Read, never acquired: a boot must not wait on it."""
     from hermes_cli._subprocess_compat import pid_exists_stdlib
+    lock_path = _state(root, "lock")
+    with _LOCAL_LOCK_GUARD:
+        if _LOCAL_LOCK_DEPTH.get(lock_path.resolve(), 0) > 0:
+            return False
     try:
-        pid = int(_state(root, "lock").read_text(encoding="utf-8-sig").split()[0])
-    except (OSError, ValueError, IndexError):
+        pid = int(lock_path.read_text(encoding="utf-8-sig").split()[0])
+    except OSError as exc:
+        # Windows msvcrt byte-0 locks are mandatory for other readers: the CRT read fails with EACCES
+        # (a PermissionError carrying no winerror). This process does not hold the lock, so another does.
+        return os.name == "nt" and isinstance(exc, PermissionError)
+    except (ValueError, IndexError):
         return False
     return pid > 0 and pid != os.getpid() and pid_exists_stdlib(pid)
 
@@ -541,10 +583,11 @@ def _defaults_hash(entries: list) -> str:
     return hashlib.sha256(spec.encode("utf-8")).hexdigest()
 
 
-def _live_cache_signature() -> Optional[str]:
-    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and within TTL."""
+def _live_cache_signature(max_age: Optional[float] = None) -> Optional[str]:
+    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and younger than
+    *max_age* (default: the catalog TTL)."""
     from hermes_cli.plugin_catalog import live_cache_signature
-    return live_cache_signature()
+    return live_cache_signature() if max_age is None else live_cache_signature(max_age)
 
 
 def _read_settled_record(path: Path) -> dict:
@@ -596,19 +639,50 @@ def _is_settled_for(root: Path, entries: list) -> bool:
     return saved_hash is not None and saved_id == _identity() and saved_hash == _defaults_hash(entries)
 
 
-def _fast_settled_hit(root: Path, allowed_homes: list[Path]) -> bool:
-    """True when the settled marker proves the install identity, fresh live catalog cache, and every
-    allowed home's recorded defaults are unchanged — avoiding parsing all in-tree catalog YAML files."""
+def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optional[float] = None) -> bool:
+    """True when the settled marker proves the install identity, the live catalog cache (younger than
+    *max_age*, default the TTL), and every allowed home's recorded defaults are unchanged — avoiding
+    parsing all in-tree catalog YAML files."""
     if default_entries is not _UNPATCHED_DEFAULT_ENTRIES:
         return False
     rec = _read_settled_record(_state(root, "settled"))
     if rec["defaults_hash"] is None or rec["live_cache_sig"] is None or rec["defaults"] is None:
         return False
-    live_sig = _live_cache_signature()
+    live_sig = _live_cache_signature(max_age)
     if live_sig is None or live_sig != rec["live_cache_sig"] or rec["identity"] != _identity():
         return False
     expected = rec["defaults"]
     return not expected or all(all(name in _recorded(home) for name in expected) for home in allowed_homes)
+
+
+def _settled_on_stale_cache(root: Path, allowed_homes: list[Path]) -> bool:
+    """True when the live catalog cache is past its TTL but within ``LIVE_CATALOG_MAX_STALE_SECONDS``
+    and the settled marker still covers the default set it names, in every allowed home. A start serves
+    that copy (every catalog reader already falls back to it when a refresh fails,
+    :func:`hermes_cli.plugin_catalog.fetch_live_catalog`) and refreshes it in the background
+    (:func:`refresh_in_background`) instead of downloading and parsing it on the start's critical path."""
+    from hermes_cli.plugin_catalog import LIVE_CATALOG_MAX_STALE_SECONDS
+    if _fast_settled_hit(root, allowed_homes, max_age=LIVE_CATALOG_MAX_STALE_SECONDS):
+        return True
+    entries = _cached_default_entries(LIVE_CATALOG_MAX_STALE_SECONDS)
+    return entries is not None and _is_settled_for(root, entries) and _all_recorded(allowed_homes, entries)
+
+
+def refresh_in_background() -> bool:
+    """Start the detached all-homes pass (re-fetches the live catalog, installs any default it newly names,
+    re-marks the revision settled) without unsettling it first, so a start meanwhile still answers from the
+    stale copy rather than waiting on this pass's lock. Skipped while a pass runs or after a recent failure
+    (the backoff). Never waits."""
+    from hermes_cli.memory_provider_migration import _failed_recently
+    from pm.environments import dependency_home_root
+    root = Path(dependency_home_root())
+    if _failed_recently(root, _BACKOFF) or _pass_in_flight(root):
+        return False
+    reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
+    proc = _popen_detached(_child_argv())
+    if reap is not None:
+        reap(proc)
+    return True
 
 
 # ── detached child & boot-bootstrap step ─────────────────────────────────────
@@ -642,14 +716,19 @@ def spawn_install(home: Optional[Path] = None) -> bool:
     root = Path(dependency_home_root())
     if home is not None and fetch_policy(home) == "denied":
         return False
-    _state(root, "settled").unlink(missing_ok=True)  # unsettled until a pass installs it, so every boot re-checks
+    in_flight = _pass_in_flight(root)
+    if not in_flight:
+        # Unsettled until a pass installs it, so every boot re-checks. A running pass re-marks (or
+        # unsettles) the revision itself when it finishes; unlinking under it (a stale-cache refresh,
+        # :func:`refresh_in_background`) only made every start meanwhile wait on its lock.
+        _state(root, "settled").unlink(missing_ok=True)
     if _failed_recently(root, _BACKOFF):
         return False
     if home is not None:
         rerun = _state(root, "rerun")
         rerun.parent.mkdir(parents=True, exist_ok=True)
         rerun.touch()
-    if _pass_in_flight(root):
+    if in_flight:
         return False
     proc = _popen_detached(_child_argv())
     if reap is not None:
@@ -750,8 +829,9 @@ __all__ = [
     "DEFAULT_ENSURE_TIMEOUT", "ENSURE_EXIT_OK", "ENSURE_EXIT_OWED", "ENSURE_EXIT_SKIPPED",
     "ENSURE_EXIT_TIMEOUT", "PROFILE_CREATE_ENSURE_TIMEOUT", "default_entries", "ensure_defaults",
     "fetch_allowed", "fetch_policy", "install_and_record", "install_defaults",
-    "install_defaults_all_homes", "installer_lock", "installing_in_background", "main", "spawn_install", "start_waits_for",
-    "step_install_default_plugins",
+    "install_defaults_all_homes", "installer_lock", "installing_in_background", "main", "refresh_in_background",
+    "spawn_install", "start_waits_for",
+    "step_install_default_plugins", "wait_out_other_pass",
 ]
 
 

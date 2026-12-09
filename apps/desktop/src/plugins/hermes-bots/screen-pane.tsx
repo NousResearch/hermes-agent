@@ -12,7 +12,16 @@
  * attaches is bounded to a few rapid retries before the error state.
  */
 
-import { Button, Codicon, EmptyState, GlyphSpinner, host, Tip, useValue } from '@hermes/plugin-sdk'
+import {
+  Button,
+  Codicon,
+  EmptyState,
+  GlyphSpinner,
+  host,
+  onBrowserZoomSettled,
+  Tip,
+  useValue
+} from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -78,6 +87,60 @@ async function loadRfb(): Promise<
   ) => RfbLike
 }
 
+function markFallbackCursorCanvas(priorBodyChildren: ReadonlySet<Element>): void {
+  for (const child of Array.from(document.body.children)) {
+    if (
+      !priorBodyChildren.has(child) &&
+      child.tagName === 'CANVAS' &&
+      child instanceof HTMLElement &&
+      child.style.position === 'fixed' &&
+      child.style.zIndex === '65535' &&
+      child.style.pointerEvents === 'none'
+    ) {
+      child.setAttribute('data-remote-screen-cursor', '')
+    }
+  }
+}
+
+function bindClientDomHooks(
+  client: RfbLike,
+  pasteTarget: HTMLElement,
+  priorBodyChildren: ReadonlySet<Element> | null,
+  isCurrent: () => boolean
+): () => void {
+  if (priorBodyChildren) {
+    // noVNC appends its touch fallback cursor straight to document.body, outside [data-remote-screen].
+    markFallbackCursorCanvas(priorBodyChildren)
+  }
+
+  const handlePaste = (event: ClipboardEvent) => {
+    if (client.viewOnly) {
+      return
+    }
+
+    const text = event.clipboardData?.getData('text')
+
+    if (text && text.length <= MAX_PASTE_CUT_TEXT) {
+      event.preventDefault()
+      client.clipboardPasteFrom(text)
+    }
+  }
+
+  pasteTarget.addEventListener('paste', handlePaste)
+  const offZoom = priorBodyChildren
+    ? onBrowserZoomSettled(() => {
+        if (isCurrent()) {
+          client.scaleViewport = true
+        }
+      })
+    : null
+
+  return () => {
+    pasteTarget.removeEventListener('paste', handlePaste)
+    offZoom?.()
+  }
+}
+
 /** The viewer hashes its lease id with crypto.subtle and noVNC needs a secure context: over plain
  *  HTTP from another machine there is neither, so the pane says why instead of a stream. */
 function ScreenNeedsHttps({ label }: { label: string }) {
@@ -135,9 +198,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   // Pins the bot's pooled gateway socket for the attach lifetime so display.lease
   // events keep arriving for an inactive registry-routed bot.
   const retention = useRef<(() => void) | null>(null)
-  // Removes the current attach's `paste` listener; torn down on every detach so a stale
-  // one never outlives its RFB client.
-  const pasteCleanup = useRef<(() => void) | null>(null)
+  // Removes the current attach's DOM listeners (paste + zoom settle); torn down on every detach/disconnect.
+  const domCleanup = useRef<(() => void) | null>(null)
   const [conn, setConn] = useState<ConnState>('idle')
   const [error, setError] = useState<null | string>(null)
   const [busy, setBusy] = useState(false)
@@ -208,8 +270,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     socket.current = null
     retention.current?.()
     retention.current = null
-    pasteCleanup.current?.()
-    pasteCleanup.current = null
+    domCleanup.current?.()
+    domCleanup.current = null
   }, [])
 
   const attach = useCallback(
@@ -282,6 +344,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         ws.addEventListener('close', event => {
           closeCode = event.code
         })
+        const priorBodyChildren =
+          document.documentElement.dataset.hermesDesktopHost === 'browser' ? new Set(document.body.children) : null
         const client = new Rfb(canvasHost.current, ws, { shared: true })
         client.scaleViewport = true
         client.resizeSession = false
@@ -300,6 +364,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           // disconnect() on a client that already closed itself (eviction, stream loss).
           if (rfb.current === client) {
             rfb.current = null
+            domCleanup.current?.()
+            domCleanup.current = null
           }
 
           if (generation !== attachGeneration.current) {
@@ -333,27 +399,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           void refresh()
         })
         rfb.current = client
-        // Explicit user paste only: a native `paste` event on the canvas (never polling, never
-        // logged) forwarded as noVNC ClientCutText. `viewOnly` is read live off `client`, so a
-        // paste after control changes hands mid-session is silently dropped, same as the gateway's
-        // own lease-gated RFB filter would drop it.
-        const pasteTarget = canvasHost.current
-
-        const handlePaste = (event: ClipboardEvent) => {
-          if (client.viewOnly) {
-            return
-          }
-
-          const text = event.clipboardData?.getData('text')
-
-          if (text && text.length <= MAX_PASTE_CUT_TEXT) {
-            event.preventDefault()
-            client.clipboardPasteFrom(text)
-          }
-        }
-
-        pasteTarget.addEventListener('paste', handlePaste)
-        pasteCleanup.current = () => pasteTarget.removeEventListener('paste', handlePaste)
+        // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, and zoom settle.
+        domCleanup.current = bindClientDomHooks(
+          client,
+          canvasHost.current,
+          priorBodyChildren,
+          () => rfb.current === client
+        )
       } catch (err) {
         if (generation === attachGeneration.current) {
           setConn('error')

@@ -178,7 +178,7 @@ it('a refusal at the ticket mint, after a cached descriptor, is the one sign-in 
   const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
   const { $notifications } = await import('@/store/notifications')
   const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
-  const stop = listenForCloudSignIn()
+  const stop = listenForCloudSignIn(() => undefined)
   const desktop = (window as unknown as { hermesDesktop: { getGatewayWsUrlFor: ReturnType<typeof vi.fn> } })
     .hermesDesktop
 

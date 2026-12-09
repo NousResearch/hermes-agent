@@ -132,15 +132,17 @@ def _redact_enabled() -> bool:
 # Known API key prefixes -- match the prefix + contiguous token chars.
 # Every pattern MUST start with a literal prefix: _PREFIX_SUBSTRINGS (the cheap
 # pre-screen gate) is derived from these literals and must stay false-negative-free.
+# Some provider-issued ``sk-`` keys carry dot-delimited body segments (Alibaba
+# ``sk-sp-…``/``sk-ws-…``). Each unit is one body char optionally preceded by
+# a single dot, so the body ends on its last non-dot char (sentence punctuation
+# is never consumed) and can never span ``..``: the ``sk-pro...EFGH`` display
+# mask is left alone by a second redaction pass instead of collapsing to
+# ``***``. Kept free of nested unbounded repeats so the pattern passes the
+# same structural gate plugins must. Named because the URL guard
+# (agent/redaction/url.py) exempts word slugs from this one pattern only.
+_GENERIC_SK_PATTERN = r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}"
 _PREFIX_PATTERNS = [
-    # Some provider-issued ``sk-`` keys carry dot-delimited body segments (Alibaba
-    # ``sk-sp-…``/``sk-ws-…``). Each unit is one body char optionally preceded by
-    # a single dot, so the body ends on its last non-dot char (sentence punctuation
-    # is never consumed) and can never span ``..``: the ``sk-pro...EFGH`` display
-    # mask is left alone by a second redaction pass instead of collapsing to
-    # ``***``. Kept free of nested unbounded repeats so the pattern passes the
-    # same structural gate plugins must.
-    r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}",
+    _GENERIC_SK_PATTERN,
     # Context7 API keys: a fixed vendor prefix (``ctx7sk-``) plus an opaque body.
     # The generic ``sk-`` family cannot catch it: the matcher's lookbehind
     # rejects a prefix preceded by a word char, and here the ``sk-`` sits inside

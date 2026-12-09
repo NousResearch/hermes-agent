@@ -1,7 +1,8 @@
 /**
- * HADESK-314: the New agent and Edit agent dialogs keep their on-screen width when Advanced
- * opens. The disclosure used to swap in a 48rem / 95vw cap, so on a wide window the dialog
- * jumped to nearly the whole window the moment Advanced expanded.
+ * HADESK-314 / HADESK-600: the New agent and Edit agent dialogs open at a fixed 48rem width
+ * bounded to 85vh height, and keep their on-screen width when Advanced opens inside the
+ * scrolling dialog body. The disclosure used to swap in a 48rem / 95vw cap, so on a wide
+ * window the dialog jumped to nearly the whole window the moment Advanced expanded.
  */
 
 import * as path from 'node:path'
@@ -39,20 +40,39 @@ async function settledWidth(dialog: Locator): Promise<number> {
   return last
 }
 
+/** Scrollable content height inside the dialog shell (the outer shell itself is capped at 85vh). */
+async function dialogContentHeight(dialog: Locator): Promise<number> {
+  return dialog.evaluate(el => {
+    const body = el.querySelector<HTMLElement>(':scope > div')
+
+    return Math.max(el.scrollHeight, body?.scrollHeight ?? 0)
+  })
+}
+
 /** Width with Advanced closed, then open: the two must match on a window much wider than the dialog. */
 async function widthsAroundAdvanced(page: Page, label: string) {
   const dialog = page.getByRole('dialog')
+  const advancedFrame = dialog.locator('[data-slot="advanced-profile-frame"]')
   await expect(dialog, label).toBeVisible()
+  await expect(advancedFrame, `${label}: Advanced starts collapsed`).toHaveCount(0)
 
   const closed = await settledWidth(dialog)
-  const closedHeight = (await dialog.boundingBox())!.height
+  const closedContentHeight = await dialogContentHeight(dialog)
   await dialog.getByRole('button', { name: /advanced/i }).click()
-  const opened = await settledWidth(dialog)
 
-  // Advanced really opened: its settings add rows to the dialog.
-  expect((await dialog.boundingBox())!.height, `${label}: Advanced added its settings`).toBeGreaterThan(
-    closedHeight + 40
-  )
+  // Advanced really opened: its settings panel mounts and adds scrollable rows inside the 85vh-capped dialog.
+  await expect(advancedFrame, `${label}: Advanced panel mounted`).toHaveCount(1)
+  await advancedFrame.scrollIntoViewIfNeeded()
+  await expect(advancedFrame, `${label}: Advanced settings are reachable`).toBeVisible()
+  await expect
+    .poll(() => dialogContentHeight(dialog), {
+      intervals: [120],
+      message: `${label}: Advanced added its settings`,
+      timeout: 10_000
+    })
+    .toBeGreaterThan(closedContentHeight + 40)
+
+  const opened = await settledWidth(dialog)
 
   return { closed, opened }
 }
@@ -82,7 +102,7 @@ test('New agent and Edit agent keep their width when Advanced opens', async () =
       await expect(page.getByRole('dialog').getByPlaceholder('inbox-triage')).toBeVisible()
       const created = await widthsAroundAdvanced(page, 'New agent')
 
-      expect(created.closed, 'New agent starts as a dialog, not a full-window sheet').toBeLessThan(600)
+      expect(created.closed, 'New agent starts as a dialog, not a full-window sheet').toBeLessThan(900)
       expect(Math.abs(created.opened - created.closed), JSON.stringify(created)).toBeLessThanOrEqual(1)
 
       await page.keyboard.press('Escape')
@@ -99,7 +119,7 @@ test('New agent and Edit agent keep their width when Advanced opens', async () =
       await expect(page.getByRole('dialog')).toContainText('Edit agent')
       const edited = await widthsAroundAdvanced(page, 'Edit agent')
 
-      expect(edited.closed, 'Edit agent starts as a dialog, not a full-window sheet').toBeLessThan(600)
+      expect(edited.closed, 'Edit agent starts as a dialog, not a full-window sheet').toBeLessThan(900)
       expect(Math.abs(edited.opened - edited.closed), JSON.stringify(edited)).toBeLessThanOrEqual(1)
     } finally {
       await context.close()

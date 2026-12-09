@@ -286,6 +286,9 @@
             "$ref": "#/$defs/feature_disabled_counter"
           },
           {
+            "$ref": "#/$defs/config_off_default_counter"
+          },
+          {
             "$ref": "#/$defs/install_run_counter"
           },
           {
@@ -4064,6 +4067,9 @@
                 "settings_providers",
                 "settings_sessions",
                 "settings_vault",
+                "sidebar_messaging_eligible",
+                "sidebar_messaging_hidden",
+                "sidebar_messaging_tooltip_shown",
                 "simplified_sidebar",
                 "skins",
                 "starmap",
@@ -4433,6 +4439,9 @@
                 "ia.gateway.system",
                 "ia.interface_mode.advanced",
                 "ia.interface_mode.simple",
+                "ia.messaging_filter.hidden",
+                "ia.messaging_filter.shown",
+                "ia.messaging_filter.tooltip_shown",
                 "ia.new_session.agent_row",
                 "ia.new_session.command",
                 "ia.new_session.default",
@@ -5203,6 +5212,9 @@
                 "ia.gateway.system",
                 "ia.interface_mode.advanced",
                 "ia.interface_mode.simple",
+                "ia.messaging_filter.hidden",
+                "ia.messaging_filter.shown",
+                "ia.messaging_filter.tooltip_shown",
                 "ia.new_session.agent_row",
                 "ia.new_session.command",
                 "ia.new_session.default",
@@ -5471,6 +5483,9 @@
                 "settings_vault",
                 "sidebar.simplified.disable",
                 "sidebar.simplified.enable_settings",
+                "sidebar_messaging_eligible",
+                "sidebar_messaging_hidden",
+                "sidebar_messaging_tooltip_shown",
                 "simplified_sidebar",
                 "skins",
                 "starmap",
@@ -5860,6 +5875,50 @@
             }
           },
           "description": "A user turned off something Hermes ships on (or removed a shipped skill), or turned it back on. name is a shipped toolset / bundled or catalog skill or plugin / DEFAULT_CONFIG key path (never a value), else custom. At most once per (kind, name, event) per day."
+        },
+        "value": {
+          "const": 1
+        }
+      }
+    },
+    "config_off_default_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.config.off_default"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "setting"
+          ],
+          "properties": {
+            "origin": {
+              "enum": [
+                "custom",
+                "former_default"
+              ]
+            },
+            "setting": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[a-z0-9][a-z0-9._:/@+\\-]*$"
+            }
+          },
+          "description": "A shipped DEFAULT_CONFIG key path the profile's config.yaml sets to a non-default value (never the value), from the daily install snapshot. origin: former_default when the value is one Hermes itself once wrote there (an older build's dumped default, the install template), else custom. At most once per (origin, setting) per day."
         },
         "value": {
           "const": 1

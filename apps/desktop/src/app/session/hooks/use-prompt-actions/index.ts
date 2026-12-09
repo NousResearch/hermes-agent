@@ -26,8 +26,10 @@ import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { holdPrompt } from '@/store/held-prompt'
+import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
+import { isReadOnlyRuntimeId, isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import {
   $busy,
   $currentCwd,
@@ -55,6 +57,7 @@ import type {
   SessionRedirectResponse
 } from '../../../types'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
+import type { BranchTarget } from '../use-session-actions/options'
 
 import {
   appendMidTurnUserMessage,
@@ -261,7 +264,7 @@ interface PromptActionsOptions {
   activeSessionId: string | null
   activeSessionIdRef: MutableRefObject<string | null>
   busyRef: MutableRefObject<boolean>
-  branchCurrentSession: () => Promise<boolean>
+  branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
   createBackendSessionForSend: CreateBackendSessionForSend
   getRoutedStoredSessionId: () => null | string
   getRuntimeIdForStoredSession: (storedSessionId: string) => null | string
@@ -954,6 +957,8 @@ export function usePromptActions({
           }
 
           if (result?.status === 'redirected') {
+            noteDesktopChatSession(id)
+
             if (mode === 'interrupt') {
               flushStreamDeltas(id)
               updateSessionState(id, state => sealAcceptedCorrection(state, messageId))
@@ -965,6 +970,8 @@ export function usePromptActions({
           }
 
           if (result?.status === 'queued') {
+            noteDesktopChatSession(id)
+
             // A redirect queued in the build window is the next turn; an
             // accepted steer joins this one after its running tool.
             if (mode === 'steer') {
@@ -1095,9 +1102,12 @@ export function usePromptActions({
       sourceText?: string,
       rebindRowIds?: readonly number[],
       confirmDeepTruncate?: boolean,
-      submissionId?: string
-    ) =>
-      runRewindSubmit(
+      submissionId?: string,
+      attachmentRefs?: readonly string[]
+    ) => {
+      noteDesktopChatSession(sessionId)
+
+      return runRewindSubmit(
         requestGateway,
         sessionId,
         text,
@@ -1107,6 +1117,7 @@ export function usePromptActions({
         {
           storedSessionId: selectedStoredSessionIdRef.current,
           onSessionRecovered: recoveredId => {
+            noteDesktopChatSession(recoveredId)
             activeSessionIdRef.current = recoveredId
             setActiveSessionId(recoveredId)
           }
@@ -1115,8 +1126,10 @@ export function usePromptActions({
         sourceText,
         rebindRowIds,
         confirmDeepTruncate,
-        submissionId
-      ),
+        submissionId,
+        attachmentRefs
+      )
+    },
     [activeSessionIdRef, requestGateway, selectedStoredSessionIdRef]
   )
 
@@ -1127,7 +1140,12 @@ export function usePromptActions({
       // stale session deletes the wrong transcript.
       const sessionId = activeSessionIdRef.current
 
-      if (!sessionId || $sessionStates.get()[sessionId]?.busy) {
+      if (
+        !sessionId ||
+        $sessionStates.get()[sessionId]?.busy ||
+        isReadOnlyRuntimeId(sessionId) ||
+        isStoredTranscriptReadOnly(selectedStoredSessionIdRef.current)
+      ) {
         return
       }
 
@@ -1167,7 +1185,8 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          plan.submissionId
+          plan.submissionId,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1193,7 +1212,15 @@ export function usePromptActions({
         }
       }
     },
-    [activeSessionIdRef, applySurvivorRowIds, copy.regenerateFailed, submitRewindPrompt, t, updateSessionState]
+    [
+      activeSessionIdRef,
+      applySurvivorRowIds,
+      copy.regenerateFailed,
+      selectedStoredSessionIdRef,
+      submitRewindPrompt,
+      t,
+      updateSessionState
+    ]
   )
 
   const runReloadRef = useRef(runReload)
@@ -1601,8 +1628,8 @@ export function usePromptActions({
   return {
     cancelRun,
     editMessage,
-    // Session tiles route their slash input here (targets THEIR session via
-    // options.sessionId; app-level effects — branch, handoff — act on main).
+    // Session tiles route their slash input here; every command, /branch and
+    // /handoff included, targets THEIR session via options.sessionId.
     executeSlashCommand,
     handleThreadMessagesChange,
     handoffSession,

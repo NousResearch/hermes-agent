@@ -4444,6 +4444,7 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
         from hermes_logging import redact_detached_stdio
         redact_detached_stdio()
     from gateway.run import start_gateway
+    from gateway.run_exit_backstop import exit_after_teardown  # exit bounded past teardown (#165416)
     print("┌─────────────────────────────────────────────────────────┐")
     print("│           ☤ Hermes Gateway Starting...                 │")
     print("├─────────────────────────────────────────────────────────┤")
@@ -4468,15 +4469,14 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     _respawn_storm_backoff()
 
     def _hard_exit_after_gateway_teardown(code: int) -> None:
-        # Mirror gateway.run.main()'s wedge-proof exit: bypass Python finalization so non-daemon
-        # threads (in-flight cron jobs) can't delay a /restart by minutes.
+        # gateway.run.main()'s wedge-proof exit: finalization would join non-daemon threads (cron jobs).
         from gateway.run import _exit_after_graceful_shutdown
         _exit_after_graceful_shutdown(code)
 
     success = False
     try:
-        success = asyncio.run(start_gateway(replace=replace, force=force, verbosity=verbosity,
-                                            idle_exit=idle_exit, sessions_only=sessions_only))
+        success = asyncio.run(exit_after_teardown(start_gateway, replace=replace, force=force, verbosity=verbosity,
+                                                  idle_exit=idle_exit, sessions_only=sessions_only))
         _exit_diag("asyncio.run.returned", success=success)
     except KeyboardInterrupt:
         # Detached Windows runs absorb SIGINT above; keep the handler for console runs.

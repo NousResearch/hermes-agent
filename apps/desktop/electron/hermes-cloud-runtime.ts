@@ -30,7 +30,7 @@ import {
 } from './cloud-gateway-machines'
 import { cloudMachineLink } from './cloud-machines-types'
 import type { NativeTokenSet } from './native-oauth'
-import { canShowInteractiveOauthLogin } from './oauth-rest-request'
+import { isUserWake } from './oauth-rest-request'
 import { createPortalSession } from './portal-session'
 
 export interface HermesCloudRuntimeDeps {
@@ -50,6 +50,8 @@ export interface HermesCloudRuntimeDeps {
   fetchJson: (url: string, token: null | string, options?: any) => Promise<any>
   openExternal: (url: string) => Promise<void>
   localGateway: () => LocalGatewayCall | null
+  /** The local gateway started on demand, for a Cloud row's own dial (cloud-gateway-machines.ts). */
+  startLocalGateway?: () => LocalGatewayCall
   readRegistry: () => { connections?: Array<Record<string, unknown>> }
   log: (line: string) => void
 }
@@ -114,7 +116,8 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
 
   const machines = createGatewayCloudMachines({
     localGateway: deps.localGateway,
-    background: () => !canShowInteractiveOauthLogin(),
+    startLocalGateway: deps.startLocalGateway,
+    background: () => !isUserWake(),
     rowIdsFor: baseUrl => {
       const url = deps.normalizeUrl(baseUrl)
       const row = deps

@@ -1,5 +1,5 @@
 import { makeNousCloudBackendDownError } from './backend-health'
-import { isCloudSignInRequired } from './cloud-auth-errors'
+import { isCloudMachineNotRunning, isCloudSignInRequired } from './cloud-auth-errors'
 import { gatewayTicketFailure, gatewayTicketTransportMessage } from './connection-config'
 import { oauthTicketFailureAuthMessage } from './native-auth-decisions'
 
@@ -29,8 +29,9 @@ export async function resolveRemoteOauthTicket(
     return await deps.mintGatewayWsTicket(baseUrl, headers)
   } catch (error) {
     // A Cloud machine's refused Nous login reaches the renderer as itself (the one sign-in prompt),
-    // never reworded as a hand-added gateway's own "not signed in".
-    if (isCloudSignInRequired(error)) {
+    // never reworded as a hand-added gateway's own "not signed in"; a stopped one, never as a
+    // "could not reach" the renderer would wait out as a cold start.
+    if (isCloudSignInRequired(error) || isCloudMachineNotRunning(error)) {
       throw error
     }
 

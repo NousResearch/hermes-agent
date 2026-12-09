@@ -35,7 +35,7 @@ const ROWS = {
 let unsubscribe: () => void = () => undefined
 
 beforeEach(() => {
-  unsubscribe = listenForCloudSignIn()
+  unsubscribe = listenForCloudSignIn(() => undefined)
 })
 
 afterEach(() => {

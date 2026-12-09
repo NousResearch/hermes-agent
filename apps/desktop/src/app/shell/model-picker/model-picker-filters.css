@@ -294,8 +294,12 @@
   background: var(--portal-surface-brand);
 }
 
+/* The provider menu lists options directly (no .mp-section wrapper), so without an override it
+   inherits .mp-menu's 20px inter-section gap between every option. Match .mp-section's 4px
+   option gap while keeping option height, checkmark, and outer padding unchanged. */
 :root[data-shell='portal'] .mp-provider-menu {
   width: 224px;
+  gap: 4px;
 }
 
 :root[data-shell='portal'] .mp-help-anchor {

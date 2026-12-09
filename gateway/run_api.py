@@ -155,6 +155,10 @@ class GatewayDashboardMount:
             if self._web_import_error is not None:
                 raise RuntimeError(f"dashboard web module unavailable: {self._web_import_error}")
             import importlib
+            # The gateway is never the headless ``hermes serve`` backend: clear an inherited flag
+            # before importing ``web_server`` so ``mount_spa()`` never disables the Webapp (#158262).
+            for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+                os.environ.pop(key, None)
             try:
                 # import_module, not a sys.modules lookup: the module is listed there while another
                 # thread still runs its body. It returns a loaded module at once and waits for one
@@ -652,6 +656,7 @@ class GatewayRuntimeAPI:
             return
         # The ticket names the served profile; this connection binds to that home's authority.
         scope['hermes.session_authority'] = authority
+        from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
         from gateway.session_authorities import owner_scope
         # Counted before the handler fetch yields: the ticket is already redeemed, so an idle check
@@ -666,5 +671,9 @@ class GatewayRuntimeAPI:
                                                   'profile_id': grant['profile_id'],
                                                   'instance_id': grant['instance_id'],
                                                   'capabilities': grant['capabilities'], 'native_bootstrap': True,
-                                                  'profile_scope': grant.get('scope', 'profile')},
+                                                  'profile_scope': grant.get('scope', 'profile'),
+                                                  # The dashboard relays this socket for a client signed in
+                                                  # to it (the grant's ``via``, set at the mint).
+                                                  **({'relayed_login': True}
+                                                     if grant.get('via') == DASHBOARD_LOGIN else {})},
                                 subprotocol=CANONICAL_GATEWAY_PROTOCOL, operator=operator)

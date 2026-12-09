@@ -19,6 +19,7 @@ import {
   type SettingSearchTarget,
   settingSearchTargets
 } from './settings-manifest'
+import { settingsSubpageForTarget } from './subpages'
 
 /** The palette's own AND ranking: every word must appear in the label, description or keywords. */
 const paletteMatches = (target: SettingSearchTarget, query: string): boolean => {
@@ -61,6 +62,33 @@ describe('the redesign’s settings in search', () => {
       expect(matchedIds(query), query).toContain(id)
       expect(target(id).label, query).toBe(label)
     }
+  })
+
+  it('finds Interface mode by either mode name, whichever mode is active', () => {
+    for (const query of ['advanced', 'advanced mode', 'simple', 'simple mode', 'switch to simple mode']) {
+      expect(matchedIds(query), query).toContain(SETTING_IDS.appearance.interfaceMode)
+    }
+  })
+
+  it('finds Interface mode by a locale’s own mode names', () => {
+    const t = TRANSLATIONS.zh
+    const row = settingSearchTargets(t, true, 'zh').find(target => target.id === SETTING_IDS.appearance.interfaceMode)!
+
+    for (const query of [
+      t.interfaceMode.title,
+      t.interfaceMode.simple.label,
+      t.interfaceMode.advanced.label,
+      t.interfaceMode.actions.switchToSimple,
+      t.interfaceMode.actions.switchToAdvanced
+    ]) {
+      expect(paletteMatches(row, query), query).toBe(true)
+    }
+  })
+
+  it('routes Interface mode to window-layout for Classic deep links', () => {
+    expect(settingsSubpageForTarget('config:appearance', undefined, SETTING_IDS.appearance.interfaceMode)).toBe(
+      'window-layout'
+    )
   })
 
   it('still finds renamed rows by their classic names', () => {

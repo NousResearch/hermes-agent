@@ -81,6 +81,27 @@
     margin-inline-end: 0;
   }
 
+  /* Self-drawn - □ × (Windows/Linux/WSLg): seat the cluster inside the rounded workspace
+     card's top-right corner, spanning the 48px chat bar. The card draws a 1px stroke inside its
+     6px inset, so the cluster starts ON the stroke's inner edge on both axes and clears the 14px
+     corner radius concentrically: vertical centre = 6px inset + 1px stroke + 48 / 2 = 31px,
+     exactly the header row's controls, and the outer 15px corner wraps the cluster's 14px one. */
+  :root[data-shell='portal'][data-window-controls-end] [data-window-controls] {
+    top: calc(var(--portal-workspace-inset-top) + 1px);
+    right: calc(var(--portal-workspace-inset-end) + 1px);
+    height: var(--portal-chat-bar-height);
+    /* token-exempt: clip the red close hover inside the frame's 1px stroke. */
+    border-start-end-radius: calc(var(--portal-radius-frame) - 1px);
+    overflow: hidden;
+  }
+
+  /* A right developer rail (none today: DeveloperRail is a no-op) ends the card at its edge;
+     keep the window controls flush with the window instead of floating over the rail. */
+  :root[data-shell='portal'][data-window-controls-end][data-developer-rail] [data-window-controls] {
+    right: 0;
+    border-start-end-radius: 0;
+  }
+
   /* The 6px of canvas above the frame is the window's drag strip (the frame itself starts below
      it), so the whole top edge still moves the window without a band. */
   :root[data-shell='portal'] [data-contrib-shell]::before {
@@ -1356,7 +1377,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal'] .portal-tab-overflow-row[data-highlighted='true'] {
-  background-color: var(--portal-surface-chrome-hover);
+  background-color: var(--portal-surface-floating-hover);
 }
 
 :root[data-shell='portal'] .portal-tab-overflow-row[data-active='true'] .portal-tab-overflow-name {
@@ -1432,7 +1453,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal'] .portal-tab-overflow-close-all:hover {
-  background-color: var(--portal-surface-chrome-hover);
+  background-color: var(--portal-surface-floating-hover);
   color: var(--portal-text-primary);
 }
 
@@ -1625,6 +1646,23 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] [data-narrow-overlay-side='left'] {
   inset-inline-start: var(--portal-rail-width);
+}
+
+/* A right-side sheet keeps its full height behind the self-drawn - □ × cluster; only its content
+   starts below the 34px bar under [data-window-controls-end] (normally the band's 6px inset). */
+:root[data-shell='portal'] [data-narrow-overlay-side='right'] {
+  padding-block-start: var(--titlebar-band-height, 0px);
+}
+
+:root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
+  padding-block-start: 2.125rem;
+}
+
+@media (min-width: 640px) {
+  /* The card's 6px inset + the 48px chat bar = 54px (3.375rem) under the - □ × cluster. */
+  :root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+  }
 }
 
 /* The developer rail keeps its column too, wherever it has one (it has no compact form): a sheet

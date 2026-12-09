@@ -1557,17 +1557,16 @@ test('withTransientRetries retries transport blips but not auth rejections', asy
 
 test('gateway WS URL IPC result serializes success and the auth-vs-transport matrix', async () => {
   assert.deepEqual(await gatewayWsUrlIpcResult(async () => 'wss://gateway.example.com/api/ws?ticket=fresh'), {
-    ok: true,
-    wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh'
+    hermesIpc: 'ok',
+    value: { ok: true, wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh' }
   })
 
   for (const statusCode of [401, 403]) {
     const error = Object.assign(new Error(`${statusCode}: rejected`), { statusCode })
 
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: `${statusCode}: rejected`,
-      needsOauthLogin: true,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: `${statusCode}: rejected`, needsOauthLogin: true, ok: false }
     })
   }
 
@@ -1577,8 +1576,8 @@ test('gateway WS URL IPC result serializes success and the auth-vs-transport mat
     Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })
   ]) {
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: error.message,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: error.message, ok: false }
     })
   }
 })

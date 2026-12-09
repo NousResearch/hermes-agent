@@ -242,7 +242,7 @@ function PortalProjectMenu(props: PortalProjectMenuProps) {
     >
       <Button
         aria-label={copy.projectActions(props.project.name)}
-        className="portal-project-action-btn"
+        className="portal-project-action-btn portal-project-menu-trigger"
         onClick={event => event.stopPropagation()}
         size="icon-xs"
         variant="ghost"
@@ -712,7 +712,7 @@ function PortalProjectRow({
               <Tip label={copy.newChatIn(project.name)}>
                 <Button
                   aria-label={copy.newChatIn(project.name)}
-                  className="portal-project-action-btn"
+                  className="portal-project-action-btn portal-project-new"
                   onClick={event => {
                     event.stopPropagation()
                     startChatInProject(event)

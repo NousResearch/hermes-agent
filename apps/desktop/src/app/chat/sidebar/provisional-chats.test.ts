@@ -1,0 +1,213 @@
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { $workspaceIsPage } from '@/app/routes'
+import { $draftTitles } from '@/store/composer'
+import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
+import {
+  $sessions,
+  $unlistedSessionOwnerRows,
+  setActiveSessionId,
+  setCronSessions,
+  setFreshDraftReady,
+  setMessagingSessions,
+  setSelectedStoredSessionId,
+  setSessions,
+  setUnlistedSessionOwnerRows
+} from '@/store/session'
+import { $removedSessionIds } from '@/store/session-removal'
+import { $sessionTiles } from '@/store/session-states'
+import { makeSessionInfo } from '@/test/session-info'
+
+import { collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID, useProvisionalChats } from './provisional-chats'
+
+const LABEL = 'Untitled chat'
+
+const reset = () => {
+  setFreshDraftReady(false)
+  $workspaceIsPage.set(false)
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+  $activeGatewayProfile.set('default')
+  setSelectedStoredSessionId(null)
+  setActiveSessionId(null)
+  setSessions([])
+  setCronSessions([])
+  setMessagingSessions([])
+  setUnlistedSessionOwnerRows([])
+  $sessionTiles.set([])
+  $draftTitles.set({})
+  $removedSessionIds.set(new Set())
+}
+
+beforeEach(reset)
+
+describe('provisional new-chat rows (HADESK-587)', () => {
+  it('shows the main fresh draft as a localized, muted row under its owning agent', () => {
+    setFreshDraftReady(true)
+    $newChatRoute.set({ connectionId: 'local', profile: 'research' })
+
+    const rows = collectCurrentProvisionalChats(LABEL)
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      connection_id: 'local',
+      id: NEW_SESSION_DRAFT_ID,
+      preview: null,
+      profile: 'research',
+      provisional: true,
+      title: LABEL
+    })
+    // The row is a view of the open draft, not a session that enters history.
+    expect($sessions.get()).toEqual([])
+  })
+
+  it('shows an open, unsent tab under the agent that will own the chat', () => {
+    const stub = makeSessionInfo({
+      connection_id: 'local',
+      id: 'draft-1',
+      last_active: 10,
+      profile: 'research',
+      started_at: 10
+    })
+
+    setUnlistedSessionOwnerRows([stub])
+    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
+
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([
+      { id: 'draft-1', profile: 'research', provisional: true, title: LABEL }
+    ])
+    expect($sessions.get()).toEqual([])
+  })
+
+  it('keeps the draft row and its prompt through typing and tab switches', () => {
+    const stub = makeSessionInfo({ id: 'draft-1', profile: 'research' })
+
+    setUnlistedSessionOwnerRows([stub])
+    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
+
+    for (const text of ['H', 'Hello', 'Hello there']) {
+      $draftTitles.set({ 'draft-1': text })
+      $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
+
+      const rows = collectCurrentProvisionalChats(LABEL)
+
+      expect(rows).toHaveLength(1)
+      expect(rows[0].id).toBe('draft-1')
+      expect($draftTitles.get()['draft-1']).toBe(text)
+      // Nothing typed nor focused has been promoted or persisted.
+      expect($sessions.get()).toEqual([])
+      expect($unlistedSessionOwnerRows.get()).toHaveLength(1)
+    }
+  })
+
+  it('promotes the same id to the listed row on first send without a duplicate', () => {
+    const stub = makeSessionInfo({ id: 'draft-1', profile: 'research' })
+
+    setUnlistedSessionOwnerRows([stub])
+    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
+
+    // What the send path does: the optimistic listed row supersedes the stub.
+    const listed = makeSessionInfo({
+      id: 'draft-1',
+      last_active: 20,
+      message_count: 1,
+      preview: 'Hello',
+      profile: 'research',
+      started_at: 20
+    })
+
+    setSessions([listed])
+    setUnlistedSessionOwnerRows([])
+
+    const rows = collectCurrentProvisionalChats(LABEL)
+
+    expect(rows).toEqual([])
+    expect($sessions.get()).toHaveLength(1)
+    expect($sessions.get()[0].id).toBe('draft-1')
+    expect($sessions.get()[0].title).toBeNull()
+    expect($sessions.get()[0].preview).toBe('Hello')
+  })
+
+  it('never duplicates a row when a listed row and a stale stub share an id', () => {
+    setUnlistedSessionOwnerRows([makeSessionInfo({ id: 'draft-1', profile: 'research' })])
+    $sessionTiles.set([{ storedSessionId: 'draft-1' }])
+    setSessions([makeSessionInfo({ id: 'draft-1', preview: 'Sent', profile: 'research' })])
+
+    expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
+  })
+
+  it('removes a closed unsent tab from the sidebar without leaving history behind', () => {
+    setUnlistedSessionOwnerRows([makeSessionInfo({ id: 'draft-1', profile: 'research' })])
+    $sessionTiles.set([{ storedSessionId: 'draft-1' }])
+
+    expect(collectCurrentProvisionalChats(LABEL)).toHaveLength(1)
+
+    // Closing the tab discards the tile, not the conversation: none exists.
+    $sessionTiles.set([])
+
+    expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
+    expect($sessions.get()).toEqual([])
+  })
+
+  it('drops the main draft row as soon as the first send selects its session', () => {
+    setFreshDraftReady(true)
+    expect(collectCurrentProvisionalChats(LABEL)).toHaveLength(1)
+
+    setSelectedStoredSessionId('created-1')
+    setFreshDraftReady(false)
+    setSessions([makeSessionInfo({ id: 'created-1', preview: 'Hello', profile: 'default' })])
+
+    expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
+    expect($sessions.get()).toHaveLength(1)
+  })
+
+  it('never paints a hidden, archived, internal, or already-named unlisted row as a draft', () => {
+    const hidden = makeSessionInfo({ hidden: true, id: 'hidden-bot', profile: 'research' })
+    const archived = makeSessionInfo({ archived: true, id: 'archived-chat', profile: 'research' })
+    const internal = makeSessionInfo({ id: 'delegate-child', is_internal_child: true, profile: 'research' })
+    const titled = makeSessionInfo({ id: 'titled-chat', profile: 'research', title: 'Real title' })
+    const previewed = makeSessionInfo({ id: 'previewed-chat', preview: 'hello', profile: 'research' })
+    const withMessages = makeSessionInfo({ id: 'messaged-chat', message_count: 2, profile: 'research' })
+    const draft = makeSessionInfo({ id: 'draft-1', profile: 'research' })
+
+    setUnlistedSessionOwnerRows([hidden, archived, internal, titled, previewed, withMessages, draft])
+    $sessionTiles.set(
+      [hidden, archived, internal, titled, previewed, withMessages, draft].map(row => ({
+        storedSessionId: row.id
+      }))
+    )
+
+    expect(collectCurrentProvisionalChats(LABEL).map(row => row.id)).toEqual(['draft-1'])
+  })
+
+  it('lands a route on its backend targetProfile, not the alias display name', () => {
+    setFreshDraftReady(true)
+    $newChatRoute.set({ connectionId: 'remote-x', profile: 'research', targetProfile: 'default' })
+
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([
+      { connection_id: 'remote-x', profile: 'default', provisional: true }
+    ])
+  })
+
+  it('resolves a profile pick captured on another connection', () => {
+    setFreshDraftReady(true)
+    $newChatProfile.set('analyst')
+    $newChatConnectionId.set('remote-y')
+
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([
+      { connection_id: 'remote-y', profile: 'analyst', provisional: true }
+    ])
+  })
+
+  it('keeps its row subscribed to the captured connection and target profile', () => {
+    setFreshDraftReady(true)
+    $newChatRoute.set({ connectionId: 'remote-x', profile: 'research', targetProfile: 'default' })
+
+    const { result } = renderHook(() => useProvisionalChats())
+
+    expect(result.current).toMatchObject([{ connection_id: 'remote-x', profile: 'default' }])
+  })
+})

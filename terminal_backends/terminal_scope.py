@@ -233,6 +233,8 @@ def build_profile_terminal_scope(
             raw = read_config_doc_readonly(config_path)
         except Exception as exc:
             raise TerminalPolicyUnavailable(f"cannot parse {config_path}: {exc}") from exc
+        if raw and not isinstance(raw, dict):  # the loaders read it as {}: every setting lost
+            raise TerminalPolicyUnavailable(f"cannot parse {config_path}: top-level YAML is not a mapping")
         raw_terminal = raw.get("terminal") if isinstance(raw, dict) else None
         if isinstance(raw_terminal, dict):
             _apply_terminal_mapping(scope, raw_terminal)

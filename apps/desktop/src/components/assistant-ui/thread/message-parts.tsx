@@ -22,6 +22,7 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { useTextPartFolded, useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -210,10 +211,13 @@ type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; time
 
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
+  const messageId = useAuiState(s => s.message.id)
+  // What the agent said between steps is part of the work a finished turn folds away.
+  const folded = useTextPartFolded(messageId)
 
   // assistant-ui adds an empty continuation after a tool starts. It is not
   // prose yet and must not create paragraph spacing above pending approvals.
-  if (!text.trim()) {
+  if (!text.trim() || folded) {
     return null
   }
 
@@ -230,11 +234,13 @@ const ThinkingDisclosure: FC<{
   completedAt?: number
   messageRunning?: boolean
   pending?: boolean
+  /** One line of the thought itself, trailing the label so the row says what is being thought about. */
+  snippet?: string
   timestamp?: number
   // Required: the block's duration is remembered against this key, so a
   // component that mounts after the block finished can still report it.
   timerKey: string
-}> = ({ children, completedAt, messageRunning = false, pending = false, timestamp, timerKey }) => {
+}> = ({ children, completedAt, messageRunning = false, pending = false, snippet, timestamp, timerKey }) => {
   const { t } = useI18n()
   const setupGuide = useStore($setupGuideOnboarding)
   const sessionId = useStore(useSessionView().$runtimeId)
@@ -361,7 +367,12 @@ const ThinkingDisclosure: FC<{
           </span>
         }
       >
-        <span className={cn(SCAFFOLD_LABEL_CLASS, pending && 'shimmer')}>{thoughtLabel}</span>
+        <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')}>{thoughtLabel}</span>
+        {snippet && !open && (
+          <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')} data-slot="aui_thinking-snippet">
+            {snippet}
+          </span>
+        )}
       </ScaffoldRow>
       {open && (
         <div
@@ -439,7 +450,19 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
     }, undefined)
   )
 
-  if (!hasContent || !showReasoning) {
+  // Live, the newest line of the thought; settled, its opening line.
+  const snippet = useAuiState(s => {
+    const text = s.message.parts
+      .slice(Math.max(0, startIndex), endIndex + 1)
+      .map(part => (part.type === 'reasoning' && typeof part.text === 'string' ? part.text : ''))
+      .join('\n')
+
+    return reasoningSnippet(text, pending)
+  })
+
+  const folded = useWorkFolded(messageId, startIndex)
+
+  if (!hasContent || !showReasoning || folded) {
     return null
   }
 
@@ -452,12 +475,32 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
       completedAt={completedAt}
       messageRunning={messageRunning}
       pending={pending}
+      snippet={snippet}
       timerKey={`reasoning:${runtimeId ?? ''}:${messageKey}:${startIndex}`}
       timestamp={timestamp}
     >
       {children}
     </ThinkingDisclosure>
   )
+}
+
+const SNIPPET_MAX_CHARS = 160
+
+/** One readable line of reasoning: markdown markers stripped, the newest line while it streams. */
+export function reasoningSnippet(text: string, live: boolean): string {
+  const lines = text
+    .split('\n')
+    .map(line =>
+      line
+        .replace(/^[\s#>*\-•]+/, '')
+        .replace(/[*_`]+/g, '')
+        .trim()
+    )
+    .filter(Boolean)
+
+  const line = (live ? lines.at(-1) : lines[0]) ?? ''
+
+  return line.length > SNIPPET_MAX_CHARS ? `${line.slice(0, SNIPPET_MAX_CHARS)}…` : line
 }
 
 // Read the part from context, same contract as MarkdownText's

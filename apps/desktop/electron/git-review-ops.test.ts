@@ -95,6 +95,46 @@ test('review diffs stay plain unified text whatever the repo sets for color and 
   assert.ok(diffs[0].includes('-a\n+A\n \n-b\n+B\n'), JSON.stringify(diffs[0]))
 })
 
+test.skipIf(process.platform === 'win32')(
+  "the rail's status and the review reads run none of the repo's own programs",
+  async () => {
+    const dir = makeRepo()
+    const markers = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-markers-'))
+    const hooks = path.join(markers, 'hooks')
+
+    tempDirs.push(markers)
+    fs.mkdirSync(hooks)
+
+    for (const hook of ['post-index-change', 'reference-transaction']) {
+      fs.writeFileSync(path.join(hooks, hook), `#!/bin/sh\ntouch '${markers}/hook'\n`, { mode: 0o755 })
+    }
+
+    for (const [key, value] of [
+      ['core.fsmonitor', `touch '${markers}/fsmonitor'`],
+      ['core.hooksPath', hooks],
+      ['diff.external', `touch '${markers}/extdiff'`],
+      ['diff.evil.textconv', `touch '${markers}/textconv'; cat`]
+    ]) {
+      execFileSync('git', ['config', key, value], { cwd: dir })
+    }
+
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* diff=evil\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+    fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+
+    assert.ok(await repoStatus(dir, 'git'))
+    assert.ok((await reviewList(dir, 'uncommitted', null, 'git')).files.length > 0)
+    assert.ok((await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, 'git')).includes('+changed'))
+    assert.ok((await reviewDiff(dir, 'new.txt', 'uncommitted', null, false, 'git')).includes('+fresh'))
+    assert.ok((await fileDiffVsHead(dir, 'tracked.txt', 'git')).includes('+changed'))
+    assert.deepEqual(fs.readdirSync(markers), ['hooks'])
+
+    // The repo is armed: a plain git runs its programs.
+    execFileSync('git', ['diff'], { cwd: dir })
+    assert.ok(fs.readdirSync(markers).includes('fsmonitor'))
+  }
+)
+
 test('gitFor accepts an internally resolved git binary path containing spaces', () => {
   assert.doesNotThrow(() => gitFor(process.cwd(), 'C:\\Program Files\\Git\\cmd\\git.exe'))
 })

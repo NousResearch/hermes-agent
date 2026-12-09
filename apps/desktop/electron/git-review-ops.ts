@@ -6,6 +6,7 @@
 
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
+import { devNull } from 'node:os'
 import path from 'node:path'
 
 import { isGitEnvKey } from '@simple-git/argv-parser'
@@ -47,7 +48,35 @@ const SIMPLE_GIT_ALLOWED_ENV_UNSAFE = { allowUnsafeAskPass: true, allowUnsafeSsh
 // hermes_cli/_subprocess_compat.py::_GIT_CONFIG_OVERRIDES for the Python review routes.
 export const PLAIN_OUTPUT_GIT_CONFIG = ['color.ui=false', 'color.diff=false', 'diff.suppressBlankEmpty=false']
 
-const plainGitArgs = (args: string[]) => [...PLAIN_OUTPUT_GIT_CONFIG.flatMap(entry => ['-c', entry]), ...args]
+// The rail runs `status`/`diff` on whatever project is open, unprompted: a repo's own config must not
+// make that run its fsmonitor, hooks, pager or editor. The program pins of
+// hermes_cli/_subprocess_compat.py::_GIT_CONFIG_OVERRIDES; its prompt pins (credential.helper,
+// core.askPass, core.sshCommand) stay out because a push here authenticates through the user's helper.
+// External diff and textconv programs are refused per diff by NO_DRIVER_DIFF_FLAGS, as `harden_git_argv`
+// does there (an empty diff.external alone makes every patch diff fail).
+export const REPO_PROGRAM_GIT_CONFIG = [
+  'core.fsmonitor=false',
+  'core.untrackedCache=false',
+  `core.hooksPath=${devNull}`,
+  'core.pager=cat',
+  'core.editor=true',
+  'sequence.editor=true',
+  'core.alternateRefsCommand=true'
+]
+
+const NO_DRIVER_DIFF_FLAGS = ['--no-ext-diff', '--no-textconv']
+
+// simple-git refuses `-c` on these keys unless the category is enabled; the values are the pins above.
+const REPO_PROGRAM_GIT_CONFIG_UNSAFE = {
+  allowUnsafeEditor: true,
+  allowUnsafeFsMonitor: true,
+  allowUnsafeHooksPath: true,
+  allowUnsafePager: true
+}
+
+const GIT_CONFIG = [...REPO_PROGRAM_GIT_CONFIG, ...PLAIN_OUTPUT_GIT_CONFIG]
+
+const plainGitArgs = (args: string[]) => [...GIT_CONFIG.flatMap(entry => ['-c', entry]), ...args]
 
 const ALLOWED_ENV_KEYS = new Set(SIMPLE_GIT_ALLOWED_ENV.map(key => key.toLowerCase()))
 
@@ -133,10 +162,14 @@ function gitFor(cwd, gitBin) {
     allowEnvironment: SIMPLE_GIT_ALLOWED_ENV,
     baseDir: cwd,
     binary,
-    config: PLAIN_OUTPUT_GIT_CONFIG,
+    config: GIT_CONFIG,
     maxConcurrentProcesses: 4,
     trimmed: false,
-    unsafe: { ...SIMPLE_GIT_ALLOWED_ENV_UNSAFE, ...(unsafeBinary ? { allowUnsafeCustomBinary: true } : {}) }
+    unsafe: {
+      ...SIMPLE_GIT_ALLOWED_ENV_UNSAFE,
+      ...REPO_PROGRAM_GIT_CONFIG_UNSAFE,
+      ...(unsafeBinary ? { allowUnsafeCustomBinary: true } : {})
+    }
   })
 
   return Array.isArray(binary) ? git.env(simpleGitHostEnv(process.env, gitBin || 'git')) : git
@@ -425,7 +458,7 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   }
 
   const git = gitFor(cwd, gitBin)
-  const safe = args => git.diff(args).catch(() => '')
+  const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   if (scope === 'branch') {
     const base = await branchBase(git)
@@ -450,7 +483,7 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   // Untracked file: no worktree diff exists, so synthesize an all-add diff via
   // --no-index (exits non-zero by design when files differ, so go around
   // simple-git's reject-on-nonzero with a raw execFile).
-  return execGit(gitBin || 'git', plainGitArgs(['diff', '--no-index', '--', '/dev/null', filePath]), {
+  return execGit(gitBin || 'git', plainGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
     cwd,
     timeoutMs: 30_000
   }).then(
@@ -477,7 +510,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
   }
 
   const git = gitFor(cwd, gitBin)
-  const head = await git.diff(['HEAD', '--', filePath]).catch(() => '')
+  const head = await git.diff([...NO_DRIVER_DIFF_FLAGS, 'HEAD', '--', filePath]).catch(() => '')
 
   if (head.trim()) {
     return head
@@ -491,7 +524,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
     return ''
   }
 
-  return execGit(gitBin || 'git', plainGitArgs(['diff', '--no-index', '--', '/dev/null', filePath]), {
+  return execGit(gitBin || 'git', plainGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
     cwd,
     timeoutMs: 30_000
   }).then(
@@ -600,7 +633,7 @@ async function reviewCommitContext(repoPath, gitBin) {
   }
 
   const git = gitFor(cwd, gitBin)
-  const safe = args => git.diff(args).catch(() => '')
+  const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   let status
 

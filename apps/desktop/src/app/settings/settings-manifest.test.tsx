@@ -43,6 +43,7 @@ const REDESIGN_QUERIES: ReadonlyArray<readonly [query: string, id: string, label
   ['Tool calls', SETTING_IDS.appearance.toolView, 'Tool calls'],
   ['Link previews', SETTING_IDS.appearance.embeds, 'Link previews'],
   ['reading width', SETTING_IDS.appearance.readingWidth, 'Reading width'],
+  ['separate preview pane', SETTING_IDS.appearance.detachedPreview, 'Separate preview pane'],
   ['cramped sidebar', SETTING_IDS.appearance.sidebarStyle, 'Sidebar view'],
   ['artwork', SETTING_IDS.appearance.artwork, 'Background artwork']
 ]
@@ -152,13 +153,18 @@ describe('the redesign’s settings in search', () => {
     expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(
       SETTING_IDS.appearance.readingWidth
     )
+    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(
+      SETTING_IDS.appearance.detachedPreview
+    )
     expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
   })
 
   it('gives the redesign-only rows ids that route to their pages', () => {
     expect(SETTING_IDS.appearance.readingWidth).toBe('appearance.reading-width')
+    expect(SETTING_IDS.appearance.detachedPreview).toBe('appearance.detached-preview')
     expect(SETTING_IDS.appearance.artwork).toBe('appearance.artwork')
     expect(settingElementId(SETTING_IDS.appearance.readingWidth)).toBe('setting-field-appearance.reading-width')
+    expect(settingElementId(SETTING_IDS.appearance.detachedPreview)).toBe('setting-field-appearance.detached-preview')
   })
 })
 

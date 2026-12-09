@@ -325,6 +325,23 @@ export const SETTINGS_MANIFEST = {
       available: portal => portal,
       copy: (_t, _portal, locale) => advancedRowCopy('readingWidth', locale)
     },
+    detachedPreview: {
+      subpage: 'window-layout',
+      keywords: [
+        'preview',
+        'pane',
+        'separate',
+        'detach',
+        'sidebar',
+        'side panel',
+        'document',
+        'browser',
+        'width',
+        'layout'
+      ],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => advancedRowCopy('detachedPreview', locale)
+    },
     sidebarStyle: {
       subpage: 'general',
       keywords: ['sidebar', 'view', 'default', 'compact', 'extra compact', 'dense', 'agents', 'cramped', 'layout'],

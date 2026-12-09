@@ -37,6 +37,7 @@ import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $portalDetachedPreview } from '@/store/portal-detached-preview'
 import {
   $browserPages,
   $dockedVisiblePreviewTabs,
@@ -309,10 +310,16 @@ export function watchPreviewTiles(): void {
 
     const paneId = `${PREVIEW_TILE_PREFIX}:${request.id}`
 
-    // The wide redesign's one side panel owns every page: open pinned Overview
-    // and gather the preview into it (root-row column, never a second split or
-    // a tab inside the chat's own column), then front the page.
+    // The wide redesign's one side panel owns every page unless the user opted
+    // into a separate preview pane, in which case previews open in their own
+    // resizable column and leave the side panel (Overview / Files) untouched.
     if (!$narrowViewport.get()) {
+      if ($portalDetachedPreview.get()) {
+        revealTreePane(paneId)
+
+        return
+      }
+
       // A preview opened while it was stacked over a conversation (a session
       // tile's reveal) leaves that group active on a NEIGHBOUR when gathered;
       // remember the chat that owned the open and hand its group back below.
@@ -437,15 +444,16 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
   minWidth: '22rem',
-  // The redesign's tool panel shares one width across its tools (redesign/developer-tool-panel.ts).
-  width: () => ($portalShell.get() ? DEVELOPER_TOOL_PANEL_WIDTH : undefined),
+  // The redesign's tool panel shares one width across its tools (redesign/developer-tool-panel.ts);
+  // a detached preview pane keeps its own independent width.
+  width: () => ($portalShell.get() && !$portalDetachedPreview.get() ? DEVELOPER_TOOL_PANEL_WIDTH : undefined),
   // Below wide the redesign shows a side tool as a sheet over the full-width
   // chat (NarrowOverlays), never as a docked column: a preview that stayed in
   // the grid squeezed the chat to a 60px sliver at 900px. Classic keeps its
   // panes docked (a preview is `placement: main` there), so the flag is
   // portal-only.
   collapsible: () => ($portalShell.get() ? true : undefined),
-  also: [$portalShell],
+  also: [$portalShell, $portalDetachedPreview],
   title: previewTitle,
   tabLead: tabId => <PreviewTabLead tabId={tabId} />,
   tabTitle: tabId => (targetFor(tabId)?.kind === 'url' ? <BrowserTabLabel tabId={tabId} /> : undefined),

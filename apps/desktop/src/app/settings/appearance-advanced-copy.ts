@@ -17,6 +17,7 @@ export interface AppearanceAdvancedCopy {
   collapseThinking: Row
   density: Row
   readingWidth: Row
+  detachedPreview: Row
   timeline: Row
   pricing: Row
   welcome: Row
@@ -37,6 +38,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['Collapse thinking', 'Keep Hermes’s reasoning tucked away until you open it.'],
     density: ['Spacing', 'How much room rows take in lists and the sidebar.'],
     readingWidth: ['Reading width', 'How wide chat messages and the composer stretch on large monitors.'],
+    detachedPreview: [
+      'Separate preview pane',
+      'Open documents, links, and artifacts in their own resizable pane beside the chat instead of the side panel.'
+    ],
     timeline: ['Thread timeline', 'Navigation bars along the right edge of a conversation.'],
     pricing: ['Model pricing', 'Show per-million-token prices in the model picker.'],
     welcome: ['Welcome screen', 'Wordmark and prompt on an empty chat.']
@@ -67,6 +72,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['Replier la réflexion', 'Garde le raisonnement de Hermes replié jusqu’à ce que vous l’ouvriez.'],
     density: ['Espacement', 'La place que prennent les lignes dans les listes et la barre latérale.'],
     readingWidth: ['Largeur de lecture', 'Largeur maximale des messages et de la zone de saisie sur grand écran.'],
+    detachedPreview: [
+      'Panneau d’aperçu séparé',
+      'Ouvre les documents, liens et artefacts dans leur propre panneau redimensionnable à côté de la discussion plutôt que dans la barre latérale.'
+    ],
     timeline: ['Chronologie du fil', 'Barres de navigation le long du bord droit d’une conversation.'],
     pricing: ['Tarifs des modèles', 'Affiche les prix par million de jetons dans le sélecteur de modèle.'],
     welcome: ['Écran d’accueil', 'Logo et invite sur une discussion vide.']
@@ -91,6 +100,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['Denken einklappen', 'Hält Hermes’ Überlegungen eingeklappt, bis du sie öffnest.'],
     density: ['Abstände', 'Wie viel Platz Zeilen in Listen und in der Seitenleiste einnehmen.'],
     readingWidth: ['Lesebreite', 'Wie breit Nachrichten und Eingabefeld auf großen Monitoren werden.'],
+    detachedPreview: [
+      'Eigener Vorschaubereich',
+      'Öffnet Dokumente, Links und Artefakte in einem eigenen größenveränderbaren Bereich neben dem Chat statt in der Seitenleiste.'
+    ],
     timeline: ['Verlaufsleiste', 'Navigationsbalken am rechten Rand einer Unterhaltung.'],
     pricing: ['Modellpreise', 'Preise pro Million Token in der Modellauswahl anzeigen.'],
     welcome: ['Begrüßungsbildschirm', 'Wortmarke und Eingabe in einem leeren Chat.']
@@ -118,6 +131,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['Contraer razonamiento', 'Mantiene el razonamiento de Hermes plegado hasta que lo abras.'],
     density: ['Espaciado', 'Cuánto espacio ocupan las filas en las listas y la barra lateral.'],
     readingWidth: ['Ancho de lectura', 'Qué tanto se expanden los mensajes y el editor en monitores grandes.'],
+    detachedPreview: [
+      'Panel de vista previa independiente',
+      'Abre documentos, enlaces y artefactos en su propio panel redimensionable junto al chat en lugar del panel lateral.'
+    ],
     timeline: ['Línea de tiempo del hilo', 'Barras de navegación en el borde derecho de una conversación.'],
     pricing: ['Precios de modelos', 'Muestra precios por millón de tokens en el selector de modelo.'],
     welcome: ['Pantalla de bienvenida', 'Logotipo e indicación en un chat vacío.']
@@ -136,6 +153,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['思考を折りたたむ', 'エージェントの思考を開くまで折りたたんでおきます。'],
     density: ['間隔', 'リストとサイドバーの行の高さです。'],
     readingWidth: ['表示幅', '広い画面でチャット本文と入力欄をどこまで広げるか。'],
+    detachedPreview: [
+      'プレビューを独立ペインで開く',
+      'ドキュメント、リンク、アーティファクトをサイドパネルではなく、チャットの隣に独立したサイズ変更可能なペインで開きます。'
+    ],
     timeline: ['スレッドのタイムライン', '会話の右端に表示されるナビゲーションバーです。'],
     pricing: ['モデルの料金', 'モデル選択に100万トークンあたりの料金を表示します。'],
     welcome: ['ようこそ画面', '空のチャットに表示するロゴと入力の案内です。']
@@ -154,6 +175,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['折叠思考过程', '在你展开之前，Hermes 的推理保持折叠。'],
     density: ['间距', '列表和侧边栏中每行占用的空间。'],
     readingWidth: ['阅读宽度', '在大屏幕上对话消息与输入框可展开的宽度。'],
+    detachedPreview: [
+      '独立预览窗格',
+      '在对话旁边的独立可调宽窗格中打开文档、链接和产物，而不是停靠在侧边栏中。'
+    ],
     timeline: ['对话时间线', '对话右侧边缘的导航条。'],
     pricing: ['模型价格', '在模型选择器中显示每百万 token 的价格。'],
     welcome: ['欢迎界面', '空白对话中的标志和提示。']
@@ -172,6 +197,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['摺疊思考過程', '在你展開之前，Hermes 的推理保持摺疊。'],
     density: ['間距', '清單和側邊欄中每列佔用的空間。'],
     readingWidth: ['閱讀寬度', '在大螢幕上對話訊息與輸入框可展開的寬度。'],
+    detachedPreview: [
+      '獨立預覽窗格',
+      '在對話旁的獨立可調寬窗格中開啟文件、連結與成品，而非停靠在側邊欄中。'
+    ],
     timeline: ['對話時間軸', '對話右側邊緣的導覽列。'],
     pricing: ['模型價格', '在模型選擇器中顯示每百萬 token 的價格。'],
     welcome: ['歡迎畫面', '空白對話中的標誌與提示。']
@@ -190,6 +219,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['Сворачивать размышления', 'Рассуждения Hermes свёрнуты, пока вы их не откроете.'],
     density: ['Интервалы', 'Сколько места занимают строки в списках и боковой панели.'],
     readingWidth: ['Ширина чтения', 'Насколько широко раскрываются сообщения и поле ввода на больших экранах.'],
+    detachedPreview: [
+      'Отдельная панель предпросмотра',
+      'Открывать документы, ссылки и артефакты в отдельной панели с независимой шириной рядом с чатом вместо боковой панели.'
+    ],
     timeline: ['Шкала беседы', 'Панели навигации у правого края беседы.'],
     pricing: ['Цены моделей', 'Показывать цены за миллион токенов в выборе модели.'],
     welcome: ['Экран приветствия', 'Логотип и подсказка в пустом чате.']
@@ -208,6 +241,10 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['طي التفكير', 'يبقي تفكير Hermes مطويًا حتى تفتحه.'],
     density: ['التباعد', 'المساحة التي تأخذها الصفوف في القوائم والشريط الجانبي.'],
     readingWidth: ['عرض القراءة', 'مدى اتساع رسائل المحادثة ومربع الإدخال على الشاشات الكبيرة.'],
+    detachedPreview: [
+      'لوحة معاينة منفصلة',
+      'افتح المستندات والروابط والمخرجات في لوحة مستقلة قابلة لتغيير الحجم بجانب المحادثة بدلًا من الشريط الجانبي.'
+    ],
     timeline: ['الخط الزمني للمحادثة', 'أشرطة التنقل على الحافة اليمنى للمحادثة.'],
     pricing: ['أسعار النماذج', 'يعرض الأسعار لكل مليون رمز في منتقي النموذج.'],
     welcome: ['شاشة الترحيب', 'الشعار والتلميح في محادثة فارغة.']

@@ -1,4 +1,4 @@
-"""Screenshot and tab helpers that browser_exec installs over browser-harness's own.
+"""Browser helpers that browser_exec installs over browser-harness's own.
 
 Chrome draws no compositor frame for a hidden tab, and some remotes (Browser Use cloud) never answer
 ``Page.captureScreenshot`` with ``format: "png"`` for one, so the harness's ``capture_screenshot()`` hangs
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import os
 import tempfile
@@ -107,6 +108,21 @@ def make_new_tab(new_tab: Callable[..., Any], cdp: Callable[..., Any],
     return new_tab_in_front
 
 
+def make_page_info(helpers: Any) -> Callable[[], dict]:
+    """Keep the dialog fast path, but tolerate a document between roots during navigation."""
+    def page_info():
+        """Viewport, scroll, page size and readyState; pw/ph are null without a document root.
+        Returns {dialog: {...}} instead when a native dialog is open."""
+        dialog = helpers._send({"meta": "pending_dialog"}).get("dialog")
+        if dialog:
+            return {"dialog": dialog}
+        return json.loads(helpers._runtime_evaluate(
+            "(()=>{const d=document.documentElement;return JSON.stringify({url:location.href,"
+            "title:document.title,w:innerWidth,h:innerHeight,sx:scrollX,sy:scrollY,"
+            "pw:d?d.scrollWidth:null,ph:d?d.scrollHeight:null,readyState:document.readyState});})()"))
+    return page_info
+
+
 def _is_harness_helper(fn: Any) -> bool:
     """True for the harness's own helper; a same-named function from the agent's workspace
     ``agent_helpers.py`` (loaded into the helpers module at import) is the agent's choice."""
@@ -140,6 +156,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
     check = _activation_check(activate)
+    if _is_harness_helper(getattr(helpers, "page_info", None)):
+        helpers.page_info = make_page_info(helpers)
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,
                                                              activate_hidden=check)

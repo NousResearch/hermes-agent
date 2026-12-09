@@ -72,6 +72,7 @@ KNOWN_KEYS = {
     "version",
     "image",
     "screenshots",
+    "tags",
     "readme",
     "platforms",
     "capabilities",
@@ -229,6 +230,15 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
         errors.append(f"image {image!r} must be an https URL on {list(IMAGE_HOSTS)} or *{IMAGE_HOST_SUFFIX}")
 
     _check_page_fields(data, errors)
+
+    tags = data.get("tags", [])
+    if not isinstance(tags, list) or len(tags) > 12:
+        errors.append("tags must be a list of at most 12 search tags")
+    elif any(not isinstance(tag, str) or len(tag) > 40
+             or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", tag) for tag in tags):
+        errors.append("tags must be lowercase alphanumeric slugs, up to 40 characters, with hyphens between words")
+    elif len(set(tags)) != len(tags):
+        errors.append("tags must be unique")
 
     platforms = data.get("platforms", [])
     if platforms is None:

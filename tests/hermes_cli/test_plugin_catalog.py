@@ -90,6 +90,19 @@ def test_screenshots_and_readme_are_parsed_and_readme_defaults_on(tmp_path):
     assert entries["paged"].to_dict()["screenshots"] == [shot] and entries["paged"].to_dict()["readme"] is True
 
 
+def test_cli_search_uses_catalog_tags_from_live_rows():
+    entries = pc.entries_from_live_payload({"entries": [
+        _entry("labelled", tags=["video-editor", "captions"]),
+        _entry("malformed", tags="video-editor"),
+        _entry("untagged"),
+    ]})
+    assert entries is not None
+    assert {entry.name for entry in entries} == {"labelled", "malformed", "untagged"}
+    for query in ("VIDEO EDIT", "video-editor", "captions"):
+        assert [e.name for e in pc.filter_entries(entries, query)] == ["labelled"]
+    assert pc.filter_entries(entries, "video captions") == []
+
+
 def test_invalid_entries_are_skipped_not_raised(tmp_path):
     (tmp_path / "a.yaml").write_text(yaml.safe_dump(_entry("ok", description="café")), encoding="utf-8-sig")
     (tmp_path / "b.yaml").write_text(yaml.safe_dump(_entry("short-sha", sha="abc123")))

@@ -4,10 +4,14 @@ it runs, so without this a webhook run posted its card to the route's delivery c
 ``/approve`` resolves a different session) and a non-streaming api_server chat parked on a
 ``pending_approval`` its client never sees; both hung for the full approval timeout (#100532)."""
 
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 import approval.gate as approval_mod
 from approval import context as approval_context
+from gateway.session_api_turn import api_execution
 
 SESSION = "test-unattended-presence"
 _REAL_HUMAN_DECISION = approval_mod._human_decision
@@ -68,3 +72,33 @@ def test_api_server_execute_code_asks_the_registered_run_bridge(unattended_sessi
     result = approval_mod.check_execute_code_guard("print(1)", "local")
     assert cards == ["execute_code"]
     assert result["approved"] is (answer == "once")
+
+
+@pytest.fixture
+def api_session_turn(unattended_session):
+    # A session-authority api_server turn: the TurnRunner registers a notifier on every turn (#166970).
+    unattended_session("api_server")
+    approval_mod.register_gateway_notify(SESSION, lambda data: None)
+    tokens = []
+
+    def start(observers=(), capabilities=()):
+        live = SimpleNamespace(event_stream=SimpleNamespace(lock=threading.Lock(), observers=set(observers)),
+                               subscribers={"viewer": SimpleNamespace(capabilities=set(capabilities))})
+        tokens.append(api_execution.set({"live": live}))
+    yield start
+    for token in reversed(tokens):
+        api_execution.reset(token)
+
+
+@pytest.mark.parametrize("unattended_mode", ["deny", "approve"])
+def test_api_server_session_turn_nobody_answers_resolves_from_unattended_mode(
+        api_session_turn, monkeypatch, unattended_mode):
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: unattended_mode)
+    api_session_turn()  # non-streaming /v1/chat/completions: no run/stream observer, no approving viewer
+    assert approval_mod.check_execute_code_guard("print(1)", "local")["approved"] is (unattended_mode == "approve")
+
+
+@pytest.mark.parametrize("answerer", [{"observers": [print]}, {"capabilities": ["session:approve"]}])
+def test_api_server_session_turn_with_an_answering_client_keeps_the_card(api_session_turn, answerer):
+    api_session_turn(**answerer)
+    assert approval_mod._presence()[3] is True

@@ -429,6 +429,23 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
+  'a prerelease of the release that brought a needed capability counts as older',
+  async () => {
+    const dir = makeRepo()
+
+    assert.equal(await repoStatus(dir, gitReporting('2.31.0-rc0')), null)
+    assert.ok(await repoStatus(dir, gitReporting('2.32.0.rc1')))
+
+    git(dir, 'config', 'remote.origin.promisor', 'true')
+
+    assert.equal(await repoStatus(dir, gitReporting('2.45.1-rc0')), null)
+    assert.equal(await repoStatus(dir, gitReporting('2.44.1.rc1')), null)
+    assert.ok(await repoStatus(dir, gitReporting('2.44.1-1.fc40')))
+    assert.ok(await repoStatus(dir, gitReporting('2.46.0-rc0')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
   'a git that cannot turn lazy fetching off refuses a partial clone before discovery reads its index',
   async () => {
     const dir = makeRepo()

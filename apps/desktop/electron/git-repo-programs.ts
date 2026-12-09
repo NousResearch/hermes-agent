@@ -45,11 +45,13 @@ const MAX_CONFIG_OUTPUT = 1024 * 1024
 const BYTE_LOCALE = { LANG: 'C', LC_ALL: 'C' }
 const LOSSY = '\uFFFD'
 // GIT_CONFIG_COUNT (the pins) is read from 2.31; older git ignores it and would run unpinned.
-const MIN_GIT: Version = [2, 31, 0]
+const MIN_GIT: Version = [2, 31, 0, 1]
 // GIT_NO_LAZY_FETCH: 2.45.1, backported to these maintenance lines.
 const NO_LAZY_FETCH_BACKPORTS: Record<number, number> = { 39: 4, 40: 2, 41: 1, 42: 2, 43: 4, 44: 1 }
 
-type Version = [number, number, number]
+// [major, minor, patch, 1 for a release / 0 for a prerelease]: `2.45.1-rc0` sorts below `2.45.1`,
+// so a release candidate never passes the floor it precedes.
+type Version = [number, number, number, number]
 type Probe = (args: string[], timeoutMs: number) => Promise<{ code: number; stdout: string } | null>
 
 interface Scan {
@@ -65,7 +67,7 @@ interface Scan {
 const versions = new Map<string, Promise<Version | null>>()
 
 function atLeast(version: Version, floor: Version): boolean {
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     if (version[i] !== floor[i]) {
       return version[i] > floor[i]
     }
@@ -74,8 +76,11 @@ function atLeast(version: Version, floor: Version): boolean {
   return true
 }
 
-function honoursNoLazyFetch([major, minor, patch]: Version): boolean {
-  return atLeast([major, minor, patch], [2, 45, 1]) || (major === 2 && patch >= (NO_LAZY_FETCH_BACKPORTS[minor] ?? Infinity))
+function honoursNoLazyFetch(version: Version): boolean {
+  const [major, minor] = version
+  const backport = NO_LAZY_FETCH_BACKPORTS[minor]
+
+  return atLeast(version, [2, 45, 1, 1]) || (major === 2 && backport !== undefined && atLeast(version, [2, minor, backport, 1]))
 }
 
 // `git --version` of *gitBin*, once per binary. Null when it cannot be read.
@@ -85,7 +90,8 @@ function gitVersion(gitBin: string, env: NodeJS.ProcessEnv): Promise<Version | n
   if (!pending) {
     pending = execGit(gitBin, ['--version'], { env, timeoutMs: 5000 }).then(
       ({ code, stdout }) => {
-        const match = code === 0 ? /^git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(stdout) : null
+        // Upstream tags prereleases `2.45.0.rc1` / `2.45.0-rc1`; distro suffixes (`-1.fc40`) are releases.
+        const match = code === 0 ? /^git version (\d+)\.(\d+)(?:\.(\d+))?([.-]rc)?/i.exec(stdout) : null
 
         if (!match) {
           versions.delete(gitBin)
@@ -93,7 +99,7 @@ function gitVersion(gitBin: string, env: NodeJS.ProcessEnv): Promise<Version | n
           return null
         }
 
-        return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)] as Version
+        return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0), match[4] ? 0 : 1] as Version
       },
       () => {
         versions.delete(gitBin)

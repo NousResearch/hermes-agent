@@ -560,6 +560,20 @@ The first time you message a busy agent on any platform, Hermes appends a one-li
 
 If you find the busy acknowledgment noisy, set `display.busy_ack_enabled: false`. Input handling is unchanged; only the confirmation message is hidden.
 
+### Group busy-acks whispered to the sender (Telegram, opt-in)
+
+In a group, a busy acknowledgment is normally posted for everyone to see. With Bot API ephemeral messages enabled, Hermes sends the ack so that **only the sender sees it** — the rest of the group never gets a "still working" notice for someone else's message:
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        ephemeral_messages: true   # default false
+```
+
+Off by default. Applies to text busy-acks in groups and forum topics; direct messages are already private, and other platforms ignore the setting. The whisper is deliberately failure-closed: if Telegram rejects it (old bot, unsupported chat), the ack is dropped rather than re-sent as a normal message, so it can never leak group-wide.
+
 ## Clarify Questions (Multi-Select)
 
 When the agent uses the `clarify` tool to ask you a question, the gateway renders the choices as a numbered prompt (or native buttons on platforms that support them). Clarify supports **multi-select** questions too — the agent can let you pick several options at once:

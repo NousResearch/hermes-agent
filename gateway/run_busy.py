@@ -751,7 +751,8 @@ class GatewayBusySessionMixin:
             return reply_anchor if event.source.chat_type == "dm" else None
         return None if getattr(event, "internal", False) else event.message_id
 
-    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False) -> None:
+    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False,
+                               extra_metadata: Optional[dict[str, Any]] = None) -> None:
         """Send a busy-path reply anchored to the event (thread metadata included). Never to a bot:
         an ack, redirect or drain notice is a new inbound message for its turn loop (#137027)."""
         from gateway.bot_peer_notices import automatic_notices_allowed
@@ -759,10 +760,13 @@ class GatewayBusySessionMixin:
             logger.debug("Busy-path notice suppressed for bot-authored message in %s", event.source.chat_id)
             return
         reply_anchor = self._reply_anchor_for_event(event)
+        metadata = self._thread_metadata_for_source(event.source, reply_anchor)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if extra_metadata:
+            metadata = {**(metadata or {}), **extra_metadata}
         await adapter._send_with_retry(
             chat_id=event.source.chat_id, content=content,
             reply_to=reply_anchor if plain_anchor else self._busy_reply_to(event, reply_anchor),
-            metadata=self._thread_metadata_for_source(event.source, reply_anchor),
+            metadata=metadata,
         )
 
     async def _send_busy_drain_notice(self, event: MessageEvent, session_key: str, effective_mode: str) -> None:
@@ -1065,7 +1069,16 @@ class GatewayBusySessionMixin:
 
     async def _send_busy_ack_reply(self, event: MessageEvent, adapter, message: str) -> None:
         try:
-            await self._send_busy_reply(event, adapter, message)
+            source = event.source
+            # Telegram group busy-acks can be whispered to the sender (Bot API ephemeral messages)
+            # when telegram.extra.ephemeral_messages is on. DMs are already private, and other
+            # platforms ignore the key. A rejected whisper is NOT re-sent as a normal message:
+            # the ack is a courtesy, and a group-wide leak is worse than a missing notice.
+            extra = None
+            if (source.platform == Platform.TELEGRAM and event.message_type == MessageType.TEXT
+                    and source.user_id and source.chat_type not in (None, "dm", "private")):
+                extra = {"ephemeral_for": str(source.user_id)}
+            await self._send_busy_reply(event, adapter, message, extra_metadata=extra)
         except Exception as e:
             logger.debug("Failed to send busy-ack: %s", e)
 

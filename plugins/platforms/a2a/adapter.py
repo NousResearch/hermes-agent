@@ -169,6 +169,10 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             self._error(403, None, protocol.ERR_UNAUTHORIZED,
                         "Host must be a loopback name or the A2A_PUBLIC_URL host (no A2A token configured)")
             return False
+        if adapter._security_context.localhost_only() and (
+                refusal := security.other_user_refusal(self.client_address, self.server.server_address)):
+            self._error(403, None, protocol.ERR_UNAUTHORIZED, refusal)
+            return False
         return True
 
     def log_message(self, format, *args):

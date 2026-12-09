@@ -420,7 +420,19 @@
 
 .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
   flex: 0 1 auto;
+  /* Its caption and one row stay whole when the Agents share presses on a short column. */
+  min-height: calc(
+    var(--portal-sidebar-label-top) + var(--portal-sidebar-label-line) + var(--portal-sidebar-label-bottom) +
+      var(--portal-sidebar-pin-row)
+  );
   max-height: 45%;
+}
+
+/* Under an open Group chats, Pinned stops at 30%: Pinned 30% + Agents 40% (below) leave Group chats
+   the other 30% (12rem at most). At 45% the Agents floor left them a caption and a sliver. */
+.portal-sidebar
+  [data-slot='pinned-section'][data-open='true']:has(+ [data-slot='group-chats-section'][data-open='true']) {
+  max-height: 30%;
 }
 
 /* An empty Pinned (HADESK-132): the section stands down, but its drop target stays mounted — out of
@@ -454,7 +466,10 @@
 
 .portal-sidebar [data-slot='agent-section'][data-open='true'] {
   flex: 1 1 0%;
-  min-height: 6rem;
+  /* Agents is the working list, so Pinned (up to 45%) and Group chats (up to 12rem) cannot squeeze it
+     to the old 6rem floor: it keeps two-fifths of the column, and those two scroll inside what is
+     left. The 6rem floor still holds on a column too short for a share. */
+  min-height: max(6rem, 40%);
 }
 
 /* A chat held over Pinned (session-pin-drag.ts): the section wears the focus ring, inset so the

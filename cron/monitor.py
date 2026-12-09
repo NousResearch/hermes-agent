@@ -2,10 +2,12 @@
 
 A monitor job attaches a cheap source (``monitor_script`` / ``monitor_url``) to an LLM cron job.
 Each tick runs the source FIRST and hashes its EXACT output bytes (no timestamp/whitespace
-normalization — scripts must emit stable output) against the hash from the last agent-triggering
-tick: unchanged → agent run suppressed (silent ``no_change`` run); changed/first run → a "MONITOR
-CHANGE DETECTED" block (capped unified diff + new output) is injected into the prompt; source
-failure → an ERROR, never a change, and the stored hash is left untouched. State:
+normalization — scripts must emit stable output) against the last stored baseline hash (set by an
+agent-triggering or empty tick): unchanged → agent run suppressed (silent ``no_change`` run);
+changed/first run → a "MONITOR CHANGE DETECTED" block (capped unified diff + new output) is
+injected into the prompt; empty ``monitor_script`` output (a watchdog's "all clear") → stored as the
+new baseline without waking the agent (silent run), so a first all-clear or a recovery costs no
+session; source failure → an ERROR, never a change, and the stored hash is left untouched. State:
 ``job["monitor_state"]`` in jobs.json (hash + last_changed_at) and
 ``OUTPUT_DIR/<job_id>/monitor_last_output.txt`` (for the diff).
 """
@@ -40,6 +42,7 @@ class MonitorOutcome:
     first_run: bool = False
     context_block: Optional[str] = None
     error: Optional[str] = None
+    empty: bool = False
 
 
 def hash_monitor_output(output: str) -> str:
@@ -157,6 +160,7 @@ def check_monitor(job: dict) -> MonitorOutcome:
 
     On change (or first run) the new hash + snapshot are persisted BEFORE the agent runs — detection
     time is the state boundary, so a failed agent run doesn't re-alert on the same content forever.
+    Empty ``monitor_script`` output is persisted as the baseline and returned as ``empty`` (no agent).
     On failure nothing is persisted.
     """
     job_id = str(job.get("id") or "")
@@ -172,7 +176,15 @@ def check_monitor(job: dict) -> MonitorOutcome:
         return MonitorOutcome(ok=True, changed=False)
 
     first_run = last_hash is None
+    # Read before the empty-baseline save below overwrites the snapshot, so a fail-open wake still diffs.
     old_output = "" if first_run else _read_last_output(job_id)
+    # Empty script stdout is a watchdog's all-clear: record it as the baseline (so a later warning
+    # diffs against it) without waking the agent. Script-only: a monitor_url's empty 200 body has no
+    # separate failure channel. If the baseline cannot be saved, fail open into the change path —
+    # otherwise warning A → empty (unsaved) → warning A would read as unchanged and stay silent.
+    if not output.strip() and _field(job, "monitor_script") and _persist_monitor_state(
+            job_id, new_hash, output):
+        return MonitorOutcome(ok=True, changed=False, first_run=first_run, empty=True)
 
     shown_output = output
     if len(shown_output) > MAX_OUTPUT_CHARS:
@@ -197,12 +209,13 @@ def check_monitor(job: dict) -> MonitorOutcome:
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
 
 
-def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:
+def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> bool:
+    """Persist the snapshot + hash. True only when the job record was actually updated."""
     from cron.jobs import _hermes_now, update_job
 
     _write_last_output(job_id, output)
     try:
-        update_job(
+        return update_job(
             job_id,
             {
                 "monitor_state": {
@@ -210,6 +223,7 @@ def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:
                     "last_changed_at": _hermes_now().isoformat(),
                 }
             },
-        )
+        ) is not None
     except Exception as exc:
         logger.warning("Monitor: failed to persist state for %r: %s", job_id, exc)
+        return False

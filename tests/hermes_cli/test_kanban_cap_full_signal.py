@@ -7,6 +7,7 @@ with no reason attached. These tests pin the reason onto the result.
 """
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -183,7 +184,7 @@ def test_is_slot_wait_only_mixed_boards():
 # A real fault must never be downgraded to "waiting for a slot".
 # ---------------------------------------------------------------------------
 
-_REAL_FAULT_FLAGS = [
+_FAULT_CASES = [
     ("respawn_guarded", {"respawn_guarded": [("t1", "active_pr")]}),
     ("rate_limited", {"rate_limited": ["t1"]}),
     ("skipped_locked", {"skipped_locked": True}),
@@ -192,10 +193,16 @@ _REAL_FAULT_FLAGS = [
     ("auto_blocked", {"auto_blocked": ["t1"]}),
     ("stale", {"stale": ["t1"]}),
     ("timed_out", {"timed_out": ["t1"]}),
+    ("reconciled_orphans", {"reconciled_orphans": ["t1"]}),
 ]
 
 
-@pytest.mark.parametrize("flag,_kwargs", _REAL_FAULT_FLAGS)
+def test_fault_cases_match_the_module_flag_tuple():
+    """The cases above and ``kbd._REAL_FAULT_FLAGS`` must name the same flags."""
+    assert {name for name, _ in _FAULT_CASES} == set(kbd._REAL_FAULT_FLAGS)
+
+
+@pytest.mark.parametrize("flag,_kwargs", _FAULT_CASES)
 def test_is_slot_wait_only_false_for_fault_on_same_result(flag, _kwargs):
     """slot_wait + a real fault flag on ONE result => still a fault (False)."""
     res = kbd.DispatchResult(slot_wait="max_in_progress:3/running:3", **_kwargs)
@@ -230,6 +237,87 @@ def test_describe_suppression_counts_reconciled_orphans():
     line = kbd.describe_suppression([res])
     assert "reconciled_orphans=2" in line
     assert "waiting_for_slot=max_in_progress:3/running:3" in line
+
+
+def test_reaped_ghost_on_a_full_cap_tick_is_never_slot_wait_only():
+    """The production interleaving: a ghost is reaped on the tick the cap is full.
+
+    ``reconcile_orphaned_running`` runs before the spawn budget is evaluated, so
+    one ``DispatchResult`` can carry both ``reconciled_orphans`` and
+    ``slot_wait``. Such a tick must stay on the fault path — the fault flag
+    wins, and the board is never reported as merely waiting. The warning fires
+    (rather than being suppressed) and the reason names both conditions.
+    """
+    res = kbd.DispatchResult(
+        slot_wait="max_in_progress:3/running:3",
+        reconciled_orphans=["ghost-1"],
+    )
+    assert kbd.is_slot_wait_only([res]) is False
+    line = kbd.describe_suppression([res])
+    assert "reconciled_orphans=1" in line
+    assert "waiting_for_slot=" in line
+
+
+def test_real_fault_flags_all_exist_on_dispatch_result():
+    """``_REAL_FAULT_FLAGS`` is data, so nothing type-checks it.
+
+    A typo (or a renamed field) would silently stop disqualifying the tick and
+    absorb a real fault into the wait bucket. Pin the contract.
+    """
+    res = kbd.DispatchResult()
+    missing = [f for f in kbd._REAL_FAULT_FLAGS if not hasattr(res, f)]
+    assert not missing, f"_REAL_FAULT_FLAGS names fields DispatchResult lacks: {missing}"
+
+
+# Fields that legitimately do NOT disqualify a slot wait. Anything on
+# ``DispatchResult`` must appear either here or in
+# ``kbd._REAL_FAULT_FLAGS`` — see the partition test below.
+#
+# Why these do not disqualify:
+#   * ``skipped_nonspawnable`` / ``skipped_per_profile_capped``,
+#     ``reclaimed`` / ``promoted`` / ``reaped_terminal_workers`` are filled
+#     before the cap checks, so they really can share a result with
+#     ``slot_wait``. None of them is a failure: the first is the documented
+#     control-plane steady state, the second a per-profile cap ("busy, not
+#     broken" — see kanban.max_in_progress_per_profile), and the rest are
+#     normal maintenance and progress.
+#   * ``memory_pressure`` is evaluated after both cap branches, each of which
+#     returns immediately, so it cannot share a result with ``slot_wait``.
+#   * ``spawned`` is only non-empty when the tick did spawn, in which case
+#     ``is_slot_wait_only`` already returned False before looking at
+#     ``slot_wait``.
+_NOT_A_FAULT = {
+    "reclaimed",
+    "promoted",
+    "reaped_terminal_workers",
+    "spawned",
+    "auto_assigned_default",
+    "skipped_nonspawnable",
+    "skipped_per_profile_capped",
+    "memory_pressure",
+    "slot_wait",
+}
+
+
+def test_every_dispatch_result_field_is_classified():
+    """A new ``DispatchResult`` field must be classified, not silently absorbed.
+
+    ``is_slot_wait_only`` classifies by absence-of-fault, so a fault field that
+    is added to ``DispatchResult`` but forgotten in ``_REAL_FAULT_FLAGS`` would
+    be quietly treated as a pure slot wait. This partition makes that omission
+    a test failure instead of a production blind spot.
+    """
+    all_fields = {f.name for f in dataclasses.fields(kbd.DispatchResult)}
+    unclassified = all_fields - set(kbd._REAL_FAULT_FLAGS) - _NOT_A_FAULT
+    assert not unclassified, (
+        "DispatchResult fields not classified as fault or non-fault: "
+        f"{sorted(unclassified)}. Add each to kbd._REAL_FAULT_FLAGS (if it must "
+        "disqualify a slot wait) or to _NOT_A_FAULT in this test."
+    )
+    # The whitelist must not rot either: a renamed or removed field would
+    # otherwise sit here forever looking meaningful.
+    stale = _NOT_A_FAULT - all_fields
+    assert not stale, f"_NOT_A_FAULT names fields DispatchResult lacks: {sorted(stale)}"
 
 
 # ---------------------------------------------------------------------------

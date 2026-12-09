@@ -1,0 +1,19 @@
+name: ioconnex-agent-trust
+title: IOConnex Agent Trust
+repo: https://github.com/Anon2052/ioconnex-hermes-plugins
+sha: 2fa580f2073d53440a978baf4d69cb620cdb1b74
+subdir: ioconnex-agent-trust
+description: "Signed agent credentials, per-transaction consent records, on-chain address binding, and reputation evidence through IOConnex's hosted MCP server. Agent Plugins v1 package (plugin.json + mcp.json + one workflow skill), configuration only. Disclosure — every tool call goes to IOConnex's hosted server (trust.ioconnex.dev); credentials, consent records, address bindings, and outcome reports users create are stored by that service so other parties can verify them, and the tool set is served by that server at runtime, not covered by the pinned sha. Agent Trust produces verification evidence (signed attestations anyone can check); it does not certify that any agent is trustworthy. No account or API key: credential verification, spending, challenge, and reputation lookups are free, paid writes get 10 free calls per IP per month, then cost under $0.10 USDC via x402 (Base, Solana, Arbitrum, Polygon) — the live price is always in the server's 402 challenge, and paying requires an x402-capable wallet Hermes does not provide. The package marks the server untrusted, so Hermes asks before write tools (issuing credentials, capturing consent, binding or revoking addresses, reporting outcomes) and refuses them in unattended runs."
+maintainer: Anon2052
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Anon2052/ioconnex-hermes-plugins/tree/main/ioconnex-agent-trust#readme
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

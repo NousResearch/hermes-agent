@@ -231,6 +231,7 @@ _CATALOG_LOCK = threading.Lock()
 _CATALOG_CACHE: dict[tuple, "_CatalogCacheEntry"] = {}
 _CATALOG_INFLIGHT: set[tuple] = set()
 _skills_changed_epoch = 0
+_catalog_cache_gen = 0
 
 
 @dataclass(frozen=True)
@@ -242,6 +243,7 @@ class _CatalogCacheEntry:
     reload_gen: int
     skills_epoch: int
     built_at: float
+    degraded: bool = False
 
 
 @dataclass(frozen=True)
@@ -263,8 +265,10 @@ def note_skills_changed() -> None:
 
 def clear_command_catalog_cache() -> None:
     """Drop cached command catalogs (test isolation)."""
+    global _catalog_cache_gen
     with _CATALOG_LOCK:
         _CATALOG_CACHE.clear()
+        _catalog_cache_gen += 1
 
 
 def _stat_stamp(path: Path) -> tuple[int, int, int] | None:
@@ -338,12 +342,16 @@ def _catalog_scope_state(load_cfg, module_loader) -> _CatalogScopeState:
     )
 
 
+def _copy_command_meta(meta: dict) -> dict:
+    return {k: list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v for k, v in meta.items()}
+
+
 def _copy_catalog(payload: dict) -> dict:
     return {
         "pairs": [row[:] for row in payload["pairs"]],
         "sub": {k: v[:] for k, v in payload["sub"].items()},
         "canon": dict(payload["canon"]),
-        "commands": {k: dict(v) for k, v in payload["commands"].items()},
+        "commands": {k: _copy_command_meta(v) for k, v in payload["commands"].items()},
         "categories": [{"name": c["name"], "pairs": [row[:] for row in c["pairs"]]} for c in payload["categories"]],
         "skills": {k: dict(v) for k, v in payload["skills"].items()},
         "skill_count": payload["skill_count"],
@@ -364,12 +372,16 @@ def _lookup_catalog_entry(scope_key: tuple) -> _CatalogCacheEntry | None:
         return entry
 
 
+def _store_catalog_entry_locked(scope_key: tuple, entry: _CatalogCacheEntry) -> None:
+    _CATALOG_CACHE.pop(scope_key, None)
+    _CATALOG_CACHE[scope_key] = entry
+    while len(_CATALOG_CACHE) > _MAX_CATALOG_SCOPES:
+        _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)), None)
+
+
 def _store_catalog_entry(scope_key: tuple, entry: _CatalogCacheEntry) -> None:
     with _CATALOG_LOCK:
-        _CATALOG_CACHE.pop(scope_key, None)
-        _CATALOG_CACHE[scope_key] = entry
-        while len(_CATALOG_CACHE) > _MAX_CATALOG_SCOPES:
-            _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)), None)
+        _store_catalog_entry_locked(scope_key, entry)
 
 
 def _build_command_catalog(load_cfg, module_loader) -> tuple[dict, bool]:
@@ -412,11 +424,13 @@ def _build_command_catalog(load_cfg, module_loader) -> tuple[dict, bool]:
     return payload, loader_failed
 
 
-def _make_catalog_entry(payload: dict, before: _CatalogScopeState, after: _CatalogScopeState) -> _CatalogCacheEntry:
+def _make_catalog_entry(
+    payload: dict, before: _CatalogScopeState, after: _CatalogScopeState, *, degraded: bool = False,
+) -> _CatalogCacheEntry:
     return _CatalogCacheEntry(
         payload=payload, plugin_tag=after.plugin_tag, config_stamp=before.config_stamp,
         skill_sig=after.skill_sig, reload_gen=before.reload_gen,
-        skills_epoch=before.skills_epoch, built_at=time.monotonic(),
+        skills_epoch=before.skills_epoch, built_at=time.monotonic(), degraded=degraded,
     )
 
 
@@ -426,6 +440,7 @@ def _schedule_catalog_refresh(scope_key: tuple, stale_payload: dict, load_cfg, m
         if scope_key in _CATALOG_INFLIGHT:
             return
         _CATALOG_INFLIGHT.add(scope_key)
+        cache_gen = _catalog_cache_gen
     from agent.memory_provider import spawn_context_thread
 
     def _refresh() -> None:
@@ -433,10 +448,12 @@ def _schedule_catalog_refresh(scope_key: tuple, stale_payload: dict, load_cfg, m
         try:
             before = _catalog_scope_state(load_cfg, module_loader)
             payload, loader_failed = _build_command_catalog(load_cfg, module_loader)
-            if not loader_failed:
-                after = _catalog_scope_state(load_cfg, module_loader)
-                _store_catalog_entry(scope_key, _make_catalog_entry(payload, before, after))
-                notify = payload != stale_payload
+            after = _catalog_scope_state(load_cfg, module_loader)
+            entry = _make_catalog_entry(payload, before, after, degraded=loader_failed)
+            with _CATALOG_LOCK:
+                if cache_gen == _catalog_cache_gen:
+                    _store_catalog_entry_locked(scope_key, entry)
+                    notify = payload != stale_payload
         except Exception:  # health: allow BLE001 -- background refresh must never crash the daemon or clobber cached data
             logger.debug("background command_catalog refresh failed", exc_info=True)
         finally:
@@ -468,10 +485,12 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None, on_r
     lists the launch profile's quick/plugin commands. A scope that cannot bind (unknown profile)
     raises out of here — the caller maps it to 4064 like ``complete.slash`` (#124651).
 
-    Previously built scopes are served stale-while-revalidate: a cached palette returns immediately
-    while any stale scope rescans in a context-bound background thread and invokes ``on_refresh``
-    if the rebuilt palette changed. Explicit reloads (``reload_skills`` / ``reload-plugins``) bypass
-    the stale entry so callers see the fresh state immediately."""
+    Previously built scopes with an ``on_refresh`` callback are served stale-while-revalidate: a
+    cached palette returns immediately while any stale or degraded scope rescans in a context-bound
+    background thread and invokes ``on_refresh`` if the rebuilt palette changed. Callers without
+    ``on_refresh`` rebuild stale/degraded entries synchronously so they never receive an unnotified
+    stale palette. Explicit reloads (``reload_skills`` / ``reload-plugins``) bypass stale entries
+    immediately."""
     if load_cfg is None:
         from hermes_cli.config import load_config_readonly
         load_cfg = load_config_readonly
@@ -480,18 +499,21 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None, on_r
         entry = _lookup_catalog_entry(state.scope_key) if state.scope_key is not None else None
         if entry is not None and entry.reload_gen == state.reload_gen and entry.plugin_tag == state.plugin_tag:
             stale = (
-                (time.monotonic() - entry.built_at) >= _CATALOG_REVALIDATE_FLOOR_S
+                entry.degraded
+                or (time.monotonic() - entry.built_at) >= _CATALOG_REVALIDATE_FLOOR_S
                 or entry.config_stamp != state.config_stamp
                 or entry.skills_epoch != state.skills_epoch
                 or entry.skill_sig != state.skill_sig
             )
-            if stale and state.scope_key is not None:
+            if not stale:
+                return _copy_catalog(entry.payload)
+            if on_refresh is not None and state.scope_key is not None:
                 _schedule_catalog_refresh(state.scope_key, entry.payload, load_cfg, module_loader, on_refresh)
-            return _copy_catalog(entry.payload)
+                return _copy_catalog(entry.payload)
         payload, loader_failed = _build_command_catalog(load_cfg, module_loader)
-        if not loader_failed and state.scope_key is not None:
+        if state.scope_key is not None:
             _store_catalog_entry(state.scope_key, _make_catalog_entry(
-                payload, state, _catalog_scope_state(load_cfg, module_loader)))
+                payload, state, _catalog_scope_state(load_cfg, module_loader), degraded=loader_failed))
         return _copy_catalog(payload)
 
 

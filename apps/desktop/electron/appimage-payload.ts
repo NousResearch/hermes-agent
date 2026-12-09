@@ -11,10 +11,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { packagedReleaseChannel } from './app-version'
 import { mountTypeFor, payloadCopyKey } from './appimage-payload-shared.mjs'
 import { removeBundleCliLinks } from './cli-provision'
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
 import { ownAppImage } from './relaunch-target'
+import { bundleStampVersion, readPayloadInstallStamp } from './stable-bundle-guard'
 
 export { mountTypeFor, payloadCopyKey }
 
@@ -35,6 +37,20 @@ export interface PayloadCopyPlan {
   /** <XDG data>/hermes/bundles, one directory per build. */
   root: string
   key: string
+  /** Optional stamp metadata recorded in complete.json for upgrade/downgrade inspection. */
+  version?: string | null
+  channel?: string | null
+}
+
+export interface CompletedAppImageBuild {
+  key: string
+  dir: string
+  payloadDir: string
+  version: string | null
+  appImagePath: string | null
+  channel: string | null
+  stamp: Readonly<InstallStamp> | null
+  lastUsedMs: number
 }
 
 export interface PayloadCopyHost {
@@ -97,11 +113,16 @@ export function payloadCopyPlan(
     return null
   }
 
+  const version = bundleStampVersion(host.stamp)
+  const channel = packagedReleaseChannel(host.stamp)
+
   return {
     appimage: host.env.APPIMAGE!,
     source: path.join(host.resourcesPath, PAYLOAD_DIR),
     root: payloadCopiesRoot(host.env, host.home),
-    key
+    key,
+    ...(version ? { version } : {}),
+    ...(channel ? { channel } : {})
   }
 }
 
@@ -251,6 +272,65 @@ async function lastUsed(build: string): Promise<number> {
   return (await fs.promises.stat(path.join(build, MARKER)).catch(() => null))?.mtimeMs ?? 0
 }
 
+/** List every completed AppImage payload copy under `<XDG data>/hermes/bundles`. */
+export async function listCompletedAppImageBuilds(root: string): Promise<CompletedAppImageBuild[]> {
+  let entries: fs.Dirent[]
+
+  try {
+    entries = await fs.promises.readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+
+  const builds: CompletedAppImageBuild[] = []
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(PARTIAL_PREFIX)) {
+      continue
+    }
+
+    const dir = path.join(root, entry.name)
+    const markerPath = path.join(dir, MARKER)
+
+    let marker: Record<string, unknown> | null = null
+
+    try {
+      marker = JSON.parse(await fs.promises.readFile(markerPath, 'utf8')) as Record<string, unknown>
+    } catch {
+      continue
+    }
+
+    if (marker?.key !== entry.name) {
+      continue
+    }
+
+    const payloadDir = path.join(dir, PAYLOAD_DIR)
+    const stamp = readPayloadInstallStamp(payloadDir)
+    const version =
+      (typeof marker.version === 'string' && marker.version.trim()) || bundleStampVersion(stamp) || null
+    const appImagePath =
+      typeof marker.appImagePath === 'string' && marker.appImagePath.trim() ? marker.appImagePath.trim() : null
+    const channel =
+      (typeof marker.channel === 'string' && marker.channel.trim()) ||
+      (stamp ? packagedReleaseChannel(stamp) : null)
+
+    builds.push({
+      key: entry.name,
+      dir,
+      payloadDir,
+      version,
+      appImagePath,
+      channel,
+      stamp,
+      lastUsedMs: await lastUsed(dir)
+    })
+  }
+
+  builds.sort((a, b) => b.lastUsedMs - a.lastUsedMs)
+
+  return builds
+}
+
 const openFd = promisify(fs.open)
 const heldCopies = new Map<string, number>()
 
@@ -375,7 +455,15 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
     throw new Error(`the copy differs from the payload: ${JSON.stringify({ expected, copied })}`)
   }
 
-  await fs.promises.writeFile(path.join(partial, MARKER), `${JSON.stringify({ key, ...expected }, null, 2)}\n`)
+  const markerPayload = {
+    key,
+    ...expected,
+    ...(host.plan.version ? { version: host.plan.version } : {}),
+    ...(host.plan.appimage ? { appImagePath: host.plan.appimage } : {}),
+    ...(host.plan.channel ? { channel: host.plan.channel } : {})
+  }
+
+  await fs.promises.writeFile(path.join(partial, MARKER), `${JSON.stringify(markerPayload, null, 2)}\n`)
 
   try {
     await fs.promises.rename(partial, build)

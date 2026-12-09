@@ -2,12 +2,15 @@ import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import path from 'node:path'
 
+import { compareBundleVersions } from './mac-applications-guard'
 import { ephemeralMacBundleLocation } from './mac-bundle-location'
+import { bundleStampVersion, readPayloadInstallStamp } from './stable-bundle-guard'
 
 type ProvisionFs = Pick<
   typeof fs,
   'mkdirSync' | 'lstatSync' | 'readlinkSync' | 'statSync' | 'symlinkSync' | 'renameSync' | 'unlinkSync'
->
+> &
+  Partial<Pick<typeof fs, 'readFileSync'>>
 
 /** Remove only the absolute, same-name links this bundle's provisioner creates. */
 export function removeBundleCliLinks(payloadRoot: string, binDir: string): void {
@@ -51,11 +54,42 @@ function resolves(io: ProvisionFs, link: string): boolean {
   }
 }
 
-/** A live link into another build beside the source's own (<store>/<build>/agent-payload) is an older copy. */
-function supersededBuild(destination: string, source: string): boolean {
+/**
+ * A live link into another build beside the source's own (<store>/<build>/agent-payload) is superseded
+ * unless both builds carry comparable stamps proving `source` is strictly older (upgrade-only guard).
+ */
+function supersededBuild(
+  destination: string,
+  source: string,
+  io: ProvisionFs,
+  log: (message: string) => void
+): boolean {
   const build = (command: string): string => path.dirname(path.dirname(path.dirname(command)))
 
-  return build(destination) !== build(source) && path.dirname(build(destination)) === path.dirname(build(source))
+  if (build(destination) === build(source) || path.dirname(build(destination)) !== path.dirname(build(source))) {
+    return false
+  }
+
+  const readText = (file: string, encoding: BufferEncoding): string =>
+    (io.readFileSync ?? fs.readFileSync)(file, encoding)
+  const existingStamp = readPayloadInstallStamp(path.dirname(path.dirname(destination)), readText)
+  const sourceStamp = readPayloadInstallStamp(path.dirname(path.dirname(source)), readText)
+  const existingVer = bundleStampVersion(existingStamp)
+  const sourceVer = bundleStampVersion(sourceStamp)
+
+  if (existingVer && sourceVer) {
+    const cmp = compareBundleVersions(sourceVer, existingVer)
+
+    if (cmp !== null && cmp < 0) {
+      log(
+        `[payload] refusing to downgrade CLI link (${sourceVer} < installed ${existingVer}); keeping ${destination}`
+      )
+
+      return false
+    }
+  }
+
+  return true
 }
 
 /**
@@ -126,7 +160,7 @@ export function provisionCliLinks(
         path.basename(destination) !== name ||
         path.basename(bin) !== 'bin' ||
         path.basename(path.dirname(bin)) !== 'agent-payload' ||
-        (resolves(io, target) && !supersededBuild(destination, source))
+        (resolves(io, target) && !supersededBuild(destination, source, io, log))
       ) {
         continue
       }

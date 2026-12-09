@@ -51,8 +51,8 @@ function proxyToApi(req, res) {
   req.pipe(proxy, { end: true });
 }
 
-// Decoded so `%2e%2e%2f` and `%5c` (a separator on Windows) reach the containment
-// check in serveStatic; null for a malformed escape or a NUL byte.
+// Decoded before the containment check in serveStatic; null for a malformed
+// escape or a NUL byte.
 function requestPath(url) {
   try {
     const decoded = decodeURIComponent(url.split('?')[0]);
@@ -72,8 +72,7 @@ function serveStatic(req, res) {
   const base = path.resolve(DIST_DIR);
   let filePath = path.resolve(base, urlPath === '/' ? 'index.html' : '.' + urlPath);
 
-  // Refuse anything that escapes the dist dir: path.join collapses `..`, so a
-  // request like `/../../etc/passwd` would otherwise read arbitrary files.
+  // Serve only paths that resolve inside the dist dir.
   if (filePath !== base && !filePath.startsWith(base + path.sep)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     res.end('Forbidden');

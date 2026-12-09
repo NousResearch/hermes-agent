@@ -125,7 +125,7 @@ function proxyToApi(req, res) {
   req.pipe(proxy, { end: true });
 }
 
-// Decoded so `%2e%2e%2f` reaches the containment check; null for a bad escape or NUL.
+// Decoded before the containment check; null for a malformed escape or a NUL byte.
 function requestPath(url) {
   try {
     const decoded = decodeURIComponent(url.split('?')[0]);
@@ -138,7 +138,7 @@ function serveStatic(req, res) {
   if (urlPath === null) { res.writeHead(400); res.end('Bad request'); return; }
   const base = path.resolve(DIST_DIR);
   let filePath = path.resolve(base, urlPath === '/' ? 'index.html' : '.' + urlPath);
-  // Never serve anything outside the dist dir (`/../x` would otherwise walk out).
+  // Serve only paths that resolve inside the dist dir.
   if (filePath !== base && !filePath.startsWith(base + path.sep)) {
     res.writeHead(403); res.end('Forbidden'); return;
   }

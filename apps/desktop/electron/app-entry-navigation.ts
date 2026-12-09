@@ -1,13 +1,14 @@
 /**
- * In-window navigation scope for every BrowserWindow (`will-navigate`).
+ * In-window navigation scope for every BrowserWindow (`will-navigate`,
+ * `will-redirect`).
  *
  * Each window carries the `hermesDesktop` preload bridge, and the preload runs
  * again on whatever document the window navigates to. So a window may only
- * navigate to the app's own entry document: the dev server's origin in dev,
- * or the renderer's index.html when packaged. Query and hash are free (they
- * carry the window kind and the route); the document is not. Any other URL,
- * including some other local file, is refused here and handed to the
- * external-open route instead.
+ * navigate to the app's own entry document: an http(s) URL on the dev server's
+ * origin in dev, or the renderer's index.html when packaged. Query and hash
+ * are free (they carry the window kind and the route); the document is not.
+ * Any other URL, including some other local file, is refused here; only web
+ * and mail links continue to the system browser.
  */
 
 import path from 'node:path'
@@ -22,11 +23,17 @@ export interface AppEntry {
 
 interface NavigationEventLike {
   preventDefault(): void
+  /** Set on will-redirect; false for a subframe. */
+  isMainFrame?: boolean
 }
 
 interface NavigatingContents {
   on(event: 'will-navigate', listener: (event: NavigationEventLike, url: string) => void): unknown
+  on(event: 'will-redirect', listener: (event: NavigationEventLike, url: string) => void): unknown
 }
+
+const WEB_PROTOCOLS = new Set(['http:', 'https:'])
+const OUTSIDE_PROTOCOLS = new Set([...WEB_PROTOCOLS, 'mailto:'])
 
 function parseUrl(raw: string): URL | null {
   try {
@@ -67,7 +74,8 @@ export function isAppEntryUrl(url: string, entry: AppEntry): boolean {
   if (entry.devServer) {
     const base = parseUrl(entry.devServer)
 
-    return base !== null && base.origin !== 'null' && target.origin === base.origin
+    // blob: shares its creator's origin but is not the dev server's document.
+    return base !== null && WEB_PROTOCOLS.has(target.protocol) && target.origin === base.origin
   }
 
   if (target.protocol !== 'file:') {
@@ -80,9 +88,11 @@ export function isAppEntryUrl(url: string, entry: AppEntry): boolean {
 }
 
 /**
- * Keep `contents` on the app's entry document; every other navigation is
- * cancelled and passed to `openOutside`. `entry` is read per navigation so a
- * renderer repair that switches bundle copies is honoured.
+ * Keep `contents` on the app's entry document. Every other navigation, and
+ * every top-level redirect off it, is cancelled; only a cancelled web or mail
+ * link is passed on to `openOutside` (the system browser), as before. A local
+ * file or any other scheme is just dropped. `entry` is read per navigation so
+ * a renderer repair that switches bundle copies is honoured.
  */
 export function installAppEntryNavigationGuard(
   contents: NavigatingContents,
@@ -95,6 +105,17 @@ export function installAppEntryNavigationGuard(
     }
 
     event.preventDefault()
-    void openOutside(url)
+
+    if (OUTSIDE_PROTOCOLS.has(parseUrl(url)?.protocol ?? '')) {
+      void openOutside(url)
+    }
+  })
+
+  // A server redirect never passes through will-navigate. Subframe redirects
+  // belong to embeds and are not this window's document.
+  contents.on('will-redirect', (event, url) => {
+    if (event.isMainFrame !== false && !isAppEntryUrl(url, entry())) {
+      event.preventDefault()
+    }
   })
 }

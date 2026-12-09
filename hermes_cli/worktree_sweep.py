@@ -369,7 +369,7 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
     from hermes_cli.worktree_archive import snapshot_worktree
     from hermes_cli.worktree_ops import _git, _git_quiet, release_lsp_clients
     from hermes_cli.worktree_retention import removal_blocker
-    from hermes_cli._subprocess_compat import noninteractive_git_env
+    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
     started = time.time()
     arc = snapshot_worktree(repo_root, path, reason=reason, max_untracked_mb=max_untracked_mb)
     blocked = removal_blocker(path, skipped=arc.meta.get("skipped_untracked"), gitlinks=True)
@@ -393,9 +393,10 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
         heads = _fetch_remote_branch_heads(repo_root, timeout=10)
     else:
         heads = remote_heads_fn()
-    if _branch_published(repo_root, branch, heads):
+    env = noninteractive_repo_git_env(repo_root)  # `branch -D` runs the repository's configured hooks
+    if env is None or _branch_published(repo_root, branch, heads):
         return arc.ref, branch, True, None
-    _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+    _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env)
     return arc.ref, None, True, None
 
 

@@ -596,6 +596,10 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
 
 
 _FILTER_COMMAND_KEY = re.compile(r"^filter\..+\.(?:clean|smudge|process)$", re.IGNORECASE)
+# git 2.54+ runs ``hook.<name>.command`` for every event ``hook.<name>.event`` lists, whatever
+# core.hooksPath says. The event-level ``hook.<event>.enabled`` switch is void once a repository also
+# sets ``hook.<event>.command``, so each discovered name is disabled on its own.
+_HOOK_EVENT_KEY = re.compile(r"^hook\.(.+)\.event$", re.IGNORECASE)
 # ``includeIf`` is evaluated against the CURRENT checkout: ``onbranch:`` against the current branch,
 # ``gitdir:`` against the current git dir (``.git/worktrees/<name>`` during ``worktree add``), so
 # the spawned git can load an include this discovery's ``--includes`` skipped. Every include target
@@ -605,7 +609,7 @@ _INCLUDE_IF_KEY = re.compile(r"^includeif\..*\.path$", re.IGNORECASE)
 # Any include (conditional or not) inside an include target: discovery does not walk it twice.
 _INCLUDE_KEY = re.compile(r"^include(?:if\..*)?\.path$", re.IGNORECASE)
 # `git config --get-regexp` pattern for the keys discovery reads (filter commands and includes).
-_DISCOVERY_KEYS_REGEXP = r"^(filter\..*\.(clean|smudge|process)|include\.path|includeif\..*\.path)$"
+_DISCOVERY_KEYS_REGEXP = r"^(filter\..*\.(clean|smudge|process)|hook\..*\.event|include\.path|includeif\..*\.path)$"
 # Each include target costs one bounded spawn on every hardened git call; refuse past this many.
 _MAX_INCLUDE_TARGETS = 16
 # Each discovered key costs two env entries; a repo with tens of thousands of filters would make
@@ -701,7 +705,8 @@ def noninteractive_repo_git_env(
     The static environment can pin fixed config keys such as core.fsmonitor and
     core.hooksPath, but a repository chooses filter driver names through .gitattributes.
     Discover the effective filter command keys for this checkout and append empty command
-    overrides plus required=false to the already-isolated config block. Discovery is
+    overrides plus required=false to the already-isolated config block; every configured hook
+    name (``hook.<name>.event``) is disabled the same way. Discovery is
     bounded and fail-closed: if filter discovery cannot be trusted, callers skip the
     automatic git operation instead of running with only partial hardening.
     """
@@ -725,24 +730,29 @@ def noninteractive_repo_git_env(
 
     keys: list[str] = []
     required: list[str] = []
+    hooks: list[str] = []
     seen: set[str] = set()
     # Dedup on the exact key name git prints: section and variable lowercased, subsection case kept,
     # and ``[filter "Evil"]`` is a different driver from ``[filter "evil"]``.
     for raw in names:
         key = raw.strip()
-        if not key or key in seen or not _FILTER_COMMAND_KEY.fullmatch(key):
+        hook = _HOOK_EVENT_KEY.fullmatch(key)
+        if not key or key in seen or not (hook or _FILTER_COMMAND_KEY.fullmatch(key)):
             continue
         seen.add(key)
-        keys.append(key)
-        if len(keys) > _MAX_FILTER_KEYS:
+        if hook:
+            hooks.append(f"hook.{hook.group(1)}.enabled")
+        else:
+            keys.append(key)
+            required_key = key.rsplit(".", 1)[0] + ".required"
+            if required_key not in seen:
+                seen.add(required_key)
+                required.append(required_key)
+        if len(keys) + len(hooks) > _MAX_FILTER_KEYS:
             return None
-        required_key = key.rsplit(".", 1)[0] + ".required"
-        if required_key not in seen:
-            seen.add(required_key)
-            required.append(required_key)
 
     start = int(env["GIT_CONFIG_COUNT"])  # always set by noninteractive_git_env
-    overrides = [(key, "") for key in keys] + [(key, "false") for key in required]
+    overrides = [(key, "") for key in keys] + [(key, "false") for key in required + hooks]
     if keys:
         # With the filters emptied a stat refresh hashes raw bytes: `status` and `diff` must not write
         # it back to the index, or a file that only the clean filter changes reads clean to the user.

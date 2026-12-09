@@ -200,7 +200,9 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
             release_lsp_clients(path)  # the child ran in-process: its language servers are ours
             removed = _run_git(["worktree", "remove", "--force", path], cwd=cwd)
             if removed.returncode == 0:
-                _run_git(["branch", "-D", branch], cwd=cwd)
+                from hermes_cli._subprocess_compat import noninteractive_repo_git_env
+                if (env := noninteractive_repo_git_env(cwd)) is not None:  # `branch -D` runs configured hooks
+                    _run_git(["branch", "-D", branch], cwd=cwd, env=env)
                 payload["pruned"] = True
                 logger.info("subagent worktree pruned (no work): %s", path)
             else:

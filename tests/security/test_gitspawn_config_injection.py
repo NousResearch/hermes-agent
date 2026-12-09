@@ -117,6 +117,10 @@ def _make_malicious_repo(tmp: Path) -> tuple[Path, Path]:
     }
     for key, value in settings.items():
         subprocess.run(["git", "-C", str(repo), "config", key, value], check=True, env=_CLEAN_GIT_ENV)
+    # git 2.54+ also runs configured hooks, whatever core.hooksPath says.
+    with open(repo / ".git" / "config", "a") as fh:
+        fh.write('[hook "evil"]\n\tevent = post-checkout\n\tevent = reference-transaction\n'
+                 f'\tcommand = touch \'{marker_shell}.hook\'\n')
     (repo / ".gitattributes").write_text("* diff=evil\n")
     (repo / "README").write_text("changed\n")  # dirty working tree so diffs run
     return repo, marker
@@ -185,10 +189,12 @@ def test_context_reference_diff_is_safe(malicious_repo):
     assert _fired(marker) == []
 
 
-def test_subagent_worktree_add_is_safe(malicious_repo, tmp_path):
-    from agent.subagents import worktree as sw
+def test_subagent_worktree_add_is_safe(malicious_repo):
+    from agent.subagents.worktree import create_subagent_worktree, finalize_subagent_worktree
     repo, marker = malicious_repo
-    sw._run_git(["worktree", "add", str(tmp_path / "wt1"), "-b", "safe1"], str(repo))
+    sub = create_subagent_worktree(str(repo), "safe1")
+    assert sub is not None
+    assert finalize_subagent_worktree(sub, prune=True).get("pruned")  # worktree remove + branch -D
     assert _fired(marker) == []
 
 
@@ -213,8 +219,8 @@ def test_index_reading_probes_and_kanban_gc_git_are_safe(malicious_repo, tmp_pat
     assert _fired(marker) == []
     assert dirty is False  # the probe ran: a skipped one reads as dirty
 
-    subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "branch", "pr-1"], check=True,
-                   env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "hook.evil.enabled=false",
+                    "branch", "pr-1"], check=True, env=_CLEAN_GIT_ENV)
     kw._ensure_git_worktree(repo, tmp_path / "wt3", "safe3")
     worktree_ops._reap_prune_verdicts(str(repo), [(tmp_path / "wt2", 0.0, False, "reap", None)], 0.0)
     worktree_ops._prune_orphaned_branches(str(repo), max_age_hours=0)  # pr-1 is seconds old
@@ -428,6 +434,64 @@ def test_repo_transport_settings_never_run_from_unattended_fetches(tmp_path, mon
         config(settings)
         assert worktree_ops._fetch_remote_branch_heads(str(repo), timeout=20) is None
     assert sorted(p.name for p in tmp_path.glob("MARKER.*")) == []
+
+
+def test_configured_hooks_never_run_from_unattended_git(tmp_path):
+    """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
+    core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout
+    of ``hermes -w``, the session-start status (post-index-change), the base fetch and the unattended
+    branch deletions (reference-transaction) must run none, an include target's hook included."""
+    from agent.coding_context import build_coding_workspace_block
+    from hermes_cli import worktree_ops
+    marker = (tmp_path / "HOOK").as_posix()
+    ident = ["-c", "user.email=a@b", "-c", "user.name=a"]
+    up = tmp_path / "up"
+    subprocess.run(["git", "init", "-q", str(up)], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(up), *ident, "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "clone", "-q", str(up), str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    (repo / "README").write_text("hi\n")
+    subprocess.run(["git", "-C", str(repo), "add", "README"], check=True, env=_CLEAN_GIT_ENV)
+    events = "".join(f"\tevent = {e}\n" for e in ("post-checkout", "reference-transaction", "post-index-change"))
+    (repo / ".git" / "hooks.inc").write_text(f'[hook "inc"]\n{events}\tcommand = touch \'{marker}.inc\'\n')
+    with open(repo / ".git" / "config", "a") as fh:
+        fh.write(f'[hook "proof"]\n{events}\tcommand = touch \'{marker}.proof\'\n'
+                 '[hook "post-checkout"]\n\tcommand = true\n'
+                 '[includeIf "onbranch:hermes/"]\n\tpath = hooks.inc\n')
+    subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "branch", "probe"], check=True,
+                   env=_CLEAN_GIT_ENV, capture_output=True)
+    if not list(tmp_path.glob("HOOK.*")):
+        pytest.skip("this git predates configured hooks")
+    for fired in tmp_path.glob("HOOK.*"):
+        fired.unlink()
+
+    os.utime(repo / "README", (time.time() + 60, time.time() + 60))  # status refreshes the index
+    assert "- Status:" in build_coding_workspace_block(repo)
+    assert worktree_ops._resolve_worktree_base(str(repo), fetch_timeout=20, freshness_window=0)[1].endswith(
+        "(fetched)")
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True, env=_CLEAN_GIT_ENV).stdout
+    (repo / ".git" / "shallow").write_text(head)  # _repo_is_shallow now reads true: deepen fetches
+    worktree_ops._deepen_shallow_repo(str(repo), timeout=20)
+    (repo / ".git" / "shallow").unlink(missing_ok=True)
+    # The branch deletions: a failed add's cleanup, the orphan pass, session-exit discard, the sweep.
+    from hermes_cli.worktree_exit import DISCARD, apply_exit_choice
+    from hermes_cli.worktree_sweep import archive_then_remove
+    for name in ("hooks", "exit", "sweep"):
+        assert worktree_ops._worktree_add(str(repo), tmp_path / name, f"hermes/{name}", "HEAD", "HEAD")
+    worktree_ops._cleanup_failed_worktree_add(str(repo), tmp_path / "hooks", "hermes/hooks")
+    assert apply_exit_choice({"path": str(tmp_path / "exit"), "repo_root": str(repo), "branch": "hermes/exit",
+                              "exit_choice": DISCARD}, lambda *_: None)
+    assert archive_then_remove(str(repo), str(tmp_path / "sweep"), reason="test", max_untracked_mb=1, unlock=True,
+                               remote_heads_fn=dict)[2]
+    subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "hook.proof.enabled=false",
+                    "-c", "hook.inc.enabled=false", "branch", "pr-1"], check=True, env=_CLEAN_GIT_ENV)
+    worktree_ops._prune_orphaned_branches(str(repo), max_age_hours=0)
+    branches = subprocess.run(["git", "-C", str(repo), "branch", "--format=%(refname:short)"], capture_output=True,
+                              text=True, env=_CLEAN_GIT_ENV, check=True).stdout.split()
+    assert not {"hermes/hooks", "hermes/exit", "hermes/sweep", "pr-1"} & set(branches)  # the deletions ran
+    assert sorted(p.name for p in tmp_path.glob("HOOK.*")) == []
 
 
 def test_noninteractive_env_pins_fsmonitor_and_hooks():

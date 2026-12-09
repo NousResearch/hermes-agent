@@ -25,7 +25,6 @@ import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-age
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
-import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import {
   $layoutTree,
@@ -147,8 +146,8 @@ import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-preset
 import { bindLayoutSides } from './layout-sides'
 import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
-import { LayoutTreeCover } from './route-cover'
 import { ContribWiring, WiredPane } from './wiring'
+import { WorkspaceFrame } from './workspace-frame'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
 
 /**
@@ -932,9 +931,7 @@ export function ContribController() {
         >
           <div className="flex min-h-0 flex-1">
             <WiredPane part="globalNav" />
-            <LayoutTreeCover>
-              <LayoutTreeRoot titlebar />
-            </LayoutTreeCover>
+            <WorkspaceFrame />
             <DeveloperRail />
           </div>
 

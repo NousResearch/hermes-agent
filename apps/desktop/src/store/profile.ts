@@ -43,7 +43,7 @@ import {
 } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
-import type { ProfileInfo } from '@/types/hermes'
+import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { $sessionListSpansProfiles } from './shell-policy'
 
@@ -85,11 +85,17 @@ export const $activeProfile = atom<string>('default')
 const NO_PROFILES: ProfileInfo[] = []
 export const $profiles = atom<ProfileInfo[]>(NO_PROFILES)
 
+// The active backend's unfinished profile deletes, which $profiles never lists (see UnfinishedDeletesNotice).
+const NO_UNFINISHED_DELETES: UnfinishedProfileDelete[] = []
+export const $unfinishedProfileDeletes = atom<UnfinishedProfileDelete[]>(NO_UNFINISHED_DELETES)
+
 // Successful lists belong to their source, not whichever gateway is active
 // when a rail renders. A re-home repaints from this cache until the incoming
 // source serves its own list, so a failed incoming read can neither borrow the
 // outgoing source's profiles nor blank a source we already know.
 export const $profilesByConnection = atom<ReadonlyMap<string, ProfileInfo[]>>(new Map())
+// The same per-source cache for unfinished deletes, so a source's notices come back with its list.
+export const $unfinishedDeletesByConnection = atom<ReadonlyMap<string, UnfinishedProfileDelete[]>>(new Map())
 
 // Registry descriptors carry their connection id (a slug, so it never contains
 // ':'); legacy primaries are keyed by endpoint. Null is a reconnect blip (see
@@ -156,14 +162,17 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
       try {
         const response = await getProfiles()
         const profiles = Array.isArray(response?.profiles) ? response.profiles : []
+        const unfinished = response?.unfinished_deletes?.length ? response.unfinished_deletes : NO_UNFINISHED_DELETES
 
         if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
           batch(() => {
             if (source !== null) {
               $profilesByConnection.set(new Map($profilesByConnection.get()).set(source, profiles))
+              $unfinishedDeletesByConnection.set(new Map($unfinishedDeletesByConnection.get()).set(source, unfinished))
             }
 
             $profiles.set(profiles)
+            $unfinishedProfileDeletes.set(unfinished)
           })
         }
 
@@ -226,6 +235,7 @@ $connection.subscribe(connection => {
 
   invalidateProfileListFetches()
   $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+  $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────

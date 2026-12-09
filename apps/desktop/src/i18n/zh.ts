@@ -3021,6 +3021,7 @@ export const zhOverrides = {
     failedDelete: '删除配置档案失败',
     failedCopy: '复制安装命令失败',
     failedLoadSoul: '加载 SOUL.md 失败',
+    unfinishedDelete: '删除未完成',
     failedSaveSoul: '保存 SOUL.md 失败',
     failedCreate: '创建配置档案失败',
     failedRename: '重命名配置档案失败'

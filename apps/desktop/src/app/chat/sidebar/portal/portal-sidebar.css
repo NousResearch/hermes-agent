@@ -265,22 +265,6 @@
   transform: rotate(180deg);
 }
 
-/* Figma's agent chip (623:1612): identity in three letters instead of a saturated avatar. */
-.new-session-tag {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  height: 0.9375rem;
-  padding-inline: 0.3125rem;
-  border-radius: var(--portal-radius-control);
-  background: var(--portal-raw-ink-10);
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-type-chip-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-caption);
-  line-height: 1;
-}
-
 /* Picker rows; the floating surface itself belongs to the shared menu styling. */
 :root[data-shell='portal'] .new-session-picker {
   min-width: 15rem;
@@ -348,8 +332,9 @@
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 1.5rem;
-  height: 1.5rem;
+  /* Matches the 22px AgentOrb the agent rows lead with, so names and glyph centers line up. */
+  width: 1.375rem;
+  height: 1.375rem;
   border-radius: var(--portal-radius-card);
   background: var(--portal-surface-control-hover);
 }
@@ -1103,7 +1088,11 @@ button.portal-section-title:hover {
     [data-state='open'],
     :has(.portal-row-action[data-state='open'])
   ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
-  :is(.portal-session-meta > :not(.portal-session-source-badge), [data-slot='canonical-group-meta']) {
+  :is(
+    .portal-session-meta > :not(.portal-session-source-badge),
+    [data-slot='canonical-group-meta'],
+    [data-slot='group-chat-meta']
+  ) {
   opacity: 0;
 }
 
@@ -1118,7 +1107,7 @@ button.portal-section-title:hover {
     padding-inline-end: 2.5rem;
   }
 
-  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
+  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta'], [data-slot='group-chat-meta']) {
     opacity: 1;
   }
 }

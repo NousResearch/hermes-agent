@@ -24,6 +24,7 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 drop_stale_root_modules()
 
 from utils import fast_safe_load, file_cache_version, file_signature  # file_signature: bound for the bridge above
+from hermes_cli.profile_env import load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -151,8 +152,6 @@ def load_managed_env() -> dict[str, str]:
 
 
 def _parse_managed_env(path: Path) -> dict[str, str]:
-    from agent.secret_scope import load_env_file
-
     path.read_text(encoding="utf-8-sig")  # load_env_file swallows decode errors; an admin file must fail LOUD
     return load_env_file(path)
 

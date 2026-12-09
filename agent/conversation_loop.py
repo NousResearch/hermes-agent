@@ -570,19 +570,8 @@ def _billing_or_entitlement_message(
         ])
 
     # Provider-agnostic billing URL so every text surface shows the same actionable link.
-    try:
-        from agent.billing_links import build_billing_block
-        _link = build_billing_block(provider=provider, base_url=base_url, model=model)
-        provider_label = _link.provider_label or provider_label
-        billing_url = _link.billing_url
-    except Exception:
-        billing_url = None
-    return "\n".join([
-        f"{provider_label} reported that billing, credits, or account entitlement is exhausted for {model_label}.",
-        "Add credits or update billing with that provider, then retry.",
-        *([f"{provider_label} billing: {billing_url}"] if billing_url else []),
-        "You can switch providers temporarily with /model <model> --provider <provider>.",
-    ])
+    from agent.billing_links import format_provider_billing_guidance
+    return format_provider_billing_guidance(provider=provider, base_url=base_url, model=model)
 
 
 def _billing_block_dict(provider, base_url, model, message="", *, unverified: bool = False) -> Optional[dict]:

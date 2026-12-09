@@ -252,16 +252,47 @@ def _unavailable(tool_name: str) -> Any:
     return CallToolResult(content=[TextContent(type="text", text=payload)])
 
 
+def _configured_tool_names() -> Optional[set[str]]:
+    """Tool names the model would see right now, after ``agent.disabled_toolsets``.
+
+    ``None`` means the filter could not be computed here; callers then fall back to the
+    registry gate alone rather than advertising nothing.
+    """
+    try:
+        from agent.skill_utils import parse_config_string_list
+        from hermes_cli.config import load_config_readonly
+        from tools.schemas import get_tool_definitions
+
+        agent_cfg = load_config_readonly().get("agent") or {}
+        disabled = parse_config_string_list(agent_cfg.get("disabled_toolsets")) or None
+        defs = get_tool_definitions(
+            disabled_toolsets=disabled, quiet_mode=True, skip_tool_search_assembly=True
+        ) or []
+    except Exception:
+        logger.debug("configured toolset filter unavailable", exc_info=True)
+        return None
+    return {
+        td["function"]["name"]
+        for td in defs
+        if isinstance(td, dict) and td.get("type") == "function" and isinstance(td.get("function"), dict)
+    }
+
+
 def exposed_tools_available() -> list[str]:
     """``EXPOSED_TOOLS`` entries this process may actually serve.
 
-    The registry's ``check_fn`` decides: a tool whose toolset is not enabled here, or whose
-    dependency is missing, is skipped rather than advertised, so the stateless surface
-    cannot hand an MCP client a tool the session was never granted.
+    Two gates, both required. The registry's ``check_fn`` decides whether the toolset is
+    enabled here at all; ``agent.disabled_toolsets`` is then subtracted with the same
+    authority the model sees, so a tool the session was never granted is skipped rather
+    than advertised (#165766).
     """
     from tools.registry import registry
 
-    return [name for name in EXPOSED_TOOLS if registry.get_definitions({name}, quiet=True)]
+    names = [name for name in EXPOSED_TOOLS if registry.get_definitions({name}, quiet=True)]
+    configured = _configured_tool_names()
+    if configured is None:
+        return names
+    return [name for name in names if name in configured]
 
 
 def _build_server() -> Any:

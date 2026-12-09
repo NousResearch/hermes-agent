@@ -29,6 +29,7 @@ from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import prune_backup_staging, reclaim_backup_staging, staged_backup_file, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
+from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
     profile_root_entry)
@@ -126,7 +127,7 @@ def _in_excluded_root_dir(rel_path: Path) -> bool:
     parts = rel_path.parts
     root_entry = profile_root_entry(parts)
     if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS
-            or parts[0] in HOST_MANAGED_ROOT_DIRS):
+            or parts[0] in HOST_MANAGED_ROOT_DIRS or is_profile_staging(parts)):
         return True
     if len(parts) >= 3 and parts[0] == "profiles":
         parts = parts[2:]
@@ -628,7 +629,7 @@ def _import_skipped(rel: str) -> bool:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or
-            rel.endswith(_SQLITE_SIDECAR_SUFFIXES))
+            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
 
 
 def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
@@ -825,10 +826,9 @@ def _import_members(
     root_res = hermes_root.resolve()
     homes = {hermes_root}
     for member in members:
-        if member.startswith(_EXTERNAL_PREFIX):
-            continue  # restored under $HOME, outside every runtime authority
         rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
-        parts = Path(rel).parts
+        if member.startswith(_EXTERNAL_PREFIX) or is_profile_staging(parts := Path(rel).parts):
+            continue  # restored under $HOME, outside every runtime authority; a staging tree is never restored
         if len(parts) >= 3 and parts[0] == "profiles":
             home = hermes_root / parts[0] / parts[1]
             if home.resolve().is_relative_to(root_res):

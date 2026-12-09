@@ -30,7 +30,10 @@ function manifestRoutes(appDir) {
     throw new Error('The Next prerender manifest has no route map');
   }
   const notFound = new Set(manifest.notFoundRoutes ?? []);
-  const routes = Object.keys(manifest.routes).filter((route) => !internalRoutes.has(route) && !notFound.has(route)).sort();
+  // /og/** are the share-card images (src/app/og/[...slug]/route.tsx), not pages.
+  const routes = Object.keys(manifest.routes)
+    .filter((route) => !internalRoutes.has(route) && !notFound.has(route) && !route.startsWith('/og/'))
+    .sort();
   if (!routes.length) throw new Error('The export contains no prerendered pages');
   return routes;
 }

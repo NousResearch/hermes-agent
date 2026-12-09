@@ -577,9 +577,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                     await self._bounded_adapter_teardown(adapter, platform, profile=name)
                     self._release_secondary_claims(name, platform, adapter)  # its bot is free once it is down
             finally:
-                # The profile's holds go, but an adapter still tearing down elsewhere (a fatal teardown) keeps its
-                # own while its bot is up, moved out of the (profile, platform) slot a re-serve takes: it blocks
-                # only OTHER profiles, and that teardown's own finally releases it however it ends.
+                # The profile's holds go, but an adapter it did not pop (a fatal teardown, an initial connect) keeps
+                # its own while its bot is up, moved out of the (profile, platform) slot a re-serve takes: it blocks
+                # only OTHER profiles, and its owner's own finally releases it however it ends.
                 held = getattr(self, "_secondary_held_claims", None) or {}
                 for key in [key for key in held if key[0] == name]:
                     owner, claims = held.pop(key)

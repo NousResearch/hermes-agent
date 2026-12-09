@@ -975,6 +975,7 @@ def _exhaust_shared_read_pool(monkeypatch):
     return holder
 
 
+@pytest.mark.requires_wal
 @_TREE_SHAPES
 def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
     launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
@@ -1001,6 +1002,7 @@ def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp
         _assert_tree_session(method, result)
 
 
+@pytest.mark.requires_wal
 @_TREE_SHAPES
 @pytest.mark.parametrize("failing", ["connect", "enter"])
 def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatch, tmp_path, method, params, failing):

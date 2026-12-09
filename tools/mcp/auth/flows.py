@@ -989,6 +989,7 @@ async def _discover(client, provider):
             continue
         context.auth_server_url = auth_server_url
         context.oauth_metadata = metadata
+        provider._hermes_metadata_label()
         return
     if len(failures) == 1:
         raise failures[0][1]
@@ -1176,7 +1177,8 @@ async def login_device(name, server_url, oauth_config):
         if provider.context.client_info is not None:
             await storage.set_client_info(provider.context.client_info)
         if provider.context.oauth_metadata is not None:
-            storage.save_oauth_metadata(provider.context.oauth_metadata)
+            known, server = provider._hermes_metadata_label()
+            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known)
         bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
         await storage.set_tokens(tokens)
         if not provider._hermes_configured_client_refused:

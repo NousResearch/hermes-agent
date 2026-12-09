@@ -3089,6 +3089,7 @@ export const en: Translations = {
     failedDelete: 'Failed to delete profile',
     failedCopy: 'Failed to copy setup command',
     failedLoadSoul: 'Failed to load SOUL.md',
+    unfinishedDelete: 'Delete did not finish',
     failedSaveSoul: 'Failed to save SOUL.md',
     failedCreate: 'Failed to create profile',
     failedRename: 'Failed to rename profile'

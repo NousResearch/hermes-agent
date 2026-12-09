@@ -614,8 +614,12 @@ class GatewayBusySessionMixin:
     def _lookup_session_id_under_store_lock(session_store, session_key: str):
         """Sync helper run in the thread pool: read session_id under the store lock."""
 
+        ensure = getattr(session_store, "_ensure_loaded", None)
+        if ensure is not None:
+            ensure()
         with session_store._lock:
-            session_store._ensure_loaded_locked()
+            if ensure is None:
+                session_store._ensure_loaded_locked()
             entry = session_store._entries.get(session_key)
         return getattr(entry, "session_id", None) if entry is not None else None
 

@@ -8,6 +8,8 @@ import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isCronAuthError } from '@/store/cron'
+import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
 import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
@@ -17,7 +19,7 @@ import { RoutineDetail } from './routine-detail'
 import { $heldRoutine } from './routine-held-delete'
 import { neighbourInList, routinesInPanelOrder } from './routine-model'
 import { RoutineSheet } from './routine-sheet'
-import { type RoutineSource, useRailRoutineSource } from './routine-source'
+import { normalizeRoutineConnectionId, type RoutineSource, useRailRoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
@@ -31,6 +33,7 @@ import {
 } from './routines-store'
 import { type HeldDelete, useHeldDelete } from './use-held-delete'
 import { type RoutineActions, useRoutineActions } from './use-routine-actions'
+import { useRoutinesLoadRetry } from './use-routines-load-retry'
 
 interface RoutinesPageProps {
   onClose: () => void
@@ -118,6 +121,9 @@ interface RoutinesStageProps {
 function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
+  const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
+  const scopeKey = `${normalizeRoutineConnectionId(source.connectionId) ?? ''}\u0000${listProfile}`
+  const { retry: retryLoad, retrying: retryingHere } = useRoutinesLoadRetry(scopeKey, source.refresh)
 
   const newRoutine = (
     <Button onClick={onCreate}>
@@ -135,6 +141,25 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
         onOpenSession={onOpenSession}
         source={source}
       />
+    )
+  }
+
+  if (source.jobs.length === 0 && (Boolean(source.error) || retryingHere !== null)) {
+    const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+
+    return (
+      <div className="routines-detail">
+        <PageHeader title={t.cron.title} />
+        <EmptyState
+          action={
+            <Button disabled={retryingHere !== null} onClick={() => void retryLoad(authFailed)}>
+              {authFailed ? t.prompts.reconnect : t.common.retry}
+            </Button>
+          }
+          description={authFailed ? t.boot.failure.remoteDescription : undefined}
+          title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
+        />
+      </div>
     )
   }
 

@@ -81,6 +81,26 @@ def test_a_sidecar_session_runs_device_user_calls_on_the_declaring_socket(tmp_pa
     assert len(desktop.frames) == sent
 
 
+def test_a_sidecar_chat_forgets_its_grant_when_the_app_redeclares(tmp_path):
+    """The sidecar's requests cannot name their agent, so it cannot tell which agent's setting changed: a
+    re-declaration from the same computer forgets the chat's grant, and the next action asks again instead of
+    reusing one the app has revoked (session-authority routes keep theirs: test_user_device_bridge)."""
+    from gateway.user_device_bridge import session_route
+    from tui_gateway import user_device_sidecar
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    desktop = _DesktopSocket()
+    apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    user_device_sidecar.note(sid, desktop)
+    route = session_route(user_device_sidecar._OWNER, sid)
+    route.grants.keep_session("g-chat", None)
+
+    apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})  # another agent's change
+
+    assert route.grants.session_grant() is None
+    assert not route.withdrawn
+
+
 def test_device_requests_are_never_replayed_to_a_resuming_client(tmp_path):
     """A resuming window (or a second window of the same app) must never get an open device.exec again: it would
     run the command a second time, and the params carry stdin (file content)."""

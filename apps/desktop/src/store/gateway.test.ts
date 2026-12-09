@@ -17,7 +17,9 @@ const gatewayMocks = vi.hoisted(() => {
   const instances: {
     close: ReturnType<typeof vi.fn>
     connectionState: string
+    dialTarget?: () => null | { connectionId?: null | string }
     emitState: (state: string) => void
+    requestHandler?: (request: unknown) => unknown
   }[] = []
 
   return {
@@ -53,6 +55,11 @@ vi.mock('@/hermes', () => ({
       this.emitState('open')
     }
     onEvent = vi.fn(() => () => {})
+    onRequest = (handler: (request: unknown) => unknown) => {
+      ;(this as { requestHandler?: unknown }).requestHandler = handler
+
+      return () => {}
+    }
     onState = vi.fn((listener: (state: string) => void) => {
       this.stateListener = listener
 
@@ -60,7 +67,8 @@ vi.mock('@/hermes', () => ({
         this.stateListener = null
       }
     })
-    constructor() {
+    constructor(options?: { dialTarget?: () => unknown }) {
+      ;(this as { dialTarget?: unknown }).dialTarget = options?.dialTarget
       gatewayMocks.instances.push(this as never)
     }
   }
@@ -420,6 +428,35 @@ describe('secondary connection timeout (#93454)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('a legacy secondary speaks for one connection', () => {
+  it('declares for the connection its requests are tagged with, not the one its profile route resolved to', async () => {
+    installDesktop({
+      getConnection: vi.fn(async ({ profile }: { profile: string }) => ({
+        authMode: 'token',
+        baseUrl: 'https://spark.invalid',
+        connectionId: 'spark',
+        mode: 'remote',
+        profile,
+        token: 'fake-test-token',
+        wsUrl: 'wss://spark.invalid/ws'
+      }))
+    })
+
+    const onServerRequest = vi.fn()
+
+    configureGatewayRegistry({ onEvent: vi.fn(), onServerRequest } as never)
+    await ensureGatewayForProfile('work')
+
+    const [secondary] = gatewayMocks.instances
+
+    secondary!.requestHandler!({ id: 'srq-1', method: 'device.authorize', params: {} })
+
+    const tagged = onServerRequest.mock.calls[0]![0].connectionId ?? null
+
+    expect(secondary!.dialTarget!()?.connectionId ?? null).toBe(tagged)
   })
 })
 

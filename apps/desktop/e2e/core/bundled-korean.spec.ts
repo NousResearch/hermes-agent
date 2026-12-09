@@ -20,11 +20,22 @@ async function openAppearance(page: Page) {
   })
 }
 
+async function captureAppearance(page: Page, path: string) {
+  const remoteDisplayNotice = page.getByRole('status').filter({ hasText: 'Software rendering active' })
+
+  if (await remoteDisplayNotice.isVisible()) {
+    await remoteDisplayNotice.getByRole('button').click()
+    await expect(remoteDisplayNotice).toBeHidden()
+  }
+
+  await page.screenshot({ animations: 'disabled', path })
+}
+
 async function selectKorean(page: Page, before: string) {
   await openAppearance(page)
   const englishSwitcher = page.getByRole('button', { name: 'Switch language', exact: true })
   await englishSwitcher.click({ trial: true })
-  await page.screenshot({ path: before })
+  await captureAppearance(page, before)
   await englishSwitcher.click()
   await page.getByRole('combobox').fill('Korean')
   await expect(page.getByRole('option', { name: /한국어/ })).toHaveCount(1)
@@ -46,13 +57,15 @@ test('Desktop offers bundled Korean on a fresh profile and remembers it on resta
     live = await launchCoreApp(coreAppEnv(sandbox))
     await waitForInteractive(live.app, live.page, 90_000)
     await selectKorean(live.page, test.info().outputPath('desktop-english.png'))
-    await live.page.screenshot({ path: test.info().outputPath('desktop-korean.png') })
     await live.app.close()
     live = await launchCoreApp(coreAppEnv(sandbox))
     await waitForInteractive(live.app, live.page, 60_000)
     await expect(live.page.locator('html')).toHaveAttribute('lang', 'ko')
     await openAppearance(live.page)
-    await expect(live.page.getByRole('button', { name: '언어 전환' })).toContainText('한국어')
+    const switcher = live.page.getByRole('button', { name: '언어 전환' })
+    await expect(switcher).toContainText('한국어')
+    await switcher.click({ trial: true })
+    await captureAppearance(live.page, test.info().outputPath('desktop-korean.png'))
   } finally {
     await live?.app.close().catch(() => undefined)
     await provider.close()
@@ -81,7 +94,7 @@ test('touch Webapp offers bundled Korean on a fresh profile and remembers it on 
     const switcher = page.getByRole('button', { name: '언어 전환' })
     await expect(switcher).toContainText('한국어')
     await switcher.click({ trial: true })
-    await page.screenshot({ path: test.info().outputPath('touch-webapp-korean.png') })
+    await captureAppearance(page, test.info().outputPath('touch-webapp-korean.png'))
   } finally {
     await browser.close()
     await provider.close()

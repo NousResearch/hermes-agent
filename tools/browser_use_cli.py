@@ -348,8 +348,10 @@ _WORKSPACE_SECRET_KEY_RE = re.compile(
 _WORKSPACE_NETRC_LINE_RE = re.compile(
     r"^[ \t]*machine\s+\S+.*\blogin\s+\S+.*\bpassword\s+\S+", re.IGNORECASE
 )
+# A .pgpass record is hostname:port:database:username:password; the port field is digits or ``*``.
+# Requiring that keeps arbitrary five-field diagnostics (``WARN:ws:retry:attempt:3``) out.
 _WORKSPACE_PGPASS_LINE_RE = re.compile(
-    r"^[^:\s=#]+:[^:\s=#]+:[^:\s=#]+:[^:\s=#]+:\S+\s*$"
+    r"^[^:\s=#]+:(?:\d{1,5}|\*):[^:\s=#]+:[^:\s=#]+:\S+\s*$"
 )
 _WORKSPACE_AUTH_HEADER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)(\S+)")
 _WORKSPACE_JSON_AUTH_RE = re.compile(

@@ -1299,3 +1299,24 @@ class TestWorkspaceLogRedactionEdges:
         out = bu_cli._redact_workspace_log(text)
         assert "P4ssSECRET" not in out
         assert "login bob" in out
+
+    @pytest.mark.parametrize("line, secret", [
+        ("db.example.com:5432:app:alice:s3cretPW", "s3cretPW"),
+        ("localhost:*:*:postgres:hunter2pw", "hunter2pw"),
+        ("*:*:*:*:wildPW99", "wildPW99"),
+    ])
+    def test_pgpass_record_password_is_masked(self, line, secret):
+        out = bu_cli._redact_workspace_log(line)
+        assert secret not in out
+        assert out.startswith(line[: line.rindex(":") + 1])
+
+    @pytest.mark.parametrize("line", [
+        "WARN:ws:retry:attempt:3",
+        "docs:about:this:thing:here",
+        "browser:exec:failed:after:timeout",
+    ])
+    def test_colon_separated_diagnostics_are_not_pgpass_records(self, line):
+        # A .pgpass record's second field is a port or ``*``; five colon-separated words are not one.
+        # A line whose second field is numeric stays ambiguous and is masked: over-masking a log
+        # line is the safe side of that trade.
+        assert bu_cli._redact_workspace_log(line) == line

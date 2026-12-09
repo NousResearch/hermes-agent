@@ -60,6 +60,29 @@ def test_busy_completion_rides_the_running_turns_tool_result_not_a_new_turn(stee
     adapter.handle_message.assert_not_awaited()  # no queued next turn
 
 
+def test_a_stream_consumer_that_dies_during_cleanup_still_settles_the_carried_completion(steering_runner):
+    """The final settle is the only resolver for a completion no tool batch carried: a stream consumer
+    that dies of a real error must not skip it and strand the delivery (and its agent) forever."""
+    runner, adapter, agent, _registry = steering_runner
+    runner._draining = False
+
+    async def turn_cleanup_runs():
+        async def dead_stream_consumer():
+            raise RuntimeError("platform stream died")
+
+        turn_ctx = SimpleNamespace(
+            stream_consumer_holder=[object()], streaming_tts_consumer_holder=[None],
+            session_key="", run_generation=None, agent_holder=[agent])
+        await runner._run_agent_cleanup_turn_tasks(
+            turn_ctx, progress_task=None, log_task=None, interrupt_monitor=None, _notify_task=None,
+            tracking_task=asyncio.create_task(asyncio.sleep(0)),
+            stream_task=asyncio.create_task(dead_stream_consumer()))
+
+    assert asyncio.run(_deliver_while_busy(runner, agent, turn_cleanup_runs)) is True
+    adapter.handle_message.assert_awaited_once()  # uncarried -> the next turn, not a stranded waiter
+    assert id(agent) not in (runner.__dict__.get("_carrying_agents") or {})
+
+
 def test_completion_the_turn_never_carried_arrives_as_the_next_turn(steering_runner):
     runner, adapter, agent, _registry = steering_runner
 

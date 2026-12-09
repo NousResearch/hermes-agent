@@ -6,6 +6,7 @@ expect, so nothing here reaches a registry.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import urllib.error
 from email.message import Message
@@ -220,3 +221,27 @@ def test_the_https_transport_answers_http_errors_and_redirects_as_responses():
 def test_the_https_transport_turns_connection_failures_into_errors(error):
     with pytest.raises(registry.RegistryError):
         registry.https_transport(Opener(error))("GET", f"{HOST}/v2/", {}, 5)
+
+
+class TruncatedResponse(FakeResponse):
+    """A 200 answer whose body ends before its Content-Length."""
+
+    def read(self, size=-1):
+        raise http.client.IncompleteRead(b"123", 2)
+
+
+def raised(call):
+    """The exception ``call`` raised (None when it returned), so the type is an assertion."""
+    try:
+        call()
+    except Exception as error:
+        return error
+    return None
+
+
+@pytest.mark.parametrize("answer", [http.client.BadStatusLine("garbage"), TruncatedResponse(200, {}, b"")],
+                         ids=["bad-status-line", "truncated-body"])
+def test_the_https_transport_turns_http_protocol_failures_into_errors(answer):
+    send = registry.https_transport(Opener(answer))
+
+    assert isinstance(raised(lambda: send("GET", f"{HOST}/v2/", {}, 5)), registry.RegistryError)

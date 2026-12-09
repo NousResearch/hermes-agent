@@ -493,6 +493,53 @@ def test_last_page_full_with_fewer_runs_than_total_count(tmp_path, capsys):
     assert fetch.paths == [list_path("in_progress", page) for page in (1, 2, 3)]
 
 
+# A short page ends the listing; when the distinct runs read by then are fewer than its
+# total_count, the answer itself says runs are missing: it cannot be read as complete.
+@pytest.mark.parametrize(("pages", "total_count"), [
+    pytest.param([[*fillers(4)]], 5, id="one-short-page-of-4-claims-5"),
+    pytest.param([[]], 1, id="empty-page-claims-1"),
+    pytest.param([fillers(100), fillers(20, 20_000)], 125, id="full-then-short-page-claim-125"),
+    pytest.param([fillers(100), [fillers(100)[-1], *fillers(19, 20_000)]], 120,
+                 id="short-last-page-repeats-a-run-claims-120"),
+])
+def test_a_short_last_page_with_fewer_runs_than_total_count(tmp_path, capsys, pages, total_count):
+    fetch = world(extra=paged("queued", pages, total_count))
+    code, outputs, env = run_admit(tmp_path, fetch)
+    line = assert_unavailable(code, outputs, env, capsys)
+    assert "fewer queued runs than its total_count" in line
+    assert [path for path in fetch.paths if "status=queued" in path] == [
+        list_path("queued", page) for page in range(1, len(pages) + 1)]
+
+
+def test_a_short_last_page_with_exactly_total_count_runs_proceeds(tmp_path, capsys):
+    fetch = world(extra=paged("queued", [fillers(100), fillers(20, 20_000)], 120))
+    code, outputs, _ = run_admit(tmp_path, fetch)
+    assert_proceed(code, outputs, capsys)
+
+
+# The jobs list of a candidate or of this run must hold as many jobs as its total_count: one
+# left out may be the admit job, and an absent admit job means "not admitted".
+@pytest.mark.parametrize("answer", [
+    pytest.param((200, {"total_count": 2, "jobs": [job("auth")]}), id="admit-job-left-out"),
+    pytest.param((200, {"total_count": 3, "jobs": [job("auth"), admit(conclusion="failure")]}),
+                 id="one-of-three-left-out"),
+    pytest.param((200, {"total_count": 1, "jobs": [job("auth"), admit()]}), id="more-jobs-than-total_count"),
+])
+def test_a_candidate_job_list_that_is_not_its_total_count(tmp_path, capsys, answer):
+    fetch = active_world(extra={("GET", jobs_path(OTHER)): answer})
+    code, outputs, env = run_admit(tmp_path, fetch)
+    line = assert_unavailable(code, outputs, env, capsys)
+    assert "total_count" in line
+    assert run_path(OTHER) not in fetch.paths
+
+
+def test_this_run_s_job_list_that_is_not_its_total_count(tmp_path, capsys):
+    own = [job("auth"), admit(status="in_progress", conclusion=None)]
+    fetch = world(extra={("GET", jobs_path(RUN_ID)): (200, {"total_count": 3, "jobs": own})})
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert "total_count" in assert_unavailable(code, outputs, env, capsys)
+
+
 def test_candidate_on_a_later_page(tmp_path):
     listed = [*fillers(150), run(RUN_ID), run(OTHER)]
     fetch = world({"in_progress": listed}, jobs={OTHER: [admit()]}, rereads={OTHER: run(OTHER)})

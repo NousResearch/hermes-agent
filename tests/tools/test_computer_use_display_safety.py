@@ -183,7 +183,7 @@ def _use_backend(monkeypatch):
 class TestHandler:
     def test_yolo_still_prompts_for_foreground_and_not_for_background(
             self, monkeypatch, grant_computer_use_approvals):
-        from tools import approval
+        from approval import gate as approval
         cu, backend = _use_backend(monkeypatch)
         monkeypatch.setattr(approval, "_yolo_active", lambda: True)
         seen: list[str] = []
@@ -204,7 +204,7 @@ class TestHandler:
         assert [name for name, _kw in backend.calls].count("click") == 2
 
     def test_approvals_off_still_prompts(self, monkeypatch, grant_computer_use_approvals):
-        from tools import approval_context
+        from approval import context as approval_context
         cu, _backend = _use_backend(monkeypatch)
         monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
         seen: list[str] = []
@@ -242,8 +242,8 @@ class TestHandler:
 
     def test_session_grant_covers_the_next_foreground_call_under_yolo(
             self, monkeypatch, grant_computer_use_approvals):
-        from tools import approval
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval import gate as approval
+        from approval.context import reset_current_session_key, set_current_session_key
         cu, _backend = _use_backend(monkeypatch)
         monkeypatch.setattr(approval, "_yolo_active", lambda: True)
         set_current_session_key("display-safety")
@@ -259,7 +259,7 @@ class TestHandler:
         assert seen == ["ask"]
 
     def test_raise_window_is_a_foreground_scope(self, monkeypatch, grant_computer_use_approvals):
-        from tools import approval
+        from approval import gate as approval
         cu, _backend = _use_backend(monkeypatch)
         keys: list[str] = []
         real = approval._run_approval_gate
@@ -273,7 +273,7 @@ class TestHandler:
         assert keys == ["cua:focus_app:foreground", "cua:bring_to_front:foreground"]
 
     def test_move_runs_after_approval(self, monkeypatch, grant_computer_use_approvals):
-        from tools import approval
+        from approval import gate as approval
         cu, _backend = _use_backend(monkeypatch)
         monkeypatch.setattr(approval, "_yolo_active", lambda: True)
         order: list[str] = []

@@ -323,11 +323,15 @@ def test_channel_pages_emit_appinstaller_row_first_under_desktop_and_match_acros
         assert 'side by side' in from_manifest
         assert 'hermes-canary' in from_manifest
         assert '~/.hermes/' in from_manifest
+        assert r'%LOCALAPPDATA%\hermes' + '\\' in from_manifest
+        assert 'HERMES_HOME' in from_manifest
         assert 'Reopening Stable restores the older app, not older data.' in from_manifest
     else:
         assert 'Hermes Agent Canary' not in from_manifest
         assert 'hermes-canary' not in from_manifest
         assert '~/.hermes/' not in from_manifest
+        assert r'%LOCALAPPDATA%\hermes' not in from_manifest
+        assert 'HERMES_HOME' not in from_manifest
 
 
 @pytest.mark.parametrize('channel,tag,archive,file_version', [

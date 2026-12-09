@@ -279,9 +279,10 @@ def _page_intro(
             f"<h1>{html.escape(title)}</h1>",
             "<p>Hermes Agent Canary installs side by side with Hermes Agent Stable as a separate app "
             "and provides the <code>hermes-canary</code> CLI, without replacing your Stable installation.</p>",
-            '<p class="caution"><strong>Back up <code>~/.hermes/</code> before switching:</strong> '
-            "Stable and Canary share <code>~/.hermes/</code> for sessions, config, and state. "
-            "Reopening Stable restores the older app, not older data.</p>",
+            '<p class="caution"><strong>Back up your Hermes home directory before switching:</strong> '
+            "Stable and Canary share the same Hermes home (<code>~/.hermes/</code> on macOS/Linux, "
+            r"<code>%LOCALAPPDATA%\hermes\</code> on Windows, or <code>HERMES_HOME</code> if set) "
+            "for sessions, config, and state. Reopening Stable restores the older app, not older data.</p>",
             release_line,
         ]
     title = f"Hermes Desktop {channel} builds"

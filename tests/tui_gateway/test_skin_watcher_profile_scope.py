@@ -195,6 +195,25 @@ def test_a_cold_multiplexed_gateway_watches_every_served_profile_for_host_tabs(h
     assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "mono")]
 
 
+def test_a_secondary_ticket_tab_never_gets_its_own_skin_twice(homes, monkeypatch):
+    """A tab whose ticket names work got work's skin as its ready's ``skin``; the next tick must not
+    send it again as ``skin.changed``, which the client takes as an activation over a saved pick."""
+    server, default, work = homes
+    _write_custom_skin(work, "synthwave-84")
+    _write_skin(work, "synthwave-84")
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)
+    server.register_live_transport(_Peer())  # a launch-home TUI already runs the watcher
+    server._note_skin_broadcast()
+    server._broadcast_skin_if_changed()
+
+    tab = _Peer(skin_home=str(work), host_scoped=True)
+    assert _under(work, server.resolve_served_profile_skins) == {}  # its ready, in the ticket's scope
+    server.register_live_transport(tab)
+    server._broadcast_skin_if_changed()
+
+    assert _skin_events(tab) == []
+
+
 def test_warm_skin_ticks_resolve_no_paths(homes, monkeypatch):
     """The 0.5 s tick must not re-run ``Path.resolve()`` for unchanged served homes (#165013; the
     shared-home path is pinned in test_change_watcher_idle_cpu)."""

@@ -85,8 +85,8 @@ def _tui_embedded_pane_clarifier(hint: str) -> str:
 
 
 def _union_compact_categories(
-    posture: "frozenset[str]", catalog: "frozenset[str]"
-) -> "frozenset[str]":
+    posture: frozenset[str], catalog: frozenset[str]
+) -> frozenset[str]:
     """Union the coding-posture and skills-catalog demotion sets.
 
     The ALL_SKILL_CATEGORIES sentinel (names-only mode) is absorbing: if

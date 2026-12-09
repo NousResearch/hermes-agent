@@ -413,12 +413,34 @@ def _hardline_fallback(command: str) -> str | None:
 
 
 def hardline_scan_incomplete(command: str) -> bool:
-    """True when the hardline scan of *command* ran out of budget before reading all of it."""
+    """True when the hardline scan of *command* ran out of budget before reading all of it, or when
+    the command runs text the scan cannot read (:func:`_runs_prompt_expansion`)."""
     complete = _parser_budget.recorded_scan(command)
     if complete is None:
         detect_hardline_command(command)
         complete = _parser_budget.recorded_scan(command)
-    return complete is False
+    return complete is False or _runs_prompt_expansion(command)
+
+
+# `${name@P}` expands a value as a prompt string: prompt escapes are decoded (`\140` is a backtick) and
+# command substitution then runs, so a value that reads as data (`a='\140reboot\140'`) executes when
+# expanded. It is the only bash @-transform that runs code: Q, K and k quote, A prints an assignment,
+# a prints attribute flags, E decodes escapes and u/U/L change case, all into a word that is not
+# re-parsed — no more hidden than a plain `$name`. `[^{}]` keeps each match within one `${`.
+_PROMPT_TRANSFORM_RE = re.compile(r"\$\{[^{}\s]*@P\}")
+
+
+def _runs_prompt_expansion(command: str) -> bool:
+    """Whether *command* expands ``${...@P}`` where bash would: unquoted or double-quoted, not in a
+    comment. Under a shell carrier (``bash -c '…'``, ``eval``) single-quoted text is code too. Only
+    reached once the hardline scan read the whole command within its budget, so this walk is bounded."""
+    text = command.replace("\\\n", "")  # bash joins backslash-newline before it reads `${`
+    starts = {match.start() for match in _PROMPT_TRANSFORM_RE.finditer(text)}
+    if not starts:
+        return False
+    return _contains_shell_carrier(text) or any(
+        kind == "char" and quote != "'" and i in starts
+        for kind, i, _, quote in _scan_shell(text, comments=True))
 
 
 def _detect_hardline_command(command: str) -> tuple:

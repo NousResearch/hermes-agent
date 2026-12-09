@@ -168,6 +168,8 @@ If you hit the blocklist, the tool call returns an explanatory error to the agen
 
 The floor also fails closed on a command whose shell quoting cannot be parsed (`grep 'unterminated`): the error says `malformed executable payload`. Quoting is judged on the command exactly as written, so shell-valid escapes inside a quoted pattern (`grep -o "[^\"]*" file`) are not malformed, and an escaped quote before a separator (`echo "a\"b"; reboot`) does not hide the command that follows it.
 
+A command that expands a variable as a prompt string (`${name@P}`, unquoted or in double quotes) can run command substitutions held in the variable's value, which the scan reads as plain data. It is handled like a command too complex to scan fully: only a person may approve it, once (smart approval does not decide it), and YOLO, `approvals.mode: off` and unattended approve modes refuse it. The other `${name@…}` transforms (`@Q`, `@E`, `@A`, `@U` and so on) run nothing and are unaffected.
+
 ### User-Defined Deny Rules (`approvals.deny`)
 
 The hardline blocklist is fixed and code-shipped. `approvals.deny` is its user-editable counterpart: a list of glob patterns that block matching terminal commands unconditionally — **before** `--yolo`, `/yolo`, and `approvals.mode: off` are consulted. Use it to run yolo-with-exceptions: "let the agent do everything, except these specific things, ever."

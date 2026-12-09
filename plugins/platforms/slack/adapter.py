@@ -422,7 +422,17 @@ def _rewrite_known_bang_command(text: str) -> str:
         from hermes_cli.commands import is_command_on_input
         first_token = text[1:].split(maxsplit=1)[0]
         cmd_name = first_token.split("@", 1)[0].lower()
-        if cmd_name and "/" not in cmd_name and is_command_on_input(cmd_name):
+        if not cmd_name or "/" in cmd_name:
+            return text
+        if is_command_on_input(cmd_name):
+            return "/" + text[1:]
+        # Skill slash commands live in the skill scanner, not COMMAND_REGISTRY, so
+        # is_command_on_input() misses them, yet the dispatch layer resolves them
+        # fine. Slack blocks native slashes inside threads and "!" is the only
+        # prefix that works there.
+        from agent.skill_commands import resolve_skill_command_key
+
+        if resolve_skill_command_key(cmd_name):
             return "/" + text[1:]
     except Exception:  # pragma: no cover - defensive
         pass

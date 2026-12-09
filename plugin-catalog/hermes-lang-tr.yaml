@@ -1,6 +1,6 @@
 name: hermes-lang-tr
 repo: https://github.com/neekimyong/hermes-lang-tr
-sha: 091a1ad190be57f87ef4cea3be933f7f7f40ed8a
+sha: b142ec3fed691483acae13e297f11f90a55aed91
 description: >-
   Turkish (Türkçe) language pack for Hermes — core (CLI approval prompts,
   gateway replies, tips), TUI and Desktop. Full coverage: 3,542 core keys,

@@ -27,7 +27,6 @@
 //     owns the deadline).
 //   - Every socket/dial owned by a destroyed WebContents is torn down with it.
 import type { IpcMain, WebContents } from 'electron'
-
 import WebSocket from 'ws'
 
 // `electron` is a type-only import: the runtime value (ipcMain) is injected
@@ -80,8 +79,7 @@ const CHANNEL_EVENT = 'hermes:ws-bridge:event'
 
 function defaultIpcMain(): Pick<IpcMain, 'handle'> {
   // Lazy require keeps `electron` out of the module graph under node:test.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return (require('electron') as typeof import('electron')).ipcMain
+  return (require('electron') as { ipcMain: Pick<IpcMain, 'handle'> }).ipcMain
 }
 
 export function createWebSocketBridge(deps: WebSocketBridgeDeps = {}) {
@@ -112,7 +110,7 @@ export function createWebSocketBridge(deps: WebSocketBridgeDeps = {}) {
    *  terminate killed every dial 6ms after open — the "flapping" loop). */
   const finalizeDial = (token: string, result: { ok: boolean; error?: string }): PendingDial | null => {
     const dial = pendingDials.get(token)
-    if (!dial || dial.settled) return null
+    if (!dial || dial.settled) {return null}
     dial.settled = true
     clearTimeout(dial.watchdog)
     pendingDials.delete(token)
@@ -138,7 +136,7 @@ export function createWebSocketBridge(deps: WebSocketBridgeDeps = {}) {
   }
 
   const watchSender = (sender: WebContents) => {
-    if (retiredSenders.has(sender)) return
+    if (retiredSenders.has(sender)) {return}
     retiredSenders.add(sender)
     sender.once('destroyed', () => retireOwned(sender))
   }
@@ -212,22 +210,22 @@ export function createWebSocketBridge(deps: WebSocketBridgeDeps = {}) {
     // receives its terminal receipt ({ ok: false }) instead of hanging forever.
     ipc.handle('hermes:ws-bridge:cancel', (event, token: string) => {
       const dial = pendingDials.get(token)
-      if (!dial || dial.sender !== event.sender) return { ok: false }
+      if (!dial || dial.sender !== event.sender) {return { ok: false }}
       finalizeDial(token, { ok: false, error: 'Dial canceled by renderer' })
       return { ok: true }
     })
 
     ipc.handle('hermes:ws-bridge:send', (event, token: string, data: string, binary: boolean) => {
       const entry = sockets.get(token)
-      if (!entry || entry.sender !== event.sender) return { ok: false }
-      if (entry.ws.readyState !== 1) return { ok: false }
+      if (!entry || entry.sender !== event.sender) {return { ok: false }}
+      if (entry.ws.readyState !== 1) {return { ok: false }}
       entry.ws.send(binary ? Buffer.from(data, 'base64') : data)
       return { ok: true }
     })
 
     ipc.handle('hermes:ws-bridge:close', (event, token: string, code?: number, reason?: string) => {
       const entry = sockets.get(token)
-      if (!entry || entry.sender !== event.sender) return { ok: false }
+      if (!entry || entry.sender !== event.sender) {return { ok: false }}
       sockets.delete(token)
       try { entry.ws.close(code, reason) } catch { /* already gone */ }
       return { ok: true }

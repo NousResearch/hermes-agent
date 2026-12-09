@@ -47,7 +47,7 @@ function makeSender(label: string) {
     once(event: string, fn: () => void) { (listeners.get(event) ?? listeners.set(event, []).get(event)!).push(fn) },
     destroy() {
       this.destroyed = true
-      for (const fn of listeners.get('destroyed') ?? []) fn()
+      for (const fn of listeners.get('destroyed') ?? []) {fn()}
     }
   }
 }
@@ -73,7 +73,7 @@ function makeWsFactory() {
       (this.listeners.get(event) ?? this.listeners.set(event, []).get(event)!).push(fn)
     }
     private emit(event: string, ...args: unknown[]) {
-      for (const fn of this.listeners.get(event) ?? []) fn(...(args as never[]))
+      for (const fn of this.listeners.get(event) ?? []) {fn(...(args as never[]))}
     }
     send(data: unknown) { this.sent.push(data) }
     close() { this.closed = true; this.readyState = 3 }
@@ -96,7 +96,7 @@ test('main-owned headers are passed to the ws dial', async () => {
   createWebSocketBridge({
     ipc,
     webSocketImpl: FakeWs as never,
-    headersForUrl: url => url.includes('gw.example') ? { 'cf-access-client-id': 'abc123' } : {}
+    headersForUrl: (url): Record<string, string> => url.includes('gw.example') ? { 'cf-access-client-id': 'abc123' } : {}
   }).install()
 
   const sender = makeSender('a')

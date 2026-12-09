@@ -201,6 +201,28 @@ def test_every_runner_refusal_takes_the_script_notice_without_echoing_its_values
             assert "secret-token" not in msg, (error, msg)
 
 
+def test_a_value_pasted_into_script_or_interpreter_keeps_its_cause_but_not_its_text(monkeypatch):
+    """A whitespace-free paste (a bare API key in ``script`` or ``interpreter``) is creatable and
+    fails as "not found" every tick: the cause reaches chat and the agent's prompt, the value does
+    not. A real script or Python executable path still does."""
+    from cron.scheduler import _build_job_prompt
+    from cron.scheduler_script import _resolve_cron_interpreter, _resolve_script_path
+
+    _no_chain(monkeypatch)
+    key = "sk-proj-" + "AbCdEf0123456789" * 3
+    for error, cause in (
+        (_resolve_script_path(key)[1], "Script not found"),
+        (_resolve_cron_interpreter("~/" + key)[1], "Interpreter not found"),
+        (_resolve_cron_interpreter("~/" + key + "python3")[1], "Interpreter not found"),
+    ):
+        msg = _summarize_cron_failure_for_delivery(JOB, error)
+        assert f"failed: {cause}. No model was invoked" in msg and key not in msg, msg
+    prompt = _build_job_prompt({**JOB, "prompt": "Report status.", "script": key})
+    assert "Script not found" in prompt and key not in prompt, prompt
+    msg = _summarize_cron_failure_for_delivery(JOB, _resolve_script_path("report.py")[1])
+    assert "report.py." in msg, msg
+
+
 def test_script_output_quoting_the_preflight_marker_is_still_a_script_failure(monkeypatch, tmp_path):
     """Only the preflight puts ``[blocked_config]`` at the head of the error; captured script output
     that merely contains it must not take the preflight notice, which echoes the error text."""

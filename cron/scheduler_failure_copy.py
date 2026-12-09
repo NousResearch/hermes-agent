@@ -232,11 +232,15 @@ _SOURCE_FAILURE_PREFIXES = (
     "monitor_url exceeded ",
     "monitor job has neither",
 )
-# Path diagnostics carry no captured output; echo their first sentence only when the path is a
-# plain filename (a script body stored as the path holds whitespace and stays local, #99988).
+# Path diagnostics carry no captured output, but their value is whatever the operator typed into
+# `script`/`interpreter`: a script body (#99988) or a pasted key. Their cause always travels; the
+# value only when it reads as a script or Python executable (its last component names one), never
+# a bare token that only resolves to a missing file.
 _PATH_DIAGNOSTIC = re.compile(
-    r"^(Script not found|Script path is not a file|Interpreter not found|Interpreter path is not a file"
-    r"|Interpreter is not executable): (\S+?)(?:\. Cron scripts |$)")
+    r"(Script not found|Script path is not a file|Interpreter not found|Interpreter path is not a file"
+    r"|Interpreter is not executable): (.*?)(?:\. Cron scripts .*)?", re.DOTALL)
+_PLAIN_PATH = re.compile(
+    r"(?:(?:[A-Za-z]:)?[\w.~+\\/-]*[\\/])?(?:[\w.+-]+\.(?:py|sh|bash)|pythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?)")
 # Monitor refusals whose whole text is fixed (no URL, body or captured output) and names the fix.
 _FIXED_DIAGNOSTIC = re.compile(
     r"monitor_url exceeded \d+ redirects"
@@ -246,9 +250,10 @@ _FIXED_DIAGNOSTIC = re.compile(
 
 def _vetted_detail(text: str) -> str:
     """The part of a runner failure known to carry no captured output, or ``""``."""
-    path = _PATH_DIAGNOSTIC.match(text)
-    if path and len(path.group(2)) <= 200:
-        return f"{path.group(1)}: {path.group(2)}"
+    path = _PATH_DIAGNOSTIC.fullmatch(text)
+    if path:
+        value = path.group(2)
+        return f"{path.group(1)}: {value}" if len(value) <= 200 and _PLAIN_PATH.fullmatch(value) else path.group(1)
     return text if _FIXED_DIAGNOSTIC.fullmatch(text) else ""
 
 

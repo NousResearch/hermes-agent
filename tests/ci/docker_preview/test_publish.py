@@ -326,6 +326,12 @@ def test_exactly_enough_disk_space_is_enough(world):
     assert outcomes(world) == {"slim": "published", "desktop": "published"}
 
 
+def test_a_display_version_with_a_longer_unique_abbreviation_publishes(world):
+    # git abbreviates to at least seven digits, more when seven are ambiguous.
+    assert run(world, VERSION="0.23.3+12.g1a2b3c4dd") == 0
+    assert outcomes(world) == {"slim": "published", "desktop": "published"}
+
+
 def test_an_existing_identical_image_is_recorded_never_copied(world):
     for variant, tag in TAGS.items():
         world["registry"].tags[tag] = remote_image(variant)

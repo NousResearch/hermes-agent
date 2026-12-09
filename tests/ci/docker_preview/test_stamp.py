@@ -84,6 +84,25 @@ INVALID = [{"PR": "0"}, {"PR": "1234\n"}, {"HEAD_SHA": HEAD[:39]}, {"BASE": "0.2
            {"SOURCE_DIR": ""}]
 
 
+# base.dev_version_at() abbreviates with `git rev-parse --short=7`: seven is a minimum, and git
+# prints more digits when seven are ambiguous (a real head gave 1.0.0+352.gea0a9e0b).
+LONGER_ABBREVIATIONS = ["1.0.0+352.gea0a9e0b", "0.23.3+12.g1a2b3c4d5e6f", "0.23.3+12.g" + HEAD]
+NOT_AN_ABBREVIATION = ["0.23.3+12.g1a2b3c", "0.23.3+12.g" + HEAD + "d", "0.23.3+12.g1A2B3C4", "0.23.3+12.g1a2b3c4x"]
+
+
+@pytest.mark.parametrize("version", LONGER_ABBREVIATIONS)
+def test_a_display_version_with_a_longer_unique_abbreviation_is_staged(ctx, version):
+    assert run(ctx, VERSION=version) == 0
+    [(argv, _)] = ctx["runner"].calls
+    assert argv[argv.index("--display-version") + 1] == version
+
+
+@pytest.mark.parametrize("version", NOT_AN_ABBREVIATION)
+def test_a_display_version_abbreviation_outside_7_to_40_lowercase_hex_refuses(ctx, version):
+    assert run(ctx, VERSION=version) == 1
+    assert ctx["runner"].calls == []
+
+
 @pytest.mark.parametrize("override", INVALID, ids=[f"{k}={v!r}" for o in INVALID for k, v in o.items()])
 def test_invalid_inputs_refuse_before_the_script_runs(ctx, override):
     assert run(ctx, **override) == 1

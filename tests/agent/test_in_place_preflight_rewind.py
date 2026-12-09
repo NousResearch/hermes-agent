@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.conversation_compression_manual import compress_now, parse_compress_args
-from persistence.conversation.messages import ConversationRequest
+from persistence.conversation.messages import ConversationRequest, NewMessage
 from tests.fixtures.storage_read import conversation
 
 
@@ -112,3 +112,32 @@ def test_manual_compress_between_turns_rewinds_every_carried_original(session):
     assert carried
     display = [m["content"] for m in display_history if isinstance(m.get("content"), str)]
     assert [display.count(content) for content in carried] == [1] * len(carried)
+
+
+@pytest.mark.parametrize("timestamps", [False, True])
+def test_in_place_compaction_keeps_gateway_timestamp_out_of_transcript(session, timestamps):
+    from gateway.run import _build_gateway_agent_history
+
+    db, agent = session
+    for n in range(1, 15):
+        _turn(db, agent, None, "gateway", n, 5_000)
+
+    asks = (
+        "Please check the latest log",
+        "[2026-04-27T15:54:44+02:00] Copy this timestamp exactly",
+    )
+    for ask in asks:
+        db.messages.append("sid", NewMessage(role="user", content=ask, timestamp=1_800_000_000.0))
+        db.messages.append("sid", NewMessage(role="assistant", content="Understood."))
+
+    stored, _ = _resume(db)
+    history, _ = _build_gateway_agent_history(stored, inject_timestamps=timestamps)
+    last_asks_before = [m.get("api_content", m["content"]) for m in history if m["role"] == "user"][-2:]
+    assert (last_asks_before != list(asks)) == timestamps
+    assert compress_now(agent, history, parse_compress_args(""), system_message="").status == "compressed"
+
+    stored, shown = _resume(db)
+    assert [m["content"] for m in stored if m["role"] == "user"][-2:] == list(asks)
+    assert [m["content"] for m in shown if m["role"] == "user"][-2:] == list(asks)
+    replayed, _ = _build_gateway_agent_history(stored, inject_timestamps=timestamps)
+    assert [m.get("api_content", m["content"]) for m in replayed if m["role"] == "user"][-2:] == last_asks_before

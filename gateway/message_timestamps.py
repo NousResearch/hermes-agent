@@ -14,6 +14,7 @@ import time
 from datetime import datetime, timezone, UTC
 from typing import Any, Optional, Tuple
 
+from agent.conversation_compression_archive import GATEWAY_TIMESTAMP_RENDERING
 from hermes_time import safe_strftime
 
 
@@ -134,3 +135,21 @@ def render_user_content_with_timestamp(content: str, ts_value: Any = None, tz=No
     clean_content, embedded_epoch = strip_leading_message_timestamps(content, tz=tz)
     prefix = format_message_timestamp(ts_value if embedded_epoch is None else embedded_epoch, tz=tz)
     return f"{prefix} {clean_content}" if prefix and clean_content else (prefix or clean_content)
+
+
+def render_replayed_user_timestamp(entry: dict[str, Any], ts_value: Any, tz=None) -> None:
+    """Render the model view, retaining the unrendered body for compaction writes."""
+    content = entry["content"]
+    rendered = render_user_content_with_timestamp(content, ts_value, tz=tz)
+    if rendered == content:
+        return
+    entry["content"] = rendered
+    entry[GATEWAY_TIMESTAMP_RENDERING] = (rendered, content)
+    # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.
+    sidecar, stamp = entry.get("api_content"), rendered.removesuffix(content)
+    if sidecar and not (sidecar == rendered or sidecar.startswith(
+            rendered + "\n\n") or (stamp != rendered and stamp in sidecar)):
+        entry.pop("api_content", None)
+        if "[The user sent an image" in sidecar:  # run_inbound._enrich_message_with_vision
+            entry["api_content"] = render_user_content_with_timestamp(
+                strip_leading_message_timestamps(sidecar, tz=tz)[0], ts_value, tz=tz)

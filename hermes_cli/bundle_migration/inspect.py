@@ -35,7 +35,12 @@ def detect_source_root(
     dangling_shims: list[Path] = []
 
     if explicit_source_root is not None:
-        candidates.append((explicit_source_root, "explicit"))
+        # Never fall back to default/auto-discovered checkouts when the caller named a path explicitly.
+        if is_valid_source_checkout(
+            explicit_source_root, hermes_home=hermes_home, running_bundle_root=running_bundle_root
+        ):
+            return explicit_source_root.resolve(), ("explicit",), ()
+        return None, (), ()
 
     default_checkout = hermes_home / "hermes-agent"
     if default_checkout.exists():

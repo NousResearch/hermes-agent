@@ -230,14 +230,21 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
 
 const KEEP_CODE_LABELS: Readonly<Record<string, string>> = {
   custom_path: 'it is located at a custom checkout path',
+  custom_checkout_path: 'it is located at a custom checkout path',
   non_official_origin: 'its git remote points to a fork or custom repository',
+  non_official_remote: 'its git remote points to a fork or custom repository',
   dirty_worktree: 'it has uncommitted local changes',
+  uncommitted_changes: 'it has uncommitted local changes',
+  stashed_changes: 'it has stashed git changes',
+  ignored_local_files: 'it contains gitignored local files',
+  foreign_home_service: 'another Hermes home still has a service pointing at this checkout',
   unpushed_commits: 'it has unpushed local commits',
   unverified_remote_refs: 'its remote tracking refs could not be verified',
   git_inspection_failed: 'its git state could not be verified safely',
   git_unavailable: 'git could not be run to verify cleanliness',
   not_a_git_repo: 'it is not a verified git checkout',
   git_worktree: 'it is a linked git worktree',
+  worktree_checkout: 'it is a linked git worktree',
   source_root_missing: 'the checkout directory is already absent'
 }
 

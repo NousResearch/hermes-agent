@@ -21,6 +21,64 @@ _SEMVER_RE = re.compile(
 )
 _GIT_TIMEOUT_S = 10.0
 
+_DISPOSABLE_IGNORED_NAMES = frozenset(
+    {
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".venv",
+        "venv",
+        "node_modules",
+        "dist",
+        "build",
+        ".hermes-bootstrap-complete",
+        ".ds_store",
+        "thumbs.db",
+        ".cache",
+        "coverage",
+        "htmlcov",
+        ".tsbuildinfo",
+    }
+)
+_DISPOSABLE_IGNORED_SUFFIXES = (".egg-info", ".pyc", ".pyo")
+
+
+def _unquote_git_path(raw: str) -> str:
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1]
+    return text.replace("\\", "/")
+
+
+def _is_disposable_ignored_path(rel_path: str) -> bool:
+    """True only for known disposable build/cache/venv outputs safe to discard with a clean checkout."""
+    cleaned = _unquote_git_path(rel_path).strip("/")
+    if not cleaned:
+        return True
+    parts = [part.lower() for part in cleaned.split("/") if part]
+    if not parts:
+        return True
+    for part in parts:
+        if part in _DISPOSABLE_IGNORED_NAMES or part.endswith(_DISPOSABLE_IGNORED_SUFFIXES):
+            return True
+    return False
+
+
+def _parse_porcelain_status(status_out: str) -> tuple[bool, bool]:
+    """Return ``(has_uncommitted_changes, has_non_disposable_ignored_files)``."""
+    has_uncommitted = False
+    has_local_ignored = False
+    for line in status_out.splitlines():
+        if not line:
+            continue
+        if line.startswith("!! "):
+            if not _is_disposable_ignored_path(line[3:]):
+                has_local_ignored = True
+        else:
+            has_uncommitted = True
+    return has_uncommitted, has_local_ignored
+
 
 def is_official_origin_url(url: str | None) -> bool:
     """True only when *url* points at ``NousResearch/hermes-agent`` on github.com."""
@@ -190,14 +248,19 @@ def inspect_git_state(
     if is_worktree:
         keep_reasons.append("worktree_checkout")
 
-    rc_status, status_out = _run_git(source_root, "status", "--porcelain", "--untracked-files=normal", git_cmd=git_cmd)
+    rc_status, status_out = _run_git(
+        source_root, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal", git_cmd=git_cmd
+    )
     if rc_status != 0:
         is_clean = False
         keep_reasons.append("git_inspection_failed")
     else:
-        is_clean = status_out == ""
-        if not is_clean:
+        has_uncommitted, has_local_ignored = _parse_porcelain_status(status_out)
+        is_clean = not has_uncommitted and not has_local_ignored
+        if has_uncommitted:
             keep_reasons.append("uncommitted_changes")
+        if has_local_ignored:
+            keep_reasons.append("ignored_local_files")
 
     rc_stash, stash_out = _run_git(source_root, "stash", "list", git_cmd=git_cmd)
     if rc_stash == 0 and stash_out:

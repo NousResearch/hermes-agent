@@ -4,10 +4,12 @@ The controller is side-effect free: it tracks per-turn tool-call observations
 and returns decisions. Runtime code decides whether a decision becomes warning
 guidance, a synthetic tool result, or a controlled turn halt.
 
-A repeated IDENTICAL call never ends the turn on any surface: past the threshold the
-decision is a ``steer`` that tells the model, inside the tool result, how many times it
-made the call and that it must change approach or answer. The iteration budget is the
-backstop for a model that ignores it (#96247).
+A repeated IDENTICAL call (same tool, args AND result) is refused once the doom-loop threshold
+(``agent.tool_doom_loop_threshold``, default 3) is reached: the refusal tells the model it made
+the same call that many times with no progress and must change strategy. Repeating the refused
+call ends the turn with a ``tool_doom_loop_halt`` instead of burning the run to its timeout. With
+the threshold at 0 the older steers apply alone: past their thresholds the decision is a
+``steer`` naming the count, and the iteration budget is the backstop (#96247).
 """
 
 from __future__ import annotations
@@ -39,6 +41,15 @@ STALL_GUARD_REPEATABLE_TOOLS = frozenset({"process_manage"})
 _STALL_GUARD_REPEATABLE_SUFFIXES = ("_get_result", "_poll")  # generated / MCP poller conventions
 # Nth consecutive identical (tool, args, result) call that fires the notice; 3 tolerates one double-check.
 STALL_GUARD_IDENTICAL_CALL_THRESHOLD = 3
+# Default ``agent.tool_doom_loop_threshold``: the Nth consecutive identical call is refused, not run.
+DOOM_LOOP_DEFAULT_THRESHOLD = 3
+# process_manage actions outside the doom-loop breaker: a blocking wait IS the remedy it points to, and
+# stdin actions legitimately repeat (answering "y" to successive prompts).
+_DOOM_LOOP_EXEMPT_PROCESS_ACTIONS = frozenset({"wait", "write", "submit", "close"})
+# Result fields that change between calls without meaning progress: a poll's running clock, and the
+# wait/poll policy's own note (``tools.process_registry_wait_policy``), which it adds from the 2nd poll.
+_POLL_VOLATILE_KEYS = frozenset({"uptime_seconds", "note", "notify_on_complete"})
+_DOOM_LOOP_VOLATILE_KEYS = {"process_manage": _POLL_VOLATILE_KEYS, "process": _POLL_VOLATILE_KEYS}
 # Repeating multi-call cycles (A,B,A,B,... with identical args AND results) defeat the
 # consecutive streak above — every alternation resets it, so a model replaying the same
 # 2–4 call batch each iteration ran to the budget unflagged (port of can1357/oh-my-pi#10521,
@@ -139,14 +150,17 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    # Nth consecutive identical (tool, args, result) call that is refused; the next repeat halts. 0 = off.
+    doom_loop_threshold: int = DOOM_LOOP_DEFAULT_THRESHOLD
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
     @classmethod
     def from_mapping(
-        cls, data: Mapping[str, Any] | None, *, platform: str | None = None,
+        cls, data: Mapping[str, Any] | None, *, platform: str | None = None, doom_loop_threshold: Any = None,
     ) -> ToolCallGuardrailConfig:
-        """Build config from `tool_loop_guardrails`; nested ``warn_after`` / ``hard_stop_after`` win over flat legacy keys."""
+        """Build config from `tool_loop_guardrails`; nested ``warn_after`` / ``hard_stop_after`` win over flat legacy keys.
+        ``doom_loop_threshold`` is ``agent.tool_doom_loop_threshold`` (junk falls back to the default)."""
         if not isinstance(data, Mapping):
             data = {}
         d = cls()
@@ -160,7 +174,10 @@ class ToolCallGuardrailConfig:
             return _int_at_least(nested, getattr(d, name), 1)
 
         thresholds = {name: threshold(name, *src) for name, src in _THRESHOLD_SOURCES.items()}
-        return cls(loop_caps=LoopCapConfig.from_mapping(data.get("loop_caps")), **flags, **thresholds)
+        doom = _int_at_least(doom_loop_threshold, d.doom_loop_threshold, 0)
+        # 1 would refuse every first call; the smallest meaningful streak is 2.
+        return cls(loop_caps=LoopCapConfig.from_mapping(data.get("loop_caps")), **flags, **thresholds,
+                   doom_loop_threshold=doom if doom != 1 else 2)
 
 
 @dataclass(frozen=True)
@@ -278,6 +295,16 @@ _DECISION_MESSAGES: dict[str, str] = {
         "arguments; it already succeeded, so the action is done and running it again would only "
         "duplicate its effect. Take the next step or answer the user."
     ),
+    "tool_doom_loop_steer": (
+        "Not run: this is the {ordinal} consecutive identical {tool_name} call (same arguments) and the last "
+        "{previous} returned the same result, so it is a loop with no progress. Change strategy: inspect the "
+        "output you already have, fix the cause, or use a different tool or arguments. {extra}Repeating this "
+        "exact call again ends the turn."
+    ),
+    "tool_doom_loop_halt": (
+        "Stopped: {tool_name} was called {count} times in a row with identical arguments and no progress, "
+        "and the call was repeated after Hermes refused it."
+    ),
     "same_tool_failure_halt": (
         "Stopped {tool_name}: it failed {count} times this turn. "
         "Stop retrying the same failing tool path and choose a different approach."
@@ -358,6 +385,12 @@ class ToolCallGuardrailController:
         self._successful_streak_result = ""
         self._successful_streak_count = 0
         self._halt_decision: ToolGuardrailDecision | None = None
+        # Doom-loop breaker: the consecutive run of executed identical (tool, args, result-key) calls,
+        # and whether the next repeat was already refused once.
+        self._doom_sig: ToolCallSignature | None = None
+        self._doom_key = ""
+        self._doom_count = 0
+        self._doom_refused = False
         # Identical-call streak: CONSECUTIVE identical (tool, args, result) calls; any different call or
         # result resets it, so re-reads after edits and varied polling are never flagged.
         # Identical-call loop-breaker state (agent.stall_guards): tracks the CONSECUTIVE streak of identical
@@ -397,6 +430,8 @@ class ToolCallGuardrailController:
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
 
+        if doom := self._doom_loop_decision(tool_name, signature):
+            return doom
         if signature != self._successful_streak_sig:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
@@ -422,6 +457,33 @@ class ToolCallGuardrailController:
         # Loop caps apply regardless of hard_stop_enabled.
         return self._check_loop_cap(tool_name, args, signature) or allow
 
+    def _doom_loop_decision(self, tool_name: str, signature: ToolCallSignature) -> ToolGuardrailDecision | None:
+        """Refuse the threshold-th consecutive identical call; halt when the refused call is repeated."""
+        threshold = self.config.doom_loop_threshold
+        if not threshold or signature != self._doom_sig or self._doom_count < threshold - 1:
+            return None
+        if self._doom_refused:
+            return self._decide("halt", "tool_doom_loop_halt", tool_name, self._doom_count + 2, signature)
+        self._doom_refused = True
+        extra = (
+            'For a background process, block on it with process_manage(action="wait", session_id=..., '
+            "timeout=120) instead of polling. " if tool_name in _DOOM_LOOP_VOLATILE_KEYS else ""
+        )
+        count = self._doom_count + 1
+        return self._steer("tool_doom_loop_steer", tool_name, count, signature, ordinal=_ordinal(count),
+                           previous=self._doom_count, extra=extra)
+
+    def _record_doom_loop_call(
+        self, tool_name: str, args: Mapping[str, Any], signature: ToolCallSignature, result: Any,
+    ) -> None:
+        """Extend or restart the executed identical-call run (exempt calls and rich results end it)."""
+        key = _doom_loop_result_key(tool_name, args, result)
+        if key is not None and (signature, key) == (self._doom_sig, self._doom_key):
+            self._doom_count += 1
+            return
+        self._doom_sig, self._doom_key = (signature, key) if key is not None else (None, "")
+        self._doom_count, self._doom_refused = (1 if key is not None else 0), False
+
     def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
         return self._decide("steer", code, tool_name, count, signature, **fmt)
 
@@ -431,6 +493,7 @@ class ToolCallGuardrailController:
     ) -> ToolGuardrailDecision:
         args = _coerce_args(args)
         signature = ToolCallSignature.from_call(tool_name, args)
+        self._record_doom_loop_call(tool_name, args, signature, result)
         if failed is None:
             failed, _ = classify_tool_failure(tool_name, result)
         warnings = self.config.warnings_enabled
@@ -775,6 +838,26 @@ def _replay_result_hash(result: Any) -> str:
     if parsed is None:
         return _sha256(str(result or ""))
     return _sha256(_canonical_json(_without_identifiers(parsed)))
+
+
+def _doom_loop_result_key(tool_name: str, args: Mapping[str, Any], result: Any) -> str | None:
+    """What two calls must share, beyond tool + args, to count as one doom loop; None = exempt call.
+
+    Plain-string results only (a multimodal result is never byte-compared). A poll's running clock is
+    dropped so an unchanged poll matches; browser/desktop drivers and non-polling ``process_manage``
+    actions (blocking wait, stdin) legitimately repeat and are exempt.
+    """
+    if not isinstance(result, str) or _drives_live_ui(tool_name):
+        return None
+    volatile = _DOOM_LOOP_VOLATILE_KEYS.get(tool_name)
+    if volatile is None:
+        return _result_hash(result, tool_name)
+    if str(args.get("action") or "").strip().lower() in _DOOM_LOOP_EXEMPT_PROCESS_ACTIONS:
+        return None
+    parsed = safe_json_loads(result)
+    if isinstance(parsed, dict):
+        return _sha256(_canonical_json({k: v for k, v in parsed.items() if k not in volatile}))
+    return _sha256(result)
 
 
 def _result_hash(result: str | None, tool_name: str = "") -> str:

@@ -46,6 +46,9 @@ def test_single_local_unwrap_keeps_session_db_todo_store_and_setup_callback(tmp_
 
     from gateway.session_context import reset_session_vars, set_session_vars
 
+    # todo_list loads eagerly by default; this profile defers it, so it goes through the bridge.
+    (tmp_path / "config.yaml").write_text("tools:\n  tool_search:\n    defer: [session_search, todo_list]\n")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     # A desktop session: the MCP card exists only there.
     monkeypatch.setattr("tools.connectors.mcp._configured_names", lambda: ["linear"])
     set_session_vars(source="desktop", session_key="current-session", session_id="current-session")

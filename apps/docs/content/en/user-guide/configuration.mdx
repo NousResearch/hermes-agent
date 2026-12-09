@@ -2373,6 +2373,20 @@ Steers and hard stops are designed to catch **replays** — the same call, uncha
 - **Identical failures never feed the halt.** `same_tool_failure` counts *distinct* argument sets that failed on one tool, so repeats of one failing call (rate-limited retries included: a `429`/throttled result skips the warning but is steered past `hard_stop_after.exact_failure` like any identical failure) and a model following the steer with new arguments never end the turn.
 - **A halt ends the turn, not the session.** The `same_tool_failure` halt (and a per-turn loop cap below) replies with which guardrail fired and why; replying "continue" resumes with fresh per-turn counters.
 
+### Tool-call doom-loop breaker
+
+`agent.tool_doom_loop_threshold` (default `3`) runs ahead of the thresholds above. When the model makes the same call (same tool, same arguments) that many times in a row and every run returned the same result, that call is not run: its result (`tool_doom_loop_steer`) says the call is a loop with no progress and the model must change strategy. Repeating the refused call ends the turn (`tool_doom_loop_halt`, reported in the result's `guardrail` field) instead of running until the iteration budget or a run timeout. Every platform behaves the same way.
+
+- The run must be consecutive: any other call between two repeats (an edit, then the same test command) starts it over, as does a changed result.
+- A `process_manage` poll counts as unchanged when only its clock moved (`uptime_seconds`); its refusal points at `process_manage(action="wait", timeout=...)`.
+- Exempt: blocking `process_manage` waits and stdin actions (`write`, `submit`, `close`), browser and desktop drivers, and multimodal results.
+- `0` disables the breaker; `1` is treated as `2`.
+
+```yaml
+agent:
+  tool_doom_loop_threshold: 3
+```
+
 ### Per-turn runaway-loop caps
 
 Separate from the failure-based thresholds above, `loop_caps` sets hard ceilings on how many `web_search` calls and subagent spawns a single agent loop (turn) may make. The counters reset at the start of every turn, so a legitimate multi-turn session is never starved — but a single turn that spirals into an unbounded search or delegation loop is stopped. These are always on and fire regardless of `hard_stop_enabled`. A single turn issuing dozens of web searches or spawning dozens of subagents is already pathological, so the defaults are low. When a cap is reached, the offending tool call is blocked with an explanatory message and the turn stops cleanly instead of burning the rest of the budget. Set either value to `0` to disable that cap entirely.

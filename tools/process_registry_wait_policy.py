@@ -5,12 +5,13 @@ nothing new; each repeat is a full model turn. After ``_PROMOTE_AFTER`` consecut
 with no new output, this promotes the session to ``notify_on_complete`` (wiring gateway delivery when
 the process was started silently) and tells the model to stop checking: the exit arrives as a message.
 
-Only where a completion can actually reach this agent: one-shot runners (``hermes -z``), cron, Kanban
+Only where a completion can actually reach this agent. A finite turn (``chat -q``, ``-z``) counts: it
+waits for its owned completions before it ends (``agent.turn_finite_completions``). Cron, Kanban
 workers, stateless HTTP sessions, delegated subagents, profiles whose effective
 ``display.background_process_notifications`` is ``off``, and callers that do not own the process's
-completion (another session's process, a subagent's un-handed-off process) keep the old result, since
-nothing would start a turn for the notice there. ``terminal.process_wait_auto_notify: false`` restores the old behaviour
-everywhere.
+completion (another session's process, a subagent's un-handed-off process) get the plain result plus,
+for a repeated unchanged ``poll``, a hint to block with ``wait`` instead. ``terminal.process_wait_auto_notify:
+false`` restores the old behaviour everywhere.
 """
 
 from __future__ import annotations
@@ -32,6 +33,12 @@ _STOP_NOTE = (
     "automatically, even after you end this turn. Do NOT call process_manage wait or poll on {sid} again, and do "
     "not sleep or loop to wait for it. If you have other work, do it now; otherwise end your turn with a one-line "
     "status and report the result when the completion message arrives."
+)
+
+_POLL_TO_WAIT_NOTE = (
+    "The process is still running and has printed nothing new since your last poll. Polling again will "
+    "not help: block on it with process_manage(action=\"wait\", session_id=\"{sid}\", timeout=120), or do "
+    "other work first."
 )
 
 
@@ -74,15 +81,12 @@ def _count_unchanged(session) -> int:
 def _can_deliver_completion() -> bool:
     """Whether a completion notice for this session can reach the agent that is waiting.
 
-    Finite turns (non-interactive ``hermes chat -q`` / ``-z``, as ``delegate_task`` decides inline execution) end
-    the run when the turn ends, so a promised notice would never arrive."""
+    A finite turn (``hermes chat -q`` / ``-z``) delivers its owned completions itself before it ends
+    (``agent.turn_finite_completions``), whatever the channel's async support."""
     from agent.delegation_context import is_delegated_child_context
-    from gateway.session_context import async_delivery_supported, get_session_env
-    from gateway.session_finite import finite_turn_required
-    finite = finite_turn_required()
-    if finite is True or (finite is None and get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1"):
-        return False
-    if not async_delivery_supported() or is_delegated_child_context():
+    from gateway.session_context import async_delivery_supported  # health: allow PLC0415 -- this module's lazy gateway imports keep process_manage import-light
+    from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- same lazy gateway import as the line above
+    if is_delegated_child_context() or not (is_finite_turn() or async_delivery_supported()):
         return False
     # ``off`` drains the completion but never starts the agent turn (CLI, TUI and gateway alike). The
     # gateway also honours the HERMES_BACKGROUND_NOTIFICATIONS override; either one saying off is off.
@@ -149,6 +153,13 @@ def _promote(registry, session) -> None:
     logger.info("process %s: repeated wait/poll with no new output; auto-enabled notify_on_complete", session.id)
 
 
+def _with_poll_to_wait_note(action: str, sid: str, result: dict) -> dict:
+    """A repeated unchanged ``poll`` that no completion will answer: point the model at ``wait``."""
+    if action == "poll":
+        result["note"] = _POLL_TO_WAIT_NOTE.format(sid=sid)
+    return result
+
+
 def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
     """Post-process one ``process_manage`` session action result (see module docstring)."""
     if not isinstance(result, dict) or not _enabled():
@@ -168,10 +179,12 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
         if action not in ("wait", "poll") or result.get("status") != "interrupted":
             _forget(session.id)
         return result
-    if session.exited or _count_unchanged(session) < _PROMOTE_AFTER or not _can_deliver_completion():
+    if session.exited or _count_unchanged(session) < _PROMOTE_AFTER:
         return result
+    if not _can_deliver_completion():
+        return _with_poll_to_wait_note(action, session.id, result)
     if not _caller_receives_completion(session):
-        return result  # the completion would reach its owner, not this caller: keep plain polling
+        return _with_poll_to_wait_note(action, session.id, result)  # the completion goes to its owner
     if not session.notify_on_complete:
         if not _claim_notify_if_running(process_registry, session):
             # Exited between the wait/poll and this check, before the flag was set: no completion

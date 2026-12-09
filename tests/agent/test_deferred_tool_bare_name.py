@@ -12,6 +12,15 @@ from run_agent import AIAgent
 _ARGS = {"action": "poll", "session_id": "proc_x"}
 
 
+@pytest.fixture(autouse=True)
+def _process_manage_deferred(tmp_path, monkeypatch):
+    """process_manage loads eagerly by default; these runs are a profile that defers it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("tools:\n  tool_search:\n    defer: [process_manage]\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+
 def _validate(arguments, *, name="process_manage",
               valid_tool_names=("terminal", "tool_search", "tool_describe", "tool_call"),
               enabled_toolsets=None, provider_data=None):

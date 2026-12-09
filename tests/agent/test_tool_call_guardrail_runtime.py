@@ -44,12 +44,16 @@ def _make_agent(
     max_iterations: int = 10,
     config: dict | None = None,
     platform: str | None = None,
+    doom_loop_threshold: int = 0,
 ) -> AIAgent:
+    """``doom_loop_threshold`` defaults to off here: most tests below pin the older per-detector
+    thresholds, which the doom-loop breaker (default 3) would otherwise pre-empt."""
+    config = {**(config or {}), "agent": {"tool_doom_loop_threshold": doom_loop_threshold}}
     with (
         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs(*tool_names)),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
-        patch("hermes_cli.config.load_config", return_value=config or {}),
-        patch("hermes_cli.config.load_config_readonly", return_value=config or {}),
+        patch("hermes_cli.config.load_config", return_value=config),
+        patch("hermes_cli.config.load_config_readonly", return_value=config),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(

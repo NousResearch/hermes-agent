@@ -54,6 +54,9 @@ class TestConfigParsing:
         assert ToolSearchConfig.from_raw(None).effective_defer_tools == configured
         assert ToolSearchConfig.from_raw({"defer": ["terminal"]}).effective_defer_tools == {"terminal"}
         assert ToolSearchConfig.from_raw({"defer": []}).effective_defer_tools == set()
+        # Coding runs call these every few turns: a deferred copy costs a tool_search + tool_call
+        # round trip per use, so they ship eager.
+        assert not configured & {"process_manage", "todo_list"}
 
         with caplog.at_level("WARNING", logger="tools.deferral"):
             assert ToolSearchConfig.from_raw({"defer": "todo_list"}).effective_defer_tools == configured
@@ -419,9 +422,9 @@ class TestBridgeDispatch:
         must execute with {} instead of looping on a JSON parse error (#83937); malformed
         non-blank arguments still fail closed."""
         from tools.deferral import resolve_underlying_call
-        name, args, err = resolve_underlying_call({"calls": [{"name": "todo_list", "arguments": raw_args}]})
-        assert (name, args, err) == ("todo_list", {}, None)
-        _, _, err = resolve_underlying_call({"calls": [{"name": "todo_list", "arguments": '{"todos": ['}]})
+        name, args, err = resolve_underlying_call({"calls": [{"name": "session_search", "arguments": raw_args}]})
+        assert (name, args, err) == ("session_search", {}, None)
+        _, _, err = resolve_underlying_call({"calls": [{"name": "session_search", "arguments": '{"query": ['}]})
         assert err
 
 

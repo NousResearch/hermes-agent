@@ -1,0 +1,91 @@
+"""A finite turn (``chat -q``, ``-z``) delivers its own background completions before it ends.
+
+A finite admission runs one turn and the run ends with it, so a ``notify_on_complete`` process
+the model left running had no later turn to report into: the model was told it would be
+notified, ended its turn, and the result was lost. When such a turn reaches a final answer while
+processes it spawned with ``notify_on_complete`` still owe a completion, this gate blocks until
+they publish it (bounded by ``terminal.oneshot_completion_wait_seconds`` and the run budget) and
+returns the completion text, which the stop gates append as the next user row so the turn goes
+on with the result. Other turns are untouched: their completions start a turn of their own.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Optional
+
+logger = logging.getLogger("agent.conversation_loop")
+
+# Waits per turn: a model that keeps starting jobs and ending its turn still ends the run.
+_MAX_ROUNDS = 8
+
+_STILL_RUNNING_NOTE = (
+    "[IMPORTANT: this is a one-shot run: it ends when you give your final answer, and these "
+    "background processes are still running after a {waited}s wait: {ids}. Their results will NOT "
+    "reach you after that. Block on one with process_manage(action=\"wait\", session_id=..., "
+    "timeout=...), kill the ones you no longer need, or give your final answer without them.]"
+)
+
+
+def _wait_seconds(agent: Any) -> float:
+    """The one-shot linger setting, capped at the remaining ``--run-budget`` (no budget: uncapped)."""
+    from terminal_backends.process_registry import ProcessRegistry
+
+    seconds = ProcessRegistry._oneshot_completion_wait_seconds()
+    budget, started = getattr(agent, "run_budget_seconds", None), getattr(agent, "_run_budget_started_at", None)
+    if budget and started:
+        seconds = min(seconds, max(float(budget) - (time.time() - float(started)), 0.0))
+    return max(seconds, 0.0)
+
+
+def _owned_completion_texts(registry, owner: str) -> list[str]:
+    """Take this owner's queued completion events off the queue (others go back) and render them."""
+    from agent.completion_notices.awaiting import drained_for
+    from agent.completion_notices.rendering import format_process_notification
+
+    def owns(evt) -> bool:
+        return (isinstance(evt, dict) and evt.get("type", "completion") == "completion"
+                and str(evt.get("owner_task_id") or "") == owner)
+
+    texts = []
+    with drained_for(registry, owns) as mine:
+        for evt in mine:
+            sid = str(evt.get("session_id") or "")
+            # The model already read this exit through wait/log/poll: a second copy is noise.
+            if sid and registry._drain_should_skip(sid):
+                continue
+            registry._completion_consumed.add(sid)
+            if text := format_process_notification(evt):
+                texts.append(text)
+    return texts
+
+
+def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
+    """The completion text to resume a finite turn with, or None to let it end."""
+    from gateway.session_finite import is_finite_turn
+
+    if not owner or not is_finite_turn():
+        return None
+    from agent.delegation_context import is_delegated_child_context
+    from agent.completion_notices.awaiting import awaits_notification
+    from terminal_backends.process_registry import process_registry
+
+    rounds = getattr(agent, "_finite_completion_rounds", 0)
+    if is_delegated_child_context() or rounds >= _MAX_ROUNDS:
+        return None
+    if not awaits_notification(process_registry, [owner]):
+        return None
+    agent._finite_completion_rounds = rounds + 1
+    seconds = _wait_seconds(agent)
+    agent._emit_diagnostic_status("⏳ Waiting for background process completion before ending this one-shot run")
+    waited = process_registry.wait_for_pending_completions(owner, timeout=seconds)
+    texts = _owned_completion_texts(process_registry, owner)
+    if texts:
+        logger.info("finite turn resumed with %d background completion(s) (round %d)", len(texts), rounds + 1)
+        return "\n\n".join(texts)
+    if waited.get("timed_out") and not getattr(agent, "_finite_completion_timed_out", False):
+        # Said once: a second timeout ends the turn rather than looping on a process that never exits.
+        agent._finite_completion_timed_out = True
+        return _STILL_RUNNING_NOTE.format(waited=int(seconds), ids=", ".join(waited["timed_out"]))
+    return None

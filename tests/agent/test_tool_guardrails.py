@@ -89,7 +89,8 @@ def test_non_interactive_hard_stop_can_be_disabled_explicitly():
 
 
 def test_default_repeated_identical_failed_call_warns_then_steers_without_halting():
-    controller = ToolCallGuardrailController()
+    # The older exact-failure ladder on its own (the doom-loop breaker would refuse the 3rd call).
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(doom_loop_threshold=0))
     args = {"query": "same"}
 
     decisions = []
@@ -116,6 +117,7 @@ def test_hard_stop_enabled_blocks_repeated_exact_failure_before_next_execution()
             exact_failure_warn_after=2,
             exact_failure_block_after=2,
             same_tool_failure_halt_after=99,
+            doom_loop_threshold=0,
         )
     )
     args = {"query": "same"}
@@ -167,6 +169,7 @@ def test_skill_read_tools_are_idempotent_and_block_repeated_identical_success_ou
                 hard_stop_enabled=True,
                 no_progress_warn_after=2,
                 no_progress_block_after=2,
+                doom_loop_threshold=0,
             )
         )
 
@@ -217,7 +220,7 @@ def test_identical_call_streak_steers_any_tool_without_halting():
 def test_a_landed_edit_lets_a_read_refused_as_unchanged_run_again():
     """A read refused as unchanged must run again once a mutation lands: the edit may change
     exactly what it reads (search -> patch -> same search)."""
-    controller = ToolCallGuardrailController()
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(doom_loop_threshold=0))
     args, result = {"pattern": "TODO", "path": "src"}, '{"matches": ["src/a.py:1"]}'
     for _ in range(5):
         controller.before_call("search_files", args)
@@ -365,7 +368,7 @@ def test_web_search_cap_blocks_after_limit_regardless_of_hard_stop():
 # replay (same call, nothing changed between attempts) is still stopped.
 
 _HARD = lambda: ToolCallGuardrailController(
-    ToolCallGuardrailConfig(hard_stop_enabled=True)
+    ToolCallGuardrailConfig(hard_stop_enabled=True, doom_loop_threshold=0)
 )
 _PYTEST = {"command": "pytest tests/test_x.py -q"}
 _RED = '{"output": "1 failed", "exit_code": 1}'

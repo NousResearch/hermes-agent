@@ -168,6 +168,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # exempt); (2) continue-intent extension of empty-response recovery re-prompts once when the
         # model says it will continue but takes no action. False disables both.
         "stall_guards": True,
+        "tool_doom_loop_threshold": 3,  # Nth identical call+result in a row is refused; one more halts; 0 = off
         # "Finish the job" prompt block for all models: don't stop at a stub, never fabricate output
         # when the real path is blocked. ~80 cached tokens. False disables.
         "task_completion_guidance": True,
@@ -1959,11 +1960,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # tool eager. The runtime fallback in tools/deferral.py derives from this value.
             "defer": [
                 "computer_use", "session_search", "image_generate",
-                "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech",
+                "cronjob_manage", "browser_vault", "text_to_speech",
                 # Desktop GUI surface (desktop_ui, project and catalog toolsets)
                 "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog",
-                "show_tip", "desktop_project", "close_terminal",
-                "set_theme", "read_terminal", "read_window_below", "focus_pane",
+                "show_tip", "desktop_project", "close_terminal", "set_theme", "read_terminal", "read_window_below", "focus_pane",
             ],
         },
         # Remote connector discovery/lifecycle through the Nous tool gateway.

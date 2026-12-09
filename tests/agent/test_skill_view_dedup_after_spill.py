@@ -98,6 +98,9 @@ def _run(home, monkeypatch, *batches, dedup_reset_before: tuple[int, ...] = ()) 
 
 
 def test_views_after_a_per_result_spill_lead_back_to_the_skill(home, monkeypatch):
+    # Three identical views in a row: the loop breaker (agent.tool_doom_loop_threshold) would refuse
+    # the third before the dedup this test is about ever sees it.
+    (home / "config.yaml").write_text("agent:\n  tool_doom_loop_threshold: 0\n")
     _write_skill(home, "big-skill", 150_000)
 
     rows = _run(home, monkeypatch, *(_views(view, "big-skill") for view in ("first", "again", "third")))

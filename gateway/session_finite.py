@@ -15,6 +15,16 @@ def finite_turn_required():
     return _finite_turn.get()
 
 
+def is_finite_turn() -> bool:
+    """Whether this turn ends its run (``chat -q``, ``-z``): the admission's finite flag, else (no
+    admission bound it) the standalone one-shot CLI's ``HERMES_SINGLE_QUERY_SESSION`` marker."""
+    finite = finite_turn_required()
+    if finite is not None:
+        return finite is True
+    from gateway.session_context import get_session_env
+    return get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1"
+
+
 FINITE_CLARIFY_NOTICE = (
     "single-query mode: no user available to answer. Pick the best choices using your own "
     "judgment, or make the most reasonable assumption you can, and continue.")

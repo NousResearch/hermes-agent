@@ -1105,7 +1105,7 @@ def _apply_display_config(agent, _agent_cfg, platform):
     try:
         agent._tool_guardrails = ToolCallGuardrailController(
             ToolCallGuardrailConfig.from_mapping(
-                _agent_cfg.get("tool_loop_guardrails", {}), platform=platform,
+                _agent_cfg.get("tool_loop_guardrails", {}), platform=platform, doom_loop_threshold=_cfg_dict(_agent_cfg, "agent").get("tool_doom_loop_threshold"),
             )
         )
     except Exception as _tlg_err:

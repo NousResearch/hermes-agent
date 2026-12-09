@@ -27,6 +27,8 @@ from tests.waiting import async_wait_until
 
 
 class MCPModelPeer(BaseHTTPRequestHandler):
+    # Searches by the tool's name word: a drift test rewrites the description, and a query word
+    # no deferred tool carries admits nothing.
     def log_message(self, *args):
         pass
 
@@ -48,7 +50,7 @@ class MCPModelPeer(BaseHTTPRequestHandler):
                 'id': 'mcp-fixture-' + str(len(results)), 'type': 'function', 'function': {
                     'name': ('tool_describe' if len(results) == 1 else 'tool_call') if names else 'tool_search',
                     'arguments': json.dumps(({'names': [names[0]]} if len(results) == 1 else
-                        {'name': names[0], 'arguments': {}}) if names else {'queries': ['owned echo']})}}]}
+                        {'name': names[0], 'arguments': {}}) if names else {'queries': ['echo']})}}]}
         tool = 'tool_calls' in message
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream' if request.get('stream') else 'application/json')

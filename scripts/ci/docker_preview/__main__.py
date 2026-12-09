@@ -10,9 +10,13 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 
+from scripts.ci.docker_preview import gate
+
 Handler = Callable[[Mapping[str, str]], int]
 
-COMMANDS: dict[str, Handler] = {}
+COMMANDS: dict[str, Handler] = {
+    "gate": gate.main,
+}
 
 
 def main(argv: list[str] | None = None) -> int:

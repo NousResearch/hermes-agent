@@ -1,7 +1,8 @@
 import { computed } from 'nanostores'
 
+import { mirrorLayoutTree } from '@/components/pane-shell/tree/layout-commands'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
-import { $layoutTree, bindTreeSideVisibility, mirrorLayoutTree } from '@/components/pane-shell/tree/store'
+import { $layoutTree, bindTreeSideVisibility } from '@/components/pane-shell/tree/store'
 import { modeLayout } from '@/store/interface-mode'
 import { $fileBrowserOpen, $panesFlipped, $sidebarOpen, setFileBrowserOpen, setSidebarOpen } from '@/store/layout'
 

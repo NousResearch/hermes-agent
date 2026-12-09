@@ -30,17 +30,31 @@
 
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
+import { browserUiScale, toLayoutRect } from '@/lib/browser-zoom'
 import { createDragGhost, type DragGhost } from '@/lib/drag-ghost'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { reorderCommitHaptic, reorderStepHaptic } from '@/lib/reorder'
 
-import type { DropPosition } from '../model'
-import { $dropHint, $treeDragging, type DropHint, mergeTreeZones, moveTreePanes, reorderTreePanes } from '../store'
+import { moveTreePanesToRootEdge } from '../layout-commands'
+import { allPaneIds, type DropPosition, type RootEdge } from '../model'
+import {
+  $dropHint,
+  $layoutTree,
+  $treeDragging,
+  type DropHint,
+  mergeTreeZones,
+  moveTreePanes,
+  reorderTreePanes
+} from '../store'
 import { clearTabSelection } from '../tab-selection'
 import { type EngineZone, HighlightedZones, primaryZone, type ZoneRect } from '../zones-engine'
 
 const DRAG_THRESHOLD_PX = 4
+
+/** Thickness of the workspace-perimeter drop band. Wide enough to hit without
+ *  pixel-hunting, thin enough that ordinary zone-edge drops still win. */
+const ROOT_EDGE_BAND_PX = 24
 
 /** Normalized radius of the elliptical CENTER region (stack/link). Outside it
  *  the drop targets the dominant-axis edge — the boundary curves with the
@@ -56,6 +70,122 @@ export function snapshotZones(): EngineZone[] {
 
     return { id: el.dataset.treeGroup!, rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }
   })
+}
+
+/**
+ * The layout tree root's perimeter rect. `[data-slot="layout-tree"]` is the
+ * real root; the union of zone rects is the fallback for a root that has not
+ * laid out yet (jsdom, first frame), so root-edge targeting degrades to the
+ * union of the panes the user can see instead of vanishing.
+ */
+export function snapshotRootRect(zones: readonly EngineZone[] = snapshotZones()): ZoneRect | null {
+  const root = document.querySelector<HTMLElement>('[data-slot="layout-tree"]')
+
+  if (root) {
+    const box = root.getBoundingClientRect()
+
+    if (box.right > box.left && box.bottom > box.top) {
+      const rect = toLayoutRect(box, browserUiScale(root, box))
+
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+    }
+  }
+
+  if (zones.length === 0) {
+    return null
+  }
+
+  return zones.reduce<ZoneRect>(
+    (box, zone) => ({
+      left: Math.min(box.left, zone.rect.left),
+      top: Math.min(box.top, zone.rect.top),
+      right: Math.max(box.right, zone.rect.right),
+      bottom: Math.max(box.bottom, zone.rect.bottom)
+    }),
+    { ...zones[0]!.rect }
+  )
+}
+
+/**
+ * Which workspace perimeter band contains the pointer, if any. The band is
+ * measured INSIDE the root rect (a drop on the edge-most zone's outer 24px
+ * wraps the whole tree), and the NEAREST edge wins at corners so a 2×2 or
+ * 3-column commit is predictable. Outside the root, or in the middle, null.
+ */
+export function rootEdgeAt(
+  root: ZoneRect,
+  x: number,
+  y: number,
+  band: number = ROOT_EDGE_BAND_PX
+): RootEdge | null {
+  if (x < root.left || x > root.right || y < root.top || y > root.bottom) {
+    return null
+  }
+
+  const candidates: [RootEdge, number][] = [
+    ['left', x - root.left],
+    ['right', root.right - x],
+    ['top', y - root.top],
+    ['bottom', root.bottom - y]
+  ]
+
+  let nearest = candidates[0]!
+
+  for (const candidate of candidates) {
+    if (candidate[1] < nearest[1]) {
+      nearest = candidate
+    }
+  }
+
+  return nearest[1] <= band ? nearest[0] : null
+}
+
+/** Paint (or move) the full-edge preview sheet — the same dashed accent
+ *  language as a zone sheet, spanning the half of the workspace the wrap will
+ *  take. Plain DOM: hot-path pointer work must not re-render React. */
+function paintRootEdgeSheet(el: HTMLDivElement, edge: RootEdge, root: ZoneRect) {
+  const pad = 6
+  const halfWidth = (root.right - root.left) / 2
+  const halfHeight = (root.bottom - root.top) / 2
+
+  const box = {
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0
+  }
+
+  if (edge === 'left' || edge === 'right') {
+    box.top = root.top + pad
+    box.height = root.bottom - root.top - pad * 2
+    box.width = halfWidth - pad * 1.5
+    box.left = edge === 'left' ? root.left + pad : root.left + halfWidth + pad / 2
+  } else {
+    box.left = root.left + pad
+    box.width = root.right - root.left - pad * 2
+    box.height = halfHeight - pad * 1.5
+    box.top = edge === 'top' ? root.top + pad : root.top + halfHeight + pad / 2
+  }
+
+  el.style.left = `${box.left}px`
+  el.style.top = `${box.top}px`
+  el.style.width = `${box.width}px`
+  el.style.height = `${box.height}px`
+  el.dataset.rootEdge = edge
+}
+
+function createRootEdgeSheet(): HTMLDivElement {
+  const el = document.createElement('div')
+
+  el.setAttribute('aria-hidden', 'true')
+  el.dataset.treeRootEdgeSheet = ''
+  el.style.cssText =
+    'position:fixed;pointer-events:none;z-index:45;border-radius:1rem;border:2px dashed var(--ui-accent);' +
+    'background:color-mix(in srgb, var(--ui-accent) 18%, color-mix(in srgb, var(--dt-card) 55%, transparent));' +
+    'border-color:color-mix(in srgb, var(--ui-accent) 75%, transparent)'
+  document.body.appendChild(el)
+
+  return el
 }
 
 /** Radial drop position within `rect`: inside the center ellipse = the center
@@ -150,6 +280,8 @@ export const rectContains = (rect: ZoneRect, x: number, y: number, pad = 0) =>
   x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad
 
 const sameHint = (a: DropHint | null, b: DropHint | null) =>
+  a?.kind === b?.kind &&
+  a?.edge === b?.edge &&
   a?.groupId === b?.groupId &&
   a?.pos === b?.pos &&
   a?.stack?.before === b?.stack?.before &&
@@ -229,6 +361,7 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
   const restoreCursor = document.body.style.cursor
   const restoreSelect = document.body.style.userSelect
   let engaged = false
+  let finished = false
   let releaseEscapeLayer: (() => void) | null = null
   let releaseGuests: (() => void) | null = null
   let ghost: DragGhost | null = null
@@ -319,7 +452,13 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
     raf ||= requestAnimationFrame(flushMove)
   }
 
-  const finish = (commit: boolean) => {
+  const finish = (commit: boolean, suppressClick = commit) => {
+    if (finished) {
+      return
+    }
+
+    finished = true
+
     if (raf) {
       cancelAnimationFrame(raf)
       raf = 0
@@ -327,7 +466,7 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
 
     // The drop must land at the FINAL pointer position, not the last painted
     // frame's — flush the pending move before reading the hint. An abort
-    // (Esc / pointercancel) skips it: everything is discarded anyway.
+    // (Esc / pointercancel / focus loss) skips it: everything is discarded.
     if (commit) {
       flushMove()
     }
@@ -341,6 +480,10 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
     releaseGuests?.()
     releaseGuests = null
 
+    window.removeEventListener('blur', onWindowBlur)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('lostpointercapture', onLostCapture, true)
+
     try {
       handle.releasePointerCapture?.(pointerId)
     } catch {
@@ -353,7 +496,12 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
     window.removeEventListener('keydown', onKey, true)
 
     if (engaged) {
-      suppressDragClick(commit)
+      // A lost window/focus or a lost capture is not followed by this
+      // gesture's synthetic click; arming the swallow there would eat the
+      // user's next real click on return. Escape and pointerup are in-window.
+      if (suppressClick) {
+        suppressDragClick(commit)
+      }
 
       if (commit) {
         spec.onCommit($dropHint.get())
@@ -369,6 +517,20 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
 
   const onUp = () => finish(true)
   const onCancel = () => finish(false)
+  // Focus loss and capture loss mean the gesture is over, not that it landed:
+  // without these, alt-tabbing mid-drag stranded the veil, ghost chip, cursor,
+  // guest guard and Escape layer until another press.
+  const onWindowBlur = () => finish(false)
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      finish(false)
+    }
+  }
+  const onLostCapture = (ev: Event) => {
+    if (ev.target === handle) {
+      finish(false)
+    }
+  }
 
   // Esc aborts the drag — the target selection vanishes and nothing moves,
   // the universal "never mind" for an in-flight drag. Capture-phase + stop so
@@ -378,7 +540,7 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
     if (ev.key === 'Escape') {
       ev.preventDefault()
       ev.stopPropagation()
-      finish(false)
+      finish(false, true)
     }
   }
 
@@ -386,6 +548,9 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
   window.addEventListener('pointerup', onUp, true)
   window.addEventListener('pointercancel', onCancel, true)
   window.addEventListener('keydown', onKey, true)
+  window.addEventListener('blur', onWindowBlur)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('lostpointercapture', onLostCapture, true)
 }
 
 // ---------------------------------------------------------------------------
@@ -444,6 +609,51 @@ export function startPaneDrag(
   let strips: StripSnapshot[] = []
   let mode: 'reorder' | 'zone' | null = null
   let dimmed: HTMLElement[] = []
+  // The workspace perimeter, snapshotted at engage like every other rect. The
+  // sheet is plain DOM so a per-frame edge crossing never re-renders React.
+  let rootRect: ZoneRect | null = null
+  let edgeSheet: HTMLDivElement | null = null
+  let paintedEdge: RootEdge | null = null
+  // A root-edge wrap cannot change a layout whose every pane is already in
+  // flight; painting a sheet for it would promise a move that is a no-op.
+  let wholeTree = false
+
+  const hideRootEdgeSheet = () => {
+    edgeSheet?.remove()
+    edgeSheet = null
+    paintedEdge = null
+  }
+
+  const showRootEdgeSheet = (edge: RootEdge) => {
+    if (!rootRect) {
+      return
+    }
+
+    edgeSheet ??= createRootEdgeSheet()
+
+    if (paintedEdge !== edge) {
+      paintRootEdgeSheet(edgeSheet, edge, rootRect)
+      paintedEdge = edge
+    }
+  }
+
+  /** The perimeter band hint, or null when a strip/Shift/whole-tree drag owns
+   *  the drop. Kept out of `resolveMove` so the hot resolver stays flat. */
+  const rootEdgeHint = (x: number, y: number, shift: boolean): DropHint | null => {
+    if (shift || !rootRect || wholeTree) {
+      return null
+    }
+
+    const edge = rootEdgeAt(rootRect, x, y)
+
+    if (!edge || strips.some(strip => rectContains(strip.rect, x, y))) {
+      return null
+    }
+
+    showRootEdgeSheet(edge)
+
+    return { kind: 'root-edge', edge }
+  }
 
   const markSource = () => {
     // Every dragged tab dims for the drag's life — the divider says where they
@@ -461,9 +671,13 @@ export function startPaneDrag(
 
   const enterZoneMode = () => {
     mode = 'zone'
-    // The layout never restructures mid-drag, so zone/strip rects are stable.
+    // The layout never restructures mid-drag, so zone/strip/root rects are stable.
     zones = snapshotZones()
     strips = snapshotStrips()
+    rootRect = snapshotRootRect(zones)
+    const tree = $layoutTree.get()
+    const allPanes = tree ? allPaneIds(tree) : []
+    wholeTree = allPanes.length > 0 && allPanes.length === moving.length && allPanes.every(id => moving.includes(id))
     $treeDragging.set(paneId)
     markSource()
   }
@@ -515,6 +729,17 @@ export function startPaneDrag(
         // Tear-off: the tab leaves the strip and becomes a zone move.
         enterZoneMode()
       }
+
+      // The workspace perimeter wraps the WHOLE tree. Checked before the fuzzy
+      // zone engine, but after exact tab strips: a top-edge drop on a visible
+      // strip must still stack into it, not split the root.
+      const edgeHint = rootEdgeHint(x, y, shift)
+
+      if (edgeHint) {
+        return edgeHint
+      }
+
+      hideRootEdgeSheet()
 
       // A strip is an exact target. Resolve it before the fuzzy zone engine:
       // near a panel seam, proximity can otherwise pick the neighboring sidebar.
@@ -589,31 +814,39 @@ export function startPaneDrag(
       }
 
       if (mode === 'zone') {
-        // Drop what the hint SHOWS — the overlay and the commit share one
-        // truth (the raw highlight set can hold both seam neighbors; the hint
-        // already collapsed that to the primary unless Shift made the span
-        // explicit).
-        const targets = hint?.groupIds ?? []
+        if (hint?.kind === 'root-edge' && hint.edge) {
+          // Wrap the WHOLE workspace along the perimeter band.
+          moveTreePanesToRootEdge(moving, hint.edge, paneId)
+          spendSelection()
+        } else {
+          // Drop what the hint SHOWS — the overlay and the commit share one
+          // truth (the raw highlight set can hold both seam neighbors; the hint
+          // already collapsed that to the primary unless Shift made the span
+          // explicit).
+          const targets = hint?.groupIds ?? []
 
-        if (targets.length > 1) {
-          // Shift-span: merge the highlighted zones, dropping the block across them.
-          mergeTreeZones([...targets], moving, hint?.groupId ?? null)
-          spendSelection()
-        } else if (hint?.groupId) {
-          // strip = stack at the divider slot; center = join the stack;
-          // an edge = split the zone and land there. The whole selection
-          // rides — the pressed tab fronts at the destination.
-          moveTreePanes(
-            moving,
-            { groupId: hint.groupId, pos: hint.pos ?? 'center', before: hint.stack?.before },
-            paneId
-          )
-          spendSelection()
+          if (targets.length > 1) {
+            // Shift-span: merge the highlighted zones, dropping the block across them.
+            mergeTreeZones([...targets], moving, hint?.groupId ?? null)
+            spendSelection()
+          } else if (hint?.groupId) {
+            // strip = stack at the divider slot; center = join the stack;
+            // an edge = split the zone and land there. The whole selection
+            // rides — the pressed tab fronts at the destination.
+            moveTreePanes(
+              moving,
+              { groupId: hint.groupId, pos: hint.pos ?? 'center', before: hint.stack?.before },
+              paneId
+            )
+            spendSelection()
+          }
         }
       }
     },
 
     onEnd() {
+      hideRootEdgeSheet()
+
       for (const el of dimmed) {
         el.style.removeProperty('opacity')
       }

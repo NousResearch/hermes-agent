@@ -24,6 +24,7 @@ import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview
 import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+import { equalizeTreeSplits, swapTreePaneWithNext } from '@/components/pane-shell/tree/layout-commands'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -426,6 +427,29 @@ registry.registerMany([
       icon: LayoutDashboard,
       keywords: ['layout', 'reset', 'default', 'panes'],
       run: resetLayoutTree
+    } satisfies PaletteContribution
+  },
+  {
+    id: 'layout.equalizeSplits',
+    area: PALETTE_AREA,
+    data: {
+      id: 'layout.equalizeSplits',
+      label: 'Equalize split sizes',
+      icon: LayoutDashboard,
+      keywords: ['layout', 'equalize', 'panes', 'split', 'balance'],
+      action: 'view.equalizeSplits',
+      run: equalizeTreeSplits
+    } satisfies PaletteContribution
+  },
+  {
+    id: 'layout.swapPanes',
+    area: PALETTE_AREA,
+    data: {
+      id: 'layout.swapPanes',
+      label: 'Swap pane with next',
+      keywords: ['layout', 'swap', 'exchange', 'panes', 'move'],
+      action: 'view.swapPanes',
+      run: swapTreePaneWithNext
     } satisfies PaletteContribution
   },
   // Hiding the bar removes the surface that would otherwise offer it back, so

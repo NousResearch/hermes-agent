@@ -307,6 +307,14 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },
+  // ⌥⌘E — "e" for equalize. Every seam is a resize gesture or a double-click;
+  // this is the keyboard/palette door to the same uniform shares. `never`:
+  // Windows AltGr+E is €, which must stay typing in any input.
+  { id: 'view.equalizeSplits', category: 'view', defaults: ['mod+alt+e'], editableTargetPolicy: 'never' },
+  // ⌥⌘S — exchange the focused zone's active pane with the next zone's in
+  // tree order. Geometry swaps; strips and weights stay put. `never` for the
+  // same AltGr reason (ß/ś/ę).
+  { id: 'view.swapPanes', category: 'view', defaults: ['mod+alt+s'], editableTargetPolicy: 'never' },
   // ⌘W closes the focused zone's active tab — its own tab strip (preview) or
   // the tree tab (session tiles, files, terminal). The uncloseable workspace
   // is a no-op. ⌘⇧T reopens the last closed tab where it was.

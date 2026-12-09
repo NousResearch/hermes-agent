@@ -370,6 +370,123 @@ function shapeSignature(node: LayoutNode): string {
 }
 
 /**
+ * Root-edge drop: wrap the ENTIRE tree in a new split along `edge`, instead of
+ * splitting the edge-most leaf. This is how a drop on the workspace perimeter
+ * produces a full-height column (or full-width row) rather than a notch inside
+ * whichever zone happened to touch that edge.
+ *
+ * `paneId` may be a multi-tab selection; the block lands as one group in strip
+ * order. Panes already in the tree are removed first, so the op is a move —
+ * same no-op rule as `movePane` (the pane was the whole tree). Weights are
+ * even `[1, 1]`; `normalize` flattens a same-orientation root into a normal
+ * root split so the added group sits at the perimeter.
+ */
+export function insertAtRootEdge(
+  root: LayoutNode,
+  paneId: string | readonly string[],
+  edge: RootEdge
+): LayoutNode {
+  const paneIds = typeof paneId === 'string' ? [paneId] : [...paneId]
+
+  if (paneIds.length === 0) {
+    return root
+  }
+
+  let without: LayoutNode | null = root
+
+  for (const id of paneIds) {
+    if (without && findGroupOfPane(without, id)) {
+      without = removePane(without, id)
+    }
+  }
+
+  // The block was the whole tree — nowhere left to split.
+  if (!without) {
+    return root
+  }
+
+  const added = group(paneIds)
+  const orientation: Orientation = edge === 'left' || edge === 'right' ? 'row' : 'column'
+  const leading = edge === 'left' || edge === 'top'
+  const normalized = normalize(split(orientation, leading ? [added, without] : [without, added]))
+
+  // Dropping an outermost full-height/full-width pane onto its own edge can
+  // rebuild the exact visible arrangement; that must be a no-op or the drop
+  // silently rewrites the root weights to equal shares.
+  return !normalized || shapeSignature(normalized) === shapeSignature(root) ? root : normalized
+}
+
+/**
+ * Swap two panes' positions in place: same-group swaps exchange tab indexes,
+ * cross-group swaps exchange membership. Every other tab keeps its slot and
+ * order, split weights are untouched, and a group whose `active` tab moved
+ * follows it (the pane that takes the active slot becomes active there).
+ */
+export function swapPanes(root: LayoutNode, paneA: string, paneB: string): LayoutNode {
+  if (paneA === paneB) {
+    return root
+  }
+
+  const groupA = findGroupOfPane(root, paneA)
+  const groupB = findGroupOfPane(root, paneB)
+
+  if (!groupA || !groupB) {
+    return root
+  }
+
+  if (groupA.id === groupB.id) {
+    const panes = [...groupA.panes]
+    const atA = panes.indexOf(paneA)
+    const atB = panes.indexOf(paneB)
+    panes[atA] = paneB
+    panes[atB] = paneA
+
+    return mapGroups(root, g => (g.id === groupA.id ? { ...g, panes } : g))
+  }
+
+  return mapGroups(root, g => {
+    if (g.id === groupA.id) {
+      return {
+        ...g,
+        panes: g.panes.map(pane => (pane === paneA ? paneB : pane)),
+        active: g.active === paneA ? paneB : g.active
+      }
+    }
+
+    if (g.id === groupB.id) {
+      return {
+        ...g,
+        panes: g.panes.map(pane => (pane === paneB ? paneA : pane)),
+        active: g.active === paneB ? paneA : g.active
+      }
+    }
+
+    return g
+  })
+}
+
+/** Reset every split to equal shares. Returns the same node when it is already
+ *  uniform, so a command on an equalized layout does not churn persistence. */
+export function equalizeAllSplits(node: LayoutNode): LayoutNode {
+  if (node.type === 'group') {
+    return node
+  }
+
+  let changed = node.weights.some(weight => weight !== 1)
+  const children = node.children.map(child => {
+    const next = equalizeAllSplits(child)
+
+    if (next !== child) {
+      changed = true
+    }
+
+    return next
+  })
+
+  return changed ? { ...node, children, weights: children.map(() => 1) } : node
+}
+
+/**
  * Move = remove + insert. If the target group vanished during removal (the
  * pane was its only occupant), the move is a no-op. A move whose result
  * LOOKS identical to the current layout is also a no-op — e.g. a "split

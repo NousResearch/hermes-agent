@@ -1,8 +1,58 @@
 import { type FocusEvent, type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react'
 
+/** Ctrl+Shift+Arrow target slot, or -1 when the chord is not a reorder (or
+ *  would leave the strip). Alt+arrows are Back/Forward, Ctrl alone is
+ *  word-jump in an editor — so the modifier set is Ctrl+Shift. */
+function reorderTargetIndex(
+  event: KeyboardEvent<HTMLDivElement>,
+  ids: readonly string[],
+  id: string,
+  vertical: boolean
+): number {
+  if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+    return -1
+  }
+
+  const index = ids.indexOf(id)
+  const delta =
+    event.key === (vertical ? 'ArrowUp' : 'ArrowLeft')
+      ? -1
+      : event.key === (vertical ? 'ArrowDown' : 'ArrowRight')
+        ? 1
+        : 0
+  const toIndex = index + delta
+
+  return delta !== 0 && index >= 0 && toIndex >= 0 && toIndex < ids.length ? toIndex : -1
+}
+
+/** Map a destination slot in the VISIBLE strip (`shown`, the ids the keyboard
+ *  hook indexes) onto the real tab array, anchoring on the visible neighbor.
+ *  Hidden tabs keep their slots, so moving past one still moves the tab. */
+export function mapShownReorderIndex(
+  panes: readonly string[],
+  shown: readonly string[],
+  id: string,
+  toIndex: number
+): number {
+  const anchor = shown.filter(paneId => paneId !== id)[toIndex]
+  const realRest = panes.filter(paneId => paneId !== id)
+  const at = anchor ? realRest.indexOf(anchor) : realRest.length
+
+  return at >= 0 ? at : realRest.length
+}
+
 /** Focus belongs to the strip, not its active pane. Keep it through tab closes
- * and the vertical-rail → horizontal-strip remount when a zone is restored. */
-export function usePaneTabKeyboard(ids: readonly string[], activeId: string, root: RefObject<HTMLElement | null>) {
+ * and the vertical-rail → horizontal-strip remount when a zone is restored.
+ *
+ * `onReorder` (optional) enables Ctrl+Shift+←/→ — or ↑/↓ on a vertical rail —
+ * to move the focused tab one slot. Plain arrows stay roving focus; the chord
+ * deliberately avoids Alt+←/→, which is Back/Forward in the app window. */
+export function usePaneTabKeyboard(
+  ids: readonly string[],
+  activeId: string,
+  root: RefObject<HTMLElement | null>,
+  onReorder?: (id: string, toIndex: number) => void
+) {
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const focusedElement = useRef<HTMLElement | null>(null)
   const previousIds = useRef(ids)
@@ -52,20 +102,29 @@ export function usePaneTabKeyboard(ids: readonly string[], activeId: string, roo
       }
     },
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
-      if (
-        event.defaultPrevented ||
-        event.target !== event.currentTarget ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      ) {
+      if (event.defaultPrevented || event.target !== event.currentTarget) {
         return
       }
 
       const list = event.currentTarget.closest('[role="tablist"]')
       const vertical = list?.getAttribute('aria-orientation') === 'vertical'
       const index = ids.indexOf(id)
+
+      // Ctrl+Shift+Arrow reorders the strip. Plain arrows stay roving focus.
+      const toIndex = onReorder ? reorderTargetIndex(event, ids, id, vertical) : -1
+
+      if (toIndex >= 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        onReorder?.(id, toIndex)
+
+        return
+      }
+
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return
+      }
+
       let nextIndex: number
 
       switch (event.key) {

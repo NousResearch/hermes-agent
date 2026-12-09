@@ -38,7 +38,7 @@ import {
   PaneTabLabel,
   PaneTabStrip
 } from '@/components/ui/pane-tab'
-import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
+import { mapShownReorderIndex, usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
@@ -87,6 +87,7 @@ import {
   NEW_SESSION_DRAG,
   noteActiveTreeGroup,
   reloadTreePane,
+  reorderTreePanes,
   restoreTreePane,
   SESSION_TILE_DRAG,
   setStripTabHidden,
@@ -709,7 +710,9 @@ export function TreeGroup({
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
   const { activeId, shown } = resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, revealsHidden })
 
-  const tabKeyboardProps = usePaneTabKeyboard(shown, activeId, ref)
+  const tabKeyboardProps = usePaneTabKeyboard(shown, activeId, ref, (id, toIndex) =>
+    reorderTreePanes(node.id, [id], mapShownReorderIndex(node.panes, shown, id, toIndex))
+  )
 
   const active = paneFor(activeId)
   const isEmpty = shown.length === 0

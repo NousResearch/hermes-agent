@@ -10,6 +10,7 @@ import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-
 import { appViewForPath, isOverlayView } from '@/app/routes'
 import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
+import { equalizeTreeSplits, swapTreePaneWithNext } from '@/components/pane-shell/tree/layout-commands'
 import {
   activateTreeTabSlot,
   cycleTreeTabInFocusedZone,
@@ -191,11 +192,27 @@ function hasWordEraseModifier(event: KeyboardEvent): boolean {
 
 /** The actions bound to `combo` that this window offers, or undefined when none. An action it does
  *  not offer (e.g. the statusbar toggle in the redesign) never claims its chord, so the key reaches
- *  the next action or the page untouched instead of being swallowed as a silent no-op. */
-function offeredActionsFor(combo: string): string[] | undefined {
+ *  the next action or the page untouched instead of being swallowed as a silent no-op.
+ *
+ *  A vertical tab rail owns Ctrl+Shift+↑/↓ for reordering, so the terminal
+ *  cycle actions that share that chord are dropped before dispatch — the
+ *  strip's own handler then sees the event unprevented. */
+function offeredActionsFor(combo: string, target: EventTarget | null): string[] | undefined {
   const offered = $comboIndex.get().get(combo)?.filter(keybindActionAvailable)
+  const runnable = offered?.filter(
+    id => !isVerticalTabChordTarget(target) || (id !== 'view.nextTerminal' && id !== 'view.prevTerminal')
+  )
 
-  return offered?.length ? offered : undefined
+  return runnable?.length ? runnable : undefined
+}
+
+/** Ctrl+Shift+↑/↓ is the vertical tab rail's reorder chord; the terminal cycle
+ *  actions share it. Yield here so the strip's own handler — reached after this
+ *  global capture listener — still sees the event unprevented. */
+function isVerticalTabChordTarget(target: EventTarget | null): boolean {
+  const element = target instanceof Element ? target : document.activeElement
+
+  return Boolean(element?.closest('[role="tablist"][aria-orientation="vertical"] [role="tab"]'))
 }
 
 // Mount once near the top of the app. Owns the single global keydown listener
@@ -450,6 +467,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.prevTerminal': () => isPaneVisible('terminal') && cycleTerminal(-1),
     'view.closeTerminal': () => isPaneVisible('terminal') && closeActiveTerminal(),
     'view.flipPanes': togglePanesFlipped,
+    'view.equalizeSplits': equalizeTreeSplits,
+    'view.swapPanes': swapTreePaneWithNext,
     // ⌘W: close the focused tab (terminal / preview target / zone tree tab).
     // On the main tab with session tabs stacked, it shifts the next one in —
     // the loader navigates to that session's route (loads it into main). On
@@ -650,7 +669,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      const actionIds = offeredActionsFor(combo)
+      const actionIds = offeredActionsFor(combo, event.target)
 
       // Unbound printable → type-to-focus. Bound chords (shift+n, …) win above.
       if (!actionIds) {

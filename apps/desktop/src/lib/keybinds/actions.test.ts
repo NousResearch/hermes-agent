@@ -10,7 +10,7 @@ import {
   keybindAction,
   keybindActionAllowedInEditableTarget
 } from './actions'
-import { canonicalizeCombo } from './combo'
+import { actionAllowedInInput, canonicalizeCombo } from './combo'
 
 // Relationship checks between the action table and its consumers, not the
 // specific chord or wording any one action ships with.
@@ -108,6 +108,15 @@ describe('KEYBIND_ACTIONS', () => {
         expect(hint.includes(dictate), locale).toBe(false)
       }
     }
+  })
+
+  it('never runs the equalize and swap AltGr chords inside editable targets', () => {
+    for (const id of ['view.equalizeSplits', 'view.swapPanes']) {
+      expect(keybindAction(id)).toMatchObject({ editableTargetPolicy: 'never' })
+    }
+
+    expect(actionAllowedInInput('view.equalizeSplits', 'mod+alt+e')).toBe(false)
+    expect(actionAllowedInInput('view.swapPanes', 'mod+alt+s')).toBe(false)
   })
 })
 

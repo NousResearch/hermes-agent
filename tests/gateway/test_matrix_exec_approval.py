@@ -39,8 +39,8 @@ class TestMatrixExecApprovalReactions:
         assert "sess-1" not in adapter._approval_prompt_by_session
 
     @pytest.mark.asyncio
-    async def test_picker_reaction_without_variation_selector(self, monkeypatch):
-        # Picker keycaps are stored with U+FE0F; some clients send them without it.
+    @pytest.mark.parametrize("key", ["1\ufe0f\u20e3", "1\u20e3"])  # Some clients omit U+FE0F
+    async def test_picker_reaction_resolves_choice(self, monkeypatch, key):
         monkeypatch.setenv("MATRIX_ALLOWED_USERS", "@user:example.org")
         from plugins.platforms.matrix.adapter import MatrixAdapter, _MatrixChoicePickerPrompt
 
@@ -54,7 +54,7 @@ class TestMatrixExecApprovalReactions:
 
         event = types.SimpleNamespace(
             sender="@user:example.org", event_id="$react1", room_id="!room:example.org",
-            content={"m.relates_to": {"event_id": "$target", "key": "1⃣"}},
+            content={"m.relates_to": {"event_id": "$target", "key": key}},
         )
         await adapter._on_reaction(event)
 

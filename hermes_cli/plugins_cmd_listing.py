@@ -24,14 +24,16 @@ def _filter_plugin_entries(entries: list, args: Any, enabled: set, disabled: set
         filtered = [entry for entry in filtered if entry[3] != "bundled"]
     if getattr(args, "enabled", False):
         active = _pc()._category_active_names()
-        filtered = [entry for entry in filtered if _entry_status(entry, enabled, disabled, active) == "enabled"]
+        keys = {entry[5] for entry in entries}
+        filtered = [entry for entry in filtered if _entry_status(entry, enabled, disabled, active, keys) == "enabled"]
     return filtered
 
 
-def _entry_status(entry: tuple, enabled: set, disabled: set, active: set) -> str:
+def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=None) -> str:
     """``_plugin_status`` for one ``_discover_all_plugins`` row."""
     name, _version, _description, source, dir_path, key = entry
-    return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active)
+    return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active,
+                                keys=keys)
 
 
 _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]"}
@@ -48,6 +50,7 @@ def cmd_list(args: Any | None = None) -> None:
 
     enabled = _pc()._get_enabled_set()
     disabled = _pc()._get_disabled_set()
+    keys = {entry[5] for entry in entries}
     entries = _filter_plugin_entries(entries, args, enabled, disabled)
     from hermes_cli import plugins_cmd_catalog as catalog
     # Source shows catalog provenance (``catalog:<tier>@<sha8>``) or a ``--ref`` pin
@@ -58,7 +61,8 @@ def cmd_list(args: Any | None = None) -> None:
     removed_entries = catalog.resolved_removed_entries()
     active = _pc()._category_active_names()
     rows = [
-        (name, _pc()._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active),
+        (name, _pc()._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
+                                    keys=keys),
          str(version), description,
          catalog.catalog_annotation(_dir) or _pc()._pin_annotation(name, pins) or source,
          catalog.removed_annotation(name, _dir, removed_entries))

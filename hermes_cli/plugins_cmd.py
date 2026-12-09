@@ -992,13 +992,17 @@ def _category_active_names() -> set:
 
 
 def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, source: str = "",
-                   dir_path=None, active: frozenset | set = frozenset()) -> str:
+                   dir_path=None, active: frozenset | set = frozenset(), keys=None) -> str:
     """User-facing activation state for a plugin name or key. Mirrors ``gate_manifest``: an explicit
     disable wins, then the allow-list, then the activations that need no list entry — bundled
     backends/platforms and model providers from any source (*source* + *dir_path*) and category-selected providers
     (*active*, see :func:`_category_active_names`)."""
-    from hermes_cli.plugin_identity import plugin_identity, plugin_listed
-    names = plugin_identity(key or name, name)  # the loader's rule (``gate_manifest``)
+    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    # The loader's rule (``gate_manifest``): a nested copy's name that is another plugin's exact key (*keys*,
+    # every discovered key; a listing passes its own) is not its name.
+    if keys is None:
+        keys = {entry[5] for entry in _discover_all_plugins()} if key and key != name else frozenset()
+    names = keyed_identity(key or name, name, keys)
     if plugin_listed(names, disabled):
         return "disabled"
     if plugin_listed(names, enabled) or names & active:

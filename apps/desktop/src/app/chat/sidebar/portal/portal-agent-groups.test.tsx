@@ -10,6 +10,7 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
+import { TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
@@ -480,6 +481,54 @@ it('replaces the main chat in Simple mode even when it already holds a chat', ()
 
   expect(onNewSessionSplit).not.toHaveBeenCalled()
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('opens a new tab from touch menu "New chat" when main is occupied in Advanced mode and replaces main in Simple mode (#166495)', async () => {
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      addEventListener: () => {},
+      matches: query === TOUCH_POINTER_QUERY,
+      media: query,
+      removeEventListener: () => {}
+    })
+  })
+
+  try {
+    $selectedStoredSessionId.set('open-chat')
+    mount([agent('alpha', 'research', 'Alpha')])
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: research · Alpha' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat with this agent' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      profile: 'research',
+      route: { connectionId: 'alpha', profile: 'research' }
+    })
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+
+    cleanup()
+    onNewSessionSplit.mockReset()
+    previewInterfaceMode('simple')
+    mount([agent('alpha', 'research', 'Alpha')])
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: research · Alpha' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat with this agent' }))
+
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  } finally {
+    if (originalMatchMedia) {
+      Object.defineProperty(window, 'matchMedia', originalMatchMedia)
+    } else {
+      Reflect.deleteProperty(window, 'matchMedia')
+    }
+  }
 })
 
 it('still stacks an agent + on a ⌘/⌃-click in Simple mode', () => {

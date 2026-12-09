@@ -115,3 +115,57 @@ def test_stop_leaves_alone_a_pid_that_now_names_another_process(local_sandbox, t
     finally:
         job.kill()
         job.wait()
+
+
+def test_start_clears_stale_singleton_files_from_replaced_container(local_sandbox, tmp_path):
+    """Regression for #166411: a replaced container leaves Singleton* symlinks pointing to the old
+    container hostname; sandbox launch clears them so Chromium does not refuse to start."""
+    import os
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    for name, target in (
+        ("SingletonLock", "old-container-host-99999"),
+        ("SingletonCookie", "1234567890"),
+        ("SingletonSocket", "/tmp/old-chromium/SingletonSocket"),
+    ):
+        os.symlink(target, profile / name)
+
+    info = local_sandbox.create_sandbox_session("task-A")
+    pid = _launched_pid(local_sandbox, info)
+    try:
+        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            assert not os.path.lexists(profile / name), f"stale {name} was not cleared before launch"
+    finally:
+        _kill_if_ours(pid, tmp_path)
+
+
+def test_start_preserves_singleton_lock_held_by_live_local_chromium(local_sandbox, tmp_path):
+    """If a live Chromium on this host holds SingletonLock with --user-data-dir=<profile>, launch
+    must not unlink its Singleton* files."""
+    import os
+    import socket
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(120)",
+         f"--user-data-dir={profile}"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
+        os.symlink(f"{socket.gethostname()}-{holder.pid}", profile / "SingletonLock")
+        os.symlink("1234567890", profile / "SingletonCookie")
+        os.symlink("/tmp/live-chromium/SingletonSocket", profile / "SingletonSocket")
+
+        info = local_sandbox.create_sandbox_session("task-A")
+        pid = _launched_pid(local_sandbox, info)
+        try:
+            for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+                assert os.path.lexists(profile / name), f"live local browser's {name} was deleted"
+        finally:
+            _kill_if_ours(pid, tmp_path)
+    finally:
+        holder.kill()
+        holder.wait()

@@ -109,6 +109,21 @@ _STOP_SCRIPT = (
 )
 
 
+# Clear Chromium's SingletonLock/SingletonCookie/SingletonSocket left in a persistent profile by a
+# replaced container (different hostname) or dead browser (no live process naming --user-data-dir="$u").
+# Keeps the lock intact when a live Chromium on THIS host still holds the profile.
+_CLEAR_STALE_SINGLETON = (
+    'live=; '
+    'if lk=$(readlink "$u/SingletonLock" 2>/dev/null); then '
+    'lh=${lk%-*}; lp=${lk##*-}; '
+    'case "$lp" in ""|*[!0-9]*) ;; *) '
+    'if [ "$lh" = "$(uname -n)" ] && [ -r "/proc/$lp/cmdline" ]; then '
+    'while IFS= read -r -d "" a; do [ "$a" = "--user-data-dir=$u" ] && live=1 && break; done < "/proc/$lp/cmdline"; '
+    'fi ;; esac; fi; '
+    '[ -n "$live" ] || rm -f "$u/SingletonLock" "$u/SingletonCookie" "$u/SingletonSocket"'
+)
+
+
 def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int, Optional[str]]:
     """Launch detached in the sandbox; returns its sandbox pid and start time (None when unreadable)."""
     from browser.desktop_profile import SHARED_PROFILE_ARGS
@@ -121,8 +136,9 @@ def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int
     argv = list(dict.fromkeys(argv))
     # setsid execs in place (a background child of a non-interactive shell leads no process group), so $! is
     # Chromium itself, and its start time is fixed from the fork on.
-    script = (f"mkdir -p {shlex.quote(udd)} && rm -f {shlex.quote(udd)}/DevToolsActivePort && "
-              f"(setsid {shlex.join(argv)} >/dev/null 2>&1 & p=$!; echo \"$p $({_START_TIME_OF_P})\")")
+    script = (f'u={shlex.quote(udd)}; mkdir -p "$u" && rm -f "$u/DevToolsActivePort" && '
+              f'{{ {_CLEAR_STALE_SINGLETON}; }} && '
+              f'(setsid {shlex.join(argv)} >/dev/null 2>&1 & p=$!; echo "$p $({_START_TIME_OF_P})")')
     proc = streams.run_in(env, ["bash", "-c", script], child_env=child_env, user=user, timeout=30)
     last = proc.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] if proc.returncode == 0 else []
     words = last[0].split() if last else []

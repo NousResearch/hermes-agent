@@ -9,7 +9,8 @@ happens: on Nous Portal a request asking 1h while the 5m entry is warm re-writes
 and a 1h keep-alive of the same prompt only reads the 5m entry without extending it (live probes,
 2026-11-26). Once upgraded a session stays on 1h: the choice is kept per session id (an agent rebuilt
 for the same session by gateway eviction, the child session a compaction continues in) and read back
-from the session's stored clock after a restart (its last request asked for 1h).
+from the session's stored clock after a restart (its last request asked for 1h, or the session asked
+for 1h on a route clamped to 5m, in an unmarked request, or in one not observed: the clock's ``session_tier``).
 
 Idle keep-alives run on 5m like on any tier, so a pause their reads cover keeps the cheap 5m entry
 (the backtest on the owner's calls: 4% cheaper than no idle keep-alives before the upgrade). A pause
@@ -61,14 +62,15 @@ def _upgraded(session_id: Optional[str]) -> bool:
 
 def _session_upgraded(agent: Any) -> bool:
     """The session already asks for 1h: remembered in this process, or its stored clock (restored on a
-    resumed or rebuilt agent) was last written by a 1h request, so 1h markers match what is cached."""
+    resumed or rebuilt agent) was last written by a 1h request, or by a 1h session whose request was
+    clamped to 5m, unmarked or not observed (``session_tier``). The route clamp still decides what is sent, so the markers match the cache."""
     from agent.prompt_cache_clock import CacheEvent, cache_window
 
     if _upgraded(getattr(agent, "session_id", None)):
         return True
     cache_window(agent)  # restores the stored clock once per agent
     event = getattr(agent, "_prompt_cache_clock", None)
-    return isinstance(event, CacheEvent) and event.requested_ttl == UPGRADED_TIER
+    return isinstance(event, CacheEvent) and UPGRADED_TIER in (event.requested_ttl, event.session_tier)
 
 
 def carry_cache_tier(old_session_id: Optional[str], new_session_id: Optional[str]) -> None:

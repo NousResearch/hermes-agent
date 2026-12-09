@@ -260,3 +260,49 @@ def test_3_a_downgrade_needs_two_sessions_no_upstream_switch_and_never_undercuts
             record_cache_response(agent, CanonicalUsage(input_tokens=3, cache_write_tokens=6013), model=agent.model,
                                   provider="nous", base_url=_NOUS, api_mode="chat_completions", upstream=upstream)
     assert rule("claude-c") is None, "an upstream switch was learned as a miss"
+
+
+# ── 4. A clamped 1h tier survives a restart ────────────────────────────────────────────────────────
+
+def test_a_restart_keeps_the_upgrade_of_a_session_on_a_route_clamped_to_5m():
+    import json
+    import time
+    from dataclasses import asdict
+
+    from agent.prompt_cache_clock import record_cache_response
+    from agent.prompt_cache_lifecycle import tier
+    from agent.prompt_caching import effective_cache_ttl
+    from agent.usage_pricing import CanonicalUsage
+
+    route = dict(provider="bedrock", base_url="https://bedrock.example", model="vendor-sonnet")
+
+    def _bedrock(store=None):
+        return _chat(**route, session_id="clamped", _cache_ttl_auto=True, _cache_ttl_adaptive=True, _cache_ttl="5m",
+                     _session_db=store)
+
+    live = _bedrock()
+    live._cache_ttl = "1h"  # upgraded at its first pause; the Bedrock auto clamp still sends 5m
+    sent = effective_cache_ttl("1h", **route, auto=True)
+    assert sent == "5m"
+    event = record_cache_response(live, CanonicalUsage(input_tokens=3, cache_write_tokens=6013), **route,
+                                  api_mode="anthropic_messages", attempt={"sent_at": time.time(), "marker_ttl": sent})
+    assert event.requested_ttl == "5m" and event.session_tier == "1h"
+
+    class _Store:
+        def get_prompt_cache_clock(self, session_id):
+            return {"clock": json.dumps(asdict(event)), "generation": None}
+
+    tier._UPGRADED.clear()  # a new process
+    restored = _bedrock(_Store())
+    assert tier.maybe_upgrade_cache_tier(restored, now=time.time() + 10) and restored._cache_ttl == "1h"
+
+
+
+def test_an_unobserved_reply_keeps_the_session_tier_for_the_restart():
+    from agent.prompt_cache_clock import record_unobserved_cache_response
+    from agent.usage_pricing import CanonicalUsage
+
+    agent = _chat(session_id="unobserved", _cache_ttl="1h")
+    event = record_unobserved_cache_response(agent, CanonicalUsage(input_tokens=3, cache_read_tokens=6013),
+                                             reason="app-server")
+    assert event is not None and event.session_tier == "1h"

@@ -97,6 +97,10 @@ class CacheEvent:
     session_id: str = ""
     generation: Optional[int] = None  # SessionDB.prompt_cache_generation when recorded
     upstream: Optional[str] = None  # :func:`response_upstream` of the reply, when the wire names it
+    #: The tier the session asks for (``agent._cache_ttl``) when it differs from what was sent, or always on a
+    #: reply whose request was not observed: a 1h chat on a route clamped to 5m sends 5m, and a restart must
+    #: still know the chat had upgraded.
+    session_tier: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -541,7 +545,7 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
         tier=min(coverage, key=coverage.__getitem__) if coverage else None,
         confidence=confidence if coverage else UNKNOWN, reason=reason, coverage=coverage,
         guaranteed_until=guaranteed, estimated_until=estimated, session_id=session_id, generation=generation,
-        upstream=upstream,
+        upstream=upstream, session_tier=_session_tier(agent, ctx.requested_ttl),
     )
     agent._prompt_cache_clock_restored = True  # a live event supersedes a store that could not be read
     _set_event(agent, event, mark=mark)
@@ -600,10 +604,16 @@ def record_unobserved_cache_response(agent: Any, usage: Any, *, reason: str) -> 
         route=route, destination=route, route_class="unobserved", requested_ttl=None, sent_at=time.time(),
         read_tokens=read, write_tokens=write, tier=None, confidence=UNKNOWN, reason=reason,
         session_id=str(getattr(agent, "session_id", "") or ""), generation=_agent_generation(agent),
+        session_tier=_session_tier(agent, None),
     )
     agent._prompt_cache_clock_restored = True
     _set_event(agent, event)
     return event
+
+
+def _session_tier(agent: Any, requested: Optional[str]) -> Optional[str]:
+    tier = getattr(agent, "_cache_ttl", None)
+    return tier if isinstance(tier, str) and tier != requested else None
 
 
 # ── Persistence ─────────────────────────────────────────────────────────────
@@ -620,7 +630,8 @@ def event_from_json(raw: Any) -> Optional[CacheEvent]:
             return None
         # Saved by an earlier build: its per-vendor classes are the API spec they were sent on.
         data["route_class"] = _LEGACY_CLASSES.get(data.get("route_class"), data.get("route_class"))
-        return CacheEvent(**{**data, "route": tuple(data["route"]), "destination": tuple(data["destination"])})
+        fields: dict[str, Any] = {**data, "route": tuple(data["route"]), "destination": tuple(data["destination"])}
+        return CacheEvent(**fields)
     except (TypeError, ValueError, KeyError):  # a column written by a different build: no clock
         return None
 

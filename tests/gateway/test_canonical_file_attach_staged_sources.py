@@ -227,18 +227,19 @@ async def test_a_pick_in_a_workspace_holding_the_profile_home_outlives_upload_pr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('in_workspace', [False, True])
 async def test_unreadable_source_path_returns_permission_denied_on_path_not_storage_unavailable(
-    owner, tmp_path, monkeypatch,
+    owner, tmp_path, monkeypatch, in_workspace,
 ):
     """Regression for #149139: source-file PermissionError (macOS TCC EPERM) maps to
-    permission_denied (field='path') instead of storage_unavailable, while destination storage
-    errors still map to storage_unavailable."""
+    permission_denied (field='path') instead of storage_unavailable—both outside workspace and
+    inside an ancestor workspace (e.g. cwd=~ containing ~/Downloads)."""
     import errno
     import sys
     import types
 
-    source = tmp_path / 'downloads' / 'recording.mov'
-    source.parent.mkdir()
+    source = (owner.home / 'workspace' / 'downloads' / 'recording.mov') if in_workspace else (tmp_path / 'downloads' / 'recording.mov')
+    source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(b'video-bytes')
     fake_cli = types.ModuleType('cli')
     fake_cli._detect_file_drop = lambda raw: None

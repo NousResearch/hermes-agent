@@ -184,13 +184,15 @@ def test_upload_never_writes_through_a_planted_symlink(sessions, tmp_path):
     assert stored.read_bytes() == b"user upload"
 
 
+@pytest.mark.parametrize("in_workspace", [False, True])
 def test_unreadable_source_path_raises_read_permission_error_and_falls_back_to_data_url(
-    sessions, tmp_path, monkeypatch,
+    sessions, tmp_path, monkeypatch, in_workspace,
 ):
-    """Regression for #149139: when the source file exists on disk but open('rb') raises
-    PermissionError (e.g. macOS TCC blocking launchd/osascript from reading ~/Downloads),
-    path-only staging raises AttachmentReadPermissionError without creating an empty target,
-    and a request that also supplies data_url falls back to the supplied bytes."""
+    """Regression for #149139: when the source file exists on disk (outside workspace or inside
+    an ancestor workspace such as ~) but open('rb') raises PermissionError (e.g. macOS TCC
+    blocking launchd/osascript from reading ~/Downloads), path-only staging raises
+    AttachmentReadPermissionError without creating an empty target, and a request that also
+    supplies data_url falls back to the supplied bytes."""
     import errno
     import sys
     import types
@@ -199,11 +201,20 @@ def test_unreadable_source_path_raises_read_permission_error_and_falls_back_to_d
     source = tmp_path / "downloads" / "screen-recording.mov"
     source.parent.mkdir()
     source.write_bytes(b"host-bytes")
+    if in_workspace:
+        sessions["first"]["cwd"] = str(tmp_path)
     fake_cli = types.ModuleType("cli")
     fake_cli._detect_file_drop = lambda raw: None
     fake_cli._split_path_input = lambda raw: (raw, "")
     fake_cli._resolve_attachment_path = lambda raw: source
     monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    if in_workspace:
+        # Readable in-workspace files still keep zero-copy in-place referencing.
+        kept, uploaded_ok = server._stage_session_file_attachment(
+            sessions["first"], raw_path=str(source), data_url="", name=source.name,
+        )
+        assert kept == source.resolve() and uploaded_ok is False
 
     original_open = Path.open
 

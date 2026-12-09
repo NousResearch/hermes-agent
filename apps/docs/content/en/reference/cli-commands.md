@@ -1798,8 +1798,9 @@ mail, calendar changes and Slack messages from the accounts you watch, oldest fi
 account's cursor. `--all` includes changes already handed on; `--drain` hands the listed new changes
 on (marks them drained) to the next triage. `status` prints, per watched account, the last 24 hours:
 changes seen, filtered, queued, triage calls, wakes, items the daily cap held back, broken-watcher
-notices and model cost, plus wakes used today (Hermes interrupts you up to 12 times a day), the
-learned quiet hours and the learned digest time.
+notices and model cost, plus "Hermes stepped in N times today" (and, only once the daily limit
+held something back, "Daily limit reached: Hermes saved N more for your digest"), the learned quiet
+hours and the learned digest time.
 
 ## `hermes plugins`
 

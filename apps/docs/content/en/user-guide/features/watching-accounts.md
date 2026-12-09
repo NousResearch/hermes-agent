@@ -164,8 +164,10 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    `Authentication-Results` records `dmarc=pass` for that address's domain (a forged `From:` never
    skips quiet hours), a Slack user id always (Slack assigns it), never a display name and never a
    calendar organizer (an invite's organizer is the sender's claim).
-4. **A daily cap.** Hermes interrupts you up to 12 times a day (your local day). Past that, due
-   items go to the digest, which says how many the cap held back. The cap is fixed, and status shows it.
+4. **A daily cap.** A budget guard, not a setting: Hermes interrupts you at most 12 times a day
+   (your local day). Past that, due items go to the digest. Nothing mentions the cap until it holds
+   something back; then status, the Desktop panel and the next digest say it once: "Daily limit
+   reached: Hermes saved 3 more for your digest". Otherwise they say "Hermes stepped in N times today".
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
    session, resumed every time, so its own history is its memory of what it already told you and what
    you declined. It runs your main model with read-only tools (`session_search`; `connector_read`,

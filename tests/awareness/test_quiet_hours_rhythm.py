@@ -87,7 +87,6 @@ def test_the_digest_comes_shortly_after_the_users_day_starts_and_moves_the_job()
     pipeline.ensure_pipeline_jobs()
     settings = awareness_settings()
     assert (settings.digest_at.hour, settings.digest_at.minute, settings.digest_source) == (8, 0, QuietSource.default)
-    assert settings.wake_cap_label == "up to 12 times a day"
 
     add_activity(_active(range(6, 22)))  # up at 6
     settings = awareness_settings()

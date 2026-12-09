@@ -55,7 +55,7 @@ class StatusReport:
     quiet_end: str = ""
     quiet_source: str = ""  # config | activity | default
     digest_at: str = ""  # the label, e.g. "7:30am (shortly after your day usually starts)"
-    wake_cap: str = ""  # "up to 12 times a day"
+    held_by_cap_today: int = 0  # items the daily wake limit sent to the digest today (local day)
 
 
 def _tick(row: AccountStatus, event: dict) -> None:
@@ -119,7 +119,8 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     for row in rows.values():
         row.queued += row.dropped  # queued counts what arrived; dropped says how much was not kept
     day = local_day_start(now).isoformat()
-    wakes_today = len({e["ref"] for e in queue.events_since(day) if e["kind"] == "wake"})
+    today = queue.events_since(day)
+    wakes_today = len({e["ref"] for e in today if e["kind"] == "wake"})
     accounts = tuple(sorted(rows.values(), key=lambda r: r.account))
     settings = awareness_settings()
     calls = set().union(*(r.triage_calls for r in accounts))
@@ -133,4 +134,5 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         triage_model=(queue.read_state(queue.STATE_TRIAGE_MODEL) or ("",))[0],
         people=tuple(people_status()), quiet_hours=settings.quiet_label, quiet_start=f"{settings.quiet_start:%H:%M}",
         quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value,
-        digest_at=settings.digest_label, wake_cap=settings.wake_cap_label)
+        digest_at=settings.digest_label,
+        held_by_cap_today=sum(int(e["items"]) for e in today if e["kind"] == "cap_hold"))

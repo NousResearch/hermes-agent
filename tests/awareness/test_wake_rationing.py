@@ -282,3 +282,30 @@ def test_status_names_the_model_triage_ran_on(monkeypatch, capsys):
     assert status_report().triage_model == "google/gemini-3.6-flash"
     _status(SimpleNamespace(json=False))
     assert "Sorted by google/gemini-3.6-flash" in capsys.readouterr().out
+
+
+def test_the_cap_is_named_only_once_it_held_something_back(capsys):
+    """"0 of 12" asked the user to track a budget guard: status says how often Hermes stepped in,
+    with no denominator, and names the limit in one line only once it sent items to the digest,
+    as the digest does."""
+    from awareness.consent import WatchAccount, set_watching
+    from awareness.digest import DigestInput, render_plain
+    from hermes_cli.awareness_cmd import _status
+
+    set_watching(WatchAccount.parse("gmail"), True)
+    queue.record_event("wake", account="gmail", items=1, ref="w1")
+    _status(SimpleNamespace(json=False))
+    out = capsys.readouterr().out
+    assert "Hermes stepped in 1 time today." in out
+    assert "12" not in out and "Daily limit" not in out
+
+    queue.record_event("cap_hold", account="gmail", items=3)
+    _status(SimpleNamespace(json=False))
+    assert "Daily limit reached: Hermes saved 3 more for your digest." in capsys.readouterr().out
+
+    held = tuple(QueuedChange(account="gmail", app="gmail", item_id=f"m{n}", kind="email",
+                              summary={"subject": f"Ask {n}"}, received_at=datetime.now(UTC).isoformat(),
+                              source=ChangeSource.pull, state=ChangeState.digest, held=Held.cap) for n in range(3))
+    digest = render_plain(DigestInput(items=held, broken=(), proposals=()))
+    assert digest.count("Daily limit reached: Hermes saved 3 more for your digest.") == 1
+    assert "held back" not in digest

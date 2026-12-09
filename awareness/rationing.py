@@ -24,7 +24,18 @@ from awareness.people import PeopleView
 from awareness.queue import QueuedChange
 from awareness.settings import AwarenessSettings
 
-__all__ = ["WakePlan", "plan_wake"]
+__all__ = ["WakePlan", "daily_limit_line", "plan_wake", "stepped_in_line"]
+
+
+def stepped_in_line(wakes_today: int) -> str:
+    """How often Hermes interrupted today, with no denominator: the cap is a budget guard, not a
+    number the user is asked to track."""
+    return f"Hermes stepped in {wakes_today} {'time' if wakes_today == 1 else 'times'} today"
+
+
+def daily_limit_line(held_today: int) -> str:
+    """The one line naming the cap, only once it held something back today ("" before that)."""
+    return f"Daily limit reached: Hermes saved {held_today} more for your digest" if held_today > 0 else ""
 
 
 @dataclass(frozen=True)

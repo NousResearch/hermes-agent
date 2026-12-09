@@ -53,7 +53,12 @@ def _status(args) -> int:
             default=str))
         return 0
     settings = awareness_settings()
-    print(f"Last 24 hours. Wakes today: {report.wakes_today} (Hermes interrupts you {report.wake_cap}); "
+    from awareness.rationing import daily_limit_line, stepped_in_line
+
+    print(f"{stepped_in_line(report.wakes_today)}.")
+    if report.held_by_cap_today:
+        print(f"{daily_limit_line(report.held_by_cap_today)}.")
+    print(f"Last 24 hours: "
           f"triage calls per tick/day {settings.max_triage_calls_per_tick}/{settings.max_triage_calls_per_day}; "
           f"window {settings.window_minutes} min; quiet hours {report.quiet_hours}; "
           f"digest at {report.digest_at}.")

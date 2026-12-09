@@ -110,11 +110,6 @@ class AwarenessSettings:
         """``7:30am (shortly after your day usually starts)``."""
         return f"{_hour_label(self.digest_at)} ({_DIGEST_WHY[self.digest_source]})"
 
-    @property
-    def wake_cap_label(self) -> str:
-        """``up to 12 times a day``."""
-        return f"up to {self.max_wakes_per_day} {'time' if self.max_wakes_per_day == 1 else 'times'} a day"
-
     def in_quiet_hours(self, now: datetime) -> bool:
         """Whether ``now`` (profile-local) falls in quiet hours; equal start and end = none."""
         clock = now.timetz().replace(tzinfo=None)

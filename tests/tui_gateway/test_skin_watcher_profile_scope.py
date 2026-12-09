@@ -651,3 +651,17 @@ def test_skin_baseline_matches_across_symlinked_and_resolved_profile_paths(homes
     server._broadcast_skin_if_changed()
     assert _skin_events(host_tab) == []
     assert _skins(work_tui) == []
+
+
+def test_resolve_served_profile_skins_includes_default_skin_with_custom_css(homes, monkeypatch):
+    """A sibling on the ``default`` skin with a user ``default.yaml`` carrying ``customCSS`` is
+    off-stock and must be included in ``profile_skins``."""
+    server, default, work = homes
+    _write_custom_skin(work, "default", css=".work-stock { color: red; }")
+    _write_skin(work, "default")
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)
+
+    served = server.resolve_served_profile_skins()
+    assert set(served) == {"work"}
+    assert served["work"]["name"] == "default"
+    assert ".work-stock" in served["work"].get("customCSS", "")

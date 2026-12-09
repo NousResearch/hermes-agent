@@ -201,6 +201,8 @@ function paletteOnly(name: string, theme: DesktopTheme | null): DesktopTheme | n
 
 function rememberProfileSkin(profileKey: string, name: string, skin: HermesSkin): void {
   const skins = skinsByProfile.get(profileKey) ?? new Map<string, HermesSkin>()
+  // Report order: `default` and `nous` share a stylesheet key, and the later report wins it.
+  skins.delete(name)
   skins.set(name, skin)
   skinsByProfile.set(profileKey, skins)
 }
@@ -211,10 +213,14 @@ function publishProfileSkins(profile: string): void {
   const css: Record<string, string> = {}
 
   for (const [name, skin] of skinsByProfile.get(normalizeProfileKey(profile)) ?? []) {
+    const sheet = skin.customCSS?.trim()
+
     if (cacheable(name)) {
       publishSkin(name, skinToDesktopTheme(skin), undefined, false)
-    } else if (skin.customCSS?.trim()) {
-      css[cssKeyOf(name)] = skin.customCSS.trim()
+    } else if (sheet) {
+      css[cssKeyOf(name)] = sheet
+    } else {
+      delete css[cssKeyOf(name)]
     }
   }
 

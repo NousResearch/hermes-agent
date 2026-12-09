@@ -500,4 +500,37 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect(preview.$previewTabs.get()[0]?.target.path).toBe('/work/renamed.txt')
     expect(preview.$previewTabs.get()[0]?.target.label).toBe('renamed.txt')
   })
+
+  it.each(['plugin-workspace:hq', 'route-tile:/dashboard'])(
+    'leaves a zone fronting %s alone when a file opens from Files in the wide redesign',
+    async front => {
+      const { model, preview, session, tree } = await setup()
+      const { registry } = await import('@/contrib/registry')
+      const { $shellChoice } = await import('@/store/shell-variant')
+      $shellChoice.set(true)
+
+      for (const id of ['files', 'review', 'terminal']) {
+        registry.register({ area: 'panes', data: { placement: 'right' }, id, render: () => null })
+      }
+
+      registry.register({ area: 'panes', data: { placement: 'main' }, id: front, render: () => null })
+
+      tree.$layoutTree.set(
+        model.split('row', [
+          model.group(['workspace', front], { active: 'workspace', id: 'grp-main' }),
+          model.group(['files', 'review', 'terminal'], { active: 'files', id: 'grp-right' })
+        ])
+      )
+      session.$selectedStoredSessionId.set('sess-1')
+      // Work in the chat, switch its zone to the plugin or page tab, then click into Files.
+      tree.$activeTreeGroup.set('grp-main')
+      tree.activateTreePane('grp-main', front)
+      tree.$activeTreeGroup.set('grp-right')
+
+      preview.openPreview(fileTarget('/work/paper.pdf'))
+
+      expect(tree.treePanesWithPrefix('preview-tile:')).toHaveLength(1)
+      expect(model.findGroup(tree.$layoutTree.get()!, 'grp-main')?.active).toBe(front)
+    }
+  )
 })

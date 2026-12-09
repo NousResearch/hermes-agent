@@ -20,7 +20,7 @@ import {
   prepareDeveloperToolPanel
 } from '@/app/redesign/developer-tool-panel'
 import { togglePaneReveal } from '@/components/pane-shell'
-import { findGroup } from '@/components/pane-shell/tree/model'
+import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $layoutTree,
@@ -316,7 +316,13 @@ export function watchPreviewTiles(): void {
       // A preview opened while it was stacked over a conversation (a session
       // tile's reveal) leaves that group active on a NEIGHBOUR when gathered;
       // remember the chat that owned the open and hand its group back below.
-      const chatPane = $focusedTreePaneId.get()
+      // Only when that group fronts the chat or this preview: with Files
+      // focused, the focused chat is the last one used, and its group may now
+      // front a plugin or page tab that must stay in front.
+      const focusedChat = $focusedTreePaneId.get()
+      const tree = $layoutTree.get()
+      const chatFront = focusedChat && tree ? findGroupOfPane(tree, focusedChat)?.active : undefined
+      const chatPane = chatFront === focusedChat || chatFront === paneId ? focusedChat : undefined
 
       // One open for opener tracking: fronting the Overview on the way must not
       // make it the preview's opener (closing the preview returns to its opener).

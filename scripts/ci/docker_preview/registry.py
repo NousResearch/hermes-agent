@@ -27,6 +27,8 @@ REGISTRY_HOST = "hermesagentpreviews.azurecr.io"
 REPOSITORY = "hermes-agent"
 ORIGIN = f"https://{REGISTRY_HOST}"
 TOKEN_URL = f"{ORIGIN}/oauth2/token?service={REGISTRY_HOST}&scope=repository:{REPOSITORY}:pull"
+REGISTRY = REGISTRY_HOST
+IMAGE = f"{REGISTRY}/{REPOSITORY}"
 MANIFEST_ACCEPT = ", ".join((
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.oci.image.index.v1+json",

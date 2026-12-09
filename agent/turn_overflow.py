@@ -23,9 +23,10 @@ from agent.conversation_compression import (
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
 from agent.model_metadata import (
-    get_context_length_from_provider_error, is_local_endpoint, is_output_cap_error,
+    get_context_length_from_provider_error, is_output_cap_error,
     parse_available_output_tokens_from_error,
 )
+from agent.process_transport import is_local_server
 from agent.turn_failure_copy import site_copy, stamp_failure
 from agent.turn_retry_state import TurnRetryState
 
@@ -39,6 +40,22 @@ _RETRY_HINT = "   💡 Try /new to start a fresh conversation, or /compress to r
 _UNEXPLAINED_REJECTION_FRACTION = 0.5
 
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
+
+
+def _summary_server_failure_aborted(agent: Any, *, correlated_only: bool = False) -> bool:
+    """True when THIS compression pass aborted on a transient summary-route server error
+    (``correlated_only``: only when attempt telemetry proves it)."""
+    compressor = getattr(agent, "context_compressor", None)
+    if (
+        getattr(compressor, "_last_compress_aborted", False) is not True
+        or getattr(compressor, "_last_summary_server_failure", False) is not True
+    ):
+        return False
+    attempt_id = getattr(agent, "_compression_attempt_id", None)
+    telemetry = getattr(compressor, "_last_compression_telemetry", None)
+    if isinstance(attempt_id, str) and isinstance(telemetry, dict):
+        return telemetry.get("attempt_id") == attempt_id and telemetry.get("failure_class") == "summary_server_failure"
+    return not correlated_only
 
 
 @dataclass
@@ -156,18 +173,20 @@ class _Recovery(OverflowVerdict):
             task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
             overflow_reason=self.overflow_reason,
         )
-        if self.messages is before:
-            deferred = None
-            if compression_skipped_due_to_lock(agent):
-                deferred = _compression_deferred_result(agent, self.messages, self.api_call_count)
-            elif compression_blocked_transiently(agent):
-                deferred = _compression_deferred_result(
-                    agent, self.messages, self.api_call_count, reason="transient_block",
-                )
-            if deferred is not None:
-                self.compression_attempts -= 1
-                agent._persist_session(self.messages, self.conversation_history)
-                return self.done("return", deferred)
+        # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
+        same, deferred = self.messages is before, None
+        if same and compression_skipped_due_to_lock(agent):
+            deferred = _compression_deferred_result(agent, self.messages, self.api_call_count)
+        elif (same and compression_blocked_transiently(agent)) or _summary_server_failure_aborted(
+            agent, correlated_only=not same,
+        ):
+            deferred = _compression_deferred_result(
+                agent, self.messages, self.api_call_count, reason="transient_block",
+            )
+        if deferred is not None:
+            self.compression_attempts -= 1
+            agent._persist_session(self.messages, self.conversation_history if same else self.messages)
+            return self.done("return", deferred)
         if fail_on_timeout and context_compression_timed_out(agent):
             return self.fail_turn(
                 _COMPRESSION_TIMEOUT_FINAL_RESPONSE, turn_exit_reason="context_compression_timeout"
@@ -384,7 +403,8 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
                 f"{agent.log_prefix}Output-cap error not routed into compression "
                 f"(max_tokens over provider cap): {error_msg[:200]}",
             ),
-            compression_exhausted=False,
+            # A request-parameter rejection, not a full conversation: the gateway keeps the turn (#134261).
+            compression_exhausted=False, reason=FailoverReason.format_error.value,
         )
 
     new_ctx = _adopt_provider_context_limit(st, error_msg, old_ctx)
@@ -401,7 +421,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     window = agent.context_compressor.context_length
     request_tokens = st.request_tokens() + max(0, int(getattr(agent, "max_tokens", 0) or 0))
     if (
-        is_local_endpoint(agent.base_url)
+        is_local_server(agent.base_url, agent.provider)
         and not re.search(r"\d{4,}", error_msg)
         and isinstance(window, int) and window > 0
         and request_tokens < window * _UNEXPLAINED_REJECTION_FRACTION

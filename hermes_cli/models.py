@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from typing import TypeGuard
 
 from agent.proxy_bypass import is_loopback_host
+from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
@@ -49,7 +50,8 @@ from hermes_cli.models_catalog_static import (
     _PROVIDER_MODELS,
     _PROVIDER_RETIRED_ALIASES,
     _SILENT_DEFAULT_PROVIDERS,
-    _xai_finalize_catalog)
+    _xai_finalize_catalog,
+    static_catalog_providers)
 from hermes_cli.models_reasoning_caps import (
     _OPENROUTER_CATALOG_URL,
     _seed_reasoning_caps)
@@ -558,7 +560,7 @@ def recommended_nous_default_model() -> dict[str, Any]:
         model_ids, _unavailable = partition_nous_models_by_tier(model_ids, pricing, free_tier=True)
         # Never default onto a subscription-billed row: spending that plan is the user's call.
         model_ids = [mid for mid in model_ids if not _is_subscription_billed(pricing.get(mid))] or model_ids
-    model = "" if free_tier else model_picker_usage.window_plan_default(model_ids, pricing)
+    model = "" if free_tier else model_picker_usage.window_plan_default(model_ids)
     return {"provider": "nous", "model": model or pick_silent_default_model(model_ids, provider="nous"),
             "free_tier": bool(free_tier)}
 
@@ -574,24 +576,17 @@ def static_catalog(provider: str) -> list[str]:
     return list(profile.static_models) if profile is not None else []
 
 
-def static_catalog_providers() -> list[str]:
-    """Every provider with a static catalog row in the bound home: built-ins, then plugin profiles."""
-    from providers import list_providers
-    plugin_rows = [p.name for p in list_providers() if p.static_models and p.name not in _PROVIDER_MODELS]
-    return [*_PROVIDER_MODELS, *dict.fromkeys(plugin_rows)]
-
-
 def get_default_model_for_provider(provider: str) -> str:
-    """Cost-safe default model for a provider, or "" — the NON-INTERACTIVE fallback when a provider
-    is configured but no model was ever selected."""
+    """Cost-safe default model for a provider, or "" when configured with no model selected."""
     models = static_catalog(provider)
     if provider in _SILENT_DEFAULT_PROVIDERS:
         preferred = get_preferred_silent_default_model(provider)
-        # Trust the preferred default even without a static catalog (OpenRouter's picker list is
-        # fetched live; its curated snapshot carries the default).
         if preferred and (preferred in models or not models):
             return preferred
-    return models[0] if models else ""
+    if models:
+        return models[0]
+    from providers import get_provider_profile
+    return next(iter(p.fallback_models), "") if (p := (get_provider_profile(provider) if provider else None)) and p.auth_type == "oauth_external" and not p.supports_model_listing else ""
 
 
 def _openrouter_model_is_free(pricing: Any) -> bool:
@@ -609,8 +604,7 @@ def _openrouter_model_supports_tools(item: Any) -> bool:
     return "tools" in params if isinstance(params, list) else True
 
 
-# Reasoning-capability cache slots, one set per catalog (OpenRouter, Nous Portal). The logic
-# lives in models_reasoning_caps and reads/writes these by name so tests can reset them here.
+# Catalog cache slots are owned by models_reasoning_caps; tests reset them on this facade.
 # ``*_cache``: model id → parsed caps for the process lifetime; ``*_failed_at``: monotonic time
 # of the last failed fetch (60s re-fetch suppression); the flags are once-per-process guards.
 _openrouter_reasoning_caps_cache: dict[str, Optional[dict[str, Any]]] | None = None
@@ -621,6 +615,7 @@ _nous_reasoning_caps_cache: dict[str, Optional[dict[str, Any]]] | None = None
 _nous_reasoning_caps_failed_at: float | None = None
 _nous_caps_disk_checked = False
 _nous_caps_warm_started = False
+_nous_caps_vision_refreshed = False
 
 
 from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, clamp_effort as _clamp_effort, is_astra_model
@@ -820,14 +815,14 @@ def _provider_has_credentials(pid: str) -> bool:
             return bool((_get_custom_base_url() or "").strip())
         if pid == "openrouter":
             from hermes_cli.model_switch import _scoped_key_env
-            return has_usable_secret(_scoped_key_env("OPENROUTER_API_KEY"))
+            return has_usable_secret(_scoped_key_env("OPENROUTER_API_KEY")) or bool(get_auth_status(pid).get("logged_in"))
         status = get_auth_status(pid)
         return bool(status.get("logged_in") or status.get("configured"))
     except Exception:
         return False
 
 
-def list_available_providers() -> list[dict[str, str]]:
+def list_available_providers() -> list[dict[str, Any]]:
     """``{id, label, aliases, authenticated}`` per listed provider (shared with ``hermes model`` / ``/model``)."""
     from hermes_cli.models_catalog_static import listed_canonical_providers
     aliases_for: dict[str, list[str]] = {}
@@ -1227,10 +1222,11 @@ def _strip_vendor_prefix(model_id: str) -> str:
     return raw.split("/", 1)[1] if "/" in raw else raw
 
 
-def model_supports_fast_mode(model_id: Optional[str]) -> bool:
-    """Return whether Hermes should expose the /fast toggle for this model."""
+def model_supports_fast_mode(model_id: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None) -> bool:
+    """Whether to expose /fast for this model; a Bedrock-only one only on the route its request builder tiers."""
     from agent.model_metadata import is_grok_46_family
-
+    if model_id in BEDROCK_ULTRAFAST_ROUTES:
+        return normalize_provider(provider) == "bedrock" and bedrock_fast_mode_overrides(model_id, base_url, "ultrafast") is not None
     return (
         _is_anthropic_fast_model(model_id)
         or _is_openai_fast_model(model_id)
@@ -1246,7 +1242,7 @@ def _is_anthropic_fast_model(model_id: Optional[str]) -> bool:
 
 
 def _fast_mode_route_supported(
-    model_id: Optional[str], provider: Optional[str], base_url: Optional[str]) -> bool:
+    model_id: Optional[str], provider: Optional[str], base_url: Optional[str], tier: Optional[str] = None) -> bool:
     """Only the first-party endpoint that bills for fast mode may receive its params."""
     from urllib.parse import urlparse
 
@@ -1257,11 +1253,10 @@ def _fast_mode_route_supported(
     elif is_grok_46_family(str(model_id or "")):
         allowed = {"xai": "api.x.ai"}
     else:
-        allowed = {
-            "openai": "api.openai.com",
-            "openai-api": "api.openai.com",
-            "openai-codex": "chatgpt.com",
-        }
+        from hermes_cli.models_fast_regions import openai_fast_region_allows
+        if openai_fast_region_allows(base_url, model_id, tier):
+            base_url = "https://api.openai.com"  # Eligibility only; the runtime URL stays regional.
+        allowed = {"openai": "api.openai.com", "openai-api": "api.openai.com", "openai-codex": "chatgpt.com"}
     if provider and normalize_provider(provider) not in allowed:
         return False
     host = (urlparse(str(base_url or "")).hostname or "").lower()
@@ -1280,15 +1275,13 @@ def resolve_fast_mode_overrides(
     model_id: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
     tier: Optional[str] = None,
 ) -> dict[str, Any] | None:
-    """Fast/priority request_overrides — ``{"speed": "fast"}`` (Anthropic Fast Mode) or
-    ``{"service_tier": "priority"}`` (OpenAI / xAI Priority Processing) — or None if unsupported.
-    ``tier="ultrafast"`` asks for OpenAI Ultrafast instead: ``{"service_tier": "ultrafast"}`` on an
-    Ultrafast model, None elsewhere (never a silent downgrade to a different paid tier).
-    With ``provider``/``base_url`` the route is gated too (``_fast_mode_route_supported``) so proxies
-    never see the params. Single fast-mode gate for ``/fast`` and ``agent.fast_mode`` windows."""
+    """Route/model-gated fast overrides for /fast and bounded windows; None if unsupported.
+    Ultrafast never silently downgrades to Priority. Bedrock has its own capability matrix."""
+    if normalize_provider(provider) == "bedrock":
+        return bedrock_fast_mode_overrides(model_id, base_url, tier)
     if not model_supports_fast_mode(model_id):
         return None
-    if (provider or base_url) and not _fast_mode_route_supported(model_id, provider, base_url):
+    if (provider or base_url) and not _fast_mode_route_supported(model_id, provider, base_url, tier):
         return None
     if tier == "ultrafast":
         return {"service_tier": "ultrafast"} if model_supports_ultrafast(model_id) else None
@@ -1323,7 +1316,7 @@ def _openai_discovery_base_url(provider: str) -> str:
     """OpenAI endpoint for model discovery, mirroring runtime precedence so discovery probes the SAME
     endpoint inference uses: ``$OPENAI_BASE_URL`` → config ``model.base_url`` (when the configured
     provider matches) → the canonical default."""
-    env_raw = os.getenv("OPENAI_BASE_URL", "").strip().rstrip("/")
+    env_raw = _provider_env("OPENAI_BASE_URL").rstrip("/")
     if env_raw:
         return env_raw
     try:
@@ -1349,16 +1342,15 @@ def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
     # The token and the host it is routed to come from the same resolution (#121486): a pooled
     # gateway key is only ever sent to that gateway, never to the chatgpt.com default.
     base_url = None
-    try:
-        from hermes_cli.auth import _codex_access_token_is_expiring, resolve_codex_runtime_credentials
+    try:  # a usage-limit cooldown still lists models: resolve_codex_catalog_credentials
+        from hermes_cli.auth import _codex_access_token_is_expiring, resolve_codex_catalog_credentials
 
-        creds = resolve_codex_runtime_credentials(read_only=True)
-        access_token, base_url = creds.get("api_key"), creds.get("base_url")
-        if _codex_access_token_is_expiring(access_token, 0):
+        access_token, base_url = resolve_codex_catalog_credentials()
+        if not access_token or _codex_access_token_is_expiring(access_token, 0):
             access_token = None
     except Exception:
         access_token = None
-    return get_codex_model_ids(access_token=access_token, base_url=base_url)
+    return get_codex_model_ids(access_token=access_token, base_url=base_url or None)
 
 
 def _nous_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1417,12 +1409,9 @@ def _stepfun_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]
 
 
 def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
-    model_cfg = _get_model_config_dict()
-    cfg_base_url = cfg_api_key = ""
-    if normalize_provider(str(model_cfg.get("provider", "") or "")) == "anthropic":
-        cfg_base_url = str(model_cfg.get("base_url", "") or "").strip()
-        cfg_api_key = str(model_cfg.get("api_key", "") or "").strip()
-    live = _fetch_anthropic_models(base_url=cfg_base_url or None, api_key=cfg_api_key or None)
+    from hermes_cli.runtime_provider import anthropic_catalog_route
+    route = anthropic_catalog_route(_get_model_config_dict())
+    live = _fetch_anthropic_models(**route)
     curated = list(_PROVIDER_MODELS.get("anthropic", []))
     if not live:
         # A placeholder for the outage, not this account/proxy's catalog: the disk cache must
@@ -1430,11 +1419,11 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
         return CuratedFallbackModels(curated)
     # The live /v1/models dump lags newly-routed curated aliases (reachable before enumerated):
     # curated first, then live-only extras, so a fresh curated model never disappears.
-    return live if cfg_base_url else _merge_unique(curated, live)
+    return live if route["base_url"] else _merge_unique(curated, live)
 
 
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    api_key = _provider_env("OPENAI_API_KEY")
     if not api_key:
         return None
     base = _openai_discovery_base_url(normalized)
@@ -1473,12 +1462,8 @@ def _custom_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
     if not base_url:
         return None
     model_cfg = _get_model_config_dict()
-    # Try common API key env vars for custom endpoints.
-    api_key = (
-        str(model_cfg.get("api_key", "") or "").strip()
-        or os.getenv("CUSTOM_API_KEY", "")
-        or os.getenv("OPENAI_API_KEY", "")
-        or os.getenv("OPENROUTER_API_KEY", ""))
+    from hermes_cli.auth_declared_providers import custom_catalog_probe_api_key
+    api_key = custom_catalog_probe_api_key(model_cfg, base_url)
     api_mode = "anthropic_messages" if _base_url_looks_like_anthropic_messages(base_url) else None
     return fetch_api_models(api_key, base_url, api_mode=api_mode) or None
 
@@ -1639,8 +1624,8 @@ def _chat_catalog_rows(models):
     return without_generation_models(models)
 
 
-def _configured_relay_base_url(provider: str) -> str:
-    """``model.base_url`` when it points the *configured* provider at a relay/proxy, else "".
+def _configured_relay_base_url(provider: str, *, respect_opt_in: bool = True) -> str:
+    """``model.base_url`` when it points the *configured* provider at a relay/proxy core probes, else "".
 
     Discovery must probe the same endpoint inference uses (#121387): when ``model.base_url``
     differs from the provider's own endpoint, the vendor's canonical host is NOT the catalog to list.
@@ -1670,7 +1655,13 @@ def _configured_relay_base_url(provider: str) -> str:
         from hermes_cli.auth import PROVIDER_REGISTRY
         from providers import get_provider_profile
 
-        profile_url = getattr(get_provider_profile(normalized), "base_url", "")
+        profile = get_provider_profile(normalized)
+        # Its own catalog source handles model.base_url; own profile only (a providers: entry resolves to custom's).
+        if respect_opt_in and (normalized in _RELAY_AWARE_CATALOG_FETCHERS or (
+                normalized in (getattr(profile, "name", None), *(getattr(profile, "aliases", ()) or ()))
+                and getattr(profile, "relay_aware_catalog", False))):
+            return ""
+        profile_url = getattr(profile, "base_url", "")
         registry_url = getattr(PROVIDER_REGISTRY.get(normalized), "inference_base_url", "")
         canonical = {normalize_route_base_url(u) for u in (profile_url, registry_url) if u}
     except Exception:
@@ -1690,23 +1681,17 @@ def _relay_model_catalog(normalized: str, relay: str) -> Optional[list[str]]:
         profile = get_provider_profile(normalized)
         if profile is None or getattr(profile, "auth_type", "") != "api_key":
             return None
-        api_key, _ = _api_key_credentials(normalized)
+        from hermes_cli.auth_declared_providers import relay_probe_api_key
+        api_key = relay_probe_api_key(normalized, relay, *_api_key_credentials(normalized))
         live = profile.fetch_models(api_key=api_key, base_url=relay)
         return [str(m) for m in (live or []) if m] or None
     except Exception:
         return None
 
 
-
-# Canonical fetchers that already resolve `model.base_url` themselves for the configured
-# provider AND degrade to their curated list when that relay fails — `_anthropic_catalog`,
-# `_custom_catalog`, `_openai_catalog` (via `_openai_discovery_base_url`) and the simple
-# api-key fetchers (via `resolve_api_key_provider_credentials`). They already satisfy the
-# "no vendor egress when a relay is configured" invariant, so intercepting them would only
-# override correct, better-merged behaviour. Everything else is vendor-pinned (#121387).
-_RELAY_AWARE_CATALOG_FETCHERS = frozenset(
-    {"anthropic", "custom", "openai", "openai-api", "stepfun", "gmi"}
-)
+# Registry ids with no profile whose fetcher resolves `model.base_url` itself (`_openai_catalog` via
+# `_openai_discovery_base_url`); profiles declare it with ``ProviderProfile.relay_aware_catalog``.
+_RELAY_AWARE_CATALOG_FETCHERS = frozenset({"openai", "openai-api"})
 
 
 def _static_catalog(normalized: str, fetcher: Any) -> list[str]:
@@ -1747,7 +1732,7 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
     # canonical fetchers would send the provider credential to exactly the host the user
     # deliberately routed away from, recreating the bug on the failure path.
     relay = _configured_relay_base_url(provider or "")
-    if relay and normalized not in _RELAY_AWARE_CATALOG_FETCHERS:
+    if relay:
         relayed = _relay_model_catalog(normalized, relay)
         if relayed:
             return _chat_catalog_rows(relayed)
@@ -1757,14 +1742,13 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
         models = fetcher(normalized, force_refresh)
         if models is not None:
             return _chat_catalog_rows(models)
+        if _configured_relay_base_url(provider or "", respect_opt_in=False):  # declined relay: no vendor egress
+            return _static_catalog(normalized, fetcher)
     try:
         models = _profile_live_catalog(normalized)
     except Exception:
         models = None
-    if models is not None:
-        return _chat_catalog_rows(models)
-
-    return _static_catalog(normalized, fetcher)
+    return _chat_catalog_rows(models) if models is not None else _static_catalog(normalized, fetcher)
 
 
 # ---------------------------------------------------------------------------
@@ -1874,24 +1858,16 @@ def _credential_fingerprint(provider: str) -> str:
         pcfg = PROVIDER_REGISTRY.get(provider)
         if pcfg is not None:
             for ev in getattr(pcfg, "api_key_env_vars", ()) or ():
-                parts.append(f"{ev}={os.environ.get(ev, '')}")
+                parts.append(f"{ev}={_provider_env(ev)}")
             bev = getattr(pcfg, "base_url_env_var", "") or ""
             if bev:
-                parts.append(f"{bev}={os.environ.get(bev, '')}")
+                parts.append(f"{bev}={_provider_env(bev)}")
     except Exception:
         pass
 
-    # External-process providers discover models through the launched program, so the command /
-    # argv env overrides identify the catalog the way an API key identifies an HTTP catalog.
-    try:
-        from providers import get_provider_profile
-        profile = get_provider_profile(provider)
-        if profile is not None and profile.auth_type == "external_process":
-            for ev in (*profile.process_command_env_vars, profile.process_args_env_var):
-                if ev:
-                    parts.append(f"{ev}={os.environ.get(ev, '')}")
-    except Exception:
-        pass
+    from hermes_cli.models_process_fingerprint import process_catalog_identity
+    process_profile, process_parts = process_catalog_identity(provider)
+    parts += process_parts
 
     # config.yaml's model.base_url changes the endpoint discovery probes (data-residency hosts)
     # without touching any env var, so it must change the fingerprint too.
@@ -1910,19 +1886,22 @@ def _credential_fingerprint(provider: str) -> str:
         except Exception:
             pass
 
+    if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) at every endpoint discovery may probe
+        from hermes_cli.runtime_provider import anthropic_catalog_headers_identity
+        parts.append(anthropic_catalog_headers_identity(_get_model_config_dict()))
     if provider == "ollama":
         provider_cfg = _get_provider_config_dict("ollama")
         key_env = provider_cfg.get("key_env") or provider_cfg.get("api_key_env") or ""
         model_cfg = _get_model_config_dict()
         parts += [
-            f"OLLAMA_HOST={os.environ.get('OLLAMA_HOST', '')}",
+            f"OLLAMA_HOST={_provider_env('OLLAMA_HOST')}",
             "providers.ollama.base_url="
             f"{provider_cfg.get('base_url', '') or provider_cfg.get('api', '') or provider_cfg.get('url', '')}",
             f"providers.ollama.api_key={provider_cfg.get('api_key', '')}",
             f"providers.ollama.key_env={key_env}",
         ]
         if key_env:
-            parts.append(f"{key_env}={os.environ.get(str(key_env), '')}")
+            parts.append(f"{key_env}={_provider_env(str(key_env))}")
         parts += [
             f"model.provider={model_cfg.get('provider', '')}|model.base_url={model_cfg.get('base_url', '')}",
             "providers.ollama.extra_headers="
@@ -1941,6 +1920,11 @@ def _credential_fingerprint(provider: str) -> str:
     if provider == "openai-codex":
         from hermes_cli.codex_models import codex_catalog_credential_identity
         parts.append(f"codex_identity={codex_catalog_credential_identity()}")
+    elif process_profile is not None:
+        # Only the profile's own files: the vendor CLI rewrites its token file on every refresh (#129094).
+        for rel in process_profile.catalog_credential_files:
+            path = os.path.expanduser(rel)
+            _mtime_part(path, path)
     else:
         try:
             from hermes_constants import get_hermes_home
@@ -1996,8 +1980,10 @@ def _normalized_cache_slug(provider: Optional[str]) -> str:
 
 
 def _model_requires_account_discovery(provider: Optional[str], model: str) -> bool:
-    """Astra names cannot confer API/OAuth entitlement through picker state."""
-    return _normalized_cache_slug(provider) in {"openai", "openai-api", "openai-codex"} and is_astra_model(model)
+    from hermes_cli.codex_models import codex_model_requires_account_discovery
+    slug = _normalized_cache_slug(provider)
+    return codex_model_requires_account_discovery(model) if slug == "openai-codex" else (
+        slug in {"openai", "openai-api"} and is_astra_model(model))
 
 
 def cached_provider_model_ids(
@@ -2006,10 +1992,8 @@ def cached_provider_model_ids(
     """Disk-cached :func:`provider_model_ids`: fresh cache hit, else live fetch persisting a non-empty
     result. Always returns a list.
 
-    ``non_blocking`` marks the GUI read path (``model.options``): it NEVER waits on a provider probe.
-    A same-credentials row of any age is served as-is and a daemon thread warms the next open; a
-    cold/mismatched row returns ``[]`` so the caller keeps its curated list. One degraded provider
-    (hanging or timing-out ``/v1/models``) therefore delays nothing but itself (#114215)."""
+    ``non_blocking`` never waits for a provider probe (#114215). Only fresh verified rows can
+    advertise account-gated models; stale rows may be served while a daemon refreshes them."""
     normalized = _normalized_cache_slug(provider)
     if not normalized:
         return []
@@ -2022,15 +2006,14 @@ def cached_provider_model_ids(
 
     if not force_refresh:
         tier = _disk_serve_tier(entry, fp, now, is_ollama=is_ollama, ttl_seconds=ttl_seconds)
-        if tier is not None:
+        if tier is not None and entry is not None:
             if tier == "stale":
                 _spawn_swr_refresh(normalized)
-            return _chat_catalog_rows(list(entry["models"]))
+            verified = tier == "fresh" and not entry.get("fallback")
+            return _chat_catalog_rows([m for m in entry["models"] if verified or not _model_requires_account_discovery(normalized, m)])
 
     if non_blocking and not force_refresh:
-        # Read path: never touch the network in the caller's thread. A same-credentials row past the
-        # SWR window is still served (hour-old catalog beats an empty picker) while a daemon thread
-        # warms the next open; a cold row returns [] and the caller falls back to its curated list.
+        # Serve same-credential hints past the SWR window while the daemon warms the next open.
         _spawn_swr_refresh(normalized)
         if _cache_entry_valid(entry, fp, allow_empty=is_ollama):
             return _chat_catalog_rows([
@@ -2043,7 +2026,7 @@ def cached_provider_model_ids(
         fresh = _live_result_entry(fp, live, entry, now)
         if fresh is None:
             # The live fetch degraded to the curated list; the account's real catalog is on disk.
-            return _chat_catalog_rows([model for model in entry["models"] if not _model_requires_account_discovery(normalized, model)])
+            return _chat_catalog_rows([model for model in (entry["models"] if entry is not None else []) if not _model_requires_account_discovery(normalized, model)])
         _store_cache_entry(normalized, fresh)
         return _chat_catalog_rows(list(live))
 
@@ -2124,16 +2107,13 @@ def _fetch_anthropic_models(
     timeout: float = 5.0, *, base_url: Optional[str] = None, api_key: Optional[str] = None
 ) -> Optional[list[str]]:
     """Sorted model ids from the Anthropic /v1/models endpoint, or None. Credentials: explicit
-    ``api_key``, else ``resolve_anthropic_token()`` (env / OAuth / Claude Code), else a read-only
-    API-key credential_pool entry."""
-    try:
-        from agent.anthropic_credentials import resolve_anthropic_token, _is_oauth_token
-    except ImportError:
-        return None
-
-    resolved_base_url = base_url
-    token = (api_key or "").strip() or resolve_anthropic_token()
-    if not token:
+    ``api_key``, else ``anthropic_discovery_token`` (the Foundry key at azure.com, else env / OAuth /
+    Claude Code), else (off Foundry) a read-only API-key credential_pool entry."""
+    from agent.anthropic_credentials import _is_oauth_token
+    from hermes_cli.config import get_custom_provider_extra_headers
+    from hermes_cli.runtime_provider import anthropic_discovery_token  # Foundry: never the OAuth token (#154242)
+    resolved_base_url, token = base_url, anthropic_discovery_token(api_key, base_url)
+    if token == "":
         # A pool credential and its endpoint are one security boundary — never pair the pool key
         # with a caller-provided endpoint.
         token, resolved_base_url = _resolve_anthropic_pool_catalog_credentials()
@@ -2151,6 +2131,10 @@ def _fetch_anthropic_models(
 
     url = _anthropic_models_url(resolved_base_url)
     try:
+        # Inference's route-scoped extra_headers (anthropic-workspace-id, ...) ride every page and
+        # retry; "anthropic-beta" is canonicalized so the retry below edits the configured value.
+        for key, value in get_custom_provider_extra_headers(resolved_base_url or "https://api.anthropic.com").items():
+            headers["anthropic-beta" if key.lower() == "anthropic-beta" else key] = value
         try:
             data = _get_json(url, timeout=timeout, headers=headers)
         except urllib.error.HTTPError as http_err:
@@ -2164,9 +2148,8 @@ def _fetch_anthropic_models(
                 body_text = ""
             if not ("long context beta" in body_text and "not yet available" in body_text):
                 raise
-            headers["anthropic-beta"] = ",".join(
-                [b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS)
-            )
+            kept = (beta.strip() for beta in headers.get("anthropic-beta", "").split(","))
+            headers["anthropic-beta"] = ",".join(beta for beta in kept if beta and beta != _CONTEXT_1M_BETA)
             data = _get_json(url, timeout=timeout, headers=headers)
         models = [m["id"] for m in data.get("data", []) if m.get("id")]
         seen_cursors: set[str] = set()
@@ -2180,7 +2163,7 @@ def _fetch_anthropic_models(
         # opus, then sonnet, then haiku; alphabetical within tier.
         return sorted(models, key=lambda m: ("opus" not in m, "sonnet" not in m, "haiku" not in m, m))
     except Exception as e:
-        logger.debug("Failed to fetch Anthropic models: %s", e)
+        logger.debug("Failed to fetch Anthropic models (%s)", type(e).__name__)
         return None
 
 
@@ -2415,19 +2398,19 @@ _deepinfra_catalog_neg_cache: dict[str, float] = {}
 _DEEPINFRA_CATALOG_NEG_TTL = 60.0  # seconds
 
 
-def _deepinfra_env(key: str) -> str:
-    """Profile-scoped ``.env``/environ read: under a multiplexed turn the launch env is not this profile's."""
-    from hermes_cli.config import get_env_value_prefer_dotenv
-    return (get_env_value_prefer_dotenv(key) or "").strip()
+def _provider_env(key: str) -> str:
+    """Provider key/base-URL read through the profile secret scope: the launch env is not this profile's."""
+    from hermes_cli.model_switch import _scoped_key_env
+    return _scoped_key_env(key)
 
 
 def _deepinfra_catalog_url() -> tuple[str, str]:
     """Return ``(cache_key, full_url)`` for the DeepInfra catalog endpoint. The key carries the
     api-key fingerprint: the catalog is user-scoped (private fine-tunes), so two profiles with
     different keys must not share an entry."""
-    base = (_deepinfra_env("DEEPINFRA_BASE_URL") or _DEEPINFRA_DEFAULT_BASE_URL).rstrip("/")
+    base = (_provider_env("DEEPINFRA_BASE_URL") or _DEEPINFRA_DEFAULT_BASE_URL).rstrip("/")
     from agent.credential_persistence import fingerprint_secret_value
-    fp = fingerprint_secret_value(_deepinfra_env("DEEPINFRA_API_KEY")) or "anon"
+    fp = fingerprint_secret_value(_provider_env("DEEPINFRA_API_KEY")) or "anon"
     return f"{base}#{fp}", f"{base}/models?{_DEEPINFRA_MODELS_QUERY}"
 
 
@@ -2444,7 +2427,7 @@ def _fetch_deepinfra_catalog(
             return None
 
     headers: dict[str, str] = {"User-Agent": hermes_user_agent()}
-    api_key = _deepinfra_env("DEEPINFRA_API_KEY")
+    api_key = _provider_env("DEEPINFRA_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     try:
@@ -2504,16 +2487,16 @@ def deepinfra_model_ids(tag: str, *, force_refresh: bool = False) -> list[str]:
 def deepinfra_base_url(section: Optional[dict] = None) -> str:
     """DeepInfra base URL: config-section ``base_url`` → ``DEEPINFRA_BASE_URL`` env → default; stripped."""
     candidate = section.get("base_url") if isinstance(section, dict) else None
-    value = candidate or _deepinfra_env("DEEPINFRA_BASE_URL") or _DEEPINFRA_DEFAULT_BASE_URL
+    value = candidate or _provider_env("DEEPINFRA_BASE_URL") or _DEEPINFRA_DEFAULT_BASE_URL
     return str(value).strip().rstrip("/")
 
 
 def _fetch_ai_gateway_models(timeout: float = 5.0) -> Optional[list[str]]:
     """Fetch available language models with tool-use from AI Gateway."""
-    api_key = os.getenv("AI_GATEWAY_API_KEY", "").strip()
+    api_key = _provider_env("AI_GATEWAY_API_KEY")
     if not api_key:
         return None
-    base_url = os.getenv("AI_GATEWAY_BASE_URL", "").strip()
+    base_url = _provider_env("AI_GATEWAY_BASE_URL")
     if not base_url:
         from hermes_constants import AI_GATEWAY_BASE_URL
         base_url = AI_GATEWAY_BASE_URL

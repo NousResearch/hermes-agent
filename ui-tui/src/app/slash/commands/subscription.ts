@@ -147,8 +147,8 @@ export const subscriptionCommands: SlashCommand[] = [
     help: 'View or change your Nous subscription plan',
     name: 'subscription',
     aliases: ['upgrade'],
-    // ZERO sub-commands: bare `/subscription` fetches state and opens the
-    // overlay's in-terminal change flow (only /upgrade's charge_now confirm
+    // ZERO sub-commands: `/billing upgrade` fetches state and opens the
+    // overlay's in-terminal change flow (only the upgrade route's charge_now confirm
     // moves money, via the V3 upgrade route).
     run: (_arg, ctx) => {
       const sys: Sys = ctx.transcript.sys

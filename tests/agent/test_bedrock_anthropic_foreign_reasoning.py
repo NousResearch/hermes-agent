@@ -238,11 +238,11 @@ def bedrock_claude_agent(monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kwargs: [{
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kwargs: [{
         "type": "function",
         "function": {"name": "t", "description": "t", "parameters": {"type": "object", "properties": {}}},
     }])
-    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     monkeypatch.setattr("time.sleep", lambda *_: None)
     log: list[dict] = []
     converse_models: list[str] = []
@@ -256,7 +256,8 @@ def bedrock_claude_agent(monkeypatch):
         fallback_model=[{"provider": "bedrock", "model": GPT}],
         quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=4,
     )
-    agent._disable_streaming = True
+    # Configured off (model.streaming: false), so it survives the fallback's route change too.
+    agent._disable_streaming = agent._disable_streaming_seed = True
     agent._persist_session = lambda *a, **k: None
     agent._save_trajectory = lambda *a, **k: None
     return agent, log, converse_models

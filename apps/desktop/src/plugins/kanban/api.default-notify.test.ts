@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const doors = vi.hoisted(() => ({
@@ -127,6 +128,34 @@ describe('default board event notifications', () => {
     )
     await vi.waitFor(() => expect(socket).toHaveBeenCalledWith('/events?board=chosen&since=30', expect.any(Function)))
     expect(rest).not.toHaveBeenCalledWith('/boards')
+  })
+
+  it('notifies the first blocked event after a heartbeat-only first frame', async () => {
+    // Its own board: the notifier's baselines are module state shared with the test below.
+    let frame!: (data: unknown) => void
+    let latest = 100
+    const rest = vi.fn(async (path: string) =>
+      path === '/boards' ? { current: 'heartbeat-board' } : { latest_event_id: latest }
+    )
+    dispose = bindApi(rest as never, { get: (_key, fallback) => fallback, set: vi.fn(), remove: vi.fn() }, (_p, cb) => {
+      frame = cb
+
+      return vi.fn()
+    })
+    await vi.waitFor(() => expect(frame).toBeTypeOf('function'))
+    latest = 101
+    frame({ cursor: 101, events: [{ id: 101, kind: 'heartbeat', task_id: 'task' }] })
+    await vi.waitFor(() =>
+      expect(rest.mock.calls.filter(([path]) => path === '/board?board=heartbeat-board')).toHaveLength(2)
+    )
+    latest = 102
+    frame({
+      cursor: 102,
+      events: [{ id: 102, kind: 'blocked', task_id: 'task', payload: { reason: 'Need approval' } }]
+    })
+    await vi.waitFor(() =>
+      expect(doors.notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'Need approval' }))
+    )
   })
 
   it('pins the socket to the resolved board and notifies a post-baseline blocked event once', async () => {

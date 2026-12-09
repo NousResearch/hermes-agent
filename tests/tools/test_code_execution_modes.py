@@ -75,7 +75,7 @@ print(json.dumps({{
 @pytest.mark.platforms("linux", "macos", "windows")
 @pytest.mark.parametrize("mode", ["strict", "project"])
 def test_credential_policy_and_whitelist_in_real_child(child_env, monkeypatch, mode):
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
     blocked = (
         "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "MY_SECRET",
         "DB_PASSWORD", "VAULT_CREDENTIAL", "LDAP_PASSWD", "AUTH_TOKEN",

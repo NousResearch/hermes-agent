@@ -79,7 +79,8 @@ def _messaging_busy(runner) -> str | None:
         live.extend(pending or {})
     live.extend(getattr(runner, "_failed_platforms", None) or {})
     config = getattr(runner, "config", None)
-    if config is not None:
+    from gateway.run_sessions_only import runner_sessions_only
+    if config is not None and not runner_sessions_only(runner):  # sessions only: configured is never connected
         live.extend(p for p, cfg in config.platforms.items() if getattr(cfg, "enabled", False))
     live = {getattr(p, 'value', str(p)) for p in live if p != Platform.LOCAL}  # LOCAL never holds the gateway
     return f"messaging {sorted(live)}" if live else None
@@ -94,6 +95,8 @@ def _served_homes(runner) -> list[Path]:
 
 
 def _cron_busy(homes) -> str | None:
+    """A running job (a manual Run now included) always holds the gateway; the scheduled jobs of *homes*
+    hold one whose ticker would fire them (a ``--sessions-only`` gateway, which runs none, passes no homes)."""
     from cron.jobs import is_job_runnable, is_terminal_job, load_jobs, use_cron_store
     from cron.scheduler import get_running_job_ids
     if get_running_job_ids():
@@ -124,11 +127,14 @@ def _kanban_busy() -> str | None:
 
 def _ledger_busy(runner) -> str | None:
     from gateway.session_authorities import all_authorities
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import StoreUnavailable
     for authority in all_authorities(runner):
-        db = authority.db
-        if db._read_all("SELECT 1 FROM session_admissions WHERE status IN ('queued','started') LIMIT 1"):
+        if (store := authority_persistence(authority)) is None:
+            raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+        if store.admissions.has_pending(statuses=frozenset({"queued", "started"})):
             return f"admissions pending in {authority.profile_id}"
-        if db._read_all("SELECT 1 FROM worker_executions WHERE status != 'terminal' LIMIT 1"):
+        if store.worker_executions.has_live_worker():
             return f"managed worker live in {authority.profile_id}"
         service = getattr(authority, "hosted_room_service", None)
         if service is not None:
@@ -195,11 +201,14 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
         if runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
         homes = _served_homes(runner)
+        from gateway.run_sessions_only import runner_sessions_only
         return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
-                or _cron_busy(homes) or _kanban_busy() or _store_gates_busy(homes))
+                or _cron_busy(() if runner_sessions_only(runner) else homes) or _kanban_busy()
+                or _store_gates_busy(homes))
     except Exception as exc:
+        from storage_user_copy import error_type_name
         logger.debug("idle-exit probe failed; staying up", exc_info=True)
-        return f"idle probe failed ({type(exc).__name__})"
+        return f"idle probe failed ({error_type_name(exc)})"
 
 
 def _begin_idle_exit(runner, window: float, restart: str | None = None) -> None:

@@ -19,5 +19,16 @@ export const jaUpdateChannel = {
   heldBody: (v: string) =>
     `このビルドは安定版 ${v} より新しく、セッションはすでに ${v} では開けないゲートウェイ ランタイムを使っています。新しい安定版が出るまで、Hermes はこのビルドのままです。`,
   rollbackAction: (v: string) => `${v} に戻す`,
-  allChanges: 'すべての変更を見る'
+  allChanges: 'すべての変更を見る',
+  packagedStableDescription:
+    'このパッケージは安定版リリースに追従します。このアプリを置き換えずにナイトリー先行ビルドを試すには、先行版を並存インストールしてください。',
+  packagedStoreDescription:
+    'この安定版ビルドの更新は Microsoft Store が管理します。先行版はナイトリー先行ビルドを試すための別個の並存インストールです。',
+  packagedCanaryDescription:
+    'このパッケージはナイトリーの先行版ビルドに追従します。公開リリースも使いたい場合は、安定版を並存インストールしてください。',
+  packagedChannelDescription: (c: string) =>
+    `このパッケージは ${c} チャンネル向けにビルドされています。公開リリースも使いたい場合は、安定版を並存インストールしてください。`,
+  aboutCanary: '先行版について',
+  downloadCanary: '先行版をダウンロード',
+  downloadStable: '安定版をダウンロード'
 }

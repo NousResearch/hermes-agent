@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from hermes_agent.compat.paths import current_path
+
 REPO = Path(__file__).resolve().parents[3]
 GEN = REPO / "scripts" / "gen_gateway_contracts.py"
 
@@ -37,8 +39,12 @@ def test_generated_files_are_current(gen):
 # names must come from CODE the gateway runs, never from the contract tables themselves.
 _EMIT_HELPERS = ("_emit", "_broadcast_global_event", "_voice_emit", "_pet_emit", "_emit_tool_lifecycle")
 _LITERAL_EMIT = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|".join(_EMIT_HELPERS)))
+_OWNER_EMIT = re.compile(r"\b_fd_emit\(\s*\w+,\s*\"([a-z_][a-z0-9_.]*)\"")  # methods_voice: (owner, event, payload)
 _REQUEST_HELPERS = ("server_requests\\.send", "server_requests\\.send_async", "_ask", "_read_block")
 _LITERAL_REQUEST = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|".join(_REQUEST_HELPERS)))
+# The user-device requests go to the one declaring connection through its route (tools/user_device).
+_DEVICE_REQUEST = re.compile(r"\broute\.request\(\s*\"(device\.[a-z_]+)\"")
+_DEVICE_REQUEST_SENDERS = ("tools/user_device/dispatch.py", "terminal_backends/device.py")
 _LITERAL_FRAME = re.compile(r"\"method\":\s*\"event\".{0,120}?\"type\":\s*\"([a-z_][a-z0-9_.]*)\"", re.DOTALL)
 _SIDE_AGENT = re.compile(r"_spawn_side_agent\((?:[^()]|\([^()]*\))*?\"([a-z_][a-z0-9_.]*\.complete)\"", re.DOTALL)
 _SUBAGENT_RELAY = re.compile(r"\"(subagent\.[a-z_]+)\"")
@@ -47,6 +53,8 @@ _SETUP_READY = re.compile(r"^SETUP_READY_EVENT = \"([a-z_.]+)\"", re.MULTILINE)
 _FREE_TIER_CHALLENGE = re.compile(r"^CHALLENGE_EVENT = \"([a-z_.]+)\"", re.MULTILINE)
 # Session-authority local-viewer turn projections (gateway/local_viewer_events.py).
 _LOCAL_VIEWER_PUBLISH = re.compile(r"\b(?:publish|_publish_execution)\(\s*\"([a-z_][a-z0-9_.]*)\"")
+# A note row's live event (gateway/session_completion_notes.py: plugin.card).
+_NOTE_PUBLISH = re.compile(r"event_type=\s*['\"]([a-z_][a-z0-9_.]*)['\"]")
 
 
 def _read(path: Path) -> str:
@@ -55,9 +63,10 @@ def _read(path: Path) -> str:
 
 def emitted_event_names() -> set[str]:
     names: set[str] = set()
-    for src in (REPO / "tui_gateway").glob("*.py"):
+    for src in (REPO / current_path("tui_gateway")).glob("*.py"):
         text = _read(src)
         names.update(_LITERAL_EMIT.findall(text))
+        names.update(_OWNER_EMIT.findall(text))
         names.update(_LITERAL_FRAME.findall(text))
         names.update(_SIDE_AGENT.findall(text))
     from tui_gateway.agent_callbacks import _CHILD_DELTA_EVENTS
@@ -65,23 +74,25 @@ def emitted_event_names() -> set[str]:
 
     names.update(_CHANGE_WATCHES)
     names.update(_CHILD_DELTA_EVENTS.values())
-    for src in (REPO / "tools").glob("delegate_tool*.py"):
+    for src in (REPO / current_path("agent/subagents")).glob("*.py"):
         names.update(_SUBAGENT_RELAY.findall(_read(src)))
     names.discard("subagent.text")  # mirrored into the watch window as message.delta, never emitted
-    from tools.registry import _tool_module_candidates
-
-    for src in _tool_module_candidates(REPO / "tools"):
+    tools_dir = REPO / current_path("tools")
+    for src in [*tools_dir.glob("*.py"), *tools_dir.glob("*/tool.py")]:
         names.update(_DESKTOP_UI_EMIT.findall(_read(src)))
-    names.update(_SETUP_READY.findall(_read(REPO / "hermes_cli" / "free_tier_bootstrap.py")))
-    names.update(_FREE_TIER_CHALLENGE.findall(_read(REPO / "hermes_cli" / "anon_challenge.py")))
-    names.update(_LOCAL_VIEWER_PUBLISH.findall(_read(REPO / "gateway" / "local_viewer_events.py")))
+    names.update(_SETUP_READY.findall(_read(REPO / current_path("hermes_cli/free_tier_bootstrap.py"))))
+    names.update(_FREE_TIER_CHALLENGE.findall(_read(REPO / current_path("hermes_cli/anon_challenge.py"))))
+    names.update(_LOCAL_VIEWER_PUBLISH.findall(_read(REPO / current_path("gateway/local_viewer_events.py"))))
+    names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path("gateway/session_completion_notes.py"))))
     return names
 
 
 def sent_server_requests() -> set[str]:
     names: set[str] = set()
-    for src in (REPO / "tui_gateway").glob("*.py"):
+    for src in (REPO / current_path("tui_gateway")).glob("*.py"):
         names.update(_LITERAL_REQUEST.findall(_read(src)))
+    for sender in _DEVICE_REQUEST_SENDERS:
+        names.update(_DEVICE_REQUEST.findall(_read(REPO / current_path(sender))))
     return names
 
 

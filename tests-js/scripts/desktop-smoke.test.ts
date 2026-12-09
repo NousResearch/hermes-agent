@@ -6,11 +6,20 @@ import path from 'node:path'
 import yaml from 'js-yaml'
 import { expect, test } from 'vitest'
 
+import { mountTypeFor } from '../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { candidateSmokeHermesHomes, predictSmokeHermesHome, resolveSmokeLaunch, runInstalledDesktopSmoke, smokeEnvironment } from '../../tests/install/e2e-assets/desktop-smoke.ts'
 import { sourceRuntimeSettleCommand } from '../../tests/install/e2e-assets/source-runtime-settle.mjs'
 import { assertUpdateWindowBackendOrigin, assertUpdateWindowProcess } from '../../tests/install/e2e-assets/update-window-chat.mjs'
 
-import { assertChatCommit, newCompletedPair, readMockPrompts, type TranscriptMessage } from './desktop-chat-smoke.ts'
+import {
+  assertChatCommit,
+  classifyDiscoveryState,
+  isDiscoveryLedgerSettled,
+  newCompletedPair,
+  readMockPrompts,
+  type TranscriptMessage,
+  typeComposerPrompt,
+} from './desktop-chat-smoke.ts'
 import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readInstallationCommit } from './desktop-smoke-process.ts'
 import { writeEnvFile, writeMockProviderConfig } from './mock-provider-config.ts'
 import { MOCK_REPLY, startMockServer } from './mock-server.ts'
@@ -430,7 +439,6 @@ test('source launch restores only an explicitly captured exact editable root', (
     'expect-commit': 'a'.repeat(40), 'launch-spec': specPath }
 
   const writeSpec = (sourceRoot: string): void => {
-    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
     fs.writeFileSync(specPath, JSON.stringify({ argv: [process.execPath], cwd: home, matchedShape: 'packaged',
       env: { HERMES_DESKTOP_PYTHON: process.execPath, HERMES_PYTHON_SRC_ROOT: sourceRoot } }))
   }
@@ -751,6 +759,40 @@ test.each<[Record<string, string | null> | undefined]>([
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
+test('the post-update smoke reseeds the profile the update kept, but no home outside the run', async (): Promise<void> => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-post-update-'))
+  const home = path.join(root, 'home')
+  const userData = path.join(root, 'root', 'user-data')
+  const exe = path.join(root, 'root', 'fake-desktop')
+  fs.mkdirSync(path.join(root, 'root'), { recursive: true })
+  fs.writeFileSync(exe, '#!/bin/sh\nexit 1\n')
+  fs.chmodSync(exe, 0o755)
+  fs.writeFileSync(path.join(root, 'install-stamp.json'), JSON.stringify({ payload: 'bundled', bundleEnv: {} }))
+  // What the OLD phase and the update left in the profile.
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: ares\n')
+  fs.writeFileSync(path.join(home, 'sessions', 'old.json'), '{}')
+
+  const refuseLaunch = async (): Promise<never> => { throw new Error('launch refused by test') }
+
+  const options = { exe, root: path.join(root, 'root'), origin: 'bundled' as const, home, 'user-data': userData, out: root,
+    'expect-commit': 'a'.repeat(40) }
+
+  try {
+    await expect(runInstalledDesktopSmoke({ ...options, phase: 'new' }, refuseLaunch)).rejects.toThrow('launch refused by test')
+    expect(yaml.load(fs.readFileSync(path.join(home, 'config.yaml'), 'utf8'))).toMatchObject({ model: { provider: 'custom' }, display: { skin: 'ares' } })
+    expect(fs.readFileSync(path.join(home, 'sessions', 'old.json'), 'utf8')).toBe('{}')
+
+    // A fresh-install smoke still refuses the same populated profile.
+    await expect(runInstalledDesktopSmoke({ ...options, phase: 'installed' }, refuseLaunch)).rejects.toThrow('refusing to seed an existing profile')
+
+    // A prediction that falls through to a home this run never made is someone's real profile.
+    fs.writeFileSync(path.join(root, 'install-stamp.json'),
+      JSON.stringify({ payload: 'bundled', bundleEnv: { HERMES_HOME: null, HERMES_DESKTOP_USER_DATA_DIR: null } }))
+    await expect(runInstalledDesktopSmoke({ ...options, phase: 'new' }, refuseLaunch)).rejects.toThrow("is not one of this run's homes")
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
 test('writeEnvFile without a URL keeps the journey provider endpoint', (): void => {
   // The install e2e configures the mock provider through the CLI, which writes
   // OPENAI_BASE_URL/OPENAI_API_KEY. The desktop smoke then calls writeEnvFile with
@@ -792,4 +834,138 @@ test('re-writing the same provider config is byte-identical', (): void => {
       'OPENAI_BASE_URL=http://127.0.0.1:9000/v1\n# keep me\nOTHER_TEST_VALUE=kept\n'
       + 'MOCK_API_KEY=e2e-mock-key\nOPENAI_API_KEY=e2e-mock-key\n')
   } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('shared mountTypeFor handles escaped mountinfo paths and relaunch reuses only the run home', async (): Promise<void> => {
+  const mountinfo = [
+    '22 1 0:21 / / rw,relatime - ext4 /dev/vda1 rw',
+    '99 22 0:55 / /tmp/.mount_Hermes\\040Test ro,nosuid - fuse.HermesBundled HermesBundled ro',
+  ].join('\n')
+
+  expect(mountTypeFor('/tmp/.mount_Hermes Test/resources', mountinfo)).toBe('fuse.HermesBundled')
+  expect(mountTypeFor('/home/user/bundles', mountinfo)).toBe('ext4')
+  expect(mountTypeFor('/tmp/.mount_Hermes', mountinfo)).toBe('ext4')
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-relaunch-'))
+  const home = path.join(root, 'home')
+  const userData = path.join(root, 'user-data')
+  const exe = path.join(root, 'Hermes.AppImage')
+  const stamp = path.join(root, 'installed-stamp.json')
+  const payloadRoot = path.join(root, 'bundles', 'key', 'agent-payload')
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: ares\n')
+  fs.writeFileSync(exe, '#!/bin/sh\nexit 1\n')
+  fs.chmodSync(exe, 0o755)
+  fs.writeFileSync(stamp, JSON.stringify({ payload: 'bundled', bundleEnv: {} }))
+
+  const refuseLaunch = async (): Promise<never> => { throw new Error('launch refused by test') }
+
+  try {
+    // Missing --stamp fails closed before launch in --appimage mode.
+    await expect(runInstalledDesktopSmoke({
+      exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+      phase: 'installed', 'expect-commit': 'a'.repeat(40), appimage: true,
+    }, refuseLaunch)).rejects.toThrow('--appimage requires Linux bundled mode and --stamp')
+
+    if (process.platform === 'linux') {
+      // Relaunch requires the stable payload copy to exist already and admits the populated run home.
+      await expect(runInstalledDesktopSmoke({
+        exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+        phase: 'relaunch', 'expect-commit': 'a'.repeat(40), appimage: true, stamp,
+      }, refuseLaunch)).rejects.toThrow(/ENOENT/)
+
+      fs.mkdirSync(payloadRoot, { recursive: true })
+      await expect(runInstalledDesktopSmoke({
+        exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+        phase: 'relaunch', 'expect-commit': 'a'.repeat(40), appimage: true, stamp,
+      }, refuseLaunch)).rejects.toThrow('launch refused by test')
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('discovery splash state classification guards boot.html, portal settle race, SignInRecovery, and relaunch', (): void => {
+  expect(isDiscoveryLedgerSettled(null)).toBe(false)
+  expect(isDiscoveryLedgerSettled('not-json')).toBe(false)
+  expect(isDiscoveryLedgerSettled(JSON.stringify({ firstTimeSplash: 'seen' }))).toBe(false)
+  expect(isDiscoveryLedgerSettled(JSON.stringify({ firstTimeSplash: 'seen', renameSplash: 'not_applicable' }))).toBe(true)
+  expect(isDiscoveryLedgerSettled(JSON.stringify({ firstTimeSplash: 'not_applicable', renameSplash: 'seen' }))).toBe(true)
+
+  // Blank / boot.html page with no rendered witness must NEVER be classified as classic.
+  expect(classifyDiscoveryState({
+    composerAttached: false, splashLayerAttached: false, shell: null,
+    discoverySplashAttr: false, splashKind: null, guidanceRaw: null,
+  }, 'dismiss')).toEqual({ kind: 'wait-render' })
+
+  // Once composer is attached without data-shell="portal", classic / legacy takes the direct path.
+  expect(classifyDiscoveryState({
+    composerAttached: true, splashLayerAttached: false, shell: null,
+    discoverySplashAttr: false, splashKind: null, guidanceRaw: null,
+  }, 'dismiss')).toEqual({ kind: 'ready-classic' })
+
+  // Portal composer attached before $sessions settles must keep waiting instead of returning early.
+  expect(classifyDiscoveryState({
+    composerAttached: true, splashLayerAttached: false, shell: 'portal',
+    discoverySplashAttr: false, splashKind: null, guidanceRaw: null,
+  }, 'dismiss')).toEqual({ kind: 'wait-portal-settle' })
+
+  // First-time and rename splashes gate Escape on the data-discovery-splash attribute under 'dismiss', and fail immediately under 'forbid'.
+  for (const splashKind of ['first-time', 'rename'] as const) {
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: false, splashKind, guidanceRaw: null,
+    }, 'dismiss')).toEqual({ kind: 'dismiss-splash', splash: splashKind, readyForEscape: false })
+
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: true, splashKind, guidanceRaw: null,
+    }, 'dismiss')).toEqual({ kind: 'dismiss-splash', splash: splashKind, readyForEscape: true })
+
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: true, splashKind, guidanceRaw: null,
+    }, 'forbid')).toMatchObject({ kind: 'fail' })
+  }
+
+  // SignInRecovery must never be dismissed under any policy.
+  for (const policy of ['dismiss', 'forbid'] as const) {
+    expect(classifyDiscoveryState({
+      composerAttached: true, splashLayerAttached: true, shell: 'portal',
+      discoverySplashAttr: true, splashKind: 'recovery', guidanceRaw: null,
+    }, policy)).toMatchObject({ kind: 'fail' })
+  }
+
+  // Portal is ready only when no splash layer is attached and both marks are terminal.
+  expect(classifyDiscoveryState({
+    composerAttached: true, splashLayerAttached: false, shell: 'portal',
+    discoverySplashAttr: false, splashKind: null,
+    guidanceRaw: JSON.stringify({ firstTimeSplash: 'seen', renameSplash: 'not_applicable' }),
+  }, 'forbid')).toEqual({ kind: 'ready-portal' })
+})
+
+test('typeComposerPrompt holds Shift around shifted US punctuation while batching plain runs', async (): Promise<void> => {
+  const ops: string[] = []
+  const keyboard = {
+    down: async (key: string): Promise<void> => { ops.push(`down:${key}`) },
+    press: async (key: string): Promise<void> => { ops.push(`press:${key}`) },
+    type: async (text: string): Promise<void> => { ops.push(`type:${text}`) },
+    up: async (key: string): Promise<void> => { ops.push(`up:${key}`) },
+  }
+
+  await typeComposerPrompt(keyboard, 'Hello, can you hear me? Desktop smoke new abc-123')
+  expect(ops).toEqual([
+    'type:Hello, can you hear me',
+    'down:Shift',
+    'press:?',
+    'up:Shift',
+    'type: Desktop smoke new abc-123',
+  ])
+
+  const failOps: string[] = []
+  await expect(typeComposerPrompt({
+    down: async (key: string): Promise<void> => { failOps.push(`down:${key}`) },
+    press: async (): Promise<void> => { throw new Error('boom') },
+    type: async (text: string): Promise<void> => { failOps.push(`type:${text}`) },
+    up: async (key: string): Promise<void> => { failOps.push(`up:${key}`) },
+  }, 'a?b')).rejects.toThrow('boom')
+  expect(failOps).toEqual(['type:a', 'down:Shift', 'up:Shift'])
 })

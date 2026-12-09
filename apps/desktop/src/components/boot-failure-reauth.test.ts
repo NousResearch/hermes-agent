@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopConnectionConfig } from '@/global'
 
+import { makeReauthRequiredError, makeUnsignedOauthError } from '../../electron/backend-health'
+
 import {
   deriveProviderShape,
   isRemoteConfig,
@@ -100,6 +102,35 @@ describe('isRemoteReauthFailure', () => {
     expect(isRemoteReauthFailure(null)).toBe(false)
     expect(isRemoteReauthFailure(undefined)).toBe(false)
   })
+
+  it.each(['remote', 'cloud'] as const)(
+    'keeps a disconnected %s timeout or transport failure on the retry path',
+    mode => {
+      for (const error of [
+        'Timed out minting the gateway WebSocket URL',
+        // What the IPC bridge hands the renderer for a ticket-mint transport
+        // fault (electron/connection-config.ts gatewayTicketTransportMessage).
+        "Error invoking remote method 'hermes:connection': Error: Could not reach the remote Hermes gateway " +
+          'while refreshing its WebSocket ticket. Try reconnecting.',
+        'Hermes backend did not become ready: timeout'
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(false)
+      }
+    }
+  )
+
+  it.each(['remote', 'cloud'] as const)(
+    'still offers sign-in for the not-signed-in and expired %s boot errors',
+    mode => {
+      for (const error of [
+        makeUnsignedOauthError().message,
+        `Error invoking remote method 'hermes:connection': Error: ${makeUnsignedOauthError().message}`,
+        makeReauthRequiredError().message
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(true)
+      }
+    }
+  )
 })
 
 describe('isRemoteReauthError', () => {

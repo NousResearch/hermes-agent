@@ -11,8 +11,9 @@ import logging
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug
-from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
+from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
+from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
+                                     entry_declares_credential, entry_scoped_pool)
 from agent.secret_scope import get_secret_str
 from utils import base_url_hostname
 
@@ -65,14 +66,122 @@ def _key_env_secret(entry: dict[str, Any], label: str) -> str:
     return value
 
 
+def _is_model_base_url(model_cfg: dict[str, Any], base_url: str) -> bool:
+    cfg_base_url = _clean(model_cfg.get("base_url")).rstrip("/")
+    return bool(cfg_base_url) and cfg_base_url == _clean(base_url).rstrip("/")
+
+
 def _model_cfg_key_env_for(model_cfg: dict[str, Any], base_url: str) -> str:
     """``model.key_env`` for a bare ``provider: custom`` runtime, only when ``base_url`` IS the
     configured ``model.base_url`` — the key was declared for that endpoint, never for a direct alias
     or CUSTOM_BASE_URL pointing elsewhere."""
-    cfg_base_url = _clean(model_cfg.get("base_url")).rstrip("/")
-    if not cfg_base_url or cfg_base_url != _clean(base_url).rstrip("/"):
+    return _key_env_secret(model_cfg, "model") if _is_model_base_url(model_cfg, base_url) else ""
+
+
+def main_endpoint_key_for(model_cfg: Any, base_url: str) -> str:
+    """The credential the runtime authenticates the configured main endpoint with, for a metadata
+    probe of *base_url* (context length, the local server fingerprint, aux pricing, the catalog); ""
+    unless *base_url* is ``model.base_url``, so it never reaches another host.
+
+    For the custom routes this is the runtime's order, through the runtime's own helpers rather
+    than a copy of them: a ``providers:`` / ``custom_providers:`` entry ``model.provider`` names at
+    this URL takes the named route (the pool owning it, then the entry's own credential;
+    ``model.key_env`` never applies); a bare ``custom`` route takes the pool owning the URL, then
+    the first usable ``model.api_key`` / ``model.key_env``, then an owning entry's or the
+    host-gated env keys. One exception is openrouter.ai without an owning pool: on the bare
+    ``custom`` and implicit routes, inference uses OpenRouter credential precedence rather than
+    the model block's. Elsewhere ``auto`` / unset gets the first usable model-block or host-gated
+    env key; other providers get the model block's usable key, not their built-in env/OAuth lookup.
+
+    Not ``resolve_runtime_provider`` itself: a probe must not count or rotate a pool row, mint a
+    ``key_cmd`` token or install a plugin. So a pool yields the row its strategy would select
+    (``choose``) without recording it, and a credential source (``key_cmd``) yields "": it owns its
+    endpoint, so no saved key goes beside it. Loading a pool still makes the runtime's own
+    ``auth.json`` housekeeping writes: seeding config-backed rows, binding an unbound manual row's
+    ``base_url``, pruning a dead manual row older than 24h, and re-persisting a row that carries a
+    ``status_cleared_at`` reset marker (on every load, so not idempotent).
+    """
+    return main_endpoint_probe_selection(model_cfg, base_url) or ""
+
+
+def main_endpoint_probe_selection(model_cfg: Any, base_url: str) -> Optional[str]:
+    """:func:`main_endpoint_key_for`, keeping "the runtime chose to send no bearer" apart from "no
+    credential found": a pool owning the route that selected a keyless row (a loopback row with a
+    legacy short key, sent as ``no-key-required``) is ``""``, while nothing selected is None. A caller
+    with further fallbacks (the catalog probe) stops at ``""``; the runtime never reaches them.
+    """
+    if not isinstance(model_cfg, dict) or not _is_model_base_url(model_cfg, base_url):
+        return None
+    if _clean(model_cfg.get("provider")).lower() == "azure-foundry" and _clean(model_cfg.get("auth_mode")).lower() == "entra_id":
         return ""
-    return _key_env_secret(model_cfg, "model")
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    try:
+        return _main_endpoint_probe_key(_rp(), model_cfg, base_url)
+    except ConfigBackendUnavailable:  # a SystemExit on purpose; an optional probe goes keyless instead
+        logger.debug("Config backend unavailable; probing %s without a key", base_url)
+        return None
+
+
+def _main_endpoint_probe_key(rp, model_cfg: dict[str, Any], base_url: str) -> Optional[str]:
+    provider = _clean(model_cfg.get("provider")).lower()
+    implicit = provider in ("", "auto")
+    entry = None if implicit else rp._get_named_custom_provider(provider)
+    if entry and _clean(entry.get("base_url")).rstrip("/") == _clean(base_url).rstrip("/"):
+        return _named_entry_probe_key(rp, entry, base_url)
+    custom = not implicit and (provider == "custom" or rp._resolves_to_custom(provider))
+    return _model_block_probe_key(rp, model_cfg, base_url, custom=custom, env_keys=custom or implicit)
+
+
+def _named_entry_probe_key(rp, entry: dict[str, Any], base_url: str) -> Optional[str]:
+    """:func:`_resolve_named_custom_runtime`'s credential for *entry*, as a probe sends it; a pool's
+    pick as :func:`_pool_probe_key` returns it, else the entry's own string key or None."""
+    pooled = _pool_probe_key(rp, base_url, entry.get("provider_key") or entry.get("name"))
+    if pooled is not None:
+        return pooled
+    key = _named_entry_key(rp, entry, base_url, str(entry.get("name") or "custom"))
+    return key if isinstance(key, str) and key else None
+
+
+def _model_block_probe_key(rp, model_cfg: dict[str, Any], base_url: str, *, custom: bool,
+                           env_keys: bool) -> Optional[str]:
+    """``_resolve_openrouter_runtime``'s credential for the bare route at ``model.base_url``; a pool's
+    pick as :func:`_pool_probe_key` returns it, else the first usable string key or None."""
+    if custom and (pooled := _pool_probe_key(rp, base_url, None)) is not None:
+        return pooled
+    declared, entry_key = _owning_entry_credential(rp, base_url) if custom else (False, "")
+    implicit = rp._host_gated_env_key_candidates(base_url, ollama=True) if env_keys and not declared else []
+    candidates = (_clean(model_cfg.get("api_key") or model_cfg.get("api")), _key_env_secret(model_cfg, "model"), *implicit)
+    key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
+    return key if isinstance(key, str) and key else None
+
+
+def _pool_probe_key(rp, base_url: str, provider_name: Any) -> Optional[str]:
+    """The key of the row the custom pool owning *base_url* would select, None when no pool serves it; a loopback
+    endpoint's unusable legacy key is "" (the runtime sends its ``no-key-required`` placeholder)."""
+    picked = _custom_pool_pick(rp, base_url, provider_name, probe=True)
+    if picked is None:
+        return None
+    key = picked[2]
+    return "" if not rp.has_usable_secret(key) and rp._loopback_hostname(base_url_hostname(base_url)) else key
+
+
+def _warn_model_key_withheld(model_cfg: dict[str, Any], base_url: str, api_key: str,
+                             use_config_base_url: bool, is_openrouter_context: bool) -> None:
+    """Name the two settings that disagree when a key declared for ``model.base_url`` stays back.
+
+    CUSTOM_BASE_URL outranks ``model.base_url``; ``model.api_key`` and ``model.key_env`` then stay
+    with their own URL (#154435). A request left with no key at all otherwise shows up only as the
+    endpoint's 401. Setting names only: the key, and the URLs (they can carry user info), stay out.
+    """
+    cfg_base_url = _clean(model_cfg.get("base_url")).rstrip("/")
+    if api_key or is_openrouter_context or not use_config_base_url or cfg_base_url == _clean(base_url).rstrip("/"):
+        return
+    declared = [name for name in ("api_key", "api", "key_env", "api_key_env")
+                if isinstance(model_cfg.get(name), str) and model_cfg[name].strip()]
+    if declared:
+        logger.warning("model.%s is declared for model.base_url, but CUSTOM_BASE_URL sends this request to another "
+                       "endpoint: the key is not sent there and the request carries none, so expect a 401/403. "
+                       "Unset CUSTOM_BASE_URL or give that endpoint its own credential", declared[0])
 
 
 def _entry_url(entry: dict[str, Any]) -> str:
@@ -145,6 +254,32 @@ def _shadowed_by_builtin(requested_norm: str) -> bool:
     return (canonical or "").strip().lower() == requested_norm
 
 
+def builtin_named_entries(requested_norm: str, providers: dict[str, Any]) -> dict[str, Any]:
+    """The ``providers:`` entries whose KEY spells ``requested_norm`` in any case: the only entries a
+    bare built-in name may mean (a display ``name:`` never claims a built-in)."""
+    return {k: v for k, v in providers.items() if isinstance(k, str) and _normalize_custom_provider_name(k) == requested_norm}
+
+
+def builtin_name_user_entry(name: str, providers: Any) -> Optional[str]:
+    """Config key of the enabled ``providers:`` entry a bare built-in ``name`` routes to, else None.
+    The one predicate the switch, the dashboard save and doctor read, so validation and the next
+    turn agree: the entry wins when it declares its own base_url (#151775)."""
+    from hermes_cli.config import is_provider_enabled
+    wanted = _normalize_custom_provider_name(str(name or ""))
+    if not wanted or wanted == "auto" or not isinstance(providers, dict) or not _shadowed_by_builtin(wanted):
+        return None
+    return next((k for k, v in builtin_named_entries(wanted, providers).items()
+                 if isinstance(v, dict) and is_provider_enabled(v) and _entry_url(v)), None)
+
+
+def persisted_provider_id(provider: str, providers: Any) -> str:
+    """The ``model.provider`` a switch saves: a bare built-in name that resolved to the user's
+    ``providers:`` entry persists as that entry's ``custom:<key>`` identity, the name the runtime
+    and every picker read back as the same endpoint. Anything else is kept as given."""
+    owner = builtin_name_user_entry(provider, providers)
+    return provider if owner is None else custom_provider_slug(owner, owner)
+
+
 def _match_new_style_provider(
     requested_norm: str, providers: dict[str, Any], *, resolve_credentials: bool = True,
 ) -> Optional[tuple[dict[str, Any], Any]]:
@@ -199,6 +334,15 @@ def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Opti
     return None
 
 
+def is_builtin_xai_route(provider: str) -> bool:
+    """``xai`` / ``xai-oauth`` under any accepted spelling (``grok``, ``x-ai``), unless a
+    ``providers:`` entry owns the route, as it does for the client: the client resolver tries the
+    spelling as written, then the canonical name, so a ``providers.xai`` relay owns ``grok`` too."""
+    canonical = normalize_provider(provider or "")
+    return canonical in {"xai", "xai-oauth"} and not any(
+        has_named_custom_provider(name) for name in dict.fromkeys((provider, canonical)))
+
+
 def _get_named_custom_provider(
     requested_provider: str, *, config: Optional[dict[str, Any]] = None,
     resolve_credentials: bool = True,
@@ -235,18 +379,25 @@ def _select_named_custom_provider(
     """``(resolved entry, its config path)`` for the first usable match: ``providers:`` first,
     then the legacy list view."""
     requested_norm = _normalize_custom_provider_name(requested_provider or "")
-    if not requested_norm or requested_norm == "auto" or _shadowed_by_builtin(requested_norm):
+    if not requested_norm or requested_norm == "auto":
         return None
+    shadowed = _shadowed_by_builtin(requested_norm)
     rp = _rp()
     if config is None:
         config = rp.load_config()
     providers = config.get("providers")
+    if shadowed and isinstance(providers, dict):
+        # A bare built-in name (any case) means the user's ``providers:`` entry under that KEY when
+        # the entry declares its own endpoint; a tuning-only block (no base_url) keeps the built-in.
+        providers = builtin_named_entries(requested_norm, providers)
     found = (
         _match_new_style_provider(requested_norm, providers, resolve_credentials=resolve_credentials)
         if isinstance(providers, dict) else None
     )
     if found:
         return found[0], ("providers", found[1])
+    if shadowed:
+        return None
     if isinstance(config.get("custom_providers"), dict):
         logger.warning("custom_providers in config.yaml is a dict, not a list. "
                        "Each entry must be prefixed with '-' in YAML. "
@@ -298,19 +449,23 @@ def codex_model_provider_id(requested_provider: str) -> Optional[str]:
 # ── identity recovery (bare "custom" -> durable ``custom:<name>``) ─────────────────────────
 
 
-def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
-                          config: Optional[dict[str, Any]] = None, prefer: Optional[str] = None) -> Optional[str]:
-    """First enabled entry in ``providers:`` then legacy ``custom_providers:`` where ``matches(entry)``
-    holds (*prefer* when it is one of them), as its canonical ``custom:<name>`` slug. A legacy entry
-    whose slug a ``providers:`` entry with an endpoint owns never matches: runtime resolution runs that one.
-    *config* defaults to the active profile's."""
+def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
+                                config: Optional[dict[str, Any]] = None) -> list[str]:
+    """Every enabled entry where ``matches(entry)`` holds, in config order, as canonical
+    ``custom:<name>`` slugs. A legacy entry whose slug a ``providers:`` entry with an endpoint owns
+    never matches: runtime resolution runs that one. *config* defaults to the active profile's.
+
+    Separate from :func:`_find_custom_identity` because some signals (a model id) can select more
+    than one entry, and the caller has to know that rather than take the first."""
     from hermes_cli.config import is_provider_enabled
     rp = _rp()
     try:
         config = rp.load_config() if config is None else config
     except Exception:
-        return None
-    first, owned = None, set()
+        logger.debug("custom identity lookup could not load config", exc_info=True)
+        return []
+    found: list[str] = []
+    owned = set()
     providers = config.get("providers")
     if isinstance(providers, dict):
         for ep_name, entry in providers.items():
@@ -320,12 +475,11 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
             if _entry_url(entry):
                 owned.add(slug)
             if matches(entry):
-                if prefer is None or slug == prefer:
-                    return slug
-                first = first or slug
+                found.append(slug)
     try:
         custom_providers = rp.get_compatible_custom_providers(config)
     except Exception:
+        logger.debug("custom identity lookup could not read custom_providers", exc_info=True)
         custom_providers = None
     for entry in custom_providers or []:
         name = entry.get("name") if isinstance(entry, dict) else None
@@ -333,10 +487,20 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
             slug = custom_provider_slug(name, str(entry.get("provider_key", "") or ""))
             if slug in owned and not entry.get("provider_key"):
                 continue
-            if prefer is None or slug == prefer:
-                return slug
-            first = first or slug
-    return first
+            found.append(slug)
+    return list(dict.fromkeys(found))
+
+
+def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
+                          config: Optional[dict[str, Any]] = None, prefer: Optional[str] = None) -> Optional[str]:
+    """First enabled entry in ``providers:`` then legacy ``custom_providers:`` where ``matches(entry)``
+    holds (*prefer* when it is one of them), as its canonical ``custom:<name>`` slug. A legacy entry
+    whose slug a ``providers:`` entry with an endpoint owns never matches: runtime resolution runs that one.
+    *config* defaults to the active profile's."""
+    found = _matching_custom_identities(matches, config)
+    if prefer is not None and prefer in found:
+        return prefer
+    return found[0] if found else None
 
 
 def find_custom_provider_identity(base_url: str) -> Optional[str]:
@@ -356,9 +520,21 @@ def _model_id_matches(value: Any, target: str) -> bool:
 def find_custom_provider_identity_by_model(model: str) -> Optional[str]:
     """Map a model id back to the ``custom:<name>`` entry that serves it — companion to
     :func:`find_custom_provider_identity` for persistence paths where no base_url survived the
-    round-trip (the session row always stores the model name)."""
+    round-trip (the session row always stores the model name).
+
+    A model id is a *weak* signal: two scopes of one relay routinely offer the same model per
+    account, and several entries then serve it. Answering the first would name whichever entry sits
+    first in ``providers:`` and bill its credential — the same wrong-scope failure as #118285, one
+    layer down. Ambiguity answers ``None`` so the caller can fall through to a signal that does name
+    a scope (the configured provider) instead of inventing one. Only entries with an endpoint compete:
+    a built-in settings block listing the model (``providers.openai: {models: ...}``) routes nowhere,
+    so it never makes a relay's model ambiguous."""
     target = str(model or "").strip().lower()
-    return _find_custom_identity(lambda entry: _entry_serves_model(entry, target)) if target else None
+    if not target:
+        return None
+    found = (_matching_custom_identities(lambda entry: bool(_entry_url(entry)) and _entry_serves_model(entry, target))
+             or _matching_custom_identities(lambda entry: _entry_serves_model(entry, target)))
+    return found[0] if len(found) == 1 else None
 
 
 def _entry_serves_model(entry: dict[str, Any], target: str) -> bool:
@@ -378,14 +554,18 @@ def routed_custom_identity(base_url: Optional[str], model: Optional[str],
     """The configured ``custom:<name>`` entry a bare ``custom`` pick (the billing class every named
     endpoint reports) names: on *base_url*, the entry also serving *model* beats the first one there;
     without a URL the model alone names it. Among entries serving *model*, the *held* one (the
-    profile's own) wins over config order."""
+    profile's own; by default the entry holding a bare ``custom`` block's own key) wins over config order."""
     url = _route_key(base_url)
     target = str(model or "").strip().lower()
+    if held is None and url:
+        decided, keyed = bare_custom_key_owner(base_url, config)
+        if decided and keyed:
+            held = custom_provider_slug(str(keyed[1].get("name") or ""), str(keyed[1].get("provider_key") or ""))
 
     def on_url(entry: dict[str, Any]) -> bool:
         return not url or _route_key(_entry_url(entry)) == url
     return ((target and _find_custom_identity(lambda e: on_url(e) and _entry_serves_model(e, target), config, held))
-            or (url and _find_custom_identity(on_url, config)) or None)
+            or (url and _find_custom_identity(on_url, config, held)) or None)
 
 
 def _endpoint_identity(base_url: str) -> Optional[str]:
@@ -402,15 +582,32 @@ def _endpoint_identity(base_url: str) -> Optional[str]:
     return None
 
 
+def empty_provider_identity(base_url: Optional[str], model: Optional[str]) -> Optional[str]:
+    """The entry a row with a model but no provider ran on (#132648). Its saved URL/api_mode may be
+    stamps from turns that already went to the wrong provider, so an entry that declares the model wins;
+    the URL's owner is the fallback for entries that list no models."""
+    target = str(model or "").strip().lower()
+    if target and (identity := find_custom_provider_identity_by_model(target)):
+        return identity
+    url = _route_key(base_url)
+    return _find_custom_identity(lambda entry: _route_key(_entry_url(entry)) == url) if url else None
+
+
 def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider: Optional[str] = None,
                               model: Optional[str] = None, requested: Optional[str] = None) -> Optional[str]:
     """Recover the durable menu identity for a bare custom provider. Match a configured
     endpoint first, then the ownership-checked managed server, then a configured model or
     provider. Every session persistence/restore path shares this lookup."""
     rp = _rp()
+    if base_url and _clean(requested).lower() in ("", "custom") and bare_custom_withheld(base_url):
+        return None  # a bare block with its own key beside another account's entries stays bare
     # The entry the live agent resolved (*requested*) while it still serves base_url, else its owner.
     identity = session_provider_identity("custom", requested, base_url) if base_url else "custom"
     if identity != "custom":
+        # Entries sharing one relay URL differ by key and model: healing onto the URL's first entry
+        # bills its key for a model it never declared (#143568), so the one serving *model* wins.
+        if identity != _clean(requested):  # no model: the URL's owner (the bare key's entry, routed_custom_identity)
+            identity = routed_custom_identity(base_url, model) or identity
         return identity
     identity = find_custom_provider_identity_by_model(model) if model else None
     if identity:
@@ -437,6 +634,12 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
         return None
     if entry is None:
         return None
+    # The candidate's OWN identity. A base_url reverse lookup returns the first scope on a shared
+    # endpoint — naming, and billing, the wrong one (#118285). The endpoint stays a fallback for an
+    # entry that carries no identity of its own.
+    identity = custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or ""))
+    if identity:
+        return identity
     try:
         identity = find_custom_provider_identity(str(entry.get("base_url") or ""))
     except Exception:
@@ -495,7 +698,8 @@ def _owning_entry(rp, base_url: str, provider_name: Optional[str] = None) -> Opt
 
 
 def _owning_entry_credential(rp, base_url: str) -> tuple[bool, Any]:
-    """``(declared, key)`` for a bare ``provider: custom`` route whose URL a ``providers:`` entry owns.
+    """``(declared, key)`` for a route whose URL a ``providers:`` entry owns (a bare ``custom``
+    route, or a built-in route whose URL came from ``model.base_url``).
     ``declared`` is False when no entry owns the URL or it names no credential; the caller then keeps
     its implicit env fallbacks. Otherwise ``key`` is the entry's own (key_cmd first, as on the named
     path), or "" when it resolves to nothing: no other account's env key may stand in for it."""
@@ -503,6 +707,24 @@ def _owning_entry_credential(rp, base_url: str) -> tuple[bool, Any]:
     if entry is None or not entry_declares_credential(entry):
         return False, ""
     return True, _entry_credential(rp, entry, str(entry.get("name") or "custom"))
+
+
+def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provider: str) -> tuple[bool, Any]:
+    """:func:`_owning_entry_credential` for a built-in route running on ``model.base_url``: an entry
+    that owns that URL and declares a credential supplies it, never the built-in's env/pool key.
+    A built-in's own canonical endpoint is the exception: no ``providers:`` row owns that URL."""
+    rp = _rp()
+    cfg_url = rp._config_base_url_for_provider(model_cfg, provider)
+    if not cfg_url or cfg_url != _clean(base_url).rstrip("/"):
+        return False, ""
+    # A built-in's own endpoint is not a custom entry's to own. A picker-pinned session carries that
+    # canonical URL explicitly; a ``providers:`` row that merely points at the same host must not
+    # take the built-in route's credential (its Console key then goes out as an OAuth bearer).
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    builtin = PROVIDER_REGISTRY.get(str(provider).strip().lower())
+    if builtin and _clean(builtin.inference_base_url).rstrip("/") == cfg_url:
+        return False, ""
+    return _owning_entry_credential(rp, base_url)
 
 
 def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
@@ -518,44 +740,62 @@ def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
     return next((c for c in candidates if rp.has_usable_secret(c)), "")
 
 
-def _try_resolve_from_custom_pool(
-    base_url: str, provider_label: str, api_mode_override: Optional[str] = None, provider_name: Optional[str] = None,
-) -> Optional[dict[str, Any]]:
-    """Runtime dict from the first credential pool that owns this custom endpoint, else None. A pool
-    the owning entry shares with a same-named built-in yields only the entry's rows (entry_scoped_pool)."""
-    rp = _rp()
+def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = False) -> Optional[tuple[str, Any, str]]:
+    """``(pool_key, pool, key)`` from the first credential pool that owns this custom endpoint, else
+    None. A pool the owning entry shares with a same-named built-in yields only the entry's rows,
+    and only those bound to this endpoint's origin (entry_scoped_pool). ``probe`` takes the row the
+    pool's strategy would select (``choose``) without counting it or rotating the pool."""
     try:
         # A frozen route's entry owns the pool, never the live one (a live URL edit would drop it).
         frozen = rp._FROZEN_RUNTIME_CONFIG.get()
         scope = {} if frozen is None else {"config": frozen}
         raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
         owner = _owning_entry(rp, base_url, provider_name)
-    except Exception:
+    except Exception:  # an unreadable config or auth store leaves the route to its config credential
+        logger.debug("Custom pool lookup for %s failed", base_url, exc_info=True)
         raw_keys, owner = [], None
     # Order-preserving dedupe of normalized keys.
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))
     for pool_key in candidates:
         try:
-            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner)) is None:
+            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url)) is None:
                 continue
-            entry = pool.select() if pool.has_credentials() else None
+            entry = (pool.choose() if probe else pool.select()) if pool.has_credentials() else None
             pool_api_key = rp._pool_entry_api_key(entry) if entry is not None else ""
-            if not pool_api_key:
-                continue
-            if not rp.has_usable_secret(pool_api_key) and rp._loopback_hostname(base_url_hostname(base_url)):
-                # Legacy configs used short placeholder keys ('123', 'm') for local no-auth
-                # services; has_usable_secret's 4-char floor rejects them. Every other path
-                # substitutes "no-key-required" for a loopback endpoint — this was the one gap.
-                # Every OTHER resolution path in this file already substitutes "no-key-required" for a
-                # loopback endpoint with no usable secret (the config-based custom_providers fallback a few
-                # hundred lines below, and the "actual" provider's local-offline exemption further down) --
-                # this pool path was the one gap (issue #86864).
-                pool_api_key = "no-key-required"
-            return rp._runtime(provider_label, api_mode_override or rp._detect_api_mode_for_url(base_url) or "chat_completions",
-                               base_url, pool_api_key, source=f"pool:{pool_key}", credential_pool=pool)
-        except Exception:
+            if pool_api_key:
+                return pool_key, pool, pool_api_key
+        except Exception:  # one unreadable pool must not hide the next candidate's
+            logger.debug("Custom pool %s unreadable", pool_key, exc_info=True)
             continue
     return None
+
+
+def _named_entry_key(rp, entry: dict[str, Any], base_url: str, name: str) -> Any:
+    """A named entry's credential when no pool serves it: its own (:func:`_entry_credential`), else,
+    for an entry that declares none, the host-gated env keys."""
+    return _entry_credential(rp, entry, name) or next(
+        (c for c in ([] if entry_declares_credential(entry) else rp._host_gated_env_key_candidates(base_url, ollama=False))
+         if rp.has_usable_secret(c)), "")
+
+
+def _try_resolve_from_custom_pool(
+    base_url: str, provider_label: str, api_mode_override: Optional[str] = None, provider_name: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Runtime dict from the first credential pool that owns this custom endpoint (see
+    :func:`_custom_pool_pick`), else None."""
+    rp = _rp()
+    picked = _custom_pool_pick(rp, base_url, provider_name)
+    if picked is None:
+        return None
+    pool_key, pool, pool_api_key = picked
+    if not rp.has_usable_secret(pool_api_key) and rp._loopback_hostname(base_url_hostname(base_url)):
+        # Legacy configs used short placeholder keys ('123', 'm') for local no-auth services;
+        # has_usable_secret's 4-char floor rejects them. Every other resolution path substitutes
+        # "no-key-required" for a loopback endpoint with no usable secret; this pool path was the
+        # one gap (issue #86864).
+        pool_api_key = "no-key-required"
+    return rp._runtime(provider_label, api_mode_override or rp._detect_api_mode_for_url(base_url) or "chat_completions",
+                       base_url, pool_api_key, source=f"pool:{pool_key}", credential_pool=pool)
 
 
 def _custom_provider_request_overrides(custom_provider: dict[str, Any]) -> dict[str, Any]:
@@ -670,11 +910,16 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
         return pool_result
     # OLLAMA_API_KEY gets its own gate here: without it a `model_aliases:` entry pointing at
     # Ollama Cloud resolved no key at all.
-    # ``model.key_env`` only when this alias endpoint IS the configured model.base_url (#67453).
+    # ``model.api_key`` / ``model.key_env`` only when this alias endpoint IS the configured bare
+    # ``custom`` model.base_url (#67453); a same-URL entry with another key no longer lends its pool.
     # A ``providers:`` entry that owns the URL and declares a credential supplies it instead of
     # the host-gated env keys (on the entry's built-in's host those are another account's).
     declared, entry_key = _owning_entry_credential(rp, base_url)
-    candidates = [(explicit_api_key or "").strip(), _model_cfg_key_env_for(rp._get_model_config(), base_url),
+    model_cfg = rp._get_model_config()
+    own_block = _is_model_base_url(model_cfg, base_url) and _clean(model_cfg.get("provider")).lower() == "custom"
+    model_literal = _clean(model_cfg.get("api_key") or model_cfg.get("api")) if own_block else ""
+    candidates = [(explicit_api_key or "").strip(), "" if "${" in model_literal else model_literal,
+                  _model_cfg_key_env_for(model_cfg, base_url),
                   *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
     return _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)
@@ -740,17 +985,17 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
         provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
     )
     if pool_result:
-        # The pool doesn't know the custom_providers fields — propagate them here too.
+        # The pool doesn't know the custom_providers fields — propagate them here too, and the route's
+        # name as the non-pool result carries it: the client binds this entry's headers by it.
         _apply_custom_provider_extras(custom_provider, target_model, pool_result)
+        pool_result.setdefault("requested_provider", requested_provider)
         return pool_result
     # An explicit --api-key wins as the one-off recovery escape hatch. ``key_cmd`` credentials are
     # minted per request (short-lived bearers would go stale mid-session); both wire clients accept a
     # callable api_key (the Entra ID contract). A declared credential that resolves to nothing gets no
     # implicit host-gated env key: on the entry's built-in's host that is another account's key.
-    api_key: Any = explicit_key if rp.has_usable_secret(explicit_key) else (
-        _entry_credential(rp, custom_provider, str(custom_provider.get("name", requested_provider) or "custom"))
-        or next((c for c in ([] if entry_declares_credential(custom_provider)
-                             else rp._host_gated_env_key_candidates(base_url, ollama=False)) if rp.has_usable_secret(c)), ""))
+    api_key: Any = explicit_key if rp.has_usable_secret(explicit_key) else _named_entry_key(
+        rp, custom_provider, base_url, str(custom_provider.get("name", requested_provider) or "custom"))
     result = _custom_runtime(rp, base_url, api_key, custom_provider.get("api_mode"),
                              source=f"custom_provider:{custom_provider.get('name', requested_provider)}",
                              requested_provider=requested_provider)

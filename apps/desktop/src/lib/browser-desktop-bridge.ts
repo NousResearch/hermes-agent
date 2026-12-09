@@ -1,27 +1,48 @@
 import { externalUrlTarget, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
+import { createBrowserAmbientCue } from '@/lib/browser-ambient-cue'
 import { BROWSER_BRIDGE_STUBS } from '@/lib/browser-bridge-stubs'
+import { createBrowserClientLogs } from '@/lib/browser-client-logs'
 import { createBrowserClipboardBridge } from '@/lib/browser-clipboard'
+import { createBrowserCloudBridge } from '@/lib/browser-cloud'
 import { createBrowserConnectionBridge } from '@/lib/browser-connection'
 import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
 import { createBrowserFilesBridge } from '@/lib/browser-files'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
-import { onBrowserFocusSession, showBrowserNotification } from '@/lib/browser-notifications'
+import {
+  installBrowserNotifications,
+  onBrowserFocusSession,
+  showBrowserNotification
+} from '@/lib/browser-notifications'
+import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
-import { createBrowserSettings } from '@/lib/browser-settings'
+import {
+  type BrowserSavedConnections,
+  createBrowserSavedConnections,
+  relayBasePath
+} from '@/lib/browser-saved-connections'
+import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
+import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
-import { browserApi, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
+import {
+  browserApi,
+  type BrowserBootstrap,
+  browserBootstrap,
+  forgetParkedSignIn,
+  ticketedWebsocketUrl
+} from '@/lib/browser-transport'
 import { createBrowserUiPreferences } from '@/lib/browser-ui-preferences'
 import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
 import { createBrowserZoom } from '@/lib/browser-zoom'
+import { shellCopy } from '@/lib/shell-copy'
 import { failDesktopBoot } from '@/store/boot'
 import { $connection } from '@/store/session'
-import { windowProfileOverride } from '@/store/windows'
+import { secondaryWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
-import { tagRegistrySessionResponse } from '../../electron/profile-session-routing'
+import { isAllProfilesSessionListRequest, tagRegistrySessionResponse } from '../../electron/profile-session-routing'
 
 /**
  * Install a capability-limited Desktop bridge when the real renderer is served
@@ -33,6 +54,11 @@ import { tagRegistrySessionResponse } from '../../electron/profile-session-routi
  * contract onto the same-origin /api + /api/ws surface and deliberately exposes
  * only safe browser equivalents for machine-level capabilities.
  */
+/** The Webapp serves this machine's saved connections; the standalone dashboard does not. */
+function savedConnectionsServed(): boolean {
+  return (window as Window & { __HERMES_UI_SURFACE__?: string }).__HERMES_UI_SURFACE__ === 'webapp'
+}
+
 export function installBrowserDesktopBridge(): boolean {
   if (window.hermesDesktop) {
     return false
@@ -51,15 +77,76 @@ export function installBrowserDesktopBridge(): boolean {
 
   const api = <T>(request: HermesApiRequest) => browserApi<T>(bootstrap, request)
 
+  // This machine's saved gateway connections (the list native Desktop keeps): each other gateway's
+  // requests ride `/api/relay/<id>` on this origin (browser-saved-connections.ts). A host that does
+  // not serve the list (the standalone dashboard) reaches only its own origin.
+  const relays: BrowserSavedConnections | null = savedConnectionsServed()
+    ? createBrowserSavedConnections({ api, bootstrap })
+    : null
+
+  // A sign-in refusal parked for a relayed connection was its old target's once it is edited or removed.
+  relays?.connections.onChanged?.(change => {
+    if (change.reason !== 'saved') {
+      forgetParkedSignIn(relayBasePath(bootstrap, change.connectionId))
+    }
+  })
+
+  const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
+  const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
+
+  // A request names its connection; untagged, it goes to the one this window is on.
+  const activeApi = <T>(request: HermesApiRequest) =>
+    browserApi<T>(bootstrapFor(request.connectionId ?? activeConnectionId()), request)
+
+  // Members with no connection of their own (host files, uploads) follow the window's connection.
+  const activeBootstrap: BrowserBootstrap = {
+    get authRequired() {
+      return bootstrapFor(activeConnectionId()).authRequired
+    },
+    get basePath() {
+      return bootstrapFor(activeConnectionId()).basePath
+    },
+    get privateSession() {
+      return bootstrapFor(activeConnectionId()).privateSession
+    },
+    get token() {
+      return bootstrapFor(activeConnectionId()).token
+    }
+  }
+
   // The renderer's REST door, owning session rows the way Electron's main process does: every row
-  // this tab lists comes from the one gateway serving it, the `local` source the tab's sockets and
-  // new chats already name. An untagged listed row beside a `local` new chat read as two owners,
-  // which split one gateway's sessions into an unowned group and a `local` gateway group.
+  // this tab lists comes from the gateway the request went to, the source its sockets and new chats
+  // already name (`local` for the one serving this page). An untagged listed row beside a `local`
+  // new chat read as two owners, which split one gateway's sessions into an unowned group and a
+  // `local` gateway group.
   const rendererApi = async <T>(request: HermesApiRequest): Promise<T> => {
-    const response = await api<T>(request)
+    if (relays && isAllProfilesSessionListRequest(request.method, request.path)) {
+      const pinnedSecondary = secondaryWindowOwnerRoute()
+      const pinnedRelayedId =
+        pinnedSecondary && pinnedSecondary.connectionId !== LOCAL_CONNECTION_ID ? pinnedSecondary.connectionId : null
+
+      // A relayed secondary pop-out tab is pinned to one remote gateway and must
+      // not fan session-list reads out to Hub or other saved gateways (HADESK-151),
+      // while still keeping the single-gateway legacy `/api/sessions` fallback.
+      return fetchMergedBrowserSessions<T>(
+        request,
+        relays,
+        bootstrapFor,
+        pinnedRelayedId ? { pinnedConnectionId: pinnedRelayedId } : undefined
+      )
+    }
+
+    const owner = request.connectionId || LOCAL_CONNECTION_ID
+
+    // A cold tab deep-linked to a relayed session reads REST before connections.list() runs.
+    if (relays && owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
+      await relays.gateways()
+    }
+
+    const response = await browserApi<T>(bootstrapFor(owner), request)
 
     return (request.method || 'GET').toUpperCase() === 'GET'
-      ? (tagRegistrySessionResponse(request.path, response, LOCAL_CONNECTION_ID) as T)
+      ? (tagRegistrySessionResponse(request.path, response, owner) as T)
       : response
   }
 
@@ -67,6 +154,12 @@ export function installBrowserDesktopBridge(): boolean {
 
   const objectUrls = new Set<string>()
   const previewUrls = new Set<string>()
+  const clientLogs = createBrowserClientLogs()
+  const previewWatch = createBrowserPreviewWatchBridge({
+    api: activeApi,
+    currentConnectionId: activeConnectionId,
+    currentProfile
+  })
 
   window.addEventListener(
     'beforeunload',
@@ -77,6 +170,27 @@ export function installBrowserDesktopBridge(): boolean {
     },
     { once: true }
   )
+
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.pause()
+
+      return
+    }
+
+    previewWatch.dispose()
+    window.removeEventListener('pagehide', onPageHide)
+    window.removeEventListener('pageshow', onPageShow)
+  }
+
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.resume()
+    }
+  }
+
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
 
   const openWindow = createBrowserWindowOpener({
     api,
@@ -95,15 +209,33 @@ export function installBrowserDesktopBridge(): boolean {
     }
   }
 
-  const uploads = createBrowserUploadsBridge({ api, bootstrap, currentProfile, objectUrls, previewUrls })
-  const files = createBrowserFilesBridge({ api, bootstrap, currentProfile })
+  const uploads = createBrowserUploadsBridge({
+    api: activeApi,
+    assetsBasePath: bootstrap.basePath,
+    bootstrap: activeBootstrap,
+    currentProfile,
+    objectUrls,
+    previewUrls
+  })
+
+  const files = createBrowserFilesBridge({
+    api: activeApi,
+    bootstrap: activeBootstrap,
+    bootstrapFor: relays ? bootstrapFor : undefined,
+    currentProfile
+  })
 
   const bridge: Window['hermesDesktop'] = {
     ...BROWSER_BRIDGE_STUBS,
+    ...clientLogs.bridge,
+    claimAmbientCue: createBrowserAmbientCue(bootstrap.basePath),
+    cloud: createBrowserCloudBridge({ api, relays }),
     ...createBrowserClipboardBridge({ saveBuffer: uploads.saveImageBuffer }),
-    ...createBrowserConnectionBridge({ api, bootstrap }),
+    ...createBrowserConnectionBridge({ api, bootstrap, relays }),
+    ...(relays ? { connections: relays.connections } : {}),
     ...files,
-    ...createBrowserDesktopPluginsBridge({ api, files }),
+    ...previewWatch.bridge,
+    ...createBrowserDesktopPluginsBridge({ api, files, previews: previewWatch.bridge }),
     ...uploads,
     api: rendererApi,
     // This renderer is built from the serving checkout, so its version is the
@@ -121,6 +253,18 @@ export function installBrowserDesktopBridge(): boolean {
       return { count: query && find?.call(window, query) ? 1 : 0 }
     },
     notify: async payload => showBrowserNotification(payload),
+    // A browser has no idle clock that counts other apps; the reporter falls back to input in this tab.
+    presence: {
+      get: async () => ({
+        system: false,
+        idleSeconds: null,
+        locked: false,
+        suspended: false,
+        seq: 0,
+        sampledAt: Date.now()
+      }),
+      onChange: () => () => undefined
+    },
     onFocusSession: onBrowserFocusSession,
     openExternal,
     openPreviewInBrowser: async url => {
@@ -134,9 +278,41 @@ export function installBrowserDesktopBridge(): boolean {
     openSessionWindow: async (sessionId, opts) => {
       const target = sessionWindowTarget(window.location.href, sessionId, opts)
 
-      return target ? openWindow(target) : { error: 'invalid_session_id', ok: false }
+      if (!target) {
+        return { error: 'invalid_session_id', ok: false }
+      }
+
+      const connectionId = opts?.connectionId?.trim() || ''
+
+      if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
+        if (!relays) {
+          return {
+            error: shellCopy({
+              classic: 'A chat on another gateway opens in this tab, not in a new window.',
+              redesign: 'A chat on another machine opens in this tab, not in a new window.'
+            }),
+            ok: false
+          }
+        }
+
+        // Check the cached registry synchronously first so a warm click keeps
+        // its user gesture before window.open; fall back to a read when cold.
+        if (!relays.gateway(connectionId)) {
+          try {
+            await relays.gateways()
+          } catch (error) {
+            return { error: error instanceof Error ? error.message : String(error), ok: false }
+          }
+        }
+
+        if (!relays.gateway(connectionId)) {
+          return { error: `No connection with id "${connectionId}"`, ok: false }
+        }
+      }
+
+      return openWindow(target)
     },
-    settings: createBrowserSettings({ basePath: bootstrap.basePath, currentProfile }),
+    settings: createBrowserSettings({ basePath: () => browserFolderBasePath(activeConnectionId()), currentProfile }),
     requestMicrophoneAccess: async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
         return false
@@ -150,8 +326,22 @@ export function installBrowserDesktopBridge(): boolean {
     terminal: createBrowserTerminal({
       basePath: bootstrap.basePath,
       currentProfile,
-      websocketUrl: profile => ticketedWebsocketUrl(bootstrap, '/api/host-terminal', profile),
-      defaultCwd: async profile => (await api<{ cwd?: string }>({ path: '/api/fs/default-cwd', profile })).cwd || '',
+      currentConnection: activeConnectionId,
+      // The host terminal of the gateway the terminal started on, relayed when it is not the serving one.
+      websocketUrl: async (profile, connectionId) => {
+        if (!relays || connectionId === LOCAL_CONNECTION_ID) {
+          return ticketedWebsocketUrl(bootstrap, '/api/host-terminal', profile)
+        }
+
+        // A tab restored before this page read its saved connections.
+        if (!relays.gateway(connectionId)) {
+          await relays.gateways()
+        }
+
+        return relays.socketUrl(connectionId, '/api/host-terminal', profile)
+      },
+      defaultCwd: async (profile, connectionId) =>
+        (await activeApi<{ cwd?: string }>({ connectionId, path: '/api/fs/default-cwd', profile })).cwd || '',
       // The chat's sign-in view for a launch-link tab. Behind the sign-in gate the next ticket
       // request already takes the tab to the login page.
       onSignedOut: () => {
@@ -160,13 +350,21 @@ export function installBrowserDesktopBridge(): boolean {
         }
       }
     }),
-    ...createBrowserProfileBridge({ basePath: bootstrap.basePath, currentProfile, openWindow }),
+    ...createBrowserProfileBridge({
+      basePath: bootstrap.basePath,
+      bootstrap: activeBootstrap,
+      bootstrapFor: relays ? bootstrapFor : undefined,
+      currentProfile,
+      openWindow,
+      relays
+    }),
     uiPreferences: createBrowserUiPreferences(api),
     zoom: createBrowserZoom(bootstrap.basePath)
   }
 
   window.hermesDesktop = bridge
   document.documentElement.dataset.hermesDesktopHost = 'browser'
+  installBrowserNotifications(bootstrap.basePath, currentProfile)
 
   return true
 }

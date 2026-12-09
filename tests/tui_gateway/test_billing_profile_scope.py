@@ -92,13 +92,22 @@ def runtime(request, tmp_path, monkeypatch):
 
     def urlopen(request, *args, **kwargs):
         calls.append((request.get_method(), request.full_url, request.get_header("Authorization")))
+        subscription = {}
+        if request.full_url.endswith("/api/billing/subscription"):
+            subscription = {
+                "current": {"tierId": "plus"} if "secondary-portal" in request.full_url else None,
+                "tiers": [{"tierId": "plus", "name": "Plus", "tierOrder": 1, "dollarsPerMonthDisplay": "20"}],
+            }
         response = io.BytesIO(json.dumps({
+            **subscription,
             "ok": True, "balanceUsd": "0", "role": "MEMBER", "effect": "no_op",
             "chargeId": "fixture-charge", "status": "settled", "amountUsd": "1",
         }).encode())
         response.status = 200
         return response
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("hermes_cli.nous_billing.open_credentialed_url", urlopen)
+    monkeypatch.setattr("hermes_cli.nous_account.open_credentialed_url", urlopen)
     try:
         yield SimpleNamespace(server=server, homes={"launch": launch, "secondary": secondary},
                               calls=calls, expired=request.param)
@@ -153,6 +162,8 @@ def test_reads_keep_profile_routing_when_switching_homes(runtime, caplog, method
             runtime.calls.clear()
             result = _call(runtime.server, method, {} if profile == "launch" else {"profile": profile})
             assert result.get("logged_in", result.get("available")) is True, result
+            if method == "subscription.state":
+                assert result["paid_plan"] is (profile == "secondary")
             # The third call can be answered from the same-profile account cache.
             for verb, url, bearer in runtime.calls:
                 assert url.startswith(f"https://{profile}-portal.invalid/"), runtime.calls

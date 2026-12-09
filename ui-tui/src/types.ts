@@ -154,6 +154,8 @@ export interface Msg {
   /** Payloads behind this user row's paste chips, expandable in the transcript. */
   pastes?: PasteSection[]
   role: Role
+  /** The durable message row of a resumed user prompt (backtrack browsing finds its prompt by it). */
+  rowId?: number
   text: string
   // Unix seconds the message was authored (persisted transcript timestamp on
   // rehydrate, wall clock at append time for live rows). Rendered as a dim
@@ -251,8 +253,12 @@ export interface PanelSection {
 export interface SlashCatalog {
   canon: Record<string, string>
   categories: SlashCategory[]
+  /** Registry commands only (`/name` and every alias): `slash_exec` is false when the shared
+   *  gateway's slash.exec refuses the bare command, so only a client-local handler can run it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
   pairs: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
+  retired?: Record<string, string>
   skillCount: number
   sub: Record<string, string[]>
 }
-

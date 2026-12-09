@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
-import { CanonicalDesktopProtocol } from './canonical-protocol'
+import { CanonicalDesktopProtocol, slashMutation } from './canonical-protocol'
 
 test('sibling routes survive every rebuilt control and compression follow-up', async () => {
   const protocol = new CanonicalDesktopProtocol()
@@ -167,6 +167,17 @@ test('composer branch and model switch become canonical prepared mutations with 
   expect(protocol.wire('slash.exec', protocol.prepare('slash.exec', { session_id: 's', command: 'help' }))).toBe('slash.exec')
 })
 
+test('/model with --provider becomes the same canonical model mutation the CLI and ACP send', () => {
+  expect(slashMutation('/model gpt-5 --provider openai')).toEqual({ operation: 'model', payload: { model: 'gpt-5', provider: 'openai' } })
+  expect(slashMutation('/model gpt-5 --provider openai --session')).toEqual({ operation: 'model', payload: { model: 'gpt-5', provider: 'openai' } })
+  expect(slashMutation('/model gpt-5 --session --provider openai')).toEqual({ operation: 'model', payload: { model: 'gpt-5', provider: 'openai' } })
+  expect(slashMutation('/model gpt-5 --session')).toEqual({ operation: 'model', payload: { model: 'gpt-5' } })
+  expect(slashMutation('/model --session gpt-5')).toEqual({ operation: 'model', payload: { model: 'gpt-5' } })
+  expect(slashMutation('/model gpt-5 --provider --session openai')).toBeNull()
+  expect(slashMutation('/model gpt-5 --global')).toBeNull()
+  expect(slashMutation('/model --provider openai')).toBeNull()
+})
+
 test('a session.info fanout after a turn refreshes the CAS revision the next mutation presents', () => {
   const protocol = new CanonicalDesktopProtocol()
   protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 2, execution_generation: 1 })
@@ -273,4 +284,39 @@ test('mints v4 create, submit and mutation ids where crypto.randomUUID is absent
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+test('warm session.activate forwards omit_messages onto canonical session.resume and preserves messages_omitted', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  const omitTrue = protocol.prepare('session.activate', {
+    session_id: 'warm-1',
+    cols: 96,
+    omit_messages: true,
+    profile: 'work'
+  })
+  expect(protocol.wire('session.activate', omitTrue)).toBe('session.resume')
+  expect(omitTrue).toEqual({ session_id: 'warm-1', source: 'desktop', omit_messages: true, profile: 'work' })
+
+  const omitFalse = protocol.prepare('session.activate', { session_id: 'warm-1', omit_messages: false })
+  expect(omitFalse).toEqual({ session_id: 'warm-1', source: 'desktop', omit_messages: false })
+
+  const omitted = protocol.prepare('session.activate', { session_id: 'warm-1' })
+  expect(omitted).toEqual({ session_id: 'warm-1', source: 'desktop' })
+  expect('omit_messages' in omitted).toBe(false)
+
+  const snapshot = protocol.result('session.activate', omitTrue, {
+    session_id: 'warm-1',
+    stored_session_id: 'warm-1',
+    messages: [],
+    messages_omitted: true,
+    message_count: 140,
+    running: false,
+    revision: 5,
+    execution_generation: 2,
+    prompts: [],
+    info: {}
+  })
+  expect(snapshot.messages).toEqual([])
+  expect(snapshot.messages_omitted).toBe(true)
+  expect(snapshot.message_count).toBe(140)
 })

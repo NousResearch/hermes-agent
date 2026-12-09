@@ -21,14 +21,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import re
 import threading
 import weakref
 from typing import Any, Optional
 
+from fastapi import HTTPException
 from starlette.websockets import WebSocketDisconnect
 
 from hermes_cli import browser_credential
+from hermes_cli.web_server_boundary import (
+    _PLUGIN_WS_PROTOCOL,
+    _PLUGIN_WS_TICKET_PROTOCOL_PREFIX,
+    _plugin_ws_ticket_from_subprotocol,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -38,10 +46,71 @@ HOST_TERMINAL_SOCKET = "host-terminal"
 SPEAK_STREAM_SOCKET = "speak-stream"
 TRANSCRIBE_STREAM_SOCKET = "transcribe-stream"
 AUDIO_SOCKETS = frozenset({SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET})
+#: A socket the Webapp's proxy opens to a saved gateway connection (``web_routers.webapp_relay_proxy``).
+RELAY_SOCKET = "relay"
+#: A browser plugin WebSocket under ``/api/plugins/<name>/...`` (``PluginApiWebSocketGate``).
+PLUGIN_SOCKET = "plugin"
 #: Sockets that open only with a ticket minted for them, never with a standing credential.
-OWN_TICKET_SOCKETS = frozenset({HOST_TERMINAL_SOCKET})
+OWN_TICKET_SOCKETS = frozenset({HOST_TERMINAL_SOCKET, RELAY_SOCKET, PLUGIN_SOCKET})
+#: Maximum tickets one batched ``POST /api/webapp/socket-ticket`` request may mint.
+MAX_BATCH_TICKETS = 64
+#: Upper bound on the JSON body for a batched ``POST /api/webapp/socket-ticket`` request.
+#: A 64-entry ``{"sockets": ["transcribe-stream", ...]}`` payload is ~1.4 KiB; 8 KiB leaves
+#: ample headroom without buffering an unbounded request body on either the route or drain gate.
+MAX_BATCH_TICKET_BODY_BYTES = 8 * 1024
 #: What a signed-out tab's sockets are closed with: the same code a refused credential gets.
 SIGNED_OUT_CODE = 4401
+_PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+class BatchTicketParseError(ValueError):
+    """Structured refusal from :func:`parse_socket_ticket_batch`."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def parse_socket_ticket_batch(raw: bytes, default_socket: str = "") -> list[str] | None:
+    """Parse a batched ``POST /api/webapp/socket-ticket`` body into socket names, or None if empty.
+
+    Accepts ``{"sockets": [name, ...]}`` or ``{"socket": name, "count": n}`` (where ``socket``
+    defaults to *default_socket* when omitted or empty). Enforces :data:`MAX_BATCH_TICKET_BODY_BYTES`
+    (413) and :data:`MAX_BATCH_TICKETS` (429, checked on ``count`` before materialising a list),
+    raising :class:`BatchTicketParseError` for any malformed or oversized request.
+    """
+    if not raw:
+        return None
+    if len(raw) > MAX_BATCH_TICKET_BODY_BYTES:
+        raise BatchTicketParseError(413, f"Batch ticket body exceeds {MAX_BATCH_TICKET_BODY_BYTES} bytes")
+    try:
+        body = json.loads(raw)
+    except ValueError as exc:
+        raise BatchTicketParseError(400, "Batch ticket body is not JSON") from exc
+    if not isinstance(body, dict):
+        raise BatchTicketParseError(400, "Batch ticket body must be an object")
+    count, names = body.get("count"), body.get("sockets")
+    if count is not None:
+        if names is not None:
+            raise BatchTicketParseError(400, "Batch ticket takes {sockets: [...]} or {socket, count}, not both")
+        if type(count) is not int or count < 1:
+            raise BatchTicketParseError(400, "count must be a positive integer")
+        if count > MAX_BATCH_TICKETS:
+            raise BatchTicketParseError(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+        target = body.get("socket")
+        if target is None or target == "":
+            target = default_socket
+        if not isinstance(target, str) or not target:
+            raise BatchTicketParseError(400, "Unknown socket")
+        return [target] * count
+    if not isinstance(names, list) or not names:
+        raise BatchTicketParseError(400, "Batch ticket needs {sockets: [...]} or {socket, count}")
+    if len(names) > MAX_BATCH_TICKETS:
+        raise BatchTicketParseError(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+    if not all(isinstance(name, str) and name for name in names):
+        raise BatchTicketParseError(400, "Unknown socket")
+    return names
 
 _lock = threading.Lock()
 _live: dict[int, tuple[weakref.ref, asyncio.AbstractEventLoop, str]] = {}
@@ -124,6 +193,147 @@ def close_all() -> int:
     closing = sum(_close_on(ws, loop) for ref, loop, _digest in live if (ws := ref()) is not None)
     _log.info("Closing %d browser sockets opened with the replaced browser credential", closing)
     return closing
+
+
+def validate_plugin_id(plugin: Optional[str]) -> Optional[str]:
+    """Return a validated plugin namespace id, or None when absent/malformed."""
+    if not isinstance(plugin, str) or ".." in plugin or not _PLUGIN_ID_RE.fullmatch(plugin):
+        return None
+    return plugin
+
+
+def authenticate_plugin_ws(ws) -> Optional[dict[str, Any]]:
+    """The principal :func:`redeem_plugin_ws_ticket` stamped for this plugin socket, or None."""
+    from starlette._utils import get_route_path
+
+    scope = getattr(ws, "scope", None)
+    path = get_route_path(scope) if isinstance(scope, dict) and "path" in scope else ws.url.path
+    if not path.startswith("/api/plugins/"):
+        return None
+    state = getattr(ws, "state", None)
+    return getattr(state, "plugin_ws_ticket_principal", None) if state is not None else None
+
+
+def _plugin_ticket_profile_matches(ws, profile_home: Optional[str]) -> bool:
+    """True when every ``?profile=`` query selector on *ws* agrees with *profile_home*."""
+    if not profile_home:
+        return True
+    from hermes_cli.config import get_process_hermes_home
+    from hermes_cli.web_server_cron import _cron_profile_home
+    from hermes_cli.web_server_profiles import _is_current_profile
+    from hermes_constants import hermes_home_key
+
+    expected = hermes_home_key(profile_home)
+    for value in ws.query_params.getlist("profile"):
+        if _is_current_profile(value):
+            resolved = get_process_hermes_home()
+        else:
+            try:
+                _name, resolved = _cron_profile_home(value)
+            except HTTPException:
+                return False
+        if hermes_home_key(resolved) != expected:
+            return False
+    return True
+
+
+def absent_origin_is_native(ws) -> bool:
+    """True when a WS upgrade omits ``Origin`` in a shape no browser page produces
+    (``Sec-Fetch-Site`` absent or ``["none"]``, matching ``cookie_origin_is_allowed``)."""
+    return not ws.headers.getlist("origin") and ws.headers.getlist("sec-fetch-site") in ([], ["none"])
+
+
+def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tuple[Optional[dict[str, Any]], int, str]:
+    """Validate and consume a plugin WS subprotocol ticket once.
+
+    Returns ``(info, 0, "")`` on admission, or ``(None, close_code, close_reason)`` on refusal.
+    """
+    from hermes_cli.dashboard_auth.ws_tickets import TicketInvalid, consume_ticket
+    from hermes_cli.web_server_chat import _audit_ws_rejection
+
+    def _reject(reason: str, code: int = 4401, close_reason: str = "auth: ticket_invalid") -> tuple[None, int, str]:
+        if auth_required:
+            _audit_ws_rejection(ws, reason)
+        return None, code, close_reason
+
+    ticket, proto_reason = _plugin_ws_ticket_from_subprotocol(ws)
+    if proto_reason != "ok":
+        return _reject("plugin ticket subprotocol malformed")
+    if not (ws.headers.get("origin") or "").strip() and not absent_origin_is_native(ws):
+        return _reject("plugin ticket requires browser Origin", code=4403, close_reason="origin_missing")
+    if "token" in ws.query_params or "ticket" in ws.query_params or "relay_ticket" in ws.query_params:
+        return _reject("url credential forbidden with plugin ticket", close_reason="auth: url_credential_forbidden")
+    try:
+        info = consume_ticket(ticket)
+    except TicketInvalid as exc:
+        return _reject(str(exc))
+    refusal = ticket_refusal(info, PLUGIN_SOCKET, auth_required=auth_required)
+    if refusal is not None:
+        return _reject(refusal)
+    if info.get("provider") == "bot-desktop":
+        return _reject("display ticket presented as a plugin socket")
+    if info.get("plugin") != plugin_name:
+        return _reject(f"plugin ticket for {info.get('plugin')!r} presented to {plugin_name!r}",
+                       close_reason="auth: plugin_scope_mismatch")
+    if not _plugin_ticket_profile_matches(ws, info.get("profile_home")):
+        return _reject("plugin ticket profile mismatch", close_reason="auth: profile_scope_mismatch")
+    return info, 0, ""
+
+
+def strip_plugin_ticket_scope(scope: dict[str, Any]) -> dict[str, Any]:
+    """Copy ASGI *scope* with the secret ``hermes-plugin-ticket.`` subprotocol removed so plugin
+    handlers never observe or echo the single-use ticket credential."""
+    kept_subprotocols = [
+        proto for proto in (scope.get("subprotocols") or ())
+        if not str(proto).startswith(_PLUGIN_WS_TICKET_PROTOCOL_PREFIX)
+    ]
+    new_headers = []
+    for raw_name, raw_value in scope.get("headers") or ():
+        if raw_name.lower() == b"sec-websocket-protocol":
+            parts = [
+                part.strip() for part in raw_value.decode("latin-1").split(",")
+                if part.strip() and not part.strip().startswith(_PLUGIN_WS_TICKET_PROTOCOL_PREFIX)
+            ]
+            if parts:
+                new_headers.append((raw_name, ", ".join(parts).encode("latin-1")))
+            continue
+        new_headers.append((raw_name, raw_value))
+    new_scope = dict(scope)
+    new_scope["subprotocols"] = kept_subprotocols
+    new_scope["headers"] = new_headers
+    return new_scope
+
+
+class _TrackedPluginSocket:
+    """Handle tracked by :func:`track` so browser sign-out closes live plugin WebSockets."""
+
+    def __init__(self, send) -> None:
+        self._send = send
+        self.closed = False
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        if self.closed:
+            return
+        self.closed = True
+        await self._send({"type": "websocket.close", "code": code, "reason": reason})
+
+
+def wrap_plugin_ws_send(send):
+    """Wrap ASGI *send* so plugin ``ws.accept()`` negotiates ``hermes-plugin-v1`` without echoing
+    a ticket protocol, and return ``(wrapped_send, tracked_socket)`` for sign-out tracking."""
+    tracked = _TrackedPluginSocket(send)
+
+    async def wrapped(message: dict[str, Any]) -> None:
+        msg_type = message.get("type")
+        if msg_type == "websocket.accept":
+            sub = message.get("subprotocol")
+            if not sub or str(sub).startswith(_PLUGIN_WS_TICKET_PROTOCOL_PREFIX):
+                message = {**message, "subprotocol": _PLUGIN_WS_PROTOCOL}
+        elif msg_type == "websocket.close":
+            tracked.closed = True
+        await send(message)
+
+    return wrapped, tracked
 
 
 browser_credential.on_rotate("sockets", close_all)

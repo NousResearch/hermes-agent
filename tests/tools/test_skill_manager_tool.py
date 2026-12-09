@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import sys
 import threading
 from contextlib import contextmanager
@@ -36,7 +37,7 @@ from agent.skill_utils import (
 def _skill_dir(tmp_path):
     """Patch both SKILLS_DIR and get_all_skills_dirs so _find_skill searches
     only the temp directory — not the real ~/.hermes/skills/."""
-    with patch("tools.skill_manager_tool.SKILLS_DIR", tmp_path), \
+    with patch("tools.skills_tool.SKILLS_DIR", tmp_path), \
          patch("agent.skill_utils.get_all_skills_dirs", return_value=[tmp_path]):
         yield
 
@@ -192,7 +193,7 @@ class TestCreateSkill:
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
 
-        with patch("tools.skill_manager_tool.SKILLS_DIR", skills_dir), \
+        with patch("tools.skills_tool.SKILLS_DIR", skills_dir), \
              patch("agent.skill_utils.get_all_skills_dirs", return_value=[skills_dir]):
             result = _create_skill("my-skill", VALID_SKILL_CONTENT, category="../escape")
 
@@ -882,6 +883,16 @@ class TestSecurityScanGate:
 
         assert result is not None
 
+    def test_scan_failure_blocks_when_flag_on(self, tmp_path):
+        """A scanner crash must not let the skill through once the guard is enabled."""
+        from tools.skill_manager_tool import _security_scan_skill
+
+        with patch("tools.skill_manager_tool._guard_agent_created_enabled", return_value=True), \
+             patch("tools.skill_manager_tool.scan_skill", side_effect=UnicodeError("boom")):
+            result = _security_scan_skill(tmp_path)
+
+        assert result is not None and "boom" in result
+
     def test_guard_flag_handles_config_error(self):
         """If load_config raises, _guard_agent_created_enabled defaults to False (fail-safe off)."""
         from tools.skill_manager_tool import _guard_agent_created_enabled
@@ -909,7 +920,7 @@ class TestSecurityScanGate:
 def _two_roots(local_dir: Path, external_dir: Path):
     """Patch the skill manager so local SKILLS_DIR = local_dir and
     get_all_skills_dirs() returns [local_dir, external_dir] in order."""
-    with patch("tools.skill_manager_tool.SKILLS_DIR", local_dir), \
+    with patch("tools.skills_tool.SKILLS_DIR", local_dir), \
          patch("agent.skill_utils.get_all_skills_dirs",
                return_value=[local_dir, external_dir]):
         yield
@@ -1168,7 +1179,7 @@ class TestDeleteSkillRmtreeGuard:
         evil = skills / "evil-skill"
         evil.symlink_to(victim, target_is_directory=True)
         try:
-            with patch("tools.skill_manager_tool.SKILLS_DIR", skills), \
+            with patch("tools.skills_tool.SKILLS_DIR", skills), \
                  patch("agent.skill_utils.get_all_skills_dirs", return_value=[skills]), \
                  patch("tools.skill_manager_tool._find_skill",
                        return_value={"path": evil}):
@@ -1188,7 +1199,7 @@ class TestDeleteSkillRmtreeGuard:
         outside = tmp_path / "outside_skill"
         outside.mkdir()
         (outside / "SKILL.md").write_text("x")
-        with patch("tools.skill_manager_tool.SKILLS_DIR", skills), \
+        with patch("tools.skills_tool.SKILLS_DIR", skills), \
              patch("agent.skill_utils.get_all_skills_dirs", return_value=[skills]), \
              patch("tools.skill_manager_tool._find_skill",
                    return_value={"path": outside}):
@@ -1225,8 +1236,7 @@ def _curator_pass(tmp_path, *, monkeypatch):
     skills_root = hermes_home / "skills"
     skills_root.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    with patch("tools.skill_manager_tool.SKILLS_DIR", skills_root), \
-         patch("tools.skills_tool.SKILLS_DIR", skills_root), \
+    with patch("tools.skills_tool.SKILLS_DIR", skills_root), \
          patch("agent.skill_utils.get_all_skills_dirs", return_value=[skills_root]), \
          patch("tools.skill_usage._is_curator_managed_record", return_value=True), \
          patch("tools.skill_provenance.is_background_review", return_value=True):
@@ -1542,3 +1552,266 @@ class TestLockedGuard:
         assert autonomous["success"] is False, autonomous
         assert "could not be verified" in autonomous["error"], autonomous
         assert foreground["success"] is True, foreground
+
+
+
+def test_index_desc_limit_sets_the_skill_manage_description_budget(tmp_path, monkeypatch):
+    """A profile that widens its index accepts descriptions up to that width, and the tool schema the
+    model reads states the same budget; the default keeps 60 and the static schema bytes."""
+    from tools.schemas import get_tool_definitions
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    desc = "Use when pulling index weights, options chains or risk factors from the shared market data API."
+    content = f"---\nname: market-data\ndescription: {desc}\n---\n\nBody.\n"
+
+    def schema_desc():
+        return next(t["function"]["description"] for t in get_tool_definitions(["skills"], quiet_mode=True)
+                    if t["function"]["name"] == "skill_manage")
+
+    refused = json.loads(skill_manage(action="create", name="market-data", content=content))
+    assert refused["success"] is False and "60-char" in refused["error"]
+    assert "max 60 chars" in schema_desc()
+
+    (tmp_path / "config.yaml").write_text("skills:\n  index_desc_limit: 160\n", encoding="utf-8")
+    created = json.loads(skill_manage(action="create", name="market-data", content=content))
+    assert created["success"] is True, created
+    assert "max 160 chars" in schema_desc()
+
+
+@pytest.mark.require_symlinks
+def test_symlinked_skill_dir_found_patched_rolled_back_and_delete_refused(tmp_path):
+    """Regression for #166357: skill_manage discovers and patches symlinked skill dirs
+    (bare and categorized), rolls back failed batches in place without breaking the link,
+    and still refuses to delete a symlinked skill directory."""
+    shared = tmp_path / "shared" / "jc-context"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    shared_cat = tmp_path / "shared" / "cat-linked"
+    shared_cat.mkdir(parents=True)
+    (shared_cat / "SKILL.md").write_text(
+        VALID_SKILL_CONTENT.replace("test-skill", "cat-linked"), encoding="utf-8")
+
+    skills = tmp_path / "skills"
+    (skills / "devops").mkdir(parents=True)
+    link = skills / "jc-context"
+    link.symlink_to(shared, target_is_directory=True)
+    cat_link = skills / "devops" / "cat-linked"
+    cat_link.symlink_to(shared_cat, target_is_directory=True)
+
+    with _skill_dir(skills):
+        assert _find_skill("jc-context") == {"path": link}
+        assert _find_skill("devops/cat-linked") == {"path": cat_link}
+
+        patched = json.loads(skill_manage(action="", name="", operations=[{
+            "name": "jc-context", "action": "patch",
+            "old_string": "Step 1: Do the thing.", "new_string": "Step 1: Updated via link.",
+        }]))
+        assert patched["success"] is True, patched
+        assert link.is_symlink()
+        assert "Updated via link." in (shared / "SKILL.md").read_text(encoding="utf-8")
+
+        refs = shared / "references"
+        refs.mkdir()
+        (refs / "source.md").write_text("old", encoding="utf-8")
+        alias = refs / "alias.md"
+        alias.symlink_to("source.md")
+
+        failed_batch = json.loads(skill_manage(action="", name="", operations=[
+            {"name": "jc-context", "action": "patch",
+             "old_string": "Updated via link.", "new_string": "Should roll back."},
+            {"name": "jc-context", "action": "write_file",
+             "file_path": "bad/nope.md", "file_content": "x"},
+        ]))
+        assert failed_batch["success"] is False
+        assert link.is_symlink()
+        assert "Updated via link." in (shared / "SKILL.md").read_text(encoding="utf-8")
+        assert not any(p.name.endswith(".rollback-broken") for p in skills.iterdir())
+        # Rollback keeps internal relative symlinks as links that still track their target.
+        assert alias.is_symlink()
+        (refs / "source.md").write_text("new", encoding="utf-8")
+        assert alias.read_text(encoding="utf-8") == "new"
+
+        deleted = json.loads(skill_manage(action="delete", name="jc-context"))
+        assert deleted["success"] is False
+        assert "symlink" in deleted["error"].lower()
+        assert (shared / "SKILL.md").exists()
+
+
+def _shared_skill_link(tmp_path, *profiles):
+    """One shared skill dir symlinked into each named profile's skills root."""
+    shared = tmp_path / "shared" / "jc-context"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    roots = []
+    for profile in profiles:
+        root = tmp_path / profile / "skills"
+        root.mkdir(parents=True)
+        (root / "jc-context").symlink_to(shared, target_is_directory=True)
+        roots.append(root)
+    return shared, roots
+
+
+def _failing_patch_batch():
+    return [{"name": "jc-context", "action": "patch",
+             "old_string": "Step 1: Do the thing.", "new_string": "Step 1: Should roll back."},
+            {"name": "jc-context", "action": "write_file", "file_path": "bad/nope.md", "file_content": "x"}]
+
+
+@pytest.mark.require_symlinks
+def test_symlinked_rollback_leaves_neighbor_backup_names_untouched(tmp_path):
+    """Rollback of a symlinked skill reserves its own backup beside the shared target and never
+    deletes or trips over a neighbor that already owns the old fixed ``.rollback-broken`` name."""
+    shared, (skills,) = _shared_skill_link(tmp_path, "profile-a")
+    original = (shared / "SKILL.md").read_bytes()
+    neighbor_dir = shared.parent / "jc-context.rollback-broken"
+    neighbor_dir.mkdir()
+    (neighbor_dir / "keep.md").write_text("neighbor", encoding="utf-8")
+    other_shared = tmp_path / "shared2" / "jc-context"
+    other_shared.mkdir(parents=True)
+    (other_shared / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    neighbor_file = other_shared.parent / "jc-context.rollback-broken"
+    neighbor_file.write_text("file neighbor", encoding="utf-8")
+
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False
+    assert "rolled back" in failed["error"], failed
+    assert (shared / "SKILL.md").read_bytes() == original
+    assert (neighbor_dir / "keep.md").read_text(encoding="utf-8") == "neighbor"
+    assert sorted(p.name for p in shared.parent.iterdir()) == ["jc-context", "jc-context.rollback-broken"]
+
+    (skills / "jc-context").unlink()
+    (skills / "jc-context").symlink_to(other_shared, target_is_directory=True)
+    original = (other_shared / "SKILL.md").read_bytes()
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False
+    assert "rolled back" in failed["error"], failed
+    assert (other_shared / "SKILL.md").read_bytes() == original
+    assert neighbor_file.read_text(encoding="utf-8") == "file neighbor"
+    assert sorted(p.name for p in other_shared.parent.iterdir()) == ["jc-context", "jc-context.rollback-broken"]
+
+
+@pytest.mark.require_symlinks
+def test_profiles_sharing_a_symlinked_skill_serialize_on_one_lock(tmp_path):
+    """Two profiles whose skills roots symlink the same shared skill must contend on one lock,
+    or one profile's batch rollback can overwrite the other's committed edit."""
+    from tools.skill_manager_tool import _skill_mutation_locks, _skill_target_lock_path
+    _, (root_a, root_b) = _shared_skill_link(tmp_path, "profile-a", "profile-b")
+    with _skill_dir(root_a):
+        lock_a = _skill_target_lock_path("jc-context")
+    with _skill_dir(root_b):
+        lock_b = _skill_target_lock_path("jc-context")
+    assert lock_a is not None and lock_a == lock_b
+    attempting, released, acquired = threading.Event(), threading.Event(), threading.Event()
+    entered_while_held = []
+
+    def profile_b_writer():
+        with _skill_dir(root_b):
+            attempting.set()  # about to contend for the lock profile A holds
+            with _skill_mutation_locks(["jc-context"]):
+                entered_while_held.append(not released.is_set())
+                acquired.set()
+
+    with _skill_dir(root_a):
+        held = _skill_mutation_locks(["jc-context"])
+    writer = threading.Thread(target=profile_b_writer)
+    try:
+        writer.start()
+        assert attempting.wait(timeout=5.0)
+    finally:
+        released.set()  # set BEFORE release: B seeing it unset means it got in while A held
+        held.close()
+    writer.join(5.0)
+    assert acquired.is_set()
+    assert entered_while_held == [False], "profile B entered while profile A held the shared skill"
+
+
+@pytest.mark.require_symlinks
+def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path):
+    """A SKILL.md that is a symlink to a file outside the skill is written through by patch;
+    rollback must put the external file's pre-edit bytes back, not just the link."""
+    external = tmp_path / "external" / "SKILL.md"
+    external.parent.mkdir()
+    external.write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    original = external.read_bytes()
+    skills = tmp_path / "skills"
+    skill = skills / "jc-context"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").symlink_to(external)
+
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False
+    assert "rolled back" in failed["error"], failed
+    assert external.read_bytes() == original
+    assert (skill / "SKILL.md").is_symlink()
+    assert (skill / "SKILL.md").read_bytes() == original
+
+
+def _external_skill_with_linked_note(tmp_path):
+    """Skill whose SKILL.md and references/note.md are symlinks to files outside the skill."""
+    outside = tmp_path / "external"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    (outside / "note.md").write_text("note v1", encoding="utf-8")
+    skills = tmp_path / "skills"
+    skill = skills / "jc-context"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").symlink_to(outside / "SKILL.md")
+    (skill / "references" / "note.md").symlink_to(outside / "note.md")
+    return outside, skills
+
+
+@pytest.mark.require_symlinks
+def test_failed_batch_leaves_unrelated_external_links_and_unwritten_skill_md_alone(tmp_path, monkeypatch):
+    """Rollback only restores an external SKILL.md the batch wrote: a concurrent edit to an
+    unrelated linked asset (or to SKILL.md when no op wrote it) survives, and an unreadable linked
+    asset never blocks the batch's snapshot."""
+    import tools.skill_manager_tool as smt
+    outside, skills = _external_skill_with_linked_note(tmp_path)
+    (outside / "locked.bin").write_bytes(b"x")
+    (skills / "jc-context" / "references" / "locked.bin").symlink_to(outside / "locked.bin")
+    (outside / "locked.bin").chmod(0o000)
+    real_op = smt._skill_manage_from
+
+    def op_then_concurrent_edit(*args, **kwargs):
+        out = real_op(*args, **kwargs)
+        (outside / "note.md").write_text("note v2 (concurrent)", encoding="utf-8")
+        (outside / "SKILL.md").write_text(VALID_SKILL_CONTENT + "\nConcurrent.\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(smt, "_skill_manage_from", op_then_concurrent_edit)
+    ops = [{"name": "jc-context", "action": "write_file", "file_path": "references/ok.md", "file_content": "ok"},
+           {"name": "jc-context", "action": "write_file", "file_path": "bad/nope.md", "file_content": "x"}]
+    try:
+        with _skill_dir(skills):
+            failed = json.loads(skill_manage(action="", name="", operations=ops))
+    finally:
+        (outside / "locked.bin").chmod(0o600)
+    assert failed["success"] is False and "rolled back" in failed["error"], failed
+    assert (outside / "note.md").read_text(encoding="utf-8") == "note v2 (concurrent)"
+    assert (outside / "SKILL.md").read_text(encoding="utf-8").endswith("Concurrent.\n")
+    assert not (skills / "jc-context" / "references" / "ok.md").exists()
+
+
+@pytest.mark.require_symlinks
+def test_external_skill_md_rollback_preserves_mode_and_owner(tmp_path, monkeypatch):
+    """Rollback rewrites an external SKILL.md the way the forward edit did: mode and owner kept."""
+    import tools.skill_manager_batch as batch
+    outside, skills = _external_skill_with_linked_note(tmp_path)
+    (outside / "SKILL.md").chmod(0o640)
+    original = (outside / "SKILL.md").read_bytes()
+    calls = []
+    real_write = batch.atomic_write_bytes
+
+    def spy(path, data, **kwargs):
+        calls.append(kwargs)
+        real_write(path, data, **kwargs)
+
+    monkeypatch.setattr(batch, "atomic_write_bytes", spy)
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False and "rolled back" in failed["error"], failed
+    assert calls == [{"preserve_owner": True}]
+    assert (outside / "SKILL.md").read_bytes() == original
+    assert stat.S_IMODE((outside / "SKILL.md").stat().st_mode) == 0o640

@@ -51,12 +51,14 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <RowButton
+            aria-current={active ? 'page' : undefined}
             aria-label={room.name}
             className={cn(
               'flex w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-md px-2 py-2 text-left transition-colors',
               'hover:bg-(--chrome-action-hover)',
               active && 'bg-(--ui-row-active-background)'
             )}
+            data-slot="canonical-group-row"
             onClick={open}
           >
             <span className="flex w-[34px] shrink-0 items-center justify-center">
@@ -66,27 +68,31 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline justify-between gap-2">
-                <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium">{room.name}</span>
-                {state ? (
-                  <span className="inline-flex shrink-0 items-center self-center text-[0.6875rem]" data-room-state={state}>
-                    {state === 'working' ? (
-                      <span aria-hidden="true" className="text-(--ui-accent)">
-                        <GlyphSpinner />
+                <span className="min-w-0 flex-1 truncate text-[0.8125rem]">{room.name}</span>
+                {state || room.updatedAt ? (
+                  <span className="inline-flex shrink-0 items-center gap-1.5" data-slot="canonical-group-meta">
+                    {state ? (
+                      <span className="inline-flex shrink-0 items-center self-center text-[0.6875rem]" data-room-state={state}>
+                        {state === 'working' ? (
+                          <span aria-hidden="true" className="text-(--ui-accent)">
+                            <GlyphSpinner />
+                          </span>
+                        ) : (
+                          <Codicon
+                            className={state === 'failed' ? 'text-destructive' : 'text-(--ui-accent)'}
+                            name={state === 'failed' ? 'error' : 'bell-dot'}
+                          />
+                        )}
+                        <span className="sr-only">
+                          {state === 'working' ? labels.rowWorking : state === 'failed' ? labels.rowFailed : labels.rowNeedsYou}
+                        </span>
                       </span>
-                    ) : (
-                      <Codicon
-                        className={state === 'failed' ? 'text-destructive' : 'text-(--ui-accent)'}
-                        name={state === 'failed' ? 'error' : 'bell-dot'}
-                      />
-                    )}
-                    <span className="sr-only">
-                      {state === 'working' ? labels.rowWorking : state === 'failed' ? labels.rowFailed : labels.rowNeedsYou}
-                    </span>
-                  </span>
-                ) : null}
-                {room.updatedAt ? (
-                  <span className="shrink-0 text-[0.6875rem] text-(--ui-text-quaternary)">
-                    {rowAge(room.updatedAt, t.sidebar.row)}
+                    ) : null}
+                    {room.updatedAt ? (
+                      <span className="shrink-0 text-[0.6875rem] text-(--ui-text-quaternary)">
+                        {rowAge(room.updatedAt, t.sidebar.row)}
+                      </span>
+                    ) : null}
                   </span>
                 ) : null}
               </span>
@@ -109,7 +115,7 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
           <ContextMenuItem onSelect={onOpen}>{labels.openGroup}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => setConfirming(true)} variant="destructive">
-            {group.deleteAction}
+            {group.disbandAction}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -127,7 +133,7 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
           destructive
           doneLabel={labels.disbandDone}
           onClose={() => setConfirming(false)}
-          onConfirm={() => disbandGatewayGroupRoom(room, labels.disbanded(room.name))}
+          onConfirm={() => disbandGatewayGroupRoom(room, labels.disbanded(room.name), labels)}
           open
           title={labels.disbandTitle}
         />

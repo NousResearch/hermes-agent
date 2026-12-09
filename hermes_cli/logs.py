@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from hermes_constants import display_hermes_home, get_default_hermes_root, get_hermes_home
+from hermes_logging import canonical_logger_name
 
 # Known log files (name → filename)
 LOG_FILES = {
@@ -48,7 +49,7 @@ LOG_FILES = {
     # posix.sh): stage log including the `desktop --force-build --build-only`
     # retry stderr.
     "handoff": "desktop-update-handoff.log",
-    # Every stdio MCP subprocess's stderr (tools/mcp_tool.py redirects it
+    # Every stdio MCP subprocess's stderr (tools/mcp/client.py redirects it
     # here, with per-server session markers) — the "MCP output channel".
     "mcp": "mcp-stderr.log",
 }
@@ -109,7 +110,7 @@ def _extract_logger_name(line: str) -> Optional[str]:
 
 def _line_matches_component(line: str, prefixes: Sequence[str]) -> bool:
     name = _extract_logger_name(line)
-    return name is not None and name.startswith(tuple(prefixes))
+    return name is not None and canonical_logger_name(name).startswith(tuple(prefixes))
 
 
 def _matches_filters(

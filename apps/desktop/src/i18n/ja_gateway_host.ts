@@ -6,7 +6,14 @@ export const jaGatewayHost: GatewayHostTranslations = {
   unavailableDesc: 'デスクトップ IPC ブリッジはゲートウェイ設定を公開していません。',
   webappHostTitle: 'Hermes ホスト',
   webappHostDesc:
-    'Webapp は常に配信元の Hermes ホストを使用します。ゲートウェイの切り替え、Hermes Cloud へのサインイン、保存済み接続の管理は Hermes Desktop アプリで行ってください。',
+    'Webapp は常にそれを配信する Hermes ホスト上で動作します。下の保存済み接続はこのマシンの一覧で、Hermes Desktop アプリと共有されます。他のゲートウェイにはこのホスト経由で接続します。',
+  webappOauthPaste: {
+    title: 'サインインを完了',
+    description: 'サインインのタブが読み込めないアドレスで止まった場合（このブラウザがゲートウェイのマシン上にない場合）、そのアドレスをここに貼り付けてください。',
+    placeholder: 'http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…',
+    finish: '完了',
+    failed: 'サインインを完了できませんでした'
+  },
   webAccess: {
     title: 'Web アクセス',
     intro: 'スマートフォンや別のコンピューターから、Nous アカウントでサインインしてこのコンピューターの Hermes を開きます。サインインした人はこのコンピューターでコマンドを実行できます。',
@@ -45,6 +52,22 @@ export const jaGatewayHost: GatewayHostTranslations = {
     lanUnencrypted: '接続は暗号化されていません。同じネットワーク上の他の人が送受信の内容を読み取れる可能性があります。',
     noLan: 'このコンピューターには、他のデバイスから到達できるネットワークアドレスがありません。',
     modePublic: '独自の URL',
-    modePublicDetail: port => `Tailscale Serve やトンネルなど、すでに運用している HTTPS アドレスで、http://127.0.0.1:${port} に転送するもの。`
+    modePublicDetail: port => `Tailscale Serve やトンネルなど、すでに運用している HTTPS アドレスで、http://127.0.0.1:${port} に転送するもの。`,
+    multiAccount: providers =>
+      `${providers} によるサインインでは複数のアカウントが入れる場合があります。サインインした人は全員あなたとして動作し、同じチャット、メモリー、エージェント、ターミナルを使います。一人ひとりに専用のプロファイルまたは Hermes インスタンスを用意してください。`,
+    multiAccountDocs: 'Hermes の所有者は一人'
+  },
+  userDevice: {
+    section: 'あなたのコンピューター',
+    title: 'このコンピューターでの実行',
+    description:
+      '別のマシンで動くこのエージェントが、このコンピューターでコマンドの実行、ファイルの読み取りと編集、アプリの操作を行えるようにします。設定はエージェントごとです。Hermes のコマンド承認は引き続き適用されます。',
+    modes: { off: 'オフ', ask: '毎回確認する', always: '常に許可' },
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      'ここでコマンドを実行するには Git for Windows が必要です。git-scm.com からインストールし、Hermes を再起動してください。',
+    computerUseOn: 'コンピューター操作を利用できます。',
+    computerUseOff: 'このコンピューターにはコンピューター操作がインストールされていません。',
+    failed: 'この設定を変更できませんでした'
   }
 }

@@ -15,7 +15,7 @@ export interface SourceUpdate extends UpdaterStatusWire {}
 
 export interface SourceUpdateProbe {
   python: string | null
-  git: string
+  git: string | null
   updateRoot: string
   hermesHome: string
   branch?: string
@@ -67,7 +67,7 @@ export async function sourceUpdateEnvironment(
 ): Promise<NodeJS.ProcessEnv> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    ...(await updateProxyEnv(process.env, note, updateRoot)),
+    ...(await updateProxyEnv(process.env, note, updateRoot, hermesHome)),
     ...buildDesktopBackendEnv(),
     HERMES_HOME: hermesHome,
     HERMES_INSTALL_ROOT: updateRoot
@@ -110,7 +110,7 @@ export async function readSourceUpdate(probe: SourceUpdateProbe): Promise<Source
     '--home',
     probe.hermesHome,
     '--git',
-    probe.git,
+    probe.git ?? '',
     ...probeFlags(probe)
   ]
 

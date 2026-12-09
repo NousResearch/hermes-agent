@@ -120,7 +120,9 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 if own:
                     route.withdraw()
                 continue
-            if not (mine or own or (same and route.withdrawn and route.device_off)):
+            # Only a withdrawn route is re-homed to the declaring socket: a live one stays on the socket serving
+            # it (two windows on one connection each keep their own chats).
+            if not (mine or (route.withdrawn and (own or (same and route.device_off)))):
                 continue
             elif same:
                 # A route naming its agent keeps its grants: the app revoked only the changed agent's, and a

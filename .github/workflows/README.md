@@ -433,7 +433,8 @@ Security notes:
    Without them `auth` fails and nothing is built.
 4. **ACR token**: an Azure admin creates a repository-scoped token on `hermesagentpreviews` whose
    scope map has `content/read` and `content/write` on repository `hermes-agent` only (no
-   `content/delete`, no `metadata/*`).
+   `content/delete`, no `metadata/*`). Confirm anonymous pull is enabled on the registry: `plan`
+   and `publish` read it anonymously, and without it every publish ends `error`.
 5. **Environment `preview-publish`**: the same branch rule, no required reviewers; secrets
    `ACR_USERNAME` (the token name) and `ACR_PASSWORD`.
 6. **Blacksmith**: confirm `blacksmith-8vcpu-ubuntu-2404` capacity for this repository.

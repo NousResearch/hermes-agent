@@ -23,7 +23,7 @@ from tests.e2e.core.mcp_plugins._plugin_helpers import MCP_SCHEMA, PLUGIN_SCHEMA
 from tests.e2e.core.parity._helpers import hermes_argv
 
 pytestmark = [
-    pytest.mark.skipif(not sys.platform.startswith("linux"), reason="process-tree cleanup uses /proc"),
+    pytest.mark.platforms("linux"),  # process-tree cleanup uses /proc
     pytest.mark.live_system_guard_bypass,  # teardown SIGKILLs only processes carrying this test's tag
 ]
 

@@ -1,9 +1,9 @@
 name: 0gm-memory
 title: 0gm-memory
 repo: https://github.com/0gfoundation/0gm-memory
-sha: f55a4d340000e58671c0fd9c2eed3e52c50e6d18
+sha: 60ec7d4202160270ed9eec6379c7b85144272890
 subdir: integrations/hermes
-version: "0.1.0"
+version: "0.1.1"
 description: >-
   Long-term memory provider backed by 0GM-2.0's in-model memory (0GM-CMSA). Conversations are saved to a 0G wallet,
   and the zgm_ask_memory tool returns dated, verbatim quotes of past messages instead of a summary. Disclosure:
@@ -16,7 +16,7 @@ maintainer: 0gfoundation
 tier: community
 category: memory
 requires_hermes: ">=0.21.6"
-docs_url: https://github.com/0gfoundation/0gm-memory/blob/f55a4d340000e58671c0fd9c2eed3e52c50e6d18/integrations/hermes/README.md
+docs_url: https://github.com/0gfoundation/0gm-memory/blob/60ec7d4202160270ed9eec6379c7b85144272890/integrations/hermes/README.md
 readme: true
 platforms: []
 capabilities:

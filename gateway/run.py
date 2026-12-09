@@ -1571,12 +1571,8 @@ def _enable_multiplex_log_routing(config: object) -> bool:
     """
     if not getattr(config, "multiplex_profiles", False):
         return False
-    try:
-        from hermes_logging import enable_profile_log_routing
-        return enable_profile_log_routing([home for _name, home in _multiplex_profile_homes(config)])
-    except Exception:
-        logger.debug("could not enable per-profile log routing", exc_info=True)
-        return False
+    from gateway.run_log_routing import enable_multiplex_log_routing
+    return enable_multiplex_log_routing([home for _name, home in _multiplex_profile_homes(config)])
 
 
 def _handoff_watch_scopes(runner: object) -> list:

@@ -74,7 +74,7 @@ def test_serialized_reasoning_details_extracts_only_readable_fields():
     message = _message(reasoning_details=json.dumps(details))
 
     assert extract_reasoning(None, message) == (
-        "Checked the response shape.\\n\\nThe fields are consistent."
+        "Checked the response shape.\n\nThe fields are consistent."
     )
     assert message.reasoning_details == json.dumps(details)
 

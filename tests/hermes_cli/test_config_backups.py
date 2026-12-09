@@ -132,3 +132,36 @@ def test_backup_pass_never_chmods_through_a_planted_link(tmp_path: Path, monkeyp
     backup_config(cfg, "good")
 
     assert outside.stat().st_mode & 0o777 == 0o644
+
+
+def test_good_backup_rotation_retains_large_copy_after_shrink(tmp_path: Path, monkeypatch):
+    cfg = tmp_path / "config.yaml"
+    large = "model:\n  default: a\n" + ("# pad\n" * 300)
+    cfg.write_text(large)
+    stamps = iter(f"20260101-00000{i}" for i in range(10))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+
+    orig = backup_config(cfg, "good", keep=2)
+    assert orig is not None
+    for i in range(4):
+        cfg.write_text(f"platform_toolsets:\n  cli: [web_{i}]\n")
+        backup_config(cfg, "good", keep=2)
+    kept = list_config_backups(cfg, "good")
+    assert orig in kept and orig.read_text() == large
+    assert len(kept) == 3  # keep=2 newest + 1 spared large copy
+
+
+def test_save_config_backs_up_before_shrink(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from hermes_cli.config import save_config
+    cfg = tmp_path / "config.yaml"
+    original = (
+        "model:\n  default: gemini-4-neon\n"
+        "plugins:\n  enabled: [advanced-delegation]\n"
+        "delegation:\n  backend: model_map\n"
+        + ("# user notes\n" * 100)
+    )
+    cfg.write_text(original)
+    save_config({"platform_toolsets": {"cli": ["web"]}})
+    pre_shrink = list_config_backups(cfg, "pre-shrink")
+    assert len(pre_shrink) == 1 and pre_shrink[0].read_text() == original

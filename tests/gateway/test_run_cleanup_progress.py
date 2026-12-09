@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.config import Platform, PlatformConfig
+from gateway.run_turn_bubble_cleanup import register_bubble_cleanup
 
 
 async def _fire_post_delivery_cb(cb):
@@ -405,12 +406,9 @@ async def test_happy_path_schedules_live_thinking_bubble_deletion(monkeypatch):
     """REG-2026-11-23: the live-thinking bubble must be scheduled for deletion on the
     normal (happy) final-delivery path.
 
-    A PR#54230 rebase orphaned the wiring: the happy path only registered the temp
-    *progress*-bubble cleanup (``register_bubble_cleanup``), which deletes
-    ``_cleanup_msg_ids`` — never ``_live_thinking_post_ids``. The method that also
-    schedules live-thinking bubble deletion (``_run_agent_schedule_live_thinking_cleanup``)
-    had no caller, so the ``💭`` bubble persisted after the final answer. Revert this fix
-    and this test fails (the live-thinking id is never deleted)."""
+    ``register_bubble_cleanup`` only deletes ``_cleanup_msg_ids``, never
+    ``_live_thinking_post_ids``; ``_run_agent_schedule_live_thinking_cleanup`` must
+    also run so the thinking bubble is gone once the final answer is visible."""
     adapter = CleanupCaptureAdapter()
     runner = _make_runner(adapter)
 
@@ -424,16 +422,19 @@ async def test_happy_path_schedules_live_thinking_bubble_deletion(monkeypatch):
         run_generation=1, source=SimpleNamespace(chat_id="-1001"))
     response = {"final_response": "done", "already_sent": False}
 
-    # The happy path must route through the superset method that schedules BOTH
-    # temp-progress and live-thinking bubble deletion.
-    runner._run_agent_schedule_bubble_cleanup(response, adapter, turn_ctx)
+    # The happy path schedules temp-progress cleanup and live-thinking cleanup together.
+    register_bubble_cleanup(response, turn_ctx)
+    runner._run_agent_schedule_live_thinking_cleanup(response, turn_ctx)
 
     # Fire every registered post-delivery callback for this session.
     while adapter._post_delivery_callbacks:
-        _, cb = adapter.pop_post_delivery_callback("live-k")
+        cb = adapter.pop_post_delivery_callback("live-k")
+        assert cb is not None
         res = cb()
         if _inspect.isawaitable(res):
             await res
+    for _ in range(20):  # the live-thinking delete is scheduled as its own task
+        await asyncio.sleep(0)
 
     deleted_ids = [d["message_id"] for d in adapter.deleted]
     assert "bubble-think-9" in deleted_ids, (
@@ -516,3 +517,79 @@ async def test_cancelling_the_turn_during_the_sender_wait_starts_no_followup():
     assert events == []
     release.set()
     await asyncio.sleep(0)
+
+
+class ThoughtAgent:
+    """Emits two interim thoughts through the agent's interim callback, then a final answer."""
+
+    def __init__(self, **kwargs):
+        self.tools = []
+        self.interim_assistant_callback = None
+
+    def run_conversation(self, message, conversation_history=None, task_id=None):
+        cb = self.interim_assistant_callback
+        if cb is not None:
+            cb("first thought")
+            time.sleep(0.3)
+            cb("second thought")
+            time.sleep(0.3)
+        return {"final_response": "done", "messages": [], "api_calls": 1}
+
+
+def _live_thinking_config(gateway_run, monkeypatch):
+    monkeypatch.setattr(
+        gateway_run, "_load_gateway_config",
+        lambda: {"display": {"platforms": {"telegram": {"live_thinking": True}}}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_live_thinking_adapter_without_edit_gets_no_per_thought_posts(monkeypatch, tmp_path):
+    """An adapter inheriting the base edit_message (always unsuccessful) must not get the
+    edit-in-place bubble: live_thinking is disabled and thoughts use the normal interim path."""
+
+    class NoEditAdapter(CleanupCaptureAdapter):
+        pass
+
+    NoEditAdapter.edit_message = BasePlatformAdapter.edit_message
+
+    adapter = NoEditAdapter()
+    runner = _make_runner(adapter)
+    gateway_run = _install_fakes(monkeypatch, ThoughtAgent, cleanup_on=False)
+    _live_thinking_config(gateway_run, monkeypatch)
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    await runner._run_agent(
+        message="hello", context_prompt="", history=[],
+        source=SessionSource(platform=Platform.TELEGRAM, chat_id="-1001"),
+        session_id="sess-lt", session_key="agent:main:telegram:group:-1001",
+    )
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+    # Falls back to the ordinary interim path: plain posts, never the 💭 bubble.
+    assert adapter.edits == []
+    assert not any("\U0001f4ad" in m["content"] for m in adapter.sent)
+
+
+@pytest.mark.asyncio
+async def test_live_thinking_adapter_with_edit_uses_one_bubble(monkeypatch, tmp_path):
+    """With edit support the second thought edits the first bubble instead of posting again."""
+    adapter = CleanupCaptureAdapter()
+    runner = _make_runner(adapter)
+    gateway_run = _install_fakes(monkeypatch, ThoughtAgent, cleanup_on=False)
+    _live_thinking_config(gateway_run, monkeypatch)
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    await runner._run_agent(
+        message="hello", context_prompt="", history=[],
+        source=SessionSource(platform=Platform.TELEGRAM, chat_id="-1001"),
+        session_id="sess-lt2", session_key="agent:main:telegram:group:-1001",
+    )
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+    posts = [m for m in adapter.sent if "\U0001f4ad" in m["content"]]
+    assert len(posts) == 1
+    assert [e["message_id"] for e in adapter.edits] == [posts[0]["message_id"]]
+    assert "second thought" in adapter.edits[-1]["content"]

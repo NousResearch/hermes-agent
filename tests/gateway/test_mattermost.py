@@ -748,6 +748,18 @@ class TestMultiplexProfileScope:
             # os.environ.
             assert "MATTERMOST_REQUIRE_MENTION" not in os.environ
 
+    def test_apply_yaml_config_bridges_reply_mode(self, monkeypatch):
+        """``mattermost.reply_mode`` in config.yaml reaches the adapter (env + extra)."""
+        from plugins.platforms.mattermost.adapter import MattermostAdapter, _apply_yaml_config
+
+        monkeypatch.delenv("MATTERMOST_REPLY_MODE", raising=False)
+        seeded = _apply_yaml_config({}, {"reply_mode": "Thread"})
+        assert os.environ["MATTERMOST_REPLY_MODE"] == "thread"
+        adapter = MattermostAdapter(
+            PlatformConfig(enabled=True, token="t", extra={"url": "https://mm.example.com", **seeded})
+        )
+        assert adapter._reply_mode == "thread"
+
 
 @pytest.mark.asyncio
 async def test_mattermost_dm_post_does_not_seed_thread_root():

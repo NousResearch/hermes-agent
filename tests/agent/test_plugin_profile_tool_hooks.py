@@ -69,8 +69,8 @@ def _make_agent():
 
 @pytest.mark.parametrize("executor_name", ["_execute_tool_calls_sequential", "_execute_tool_calls_concurrent"])
 def test_tool_hooks_follow_profile_scope_through_tool_executor(tmp_path, monkeypatch, executor_name):
-    """A routed multiplexed turn must apply the owning profile's guardrail plugin in both
-    tool-executor paths; consulting the launch home would leave the args unclamped."""
+    """Both tool-executor paths must consult the plugin manager for the currently bound
+    profile; consulting the launch home would leave the args unclamped."""
     launch_home = tmp_path / ".hermes"
     profile_home = launch_home / "profiles" / "cto"
     post_marker = tmp_path / "post-hook.txt"

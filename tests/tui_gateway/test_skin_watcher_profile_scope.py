@@ -665,3 +665,31 @@ def test_resolve_served_profile_skins_includes_default_skin_with_custom_css(home
     assert set(served) == {"work"}
     assert served["work"]["name"] == "default"
     assert ".work-stock" in served["work"].get("customCSS", "")
+
+
+def test_a_skin_that_never_settles_during_a_ready_read_reaches_the_tab_on_the_next_tick(homes, monkeypatch):
+    """Every read of the ready's snapshot saw the skin move (mono/slate flips), so it carries the last
+    body read. The next tick must bring the tab to the skin current then, even when that is mono again:
+    built-ins have no file, so mono's signature is the one the first read saw."""
+    server, default, work = homes
+    _write_skin(work, "mono")
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)
+    server._note_skin_broadcast()
+    real_resolve = server.resolve_skin
+    flips = iter(["slate", "mono", "slate"])
+
+    def flip_then_read():
+        if str(server._watcher_home()) == str(work) and (name := next(flips, None)):
+            _write_skin(work, name)
+        return real_resolve()
+
+    with monkeypatch.context() as race:
+        race.setattr(server, "resolve_skin", flip_then_read)
+        served = server.resolve_served_profile_skins()
+    _write_skin(work, "mono")
+    tab = _Peer(host_scoped=True)
+    server.register_live_transport(tab)
+    server._broadcast_skin_if_changed()
+
+    assert served["work"]["name"] == "slate"
+    assert [(p["profile"], p["name"]) for p in _skin_events(tab)] == [("work", "mono")]

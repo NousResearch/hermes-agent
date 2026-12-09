@@ -634,6 +634,25 @@ async def test_a_chat_attached_with_its_agent_off_is_judged_by_that_connection(d
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
+async def test_a_second_window_on_the_same_connection_leaves_a_live_chat_on_its_socket(device_chat, tmp_path):
+    """Two windows on one saved connection: the second declaring never moves a live chat off the first's
+    socket (its requests would follow, and fail once that window closes)."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        apply_client_capabilities(_DesktopDevice(loop), {"device": tower})
+        assert not route.withdrawn and route.transport is chat.client
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
 async def test_a_session_created_while_off_never_gets_the_device(device_chat, tmp_path):
     from gateway import user_device_bridge
     from tui_gateway.connection_capabilities import apply_client_capabilities

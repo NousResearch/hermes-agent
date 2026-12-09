@@ -147,11 +147,13 @@ const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDispl
 // Null is "no pick": normalizeSkin resolves it to the shell's default at paint
 // time, so it follows a live shell flip.
 // Precedence: saved Desktop appearance > non-default backend skin configured
-// for this profile > Electron boot-time local bridge fallback.
-const storedSkin = (profile: string): null | string =>
-  skinPref.stored(profile) ??
-  $backendProfileSkins.get()[profile] ??
-  (profile === BOOT_PROFILE_KEY ? localDisplaySkinName : null)
+// for this profile > Electron boot-time local bridge fallback. Only the saved
+// pick is provider state; the fallbacks are read live, so a profile without a
+// pick follows its backend skin when that changes after a switch.
+const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()): null | string =>
+  backendSkins[profile] ?? (profile === BOOT_PROFILE_KEY ? localDisplaySkinName : null)
+
+const storedSkin = (profile: string): null | string => skinPref.stored(profile) ?? fallbackSkin(profile)
 
 /** The live profile's committed theme: what the ThemeProvider paints without a preview. */
 export const committedTheme = (): DesktopTheme =>
@@ -608,7 +610,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   )
 
   const [themeName, setThemeNameState] = useState<null | string>(() =>
-    typeof window === 'undefined' ? null : storedSkin(BOOT_PROFILE_KEY)
+    typeof window === 'undefined' ? null : skinPref.stored(BOOT_PROFILE_KEY)
   )
 
   const [mode, setModeState] = useState<ThemeMode>(() =>
@@ -619,7 +621,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // remember it for the next boot's first paint.
   useEffect(() => {
     rememberActiveProfileKey(profileKey)
-    setThemeNameState(storedSkin(profileKey))
+    setThemeNameState(skinPref.stored(profileKey))
     setModeState(modePref.resolve(profileKey))
   }, [profileKey])
 
@@ -635,7 +637,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
       const live = normalizeProfileKey($activeGatewayProfile.get())
 
-      setThemeNameState(storedSkin(live))
+      setThemeNameState(skinPref.stored(live))
       setModeState(modePref.resolve(live))
     }
 
@@ -656,7 +658,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // backend skin that failed to resolve at boot paints once the gateway seeds it.
   // When no Desktop appearance is saved, follow a non-default backend skin
   // reported for this profile (e.g. from `gateway.ready.profile_skins`).
-  const effectiveThemeName = themeName ?? backendProfileSkins[profileKey] ?? null
+  const effectiveThemeName = themeName ?? fallbackSkin(profileKey, backendProfileSkins)
 
   const committedName = useMemo(
     () => normalizeSkin(effectiveThemeName, portalShell),

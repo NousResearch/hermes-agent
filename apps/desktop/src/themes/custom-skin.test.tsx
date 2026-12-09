@@ -168,4 +168,31 @@ describe('multiplexed secondary-profile backend skins (HADESK-628)', () => {
     expect(seen?.themeName).toBe('everforest')
     expect($connection.get()?.profile).toBe('hermes-contributor')
   })
+
+  it("follows an unpicked profile's backend skin after a switch, not the skin it had at the switch", () => {
+    const skin = (name: string, background: string) => ({
+      name,
+      profile: 'hermes-contributor',
+      colors: { background, ui_accent: '#ff7edb', banner_text: '#f4eee4' }
+    })
+
+    const viewProfile = (profile: string) => {
+      $activeGatewayProfile.set(profile)
+      $connection.set({ url: 'ws://127.0.0.1:8765/api/ws', token: '', profile, sharedPrimary: true } as never)
+    }
+
+    __resetBackendSkinSync()
+    viewProfile('default')
+    mount()
+
+    act(() =>
+      ingestBackendSkin(skin('neon', '#101010'), { apply: false, profile: 'hermes-contributor', background: true })
+    )
+    act(() => viewProfile('hermes-contributor'))
+    expect(seen?.themeName).toBe('neon')
+
+    // A reconnect's gateway.ready reports the profile's new backend skin.
+    act(() => ingestBackendSkin(skin('forest', '#203020'), { apply: false, profile: 'hermes-contributor' }))
+    expect(seen?.themeName).toBe('forest')
+  })
 })

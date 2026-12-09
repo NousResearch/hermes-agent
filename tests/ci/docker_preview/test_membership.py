@@ -69,7 +69,8 @@ DENIALS = {
     "body-empty": {TEAM: (200, None)},
     "team-404": {TEAM: (404, None)},
     "team-401": {TEAM: (401, None)},
-    "team-403": {TEAM: (403, None)},
+    # What GitHub answers when the App lacks Organization Members: Read.
+    "team-403": {TEAM: (403, {"message": "Resource not accessible by integration"})},
     "team-500": {TEAM: (500, None)},
     "team-201": {TEAM: (201, {"state": "active"})},
     "team-redirect": {TEAM: github.FetchError("HTTP 301 redirect refused")},

@@ -21,11 +21,11 @@ pnpm install
 pnpm run dev
 ```
 
-Open the **Vite URL** printed in the terminal (usually `http://localhost:5173`). That is the live-reload UI.
+To sign the dev tab in, take the one-use link the backend prints (`http://127.0.0.1:9119/webapp/launch#ticket=…`), replace `http://127.0.0.1:9119` with the **Vite URL** printed in the terminal (usually `http://localhost:5173`), and open it within 60 seconds. That is the live-reload UI; reloads keep the sign-in. No page carries the session token, so opening the Vite URL directly shows "run `hermes dashboard`". For a new link, run `hermes dashboard` again in a terminal.
 
 `hermes dashboard` on port 9119 serves the **built** bundle from `hermes_cli/web_dist/`, not the Vite dev server — changes in `web/src/` will not appear there until you run `pnpm run build` and restart the dashboard (or use `web --no-open` + Vite as above).
 
-The Vite dev server proxies `/api` requests to `http://127.0.0.1:9119` (the FastAPI backend).
+The Vite dev server proxies `/api`, `/dashboard-plugins` and `/webapp` (the launch-link handoff) to `http://127.0.0.1:9119` (the FastAPI backend).
 
 ## Build
 

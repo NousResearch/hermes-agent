@@ -18,7 +18,6 @@ function compilerPreset() {
 }
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const configDir: string = fileURLToPath(new URL(".", import.meta.url));
@@ -26,23 +25,14 @@ const configDir: string = fileURLToPath(new URL(".", import.meta.url));
 const BACKEND = process.env.HERMES_DASHBOARD_URL ?? "http://127.0.0.1:9119";
 
 /**
- * The Vite dev server serves its own `index.html`, so the SPA needs the running
- * backend's session token from somewhere else: no backend page carries it. Start
- * the backend with `HERMES_DASHBOARD_SESSION_TOKEN=<token>` (or `file:<path>`)
- * and give the dev server the same variable; this plugin injects it. The other
- * bootstrap values (no credential among them) still come from the backend's
- * `index.html`. No-op in production builds.
+ * The Vite dev server serves its own `index.html`, which carries no session
+ * token: no page may, since any local process can fetch it. A dev tab signs in
+ * like a dashboard tab: open the one-use link `hermes dashboard` prints with this
+ * dev server's origin in place of the backend's (`/webapp` is proxied below), and
+ * the launch page leaves the credential in this origin's sessionStorage. This
+ * plugin forwards the backend's other bootstrap values (no credential among
+ * them). No-op in production builds.
  */
-function devSessionToken(): string {
-  const value = process.env.HERMES_DASHBOARD_SESSION_TOKEN ?? "";
-  if (!value.startsWith("file:")) return value;
-  try {
-    return readFileSync(value.slice("file:".length), "utf8").trim();
-  } catch {
-    return "";
-  }
-}
-
 function hermesDevToken(): Plugin {
   const EMBEDDED_RE =
     /window\.__HERMES_DASHBOARD_EMBEDDED_CHAT__\s*=\s*(true|false)/;
@@ -53,14 +43,6 @@ function hermesDevToken(): Plugin {
     name: "hermes:dev-session-token",
     apply: "serve",
     async transformIndexHtml() {
-      const token = devSessionToken();
-      if (!token) {
-        console.warn(
-          `[hermes] HERMES_DASHBOARD_SESSION_TOKEN is not set — start the backend ` +
-            `and this dev server with the same value. /api calls will 401.`,
-        );
-        return;
-      }
       try {
         const res = await fetch(BACKEND, { headers: { accept: "text/html" } });
         const html = await res.text();
@@ -73,7 +55,6 @@ function hermesDevToken(): Plugin {
             tag: "script",
             injectTo: "head",
             children:
-              `window.__HERMES_SESSION_TOKEN__=${JSON.stringify(token).replace(/</g, "\\u003c")};` +
               `window.__HERMES_DASHBOARD_EMBEDDED_CHAT__=${embeddedJs};` +
               `window.__HERMES_INITIAL_PROFILE__=${initialProfileJs};`,
           },
@@ -179,7 +160,7 @@ export default defineConfig({
   server: {
     // Everything the dev page loads is same-origin. Vite's default CORS
     // grants every localhost port, which would let another local page read
-    // the session token hermesDevToken() injects into index.html.
+    // this origin's responses.
     cors: false,
     proxy: {
       "/api": {
@@ -194,6 +175,9 @@ export default defineConfig({
       // dashboard-plugins/* files, so without this, plugin scripts 404
       // or receive index.html in dev.
       "/dashboard-plugins": BACKEND,
+      // The launch-link handoff (`/webapp/launch`, `/webapp/window-session`):
+      // the dev tab signs in through the backend's printed link on this origin.
+      "/webapp": BACKEND,
     },
   },
 });

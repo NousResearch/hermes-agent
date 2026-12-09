@@ -30,7 +30,7 @@ The dispatcher matches `task.assignee` against either a Hermes agent name (the d
 
 ### 2. A spawn mechanism
 
-For Hermes agent lanes, the dispatcher's `_default_spawn` runs `hermes -p <assignee> chat -q <prompt>` (or the equivalent module form when the `hermes` shim isn't on `$PATH`) inside the task's pinned workspace, with these env vars set:
+For Hermes agent lanes, the dispatcher's `_default_spawn` starts `hermes_cli.kanban_worker_client` in the task's pinned workspace as the submitter, not the agent executor. The client uses `kanban.run` to submit the claim to the assignee profile's gateway owner; that owner admits the run and binds agent execution in the task's pinned workspace, with these env vars set:
 
 | Variable | Carries |
 |---|---|

@@ -194,8 +194,11 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
     const headers = mediaRequestHeaders(request.headers)
 
     const streamLocal = async (): Promise<Response> => {
+      // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
+      const filePath = /^file:/i.test(target.filePath) ? mediaFileUrlPath(target.filePath) : target.filePath
+
       try {
-        const resolvedPath = await dependencies.resolveLocalFile(target.filePath)
+        const resolvedPath = await dependencies.resolveLocalFile(filePath ?? '')
 
         if (!isStreamableMediaPath(resolvedPath)) {
           return new Response('Unsupported media type', { status: 415 })

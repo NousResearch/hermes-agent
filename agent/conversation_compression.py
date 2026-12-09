@@ -194,8 +194,7 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
     "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
     "_summary_model_fallen_back", "summary_model",
     "_last_compression_telemetry", "_active_compression_telemetry", "_compression_telemetry_seed",
-    "_proactive_prune_rearm_tokens", "_proactive_prune_cold_credit",
-    "_ineffective_growth_tokens", "_ineffective_overflow_probe_used",
+    "_proactive_prune_rearm_tokens", "_proactive_prune_cold_credit", "_ineffective_growth_tokens", "_ineffective_overflow_probe_used",
 )
 
 _COMPRESSOR_COOLDOWN_STATE_FIELDS = ("_summary_failure_cooldown_until", "_last_summary_error", "_cooldown_persist_failed")

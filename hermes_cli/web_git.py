@@ -301,7 +301,7 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
         rng = f"{base}...HEAD" if scope == "branch" else _revision_arg(base)
         files = [
             {"path": path, "added": a, "removed": r, "status": "M", "staged": False}
-            for path, (a, r) in _numstat(cwd, ["--end-of-options", rng]).items()
+            for path, (a, r) in _numstat(cwd, ["--end-of-options", rng, "--"]).items()
         ]
         if scope == "lastTurn":
             seen = {f["path"] for f in files}

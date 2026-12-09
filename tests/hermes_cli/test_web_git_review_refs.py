@@ -94,6 +94,13 @@ def test_ordinary_revisions_still_review(client, repo):
     assert client.get("/api/git/review/rev-parse", params={"path": str(repo), "ref": "HEAD"}).json() == {"sha": head}
 
 
+@pytest.mark.parametrize("base", ["a.txt", ":/"], ids=["tracked-file", "root-pathspec"])
+def test_list_base_is_never_read_as_a_path(client, repo, base):
+    resp = client.get("/api/git/review/list", params={"path": str(repo), "scope": "lastTurn", "base": base})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["files"] == []
+
+
 def test_worktree_add_refuses_option_shaped_base(client, repo):
     resp = client.post("/api/git/worktree/add", json={"path": str(repo), "name": "x", "base": "--lock"})
     assert resp.status_code == 400, resp.text

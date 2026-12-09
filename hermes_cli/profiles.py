@@ -2230,8 +2230,8 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     # it serves a multiplexed secondary that has no gateway.pid; a writer outside ``mkdir_under_hermes_home``
     # can re-create the moved-away home, which the reconcile could re-adopt as a ghost (#109267). 1c. Release
     # this process's MCP stderr handle into the old home: Windows refuses to rename a dir holding an open file.
-    # 2. Everything before the move is undone on any exit (Ctrl-C in the service stop or owner wait, EXDEV, a
-    # racing writer); after it, the old name is never re-served.
+    # 2. A move that doesn't land (Ctrl-C in the service stop or owner wait, EXDEV, a racing writer) gives the
+    # name back unless a delete or rename took the home; after it lands, the old name is never re-served.
     from hermes_constants import hermes_home_key
     from hermes_cli.profiles_initialization import publish_staging
     from tools.mcp.runtime import shutdown_mcp_servers
@@ -2245,9 +2245,8 @@ def rename_profile(old_name: str, new_name: str) -> Path:
             _stop_gateway_process(old_dir)
         _stop_bot_desktop(old_dir)
         live_mux, old_identity = _live_default_multiplexer(), old_dir.lstat()
+        mark_named_profile_deleted(old_dir, incomplete=True)  # a bound writer can't rebuild it; create never replaces one
         if live_mux:
-            if not unfinished_delete:  # an unfinished delete's own record stays as it is
-                mark_named_profile_deleted(old_dir)
             _notify_multiplexer(old_canon)
         shutdown_mcp_servers(scope=hermes_home_key(old_dir))
         if live_mux and not wait_profile_unowned(old_dir):  # same owner wait as delete_profile
@@ -2260,11 +2259,10 @@ def rename_profile(old_name: str, new_name: str) -> Path:
             with contextlib.suppress(OSError):  # no new_dir: the move never landed
                 moved = os.path.samestat(new_dir.lstat(), old_identity)
         if moved:
+            clear_named_profile_deleted(new_dir)  # the old name's record stays incomplete: nothing after the move races it
+        elif not unfinished_delete and old_dir.is_dir():  # an unfinished delete, or a home a racing delete took
             clear_named_profile_deleted(old_dir)
-            clear_named_profile_deleted(new_dir)
-        elif not unfinished_delete:  # a delete that did not finish stays tombstoned and unregistered
             if live_mux:
-                clear_named_profile_deleted(old_dir)
                 _notify_multiplexer(old_canon)
             _maybe_register_gateway_service(old_canon)
             if service_removed:

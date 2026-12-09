@@ -97,6 +97,44 @@ def test_theme_and_mode_picks_are_closed_action_ids(marks):
     _assert_valid(marks.rows)
 
 
+def test_sidebar_messaging_states_count_once_per_day_and_stay_closed(marks):
+    areas = ("sidebar_messaging_eligible", "sidebar_messaging_hidden", "sidebar_messaging_tooltip_shown")
+    for _ in range(10):
+        for area in areas:
+            assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
+    # Free-form chat/channel/account strings must collapse to `other`.
+    _rpc("shared_metrics.desktop_feature_use", area="telegram:@alice_chat_12345")
+
+    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
+        ("other", 1),
+        ("sidebar_messaging_eligible", 1),
+        ("sidebar_messaging_hidden", 1),
+        ("sidebar_messaging_tooltip_shown", 1),
+    ]
+    assert set(areas) <= contract.DESKTOP_FEATURE_AREAS
+    _assert_valid(marks.rows)
+
+
+def test_sidebar_messaging_filter_actions_are_closed_and_schema_valid(marks):
+    actions = [
+        ("ia.messaging_filter.hidden", "menu"),
+        ("ia.messaging_filter.shown", "click"),
+        ("ia.messaging_filter.tooltip_shown", "state"),
+    ]
+    assert _rpc(
+        "shared_metrics.desktop_daily",
+        day="2026-09-26",
+        actions=[{"action": action, "via": via, "count": 1} for action, via in actions]
+        + [{"action": "ia.messaging_filter.chat_secret_title", "via": "menu", "count": 1}],
+    )["result"] == {"recorded": True}
+
+    assert sorted(dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)) == sorted(
+        [*(a for a, _ in actions), "other"]
+    )
+    assert {a for a, _ in actions} <= contract.DESKTOP_ACTION_IDS
+    _assert_valid(marks.rows)
+
+
 def test_friction_detail_is_checked_against_its_own_kind_and_capped_per_day(marks):
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="oom")
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="network")  # a disconnect word

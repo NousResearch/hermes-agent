@@ -37,6 +37,11 @@ def _voice_emit(event: str, payload: dict | None = None) -> None:
     """Emit toward the session that most recently turned voice on (empty sid = active session)."""
     with _voice_sid_lock:
         sid, transport = _voice_event_sid, _voice_event_transport
+    _emit_on(transport, event, sid, payload)
+
+
+def _emit_on(transport, event: str, sid: str, payload: dict | None) -> None:
+    """``_emit`` with *transport* bound (``None``: keep the caller's)."""
     token = bind_transport(transport) if transport is not None else None
     try:
         _emit(event, sid, payload)
@@ -190,7 +195,6 @@ def _tts_stream_begin() -> Optional[queue.Queue]:
     global _tts_stream_state
     with _tts_stream_lock:
         _tts_stream_state = {"stop": stop, "done": done}
-    _arm_barge_listener_if_enabled()
     return text_queue
 
 
@@ -212,154 +216,6 @@ def _tts_stream_stop(user_barge: bool = True) -> None:
     with contextlib.suppress(Exception):
         from speech.voice.mode import stop_playback
         stop_playback()
-
-
-# ── Full-duplex agent-turn listener: arms at utterance-submit, spans generation AND playback
-# (per-playback monitors were deaf during generation and mis-calibrated against speaker bleed),
-# disarms when no session runs, no TTS is pending, and no audio flows. _fd_speak_pipelines holds
-# (stop, done) pairs of fallback whole-reply speak paths: the listener cuts their private stop
-# events too, and keeps listening while any is still speaking.
-
-_fd_listener_lock = threading.Lock()
-_fd_listener_active = False
-_fd_speak_pipelines: set[tuple[threading.Event, threading.Event]] = set()
-
-
-def _arm_full_duplex_listener() -> None:
-    """Arm the process-global full-duplex listener (idempotent — one mic)."""
-    global _fd_listener_active
-    with _fd_listener_lock:
-        if _fd_listener_active:
-            return
-        _fd_listener_active = True
-    threading.Thread(target=_full_duplex_listener, daemon=True, name="voice-full-duplex").start()
-
-
-def _arm_barge_listener_if_enabled() -> None:
-    """Arm the listener when voice mode is on and ``voice.barge_in`` isn't disabled."""
-    if _voice_mode_enabled() and _voice_cfg_dict().get("barge_in", True):
-        _arm_full_duplex_listener()
-
-
-def _fd_tts_pending() -> bool:
-    """True while any TTS (streaming pipeline or fallback speak) is unfinished."""
-    with _tts_stream_lock:
-        state = _tts_stream_state
-    with _fd_listener_lock:
-        pending = ([state["done"]] if state is not None else []) + [done for _stop, done in _fd_speak_pipelines]
-    return any(not done.is_set() for done in pending)
-
-
-def _full_duplex_listener() -> None:
-    """Mic live from utterance-submit to turn-complete; a trip transcribes -> ``voice.transcript``."""
-    global _fd_listener_active
-    try:
-        from speech.voice.mode import (full_duplex_listen, is_audio_output_active,
-                                      transcribe_recording)
-
-        def _should_stop() -> bool:
-            return not _voice_mode_enabled() or not (
-                _any_session_running() or _fd_tts_pending() or is_audio_output_active())
-        tripped = threading.Event()
-
-        def _on_trigger(phase: str) -> None:
-            tripped.set()
-            _fd_trip(phase)
-        mult, grace_ms = _fd_barge_params(_voice_cfg_dict())
-        wav_path = full_duplex_listen(_should_stop, is_playing=is_audio_output_active,
-                                      on_trigger=_on_trigger, multiplier=mult or None,
-                                      grace_ms=grace_ms)
-        if not (wav_path and tripped.is_set()):
-            return
-        try:
-            result = transcribe_recording(wav_path)
-            if result.get("success") and (result.get("transcript") or "").strip():
-                _deliver_fd_transcript(result["transcript"].strip())
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(wav_path)
-    except Exception as e:
-        logger.debug("full-duplex listener failed: %s", e)
-    finally:
-        with _fd_listener_lock:
-            _fd_listener_active = False
-
-
-def _fd_barge_params(cfg: dict) -> tuple[float, int]:
-    """``(threshold multiplier, grace ms)`` from the voice config; malformed -> defaults."""
-    def num(conv, key, default):
-        try:
-            return conv(cfg.get(key, default))
-        except (TypeError, ValueError):
-            return conv(default)
-    mult = num(lambda v: float(v or 0), "barge_in_threshold_multiplier", 0)
-    return mult, max(0, num(lambda v: int(float(v) * 1000), "barge_in_grace_seconds", 0.5))
-
-
-def _fd_trip(phase: str) -> None:
-    """Listener tripped: latch the interruption, cut TTS FIRST (so a stale reply can never
-    speak), and during generation also interrupt every running turn (the ``agent.interrupt()``
-    seam ``session.interrupt`` uses)."""
-    from speech.synthesis.streaming import mark_speech_interrupted
-    from speech.voice.mode import stop_playback
-    mark_speech_interrupted()
-    if phase == "playback":
-        logger.debug("TTS CUT: full-duplex listener tripped during playback")
-    else:
-        logger.debug("full-duplex listener tripped during generation — "
-                     "interrupting running turn(s)")
-    # Cut streaming TTS, every fallback speak pipeline, and the file player.
-    _tts_stream_stop(user_barge=True)
-    with _fd_listener_lock:
-        for _stop, _done in _fd_speak_pipelines:
-            _stop.set()
-    stop_playback()
-    if phase != "playback":
-        try:
-            for s in _running_sessions():
-                agent = s.get("agent")
-                if agent is not None and hasattr(agent, "interrupt"):
-                    with contextlib.suppress(Exception):
-                        agent.interrupt()
-        except Exception as e:
-            logger.debug("voice interjection interrupt failed: %s", e)
-    _voice_emit("voice.interrupted")
-
-
-def _deliver_fd_transcript(text: str) -> None:
-    """Emit the captured interjection; a bare stop phrase also ends the voice chat. The stop
-    check must never break delivery (stubbed voice_mode in tests, partial installs)."""
-    try:
-        from speech.voice_mode_transcript import is_voice_stop_phrase
-        is_stop = is_voice_stop_phrase(text)
-    except Exception:
-        is_stop = False
-    if is_stop:  # turn already interrupted / TTS cut at trip time; now end the chat
-        with _voice_sid_lock:
-            sid = _voice_event_sid
-        _end_session_voice_chat(sid, stop_loop=True, stop_tts=False)
-    _voice_emit("voice.transcript", {"stop_phrase": True, "text": text} if is_stop else {"text": text})
-
-
-def _speak_text_with_barge(text: str) -> None:
-    """speak_text registered in ``_fd_speak_pipelines`` so the listener can cut it / waits for it."""
-    from hermes_cli.voice import speak_text
-    stop, done = threading.Event(), threading.Event()
-    with _fd_listener_lock:
-        _fd_speak_pipelines.add((stop, done))
-
-    def _speak():
-        try:
-            speak_text(text, stop)
-        except TypeError:  # older wrapper without the stop_event parameter
-            speak_text(text)
-        finally:
-            done.set()
-            with _fd_listener_lock:
-                _fd_speak_pipelines.discard((stop, done))
-    from agent.memory_provider import spawn_context_thread
-    spawn_context_thread(_speak, name="voice-tts-speak").start()
-    _arm_barge_listener_if_enabled()
 
 
 def _voice_cfg_dict() -> dict:
@@ -903,7 +759,7 @@ def _(rid, params: dict) -> dict:
     except Exception as e:
         return _err(rid, 5026, "voice module not available" if isinstance(e, ImportError) else str(e))
     from agent.memory_provider import spawn_context_thread
-    spawn_context_thread(_speak_text_with_barge, name="voice-tts-rpc", args=(text,)).start()
+    spawn_context_thread(_speak_text_with_barge, name="voice-tts-rpc", args=(text,)).start()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _ok(rid, {"status": "speaking"})
 
 

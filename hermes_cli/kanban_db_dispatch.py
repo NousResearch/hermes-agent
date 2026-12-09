@@ -28,12 +28,7 @@ from typing import TYPE_CHECKING
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
-from hermes_cli.kanban_lane_skills import (
-    LaneSkillVerdict,
-    resolve_lane_skill,
-    review_lane_skills,
-    skills_unavailable_comment,
-)
+from hermes_cli.kanban_lane_skills import apply_review_lane_skill, review_lane_gate, review_lane_spawnable
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
@@ -63,17 +58,10 @@ DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 300  # 5 minutes
 
 @dataclass
 class DispatchResult:
-    """Outcome of a single ``dispatch`` pass.
-
-    ``kanban.default_assignee`` applied this tick before spawning (#27145). Surfaces the auto-assignment to
-    telemetry / CLI / dashboard so the operator can see when the dispatcher is acting on the fallback rule
-    ``kanban.max_in_progress_per_profile`` (#21582). Each entry is ``(task_id, assignee,
-    current_running_count)``. NOT an operator-actionable failure — the task will be picked up on a
-    subsequent tick when the assignee has capacity. Separate bucket so telemetry / dashboards can show "this
-    profile is busy" vs
-    the board's dispatch lock (issue #35240). A losing dispatcher does no DB writes this tick — the lock
-    holder is making progress on the same board. This is the steady-state signal that a single-writer guard
-    is
+    """Outcome of a single ``dispatch`` pass: what it reclaimed, promoted, spawned and skipped, with a
+    bucket per skip reason so telemetry, the CLI and the dashboard can tell "busy", "blocked" and
+    "not work this host may claim" (``skipped_locked``, #35240, is the last: a losing dispatcher does
+    no DB writes, the lock holder is progressing on the same board).
     """
 
     reclaimed: int = 0
@@ -103,10 +91,7 @@ class DispatchResult:
     assignee is at ``kanban.max_in_progress_per_profile``. Picked up on a later
     tick; separate bucket so dashboards show "profile busy" vs "stuck"."""
     skipped_review_skill_unavailable: list[tuple[str, str, str]] = field(default_factory=list)
-    """``(task_id, assignee, reason)`` review cards left in ``review`` because the
-    assignee cannot load the lane's forced skill (``kanban.review_skill_missing:
-    skip``, the default). Operator-actionable: the profile needs the skill, or
-    the board needs ``run``. One ``review_skill_unavailable`` event per cause."""
+    """``(task_id, assignee, reason)`` parked: the assignee cannot load the lane skill."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
     auto_blocked: list[str] = field(default_factory=list)
@@ -1655,30 +1640,9 @@ def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
 
 
 def has_spawnable_review(conn: sqlite3.Connection) -> bool:
-    """:func:`has_spawnable_ready` for the review column, minus the cards the review-skill gate
-    would park.
-
-    A card the dispatcher will never claim is not "work waiting to spawn": reporting it as stuck
-    sends the operator looking for a broken dispatcher instead of a profile missing its skill.
-    """
-    rows = conn.execute(
-        "SELECT DISTINCT assignee FROM tasks "
-        "WHERE status = 'review' AND assignee IS NOT NULL AND claim_lock IS NULL"
-    ).fetchall()
-    if not rows:
-        return False
+    """:func:`has_spawnable_ready` for the review column, minus the cards the review-skill gate parks."""
     profile_exists = _profile_exists_fn()
-    if profile_exists is None:
-        return True
-    if review_skill_missing_policy() == "run":
-        return any(profile_exists(row["assignee"]) for row in rows)
-    return any(profile_exists(row["assignee"]) and not _review_skill_blocks(row["assignee"])
-               for row in rows)
-
-
-def _review_skill_blocks(assignee: str) -> bool:
-    """True when the review-skill gate would leave this assignee's cards in ``review``."""
-    return resolve_lane_skill(assignee).blocks_lane
+    return True if profile_exists is None else review_lane_spawnable(conn, profile_exists)
 
 
 def review_dispatch_enabled() -> bool:
@@ -1690,23 +1654,6 @@ def review_dispatch_enabled() -> bool:
         return bool((load_config() or {}).get("kanban", {}).get("review_dispatch", True))
     except Exception:
         return True
-
-
-def review_skill_missing_policy() -> str:
-    """``kanban.review_skill_missing``: what to do when the reviewer cannot load the lane skill.
-
-    ``skip`` (default) leaves the card in ``review`` for a human — an unguided reviewer must not be
-    the silent fallback for a review lane. ``run`` claims it and runs the review without the skill,
-    naming that on the card. An unreadable config, or any other spelling, reads as ``skip``: the
-    declared default rather than a guess.
-    """
-    try:
-        from hermes_cli.config import load_config
-        value = str((load_config() or {}).get("kanban", {}).get("review_skill_missing", "skip") or "skip")
-    except Exception:
-        return "skip"
-    value = value.strip().lower()
-    return value if value in ("skip", "run") else "skip"
 
 
 # Memory-aware dispatch guard: an uncapped board once OOM'd a 1 GiB host. Two
@@ -1929,45 +1876,6 @@ def _call_spawn_fn(spawn_fn, task: Task, workspace: str, board: Optional[str]) -
         return spawn_fn(task, workspace)
 
 
-def _park_review_skill_unavailable(
-    conn: sqlite3.Connection, task_id: str, assignee: str, verdict,
-) -> None:
-    """Record why a review card was left in ``review`` — once per cause, not once per tick.
-
-    Mirrors the dedupe the ``skipped_nonspawnable`` diagnostic uses: a repeat notifies nobody, and a
-    card parked for a month would otherwise carry a thousand identical rows.
-    """
-    payload = {"assignee": assignee, "skill": verdict.skill, "reason": verdict.reason}
-    try:
-        with _kb.write_txn(conn):
-            last = conn.execute(
-                "SELECT kind, payload FROM task_events WHERE task_id = ? "
-                "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
-            if (last is None or last["kind"] != "review_skill_unavailable"
-                    or last["payload"] != _kb._json_or_null(payload)):
-                _kb._append_event(conn, task_id, "review_skill_unavailable", payload)
-    except Exception as exc:
-        _kb._log.warning("kanban dispatcher: could not record review_skill_unavailable on %s: %s",
-                         task_id, exc)
-
-
-def _note_review_skill_unavailable(
-    conn: sqlite3.Connection, task_id: str, assignee: str, verdict,
-) -> None:
-    """One ``skills_unavailable:`` comment for a review this lane ran without its skill."""
-    try:
-        with _kb.write_txn(conn):
-            seen = conn.execute(
-                "SELECT 1 FROM task_comments WHERE task_id = ? AND body LIKE 'skills_unavailable:%' "
-                "LIMIT 1", (task_id,)).fetchone()
-            if not seen:
-                _kb.add_comment(conn, task_id, "kanban-dispatcher",
-                                skills_unavailable_comment(verdict, assignee))
-    except Exception as exc:
-        _kb._log.warning("kanban dispatcher: could not comment on %s about %s: %s",
-                         task_id, verdict.skill, exc)
-
-
 def _dispatch_lane_task(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -2037,16 +1945,10 @@ def _dispatch_lane_task(
         if per_profile_cap is not None and name:
             per_profile_running[name] = per_profile_running.get(name, 0) + 1
 
-    review_verdict: Optional[LaneSkillVerdict] = None
-    if lane == "review":
-        review_verdict = resolve_lane_skill(assignee)
-        if review_verdict.blocks_lane and review_skill_missing_policy() == "skip":
-            # An unguided reviewer must not be this lane's silent fallback: park the card where a
-            # human sees it, and say why once (not one event per tick).
-            result.skipped_review_skill_unavailable.append((task_id, assignee, review_verdict.reason))
-            if not dry_run:
-                _park_review_skill_unavailable(conn, task_id, assignee, review_verdict)
-            return False
+    decision = review_lane_gate(conn, lane=lane, task_id=task_id, assignee=assignee,
+                                result=result, dry_run=dry_run)
+    if decision.parked:  # policy "skip": leave it in review for a human, named on the card
+        return False
     if dry_run:
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
@@ -2072,16 +1974,8 @@ def _dispatch_lane_task(
     if claimed.workspace_kind == "worktree":
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
-    if lane == "review":
-        # Force-load sdlc-review where the assignee can load it (or where its launch seeds it); the
-        # kanban lifecycle is already in every worker's system prompt via KANBAN_GUIDANCE.
-        claimed.skills = review_lane_skills(claimed.skills, claimed.assignee or assignee,
-                                           verdict=review_verdict)
-        if review_verdict is not None and review_verdict.blocks_lane:
-            # ``kanban.review_skill_missing: run``: this lane is claiming a card it knows will run
-            # unguided. Name that on the card, once, so the review's verdict can be read for what
-            # it is.
-            _note_review_skill_unavailable(conn, claimed.id, claimed.assignee or assignee, review_verdict)
+    if lane == "review":  # the kanban lifecycle is already in every worker's prompt (KANBAN_GUIDANCE)
+        claimed.skills = apply_review_lane_skill(conn, claimed, verdict=decision.verdict)
     try:
         pid = _call_spawn_fn(spawn_fn if spawn_fn is not None else _default_spawn, claimed, str(workspace), board)
         if pid:

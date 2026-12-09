@@ -254,12 +254,12 @@ def test_the_knob_is_read_through_the_real_config_loader(
     monkeypatch.setattr(kbd, "check_respawn_guard", lambda _conn, _task_id, **_kw: None)
     (kanban_home / "config.yaml").write_text(
         "kanban:\n  review_dispatch: true\n  review_skill_missing: run\n", encoding="utf-8")
-    assert kbd.review_skill_missing_policy() == "run"
+    assert lane.review_skill_missing_policy() == "run"
 
     import hermes_cli.config as cfgmod
     monkeypatch.setattr(
         cfgmod, "load_config", lambda *a, **k: {"kanban": {"review_skill_missing": "sometimes"}})
-    assert kbd.review_skill_missing_policy() == "skip"
+    assert lane.review_skill_missing_policy() == "skip"
 
 
 def test_has_spawnable_review_ignores_a_card_the_gate_would_park(

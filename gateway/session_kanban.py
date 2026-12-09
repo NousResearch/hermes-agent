@@ -463,9 +463,9 @@ def _report_missing_skills(context, missing, loaded):
                                 (context['task_id'],)).fetchone()
             if not seen:
                 kb.add_comment(conn, context['task_id'], 'kanban-worker', body)
-    except Exception as exc:
+    except Exception:  # health: allow BLE001 -- annotating the card is diagnostics; it must never be why a run dies
         logging.getLogger(__name__).warning('kanban task %s: could not record skills_unavailable '
-                                            'on the card (%s)', context.get('task_id'), exc)
+                                           'on the card', context.get('task_id'), exc_info=True)
 
 
 def _run_task_turns(agent, frame, history, context):
@@ -474,10 +474,11 @@ def _run_task_turns(agent, frame, history, context):
     if missing:
         try:
             _report_missing_skills(context, missing, loaded)
-        except Exception as exc:  # reporting is best-effort: it must never be why a run dies
+        except Exception:  # health: allow BLE001 -- reporting is best-effort: never why a run dies
             import logging
             logging.getLogger(__name__).warning('kanban task %s: could not report unresolved '
-                                                'skill(s) %s (%s)', context.get('task_id'), missing, exc)
+                                                'skill(s) %s', context.get('task_id'), missing,
+                                                exc_info=True)
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
     result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
 

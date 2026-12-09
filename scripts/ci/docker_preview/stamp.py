@@ -25,7 +25,7 @@ STAMP_NAME = "install-stamp.json"
 MAX_DOCKERFILE_BYTES = 1024 * 1024
 IGNORE_FILES = (".dockerignore", "Dockerfile.dockerignore")
 VARIANTS = ("slim", "desktop")
-_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\+[1-9][0-9]*\.g[0-9a-f]{7})?")
+VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\+[1-9][0-9]*\.g[0-9a-f]{7})?")
 _COUNT = re.compile(r"0|[1-9][0-9]*")
 
 Runner = Callable[[list[str], Path], None]
@@ -105,7 +105,7 @@ def _valid(env: Mapping[str, str]) -> bool:
         return False
     return (pr.PR_PATTERN.fullmatch(env.get("PR", "")) is not None
             and pr.SHA_PATTERN.fullmatch(env.get("HEAD_SHA", "")) is not None
-            and _VERSION.fullmatch(env.get("VERSION", "")) is not None
+            and VERSION_PATTERN.fullmatch(env.get("VERSION", "")) is not None
             and _COUNT.fullmatch(env.get("DISTANCE", "")) is not None
             and _COUNT.fullmatch(env.get("COMMIT_DATE", "")) is not None
             and env.get("VARIANT") in VARIANTS

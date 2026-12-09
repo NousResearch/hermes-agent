@@ -1,6 +1,6 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: 75035e08e6703f19079b3ff822754c43de103380
+sha: 6b16a5402aeea72fa3fb8e3afa2b5b747affed37
 subdir: ""
 description: >-
   Windows Hermes Desktop dashboard for all same-user local profiles' cron jobs, with
@@ -23,14 +23,14 @@ description: >-
 maintainer: NewMetaW
 tier: community
 category: desktop
-requires_hermes: ">=0.23.1"
+requires_hermes: ">=0.23.6"
 docs_url: https://github.com/metamindedu/hermes-cron-control#readme
-version: "0.8.0"
+version: "0.8.1"
 title: "Cron Control"
 platforms: [windows]
 readme: true
 screenshots:
-- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/75035e08e6703f19079b3ff822754c43de103380/docs/cron-control.png
+- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/6b16a5402aeea72fa3fb8e3afa2b5b747affed37/docs/cron-control.png
 capabilities:
   provides_tools:
   - cron_control_review
@@ -44,8 +44,8 @@ known_issues:
   job/config route handlers are unavailable to the plugin host, so writes fail
   closed."
 - "Job and cron-default mutations use public dashboard routes; production code no longer
-  imports private cron/session/authentication helpers. Public route request models and
-  plugin/inspection helpers remain compatibility surfaces; validate against the target host."
+  imports private cron/session/authentication helpers. Public route handlers and plugin
+  runtime helpers remain compatibility surfaces; validate against the target host."
 - "Tools and hooks register only in the default profile; loading the entry under another
   profile may report declared capabilities as not registered."
 - "One-shot retry is not offered because Hermes currently has no public re-arm route;

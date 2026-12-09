@@ -283,7 +283,7 @@ function AgentSettingsContent({
       name: owner.profile,
       connectionId,
       connectionLabel: gateway,
-      targetProfile: agentBackendProfile(owner, roster),
+      targetProfile: agentBackendProfile(owner, roster) ?? owner.profile,
       sourceScoped: true
     })
     requestComposerFocus()

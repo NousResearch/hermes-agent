@@ -212,6 +212,7 @@ from plugins.platforms.telegram import telegram_flood_window as _flood_window
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
+from plugins.platforms.telegram.telegram_checklist import maybe_send_checklist
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
@@ -513,6 +514,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._allow_cjk_rich_messages: bool = self._coerce_bool_extra("allow_cjk_rich_messages", False)
         self._rich_drafts_enabled, self.DRAFT_STREAM_PREFIX_STABLE = self._coerce_bool_extra("rich_drafts", False), self._coerce_bool_extra("plain_drafts", False)
         self._rich_send_disabled = self._rich_draft_disabled = False  # latched after a capability failure
+        # Bot API checklists (opt-in): a task-list reply becomes a native sendChecklist message on
+        # a connected business account; everywhere else the MarkdownV2/rich path renders it.
+        self._checklist_emoji: str = str(extra.get("checklist_emoji") or "")
+        self._checklist_business_connection_id: str = ""  # learned from business_connection updates
         # Transient sendChatAction failures recur on every keep-typing tick; back off per chat.
         self._telegram_typing_cooldown_until: dict[str, float] = {}
         self._telegram_typing_cooldown_seconds: float = self._coerce_float_extra(
@@ -2565,6 +2570,22 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if self._post_connect_task is asyncio.current_task():
                 self._post_connect_task = None
 
+    def _remember_business_connection(self, update) -> None:
+        """Track the business connection ``sendChecklist`` posts through (opt-in only).
+
+        Telegram delivers ``business_connection`` updates to a business bot on connect/edit/
+        disconnect; the latest enabled connection is the one a checklist can use. Core still
+        never answers business *messages* (telegram_intake drops them) — this only records
+        transport identity for outbound checklists."""
+        connection = getattr(update, "business_connection", None)
+        connection_id = getattr(connection, "id", None)
+        if connection_id is None:
+            return
+        if getattr(connection, "is_enabled", False):
+            self._checklist_business_connection_id = str(connection_id)
+        elif str(connection_id) == self._checklist_business_connection_id:
+            self._checklist_business_connection_id = ""
+
     async def _on_platform_update(self, update, context) -> None:
         """Catch-all PTB handler (group 99) firing ``gateway_platform_event`` per inbound update with a
         stable envelope (no raw SDK objects) and an internal auth source. Never raises into PTB."""
@@ -2573,6 +2594,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         admission = getattr(self, "_update_admission", None)
         if admission is None or admission.get() is None:
             self._updates_dispatched_total = getattr(self, "_updates_dispatched_total", 0) + 1
+        if self._checklist_emoji:
+            self._remember_business_connection(update)
         handler: Optional[Callable[[dict[str, Any], Any], Awaitable[None]]] = getattr(self, "_platform_event_handler", None)
         if handler is None:
             return
@@ -3406,6 +3429,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 "[%s] Telegram flood control still active for chat %s (%.0fs left); refusing locally without an API call",
                 self.name, chat_id, cooldown)
             return _flood_cap_result(cooldown)
+        # Opt-in native checklist: the normal path below renders the same task list as text
+        # when the account has no business connection or the API rejects the checklist.
+        checklist_result = await maybe_send_checklist(self, chat_id, content, reply_to, metadata)
+        if checklist_result is not None:
+            return checklist_result
         # Shared per-chat budget (#116312): a send WAITS for its slot (a send that waits
         # is delivered; one that is skipped would drop a message).
         slot_remaining = self._chat_outbound_slot_remaining(chat_id)

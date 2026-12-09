@@ -635,6 +635,25 @@ When enabled, the bot sends status messages as it works:
 🐍 execute_code...
 ```
 
+## Native Checklists (Telegram, opt-in)
+
+A reply whose whole body is one markdown task list can be delivered as a **native Telegram checklist** (Bot API `sendChecklist`) instead of text. The list is rendered by Telegram with real checkboxes, so a plan reads as a plan instead of a wall of `- [ ]` lines:
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        checklist_emoji: "✅"   # empty (default) = off
+```
+
+Off by default. When enabling it:
+
+- Only a reply that is exactly one task list is converted — an optional title line, then `- [ ]` / `- [x]` items. Prose, mixed content, more than 30 items or an item over 100 characters fall back to the ordinary MarkdownV2/rich rendering, unchanged.
+- `checklist_emoji` doubles as the completed-item marker: `- [x] Ship it` becomes the task `✅ Ship it`, since the Bot API checklist has no completed state of its own. Set it to the emoji you want to see.
+- `sendChecklist` sends on behalf of a **connected Telegram Business account**; the connection id is learned from Telegram's `business_connection` update (or passed per-send as `business_connection_id` metadata by a Business plugin). A bot without a business connection — the normal case — keeps the MarkdownV2/rich path, so nothing changes for it.
+- A definite API rejection (unsupported account, invalid checklist) also falls back to the text rendering; a transient failure is reported as uncertain and never re-sent, so the reply cannot duplicate.
+
 ## Background Sessions
 
 Run a prompt in a separate background session so the agent works on it independently while your main chat stays responsive:

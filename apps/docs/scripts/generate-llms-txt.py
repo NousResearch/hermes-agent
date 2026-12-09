@@ -382,7 +382,30 @@ _CALLOUT_OPEN_RE = re.compile(
 # Fence marker, possibly inside a blockquote (`> ```bash` fences are still
 # fences — treating them as prose would flip the backtick parity and mute
 # normalization for the rest of the document).
-_FENCE_RE = re.compile(r"^(?:\s|>\s?)*(`{3,}|~{3,})")
+def _fence_marker(line: str) -> str | None:
+    """Fence run at line start (after indent/blockquote prefix), else None.
+
+    Linear scan: the equivalent `(?:\\s|>\\s?)*` regex backtracks
+    exponentially on inputs like `" >" * 30` (each `>`+space splits between
+    the two alternatives), which hung generation on adversarial lines.
+    """
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char in " \t\r\v\f":
+            i += 1
+        elif char == ">":
+            i += 1
+            if i < len(line) and line[i] in " \t\r\v\f":
+                i += 1
+        else:
+            break
+    if line[i : i + 3] not in ("```", "~~~"):
+        return None
+    end = i + 3
+    while end < len(line) and line[end] == line[i]:
+        end += 1
+    return line[i:end]
 
 
 def _code_spans(line: str, open_len: int) -> tuple[list[tuple[int, int]], tuple[int, int] | None]:
@@ -470,14 +493,14 @@ def _line_kinds(body: str) -> list[tuple[bool, str]]:
                 prev_blank = blank
                 continue
         prev_blank = blank
-        m = _FENCE_RE.match(line)
+        marker = _fence_marker(line)
         if in_fence:
             kinds.append((False, line))
-            if m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len:
+            if marker and marker[0] == fence_char and len(marker) >= fence_len:
                 in_fence = False
             continue
-        if m:
-            fence_char, fence_len = m.group(1)[0], len(m.group(1))
+        if marker:
+            fence_char, fence_len = marker[0], len(marker)
             in_fence = True
             kinds.append((False, line))
             continue

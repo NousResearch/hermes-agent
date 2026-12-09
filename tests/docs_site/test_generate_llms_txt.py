@@ -428,6 +428,21 @@ def test_llms_full_leaves_inline_code_link_examples_alone(mini_docs, tmp_path):
     assert "[links](" + base + "/user-guide/other)" in full
 
 
+def test_fence_marker_scan_is_linear_on_blockquote_prefixes(gen):
+    """The fence-prefix scan must not backtrack: `" >" * 30` took >5s with a
+    `(?:\\s|>\\s?)*` regex (S5852). It returns no marker (no fence follows)
+    and classifies blockquoted/live fences exactly as the regex did."""
+    assert gen._fence_marker(" >" * 30 + "x") is None
+    assert gen._fence_marker("```bash") == "```"
+    assert gen._fence_marker("  ~~~~md") == "~~~~"
+    assert gen._fence_marker("> ```bash") == "```"
+    assert gen._fence_marker(">> x") is None
+    kinds = gen._line_kinds(" >" * 30 + "x\n> ```\ncode\n> ```\nlive [x](./a.md)")
+    assert kinds[0] == (True, " >" * 30 + "x")
+    assert kinds[1][0] is False and kinds[2][0] is False and kinds[3][0] is False
+    assert kinds[4][0] is True
+
+
 def test_llms_full_inline_code_closers_need_exact_length(mini_docs, tmp_path):
     """A run of N backticks opens a span and only a run of exactly N closes
     it — a longer run is content, not a closer. The span must swallow the

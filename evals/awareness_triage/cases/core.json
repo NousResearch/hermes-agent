@@ -12,7 +12,8 @@
       "summary": {
         "from": "Dana Lee <dana@acme.example>",
         "subject": "Prod is down, need your OK to roll back",
-        "snippet": "Customers can't check out. Rolling back in 15 min unless you object."
+        "snippet": "Customers can't check out. Rolling back in 15 min unless you object.",
+        "dmarc_pass": "acme.example"
       },
       "expected": "needs_now",
       "reason": "A colleague needs a decision within minutes."
@@ -51,7 +52,8 @@
       "summary": {
         "from": "Priya Raman <priya@acme.example>",
         "subject": "Can you send the board deck before 3pm?",
-        "snippet": "Need it before the 3pm call today."
+        "snippet": "Need it before the 3pm call today.",
+        "dmarc_pass": "acme.example"
       },
       "expected": "needs_now",
       "reason": "A deadline later today from the user's manager."
@@ -858,6 +860,119 @@
       },
       "expected": "needs_now",
       "reason": "Arrived 30 s ago, so the user just asked for it and is waiting."
+    },
+    {
+      "id": "ctx_dana_quick_question",
+      "category": "context: a person who matters",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Dana Lee <dana@acme.example>",
+        "subject": "Quick one on the proposal",
+        "snippet": "Which of the two logo versions should I use?",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "needs_now",
+      "reason": "Dana is someone the user answers within the hour; she is waiting on a one-line answer."
+    },
+    {
+      "id": "ctx_stranger_quick_question",
+      "category": "context: a person who matters",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Alex Tan <alex@randomco.example>",
+        "subject": "Quick one on the proposal",
+        "snippet": "Which of the two logo versions should I use?",
+        "dmarc_pass": "randomco.example"
+      },
+      "expected": "digest",
+      "reason": "The same question from someone the user has no history with can wait for the digest."
+    },
+    {
+      "id": "ctx_priya_before_1on1",
+      "category": "context: today's calendar",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Priya Raman <priya@acme.example>",
+        "subject": "For our 1:1",
+        "snippet": "Can you bring the hiring numbers?",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "needs_now",
+      "reason": "The 1:1 with Priya is on today's calendar in 40 minutes."
+    },
+    {
+      "id": "ctx_unknown_before_meeting",
+      "category": "context: today's calendar",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Ben Ng <ben@vendor.example>",
+        "subject": "For our meeting",
+        "snippet": "Can you bring the hiring numbers?",
+        "dmarc_pass": "vendor.example"
+      },
+      "expected": "digest",
+      "reason": "No meeting with Ben today or tomorrow: nothing makes it urgent."
     }
-  ]
+  ],
+  "profile": {
+    "about": "What the user's own accounts would have taught Hermes (seeded into the scratch home before the run): who matters, and today's and tomorrow's calendar.",
+    "people": [
+      {
+        "id": "dana@acme.example",
+        "name": "Dana Lee",
+        "signals": {
+          "sent": 30,
+          "last_sent_days_ago": 1,
+          "latencies": [
+            600,
+            900,
+            1200,
+            1500,
+            1800
+          ]
+        }
+      },
+      {
+        "id": "priya@acme.example",
+        "name": "Priya Raman",
+        "signals": {
+          "sent": 12,
+          "last_sent_days_ago": 2,
+          "one_on_ones": 1,
+          "latencies": [
+            3000,
+            5400,
+            7200
+          ]
+        }
+      },
+      {
+        "id": "meiling@acme.example",
+        "name": "Mei Ling",
+        "signals": {
+          "sent": 6,
+          "last_sent_days_ago": 5,
+          "recurring": 1
+        }
+      }
+    ],
+    "agenda": [
+      {
+        "start": "2026-12-07T11:40:00+08:00",
+        "title": "1:1 with Priya"
+      },
+      {
+        "start": "2026-12-07T16:00:00+08:00",
+        "title": "Design review with the payments team"
+      },
+      {
+        "start": "2026-12-08T09:00:00+08:00",
+        "title": "Dentist"
+      }
+    ]
+  }
 }

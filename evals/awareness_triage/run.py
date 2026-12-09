@@ -7,7 +7,9 @@ route), in production-sized batches, and print the scores.
 
 Each item becomes the queue row a watcher would have written (app, kind, summary) and goes to the
 model exactly as the pipeline sends it: untrusted JSON, no tools, one call per batch. The cost is the
-usage the calls recorded against a scratch awareness session in that home's state.db.
+usage the calls recorded against a scratch awareness session in that home's state.db. The file's
+``profile`` (people who matter, today's calendar) is seeded into the home first, so triage gets the
+same "about you" block a real profile's accounts would give it.
 """
 
 from __future__ import annotations
@@ -51,6 +53,23 @@ def _model() -> str:
     return str(task.get("model") or "auto") if isinstance(task, dict) else "auto"
 
 
+def seed_profile(profile: dict[str, Any], now: datetime) -> None:
+    """Give the scratch home what the user's accounts would have taught Hermes (the case file's
+    ``profile``): the people who matter and today's and tomorrow's calendar, as triage reads them."""
+    from awareness import queue
+    from awareness.people import Signals, replace_signals
+
+    found = {}
+    for person in profile.get("people") or []:
+        raw = dict(person.get("signals") or {})
+        days = raw.pop("last_sent_days_ago", None)
+        if days is not None:
+            raw["last_sent"] = now.timestamp() - float(days) * 86400
+        found[person["id"]] = (person.get("name") or "", Signals(**raw))
+    replace_signals(found, now)
+    queue.write_state(queue.STATE_AGENDA, json.dumps(profile.get("agenda") or []))
+
+
 def run(cases: list[dict[str, Any]], batch: int) -> dict[str, Any]:
     from awareness.pipeline import _measured
     from awareness.session import ensure_session, open_store
@@ -82,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch", type=int, default=50, help="items per triage call (production: 50)")
     args = parser.parse_args(argv)
     cases = load_cases(args.cases)
+    profile = json.loads(args.cases.read_text(encoding="utf-8")).get("profile")
+    if profile:
+        seed_profile(profile, datetime.fromisoformat(cases[0]["now"]))
     result = run(cases, max(1, args.batch))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

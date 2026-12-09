@@ -19,7 +19,8 @@ from typing import Any, Sequence
 
 from awareness.consent import account_labels
 from awareness.queue import QueuedChange
-from awareness.session import WAKE_TOOLSETS
+from awareness.session import WAKE_TOOLSETS, session_tip
+from persistence.core.errors import CompressionClosed
 
 __all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake", "wake_header"]
 
@@ -103,6 +104,20 @@ def _save_items(store: Any, session_id: str, items: Sequence[QueuedChange]) -> N
         store.messages.append(session_id, NewMessage.from_live(row))
 
 
+def _staged(store: Any, items: Sequence[QueuedChange]) -> str:
+    """Save the flagged items on the awareness session's live tip, resolved now rather than when the
+    tick began, and return it. A user who reopened Awareness meanwhile may have compressed it onto a
+    continuation: the closed tip refuses the rows, and they go on the new one, so the batch still wakes."""
+    for _attempt in range(3):
+        tip = session_tip(store)
+        try:
+            _save_items(store, tip, items)
+            return tip
+        except CompressionClosed:
+            continue
+    raise RuntimeError("The awareness session kept moving while the wake was staged.")
+
+
 def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> WakeResult:
     from cron.builtin_jobs import check_run, on_stop
     from cron.scheduler import _is_cron_silence_response
@@ -111,7 +126,7 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
     from run_agent import AIAgent
 
     runtime, model = _runtime()
-    _save_items(store, session_id, items)
+    session_id = _staged(store, items)  # the tick's id may be a tip compression has closed since
     history = [m.as_openai_message() for m in store.messages.read_conversation(session_id)]
     agent = AIAgent(
         model=model, provider=runtime.get("provider"), api_key=runtime.get("api_key"),

@@ -147,10 +147,11 @@ TOOLSETS = {
     "context_engine": _ts("Runtime tools exposed by the active context engine"),
     "session_search": _ts("Search and recall past conversations with summarization", ["session_search"]),
     "connections": _ts("Remote connector discovery, execution, and account authorization", ["manage_connections"]),
-    # Enabled only by the awareness session's wake (awareness/wake.py, a cron-platform turn); in no
-    # bundle, not configurable, and as a session-scoped toolset never part of "all toolsets".
+    # Enabled only for the awareness session (awareness.session.scoped_toolsets): its wake (a cron
+    # turn) and the user opening it from the Inbox, the TUI or `hermes -r`. In no bundle, not
+    # configurable, and as a session-scoped toolset never part of "all toolsets".
     "awareness_reads": _ts("Read-only connected-app reads for the awareness session", ["connector_read"],
-                           platforms=frozenset({"cron"})),
+                           platforms=frozenset({"cron", "cli", "tui", "desktop"})),
     "project": _ts("Desktop Projects — create/switch named workspaces (GUI sessions only)", ["desktop_project"]),
     "bot_room": _ts("Verified text-only Group Chat turn capabilities"),
 

@@ -1260,7 +1260,7 @@ class MCPServerTask:
         pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
-        stderr = _StderrTee(_get_mcp_stderr_log())
+        stderr = _StderrTee(_get_mcp_stderr_log(), server=self.name)
         try:
             async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
                 new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)

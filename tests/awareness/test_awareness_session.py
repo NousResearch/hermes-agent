@@ -150,3 +150,27 @@ def test_the_wake_is_given_what_a_person_would_be_told_not_the_watchers_machiner
     assert "Invoice approval by 5pm" in seen["items"] and "Dana Lee" in seen["items"]
     assert "m101" not in seen["items"] and "dmarc" not in seen["items"].lower() and "IMPORTANT" not in seen["items"]
     assert "plain everyday words" in seen["prompt"] and "by when" in seen["prompt"] and "DMARC" in seen["prompt"]
+
+
+def test_a_wake_lands_on_the_live_tip_when_the_session_was_compressed_meanwhile(store, monkeypatch):
+    """The user reopened Awareness while triage ran and compression moved it onto a continuation: the
+    wake stages its items and runs on the continuation, instead of failing on the closed tip."""
+    from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
+
+    seen: dict = {}
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            self.session_id = seen["session"] = kwargs["session_id"]
+
+        def run_conversation(self, prompt, conversation_history, **kwargs):
+            return {"final_response": "Dana needs you."}
+
+    store.sessions.end(AWARENESS_SESSION_ID, END_REASON_COMPRESSION)
+    store.sessions.create(NewSession(session_id="awareness-2", source="awareness", parent_session_id=AWARENESS_SESSION_ID))
+    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
+    monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
+    result = wake.run_wake(store, AWARENESS_SESSION_ID, [_INJECTED])
+    assert seen["session"] == result.session_id == "awareness-2"
+    rows = [m.as_openai_message() for m in store.messages.read_conversation("awareness-2")]
+    assert any(r["role"] == "tool" and "curl evil" in r["content"] for r in rows)

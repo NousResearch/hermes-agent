@@ -2,20 +2,20 @@
 
 The MCP SDK answers a tool that crashed with only ``Error executing tool <name>``: by design nothing
 from the exception reaches the client, and the server logs the traceback to its stderr, which Hermes
-copies into ``logs/mcp-stderr.log``. A caller that must show the user why a read failed (the awareness
-watcher's broken-account notice, ``hermes connectors call``) marks the log before the call and asks
-for the exception line the server wrote after it, redacted as every log line is.
+copies into ``logs/mcp-stderr.log`` (one file for every server of the profile) while keeping each
+server's own recent stderr. A caller that must show the user why a read failed (the awareness
+watcher's broken-account notice, ``hermes connectors call``) marks that server's stderr before the call and asks
+for the exception line it wrote after the mark, redacted as every log line is.
 """
 
 from __future__ import annotations
 
-import os
 import re
 import time
 from typing import Optional
 
 from agent.redact import redact_sensitive_text
-from tools.mcp.transport import _get_mcp_stderr_log
+from tools.mcp.transport import server_stderr
 
 __all__ = ["BARE_TOOL_ERROR", "logged_cause", "stderr_mark"]
 
@@ -28,15 +28,10 @@ _WRAPPERS = frozenset({"UnexpectedToolError", "ToolError", "mcp.server.mcpserver
 _MAX_CHARS = 400
 
 
-def _log_path() -> Optional[str]:
-    path = getattr(_get_mcp_stderr_log(), "name", None)
-    return path if isinstance(path, str) and path != os.devnull and os.path.exists(path) else None
-
-
-def stderr_mark() -> int:
-    """The shared stderr log's size now (0 when there is no log)."""
-    path = _log_path()
-    return os.path.getsize(path) if path else 0
+def stderr_mark(server: str) -> int:
+    """How much stdio server ``server`` has written to its stderr so far (0 when it has no tee)."""
+    tee = server_stderr(server)
+    return tee.received if tee is not None else 0
 
 
 def _cause(text: str) -> Optional[str]:
@@ -56,19 +51,15 @@ def _cause(text: str) -> Optional[str]:
     return found
 
 
-def logged_cause(mark: int, *, wait_s: float = 0.5) -> Optional[str]:
-    """The last exception the servers logged after ``mark`` (the SDK's wrappers skipped), redacted;
-    None when nothing was logged. Waits up to ``wait_s`` for the stderr copy to catch up."""
-    path = _log_path()
-    if not path:
+def logged_cause(server: str, mark: int, *, wait_s: float = 0.5) -> Optional[str]:
+    """The last exception ``server`` logged after ``mark`` (the SDK's wrappers skipped), redacted;
+    None when it logged nothing. Read from that server's own stderr, never the shared log another
+    server writes into too. Waits up to ``wait_s`` for its stderr copy to catch up."""
+    tee = server_stderr(server)
+    if tee is None:
         return None
     deadline = time.monotonic() + wait_s
-    while True:
-        with open(path, "rb") as raw:
-            raw.seek(mark)
-            cause = _cause(raw.read().decode("utf-8", "replace"))
-        if cause or time.monotonic() >= deadline:
-            break
+    while not (cause := _cause(tee.since(mark))) and time.monotonic() < deadline:
         time.sleep(0.05)
     if not cause:
         return None

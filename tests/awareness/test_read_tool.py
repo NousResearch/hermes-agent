@@ -119,3 +119,16 @@ def test_a_replacement_account_under_a_watched_name_is_refused(hosted, monkeypat
     assert hosted == []
     rows[0]["connectionId"] = "conn_1"
     assert "response" in _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"})
+
+
+@pytest.mark.parametrize("platform", ["cli", "tui", "desktop"])
+def test_the_user_reopening_awareness_keeps_its_reads(platform):
+    """Resumed from the Inbox, the TUI or `hermes -r`, the awareness session still has connector_read
+    (asking for a mail's details works); a session that did not ask for it still has none."""
+    from tools.toolsets import session_disabled_toolsets
+
+    discover_builtin_tools()
+    names = lambda enabled: {t["function"]["name"] for t in get_tool_definitions(
+        enabled, session_disabled_toolsets(None, platform), quiet_mode=True)}
+    assert "connector_read" in names(list(WAKE_TOOLSETS))
+    assert "connector_read" not in names(None)

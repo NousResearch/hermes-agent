@@ -237,21 +237,26 @@ def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeyp
 def test_a_crash_the_sdk_reports_bare_carries_the_reason_its_server_logged(monkeypatch):
     """The SDK answers a crashed tool with only "Error executing tool X" and logs the exception to the
     server's stderr: the read's error (the watcher's broken-account Details) quotes that line, redacted
-    as log lines are."""
-    from tools.mcp.transport import _get_mcp_stderr_log
+    as log lines are. Only THAT server's stderr counts: another server failing meanwhile in the same
+    profile (both copy into one shared log) is not this read's cause."""
+    import io
+
+    from tools.mcp.transport import _StderrTee
 
     secret = "ghp_" + "a" * 36
-    traceback = ("2026-12-08 05:14:11,530 ╰──────────────╯\n"
-                 "2026-12-08 05:14:11,530 RuntimeError: 401 Unauthorized: the account's sign-in\n"
-                 f"2026-12-08 05:14:11,530 expired (token {secret}).\n"
-                 "2026-12-08 05:14:11,530 \n"
-                 "2026-12-08 05:14:11,530 UnexpectedToolError: Error executing\n"
-                 "2026-12-08 05:14:11,530 tool GMAIL_GET_PROFILE\n")
+    traceback = ("╰──────────────╯\n"
+                 "RuntimeError: 401 Unauthorized: the account's sign-in\n"
+                 f"expired (token {secret}).\n"
+                 "\n"
+                 "UnexpectedToolError: Error executing\n"
+                 "tool GMAIL_GET_PROFILE\n")
+    shared = io.StringIO()
+    inbox, other = _StderrTee(shared, server="inbox"), _StderrTee(shared, server="calendar")
 
     def handle(_name, *_a, **_k):
-        log = _get_mcp_stderr_log()
-        log.write(traceback)
-        log.flush()
+        inbox.sink.write(traceback.encode())
+        other.sink.write(b"ValueError: calendar quota exceeded\n")  # logged after ours, by another server
+        other.close()
         return json.dumps({"error": "Error executing tool GMAIL_GET_PROFILE"})
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
@@ -262,4 +267,5 @@ def test_a_crash_the_sdk_reports_bare_carries_the_reason_its_server_logged(monke
     message = str(raised.value)
     assert message.startswith("Error executing tool GMAIL_GET_PROFILE: RuntimeError: 401 Unauthorized: "
                               "the account's sign-in expired")
-    assert secret not in message
+    assert secret not in message and "calendar quota" not in message
+    inbox.close()

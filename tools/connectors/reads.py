@@ -134,21 +134,21 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
         raise_failure(Failure.failed, f"MCP server {request.app!r} is not connected ({reason}).")
     # The MCP handler decides read-only on the live session, after hooks and the call path's connect
     # (a lazy server's cached hints may be stale either way), and refuses before the server is reached.
-    mark = stderr_mark()
+    mark = stderr_mark(request.app)
     with read_only_call():
         value = _dispatch(name, request.arguments, identity)
     if "error" in value:
         failure = (Failure.refused if value.get(READ_ONLY_REFUSED) else
                    Failure.not_signed_in if value.get("needs_reauth") else Failure.failed)
-        raise_failure(failure, _with_logged_cause(str(value["error"]), mark))
+        raise_failure(failure, _with_logged_cause(str(value["error"]), request.app, mark))
     return {"response": _mcp_response(value)}
 
 
-def _with_logged_cause(error: str, mark: int) -> str:
+def _with_logged_cause(error: str, server: str, mark: int) -> str:
     """A crash the SDK reported as only "Error executing tool X", with the reason its server logged."""
     if not BARE_TOOL_ERROR.match(error.strip()):
         return error
-    cause = logged_cause(mark)
+    cause = logged_cause(server, mark)
     return f"{error}: {cause}" if cause else error
 
 

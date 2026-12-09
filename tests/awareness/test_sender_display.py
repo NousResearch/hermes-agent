@@ -58,6 +58,16 @@ def test_a_verified_stranger_wearing_dana_s_name_is_shown_by_address():
             "New bank details") in text.splitlines()
 
 
+def test_a_person_with_two_known_addresses_is_named_from_either():
+    """Dana's work and personal addresses are both known: neither is an impostor of the other."""
+    people.replace_signals({"dana@acme.example": ("Dana Lee", people.Signals(sent=12, last_sent=NOW.timestamp())),
+                            "dana.lee@gmail.com": ("Dana Lee", people.Signals(sent=5, last_sent=NOW.timestamp()))}, NOW)
+    work = _mail("m1", "Dana Lee <dana@acme.example>", "acme.example", "Contract")
+    home = _mail("m2", "Dana Lee <dana.lee@gmail.com>", "gmail.com", "Dinner")
+    lines = render_plain(DigestInput(items=(work, home), broken=(), proposals=())).splitlines()
+    assert "- [gmail] Dana Lee: Contract" in lines and "- [gmail] Dana Lee: Dinner" in lines
+
+
 def test_digest_lines_name_verified_senders_without_their_address():
     item = _mail("m1", "Priya Raman <priya@corp.example>", "corp.example", "Move the 1:1?")
     text = render_plain(DigestInput(items=(item,), broken=(), proposals=()))

@@ -52,7 +52,9 @@ def _named_as_another(display: str, address: str, known: Iterable[Person]) -> st
     """The person whose name ``display`` takes while ``address`` is not theirs, or "". A DMARC pass
     vouches for the address's domain, never the display name: ``Dana Lee <mallory@evil.example>``."""
     name = clean_name(display).casefold()
-    if not name:
+    known = list(known)
+    # An address that is itself one of theirs is that person, whichever of their names it uses.
+    if not name or any(person.person_id.lower() == address for person in known):
         return ""
     for person in known:
         pid = person.person_id.lower()

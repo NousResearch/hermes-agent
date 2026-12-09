@@ -115,6 +115,57 @@ def test_another_accounts_connection_cannot_spend_the_launch_link(dashboard, mon
     assert _spend(client, _ticket(link)).status_code == 200  # the refusal did not burn it
 
 
+# Runs the launch page's own script against the redemption answer the backend gave, as the browser does.
+_RUN_LAUNCH_SCRIPT = r"""
+const { runInNewContext } = require('node:vm');
+const [html, answer] = [process.argv[1], process.argv[2]];
+const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
+const saved = {}; let navigated = ''; let status = '';
+runInNewContext(script, {
+  URL, URLSearchParams, history: { replaceState() {} },
+  location: { origin: 'http://127.0.0.1:9119', pathname: '/webapp/launch', hash: '#ticket=' + 'x'.repeat(43),
+              replace(href) { navigated = href; } },
+  fetch: async () => ({ ok: true, json: async () => JSON.parse(answer) }),
+  sessionStorage: { setItem(key, value) { saved[key] = value; } },
+  document: { getElementById() { return { set textContent(value) { status = value; } }; } },
+});
+setTimeout(() => console.log(JSON.stringify({ saved: Object.values(saved), navigated, status })), 50);
+"""
+
+
+def test_a_provisioned_token_of_any_form_survives_the_launch_handoff(dashboard, monkeypatch, tmp_path):
+    """A token provisioned through HERMES_DASHBOARD_SESSION_TOKEN (Nix ``sessionTokenFile``) need not
+    look like a generated one: the backend accepts it, and the launch page must keep it too."""
+    import json
+    import shutil
+    import subprocess
+
+    from hermes_cli.web_server_session_token import resolve_session_token
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    token_file = tmp_path / "session-token"
+    token_file.write_text("provisioned.token+of/another~length\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", f"file:{token_file}")
+    monkeypatch.setattr(web_server, "_SESSION_TOKEN", resolve_session_token())
+    monkeypatch.setattr(webapp, "_peer_is_server_user", lambda request: True)
+    client = TestClient(web_server.app, base_url=ORIGIN)
+
+    spent = _spend(client, webapp.mint_launch_ticket(dashboard))
+    assert spent.status_code == 200, spent.text
+    token = spent.json()["token"]
+    assert token == "provisioned.token+of/another~length"
+    assert client.get("/api/config", headers={"X-Hermes-Session-Token": token}).status_code == 200
+
+    page = client.get("/webapp/launch").text
+    ran = subprocess.run([node, "-e", _RUN_LAUNCH_SCRIPT, page, spent.text], capture_output=True, text=True,
+                         timeout=30, check=True)
+    browser = json.loads(ran.stdout)
+    assert browser["saved"] == [token], browser
+    assert browser["navigated"] == "http://127.0.0.1:9119/" and not browser["status"], browser
+
+
 def test_a_second_hermes_dashboard_hands_out_a_link_to_the_running_one(dashboard, monkeypatch, capsys):
     """``hermes dashboard`` against a running dashboard mints the link with the token the owner wrote
     user-only beside its host record."""

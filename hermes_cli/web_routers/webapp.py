@@ -447,7 +447,8 @@ if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
   fetch(`${basePath}/webapp/window-session`, {
     method: 'POST', credentials: 'same-origin', headers: {'X-Hermes-Window-Ticket': ticket}
   }).then(response => response.ok ? response.json() : Promise.reject()).then(({token}) => {
-    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error();
+    // Any value the backend accepts: a provisioned token (HERMES_DASHBOARD_SESSION_TOKEN) has no fixed form.
+    if (typeof token !== 'string' || !token) throw new Error();
     try {
       sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token);
     } catch {
@@ -533,7 +534,7 @@ if (!/^[a-f0-9-]{36}$/.test(id)) {
       if (!response.ok) throw new Error('Window authorization expired. Open a new window from the original tab.');
       const {token} = await response.json();
       if (finished) return;
-      if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid window authorization.');
+      if (typeof token !== 'string' || !token) throw new Error('Invalid window authorization.');
       sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token);
       const target = new URL(`${basePath}/`, location.origin);
       target.search = params.get('query') || '';

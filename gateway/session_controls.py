@@ -393,6 +393,12 @@ class AuthorityConnection:
             # unknown keys; every other handler validates ``profile`` itself.
             if method in _PROFILE_IMPLICIT:
                 params = {key: value for key, value in params.items() if key != 'profile'}
+        if getattr(self.authority, 'retired', False):
+            # Retirement closed this authority's store reference: refuse so the client re-attaches.
+            exc = AuthorityRefusal('runtime_retired')
+            _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
+            return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         from gateway.session_presence import touch
         try:
             touch(self, method, params)  # the user's own input, even when the request is then refused

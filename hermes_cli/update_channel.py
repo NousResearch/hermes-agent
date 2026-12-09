@@ -51,9 +51,8 @@ CHANNEL_CANARY = "canary"
 _DESKTOP_CANARY_DOWNLOADS_URL = "https://hermes-assets.nousresearch.com/releases/canary/index.html"
 _DESKTOP_STORE_CANARY_DOCS_URL = "https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds"
 _DESKTOP_STABLE_DOWNLOADS_URL = "https://hermesagent.com/"
-# Tuples (not sets) so malformed non-hashable JSON stamp fields return False instead of TypeError.
+# Tuple (not set) so malformed non-hashable JSON stamp fields return False instead of TypeError.
 _DESKTOP_PACKAGE_MECHANISMS = ("electron-updater", "app-installer", "microsoft-store")
-_DESKTOP_PACKAGE_PAYLOADS = ("bundled", "light")
 _STEWARD_DESKTOP = "desktop-app"
 # Native identity fields that collide with regular Stable (apps/desktop/product-identity.cjs).
 _STABLE_DESKTOP_IDENTITY_MARKERS = (
@@ -268,15 +267,15 @@ def _package_channel(stamp: dict) -> bool:
 
 
 def _is_packaged_desktop(stamp: dict) -> bool:
-    """True when *stamp* identifies a packaged Desktop bundle rather than an unrelated or malformed steward."""
+    """True when *stamp* identifies a bundled Desktop install rather than Light or an unrelated/malformed steward."""
     distribution = stamp.get("distribution")
     if distribution is not None and distribution != "" and distribution != _STEWARD_DESKTOP:
         return False
     payload = stamp.get("payload")
     mechanism = stamp.get("updateMechanism")
     if mechanism in _DESKTOP_PACKAGE_MECHANISMS:
-        return payload is None or payload in _DESKTOP_PACKAGE_PAYLOADS
-    return mechanism == "external" and payload in _DESKTOP_PACKAGE_PAYLOADS
+        return payload is None or payload == "bundled"
+    return mechanism == "external" and payload == "bundled"
 
 
 def _packaged_channel_from_stamp(stamp: dict) -> str | None:

@@ -4,13 +4,14 @@ Every scenario drives the REAL web server as a child process: ``python -m hermes
 --no-open --skip-build --port 0`` with HOME=<tmp>/home and HERMES_HOME=<tmp>/home/.hermes (profiles
 resolve under $HOME, never the real install), every credential env var stripped, the LLM vendor
 replaced by ``tests.fakes.fake_llm_provider.FakeLLMServer``. The client side speaks only what the SPA
-speaks: it reads the session token out of the served ``index.html`` (the browser's bootstrap), sends
-it as ``X-Hermes-Session-Token`` on REST and ``?token=`` on WebSocket upgrades, and appends
+speaks: it holds the session token the dashboard was started with (``HERMES_DASHBOARD_SESSION_TOKEN``;
+no page carries it), sends it as ``X-Hermes-Session-Token`` on REST and ``?token=`` on WebSocket upgrades, and appends
 ``?profile=<name>`` exactly like the profile switcher in ``web/src/lib/api.ts``.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -40,7 +41,7 @@ PROVIDER_KEY_ENV = "DASH_PROVIDER_KEY"  # same NAME in every profile's .env, dis
 _STRIP_SUFFIXES = ("_API_KEY", "_TOKEN", "_BASE_URL", "_SECRET", "_ACCESS_KEY", "_KEY_ID", "_KEY")
 _STRIP_PREFIXES = ("HERMES_", "OPENAI", "ANTHROPIC", "OPENROUTER", "AWS_", "AZURE_", "GOOGLE_", "GEMINI",
                    "PYTEST_", "NOUS_", "XAI_", "LLM_", "CUSTOM_", "TERMINAL_", "DASH_")
-_TOKEN_RE = re.compile(r'__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"')
+_LAUNCH_RE = re.compile(r"http://\S+/webapp/launch#ticket=[A-Za-z0-9_-]{43}\S*")
 _READY_RE = re.compile(r"HERMES_DASHBOARD_READY port=(\d+)")
 
 
@@ -155,6 +156,7 @@ class Sandbox:
             for p in self.profiles.values():
                 if p.srv is not None:
                     p.srv.stop()
+            self._stop_gateways()
             leaks = _reaper.reap(_reaper.with_home(self.home), *also)
         finally:
             if not self._released:
@@ -163,6 +165,17 @@ class Sandbox:
         if leaks:
             raise SandboxLeak(f"{len(leaks)} sandbox process(es) outlived the test by "
                               f"{_reaper.REAP_TIMEOUT:.0f}s and were killed:\n  " + "\n  ".join(leaks))
+
+
+    def _stop_gateways(self) -> None:
+        """Under the attach model a TUI starts the gateway daemon (setsid, outside the dashboard's
+        process group), which outlives its viewer by design: stop it the way a user would."""
+        for home in (self.hermes_home, *sorted((self.hermes_home / "profiles").glob("*"))):
+            if (home / "gateway.pid").exists():
+                with contextlib.suppress(Exception):
+                    subprocess.run([sys.executable, "-m", "hermes_cli.main", "gateway", "stop"],
+                                   env=self.env({"HERMES_HOME": str(home)}), cwd=str(self.home),
+                                   capture_output=True, timeout=60, check=False)
 
 
 class SandboxLeak(AssertionError):
@@ -221,6 +234,7 @@ def _assert_profiles_root_under(sb: Sandbox) -> None:
     probe = subprocess.run(
         [sys.executable, "-c", "from hermes_cli.profiles import _get_profiles_root as r; print(r())"],
         env=sb.env(), cwd=str(sb.home), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+        check=False,
     )
     assert probe.returncode == 0, probe.stderr[-2000:]
     got = Path(probe.stdout.strip().splitlines()[-1]).resolve()
@@ -238,14 +252,17 @@ def kill_group(proc: subprocess.Popen, sig: int | None = None) -> None:
 
 
 class Dashboard:
-    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, token scraped from index.html."""
+    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, with a provisioned session token."""
 
     def __init__(self, sb: Sandbox, log_path: Path, extra_env: dict[str, str] | None = None,
                  argv: tuple[str, ...] = ()) -> None:
         self.sb = sb
         self.log_path = log_path
-        self._log = open(log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in close()
-        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"), **(extra_env or {})})
+        self._log = open(log_path, "a", encoding="utf-8")
+        # Not the generated form: a provisioned token (Nix sessionTokenFile) may be anything.
+        self.token = f"e2e-provisioned.{secrets.token_hex(12)}"
+        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"),
+                      "HERMES_DASHBOARD_SESSION_TOKEN": self.token, **(extra_env or {})})
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "hermes_cli.main", "dashboard", "--no-open", "--skip-build",
              "--host", "127.0.0.1", "--port", "0", *argv],
@@ -269,9 +286,7 @@ class Dashboard:
         self.base = f"http://127.0.0.1:{self.port}"
         self.http = httpx.Client(base_url=self.base, timeout=60.0, trust_env=False)
         index = self.http.get("/")
-        m = _TOKEN_RE.search(index.text)
-        assert index.status_code == 200 and m, f"index.html carried no session token: {index.status_code}"
-        self.token = m.group(1)
+        assert index.status_code == 200 and self.token not in index.text, "index.html carried the session token"
 
     def log_tail(self, n: int = 4000) -> str:
         try:
@@ -333,19 +348,20 @@ def run_py(sb: Sandbox, code: str, *args: str, hermes_home: Path | None = None,
            timeout: float = 120.0) -> subprocess.CompletedProcess:
     extra = {"HERMES_HOME": str(hermes_home)} if hermes_home else None
     return subprocess.run([sys.executable, "-c", code, *args], env=sb.env(extra), cwd=str(sb.home),
-                          capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+                          capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
 
 
 SEED_SESSIONS = """
 import sys
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_messages, seed_session
 prefix, n = sys.argv[1], int(sys.argv[2])
-db = SessionDB()
+db = open_persistence(profile_scope())
 for i in range(n):
     sid = f"{prefix}-{i:04d}"
-    db.create_session(sid, source="cli", model="seed")
-    db.append_message(sid, "user", f"hello {sid}")
-    db.append_message(sid, "assistant", f"answer {sid}")
+    seed_session(db, sid, "cli", model="seed")
+    seed_messages(db, sid, {"role": "user", "content": f"hello {sid}"},
+                  {"role": "assistant", "content": f"answer {sid}"})
 db.close()
 print("seeded", n)
 """

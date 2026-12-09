@@ -39,6 +39,7 @@ def _run_migration(hermes_home: Path, **env_overrides: str) -> subprocess.Comple
         env=env,
         capture_output=True,
         text=True,
+        check=False,
     )
 
 
@@ -144,6 +145,18 @@ def test_docker_config_migrate_skip_env_leaves_config_unchanged(tmp_path: Path) 
     assert not list(tmp_path.glob("*.bak-*"))
 
 
+def test_docker_config_migrate_leaves_an_ignored_config_for_a_normal_boot(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    original = yaml.safe_dump({"_config_version": int(DEFAULT_CONFIG["_config_version"]) - 1})
+    config_path.write_text(original, encoding="utf-8")
+
+    proc = _run_migration(tmp_path, HERMES_IGNORE_USER_CONFIG="1")
+
+    assert proc.returncode == 0, proc.stderr
+    assert config_path.read_text(encoding="utf-8") == original
+    assert not (tmp_path / "backups").exists()
+
+
 def test_docker_config_migrate_restores_backups_after_failed_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -156,7 +169,7 @@ def test_docker_config_migrate_restores_backups_after_failed_migration(
     env_path.write_text(original_env, encoding="utf-8")
 
     monkeypatch.setattr(
-        module, "_read_config_version_stamp",
+        module, "read_config_version_stamp",
         lambda *, raise_on_parse_error=False: (12, DEFAULT_CONFIG["_config_version"]))
     monkeypatch.setattr(module, "get_config_path", lambda: config_path)
     monkeypatch.setattr(module, "get_env_path", lambda: env_path)
@@ -189,7 +202,7 @@ def test_docker_config_migrate_restores_backups_when_version_does_not_advance(
     env_path.write_text(original_env, encoding="utf-8")
 
     monkeypatch.setattr(
-        module, "_read_config_version_stamp",
+        module, "read_config_version_stamp",
         lambda *, raise_on_parse_error=False: (12, DEFAULT_CONFIG["_config_version"]))
     monkeypatch.setattr(module, "check_config_version", lambda: (12, DEFAULT_CONFIG["_config_version"]))
     monkeypatch.setattr(module, "get_config_path", lambda: config_path)
@@ -206,6 +219,24 @@ def test_docker_config_migrate_restores_backups_when_version_does_not_advance(
 
     assert config_path.read_text(encoding="utf-8") == original_config
     assert env_path.read_text(encoding="utf-8") == original_env
+
+
+def test_docker_config_migrate_leaves_file_untouched_on_unreadable_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient FailedConfigRead reports failed_step and exits cleanly without overwriting config."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    module = _load_script_module()
+    config_path = tmp_path / "config.yaml"
+    original = yaml.safe_dump({"_config_version": 40, "custom_setting": "preserved"})
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: FailedConfigRead(error=OSError("EIO")))
+
+    assert module.main() == 0
+    assert config_path.read_text(encoding="utf-8") == original
 
 
 def test_docker_config_migrate_second_boot_preserves_env_byte_for_byte(tmp_path: Path) -> None:

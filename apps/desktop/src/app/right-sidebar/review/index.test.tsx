@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
@@ -13,10 +13,18 @@ import {
   $reviewScope,
   $reviewSelectedPath
 } from '@/store/review'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { ReviewPane } from './index'
 
 const file = (path: string): HermesReviewFile => ({ added: 1, path, removed: 0, staged: false, status: 'M' })
+
+// Radix menus use pointer capture and scrollIntoView; jsdom has neither.
+beforeAll(() => {
+  Element.prototype.hasPointerCapture ??= () => false
+  Element.prototype.releasePointerCapture ??= () => undefined
+  Element.prototype.scrollIntoView ??= () => undefined
+})
 
 function renderPane() {
   return render(
@@ -44,6 +52,21 @@ describe('ReviewPane header gating', () => {
     $reviewScope.set('uncommitted')
   })
 
+  // Main caps the selected file's diff at 55% under the tree; the redesign's panel gives it 2/3.
+  it.each([
+    [false, ['max-h-[55%]', 'shrink-0']],
+    [true, ['flex-[2]', 'min-h-0']]
+  ])('sizes the selected diff as each shell does (redesign=%s)', (redesign, classes) => {
+    $shellChoice.set(redesign)
+    $reviewSelectedPath.set('a.ts')
+    const { container } = renderPane()
+
+    const diff = container.querySelector('[data-slot="review-diff"]')
+
+    expect(classes.every(name => diff?.classList.contains(name))).toBe(true)
+    $shellChoice.set(null)
+  })
+
   it('enables stage-all / revert-all under the uncommitted scope', () => {
     renderPane()
 
@@ -60,15 +83,25 @@ describe('ReviewPane header gating', () => {
     expect((screen.getByLabelText('Revert all') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('renders the three scope options and switches scope on selection', () => {
+  it('renders the three scope tabs and switches scope on selection', () => {
     renderPane()
 
-    expect(screen.getByText('Uncommitted')).toBeTruthy()
-    expect(screen.getByText('Branch')).toBeTruthy()
-    expect(screen.getByText('Last turn')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Uncommitted', pressed: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Last turn', pressed: false })).toBeTruthy()
 
-    fireEvent.click(screen.getByText('Branch'))
+    fireEvent.click(screen.getByRole('button', { name: 'Branch', pressed: false }))
 
     expect($reviewScope.get()).toBe('branch')
+  })
+
+  it('narrow-pane dropdown names the active scope and switches it', () => {
+    $reviewScope.set('lastTurn')
+    renderPane()
+
+    const trigger = screen.getByRole('button', { name: 'Last turn', expanded: false })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Uncommitted' }))
+
+    expect($reviewScope.get()).toBe('uncommitted')
   })
 })

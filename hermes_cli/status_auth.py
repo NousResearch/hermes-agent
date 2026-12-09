@@ -2,7 +2,7 @@
 Origin helpers (``_row``, ``_first_env_value``, ...) are resolved through the ``hermes_cli.status``
 module object so tests that monkeypatch that module keep working."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 from hermes_cli.auth import AuthError
 from hermes_cli.nous_account import (
@@ -10,6 +10,7 @@ from hermes_cli.nous_account import (
 from hermes_cli.nous_subscription import get_nous_subscription_features
 from tools.tool_backend_helpers import managed_nous_tools_enabled
 from hermes_cli import config
+from hermes_cli.credential_presence import pool_holds_credential_for
 from hermes_time import safe_strftime
 
 
@@ -23,12 +24,12 @@ def _format_iso_timestamp(value) -> str:
     except Exception:
         return value
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return safe_strftime(parsed.astimezone(), "%Y-%m-%d %H:%M:%S %Z")
 
 
 def _qwen_expiry(expires_at_ms) -> str:
-    return datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC).isoformat()
 
 
 def _oauth_block(name: str, status: dict, hint: str, rows) -> None:
@@ -65,7 +66,7 @@ _FILE_REFRESH_ROWS = (
 _OAUTH_BLOCKS = (
     # (row name, auth getter, login hint, detail rows)
     ("OpenAI Codex", "get_codex_auth_status", "hermes model", _FILE_REFRESH_ROWS),
-    ("Qwen OAuth", "get_qwen_auth_status", "qwen auth qwen-oauth", (
+    ("Qwen OAuth", "get_qwen_auth_status", "hermes model", (
         ("Auth file:", "auth_file", None, None),
         ("Access exp:", "expires_at_ms", _qwen_expiry, None),
         ("Error:", "error", None, False))),
@@ -94,12 +95,16 @@ def _render_api_keys(ctx):
     # Anthropic uses the dedicated lookup (it also resolves OAuth tokens).
     for name, env_ref in (*_API_KEYS.items(), ("Anthropic", get_anthropic_key)):
         value = env_ref() if callable(env_ref) else _status._first_env_value(env_ref)
+        pool_env = "ANTHROPIC_API_KEY" if callable(env_ref) else env_ref
+        if not value and pool_holds_credential_for(pool_env):
+            _status._row(name, True, "(auth pool)")
+            continue
         _status._row(name, bool(value), config.redact_key(value))
 
 
 def _render_auth_providers(ctx):
     _status._section("Auth Providers")
-    import hermes_cli.auth as auth
+    from hermes_cli import auth
     try:
         # Read-only display: the refresh-free snapshot, so `hermes status` never performs an OAuth
         # refresh or burns a single-use refresh token.
@@ -182,12 +187,15 @@ def _render_nous_gateway(ctx):
 def _render_apikey_providers(ctx):
     _status._section("API-Key Providers")
     for pname, env_vars in _APIKEY_PROVIDERS.items():
-        configured = bool(_status._first_env_value(env_vars))
+        configured = bool(_status._first_env_value(env_vars)) or pool_holds_credential_for(env_vars)
         _status._row(pname, configured, "configured" if configured else "not configured (run: hermes model)", 16, " ")
 
     # LM Studio reachability: probe only when it is the active provider so users with foreign
     # configs see no noise. Auth rejection vs. a silent empty list is the common support case.
-    if _status._effective_provider_label() == "LM Studio":
+    # Not for a profile a plugin runs elsewhere: the address is in config.yaml, which that backend
+    # writes, and its model is reached from there, not from this host.
+    from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
+    if _status._effective_provider_label() == "LM Studio" and not home_runs_elsewhere(_status.get_hermes_home()):
         from hermes_cli.models_local import probe_lmstudio_models
         model_cfg = ctx.config.get("model")
         base = ((model_cfg.get("base_url") if isinstance(model_cfg, dict) else None)
@@ -202,4 +210,4 @@ def _render_apikey_providers(ctx):
         _status._row("LM Studio", ok, msg, 16, " ")
 
 
-import hermes_cli.status as _status  # noqa: E402  (bottom: hermes_cli.status imports this module)
+import hermes_cli.status as _status

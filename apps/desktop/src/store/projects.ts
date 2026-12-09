@@ -1,6 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
 
+import { setSessionProjectMembershipRemote } from '@/api/sessions'
 import type { NewSessionPlacement } from '@/app/chat/new-session-drag'
 import {
   excludeProjectSessions,
@@ -13,21 +14,34 @@ import type { HermesGitBaseBranch, HermesGitBranch } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { desktopDefaultCwd, isDesktopFsRemoteMode, selectDesktopPaths, writeDesktopFileText } from '@/lib/desktop-fs'
-import { desktopGit } from '@/lib/desktop-git'
+import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
+import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
-import { $gateway, activeGateway, ensureActiveGatewayOpen } from '@/store/gateway'
+import {
+  $gateway,
+  activeGateway,
+  activeGatewayConnectionId,
+  ensureActiveGatewayOpen,
+  isActivePrimary
+} from '@/store/gateway'
+import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
+import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
+  $newChatProfile,
+  $profiles,
   $profileScope,
   ALL_PROFILES,
   normalizeProfileKey,
   requestFreshSession
 } from '@/store/profile'
-import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
   $selectedStoredSessionId,
@@ -55,13 +69,24 @@ import { recordFeatureUse } from './desktop-metrics'
 // membership; these atoms are the renderer's cached view.
 
 export const $projects = atom<ProjectInfo[]>([])
+
+// The atom itself lives in ./project-tree (a leaf); re-exported here so every
+// existing import path keeps working — projects.ts remains its only writer.
+import { $projectTree } from './project-tree'
+export { $projectTree }
+
+let projectTreeConnectionId: null | string = null
+
+/** Captured serving source, including primary-local trees whose rows stay bare. */
+export function getProjectTreeConnectionId(): null | string {
+  return projectTreeConnectionId
+}
 export const $activeProjectId = atom<null | string>(null)
 
 // The authoritative project -> repo -> lane tree (overview), served by
 // `projects.tree`. Lanes carry counts + structure; per-project session rows are
 // fetched lazily on drill-in via `fetchProjectSessions`. This is the single
 // source of project membership — the desktop no longer derives it.
-export const $projectTree = atom<SidebarProjectTree[]>([])
 export const $projectTreeLoading = atom(false)
 // Backend-resolved session -> project owner, the ONE authority the row
 // classifiers (filter, bucket, color, label) and the lane overlay share, so a
@@ -137,19 +162,19 @@ export function goToProject(id: string, options?: { newSession?: boolean }): voi
 
 // The cwd a NEW chat should start in.
 //
-// Priority (first hit wins):
-//   1. Explicit sidebar project scope (drilled into a project / Home bucket)
-//   2. Configured default project dir (detached otherwise — in BOTH local and
-//      remote mode; a bare new chat never inherits the sticky remembered cwd,
-//      #57911 / #84220)
+// A new chat starts in Home (no folder) however the sidebar is scoped; the
+// composer's folder pill (or a project's own "+") is how you pick a project.
+// Only an explicit default-project-dir setting pre-attaches (detached
+// otherwise — in BOTH local and remote mode; a bare new chat never inherits
+// the sticky remembered cwd, #57911 / #84220).
 //
-// The "active project" is just an atom ($projectScope) — so inside a project a
-// new session (cmd-n, the trunk "+") starts at that project's root (its primary
-// repo = the default-branch checkout). Outside one it does NOT inherit the chat
-// you were looking at: after a restart that's the just-resumed session, whose
-// stored cwd is often a home-dir fallback, so every new chat landed there
-// instead of the configured default (#71873, #80213, #77496).
-export function resolveNewSessionCwd(): string {
+// Being scoped into a project (the $projectScope atom) used to root cmd-n and
+// the trunk "+" at that project's root, and the scope is persisted, so after a
+// restart every new chat landed in whichever project was entered last. It no
+// longer does: the focused session's stored cwd is not inherited either — after
+// a restart that's the just-resumed session, whose stored cwd is often a
+// home-dir fallback (#71873, #80213, #77496).
+export function resolveNewSessionCwd(profile?: string): string {
   const scope = $projectScope.get()
 
   // Inside Home, "no folder" is the point: a new chat must stay detached rather
@@ -158,15 +183,11 @@ export function resolveNewSessionCwd(): string {
     return ''
   }
 
-  if (scope !== ALL_PROJECTS) {
-    const cwd = projectRootCwd($projectTree.get().find(node => node.id === scope))
+  // A tile names its profile before $newChatProfile catches up. The folder
+  // belongs to that profile, which on a browser host is its own stored default.
+  const owner = (profile?.trim() || $newChatProfile.get() || $activeGatewayProfile.get()).trim()
 
-    if (cwd) {
-      return cwd
-    }
-  }
-
-  return workspaceCwdForNewSession()
+  return workspaceCwdForNewSession(owner)
 }
 
 // Entering a project moves the live workspace only when main holds a fresh
@@ -283,7 +304,7 @@ export async function followActiveSessionCwd(cwd: string): Promise<void> {
 // Issue a request on whichever gateway is currently active, reconnecting once
 // if the socket dropped. Projects are per-profile, so they intentionally follow
 // the active gateway just like the session list does.
-async function gatewayRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+async function openActiveGateway(): Promise<HermesGateway> {
   let gateway = activeGateway()
 
   if (!gateway || gateway.connectionState !== 'open') {
@@ -294,13 +315,21 @@ async function gatewayRequest<T>(method: string, params: Record<string, unknown>
     throw new Error('Hermes gateway is not connected')
   }
 
-  return gateway.request<T>(method, params)
+  return gateway
+}
+
+async function gatewayRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return (await openActiveGateway()).request<T>(method, params)
+}
+
+function viewingAllProfiles(): boolean {
+  return $profileScope.get() === ALL_PROFILES && $profiles.get().length > 1
 }
 
 export function projectProfile(): null | string {
   const profile = normalizeProfileKey($activeGatewayProfile.get())
 
-  return $profileScope.get() === ALL_PROFILES || profile === ALL_PROFILES ? null : profile
+  return viewingAllProfiles() || profile === ALL_PROFILES ? null : profile
 }
 
 // All profiles filters the sidebar. Writes still belong to the live gateway profile.
@@ -339,37 +368,52 @@ function isRetryableProjectTreeReadError(error: unknown): boolean {
   return message.includes('request timed out') || message.includes('gateway connection closed')
 }
 
-interface ActiveProjectsContext {
+interface ProjectRowOwner {
+  connectionId: null | string
+  // `local` served as an active registry SECONDARY: its bare rows would
+  // resolve to the window primary, so they need the owner tag.
+  stampLocal: boolean
+}
+
+interface ActiveProjectsContext extends ProjectRowOwner {
   gateway: HermesGateway
   profile: string
 }
 
+function projectRowOwner(): ProjectRowOwner {
+  const connectionId = activeGatewayConnectionId()
+
+  return { connectionId, stampLocal: connectionId === 'local' && !isActivePrimary() }
+}
+
 function stillOnProjectsContext(context: ActiveProjectsContext): boolean {
-  return activeGateway() === context.gateway && projectProfile() === context.profile
+  return stillOnWritableProjectOwner(context) && projectProfile() === context.profile
 }
 
 // Writes follow the selected gateway/profile even if the sidebar is showing
 // All profiles. That filter changes the view, not the destination.
-function stillOnWritableProjectOwner(context: ActiveProjectsContext): boolean {
-  return activeGateway() === context.gateway && normalizeProfileKey($activeGatewayProfile.get()) === context.profile
+function stillOnWritableProjectOwner(context: Omit<ActiveProjectsContext, 'stampLocal'>): boolean {
+  return (
+    activeGateway() === context.gateway &&
+    normalizeProfileKey($activeGatewayProfile.get()) === context.profile &&
+    activeGatewayConnectionId() === context.connectionId
+  )
 }
 
 async function activeProjectsContext(profile = projectProfile()): Promise<ActiveProjectsContext> {
+  const { connectionId, stampLocal } = projectRowOwner()
+
   if (!profile || profile === ALL_PROFILES) {
     throw new Error('Projects are unavailable while viewing all profiles')
   }
 
-  let gateway = activeGateway()
+  const gateway = await openActiveGateway()
 
-  if (!gateway || gateway.connectionState !== 'open') {
-    gateway = await ensureActiveGatewayOpen()
-  }
-
-  if (!gateway || !stillOnWritableProjectOwner({ gateway, profile })) {
+  if (!stillOnWritableProjectOwner({ connectionId, gateway, profile })) {
     throw new Error('Active Hermes profile changed while connecting')
   }
 
-  return { gateway, profile }
+  return { connectionId, gateway, profile, stampLocal }
 }
 
 function applyPayload(payload: ProjectsPayload): void {
@@ -415,21 +459,112 @@ interface ProjectTreePayload {
 }
 
 // Expanded previews need the complete existing tree window before the renderer
-// finds its two recency groups. Keep the normal three-row payload unchanged.
+// finds its two recency groups. Keep the normal three-row payload unchanged on
+// legacy gateways; S4-capable gateways page 25 chats at a time per project.
 const projectTreePreviewLimit = () => ($sidebarShowAllSessions.get() ? 2000 : 3)
+export const PROJECT_SESSIONS_PAGE_SIZE = 25
 // The all-profiles fan-out reads one database per profile, so it is allowed the
 // same headroom as the cross-profile session list rather than the interactive
 // default.
 const PROJECT_TREE_REQUEST_TIMEOUT_MS = 60_000
 
+async function gatewaySupportsProjectSessionsPaging(gateway: HermesGateway): Promise<boolean> {
+  await gateway.waitForCapabilities?.()
+
+  return gateway.projectSessionsPaging === true
+}
+
 let projectTreeRefreshGeneration = 0
 
-function applyProjectTreePayload(res: ProjectTreePayload): void {
+// Like REST session-list rows, tree-only rows need their registry owner, stamped
+// at the response boundary rather than derived on click. The canonical stamper
+// owns the rules: a row that already names an owner is never re-owned, and
+// `local` stays bare so the primary keeps the legacy profile door (#94166).
+// The one addition is `local` as a registry secondary (see ProjectRowOwner).
+function stampProjectSessions(sessions: SessionInfo[], owner: ProjectRowOwner): SessionInfo[] {
+  if (owner.connectionId !== 'local') {
+    return stampRowsWithOwningConnection(sessions, owner.connectionId)
+  }
+
+  return owner.stampLocal
+    ? sessions.map(session => (session.connection_id?.trim() ? session : { ...session, connection_id: 'local' }))
+    : sessions
+}
+
+/** Apply a pure tree transform only when `$projectTree` is non-empty and belongs to `owner`'s connection.
+ *  Keeps `projects.ts` the sole writer of `$projectTree` while delta-patch transforms stay in session-delta-patch. */
+export function updateProjectTreeForOwner(
+  owner: { connectionId: null | string; profile: string },
+  transform: (projects: SidebarProjectTree[]) => SidebarProjectTree[]
+): boolean {
+  const current = $projectTree.get()
+
+  if (!current.length) {
+    return false
+  }
+
+  const treeConn = (projectTreeConnectionId ?? '').trim() || null
+  const ownerConn = (owner.connectionId ?? '').trim() || null
+
+  if ((treeConn === 'local' ? null : treeConn) !== (ownerConn === 'local' ? null : ownerConn)) {
+    return false
+  }
+
+  const next = transform(current)
+
+  if (next === current) {
+    return false
+  }
+
+  $projectTree.set(next)
+
+  return true
+}
+
+function tagProjectSessionConnection(project: SidebarProjectTree, owner: ProjectRowOwner): SidebarProjectTree {
+  if (!owner.connectionId || (owner.connectionId === 'local' && !owner.stampLocal)) {
+    return project
+  }
+
+  return {
+    ...project,
+    ...(project.previewSessions ? { previewSessions: stampProjectSessions(project.previewSessions, owner) } : {}),
+    ...(project.shelfSessions ? { shelfSessions: stampProjectSessions(project.shelfSessions, owner) } : {}),
+    repos: project.repos.map(repo => ({
+      ...repo,
+      groups: repo.groups.map(group => ({ ...group, sessions: stampProjectSessions(group.sessions, owner) }))
+    }))
+  }
+}
+
+function applyProjectTreePayload(
+  res: ProjectTreePayload,
+  owner: ProjectRowOwner,
+  refreshStartedAt?: number,
+  scopeProfile?: string
+): void {
   const scoped = new Set(res.scoped_session_ids ?? [])
+  projectTreeConnectionId = owner.connectionId
   // The tree refreshes on every sessions.changed and window focus, and most of
   // those answers are unchanged. Keep unchanged nodes by reference so the
   // entered project doesn't refetch and rebuild on a no-op (#77591).
-  $projectTree.set(replaceEqualDeep($projectTree.get(), res.projects ?? []))
+  $projectTree.set(
+    replaceEqualDeep(
+      $projectTree.get(),
+      (res.projects ?? []).map(project => tagProjectSessionConnection(project, owner))
+    )
+  )
+
+  if (refreshStartedAt !== undefined) {
+    recordDeltaRefreshCommit({
+      connectionId: owner.connectionId,
+      kind: !scopeProfile || scopeProfile === 'all' || scopeProfile === ALL_PROFILES ? 'connection' : 'owner',
+      profile: scopeProfile,
+      startedAt: refreshStartedAt,
+      target: 'projectTree'
+    })
+  }
+
   $activeProjectId.set(res.active_id ?? null)
   const tombstones = $removedSessionIds.get()
 
@@ -455,14 +590,22 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
   }
 
   try {
+    const paged = await gatewaySupportsProjectSessionsPaging(gateway)
+    const pinnedIds = paged ? scopedPinnedIdsForConnection(context.connectionId) : []
+    const requestParams = paged
+      ? projectParams(
+          {
+            per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
+            ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          },
+          profile
+        )
+      : projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
     let res: ProjectTreePayload
+    let fetchStartedAt = nextDeltaFenceTick()
 
     try {
-      res = await gatewayRequestOn<ProjectTreePayload>(
-        gateway,
-        'projects.tree',
-        projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
-      )
+      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     } catch (error) {
       // A remote source switch can leave the first read RPC on a newly-opened
       // socket without a response even though the gateway remains healthy.
@@ -472,18 +615,15 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
         throw error
       }
 
-      res = await gatewayRequestOn<ProjectTreePayload>(
-        gateway,
-        'projects.tree',
-        projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
-      )
+      fetchStartedAt = nextDeltaFenceTick()
+      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     }
 
     if (generation !== projectTreeRefreshGeneration || !stillOnProjectsContext(context)) {
       return
     }
 
-    applyProjectTreePayload(res)
+    applyProjectTreePayload(res, context, fetchStartedAt, profile)
     markProjectsRpcSuccess()
   } catch (err) {
     if (generation === projectTreeRefreshGeneration && stillOnProjectsContext(context)) {
@@ -500,7 +640,7 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
 // sessions + the scoped-session-id set). Best-effort: a failure leaves the
 // cached tree intact so the sidebar doesn't flicker.
 export async function refreshProjectTree(): Promise<void> {
-  if ($profileScope.get() === ALL_PROFILES) {
+  if (viewingAllProfiles()) {
     await refreshProjectTreeAcrossProfiles()
 
     return
@@ -518,10 +658,12 @@ export async function refreshProjectTree(): Promise<void> {
 // the REST fan-out reads every profile's databases directly instead of asking
 // us to hold a backend open per profile just to draw lanes.
 async function refreshProjectTreeAcrossProfiles(): Promise<void> {
+  const owner = projectRowOwner()
   const generation = ++projectTreeRefreshGeneration
   $projectTreeLoading.set(true)
 
   try {
+    const fetchStartedAt = nextDeltaFenceTick()
     const res = await hermesApi<ProjectTreePayload>({
       path: `/api/profiles/projects/tree?preview_limit=${projectTreePreviewLimit()}`,
       timeoutMs: PROJECT_TREE_REQUEST_TIMEOUT_MS
@@ -529,11 +671,15 @@ async function refreshProjectTreeAcrossProfiles(): Promise<void> {
 
     // A profile switch mid-flight leaves this payload describing the wrong
     // scope; the newer refresh owns the tree.
-    if (generation !== projectTreeRefreshGeneration || $profileScope.get() !== ALL_PROFILES) {
+    if (
+      generation !== projectTreeRefreshGeneration ||
+      !viewingAllProfiles() ||
+      activeGatewayConnectionId() !== owner.connectionId
+    ) {
       return
     }
 
-    applyProjectTreePayload(res)
+    applyProjectTreePayload(res, owner, fetchStartedAt, 'all')
     markProjectsRpcSuccess()
   } catch (err) {
     markProjectsRpcFailure(err)
@@ -577,7 +723,11 @@ function dropRemovedProjectSessions(
 // or a drill-in elsewhere, must not silently leave the first row collapsed.
 export async function fetchProjectSessions(
   projectId: string,
-  { supersedable = true }: { supersedable?: boolean } = {}
+  {
+    cursor,
+    limit,
+    supersedable = true
+  }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
 ): Promise<SidebarProjectTree | null> {
   const generation = supersedable ? ++projectSessionsRefreshGeneration : null
   const profile = projectProfile()
@@ -593,18 +743,34 @@ export async function fetchProjectSessions(
 
   try {
     context = await activeProjectsContext()
+    const paged = await gatewaySupportsProjectSessionsPaging(context.gateway)
+    const pinnedIds = paged && !cursor ? scopedPinnedIdsForConnection(context.connectionId) : []
+    const rpcParams = paged
+      ? projectParams(
+          {
+            limit: limit ?? PROJECT_SESSIONS_PAGE_SIZE,
+            project_id: projectId,
+            ...(cursor ? { cursor } : {}),
+            ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          },
+          context.profile
+        )
+      : projectParams({ project_id: projectId }, context.profile)
 
     const res = await gatewayRequestOn<{ project: SidebarProjectTree | null }>(
       context.gateway,
       'projects.project_sessions',
-      projectParams({ project_id: projectId }, context.profile)
+      rpcParams
     )
 
     if ((generation !== null && generation !== projectSessionsRefreshGeneration) || !stillOnProjectsContext(context)) {
       return null
     }
 
-    return dropRemovedProjectSessions(res.project ?? null, removalSnapshot)
+    return dropRemovedProjectSessions(
+      res.project ? tagProjectSessionConnection(res.project, context) : null,
+      removalSnapshot
+    )
   } catch (error) {
     if (
       (generation !== null && generation !== projectSessionsRefreshGeneration) ||
@@ -687,16 +853,31 @@ function renameProjectSessions(
       return repo
     }
 
-    return { ...repo, groups, sessionCount: groups.reduce((n, g) => n + g.sessions.length, 0) }
+    return { ...repo, groups }
   })
 
   const previewSessions = project.previewSessions ? rename(project.previewSessions) : project.previewSessions
+  const shelfSessions = project.shelfSessions ? rename(project.shelfSessions) : project.shelfSessions
 
   if (!changed) {
     return project
   }
 
-  return { ...project, previewSessions, repos, sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0) }
+  return {
+    ...project,
+    previewSessions,
+    repos,
+    ...(project.shelfSessions !== undefined ? { shelfSessions } : {})
+  }
+}
+
+// Rows from another registered machine carry its connection id; this route's own rows are often
+// untagged (stampRowsWithOwningConnection skips local and unpinned reads), so only a foreign tag
+// rules a row out.
+function rowOnConnection(row: Pick<SessionInfo, 'connection_id'>, connectionId: null | string): boolean {
+  const tag = row.connection_id?.trim()
+
+  return !tag || tag === connectionId || (tag === 'local' && !connectionId)
 }
 
 interface WorkspaceMovePayload {
@@ -706,35 +887,98 @@ interface WorkspaceMovePayload {
 }
 
 // Re-home a stored session into another project's root folder — the fix for a
-// chat created in the wrong directory. The backend replaces cwd + git identity
-// (so the tree's grouping follows) and re-anchors any live agent bound to the
-// row; here we mirror the move into the `$sessions` cache so both the flat list
-// and the grouped tree reflect it before the next authoritative refresh.
+// chat created in the wrong directory. Runs `session.workspace.move` first (so
+// a mid-turn `session_busy` refusal aborts cleanly before changing membership),
+// then updates `sessions.project_id` on `project_id`-capable backends.
 export async function moveSessionToProject(
   sessionId: string,
   projectId: string,
   profile?: null | string
 ): Promise<void> {
-  const cwd = projectRootCwd($projectTree.get().find(node => node.id === projectId))
+  const node = $projectTree.get().find(item => item.id === projectId)
+  const cwd = projectRootCwd(node)
 
   if (!cwd) {
     throw new Error(translateNow('sidebar.projects.moveNoFolder'))
   }
 
-  const res = await gatewayRequest<WorkspaceMovePayload>('session.workspace.move', {
+  // The move, the membership write and the cache patch all follow the owner captured here; the
+  // context refuses if the window switched machine or profile while the gateway opened.
+  const { connectionId, gateway, profile: activeProfile } = await activeProjectsContext(writableProjectProfile())
+  const ownerProfile = profile?.trim() || activeProfile
+  const owner = { connectionId, profile: ownerProfile }
+  const isOwnerRow = (s: SessionInfo) => (s.profile || 'default').toLowerCase() === ownerProfile.toLowerCase()
+  const ownerRows = $sessions.get().filter(isOwnerRow)
+  const backendCapable = ownerSupportsProjectMembership(owner, ownerRows)
+
+  // The shared owner refuses a move while a turn runs (its frozen policy would change under it).
+  const res = await gatewayRequestOn<WorkspaceMovePayload>(gateway, 'session.workspace.move', {
     cwd,
     session_key: sessionId,
     ...(profile ? { profile } : {})
+  }).catch((err: unknown) => {
+    throw (err as { data?: { reason?: string } })?.data?.reason === 'session_busy'
+      ? new Error(translateNow('sidebar.projects.moveBusy'))
+      : err
   })
 
   const moved = res.cwd || cwd
-  setSessions(prev =>
-    prev.map(s =>
-      sessionMatchesStoredId(s, sessionId)
-        ? { ...s, cwd: moved, git_branch: res.branch ?? null, git_repo_root: res.git_repo_root ?? null }
-        : s
+  const patchSessionRow = (extra?: { project_id?: string | null }) => {
+    // After a switch, `$sessions` lists another machine's rows; a same-id copy there, or in another
+    // profile on this machine, is not this chat.
+    if (activeGatewayConnectionId() !== owner.connectionId) {
+      return
+    }
+
+    setSessions(prev =>
+      prev.map(s =>
+        isOwnerRow(s) && rowOnConnection(s, owner.connectionId) && sessionMatchesStoredId(s, sessionId)
+          ? {
+              ...s,
+              cwd: moved,
+              git_branch: res.branch ?? null,
+              git_repo_root: res.git_repo_root ?? null,
+              ...extra
+            }
+          : s
+      )
     )
-  )
+  }
+  patchSessionRow()
+
+  if (backendCapable) {
+    const isExplicitProject = Boolean(
+      node ? !node.isAuto && !node.isNoProject : $projects.get().some(project => project.id === projectId)
+    )
+    const membership = isExplicitProject
+      ? ({ project_id: projectId, state: 'assigned' } as const)
+      : ({ state: 'auto' } as const)
+
+    try {
+      // A null id is the window's own route, which the REST helper resolves when it sends: after a
+      // machine switch that is the other machine, so the write cannot follow the move.
+      if (!owner.connectionId && activeGatewayConnectionId() !== owner.connectionId) {
+        throw new Error('Active Hermes connection changed during the move')
+      }
+
+      const updated = await setSessionProjectMembershipRemote(sessionId, membership, {
+        ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
+        profile: ownerProfile
+      })
+      patchSessionRow({
+        project_id: Object.hasOwn(updated, 'project_id')
+          ? (updated.project_id ?? null)
+          : isExplicitProject
+            ? projectId
+            : null
+      })
+    } catch (err) {
+      void refreshProjectTree()
+      const detail = err instanceof Error ? err.message : String(err ?? '')
+      throw new Error(`Moved chat folder, but failed to update project membership: ${detail}`, { cause: err })
+    }
+  }
+
   void refreshProjectTree()
 }
 
@@ -774,63 +1018,163 @@ export function repoDiscoveryPolicySignature(policy: RepoDiscoveryPolicy): strin
 interface RepoScanState {
   completedSignature?: string
   generation: number
+  // Generation of the scan showing progress. Profiles sharing one gateway count
+  // generations independently, so progress lives per profile, not per gateway.
+  progressGeneration?: number
   runningSignature?: string
 }
 
-const repoScanStates = new WeakMap<HermesGateway, RepoScanState>()
-const scanningGatewayGenerations = new WeakMap<HermesGateway, number>()
+const repoScanStates = new WeakMap<HermesGateway, Map<string, RepoScanState>>()
+
+function repoScanStateFor(gateway: HermesGateway, profile: string): RepoScanState {
+  let byProfile = repoScanStates.get(gateway)
+
+  if (!byProfile) {
+    byProfile = new Map()
+    repoScanStates.set(gateway, byProfile)
+  }
+
+  let state = byProfile.get(profile)
+
+  if (!state) {
+    state = { generation: 0 }
+    byProfile.set(profile, state)
+  }
+
+  return state
+}
 
 function syncReposScanning(): void {
   const gateway = activeGateway()
-  $reposScanning.set(Boolean(gateway && scanningGatewayGenerations.has(gateway)))
+  const states = gateway ? repoScanStates.get(gateway)?.values() : undefined
+  $reposScanning.set([...(states ?? [])].some(state => state.progressGeneration !== undefined))
+}
+
+function showRepoScanProgress(state: RepoScanState, generation: number): void {
+  state.progressGeneration = generation
+  syncReposScanning()
+}
+
+function endRepoScanProgress(state: RepoScanState, generation: number | undefined): void {
+  if (state.progressGeneration === generation) {
+    state.progressGeneration = undefined
+  }
+
+  syncReposScanning()
 }
 
 $gateway.subscribe(syncReposScanning)
 
-export async function scanAndRecordRepos(force = false): Promise<void> {
-  if (isDesktopFsRemoteMode()) {
-    // On a remote backend the desktop can't crawl the host filesystem.
-    // Ask the host to scan its own discovery roots (`projects.discover_repos`
-    // with `scan: true` — added in #81723) so repos with zero Hermes
-    // sessions still surface, then refresh the tree so the sidebar picks up
-    // the merged session-derived + scanned list.
-    try {
-      const context = await activeProjectsContext()
+async function scanRemoteReposOnHost(context: ActiveProjectsContext): Promise<boolean> {
+  try {
+    await scanRemoteWorkspaceRepos({ connectionId: context.connectionId, profile: context.profile })
 
-      const discovered = await gatewayRequestOn<{
-        repos?: unknown
-        discovery_policy?: unknown
-      }>(context.gateway, 'projects.discover_repos', projectParams({ scan: true }, context.profile))
-
-      // A resolved response must be the discovery shape. Anything else (an
-      // error/`accepted:false` body, or a backend that ignored `scan` and
-      // returned no repo list) means the scan didn't happen — bail out without
-      // touching the tree so the sidebar keeps its last known list instead of
-      // being blanked back to the silent, unpopulated state of #81723.
-      if (discovered?.repos === undefined) {
-        markProjectsRpcFailure(new Error('projects.discover_repos returned no repo list'))
-
-        return
-      }
-
-      // Remote scan succeeded: refresh the tree so the merged session-derived +
-      // scanned list surfaces. Skip if the user moved on — a stale scan must
-      // not publish into the newly focused profile.
-      if (stillOnProjectsContext(context)) {
-        await refreshProjectTreeOn(context)
-      }
-    } catch (err) {
-      // Surface the failure (stale backend, RPC error, gateway drop) instead
-      // of swallowing it: a silent return is exactly the "sidebar goes quiet"
-      // symptom `scan:true` was meant to fix (#81723). Keep the old list and
-      // let the sidebar show the error/absent state.
-      markProjectsRpcFailure(err)
+    return true
+  } catch (err) {
+    if (!isMissingRestEndpoint(err)) {
+      throw err
     }
+  }
+
+  const discovered = await gatewayRequestOn<{
+    repos?: unknown
+    discovery_policy?: unknown
+  }>(context.gateway, 'projects.discover_repos', projectParams({ scan: true }, context.profile))
+
+  // A resolved response must be the discovery shape. Anything else (an
+  // error/`accepted:false` body, or a backend that ignored `scan` and
+  // returned no repo list) means the scan didn't happen — bail out without
+  // touching the tree so the sidebar keeps its last known list instead of
+  // being blanked back to the silent, unpopulated state of #81723.
+  if (discovered?.repos === undefined) {
+    markProjectsRpcFailure(new Error('projects.discover_repos returned no repo list'))
+
+    return false
+  }
+
+  return true
+}
+
+interface RepoScanJob {
+  // Dedupe key: a non-forced call skips a scan already completed or running with it.
+  signature: string
+  showsProgress: boolean
+  // Scan and record. False means nothing was recorded, so the tree keeps its list.
+  scan: (isCurrent: () => boolean) => Promise<boolean>
+  refresh: () => Promise<void>
+  onError?: (err: unknown) => void
+}
+
+// The one scan lifecycle for local and host-side discovery: dedupe, supersede by
+// generation, progress, and a refresh only while the scan's profile is still
+// focused (a stale scan must not publish into a newly focused profile).
+async function runRepoScan(context: ActiveProjectsContext, force: boolean, job: RepoScanJob): Promise<void> {
+  const state = repoScanStateFor(context.gateway, context.profile)
+
+  if (!force && (state.completedSignature === job.signature || state.runningSignature === job.signature)) {
+    return
+  }
+
+  const generation = ++state.generation
+  const isCurrent = () => state.generation === generation
+  state.runningSignature = job.signature
+
+  if (job.showsProgress) {
+    showRepoScanProgress(state, generation)
+  }
+
+  try {
+    if (!(await job.scan(isCurrent)) || !isCurrent()) {
+      return
+    }
+
+    state.completedSignature = job.signature
+
+    if (stillOnProjectsContext(context)) {
+      await job.refresh()
+    }
+  } catch (err) {
+    if (isCurrent()) {
+      state.completedSignature = undefined
+    }
+
+    job.onError?.(err)
+  } finally {
+    if (isCurrent()) {
+      state.runningSignature = undefined
+    }
+
+    endRepoScanProgress(state, generation)
+  }
+}
+
+async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
+  // On a remote/browser backend the client can't crawl the host filesystem.
+  // Ask the host to scan `desktop.repo_scan_roots` via `GET /api/chat/workspaces?scan=1`
+  // (falling back to `projects.discover_repos` `{ scan: true }` on older gateways),
+  // then refresh the tree so scanned + session-derived + explicit repos all surface.
+  let context: ActiveProjectsContext
+
+  try {
+    context = await activeProjectsContext()
+  } catch (err) {
+    markProjectsRpcFailure(err)
 
     return
   }
 
+  await runRepoScan(context, force, {
+    signature: 'remote',
+    showsProgress: true,
+    scan: () => scanRemoteReposOnHost(context),
+    refresh: () => refreshProjectTreeOn(context),
+    onError: markProjectsRpcFailure
+  })
+}
+
+async function scanAndRecordLocalRepos(force: boolean): Promise<void> {
   let context: ActiveProjectsContext
+  let policy: RepoDiscoveryPolicy
 
   try {
     context = await activeProjectsContext()
@@ -844,38 +1188,22 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
     return
   }
 
-  const state = repoScanStates.get(context.gateway) ?? { generation: 0 }
-  repoScanStates.set(context.gateway, state)
-  let generation: number | undefined
-
   try {
-    const policy = repoDiscoveryPolicyFromConfig(await getHermesConfig(context.profile))
-    const signature = repoDiscoveryPolicySignature(policy)
+    policy = repoDiscoveryPolicyFromConfig(await getHermesConfig(context.profile))
+  } catch {
+    return
+  }
 
-    if (!force && (state.completedSignature === signature || state.runningSignature === signature)) {
-      return
-    }
+  await runRepoScan(context, force, {
+    signature: repoDiscoveryPolicySignature(policy),
+    showsProgress: policy.enabled,
+    scan: async isCurrent => {
+      const repos = policy.enabled
+        ? await scan(policy.roots, { enabled: true, excludePaths: policy.exclude_paths })
+        : []
 
-    generation = ++state.generation
-    state.runningSignature = signature
-
-    if (!policy.enabled) {
-      await gatewayRequestOn(
-        context.gateway,
-        'projects.record_repos',
-        projectParams({ discovery_policy: policy, repos: [] }, context.profile)
-      )
-    } else {
-      scanningGatewayGenerations.set(context.gateway, generation)
-      syncReposScanning()
-
-      const repos = await scan(policy.roots, {
-        enabled: true,
-        excludePaths: policy.exclude_paths
-      })
-
-      if (state.generation !== generation) {
-        return
+      if (!isCurrent()) {
+        return false
       }
 
       await gatewayRequestOn(
@@ -883,32 +1211,16 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
         'projects.record_repos',
         projectParams({ discovery_policy: policy, repos }, context.profile)
       )
-    }
 
-    if (state.generation !== generation) {
-      return
-    }
+      return true
+    },
+    // Re-derives the focused context, which runRepoScan has just matched to this scan's.
+    refresh: refreshProjectTree
+  })
+}
 
-    state.completedSignature = signature
-
-    // Completion refresh only when the focused profile still matches the one
-    // the scan was captured under. refreshProjectTree() re-derives the current
-    // context, so skipping on mismatch keeps a stale scan from publishing into
-    // the newly focused profile.
-    if (stillOnProjectsContext(context)) {
-      await refreshProjectTree()
-    }
-  } catch {
-    state.completedSignature = undefined
-  } finally {
-    state.runningSignature = undefined
-
-    if (scanningGatewayGenerations.get(context.gateway) === generation) {
-      scanningGatewayGenerations.delete(context.gateway)
-    }
-
-    syncReposScanning()
-  }
+export async function scanAndRecordRepos(force = false): Promise<void> {
+  await (isDesktopFsRemoteMode() ? scanAndRecordRemoteRepos(force) : scanAndRecordLocalRepos(force))
 }
 
 export interface CreateProjectInput {
@@ -975,15 +1287,18 @@ interface ProjectsSnapshot {
   projects: ProjectInfo[]
   tree: SidebarProjectTree[]
   active: null | string
+  connectionId: null | string
 }
 
 const snapshotProjects = (): ProjectsSnapshot => ({
   projects: $projects.get(),
   tree: $projectTree.get(),
-  active: $activeProjectId.get()
+  active: $activeProjectId.get(),
+  connectionId: projectTreeConnectionId
 })
 
-const restoreProjects = ({ projects, tree, active }: ProjectsSnapshot): void => {
+const restoreProjects = ({ projects, tree, active, connectionId }: ProjectsSnapshot): void => {
+  projectTreeConnectionId = connectionId
   $projects.set(projects)
   $projectTree.set(tree)
   $activeProjectId.set(active)
@@ -1172,9 +1487,18 @@ export async function updateProject(
 // Returns true when an adoption happened, so an incremental picker can close
 // (the node's id changes on adopt, and a second stale write would double-create).
 export async function setProjectAppearance(
-  project: Pick<SidebarProjectTree, 'color' | 'icon' | 'id' | 'isAuto' | 'label' | 'path'>,
+  project: Pick<SidebarProjectTree, 'color' | 'connectionId' | 'icon' | 'id' | 'isAuto' | 'label' | 'path' | 'profile'>,
   patch: { color?: null | string; icon?: null | string }
 ): Promise<boolean> {
+  // Another gateway's project: its look is that gateway's record, never one on this window's.
+  if (project.connectionId && project.path) {
+    const route = { connectionId: project.connectionId, profile: project.profile || 'default' }
+
+    await setGatewayProjectAppearance(route, project.path, patch)
+
+    return false
+  }
+
   if (!project.isAuto) {
     await updateProject(project.id, patch)
 
@@ -1365,14 +1689,18 @@ export function refreshWorktrees(): void {
   bumpWorktrees()
 }
 
+// A repo another gateway owns is on that machine: its git, never this window's.
+const gitFor = (owner?: GitOwnerRoute) => (owner ? desktopGitFor(owner) : desktopGit())
+
 // Spin up a fresh worktree the lightest way (`git worktree add -b`) under the
 // repo, returning where Hermes should start working. Git is the source of
 // truth; the caller starts a session in the returned path.
 export async function startWorkInRepo(
   repoPath: string,
-  options?: { name?: string; branch?: string; base?: string; existingBranch?: string }
+  options?: { name?: string; branch?: string; base?: string; existingBranch?: string },
+  owner?: GitOwnerRoute
 ): Promise<null | { path: string; branch: string }> {
-  const git = desktopGit()
+  const git = gitFor(owner)
 
   if (!git || !repoPath) {
     return null
@@ -1387,7 +1715,7 @@ export async function startWorkInRepo(
     // backend's /api/git mirror, and an older backend may predate it. The raw
     // failure ("Expected JSON … but got HTML" / a bare 404) reads like a git
     // error — name the real remedy instead of degrading silently.
-    if (isDesktopFsRemoteMode() && isMissingRestEndpoint(err)) {
+    if ((owner || isDesktopFsRemoteMode()) && isMissingRestEndpoint(err)) {
       throw new Error(translateNow('sidebar.projects.worktreeStaleBackend'))
     }
 
@@ -1405,8 +1733,8 @@ export async function startWorkInRepo(
 // by hand first.
 // Empty on a non-repo. On a remote gateway the list comes from the backend's
 // /api/git/branches mirror, so it acts on the repo where sessions actually run.
-export async function listRepoBranches(repoPath: string): Promise<HermesGitBranch[]> {
-  const git = desktopGit()
+export async function listRepoBranches(repoPath: string, owner?: GitOwnerRoute): Promise<HermesGitBranch[]> {
+  const git = gitFor(owner)
 
   if (!git?.branchList || !repoPath) {
     return []
@@ -1419,8 +1747,8 @@ export async function listRepoBranches(repoPath: string): Promise<HermesGitBranc
 // new-worktree dialog. The remote default (origin/HEAD) is flagged so the
 // UI can preselect it. Empty on a non-repo; remote gateways serve it from the
 // backend's /api/git/base-branches mirror.
-export async function listBaseBranches(repoPath: string): Promise<HermesGitBaseBranch[]> {
-  const git = desktopGit()
+export async function listBaseBranches(repoPath: string, owner?: GitOwnerRoute): Promise<HermesGitBaseBranch[]> {
+  const git = gitFor(owner)
 
   if (!git?.baseBranchList || !repoPath) {
     return []
@@ -1429,8 +1757,8 @@ export async function listBaseBranches(repoPath: string): Promise<HermesGitBaseB
   return git.baseBranchList(repoPath)
 }
 
-export async function switchBranchInRepo(repoPath: string, branch: string): Promise<void> {
-  const git = desktopGit()
+export async function switchBranchInRepo(repoPath: string, branch: string, owner?: GitOwnerRoute): Promise<void> {
+  const git = gitFor(owner)
 
   if (!git || !repoPath || !branch.trim()) {
     return
@@ -1450,7 +1778,10 @@ export interface StartWorkSessionRequest {
   draft?: string
   /** Stack the fresh session as a tab when main already holds a chat (palette/⌘O opens-from-nowhere). */
   openTab?: boolean
-  path: string
+  /** The gateway the worktree was made on, when it is not the window's: the session starts there. */
+  owner?: GitOwnerRoute
+  /** `null` = Home: a session with no folder. */
+  path: null | string
   token: number
 }
 
@@ -1492,6 +1823,8 @@ export interface WorktreeDialogState {
   repoPath: string
   /** The base branch selected in a "branch off from X" menu. */
   base?: string
+  /** The gateway owning `repoPath` when it is another gateway's project: git runs there. */
+  owner?: GitOwnerRoute
 }
 
 export const $worktreeDialog = atom<null | WorktreeDialogState>(null)
@@ -1502,7 +1835,11 @@ export function closeWorktreeDialog(): void {
 
 let startWorkToken = 0
 
-export function requestStartWorkSession(path: string, draft?: string, options?: { openTab?: boolean }): void {
+export function requestStartWorkSession(
+  path: string,
+  draft?: string,
+  options?: { openTab?: boolean; owner?: GitOwnerRoute }
+): void {
   const target = path.trim()
 
   if (!target) {
@@ -1513,17 +1850,25 @@ export function requestStartWorkSession(path: string, draft?: string, options?: 
   $startWorkSessionRequest.set({
     draft: draft?.trim() || undefined,
     openTab: options?.openTab || undefined,
+    owner: options?.owner,
     path: target,
     token: startWorkToken
   })
 }
 
+/** Start a fresh session in Home (no folder / cwd), the same path as the sidebar Home row's "+". */
+export function requestStartHomeSession(options?: { openTab?: boolean }): void {
+  startWorkToken += 1
+  $startWorkSessionRequest.set({ openTab: options?.openTab || undefined, path: null, token: startWorkToken })
+}
+
 export async function removeWorktreePath(
   repoPath: string,
   worktreePath: string,
-  options?: { force?: boolean }
+  options?: { force?: boolean },
+  owner?: GitOwnerRoute
 ): Promise<void> {
-  const git = desktopGit()
+  const git = gitFor(owner)
 
   if (!git) {
     return
@@ -1549,9 +1894,10 @@ export async function copyPath(path: null | string): Promise<void> {
   }
 }
 
-// Pick a project folder via the remote-aware picker: a remote gateway browses
-// the backend filesystem (seeded at its default cwd) where sessions run; local
-// mode opens the native dialog. Returns the absolute path, or null if cancelled.
+// Pick one project folder via the remote-aware picker: a remote gateway
+// browses the backend filesystem (seeded at its default cwd) where sessions
+// run; local mode opens the native dialog. Returns the absolute path, or null
+// if cancelled.
 export async function pickProjectFolder(): Promise<null | string> {
   const [dir] = await selectDesktopPaths({
     defaultPath: (await desktopDefaultCwd())?.cwd,
@@ -1560,6 +1906,36 @@ export async function pickProjectFolder(): Promise<null | string> {
   })
 
   return dir || null
+}
+
+// Multi-select variant for the project dialog: one pick can carry several
+// folders (#68741), matching what the native dialog's multiSelections allows.
+export async function pickProjectFolders(): Promise<string[]> {
+  return selectDesktopPaths({
+    defaultPath: (await desktopDefaultCwd())?.cwd,
+    directories: true,
+    multiple: true
+  })
+}
+
+// Add every picked folder to an existing project in one action. Folders the
+// project already has — or repeats within the pick itself — are skipped, so
+// a multi-select never writes duplicate rows (#68741).
+export async function addProjectFolders(id: string, paths: string[]): Promise<void> {
+  const existing = new Set(
+    $projects
+      .get()
+      .find(proj => proj.id === id)
+      ?.folders?.map(folder => folder.path) ?? []
+  )
+
+  for (const path of new Set(paths.map(path => path.trim()).filter(Boolean))) {
+    if (existing.has(path)) {
+      continue
+    }
+
+    await addProjectFolder(id, path)
+  }
 }
 
 // ⌘O / palette "Open folder…": open a folder AS a project, upserting. A folder

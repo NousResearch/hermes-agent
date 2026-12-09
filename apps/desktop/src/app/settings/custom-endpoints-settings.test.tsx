@@ -15,6 +15,7 @@ const triggerHaptic = vi.fn()
 
 vi.mock('@/store/profile', () => ({
   $activeGatewayProfile: atom('default'),
+  $profileColors: atom({}),
   $profiles: atom([]),
   refreshProfiles: async () => {},
   normalizeProfileKey: (p: string | null) => p || 'default',
@@ -197,6 +198,47 @@ describe('CustomEndpointsSettings', () => {
       expect.objectContaining({ name: 'Studio gateway' }),
       'content-studio'
     )
+  })
+
+  it('Saving a cleared Context field tells the backend to drop the stored override (HADESK-485)', async () => {
+    getCustomEndpoints.mockResolvedValue({
+      ...savedResponse,
+      endpoints: [{ ...savedResponse.endpoints[0], context_length: 131072 }]
+    })
+    saveCustomEndpoint.mockResolvedValue(savedResponse)
+
+    render(<CustomEndpointsSettings />)
+
+    fireEvent.click(await screen.findByText('Profile A'))
+    const context = screen.getByPlaceholderText<HTMLInputElement>('Auto')
+    expect(context.value).toBe('131072')
+    fireEvent.change(context, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    // Omitting the key means "unchanged" on the wire, which left the old pin on disk.
+    expect(saveCustomEndpoint).toHaveBeenCalledWith(
+      expect.objectContaining({ context_length: 0, id: 'profile-a-endpoint' }),
+      'default'
+    )
+  })
+
+  it('an unrelated save leaves a stored Context untouched', async () => {
+    getCustomEndpoints.mockResolvedValue({
+      ...savedResponse,
+      endpoints: [{ ...savedResponse.endpoints[0], context_length: 65536 }]
+    })
+    saveCustomEndpoint.mockResolvedValue(savedResponse)
+
+    render(<CustomEndpointsSettings />)
+
+    fireEvent.click(await screen.findByText('Profile A'))
+    fireEvent.change(screen.getByDisplayValue('Profile A'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(saveCustomEndpoint).toHaveBeenCalled())
+    const [payload] = saveCustomEndpoint.mock.calls[0]
+    expect(payload).toMatchObject({ name: 'Renamed' })
+    expect(payload).not.toHaveProperty('context_length', expect.anything())
   })
 
   it('hydrates the API mode from a saved endpoint', async () => {

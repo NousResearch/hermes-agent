@@ -14,8 +14,9 @@
  * renderer groups bubbles (live vs hydrated grouping legitimately differs).
  *
  * Final-state checks converge with a deadline (hydration is asynchronous);
- * transient duplicates are caught separately by an in-page MutationObserver
- * sampler that is never allowed to see a marker twice.
+ * transient faults are caught separately by an in-page MutationObserver
+ * sampler that is never allowed to see a marker twice, a reply above its own
+ * prompt, or two messages swap places between frames.
  */
 
 import { expect, type Page } from '@playwright/test'
@@ -26,6 +27,9 @@ import type { RecordedCompletion, ScriptedProvider } from './provider'
 
 export const ANY_MARKER_RE = /\b[UAR]\d+i?-[a-z0-9]{3,}\b/g
 const FIRST_MARKER_RE = /\b[UAR]\d+i?-[a-z0-9]{3,}\b/
+// Portal branch fork divider (`Branched from <parent title>`) legitimately quotes
+// the parent chat's auto-derived title (which can be its first user prompt marker).
+const FORK_MARKER_SLOT = 'branch-fork-marker'
 
 const norm = (text: string) => text.replace(/\s+/g, ' ').trim()
 
@@ -54,75 +58,176 @@ export function userMarkerFor(marker: string): string {
   return marker.replace(/^[AR](\d+)i?-/, 'U$1-')
 }
 
-// ─── Transient-duplicate sampler ────────────────────────────────────────
+// ─── Transient duplicate / order sampler ────────────────────────────────
 
 /** Idempotent; re-run after every reload (the observer dies with the document). */
 export async function installDuplicateSampler(page: Page): Promise<void> {
-  await page.evaluate(source => {
-    const w = window as any
+  await page.evaluate(
+    ({ forkMarkerSlot, source }) => {
+      const w = window as any
 
-    if (w.__coreSampler) {
-      return
-    }
+      if (w.__coreSampler) {
+        return
+      }
 
-    const re = new RegExp(source, 'g')
-    w.__coreSampler = { samples: 0, violations: [] as { marker: string; count: number; text: string }[] }
-    let scheduled = false
+      const re = new RegExp(source, 'g')
+      const forkMarkerSelector = `[data-slot="${forkMarkerSlot}"]`
+      w.__coreSampler = {
+        samples: 0,
+        violations: [] as { marker: string; count: number; text: string }[],
+        order: [] as { detail: string; text: string }[]
+      }
+      // "x|y": x has been seen above y. A later frame with y above x is a flip.
+      const above = new Set<string>()
+      let scheduled = false
+      // The last few bubble layouts (newest bubbles: id = markers), so a red
+      // says which rows drew the copy and what the view showed just before.
+      const timeline: { at: number; route: string; layout: string[] }[] = []
+      let lastLayout = ''
 
-    const sample = () => {
-      scheduled = false
-      const viewports = [...document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]
+      const seen = (text: string) => {
+        const flat = text.replace(/\s+/g, ' ')
 
-      for (const viewport of viewports) {
-        if (viewport.getClientRects().length === 0) {
-          continue
+        return flat.length > 600 ? `${flat.slice(0, 150)} … ${flat.slice(-450)}` : flat
+      }
+
+      const transcriptText = (el: HTMLElement): string => {
+        if (el.getAttribute('data-slot') === forkMarkerSlot) {
+          return ''
         }
 
-        const text = viewport.innerText
-        w.__coreSampler.samples++
-        const counts = new Map<string, number>()
-
-        for (const match of text.match(re) ?? []) {
-          counts.set(match, (counts.get(match) ?? 0) + 1)
+        if (!el.querySelector(forkMarkerSelector)) {
+          return el.innerText
         }
 
-        for (const [marker, count] of counts) {
-          if (count > 1 && w.__coreSampler.violations.length < 20) {
-            // Where the copies live: one bubble with doubled text vs two bubbles.
-            const bubbles = (
-              [
-                ...viewport.querySelectorAll(
-                  '[data-slot="aui_user-message-root"], [data-slot="aui_assistant-message-root"]'
-                )
-              ] as HTMLElement[]
+        if (window.getComputedStyle(el).display === 'none') {
+          return ''
+        }
+
+        return [...el.childNodes]
+          .map(child =>
+            child.nodeType === window.Node.TEXT_NODE
+              ? (child.textContent ?? '')
+              : child instanceof window.HTMLElement
+                ? transcriptText(child)
+                : ''
+          )
+          .filter(Boolean)
+          .join('\n')
+      }
+
+      const recordLayout = (viewport: HTMLElement) => {
+        const layout = (
+          [
+            ...viewport.querySelectorAll(
+              '[data-slot="aui_user-message-root"], [data-slot="aui_assistant-message-root"]'
             )
-              .filter(el => el.innerText.includes(marker))
-              .map(el => `${el.getAttribute('data-slot')}#${el.getAttribute('data-message-id') ?? el.id ?? ''}`)
+          ] as HTMLElement[]
+        )
+          .slice(-6)
+          .map(
+            el => `${el.getAttribute('data-message-id') ?? '?'}=${[...new Set(el.innerText.match(re) ?? [])].join('+')}`
+          )
 
-            w.__coreSampler.violations.push({
-              marker,
-              count,
-              at: Math.round(performance.now()),
-              route: location.hash,
-              bubbles,
-              text: text.replace(/\s+/g, ' ').slice(0, 600)
-            })
+        const key = `${window.location.hash}|${layout.join('|')}`
+
+        if (key !== lastLayout) {
+          lastLayout = key
+          timeline.push({ at: Math.round(performance.now()), route: window.location.hash, layout })
+          timeline.splice(0, Math.max(0, timeline.length - 8))
+        }
+      }
+
+      const orderViolation = (detail: string, text: string) => {
+        if (w.__coreSampler.order.length < 20) {
+          w.__coreSampler.order.push({
+            detail,
+            at: Math.round(performance.now()),
+            route: window.location.hash,
+            text: seen(text),
+            ...(w.__coreSampler.order.length === 0 ? { timeline: [...timeline] } : {})
+          })
+        }
+      }
+
+      const sample = () => {
+        scheduled = false
+        const viewports = [...window.document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]
+
+        for (const viewport of viewports) {
+          if (viewport.getClientRects().length === 0) {
+            continue
+          }
+
+          const text = transcriptText(viewport)
+          w.__coreSampler.samples++
+          recordLayout(viewport)
+          const counts = new Map<string, number>()
+
+          for (const match of text.match(re) ?? []) {
+            counts.set(match, (counts.get(match) ?? 0) + 1)
+          }
+
+          // Message order, top to bottom by first appearance. Reasoning is left
+          // out: live and history place the thinking block differently.
+          const sequence = [...counts.keys()].filter(marker => !marker.startsWith('R'))
+
+          sequence.forEach((marker, index) => {
+            const prompt = marker.replace(/^A(\d+)i?-/, 'U$1-')
+
+            if (prompt !== marker && sequence.indexOf(prompt) > index) {
+              orderViolation(`reply ${marker} rendered above its prompt ${prompt}`, text)
+            }
+
+            for (const later of sequence.slice(index + 1)) {
+              if (above.has(`${later}|${marker}`)) {
+                orderViolation(`${marker} moved above ${later}`, text)
+              }
+
+              above.add(`${marker}|${later}`)
+            }
+          })
+
+          for (const [marker, count] of counts) {
+            if (count > 1 && w.__coreSampler.violations.length < 20) {
+              // Where the copies live: one bubble with doubled text vs two bubbles.
+              const bubbles = (
+                [
+                  ...viewport.querySelectorAll(
+                    '[data-slot="aui_user-message-root"], [data-slot="aui_assistant-message-root"]'
+                  )
+                ] as HTMLElement[]
+              )
+                .filter(el => el.innerText.includes(marker))
+                .map(el => `${el.getAttribute('data-slot')}#${el.getAttribute('data-message-id') ?? el.id ?? ''}`)
+
+              w.__coreSampler.violations.push({
+                marker,
+                count,
+                at: Math.round(performance.now()),
+                route: window.location.hash,
+                bubbles,
+                text: seen(text),
+                ...(w.__coreSampler.violations.length === 0 ? { timeline: [...timeline] } : {})
+              })
+            }
           }
         }
       }
-    }
 
-    new MutationObserver(() => {
-      if (!scheduled) {
-        scheduled = true
-        requestAnimationFrame(sample)
-      }
-    }).observe(document.body, { childList: true, subtree: true, characterData: true })
-  }, ANY_MARKER_RE.source)
+      new MutationObserver(() => {
+        if (!scheduled) {
+          scheduled = true
+          requestAnimationFrame(sample)
+        }
+      }).observe(window.document.body, { childList: true, subtree: true, characterData: true })
+    },
+    { forkMarkerSlot: FORK_MARKER_SLOT, source: ANY_MARKER_RE.source }
+  )
 }
 
-async function samplerViolations(page: Page): Promise<{ samples: number; violations: any[] }> {
-  return page.evaluate(() => (window as any).__coreSampler ?? { samples: 0, violations: [] })
+async function samplerViolations(page: Page): Promise<{ order: any[]; samples: number; violations: any[] }> {
+  return page.evaluate(() => (window as any).__coreSampler ?? { order: [], samples: 0, violations: [] })
 }
 
 // ─── Rendered view ──────────────────────────────────────────────────────
@@ -132,9 +237,32 @@ interface RenderedView {
   userBubbles: string[]
 }
 
+/**
+ * A settled turn folds its work (thoughts, calls and the narration between them) into one
+ * "Worked for" line (532a8133ae01); the folded rows are still the turn's transcript, so open
+ * every fold before reading. A duplicate stays a duplicate when its fold is open.
+ */
+export async function openWorkFolds(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const closed = window.document.querySelectorAll<HTMLElement>(
+      '[data-slot="aui_thread-viewport"] [data-slot="aui_turn-work-summary"] [aria-expanded="false"]'
+    )
+
+    for (const toggle of closed) {
+      toggle.click()
+    }
+
+    // Let the opened rows commit before the caller reads the transcript.
+    if (closed.length) {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }
+  })
+}
+
 async function renderedView(page: Page): Promise<RenderedView> {
-  return page.evaluate(() => {
-    const viewport = ([...document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
+  return page.evaluate(forkMarkerSlot => {
+    const forkMarkerSelector = `[data-slot="${forkMarkerSlot}"]`
+    const viewport = ([...window.document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
       el => el.getClientRects().length > 0
     )
 
@@ -142,13 +270,38 @@ async function renderedView(page: Page): Promise<RenderedView> {
       return { text: '', userBubbles: [] }
     }
 
+    const transcriptText = (el: HTMLElement): string => {
+      if (el.getAttribute('data-slot') === forkMarkerSlot) {
+        return ''
+      }
+
+      if (!el.querySelector(forkMarkerSelector)) {
+        return el.innerText
+      }
+
+      if (window.getComputedStyle(el).display === 'none') {
+        return ''
+      }
+
+      return [...el.childNodes]
+        .map(child =>
+          child.nodeType === window.Node.TEXT_NODE
+            ? (child.textContent ?? '')
+            : child instanceof window.HTMLElement
+              ? transcriptText(child)
+              : ''
+        )
+        .filter(Boolean)
+        .join('\n')
+    }
+
     return {
-      text: viewport.innerText.replace(/\s+/g, ' '),
+      text: transcriptText(viewport).replace(/\s+/g, ' '),
       userBubbles: ([...viewport.querySelectorAll('[data-slot="aui_user-message-root"]')] as HTMLElement[]).map(el =>
         el.innerText.replace(/\s+/g, ' ').trim()
       )
     }
-  })
+  }, FORK_MARKER_SLOT)
 }
 
 // ─── Wire check ─────────────────────────────────────────────────────────
@@ -341,6 +494,29 @@ function wireViolations(
 
 // ─── The oracle ─────────────────────────────────────────────────────────
 
+// A steer that lands at a tool boundary is stored as its own user row, wrapped
+// for the model in the out-of-band marker (agent/prompt_builder.py); the user
+// sees only their words.
+const STEER_RE = /\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]/
+
+function unwrapSteer(content: string): string {
+  return STEER_RE.exec(content)?.[1] ?? content
+}
+
+// Rows the backend writes itself (hydration.ts NOTICE_DISPLAY_KINDS, plus
+// hidden scaffolding): drawn as a notice or not at all, never as a message.
+const NOTICE_KINDS = new Set([
+  'model_switch',
+  'async_delegation_complete',
+  'process_complete',
+  'auto_continue',
+  'personality_switch',
+  'failed_turn',
+  'hidden'
+])
+
+const isNotice = (m: PersistedMessage) => m.displayKind !== undefined && NOTICE_KINDS.has(m.displayKind)
+
 export interface OracleTarget {
   /** Stored session id (the route id). */
   sessionId: string
@@ -353,7 +529,11 @@ export interface OracleTarget {
 
 function transcriptViolations(persisted: PersistedMessage[], view: RenderedView, target: OracleTarget): string[] {
   const problems: string[] = []
-  const rows = persisted.filter(m => (m.role === 'user' || m.role === 'assistant') && norm(m.content))
+
+  const rows = persisted
+    .filter(m => (m.role === 'user' || m.role === 'assistant') && !isNotice(m) && norm(m.content))
+    .map(m => (m.role === 'user' ? { ...m, content: unwrapSteer(m.content) } : m))
+
   const persistedMarkers = new Set<string>()
 
   for (const marker of target.expectUserMarkers) {
@@ -455,6 +635,7 @@ export async function assertTranscriptOracle(
     .poll(
       async () => {
         const persisted = await persistedTranscript(page, target.sessionId, target.profile)
+        await openWorkFolds(page)
         const view = await renderedView(page)
         last = { problems: transcriptViolations(persisted, view, target), persisted, view }
 
@@ -475,4 +656,5 @@ export async function assertTranscriptOracle(
   expect(transient.violations, `transient duplicate render during [${label}] (${transient.samples} samples)`).toEqual(
     []
   )
+  expect(transient.order, `transient misordered render during [${label}] (${transient.samples} samples)`).toEqual([])
 }

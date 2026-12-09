@@ -6,7 +6,7 @@ from __future__ import annotations
 import threading
 import time
 
-from agent.agent_runtime_helpers import _INTERRUPTED_PLACEHOLDER
+from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED
 from agent.turn_api_call import handle_api_interrupt
 from agent.turn_retry_state import TurnRetryState
@@ -50,6 +50,7 @@ def test_repetition_dominated_partial_is_not_kept_as_the_interrupted_row():
     assert messages[-1]["content"] == ""
     assert messages[-1]["display_kind"] == "hidden"
     assert messages[-1]["api_content"] == _INTERRUPTED_PLACEHOLDER
+    assert messages[-1]["finish_reason"] == "interrupted"
     assert verdict.final_response == REPETITION_LOOP_INTERRUPTED
     assert "I. I. I." not in verdict.final_response
 
@@ -73,4 +74,5 @@ def test_ordinary_partial_is_kept_as_the_interrupted_row():
 
     assert (messages[-1]["role"], messages[-1]["content"]) == ("assistant", "Visible draft.")
     assert messages[-1]["display_metadata"] == {"interrupted": True}
+    assert messages[-1]["finish_reason"] == "interrupted"
     assert verdict.final_response == "Visible draft."

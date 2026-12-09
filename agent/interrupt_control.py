@@ -9,8 +9,8 @@ import threading
 from typing import Optional
 
 from agent.interrupt_compat import request_hard_interrupt
-from tools.interrupt import request_yield as _request_yield
-from tools.interrupt import set_interrupt as _set_interrupt
+from tools.context import request_yield as _request_yield
+from tools.context import set_interrupt as _set_interrupt
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -22,6 +22,8 @@ _REASON_HARD_STOP = "explicit stop requested"
 _REASON_NEW_MESSAGE = "user sent a new message"
 _REASON_USER_INTERRUPT = "user interrupt"
 USER_INTERRUPT_REASONS = frozenset({_REASON_HARD_STOP, _REASON_NEW_MESSAGE, _REASON_USER_INTERRUPT})
+# ``tool_reason`` the gateway's restart/shutdown stop passes (gateway.run._INTERRUPT_TOOL_REASON_GATEWAY_SHUTDOWN).
+_REASON_GATEWAY_SHUTDOWN = "gateway shutdown"
 
 
 def interrupt_issuer(agent) -> Optional[str]:
@@ -30,6 +32,47 @@ def interrupt_issuer(agent) -> Optional[str]:
     if not reason or reason in USER_INTERRUPT_REASONS:
         return None
     return str(reason).strip().replace(" ", "_")
+
+
+def is_user_stop(agent) -> bool:
+    """True when the pending interrupt is the user's own Stop: a hard cancel with no system issuer.
+    An incoming message (soft) and system producers (watchdogs, timeouts, shutdown, a lost lease)
+    are not a Stop, so they never drop an acknowledged steer."""
+    hard = getattr(agent, "_hard_interrupt_requested", None)
+    is_set = getattr(hard, "is_set", None)
+    return (
+        callable(is_set) and bool(is_set())
+        and getattr(agent, "_tool_interrupt_reason", None) == _REASON_HARD_STOP
+    )
+
+
+def settle_turn_end_steer(agent) -> Optional[str]:
+    """Clear the interrupt at a turn's end and return the leftover steer to hand back, or ``None`` when
+    the pending interrupt is the user's Stop (the steer is then dropped). Agents with the mixin do it as
+    one step; ``__init__``-less stand-ins keep the separate check, drain and clear."""
+    settle = getattr(agent, "_settle_turn_end_steer", None)
+    if callable(settle):
+        return settle()
+    user_stop = is_user_stop(agent)
+    leftover = None if user_stop else (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
+    if user_stop:
+        agent.clear_interrupt(hard_cancel=True)
+    else:
+        agent.clear_interrupt()
+    return leftover
+
+
+def interrupt_skip_wording(agent) -> str:
+    """Reason a tool call was skipped/cancelled, in words safe for tool output.
+
+    Derived from the RECORDED reason rather than the call site, so a system-initiated
+    abort reads as one instead of asserting a user message that never existed (#130207)."""
+    reason = getattr(agent, "_tool_interrupt_reason", None)
+    if not reason:
+        return "Turn interrupted"
+    if reason in USER_INTERRUPT_REASONS:
+        return reason.capitalize()
+    return f"Turn aborted — {str(reason).replace('_', ' ')}"
 
 
 def interrupted_during_api_call_reason(agent) -> str:
@@ -72,6 +115,39 @@ def _ic_slot(agent, lock_attr: str, slot: str):
     return getattr(agent, slot)
 
 
+def _steer_parts(agent) -> list:
+    """The buffered steers as ``(ticket, text)`` pairs; ``_pending_steer`` is their newline join. A ticket
+    names one submission (a gateway transfer). A buffer another writer set directly is one ticketless part."""
+    pending = _ic_slot(agent, "_pending_steer_lock", "_pending_steer")
+    parts = vars(agent).get("_pending_steer_parts") or []
+    if "\n".join(text for _, text in parts) != (pending or ""):
+        return [(None, pending)] if pending else []
+    return list(parts)
+
+
+def _set_steer_parts(agent, parts: list) -> None:
+    agent._pending_steer_parts = parts
+    agent._pending_steer = "\n".join(text for _, text in parts) or None
+
+
+def _steer_fates(agent) -> dict:
+    """``{ticket: consumed}`` for ticketed steers that left the buffer: True when a drain handed the text
+    to the turn, False when it was dropped unread. ``withdraw_steer`` reads each one once."""
+    return vars(agent).setdefault("_steer_ticket_fates", {})
+
+
+def requeue_drained_steer(agent, steer_text: str) -> None:
+    """Put drained steer text back (nothing took it). When it is the last drain's text, its parts go back
+    with their tickets, so a transfer in it reads unconsumed again."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        drained, parts = vars(agent).pop("_steer_last_drain", (None, None))
+        if drained != steer_text or not parts:
+            parts = [(None, steer_text)]
+        for ticket, _ in parts:
+            _steer_fates(agent).pop(ticket, None)
+        _set_steer_parts(agent, _steer_parts(agent) + parts)
+
+
 def _ic_codex_method(agent, name: str):
     """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
     if getattr(agent, "api_mode", None) != "codex_app_server":
@@ -109,8 +185,35 @@ def _ic_signal_tool_workers(agent, active: bool, **kw) -> None:
             pass
 
 
+def _reset_interrupt_flags(agent, *, preserve_redirect: bool) -> None:
+    """Clear the published interrupt state (caller holds ``_pending_redirect_lock``)."""
+    agent._interrupt_requested = False
+    agent._interrupt_message = agent._tool_interrupt_reason = None
+    getattr(agent, "_hard_interrupt_requested", threading.Event()).clear()
+    if not preserve_redirect:
+        agent._pending_redirect = None
+
+
+def _clear_interrupt_signals(agent) -> None:
+    agent._interrupt_thread_signal_pending = False
+    if agent._execution_thread_id is not None:
+        _set_interrupt(False, agent._execution_thread_id)
+    _ic_signal_tool_workers(agent, False)
+
+
+def _drop_pending_steers(agent) -> None:
+    """Drop every buffered steer unread; a ticketed one reads as unconsumed to its ``withdraw_steer``."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        for ticket, _ in _steer_parts(agent):
+            if ticket is not None:
+                _steer_fates(agent)[ticket] = False
+        _set_steer_parts(agent, [])
+
+
 class InterruptControlMixin:
     """interrupt()/hard_interrupt()/clear_interrupt()/steer()/redirect() (see module docstring)."""
+
+    _tool_interrupt_reason: Optional[str]  # cleared by _reset_interrupt_flags; declared for the type checker
 
     def interrupt(
         self, message: Optional[str] = None, *, hard_cancel: bool = False,
@@ -132,16 +235,25 @@ class InterruptControlMixin:
                 self._turn_liveness_abort_claim = require_generation
 
         # Tool cancellation attribution stays separate from _interrupt_message, which may carry the user's
-        # full next message.
+        # full next message. An explicit ``tool_reason`` wins on BOTH paths: a system producer that has to
+        # stop the turn SOFTLY (batch guards, watchdogs) previously had no way to label itself — passing a
+        # message made it look like "the user sent a new message", so the abort was attributed to the user
+        # and rendered as a user-stop placeholder (#130207).
         tool_interrupt_reason = (
             (tool_reason or _REASON_HARD_STOP) if hard_cancel
-            else (_REASON_NEW_MESSAGE if message else _REASON_USER_INTERRUPT)
+            else (tool_reason or (_REASON_NEW_MESSAGE if message else _REASON_USER_INTERRUPT))
         )
 
         def _publish_interrupt_state() -> None:
+            # A shutdown stop never relabels a user Stop already pending (the user's Stop wins): the turn
+            # records the first cause, so it is not announced as interrupted by the restart. A pending
+            # redirect (a mid-request correction) is not a Stop: the restart drops it and is the cause.
+            if not (tool_reason == _REASON_GATEWAY_SHUTDOWN and getattr(self, "_interrupt_requested", False)
+                    and getattr(self, "_tool_interrupt_reason", None) in USER_INTERRUPT_REASONS):
+                self._interrupt_message = message
+                self._tool_interrupt_reason = tool_interrupt_reason
             self._interrupt_requested = True
-            self._interrupt_message = message
-            self._tool_interrupt_reason = tool_interrupt_reason
+            self._turn_user_intervened = True
             # The turn record and the log must agree on WHO asked for the stop (#112647).
             logger.info("Interrupt requested (%s): %s", "hard" if hard_cancel else "soft", tool_interrupt_reason)
             _hard_event = getattr(self, "_hard_interrupt_requested", None) if hard_cancel else None
@@ -230,32 +342,42 @@ class InterruptControlMixin:
         with _ic_lock(self, "_pending_redirect_lock"):
             if preserve_redirect and not _ic_slot(self, "_pending_redirect_lock", "_pending_redirect"):
                 return False
-            self._interrupt_requested = False
-            self._interrupt_message = self._tool_interrupt_reason = None
-            getattr(self, "_hard_interrupt_requested", threading.Event()).clear()
-            if not preserve_redirect:
-                self._pending_redirect = None
-        self._interrupt_thread_signal_pending = False
-        if self._execution_thread_id is not None:
-            _set_interrupt(False, self._execution_thread_id)
-        _ic_signal_tool_workers(self, False)
+            _reset_interrupt_flags(self, preserve_redirect=preserve_redirect)
+        _clear_interrupt_signals(self)
         if hard_cancel:
             # Hard stop only (see docstring). The comment that used to run unconditionally here
             # claimed a hard interrupt supersedes the steer — but nothing gated this wipe on
             # hard_cancel, so a soft clear dropped a live user message with no trace.
-            with _ic_lock(self, "_pending_steer_lock"):
-                self._pending_steer = None
+            _drop_pending_steers(self)
         return True
 
-    def steer(self, text: str) -> bool:
+    def _settle_turn_end_steer(self) -> Optional[str]:
+        """Turn end: read the user's Stop, take the leftover steer and clear the interrupt as ONE step under
+        the lock ``interrupt()`` publishes with. A Stop published first drops the steer (ticketed ones stay
+        withdrawable); one arriving during the step waits and then stays set instead of being cleared with
+        the steer already handed back. Any other interrupt hands back the ticketless steers and keeps
+        ticketed transfers buffered for their owner's ``withdraw_steer``."""
+        with _ic_lock(self, "_pending_redirect_lock"):
+            user_stop = is_user_stop(self)
+            leftover = None if user_stop else self._drain_leftover_steer()
+            _reset_interrupt_flags(self, preserve_redirect=False)
+            # Inside the lock: a later Stop re-signals the tool threads only after this clear.
+            _clear_interrupt_signals(self)
+            if user_stop:
+                _drop_pending_steers(self)
+        return leftover
+
+    def steer(self, text: str, *, ticket=None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
-        interrupt); multiple calls concatenate with newlines. Returns False for empty text."""
+        interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
+        names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry."""
         if not text or not text.strip():
             return False
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
-            existing = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
-            self._pending_steer = (existing + "\n" + cleaned) if existing else cleaned
+            _set_steer_parts(self, _steer_parts(self) + [(ticket, cleaned)])
+        # The turn no longer ran on its own (first-task-done detection reads this off the result).
+        self._turn_user_intervened = True
         return True
 
     def redirect(self, text: str) -> bool:
@@ -273,7 +395,10 @@ class InterruptControlMixin:
                 if self._interrupt_requested:
                     return False
             try:
-                return bool(_native_steer(cleaned))
+                accepted = bool(_native_steer(cleaned))
+                if accepted:
+                    self._turn_user_intervened = True
+                return accepted
             except Exception:
                 logger.debug("Codex app-server turn/steer failed", exc_info=True)
                 return False
@@ -306,6 +431,7 @@ class InterruptControlMixin:
             )
             self._interrupt_requested = True
             self._interrupt_message = None
+            self._turn_user_intervened = True
 
         # Interrupt only the model request — no fan-out to tool workers / child agents as interrupt() does.
         _execution_thread_id = getattr(self, "_execution_thread_id", None)
@@ -333,5 +459,34 @@ class InterruptControlMixin:
         """Return the pending steer text (if any) and clear the slot; None when nothing is pending."""
         with _ic_lock(self, "_pending_steer_lock"):
             text = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
-            self._pending_steer = None
+            parts = _steer_parts(self)
+            _set_steer_parts(self, [])
+            for ticket, _ in parts:
+                if ticket is not None:
+                    _steer_fates(self)[ticket] = True
+            self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
         return text
+
+    def _drain_leftover_steer(self) -> Optional[str]:
+        """The turn finalizer's drain: return and clear the ticketless steers (they become the next user
+        turn) and keep each ticketed one buffered. A transfer is never a follow-up a restart may discard:
+        settlement withdraws it and its admission goes back to its own queue place."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            parts = _steer_parts(self)
+            _set_steer_parts(self, [part for part in parts if part[0] is not None])
+        return "\n".join(text for ticket, text in parts if ticket is None) or None
+
+    def withdraw_steer(self, ticket) -> bool:
+        """Settle one ``steer(text, ticket=...)`` by identity (the gateway's transfer of a queued prompt):
+        True when no drain handed it to the turn, either still buffered (taken out now; every other steer
+        stays, whatever its text) or dropped unread; False once a drain consumed it, or for an unknown one."""
+        if ticket is None:
+            return False
+        with _ic_lock(self, "_pending_steer_lock"):
+            parts = _steer_parts(self)
+            kept = [part for part in parts if part[0] != ticket]
+            consumed = _steer_fates(self).pop(ticket, True)
+            if len(kept) == len(parts):
+                return consumed is False
+            _set_steer_parts(self, kept)
+        return True

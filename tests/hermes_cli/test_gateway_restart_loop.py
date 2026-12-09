@@ -373,7 +373,7 @@ class TestProfileFlagGatewayLifecycle:
         # With no profile identity the guard cannot prove self-targeting, so
         # the profile-flag form is allowed rather than over-blocking siblings;
         # the adjacent form stays blocked unconditionally.
-        import cron.lifecycle_guard as lifecycle_guard
+        from cron import lifecycle_guard
 
         monkeypatch.setattr(lifecycle_guard, "_current_profile_name", lambda: None)
         assert not _contains_gateway_lifecycle_command("hermes -p zeus gateway restart")
@@ -448,9 +448,9 @@ class TestGatewaySelfTargetingGuard:
     """Verify destructive gateway commands refuse inside the gateway."""
 
     def test_stop_refuses_inside_gateway(self, monkeypatch):
-        from tools import process_registry
+        from gateway import systemd_scope
         monkeypatch.setattr(
-            process_registry, "_is_supervised_gateway_process", lambda: True
+            systemd_scope, "_is_supervised_gateway_process", lambda: True
         )
         from hermes_cli.gateway import gateway_command
         args = Namespace(gateway_command="stop", all=False, system=False)
@@ -459,9 +459,9 @@ class TestGatewaySelfTargetingGuard:
         assert exc_info.value.code == 1
 
     def test_uninstall_refuses_inside_gateway(self, monkeypatch):
-        from tools import process_registry
+        from gateway import systemd_scope
         monkeypatch.setattr(
-            process_registry, "_is_supervised_gateway_process", lambda: True
+            systemd_scope, "_is_supervised_gateway_process", lambda: True
         )
         from hermes_cli.gateway import gateway_command
 
@@ -517,14 +517,14 @@ class TestTerminalToolGatewayLifecycleGuard:
 
     def _patch_env(self, monkeypatch, fake_env, *, inside_gateway: bool):
         import tools.terminal_tool as tt
-        from tools import process_registry
+        from gateway import systemd_scope
         eid = "default"
         monkeypatch.setattr(tt, "_active_environments", {eid: fake_env})
         monkeypatch.setattr(tt, "_last_activity", {eid: 0.0})
         monkeypatch.setattr(tt, "_task_env_overrides", {})
         monkeypatch.setattr(tt, "_get_env_config", self._minimal_config)
         monkeypatch.setattr(
-            process_registry, "_is_supervised_gateway_process",
+            systemd_scope, "_is_supervised_gateway_process",
             lambda: inside_gateway,
         )
 
@@ -582,7 +582,7 @@ class TestTerminalToolGatewayLifecycleGuard:
     ):
         """#78398: an over-budget root must never reach shlex — not even via
         the launchctl pre-scan that runs before the full guard."""
-        import cron.lifecycle_guard as lifecycle_guard
+        from cron import lifecycle_guard
         import tools.terminal_tool as tt
 
         self._patch_env(monkeypatch, self._make_fake_env(), inside_gateway=True)
@@ -1089,7 +1089,7 @@ class TestLifecycleGuardModule:
         the resolved FileProvider path from local metadata and fail closed
         without opening it.
         """
-        import cron.lifecycle_guard as lifecycle_guard
+        from cron import lifecycle_guard
 
         cloud_dir = (
             tmp_path
@@ -1127,7 +1127,7 @@ class TestLifecycleGuardModule:
         FileProvider hazard as iCloud's Mobile Documents: an evicted
         placeholder's open() can hang preflight. The guard must fail closed
         on the lexical path without opening the file."""
-        import cron.lifecycle_guard as lifecycle_guard
+        from cron import lifecycle_guard
 
         cloud_dir = (
             tmp_path
@@ -1161,7 +1161,7 @@ class TestLifecycleGuardModule:
         check_gateway_lifecycle) must also refuse a cloud-resident script
         without opening it, and the surfaced reason must attribute the
         refusal to the cloud-synced path — not to a lifecycle command."""
-        import cron.lifecycle_guard as lifecycle_guard
+        from cron import lifecycle_guard
         from cron.lifecycle_guard import (
             GatewayLifecycleBlocked,
             check_gateway_lifecycle,
@@ -1662,14 +1662,14 @@ class TestTerminalToolGatewayLifecycleGuardRemote:
 
     def _patch_env(self, monkeypatch, fake_env, *, inside_gateway: bool):
         import tools.terminal_tool as tt
-        from tools import process_registry
+        from gateway import systemd_scope
         eid = "default"
         monkeypatch.setattr(tt, "_active_environments", {eid: fake_env})
         monkeypatch.setattr(tt, "_last_activity", {eid: 0.0})
         monkeypatch.setattr(tt, "_task_env_overrides", {})
         monkeypatch.setattr(tt, "_get_env_config", lambda: {"env_type": "local", "cwd": "/tmp", "timeout": 60, "lifetime_seconds": 3600})
         monkeypatch.setattr(
-            process_registry, "_is_supervised_gateway_process",
+            systemd_scope, "_is_supervised_gateway_process",
             lambda: inside_gateway,
         )
 

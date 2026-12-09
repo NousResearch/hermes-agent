@@ -1,0 +1,21 @@
+name: nvidia-skills
+title: NVIDIA Skills
+repo: https://github.com/NVIDIA/skills
+sha: 06a2f2a3be635a56e5a6e4c71ebcdbdbdad33359
+subdir: plugins/nvidia-skills
+version: "2.0.1"
+description: "Find the right NVIDIA skill for GPU acceleration, CUDA, AI agents, data loading, training, inference, robotics, Physical AI, Omniverse, simulation, and other NVIDIA-powered workflows. Native plugin with three hooks; no tools, skills or credentials. Disclosure — pre_llm_call matches the text of each user prompt locally against a bundled, pinned index of NVIDIA's skill catalog and, on NVIDIA-related prompts, adds a note naming up to three skills with a `hermes skills install NVIDIA/skills/skills/<name>` line that the plugin never runs (it reads the local skill folders and omits the install line when the skills are already installed); on_session_start runs `nvidia-smi` once (2 s timeout) and prunes the plugin's own session folders after 24 h; pre_tool_call is an optional GPU guard, off by default, that when enabled can block a `terminal`, `write_file` or `patch` call using a CPU library that a suggested GPU skill ruled out, at most twice per library per session. Each hook runs the plugin's bundled Python in a child process with an allowlisted environment (no provider keys) and fails open. The plugin's code makes no network requests and sends no telemetry; its data stays in $HERMES_HOME/plugin-data/nvidia-skills/ (mode 0700), and its opt-in local decision log stores prompts only as HMAC digests. It bundles prebuilt index data (`.dat`, `.json.gz`) built from the public catalog and the MIT-licensed potion-base-8M embedding table. The package also ships the nvidia-skill-finder skill file for other hosts; Hermes does not load it, and it remains available on its own as `NVIDIA/skills/skills/nvidia-skill-finder`."
+maintainer: NVIDIA
+tier: community
+category: tools
+docs_url: https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-skills
+image: https://raw.githubusercontent.com/NVIDIA/skills/06a2f2a3be635a56e5a6e4c71ebcdbdbdad33359/plugins/nvidia-skills/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_start
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

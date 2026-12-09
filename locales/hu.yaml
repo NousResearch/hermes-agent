@@ -66,6 +66,9 @@ gateway:
     usage_switch_model: "`/model <name>` — modell váltása"
     usage_switch_provider: "`/model <name> --provider <slug>` — szolgáltató váltása"
     usage_persist: "`/model <name> --global` — megőrzés"
+    usage_reset: "`/model reset` — a munkamenet felülbírálásának törlése"
+    reset_done: "A munkamenet modell-felülbírálása törölve — mostantól a `{model}` (csatorna/globális alapértelmezés) van használatban. A beszélgetés előzményei megmaradnak."
+    reset_none: "Nincs aktív modell-felülbírálás ebben a munkamenetben — már a `{model}` (csatorna/globális alapértelmezés) van használatban."
     err_skew: "Ez az átjáró a(z) {boot_rev} revízió kódját futtatja, de a lemezen már a(z) {disk_rev} van kicsekkolva. A modellváltás elavult modul miatti összeomlást kockáztatna — indítsd újra az átjárót az új kód betöltéséhez: hermes gateway restart"
     err_switch_failed: "A(z) {model} modellre váltás nem sikerült ({error}); marad: {current}."
     err_config_not_updated: "a config.yaml nem frissült ({error})"
@@ -73,6 +76,8 @@ gateway:
     next_turn_only: "    (csak a következő körre — egy válasz után visszaáll)"
     switch_cancelled: "🟡 Modellváltás megszakítva. A jelenlegi modell változatlan ({model})."
     guard_confirm: "⚠️ **{title}**\n\n{message}\n\n_Szöveges mód: írd be: `{prefix}approve` a váltáshoz, `{prefix}cancel` a jelenlegi modell megtartásához._"
+    err_once_local: "`--once` is not available in this session; use `/model <name>` and switch back after the turn."
+    local_next_turn: "Applies from your next message."
   agents:
     header: "🤖 **Aktív ügynökök és feladatok**"
     active_agents: "**Aktív ügynökök:** {count}"
@@ -133,13 +138,13 @@ gateway:
     branched_thread_many: "⑂ Elágazás **{title}** néven új szálban ({count} üzenet másolva)\nSzál: {thread}\nEredeti: `{parent}` — ez a csevegés rajta marad\nÁg: `{new}`\nA `/branch --here` ebben a csevegésben ágaztat el."
     thread_fallback: "Itt nem sikerült szálat létrehozni, így az ág e csevegés munkamenetét váltotta le."
   commands:
-    usage: "Használat: `/commands [page]`"
+    usage: "Használat: `/help [page]`"
     skill_header: "⚡ **Készségparancsok**:"
     default_desc: "Készségparancs"
     none: "Nincsenek elérhető parancsok."
     header: "📚 **Parancsok** (összesen {total}, {page}/{total_pages}. oldal)"
-    nav_prev: "`/commands {page}` ← előző"
-    nav_next: "következő → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← előző"
+    nav_next: "következő → `/{command} {page}`"
     out_of_range: "_(A kért {requested}. oldal a tartományon kívül esik, a(z) {page}. oldal jelenik meg.)_"
   compress:
     not_enough: "Nincs elég beszélgetés a tömörítéshez (legalább 4 üzenet kell)."
@@ -162,9 +167,13 @@ gateway:
     upload_failed: "✗ Nem sikerült feltölteni a hibakeresési jelentést: {error}"
     header: "**Hibakeresési jelentés feltöltve:**"
     auto_delete: "⏱ A beillesztések 6 óra múlva automatikusan törlődnek."
-    full_logs_hint: "Teljes naplók feltöltéséhez használd a `hermes debug share` parancsot a CLI-ből."
+    full_logs_hint: "Teljes naplók feltöltéséhez használd a `hermes debug share --nous` parancsot a CLI-ből."
     share_hint: "Oszd meg ezeket a hivatkozásokat a Hermes csapattal támogatásért."
     report_label: "Jelentés"
+    local_refused: "A `/debug local` azon a gépen tartja a jelentést, amelyen a Hermes fut, ezért csevegésből nem érhető el. Küldd el a `/debug upload` parancsot az összefoglaló jelentés feltöltéséhez."
+    upload_hint: "Semmi sem lett feltöltve. Küldd el a `/debug upload` parancsot az összefoglaló jelentés feltöltéséhez."
+    upload_hint_local: "Semmi sem lett feltöltve. Küldd el a `/debug upload` parancsot az összefoglaló jelentés feltöltéséhez, vagy a `/debug local` parancsot a megtekintéséhez itt."
+    nous_refused: "Semmi sem lett feltöltve. A privát Nous-feltöltés innen nem érhető el: futtasd a `hermes debug share --nous` parancsot egy terminálban, vagy használd a Send diagnostics funkciót az asztali alkalmazásban. A `/debug upload` ehelyett nyilvános paste-be tölti fel az összefoglalót."
   deny:
     stale: "❌ Parancs elutasítva (a jóváhagyás elavult)."
     no_pending: "Nincs elutasítható függőben lévő parancs."
@@ -172,6 +181,10 @@ gateway:
     denied_plural: "❌ Parancsok elutasítva ({count} parancs)."
     denied_reason_singular: "❌ Parancs elutasítva. Indok továbbítva az ügynöknek: \"{reason}\""
     denied_reason_plural: "❌ Parancsok elutasítva ({count} parancs). Indok továbbítva az ügynöknek: \"{reason}\""
+
+  usage_limit:
+    picker_title: "Keep going on another model:"
+    switch_choice: "Switch to {model} ({note})"
   fast:
     not_supported: "⚡ A /fast csak olyan OpenAI modelleknél érhető el, amelyek támogatják a Priority Processinget."
     status: "⚡ Priority Processing\n\nJelenlegi mód: `{mode}`\n\n_Használat:_ `/fast <normal|fast|status>`"
@@ -187,8 +200,8 @@ gateway:
     choice_normal: "normal — normál feldolgozás"
     choice_auto: "auto — gyors minden kör első másodperceiben"
     choice_cold: "cold — gyors csak a munkamenet első körében"
-    choice_ultrafast: "ultrafast — OpenAI Ultrafast (GPT-6 Astra, hatszoros ár)"
-    ultrafast_not_supported: "⚡ Az Ultrafast csak a GPT-6 Astra modellhez érhető el (jelenlegi modell: `{model}`)."
+    choice_ultrafast: "ultrafast — OpenAI Ultrafast, hatszoros ár"
+    ultrafast_not_supported: "⚡ Az Ultrafast nem érhető el a(z) `{model}` modellhez ezen a fiókon vagy útvonalon."
   footer:
     status: "📎 Futási idejű lábléc: **{state}**\nMezők: `{fields}`\nPlatform: `{platform}`"
     usage: "Használat: `/footer [on|off|status]`"
@@ -208,7 +221,7 @@ gateway:
   help:
     header: "📖 **Hermes parancsok**\n"
     skill_header: "\n⚡ **Készségparancsok** ({count} aktív):"
-    more_use_commands: "\n... és még {count}. Használd a `/commands` parancsot a teljes, lapozható listához."
+    more_use_commands: "\n... és még {count}. Használd a `/help 1` parancsot a teljes, lapozható listához."
   insights:
     invalid_days: "Érvénytelen --days érték: {value}"
     error: "Hiba a betekintések generálásakor: {error}"
@@ -277,7 +290,7 @@ gateway:
     level_disabled: "none (kikapcsolva)"
     scope_session: "munkamenet-felülbírálás"
     scope_global: "globális konfiguráció"
-    status: "🧠 **Gondolkodási beállítások**\n\n**Erőfeszítés:** `{level}`\n**Hatókör:** {scope}\n**Megjelenítés:** {display}\n\n_Használat:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Gondolkodási beállítások**\n\n**Erőfeszítés:** `{level}`\n**Hatókör:** {scope}\n**Megjelenítés:** {display}\n\n_Használat:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "be ✓"
     display_off: "ki"
     display_set_on: "🧠 ✓ Gondolkodás megjelenítése: **BE**\nA modell gondolatai minden válasz előtt megjelennek itt: **{platform}**."
@@ -298,9 +311,9 @@ gateway:
     more_lines: "\n_... (még {count} sor)_"
     block: "💭 **Gondolatmenet:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp megszakítva. Az MCP-eszközök változatlanok."
-    always_followup: "ℹ️ A jövőbeli `/reload-mcp` hívások megerősítés nélkül futnak. Újra engedélyezhető az `approvals.mcp_reload_confirm: true` beállítással a config.yaml fájlban."
-    confirm_prompt: "⚠️ **A /reload-mcp megerősítése**\n\nAz MCP-szerverek újratöltése újraépíti az eszközkészletet ehhez a munkamenethez, és **érvényteleníti a szolgáltató prompt-gyorsítótárát** — a következő üzenet újraküldi a teljes bemeneti tokent. Hosszú kontextusú vagy magas gondolkodási szintű modelleknél ez költséges lehet.\n\nVálassz:\n• **Egyszeri jóváhagyás** — újratöltés most\n• **Mindig jóváhagy** — újratöltés most, és ennek a kérdésnek a végleges elnémítása\n• **Megszakítás** — az MCP-eszközök változatlanok maradnak\n\n_Szöveges alternatíva: válaszolj `/approve`, `/always` vagy `/cancel` paranccsal._"
+    cancelled: "🟡 /reload mcp megszakítva. Az MCP-eszközök változatlanok."
+    always_followup: "ℹ️ A jövőbeli `/reload mcp` hívások megerősítés nélkül futnak. Újra engedélyezhető az `approvals.mcp_reload_confirm: true` beállítással a config.yaml fájlban."
+    confirm_prompt: "⚠️ **A /reload mcp megerősítése**\n\nAz MCP-szerverek újratöltése újraépíti az eszközkészletet ehhez a munkamenethez, és **érvényteleníti a szolgáltató prompt-gyorsítótárát** — a következő üzenet újraküldi a teljes bemeneti tokent. Hosszú kontextusú vagy magas gondolkodási szintű modelleknél ez költséges lehet.\n\nVálassz:\n• **Egyszeri jóváhagyás** — újratöltés most\n• **Mindig jóváhagy** — újratöltés most, és ennek a kérdésnek a végleges elnémítása\n• **Megszakítás** — az MCP-eszközök változatlanok maradnak\n\n_Szöveges alternatíva: válaszolj `/approve`, `/always` vagy `/cancel` paranccsal._"
     header: "🔄 **MCP-szerverek újratöltve**\n"
     reconnected: "♻️ Újracsatlakozva: {names}"
     added: "➕ Hozzáadva: {names}"
@@ -325,6 +338,7 @@ gateway:
     title_error_untitled: "\n⚠️ {error} — a munkamenet cím nélkül indult."
     title_empty_untitled: "\n⚠️ Tisztítás után a cím üres — a munkamenet cím nélkül indult."
     tip: "\n✦ Tipp: {tip}"
+    paused_left: "\n⚠️ {count} üzenet, amelyet az előző beszélgetés szüneteltetése alatt küldtél, még az előző beszélgetésben van mentve, megválaszolatlanul. A futtatásukhoz: /resume {session_id}, majd {discard}."
   restart:
     in_progress: "⏳ Az átjáró újraindítása már folyamatban van..."
     restarting: "♻ Átjáró újraindítása. Ha 60 másodpercen belül nem kapsz értesítést, indítsd újra a konzolból a `hermes gateway restart` paranccsal."
@@ -375,6 +389,11 @@ gateway:
     more_untracked: "\n... és még {count}"
     untracked_label: "**Nem követett:**"
     truncated_note: "\n... (levágva — összesen {lines} sor; összegzéshez használd a /diff --stat parancsot)"
+  mute:
+    unmuted: "🔊 Némítás feloldva — újra figyelek."
+    usage: "Használat: `/mute [duration]` — pl. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Némítva {remaining} időtartamra. Addig figyelmen kívül hagyom a csevegés üzeneteit — a perjeles parancsok továbbra is működnek, a `/mute` korábban feloldja."
+    muted_indefinite: "🔇 Némítva. Figyelmen kívül hagyom a csevegés üzeneteit, amíg nem küldöd a `/mute` parancsot — a perjeles parancsok továbbra is működnek."
   set_home:
     save_failed: "Nem sikerült menteni a kezdőcsatornát: {error}"
     success: "✅ Kezdőcsatorna beállítva: **{name}** (ID: {chat_id}).\nA cron-feladatok és a platformok közötti üzenetek ide érkeznek."
@@ -424,6 +443,20 @@ gateway:
       provider_usage_plus_estimate: "szolgáltatói használat + becsült új üzenetek"
     source_line: "Forrás: {source}; a kategóriánkénti számok helyi becslések."
     hint_all: "A /context all parancs skillenkénti és eszközkészletenkénti költségeket is mutat."
+    cache_warm: "Prompt-gyorsítótár: aktív {until}-ig (még {remaining}; {ttl}, {confidence})."
+    cache_expired: "Prompt-gyorsítótár: {ago} óta lejárt ({ttl}, {confidence}); a következő üzenet újra feldolgozza a teljes promptot."
+    cache_maybe_warm: "Prompt-gyorsítótár: {until}-ig még meleg lehet (legfeljebb még {remaining}; {ttl}, {confidence})."
+    cache_unknown_moved: "Prompt-gyorsítótár: ismeretlen (az útvonal, a munkamenet vagy a kontextus megváltozott az utolsó gyorsítótárazott kérés óta)."
+    cache_unknown_route: "Prompt-gyorsítótár: ismeretlen (ez a szolgáltató nem teszi közzé a gyorsítótár megőrzési idejét)."
+    cache_unknown_runtime: "Prompt-gyorsítótár: ismeretlen (ez a futtatókörnyezet saját gyorsítótár-beállításokat használ, amelyeket a Hermes nem lát)."
+    cache_unknown_storage: "Prompt-gyorsítótár: ismeretlen (a munkamenet-tároló nem olvasható)."
+    cache_warming_off: "Életben tartás: ki (kétszer elmaradt)."
+    cache_tier_pending: "Szint: 5m, amíg az 5 perces gyorsítótár először le nem jár, utána 1h."
+    cache_learned: "Tanult: {rule}."
+    cache_confidence:
+      proven: "igazolt"
+      declared: "kért"
+      assumed: "feltételezett"
   status:
     header: "📊 **Hermes Gateway állapot**"
     matrix_scope_header: "**Matrix-hatókör:**"
@@ -438,7 +471,6 @@ gateway:
     last_activity: "**Utolsó tevékenység:** {timestamp}"
     model: "**Modell:** `{model}`"
     model_provider: "**Modell:** `{model}` ({provider})"
-    free_tier: "Nous · ingyenes csomag · nous/welcome · /login a bejelentkezéshez"
     context: "**Kontextus:** {used} / {total} ({pct}%)"
     context_used: "**Kontextus:** ~{used} token"
     tokens: "**Összes számlázott token:** {tokens} _(nem az aktuális kontextusméret; lásd `/context`)_"
@@ -447,11 +479,15 @@ gateway:
     state_no: "Nem"
     queued: "**Sorban álló folytatások:** {count}"
     platforms: "**Csatlakoztatott platformok:** {platforms}"
+  discard:
+    nothing: "Nincs mit elvetni: ebben a csevegésben nem veszett el kör újraindításkor."
+    done: "🗑️ {count} elveszett kör elvetve; nem futottak újra. A mentett üzeneteidre most válasz érkezik."
   stop:
     stopped_pending: "⚡ Leállítva. Az ügynök még el sem kezdte — folytathatod ezt a munkamenetet."
     stopped: "⚡ Leállítva. Folytathatod ezt a munkamenetet."
     no_active: "Nincs leállítható aktív feladat."
     force_stopped_pending: "⚡ Kényszerített leállítás. Az ügynök még csak indult — a munkamenet feloldva."
+    processes_stopped: "A csevegés által indított {count} háttérfolyamat is leállítva."
   title:
     db_unavailable: "A munkamenet-adatbázis nem érhető el."
     warn_prefix: "⚠️ {error}"
@@ -478,8 +514,6 @@ gateway:
     root_new: "Új párhuzamos Hermes-csevegéshez nyisd meg az All Messages topicot a bot felületének tetején, és küldj oda egy tetszőleges üzenetet. A Telegram új topicot hoz létre hozzá.\n\nMinden topic önálló Hermes-munkamenet. A /new parancsot csak akkor használd egy meglévő topicban, ha le akarod cserélni annak a topicnak a jelenlegi munkamenetét."
     new_header: "Új Hermes-munkamenet indult ebben a topicban.\n\nTipp: párhuzamos munkához nyisd meg az All Messages részt, és küldj oda egy üzenetet — így külön topic jön létre, nem kell itt a /new. A /new az aktuális topichoz kötött munkamenetet cseréli le."
     help: "/topic — többmunkamenetes DM-mód bekapcsolása (egy bot, sok párhuzamos csevegés)\n\nHasználat:\n  /topic             Topicmód bekapcsolása, vagy az állapot megjelenítése, ha már be van kapcsolva\n  /topic help        Ennek az üzenetnek a megjelenítése\n  /topic off         Topicmód kikapcsolása és a topic-hozzárendelések törlése\n  /topic <id>        Topicon belül: korábbi munkamenet visszaállítása azonosító alapján\n\nHogyan működik:\n1. Futtasd egyszer a /topic parancsot ebben a DM-ben — a Hermes ellenőrzi,\n   hogy a BotFather Threads Settings be van-e kapcsolva, és bekapcsolja a többmunkamenetes módot.\n2. Koppints az All Messages részre a bot tetején, és küldj egy tetszőleges üzenetet.\n   A Telegram új topicot hoz létre az üzenethez; minden topic\n   önálló Hermes-munkamenet (friss előzmények, friss kontextus).\n3. A gyökér DM rendszerelőtérré válik — oda küldd a /topic, /status,\n   /help, /usage parancsokat. A normál promptok topicba valók.\n4. A /new egy topicon belül csak annak a topicnak a munkamenetét állítja alaphelyzetbe.\n5. A /topic <id> egy topicon belül egy régi munkamenetet állít vissza oda."
-    system_topic_name: "Rendszer"
-    system_topic_intro: "Rendszertopic a Hermes-parancsokhoz és az állapothoz."
     setup_image_caption: "BotFather → Bot Settings → Threads Settings"
     no_chat_id: "A csevegésazonosító nem állapítható meg."
     mode_not_enabled: "A többmunkamenetes topicmód jelenleg nincs bekapcsolva ebben a csevegésben."
@@ -507,6 +541,7 @@ gateway:
     not_git_repo: "✗ Nem git-tárhely — frissítés nem lehetséges."
     hermes_cmd_not_found: "✗ Nem sikerült megtalálni a `hermes` parancsot. A Hermes fut, de a frissítőparancs nem találta a futtatható fájlt a PATH-on vagy a jelenlegi Python interpreteren keresztül. Próbáld futtatni a `hermes update` parancsot manuálisan a terminálban."
     start_failed: "✗ Nem sikerült elindítani a frissítést: {error}"
+    already_running: "⏳ Már fut egy frissítés; a kérdéseire csak az válaszolhat, aki elindította. Várd meg, amíg befejeződik, majd próbáld újra a /update parancsot."
     starting: "☤ Hermes frissítés indítása… A folyamatot itt fogom közvetíteni."
     reply_failed: "✗ Nem sikerült elküldeni a választ a frissítési folyamatnak: {error}"
     reply_sent: "✓ `{label}` elküldve a frissítési folyamatnak."
@@ -533,6 +568,9 @@ gateway:
     label_cost_included: "Költség: belefoglalva"
     label_context: "Kontextus: {used} / {total} ({pct}%)"
     label_compressions: "Tömörítések: {count}"
+    label_prompt_cache: "Prompt-gyorsítótár: {state}"
+    cache_live: "aktív, még {remaining} ({until}-ig)"
+    cache_cold: "hideg (a következő üzenet a teljes promptot újra feldolgozza)"
     breakdown_header: "🧩 **Kontextus-bontás** _(becsült)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Rendszerüzenet"
@@ -561,6 +599,7 @@ gateway:
     mode_log: "⚙️ Eszközfolyamat: **LOG** — csendes a csevegésben; az eszközhívások a ~/.hermes/logs/tool_calls.log fájlba íródnak."
     saved_suffix: "_(elmentve ehhez: **{platform}** — a következő üzenettől lép életbe)_"
     save_failed: "_(nem sikerült menteni a konfigurációba: {error})_"
+    usage: "Használat: a `/verbose` váltogatja az eszközök kijelzését; a `/verbose {modes}` beállítja."
   voice:
     enabled_voice_only: "Hangmód bekapcsolva.\nHanggal válaszolok, ha hangüzenetet küldesz.\nHasználd a /voice tts parancsot, hogy minden üzenetre hangválaszt kapj."
     disabled_text: "Hangmód kikapcsolva. Csak szöveges válaszok."
@@ -591,7 +630,10 @@ gateway:
   yolo:
     disabled: "⚠️ YOLO mód **KI** ebben a munkamenetben — a veszélyes parancsok jóváhagyást igényelnek."
     enabled: "⚡ YOLO mód **BE** ebben a munkamenetben — minden parancs automatikusan jóváhagyva. Óvatosan használd."
+    admin_only: "A YOLO módot csak a gateway adminisztrátorai kapcsolhatják be."
+    shared_refused: "A YOLO mód nem kapcsolható be megosztott csevegésben vagy szálban — a többi tag is örökölné. Használj közvetlen üzenetet."
   shared:
+    fallback_model_suffix: " — tartalék ehhez: `{primary}`"
     session_db_unavailable: "A munkamenet-adatbázis nem érhető el."
     session_db_unavailable_prefix: "A munkamenet-adatbázis nem érhető el"
     session_not_found: "A munkamenet nem található az adatbázisban."
@@ -616,6 +658,8 @@ gateway:
     action_always: "Engedélyezés mindig"
     action_deny: "Elutasítás"
     deadline: "Ha {window} alatt nem válaszolsz, NEM fut le."
+    not_requester: "Csak {requester} válaszolhat erre a jóváhagyásra."
+    not_requester_admins_only: "Erre a jóváhagyásra csak adminisztrátor vagy listázott jóváhagyó válaszolhat."
     text_choice_once: "Válaszolj `{prefix}approve` az egyszeri futtatáshoz"
     text_choice_session: "`{prefix}approve session` a minta engedélyezéséhez a munkamenet hátralévő részére"
     text_choice_always: "`{prefix}approve always` a végleges engedélyezéshez"
@@ -629,6 +673,9 @@ gateway:
       {command}
       ```
       {reason_label}: {reason}
+    truncated_full_above: "Rövidített előnézet: a teljes parancs ({total} karakter) a fenti üzenetben van."
+    truncated_deny_only: "Rövidített előnézet ({total} karakter), és a teljes parancsot nem lehetett itt megjeleníteni, ezért csak az Elutasítás érhető el. Nézd át a CLI-ben vagy az asztali alkalmazásban."
+    text_prompt_deny_only: "A teljes jóváhagyási kérés túl hosszú ehhez a platformhoz, ezért csak az Elutasítás érhető el. Nézd át a CLI-ben vagy az asztali alkalmazásban."
 
   notify:
     media_kind:
@@ -640,8 +687,6 @@ gateway:
     media_delivery_failed_with_name: "⚠️ Nem sikerült kézbesíteni a mellékletet ({kind}: {file_name})."
     delivery_failed_retry: "⚠️ Az üzenet kézbesítése több próbálkozás után sem sikerült. Próbáld újra — a kérésed feldolgoztam, de a választ nem tudtam elküldeni."
     plain_fallback_prefix: "(A válasz formázása nem sikerült, egyszerű szöveg:)\n\n{content}"
-    turn_error_no_details: "nincs elérhető részlet"
-    turn_error_detailed: "Sajnálom, hibába ütköztem ({error_type}).\n{error_detail}\nPróbáld újra, vagy kezdj új munkamenetet a /reset paranccsal."
     turn_error: "Sajnálom, hibába ütköztem."
     context_injection_refused: "A kontextusbeszúrás elutasítva."
     no_home_channel: "📬 Nincs beállítva home csatorna a(z) {platform} platformhoz. A home csatornába kézbesíti a Hermes a cronfeladatok eredményeit és a platformok közötti üzeneteket.\n\nÍrd be: {sethome_cmd}, hogy ez a csevegés legyen a home csatornád, vagy hagyd figyelmen kívül."
@@ -696,6 +741,10 @@ gateway:
     generic_failed_with_hint: "⚠️ Hiba történt, és nem tudtam befejezni ezt a választ.{hint}\nPróbáld újra a /retry paranccsal, vagy kezdj új beszélgetést a /new paranccsal. A technikai részletek az átjáró naplójában vannak (`hermes logs`)."
     history_unavailable: "⚠️ Ennek a munkamenetnek az előzményei átmenetileg nem érhetők el, ezért ez az üzenet nem lett feldolgozva. Kérd meg az üzemeltetőt, hogy nézze meg a state.db fájlt, majd küldd el újra, amikor rendben van. A /reset parancsot csak akkor használd, ha szándékosan új beszélgetést akarsz kezdeni."
     no_credentials: "⚠️ Nem tudtam kapcsolódni az AI-modellszolgáltatáshoz, ezért ez az üzenet nem lett feldolgozva. Jelentkezz be újra a /login paranccsal, vagy válassz másik modellt a /model paranccsal. Ha továbbra is hibázik, futtasd a `hermes doctor` parancsot a gépen."
+    cron_session_read_only: "⚠️ Ez a csevegés egy ütemezett feladathoz tartozik, és csak azt futtatja, ezért az üzeneted nem futott le. Indíts új csevegést az elküldéséhez."
+    workspace_unavailable: "⚠️ Ennek a csevegésnek a munkamappája már nem létezik ({path}), ezért az üzeneted nem futott le. Hozd létre újra a mappát, vagy helyezd át a csevegést egy másikba (`/worktree new` a CLI-ben, „Move to project” az asztali alkalmazásban), majd küldd el újra az üzenetet."
+    workspace_recreated: "⚠️ Ennek a csevegésnek a worktree-je eltűnt, ezért a Hermes újat hozott létre itt: {path}. A régi nem commitolt módosításai nincsenek benne."
+    launch_credentials_unavailable: "⚠️ Ez a csevegés már nem tudja használni azt az API-kulcsot, amellyel elindult{detail}, ezért semmi sem futhat benne. Egy nyitott csevegés soha nem vált magától másik kulcsra, így a /retry ugyanígy hibázik. A /new paranccsal indíts új csevegést a jelenlegi kulcsoddal."
   skills:
     disabled: "A(z) **{name}** skill telepítve van, de ki van kapcsolva.\nBekapcsolás: `hermes skills config`"
     not_installed: "A(z) **{name}** skill elérhető, de nincs telepítve.\nTelepítés: `hermes skills install {install_name}`"
@@ -737,6 +786,8 @@ gateway:
     reject_loop: "Az ügynök fut — futás közben a /loop status / pause / stop használható, új ciklus megadása előtt pedig a /stop."
     draining_maintenance: "⏳ Ez az ügynök egy karbantartási művelet miatt éppen leürül, és most nem fogad új köröket. Hamarosan visszatér — küldd el újra kis idő múlva."
     another_turn_running: "⏳ Ezen a munkameneten még fut egy másik kör. Az átirat védelmében ez az üzenet nem lett feldolgozva. Várd meg az aktív kör végét, majd küldd el újra."
+    setup_timeout: "⏳ A kör előkészítése ügynöki tevékenység nélkül elakadt, ezért megszakítottuk. Kérlek, küldd el újra az üzeneted."
+    setup_waiting: "⏳ Ez a kör még indul ({minutes} perc, még nincs ügynöki tevékenység). Az üzeneted sorban áll. A /stop paranccsal megszakíthatod, a sorban álló üzenetekkel együtt."
     behavior_queue_short: "sorba áll a következő körre"
     behavior_queue_long: "Amíg a Hermes foglalt, az üzenetek a következő körre kerülnek sorba."
     behavior_steer_short: "beirányít a futó feladatba (a következő eszközhívás után)"
@@ -795,6 +846,7 @@ gateway:
     ack_generate: "AGENTS.md létrehozása a projekt átvizsgálása alapján…"
   moa:
     prepare_failed: "Nem sikerült előkészíteni a MoA kört."
+    managed_session: "A /moa nem érhető el ebben a munkamenetben: a csökkentett módú, konfiguráció nélküli, kanban és felügyelt workeres munkamenetek minden kört a saját modelljükön futtatnak. Küldd el a promptot /moa nélkül."
   quick_command:
     no_output: "A parancs nem adott kimenetet."
     timed_out: "A gyorsparancs időtúllépés miatt leállt (30 s)."
@@ -802,7 +854,7 @@ gateway:
     no_command: "A '/{command}' gyorsparancshoz nincs parancs megadva."
     unsupported_type: "A '/{command}' gyorsparancs típusa nem támogatott (támogatott: 'exec', 'alias')."
     no_target: "A '/{command}' gyorsparancshoz nincs cél megadva."
-  unknown_command: "Ismeretlen parancs: `/{command}`. A /commands paranccsal megnézheted, mi érhető el, vagy küldd el újra a kezdő perjel nélkül, hogy normál üzenetként menjen."
+  unknown_command: "Ismeretlen parancs: `/{command}`. A /help paranccsal megnézheted, mi érhető el, vagy küldd el újra a kezdő perjel nélkül, hogy normál üzenetként menjen."
   session:
     auto_reset_notice: |
       ◐ A munkamenet a leállítás után visszaállt. A beszélgetési előzmények törölve.
@@ -853,12 +905,16 @@ gateway:
   startup:
     handoff_thread_title: "Hermes — {title}"
     restarted: "♻ Az átjáró sikeresen újraindult. A munkameneted folytatódik."
-    free_tier_line: "Inferencia: Nous ingyenes szint (nous/welcome). Többért jelentkezz be: /login"
     online: "♻️ Az átjáró elérhető — a Hermes visszatért, és készen áll."
     db_corrupt: "⚠️ A munkamenet-adatbázis sérülését észleltük. Az üzenetek mentése sikertelen lehet. Helyreállítási lehetőségek:\n1. Futtasd: `hermes {profile_arg}doctor --fix`\n2. Állítsd le az átjárót, majd állítsd helyre így:\n   hermes {profile_arg}sessions recover --source {db_path} --inspect-only\n   (ha helyreállíthatónak jelzi) hermes {profile_arg}sessions recover --source {db_path} --output recovered-state.db\n   — a helyreállítás először pillanatképet készít a sérült fájlról; NE futtasd a `sqlite3 ... \".recover\"` parancsot az élő state.db fájlon, egy sebezhető sqlite3 CLI tovább rongálhatja\n3. Állítsd vissza egy biztonsági mentésből innen: {backups_dir}/\nA `hermes {profile_arg}doctor` parancs tisztított diagnosztikát ad."
     db_fts_corrupt: "⚠️ A munkamenet-adatbázis a keresőindexre (FTS5) korlátozódó sérülési hibát jelzett; az üzenettáblák nem sérültek. A javításig az üzenetek mentése sikertelen lehet: futtasd a `hermes {profile_arg}doctor --fix` parancsot, majd indítsd újra az átjárót. Ne futtass helyreállító eszközöket, és ne állíts vissza biztonsági mentést, hacsak a `hermes {profile_arg}doctor` nem igazol sérülést."
     db_then_restart: "{action} Ezután: `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ A munkamenet-adatbázis nem érhető el — az üzenetek mentése sikertelen lehet, és a /resume üres lesz. Ok: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ Ennek az átjárónak a Nous Portal-bejelentkezése lejár: {when} (kb. {days} nap múlva). Ezután a Nous-modellek és a Tool Gateway eszközei itt nem működnek. A megújításhoz küldd el nekem a /login parancsot közvetlen üzenetben, vagy futtasd a gazdagépen: `hermes auth add nous --type oauth`."
+  cron_store:
+    unwritable: "⚠️ A(z) {store} cron tároló {since} óta nem írható ({error}). Az ütemezett feladatok kimaradnak, amíg újra el nem fogadja az írást. Javítás: {fix}."
+    recovered: "✅ A(z) {store} cron tároló újra írható; {skipped} kihagyott futás, minden feladat egyszer pótlódik."
   whoami:
     scope_dm: "DM"
     scope_group: "csoport/csatorna"
@@ -869,19 +925,19 @@ gateway:
     tier_admin: "Szint: **admin**\nPerjeles parancsok: mind elérhető"
     tier_user: "Szint: felhasználó\nÁltalad futtatható perjeles parancsok: {commands}"
   platform:
-    usage: "Használat: /platform <list|pause|resume> [name]\n  /platform list — a platformok állapota\n  /platform pause <name> — egy hibázó platform újrapróbálásának leállítása\n  /platform resume <name> — egy szüneteltetett platform visszasorolása"
+    usage: "Használat: /platforms <list|pause|resume> [name]\n  /platforms list — a platformok állapota\n  /platforms pause <name> — egy hibázó platform újrapróbálásának leállítása\n  /platforms resume <name> — egy szüneteltetett platform visszasorolása"
     header: "**Átjáróplatformok**"
     connected: "Kapcsolódva: {platforms}"
     reason_default: "szüneteltetve"
-    reason_manual: "/platform pause miatt szünetel"
-    item_paused: "  · {name} — SZÜNETELTETVE ({reason}). Folytatás: `/platform resume {name}`."
+    reason_manual: "/platforms pause miatt szünetel"
+    item_paused: "  · {name} — SZÜNETELTETVE ({reason}). Folytatás: `/platforms resume {name}`."
     item_retrying: "  · {name} — újrapróbálás ({attempts}. kísérlet)"
     none_failed: "Hibás/szüneteltetett: (nincs)"
-    usage_action: "Használat: /platform {action} <name>"
+    usage_action: "Használat: /platforms {action} <name>"
     unknown: "Ismeretlen platform: {name}"
     not_queued_pause: "A(z) {name} nincs az újrapróbálási sorban (vagy kapcsolódva van, vagy nincs bekapcsolva)."
     already_paused: "A(z) {name} már szünetel."
-    paused: "✓ A(z) {name} szüneteltetve. Folytatás: `/platform resume {name}`, vagy visszaállítás a `hermes gateway restart` paranccsal."
+    paused: "✓ A(z) {name} szüneteltetve. Folytatás: `/platforms resume {name}`, vagy visszaállítás a `hermes gateway restart` paranccsal."
     not_queued_resume: "A(z) {name} nincs az újrapróbálási sorban — nincs mit folytatni."
     already_retrying: "A(z) {name} már újrapróbálkozik — nincs szükség folytatásra."
     resumed: "✓ A(z) {name} folytatva — a figyelő következő ciklusában újrapróbálja."
@@ -900,18 +956,6 @@ gateway:
     unknown_subcommand: "Ismeretlen /memory alparancs. Használható: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "A tartós jóváhagyási módot csak az átjáró adminjai módosíthatják."
-  heartbeat:
-    unavailable: "A szívverés nem érhető el (nincs munkamenet)."
-    paused: "⏸ Szívverés szüneteltetve: {prompt}"
-    none_set: "Nincs szívverés beállítva."
-    no_resume: "Nincs folytatható szívverés."
-    resumed: "▶ Szívverés folytatva ({interval} időközönként): {prompt}"
-    cleared: "✓ Szívverés törölve."
-    usage: "Használat: /heartbeat every <interval> <prompt>  (pl. /heartbeat every 10m Nézd meg a CI-t)\nTovábbi: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Túl kicsi időköz — a minimum {min_seconds} s."
-    prompt_required: "Használat: /heartbeat every <interval> <prompt> — a prompt megadása kötelező."
-    invalid_prefix: "Érvénytelen szívverés"
-    set: "♥ Szívverés beállítva ({interval} időközönként): {prompt}\nNormál körként fut le, amikor ez a munkamenet üresjáratban van, és letelt az időköz. Csak amíg az átjáró fut — tartós ütemezéshez használd a `hermes cron` parancsot."
   refine:
     unavailable: "A finomítás nem érhető el (nincs munkamenet)."
     nothing_yet: "Még nincs mit finomítani — küldj először egy üzenetet."
@@ -925,8 +969,8 @@ gateway:
     start_failed: "A /review nem indult el: {error}"
   subgoal:
     no_goal: "Nincs aktív cél. Adj meg egyet a /goal <text> paranccsal."
-    usage_remove: "Használat: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: az <n> egész szám legyen (1-től számozott index)."
+    usage_remove: "Használat: /goal remove <n>"
+    remove_not_int: "/goal remove: az <n> egész szám legyen (1-től számozott index)."
     removed: "✓ {index}. részcél eltávolítva: {text}"
     cleared_one: "✓ {count} részcél törölve."
     cleared_other: "✓ {count} részcél törölve."
@@ -943,7 +987,12 @@ gateway:
     complete: "Export kész."
     failed: "Hiba a munkamenet exportálásakor: {error}"
   sessions:
-    usage_search: "Használat: `/sessions search <lekérdezés>`"
+    usage_search: "Használat: `/resume search <lekérdezés>`"
+    listing_empty: "Nem található munkamenet.\nA `/title Saját munkamenet` paranccsal nevezd el ezt a csevegést, vagy a `/resume full` paranccsal vedd fel a névtelen munkameneteket is."
+    listing_current: "(aktuális)"
+    listing_footer_pick: "Folytatás: `{command} 1` (egy fenti szám), `/resume <cím>` vagy `/resume <munkamenet-azonosító>`."
+    listing_footer_ids: "Folytatás: `/resume <cím>` vagy `/resume <munkamenet-azonosító>`."
+    listing_footer_more: "Továbbiak: `/resume all`, `/resume full`, `/resume search <lekérdezés>`."
     all_requires_admin: "_Megjegyzés: az `all` (csevegéseken átívelő lista) beállított admint igényel; csak ennek a csevegésnek a munkamenetei látszanak._"
     title_matching: "Munkamenetek erre: „{query}”"
     title_all: "Munkamenetek"
@@ -951,6 +1000,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Nem sikerült betölteni a konfigurációt: {error}"
   topup:
+    billing_usage: "Használat: /billing [topup|upgrade]"
+    upgrade_link: "Csomagváltás a portálon: {url}"
+    billing_unreachable: "A számlázási szolgáltatás nem érhető el — ellenőrizd a kapcsolatot, majd próbáld újra."
+    team_account: "Ez a fiók a következőhöz tartozik: {org}. A csapatok egy közös egyenleget használnak · a /billing topup paranccsal tölthetsz fel pénzt."
     header: "💳 **Nous-egyenleg**"
     portal_link: "Számlázás kezelése a portálon: {url}"
     hint: "Feltöltés és számlázás a böngészőben — az egyenleged utána itt is frissül."
@@ -971,10 +1024,18 @@ platform:
     approved: "✅ Jóváhagyva."
     denied: "❌ Elutasítva."
     approval_expired: "⌛ A jóváhagyás lejárt — a parancs nem futott le (időtúllépés, vagy máshol már eldőlt)."
-  yuanbao:
-    slow_response_notice: "Ez a feladat kicsit összetettebb — még dolgozom rajta, kis türelmet..."
-    owner_command_denied: "⚠️ A(z) {command} privát csevegés módban csak a létrehozó számára érhető el"
   shared:
+    vault_code:
+      title: "🔐 Ellenőrző kód: {site}"
+      body: "A(z) {site} egyszer használatos kódot kér (SMS vagy e-mail). Nyomd meg a gombot, és írd be a megnyíló űrlapba: a kód közvetlenül az oldalra kerül, és soha nem jelenik meg itt."
+      button: "Kód megadása"
+      modal_title: "Kód: {site}"
+      input_label: "Egyszer használatos kód"
+      submitted: "Kód elküldve; beírás az oldalra folyamatban."
+      ended: "Ez a kódkérés lezárult; semmi nem lett beírva."
+      not_author: "Csak az adhatja meg a kódot, aki ezt a kérést elindította."
+      submitted_footer: "✓ Kód elküldve"
+    response_as_file: "📎 Hosszú válasz: a teljes szöveg csatolva."
     truncated_suffix: "\n...(csonkolva)"
     unknown: "ismeretlen"
     approval_expired: "⌛ A jóváhagyás lejárt — a parancs nem futott le (időtúllépés, vagy máshol már eldőlt)."
@@ -987,8 +1048,6 @@ platform:
       video_failed: "⚠️ A videómellékletet nem sikerült kézbesíteni."
       file_failed: "⚠️ A fájlmellékletet nem sikerült kézbesíteni ({name})."
       attachment_failed: "⚠️ A mellékletet nem sikerült kézbesíteni."
-  weixin:
-    voice_as_attachment: "[hangüzenet mellékletként]"
   signal:
     batch_pacing_notice: "(További képek jönnek — ~{wait} szünet a Signal sebességkorlátja miatt, {batch}/{total} köteg.)"
     wait_seconds: "{count} mp"
@@ -1008,6 +1067,8 @@ platform:
       confirm_title: "Megerősítés"
       already_resolved: "Ez a jóváhagyás már eldőlt~"
       expired: "⌛ A jóváhagyás lejárt — a parancs nem futott le (időtúllépés, vagy máshol már eldőlt)"
+      no_longer_pending: "⌛ Ez a jóváhagyás már nincs függőben (lejárt, vagy máshol válaszoltak rá)"
+      click_failed: "⚠️ Nem sikerült rögzíteni a választásodat. Kattints újra, vagy válaszolj a /approve vagy /deny paranccsal."
       by_user: "{label} — {user}"
       resolved_once: "Egyszer jóváhagyva"
       resolved_session: "Jóváhagyva a munkamenetre"
@@ -1112,6 +1173,8 @@ platform:
         description: "Elérhető parancsok megjelenítése"
       insights:
         arg_days: "Elemzendő napok száma (alapértelmezett: 7)"
+      reload:
+        arg_target: "Mit töltsön újra"
       reload_skills:
         description: "A ~/.hermes/skills/ újraolvasása új vagy törölt skillek után"
       voice:
@@ -1166,8 +1229,6 @@ platform:
         unknown: "Ismeretlen skill: `{name}`. Kezdj el gépelni az automatikus kiegészítéshez."
       auto_args_description: "Argumentumok: {args_hint}"
       auto_description_fallback: "/{name} futtatása"
-    limits:
-      response_truncated: "⚠️ **A válasz csonkolva** — ez a válasz túllépte a kézbesítési limitet ({max_messages} üzenet). {dropped_chars} karakter nem lett kézbesítve; a teljes válasz a munkamenet naplóiban található."
     forum:
       default_title: "Új bejegyzés"
     voice:
@@ -1189,6 +1250,9 @@ platform:
       upload_too_large: "⚠️ Nem sikerült csatolni: `{filename}` — {size_mb} MB meghaladja a Discord {limit_mb} MB-os feltöltési limitjét ebben a csatornában. Tömörítsd a fájlt, vagy ossz meg egy linket helyette."
       image_skipped_too_large: "⚠️ Kihagyva: `{filename}` — {size_mb} MB meghaladja a Discord {limit_mb} MB-os feltöltési limitjét."
   telegram:
+    vault_code:
+      body: "Válaszolj erre az üzenetre a kóddal. A Hermes azonnal törli a válaszodat, és beírja a kódot az oldalba; a modell soha nem látja."
+      delete_failed: "Nem sikerült törölni a válaszodat. Kérlek, töröld te."
     approval:
       action_once: "✅ Egyszer"
       action_session: "✅ Munkamenet"
@@ -1246,6 +1310,11 @@ platform:
       affirm: "✓ Igen"
       negate: "✗ Nem"
       other: "✏️ Egyéb (írd be a választ)"
+      multi_hint: "Válassz egyet vagy többet, majd koppints a Küldésre."
+      send: "✅ Küldés"
+      selected_count: "Kiválasztva: {count}"
+      select_one: "Előbb válassz legalább egy lehetőséget."
+      toggle_failed: "Nem sikerült frissíteni a kijelölést — koppints újra."
       expired_toast: "⚠️ Ez a kérdés lejárt — kérd újra: /retry."
       expired_body: "⚠️ Ez a kérdés lejárt vagy a munkamenet alaphelyzetbe állt — kérd újra: /retry."
       type_answer: "✏️ Írd be a választ a csevegésbe."
@@ -1368,28 +1437,6 @@ platform:
     reaction:
       unauthorized: "Ezeket a vezérlőket csak jogosult Matrix-felhasználó használhatja."
       not_requester: "Ezeket a vezérlőket csak az a felhasználó használhatja, aki a műveletet kérte."
-  feishu:
-    approval:
-      action_session: "Munkamenet"
-      action_always: "Mindig"
-      resolved_once: "Egyszer jóváhagyva"
-      resolved_session: "Munkamenetre jóváhagyva"
-      resolved_always: "Véglegesen jóváhagyva"
-      resolved_deny: "Elutasítva"
-      resolved_fallback: "Elbírálva"
-      resolved_by_user: "{icon} **{label}** — {user}"
-    update_prompt:
-      title: "☤ A frissítéshez a válaszod kell"
-      default_hint: "\n\nAlapértelmezett: `{default}`"
-      answer_yes: "✓ Igen"
-      answer_no: "✗ Nem"
-      word_yes: "Igen"
-      word_no: "Nem"
-      answered_title: "{icon} Frissítési kérdés megválaszolva: {answer}"
-      answered_by: "Válaszolt: **{user}**"
-    media:
-      gif_downgraded: "[GIF fájlként elküldve]"
-      gif_downgraded_caption: "[GIF fájlként elküldve]\n{caption}"
   google_chat:
     clarify:
       other_button: "Egyéb / írd be a választ"
@@ -1447,26 +1494,12 @@ platform:
       expired: "Ez a kérés lejárt — küldd el újra az üzenetedet."
     standalone:
       attachments_not_deliverable: "[{count} melléklet készült; cronból nem kézbesíthető]"
-  wecom:
-    media:
-      kind_image: "Kép"
-      kind_video: "Videó"
-      kind_voice: "Hangüzenet"
-      file_too_large: "A fájl mérete ({size_mb} MB) meghaladja a WeCom 20 MB-os korlátját, így nem küldhető el. Próbáld tömöríteni vagy kisebbre venni a fájlt."
-      voice_format_downgraded: "A {content_type} hangformátum nem támogatott (a WeCom csak AMR-t fogad); fájlként küldtem el helyette."
-      size_downgraded: "{label} mérete ({size_mb} MB) meghaladja a {cap} korlátot; fájlként küldtem el helyette."
   email:
     image_line: "Kép: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Gondolkodom"
-      done: "🥳Kész"
   irc:
     quit_message: "Hermes Agent leáll"
     standalone_quit: "kézbesítve"
-  homeassistant:
-    notification_title: "Hermes Agent"
   relay:
     confirm_approve_once: "Jóváhagyás egyszer"
     confirm_always_approve: "Mindig jóváhagy"
@@ -1474,6 +1507,13 @@ platform:
     prompt_other: "✏️ Egyéb (írd be a választ)"
     prompt_expired: ⌛ Ez a kérdés már nem vár válaszra. Küldd el a válaszodat normál üzenetként.
 slash:
+  folded:
+    goal-add: "További kritériumok hozzáadása vagy kezelése az aktív célhoz"
+    model-runtime: "A codex app-server futtatókörnyezet be-/kikapcsolása OpenAI/Codex modellekhez"
+    status-egress: "A Docker kimenő proxy állapotának megjelenítése"
+    help-pages: "Minden parancs és skill böngészése (lapozva)"
+  rewind:
+    description: "Visszatekerés egy korábbi prompthoz a szerkesztéshez és újraküldéshez, vagy elágazás onnan (Esc Esc)"
   approve:
     description: "Függőben lévő veszélyes parancs jóváhagyása"
   bg:
@@ -1538,14 +1578,10 @@ slash:
     description: "A beszélgetés kontextusának tömörítése (a 'here [N]' megtartja az utolsó N kört; a --preview megmutatja, mi történne)"
   rollback:
     description: "Fájlrendszer-ellenőrzőpontok listázása vagy visszaállítása (a kézi szerkesztéseid megmaradnak; a --all felülírja)"
-  snapshot:
-    description: "Állapot-pillanatképek készítése vagy visszaállítása a Hermes konfigurációról/állapotról"
-  export:
-    description: "Profil (konfiguráció, skillek, téma) exportálása megosztható archívumba"
-  import:
-    description: "Megosztott profilarchívum importálása új profilként"
   stop:
-    description: "Minden futó háttérfolyamat leállítása"
+    description: "Megszakítja a futó kört és leállítja a munkamenet háttérben futó alágenseit és folyamatait"
+  discard:
+    description: "Egy Hermes újraindításakor elveszett kör elvetése, hogy a csevegés sora újra fusson"
   pause:
     description: "Új munka globális szüneteltetése (vészleállítás); a '/pause off' folytatja"
   deny:
@@ -1562,8 +1598,6 @@ slash:
     description: "Üzenet beszúrása a következő eszközhívás után, megszakítás nélkül"
   goal:
     description: "Állandó cél beállítása, amin a Hermes körökön át dolgozik, amíg el nem éri"
-  heartbeat:
-    description: "Ismétlődő prompt beállítása, ami tétlenség esetén újra belép a munkamenetbe"
   refine:
     description: "A beszélgetés átnézése most, és a tanulságok mentése a memóriába/skillekbe"
   review:
@@ -1574,12 +1608,8 @@ slash:
     description: "Markdown megvalósítási terv írása a .hermes/plans/ mappába, végrehajtás nélkül"
   moa:
     description: "Egy prompt futtatása az alapértelmezett Mixture of Agents előbeállítással, majd a modelled visszaállítása"
-  subgoal:
-    description: "További kritériumok hozzáadása vagy kezelése az aktív célhoz"
   status:
     description: "Munkamenet-, modell-, token- és kontextusinformációk megjelenítése"
-  egress:
-    description: "A Docker kimenő proxy állapotának megjelenítése"
   context:
     description: "Részletes kontextusablak-nézet használati mérővel, kategóriabontással, tömörítési statisztikákkal és átviteli sebességgel"
   whoami:
@@ -1592,22 +1622,16 @@ slash:
     description: "Aktuális konfiguráció megjelenítése"
   model:
     description: "Modellváltás (munkamenetre érvényes; a --global tartósítja)"
-  codex-runtime:
-    description: "A codex app-server futtatókörnyezet be-/kikapcsolása OpenAI/Codex modellekhez"
   personality:
     description: "Előre definiált személyiség beállítása"
   statusbar:
     description: "A kontextus/modell állapotsor be-/kikapcsolása"
-  battery:
-    description: "Színkódolt akkumulátorjelző be-/kikapcsolása az állapotsorban"
   timestamps:
     description: "[HH:MM] időbélyegek be-/kikapcsolása az üzeneteken és a /history kimenetén"
   diff:
     description: "Git változások megjelenítése a munkakönyvtárban"
   verbose:
     description: "Eszközfolyamat-kijelzés váltása: off -> new -> all -> verbose"
-  focus:
-    description: "Fókusznézet be-/kikapcsolása — csak a promptod és a végső válasz látszik"
   footer:
     description: "Az átjáró futásidejű metaadat-lábléce a végső válaszokon be/ki"
   yolo:
@@ -1620,8 +1644,6 @@ slash:
     description: "Gyors mód — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "A megjelenítési skin/téma megjelenítése vagy módosítása"
-  indicator:
-    description: "A TUI foglaltságjelző stílusának kiválasztása"
   voice:
     description: "Hangmód be-/kikapcsolása"
   wake:
@@ -1640,8 +1662,6 @@ slash:
     description: "Skillcsomagok listázása (/<name> aliasok több skillhez)"
   pet:
     description: "Petdex kabala be-/kikapcsolása vagy befogadása (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Új petdex kedvenc létrehozása leírás alapján"
   learn:
     description: "Újrahasznosítható skill tanulása bármiből, amit leírsz (mappák, URL-ek, ez a chat, jegyzetek)"
   init:
@@ -1657,17 +1677,11 @@ slash:
   kanban:
     description: "Többprofilos együttműködési tábla (feladatok, hivatkozások, hozzászólások)"
   reload:
-    description: "A .env változók újratöltése a futó munkamenetbe"
-  reload-mcp:
-    description: "MCP szerverek újratöltése a konfigurációból"
-  reload-skills:
-    description: "A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"
+    description: ".env, MCP-szerverek (mcp) vagy skillek (skills) újratöltése"
   browser:
-    description: "Böngészőeszközök csatlakoztatása a futó Chromium-alapú böngésződhez CDP-n, vagy váltás Browser Use módra"
+    description: "Böngészőeszközök csatlakoztatása a futó Chromium-alapú böngésződhez CDP-n"
   plugins:
     description: "Telepített pluginek és állapotuk listázása"
-  commands:
-    description: "Minden parancs és skill böngészése (lapozva)"
   help:
     description: "Elérhető parancsok megjelenítése (a /help skills a skillparancsokat listázza, a /help <text> szűr)"
   palette:
@@ -1676,16 +1690,14 @@ slash:
     description: "Az átjáró kíméletes újraindítása az aktív futások befejezése után"
   usage:
     description: "Tokenhasználat és sebességkorlátok megjelenítése; a `reset` beváltja a félretett Codex limit-visszaállítást"
-  subscription:
-    description: "A Nous csomagod megtekintése és módosítása a böngészőben"
   login:
     description: "Bejelentkezés Nous fiókkal (a csatlakoztatott appjaid megmaradnak)"
-  topup:
-    description: "A Nous egyenleged megjelenítése és a számlázás kezelése a portálon"
+  backup:
+    description: "Állapot-pillanatképek és megosztható profilarchívumok (snapshot, export, import)"
+  billing:
+    description: "Nous egyenleged és csomagod; a `topup` kreditet ad hozzá, az `upgrade` csomagot vált"
   platforms:
-    description: "Az átjáró/üzenetküldő platformok állapotának megjelenítése"
-  platform:
-    description: "Hibás átjáróplatform szüneteltetése, folytatása vagy listázása"
+    description: "Üzenetküldő platformok állapota; egy hibázó platform újracsatlakozásainak szüneteltetése vagy folytatása"
   copy:
     description: "Az utolsó asszisztensválasz vágólapra másolása"
   paste:
@@ -1695,11 +1707,41 @@ slash:
   version:
     description: "A Hermes Agent verziójának megjelenítése"
   debug:
-    description: "Hibakeresési jelentés (rendszerinfó + naplók) feltöltése és megosztható linkek kérése"
+    description: "Hibakeresési jelentés (verziók, konfigurációs kulcsok, hibaszámok; naplószöveg nélkül): előbb az adatvédelmi tájékoztató; a /debug upload linkeket oszt meg"
   quit:
     description: "Kilépés a CLI-ből (a --delete a munkamenet előzményeit is törli)"
 cli:
+  backtrack:
+    title: "↺ Átirat — válassz egy szerkesztendő promptot"
+    keys_hint: "Átirat böngészése · ↑↓/jk görgetés · ←→/hl promptok · ↵ szerkesztés · f elágazás · esc vissza"
+    prime_hint: "nyomd meg újra az esc-et az előző üzenet szerkesztéséhez"
+    no_previous: "Nincs szerkeszthető előző üzenet."
+    editing_hint: "↺ A(z) {number}. prompt szerkesztése — az Enter idáig teker vissza és elküldi · Esc Esc megszakítja"
+    edit_cancelled: "↺ Visszatekerés megszakítva; semmi sem lett eltávolítva."
+    rewound: "↺ Visszatekerve a(z) {number}. promptig ({count} üzenet archiválva); a szerkesztés elküldése."
+    forked: "⑂ Elágazás a(z) {number}. prompt előtt; az eredeti {parent} munkamenet változatlan. Szerkeszd az alábbi promptot, és nyomj Entert a küldéshez."
+    nothing: "(._.) Nincs korábbi prompt, amelyhez vissza lehetne tekerni."
+    target_changed: "(x_x) A munkamenet megváltozott, mióta a(z) {number}. promptot választottad; semmi sem lett eltávolítva. A szerkesztésed visszakerült a szövegmezőbe."
+    invalid: "(._.) Nincs {value}. prompt — válassz 1 és {total} között."
+    usage: "Használat: /rewind [N | fork N]"
+    rewind_failed: "(x_x) A visszatekerés sikertelen; az előzmények nem változtak: {error}"
+  modern:
+    thought_for: "{seconds} mp-ig gondolkodott"
+    thought: "Gondolkodott"
+    working: "Dolgozik…"
+    preparing: "{what} előkészítése…"
+    hint_steer: "terelés"
+    hint_queue: "sorba"
+    hint_interrupt: "megszakítás"
+    hint_stop: "leállítás"
+    hint_commands: "parancsok"
+    hint_files: "fájlok"
+    hint_shell: "shell"
+    placeholder_busy_steer: "írj, hogy tereld ezt a kört · Tab sorba állítja utánra"
+    placeholder_busy_interrupt: "írj, hogy átirányítsd ezt a kört · Tab sorba állítja utánra"
+    placeholder_busy_queue: "írj, hogy üzenetet állíts sorba e kör utánra"
   billing:
+    subcommand_usage: "Használat: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Nem sikerült betölteni a számlázást"
     not_logged_in: "Nincs bejelentkezve a Nous Portalra."
@@ -1732,9 +1774,9 @@ cli:
     plan_free: "Ingyenes"
     renews_suffix: " · megújul: {date}"
     plan_line: "Csomag: {plan}{renews}"
-    free_models_only_hint: "> Ingyenes · csak ingyenes modellek. Futtasd a /subscription parancsot a fizetős modellekhez."
-    low_balance_usage: "! Alacsony egyenleg · {amount} maradt. Futtasd a /topup vagy a /subscription parancsot."
-    usage_cta: "Futtasd a /subscription parancsot csomagváltáshoz · a /topup parancsot egyenlegfeltöltéshez"
+    free_models_only_hint: "> Ingyenes · csak ingyenes modellek. Futtasd a /billing upgrade parancsot a fizetős modellekhez."
+    low_balance_usage: "! Alacsony egyenleg · {amount} maradt. Futtasd a /billing topup vagy a /billing upgrade parancsot."
+    usage_cta: "Futtasd a /billing upgrade parancsot csomagváltáshoz · a /billing topup parancsot egyenlegfeltöltéshez"
     choice_cancel: "Mégse"
     choice_back: "Vissza"
     choice_go_back: "Visszalépés"
@@ -1762,6 +1804,21 @@ cli:
     desc_auto_reload: "automatikus feltöltés, ha az egyenleged alacsony"
     choice_monthly_limit: "Havi limit"
     desc_monthly_limit: "a havi költési limit megjelenítése (csak olvasható)"
+    # Keep going on credits (window plans only; the portal sends the setting only there)
+    keep_going_choice: "Folytatás kreditekkel"
+    keep_going_desc: "a kreditjeid használata, ha elfogy a csomagban foglalt használat"
+    keep_going_on_line: "Folytatás kreditekkel: be (a kreditjeid használata, ha elfogy a csomagban foglalt használat)"
+    keep_going_off_line: "Folytatás kreditekkel: ki (a Hermes megvárja a visszaállítást)"
+    keep_going_confirm_title: "Folytatás kreditekkel?"
+    keep_going_confirm_body: "A kreditjeid használata, ha elfogy a csomagban foglalt használat. Ki: a Hermes megvárja a visszaállítást."
+    keep_going_turn_on: "Bekapcsolás"
+    keep_going_keep_off_desc: "maradjon kikapcsolva: a Hermes megvárja a visszaállítást"
+    keep_going_is_on_title: "A Folytatás kreditekkel be van kapcsolva"
+    keep_going_turn_off: "Kikapcsolás"
+    keep_going_turn_off_desc: "a Hermes megvárja a visszaállítást"
+    keep_going_leave_on: "Maradjon bekapcsolva"
+    keep_going_turned_on: "✅ Folytatás kreditekkel: be. A kreditjeid használata, ha elfogy a csomagban foglalt használat."
+    keep_going_turned_off: "✅ Folytatás kreditekkel: ki. A Hermes megvárja a visszaállítást."
     cancelled: "Megszakítva."
     cancelled_yellow: "🟡 Megszakítva."
     cancelled_no_funds: "Megszakítva. Nem történt feltöltés."
@@ -1819,16 +1876,16 @@ cli:
     monthly_cap_reached: "🔴 Elérted a havi költési limitet."
     try_again_in_min: " (próbáld újra ~{minutes} perc múlva)"
     too_many_charges: "🟡 Túl sok terhelés egyszerre{mins}. Ez nem fizetési hiba."
-    remote_spending_needs_approval: "🔴 A Távoli költéshez engedély kell — futtasd a /topup parancsot az engedélyezéshez, majd próbáld újra."
+    remote_spending_needs_approval: "🔴 A Távoli költéshez engedély kell — futtasd a /billing topup parancsot az engedélyezéshez, majd próbáld újra."
     your_topup: "a feltöltésed"
     charge_stepup_explain: "Ahhoz, hogy ebből a terminálból terhelhess, engedélyezd egyszer a Távoli költést. Megnyitja a böngésződet az engedélyezéshez, majd {amount} itt folytatódik."
     charge_stepup_noninteractive: "Futtasd a `hermes portal` parancsot, engedélyezd a Távoli költést, majd próbáld újra."
-    charge_stepup_declined: "Nem történt terhelés. Futtasd a /topup parancsot, amikor engedélyezni akarod a Távoli költést."
+    charge_stepup_declined: "Nem történt terhelés. Futtasd a /billing topup parancsot, amikor engedélyezni akarod a Távoli költést."
     charge_stepup_not_granted: "Nem sikerült engedélyezni a Távoli költést — szervezeti adminnak vagy tulajdonosnak kell jóváhagynia. A kártyádat nem terheltük meg."
-    allowed_but_org_off: "A Távoli költés engedélyezett ennél a terminálnál, de a szervezetnél még ki van kapcsolva. Egy számlázási admin bekapcsolhatja a portál Hermes Agent oldalán, utána futtasd újra a /topup parancsot."
+    allowed_but_org_off: "A Távoli költés engedélyezett ennél a terminálnál, de a szervezetnél még ki van kapcsolva. Egy számlázási admin bekapcsolhatja a portál Hermes Agent oldalán, utána futtasd újra a /billing topup parancsot."
     allowed_no_card: "Távoli költés engedélyezve — de még nincs mentett kártya."
     topup_on_portal_to_continue: "A folytatáshoz tölts fel és kezeld a számlázást a portálon."
-    allowed_run_topup: "Távoli költés engedélyezve. Futtasd a /topup parancsot a folytatáshoz."
+    allowed_run_topup: "Távoli költés engedélyezve. Futtasd a /billing topup parancsot a folytatáshoz."
     choice_resume_topup: "{amount} feltöltés folytatása"
     desc_resume_topup: "a felfüggesztett vásárlás befejezése"
     resume_topup_title: "Feltöltés folytatása"
@@ -1866,7 +1923,7 @@ cli:
     load_failed_label: "Nem sikerült betölteni az előfizetést"
     team_header: "Csapat-előfizetés"
     a_team_org: "egy csapatszervezet"
-    team_connected: "Ez a terminál a következőhöz kapcsolódik: {org}. A csapatok közös egyenlegen futnak · a /topup paranccsal tölthetsz fel pénzt."
+    team_connected: "Ez a terminál a következőhöz kapcsolódik: {org}. A csapatok közös egyenlegen futnak · a /billing topup paranccsal tölthetsz fel pénzt."
     personal_note: "A személyes előfizetések a személyes fiókodhoz tartoznak."
     your_plan: "a csomagod"
     cancels: "megszűnik"
@@ -1887,7 +1944,7 @@ cli:
     low_balance: "! Alacsony egyenleg · {amount} maradt. Tölts fel vagy válts nagyobb csomagra, mielőtt futás közben elfogyna."
     plan_changes_need_admin: "A csomag módosításához szervezeti admin/tulajdonos kell."
     manage_url_line: "Előfizetés kezelése: {url}"
-    open_then_rerun: "Nyisd meg a böngésződben, majd futtasd újra a /subscription parancsot."
+    open_then_rerun: "Nyisd meg a böngésződben, majd futtasd újra a /billing upgrade parancsot."
     start_subscription: "Előfizetés indítása"
     choose_plan: "Válassz csomagot"
     start_opens_portal: "Az előfizetés indítása megnyitja a portált, ahol megadhatod a kártyádat."
@@ -1896,7 +1953,7 @@ cli:
     cancelled_no_plan_started: "🟡 Megszakítva. Nem indult csomag."
     opening_portal_to_start: "Portál megnyitása a {plan} indításához…"
     open_url_to_start: "Nyisd meg ezt az URL-t a {plan} indításához: {url}"
-    finish_in_browser: "Fejezd be a böngésződben, majd futtasd újra a /subscription parancsot."
+    finish_in_browser: "Fejezd be a böngésződben, majd futtasd újra a /billing upgrade parancsot."
     manage_your_subscription: "Előfizetés kezelése"
     desc_open_subscription_page: "az előfizetési oldal megnyitása a böngészőben"
     choice_copy_link: "Link másolása"
@@ -1952,14 +2009,14 @@ cli:
     pending_scheduled: "Ütemezve — a csomagod ma nem változik. A számlázási időszak végéig megmarad, utána vált."
     pending_cancel_scheduled: "Ütemezve — a csomagod a számlázási időszak végéig aktív marad, utána megszűnik. Ma semmi nem változik."
     pending_resumed: "Visszavonva — a jelenlegi csomagodon maradsz."
-    rerun_to_review: "Áttekintéshez bármikor futtasd újra: /subscription."
+    rerun_to_review: "Áttekintéshez bármikor futtasd újra: /billing upgrade."
     stepup_explain: "Ahhoz, hogy a terminálból módosítsd a csomagodat, egyszer engedélyezd a Remote Spending funkciót. Megnyílik a böngésző az engedélyezéshez, majd a módosítás itt folytatódik."
-    stepup_noninteractive: "Futtasd: `hermes portal`, engedélyezd a Remote Spending funkciót, majd futtasd újra: /subscription."
+    stepup_noninteractive: "Futtasd: `hermes portal`, engedélyezd a Remote Spending funkciót, majd futtasd újra: /billing upgrade."
     stepup_declined: "Nem történt módosítás. Engedélyezd a Remote Spending funkciót, amikor készen állsz."
     stepup_not_granted: "Nem sikerült engedélyezni a Remote Spending funkciót — ehhez a szervezetnél admin vagy tulajdonos jóváhagyása kell."
     remote_spending_not_allowed_yet: "🟡 A Remote Spending még nincs engedélyezve. Engedélyezd, majd próbáld újra."
     upgrade_ambiguous: "🟡 Nem sikerült megerősíteni a váltást — lehet, hogy a kártyádat megterheltük, lehet, hogy nem."
-    rerun_to_check_plan: "Futtasd újra a /subscription parancsot, és ellenőrizd a csomagodat, mielőtt újra próbálkozol."
+    rerun_to_check_plan: "Futtasd újra a /billing upgrade parancsot, és ellenőrizd a csomagodat, mielőtt újra próbálkozol."
   model:
     switched: "✓ Modell átváltva: {model}"
     acting_model: "Aktív modell (a futás ezzel számlázódik): {model}"
@@ -1980,17 +2037,19 @@ cli:
     usage_switch_reasoning: "váltás és gondolkodási szint beállítása"
     usage_switch_provider: "szolgáltató váltása"
     usage_refresh: "élő modellisták újratöltése"
+    reset_none: "Már a beállított alapértelmezés ({model}) van használatban — nincs mit visszaállítani."
+    reset_no_default: "Nincs model.default a config.yaml-ban — nincs mire visszaállni."
     choice_switch_anyway: "Váltás mindenképp"
     desc_switch_anyway: "Ennek a modellnek a használata a jelenlegi Hermes-munkamenetben."
     choice_cancel: "Mégse"
     desc_keep_current_model: "A jelenlegi modell megtartása."
+    confirm_choice_prompt: "Választás [1/2]: "
     switch_cancelled: "Modellváltás megszakítva."
     selection_failed: "✗ A modell kiválasztása nem sikerült: {error}"
     switch_failed: "⚠ Nem sikerült átváltani a(z) {model} modellre ({error}); marad: {old_model}."
     cleared_picker_cache: "A modellválasztó gyorsítótára törölve. Frissítés..."
     moa_one_shot_queued: "Egyszeri MoA-futás sorba állítva a {preset} előbeállítással; a kör után az előző modell visszaáll."
     normalized_model: "A(z) '{old}' modell normalizálva erre: '{new}' ({provider})."
-    normalized_copilot_model: "A(z) '{old}' Copilot-modell normalizálva erre: '{new}'."
     stripped_provider_prefix: "A szolgáltató-előtag eltávolítva a(z) '{old}' névről; a(z) '{new}' lesz használva ({provider})."
     restored_from_session: "Modell visszaállítva a munkamenetből: {model}"
     could_not_load_config: "❌ nem sikerült betölteni a konfigurációt: {error}"
@@ -2130,6 +2189,7 @@ cli:
     images_attached_other: "📎 {count} kép csatolva"
     command_interrupted: "Parancs megszakítva."
     welcome: "Üdv a Hermes Agentben! Írd be az üzenetedet, vagy a /help paranccsal nézd meg a parancsokat."
+    vscode_images_hint: "A VS Code itt teljes felbontású képeket is meg tud jeleníteni: kapcsold be a(z) terminal.integrated.enableImages beállítást."
     activated_skills_label: "Aktivált skillek:"
     redaction_disabled_title: "⚠  A titkok kitakarása KI VAN KAPCSOLVA"
     redaction_disabled_body: "(HERMES_REDACT_SECRETS={value}). Az API-kulcsok és tokenek szó szerint megjelenhetnek a chatkimenetben, a munkamenet-JSON-okban és a naplókban. A visszakapcsoláshoz állítsd be a config.yaml fájlban: {setting}."
@@ -2241,6 +2301,7 @@ cli:
     queue_heading: "Sor · {count} sorban · /queue list{controls}"
     more_queued: "+{count} további"
     transcript_unavailable: "Élő átirat még nem érhető el."
+    control_pending: "Küldés…"
     steer_prompt: "Irányítás: "
     roster_empty: "Nincs élő alügynök vagy háttérfolyamat. Az eredmények a beszélgetésben érkeznek."
     entry_gone: "Ez a bejegyzés már nem élő."
@@ -2291,6 +2352,7 @@ cli:
     failed: "A kapcsolódás nem sikerült"
     authorized_no_tools: "Engedélyezve. Az eszközök nem érhetők el."
     connected: "Csatlakozva"
+    named_account: "A Hermes {alias} nevet adta ennek a(z) {name}-fióknak. Bármikor átnevezheted."
     waiting: "Várakozás…"
   editor:
     only_interactive: "A külső szerkesztő csak az interaktív CLI-ben érhető el."
@@ -2325,7 +2387,7 @@ cli:
   secret:
     bell_sudo: "sudo jelszó"
     sudo_timeout: "⏱ Időtúllépés — folytatás sudo nélkül"
-    sudo_received: "✓ Jelszó megkapva (a munkamenetre eltárolva)"
+    sudo_received: "✓ Jelszó megkapva (a memóriában tárolva, ebben a munkamenetben a sudónak adva át, nem a modellnek; a parancs kimenete továbbra is a modellhez kerül)"
     sudo_skipped: "⏭ Kihagyva"
     bell_unlock: "{name} feloldása"
     stays_locked: "⏭ {name} zárolva marad"
@@ -2372,11 +2434,20 @@ cli:
     removed: "A(z) {index}. sorelem eltávolítva: {preview}"
     item_not_found: "A(z) {index}. sorelem nem található. Jelenlegi méret: {size}"
     usage_edit: "Használat: /queue edit <number> <new prompt>"
+    usage_remove: "Használat: /queue rm <number>"
     updated: "A(z) {index}. sorelem frissítve: {preview}"
     usage_move: "Használat: /queue move <from> <to>"
     move_out_of_range: "A mozgatás kívül esik a soron. Jelenlegi méret: {size}"
     moved: "A(z) {source}. sorelem áthelyezve ide: {destination}."
     usage_add: "Használat: /queue add <prompt>"
+    gateway_refused: "Az átjáró nem állította sorba: {error}. Semmi sem került sorba; küldd újra, amikor a kör véget ér."
+    submit_unknown: "Az átjáró nem válaszolt ({error}), így lehet, hogy a prompt már sorban van. Nézd meg a /queue list kimenetét, mielőtt újra elküldöd."
+    move_gateway_fifo: "Az átjáró a sorban álló promptokat küldési sorrendben futtatja; inkább szerkessz vagy távolíts el egyet."
+    remove_refused: "Nem sikerült eltávolítani a(z) {index}. sorelemet: {error}"
+    edit_refused: "Nem sikerült szerkeszteni a(z) {index}. sorelemet: {error}"
+    already_started: "A(z) {index}. sorelem már elindult; úgy fut, ahogy elküldték."
+    started_stopped: "A(z) {index}. sorelem már elindult; az átjáró leállította."
+    change_unknown: "Az átjáró nem válaszolt a(z) {index}. sorelemről ({error}); nézd meg a /queue list kimenetét, mielőtt újra próbálod."
   reload:
     env_reloaded: ".env újratöltve ({count} változó frissült)"
   steer:
@@ -2399,6 +2470,9 @@ cli:
     invalid_count: "(._.) Érvénytelen szám: {value} — használd: /undo vagy /undo N."
     removes_last_exchange: "Ez eltávolítja az utolsó felhasználó/asszisztens váltást az előzményekből."
     removes_last_turns: "Ez eltávolítja az utolsó {count} felhasználói kört az előzményekből."
+  viewer_turn:
+    continued_on: "── folytatva itt: {surface} ──"
+    continued_elsewhere: "── máshol folytatva ──"
   resume:
     tool_calls_one: "[{count} eszközhívás: {names}]"
     tool_calls_other: "[{count} eszközhívás: {names}]"
@@ -2410,6 +2484,7 @@ cli:
     session_not_found: "A munkamenet nem található: {session_id}"
     compressed_into: "A(z) {session_id} munkamenet a(z) {descendant} munkamenetbe lett tömörítve; a leszármazottat folytatom az átiratoddal."
     cannot_resume: "A munkamenet nem folytatható: {error}"
+    kanban_owned: "⛔ A(z) {session_id} munkamenet egy Kanban-worker átirata. Itt folytatva egy olyan írót hozna létre, amelyet a Kanban-tábla nem tud megfigyelni vagy felügyelni — ehelyett próbáld újra vagy oldd fel a kártyát a táblán, hogy a dispatcher legyen a következő futás tulajdonosa."
     cannot_resume_prefix: "A munkamenet nem folytatható:"
     resumed_session: "↻ Munkamenet folytatva"
     counts_one: "({count} felhasználói üzenet, összesen {total} üzenet)"
@@ -2444,7 +2519,6 @@ cli:
     run_model_to_retry: "Újrapróbáláshoz: 'hermes model'"
     provider_configured: "✓ Szolgáltató beállítva — kezdődhet a beszélgetés."
     provider_setup_incomplete: "A szolgáltató beállítása nem fejeződött be. Újrapróbáláshoz: 'hermes model'"
-    tirith_unavailable: "⚠ A tirith biztonsági szkenner be van kapcsolva, de nem érhető el — a parancsellenőrzés csak mintaillesztést használ"
     unknown_toolsets: "Figyelem: ismeretlen eszközkészletek: {names}"
     stdin_unusable: "\nHiba: az stdin nem használható ({error}).\nEz bizonyos Python-telepítéseknél fordulhat elő (pl. uv által kezelt cPython macOS-en),\nahol a kqueue nem tudja regisztrálni a 0. fd-t.\nPróbáld újratelepíteni a Pythont pyenv-vel vagy Homebrew-val, majd futtasd újra: hermes setup"
     warning: "Figyelem: {warning}"
@@ -2464,7 +2538,7 @@ cli:
     delivering_leftover_steer: "⏩ A fennmaradó /steer kézbesítése következő körként: '{preview}'"
     reasoning_label: "Gondolkodás"
     reasoning_more_lines: "... (még {count} sor — megjelenítés: /reasoning full)"
-    billing_cta_nous: "Kredit feltöltéséhez futtasd a [bold]/topup[/], csomagváltáshoz a [bold]/subscription[/] parancsot."
+    billing_cta_nous: "Kredit feltöltéséhez futtasd a [bold]/billing topup[/], csomagváltáshoz a [bold]/billing upgrade[/] parancsot."
     billing_cta_provider: "Tölts fel kreditet: {provider}"
     your_provider: "a szolgáltatód"
     billing_cta_switch: "Vagy válts szolgáltatót: [bold]/model <model> --provider <provider>[/]."
@@ -2558,7 +2632,7 @@ cli:
     battery_none_nothing_shown: "nem található akkumulátor, így itt nem jelenik meg semmi"
     battery_currently: " — jelenleg {reading}"
     battery_state: "Akkumulátorjelző {state}{detail}"
-    battery_usage: "Használat: /battery [on|off|status]"
+    battery_usage: "Használat: /statusbar battery [on|off|status]"
     battery_on: "Akkumulátorjelző be{detail}"
     battery_off: "Akkumulátorjelző ki"
     latency_label: "{value}s"
@@ -2573,8 +2647,11 @@ cli:
     goal_turns: "⊙ cél {used}/{max}"
     goal: "⊙ cél"
     ctx_pinned: " rögzítve"
+    ctx_fallback: " alapértelmezett"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● aktív"
+    cache_cold: "○ hideg"
     stash_header_one: "📌 Félretéve ({count} elem)"
     stash_header_other: "📌 Félretéve ({count} elem)"
     stash_footer: "↑↓ Enter=visszaállít  D=töröl  Esc"
@@ -2652,15 +2729,15 @@ cli:
       full_state_clamped: "10 sorra vágva"
       effort_line: "Gondolkodási erőfeszítés:  {level}"
       display_line: "Gondolkodás megjelenítése: {display} ({full})"
-      usage: "Használat: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Használat: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Gondolkodás megjelenítése: {headline} (mentve)"
       display_off_note: "Megjegyzés: a gondolkodás megjelenítése KI van kapcsolva — a /reasoning show paranccsal láthatod."
-      valid_levels: "Érvényes szintek: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Érvényes szintek: {levels}"
       valid_display: "Megjelenítés: show, hide"
       valid_scope: "Hatókör:      alapból munkamenet-szintű, a --global kapcsolóval tartós"
       effort_set: "✓ Gondolkodási erőfeszítés beállítva: '{effort}' {scope}"
     indicator:
-      usage: "Használat: /indicator [{styles}]"
+      usage: "Használat: /statusbar indicator [{styles}]"
       status: "Elfoglaltság-jelző stílusa: {style}"
       unknown_style: "(._.) Ismeretlen jelzőstílus: {arg}"
       label: "Elfoglaltság-jelző stílusa"
@@ -2671,7 +2748,7 @@ cli:
       feature_anthropic: "Anthropic Fast Mode"
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
-      ultrafast_not_supported: "(._.) Az Ultrafast csak a GPT-6 Astra modellhez érhető el (jelenlegi modell: {model})."
+      ultrafast_not_supported: "(._.) Az Ultrafast nem érhető el a(z) {model} modellhez ezen a fiókon vagy útvonalon."
       usage: "Használat: /fast [normal|fast|auto|cold|ultrafast|status] [--global]"
       status: "{feature}: {status}"
       set_to: "✓ {feature} beállítva: {value} {scope}"
@@ -2680,7 +2757,7 @@ cli:
       progress_save: "┊ mentés…"
       progress_drawing: "┊ {state} rajzolása…"
       describe_prompt: "(o_o) Írd le a kisállatodat: "
-      usage: "(o_o) Használat: /hatch <leírás>  (pl. /hatch egy apró kiberróka)"
+      usage: "(o_o) Használat: /pet hatch <leírás>  (pl. /pet hatch egy apró kiberróka)"
       default_name: "Kisállat"
       designing: "(o_o) '{concept}' tervezése… (kb. egy percnyi képmodell-hívás)"
       base_failed: "(x_x) Nem sikerült alapkinézetet generálni: {error}"
@@ -2720,9 +2797,9 @@ cli:
       chat_turn_undone: "A csevegési kör visszavonva, hogy egyezzen a visszaállított fájlokkal."
     snapshot:
       unknown_subcommand: "Ismeretlen alparancs: {subcommand}"
-      usage: "Használat: /snapshot [list|create [címke]|restore <id>|prune [N]]"
+      usage: "Használat: /backup snapshot [list|create [címke]|restore <id>|prune [N]]"
       none_yet: "Még nincs állapot-pillanatkép."
-      create_hint: "Készíts egyet: /snapshot create [címke]"
+      create_hint: "Készíts egyet: /backup snapshot create [címke]"
       list_header: "Állapot-pillanatképek ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2731,20 +2808,21 @@ cli:
       col_label: "Címke"
       created: "Pillanatkép létrehozva: {snapshot_id}"
       nothing_to_snapshot: "Nincs menthető állapotfájl."
-      usage_restore: "Használat: /snapshot restore <pillanatkép-id>"
+      usage_restore: "Használat: /backup snapshot restore <pillanatkép-id>"
       most_recent: "Legutóbbi: {snapshot_id}"
       invalid_number: "Érvénytelen pillanatkép-szám. Használj 1-{max} értéket."
       restored: "Állapot visszaállítva innen: {snapshot_id}"
       restart_recommended: "Az átjáró/dashboard folyamatok újraindítása ajánlott, hogy átvegyék a state.db változásait."
       not_found: "A pillanatkép nem található: {snapshot_id}"
-      usage_prune: "Használat: /snapshot prune [megtartandó-darabszám]"
+      restore_incomplete: "A(z) {snapshot_id} pillanatkép nem állt vissza teljesen; néhány fájl elutasítva (lásd a naplókat)"
+      usage_prune: "Használat: /backup snapshot prune [megtartandó-darabszám]"
       pruned: "{deleted} régi pillanatkép törölve ({keep} megtartva)."
     export:
-      usage: "Használat: /export [profil] [-o output.tar.gz]"
+      usage: "Használat: /backup export [profil] [-o output.tar.gz]"
       exported: "✓ '{name}' exportálva ide: {path}"
-      share_hint: "Megosztás: a másik felhasználó a /import vagy a `hermes profile import <archive>` parancsot futtatja."
+      share_hint: "Megosztás: a másik felhasználó a /backup import vagy a `hermes profile import <archive>` parancsot futtatja."
     import:
-      usage: "Használat: /import <archive.tar.gz> [--name <név>]"
+      usage: "Használat: /backup import <archive.tar.gz> [--name <név>]"
       imported: "✓ A(z) '{name}' profil importálva ide: {path}"
       wrapper_created: "Indítószkript létrehozva: {path}"
       use_it: "Használat: hermes -p {name}"
@@ -2830,7 +2908,7 @@ cli:
       resumed_other: "↻ Munkamenet folytatva: {session_id}{title} ({count} felhasználói üzenet, összesen {total})"
       resumed_empty: "↻ Munkamenet folytatva: {session_id}{title} — nincs üzenet, tiszta lappal indulunk."
       not_found: "A munkamenet nem található: {target}"
-      not_found_hint: "Az elérhető munkameneteket a /sessions vagy a `hermes sessions list` paranccsal listázhatod."
+      not_found_hint: "Az elérhető munkameneteket a /resume vagy a `hermes sessions list` paranccsal listázhatod."
       compressed_redirect: "A(z) {session_id} munkamenet ebbe lett tömörítve: {resolved_id}; a leszármazottat folytatjuk az átiratoddal."
     sessions:
       none_yet: "(._.) Még nincs korábbi munkamenet."
@@ -2970,12 +3048,6 @@ cli:
       engine_lightpanda: "Motor: Lightpanda — {reason} (nincs képernyőkép)"
       binary: "Bináris: {path}"
       binary_not_found: "⚠ A lightpanda bináris nem található — {hint}"
-      use_usage: "Használat: /browser use [off]"
-      use_on_hint: "/browser use       — átváltás Browser Use módra (browser_exec a CLI 3.0-n keresztül)"
-      use_off_hint: "/browser use off   — visszaváltás a beépített böngészőeszközökre"
-      use_enabled: "🌐 Browser Use mód bekapcsolva — browser_exec a Browser Use CLI 3.0-n keresztül"
-      use_disabled: "🌐 Browser Use mód kikapcsolva — beépített böngészőeszközök visszaállítva"
-      session_reset: "Munkamenet alaphelyzetbe állítva. Az új eszközkonfiguráció aktív."
       scheme_missing: "(hiányzik)"
       unsupported_scheme: "⚠ Nem támogatott böngésző-URL séma: {scheme} (várt: http, https, ws vagy wss)"
       invalid_port: "⚠ Érvénytelen port a böngésző URL-jében: {url}"
@@ -2997,39 +3069,22 @@ cli:
       already_default: "A böngésző nem csatlakozik futó Chromium-alapú böngészőhöz (már alapértelmezett módban van)"
       disconnected: "🌐 Böngésző lecsatlakoztatva a futó Chromium-alapú böngészőről"
       reverted: "Böngészőeszközök visszaállítva alapértelmezett módba (helyi headless vagy felhőszolgáltató)"
-      status_lightpanda: "🌐 Böngésző: helyi Lightpanda (agent-browser --engine lightpanda)"
+      status_lightpanda: "🌐 Böngésző: helyi Lightpanda (lightpanda serve)"
       status_lightpanda_note: "⚡ Lightpanda: gyorsabb navigáció, képernyőkép nem támogatott"
-      status_lightpanda_fallback: "Automatikus Chromium tartalék képernyőképekhez és sikertelen parancsokhoz"
-      status_chrome: "🌐 Böngésző: helyi headless Chromium (agent-browser --engine chrome)"
-      status_auto: "🌐 Böngésző: helyi headless Chromium (agent-browser)"
-      status_browser_use: "🌐 Böngésző: Browser Use mód (browser_exec a Browser Use CLI 3.0-n keresztül)"
-      status_browser_use_note: "Helyi Chrome CDP-n keresztül, vagy Browser Use felhőböngészők"
-      status_use_off_hint: "/browser use off      — visszaváltás a beépített böngészőeszközökre"
+      status_auto: "🌐 Böngésző: helyi headless Chromium"
       status_connected: "🌐 Böngésző: csatlakozva futó Chromium-alapú böngészőhöz CDP-n keresztül"
       status_reachable: "Állapot: ✓ elérhető"
       status_unreachable: "Állapot: ⚠ nem érhető el (a böngésző talán nem fut)"
       status_cloud: "🌐 Böngésző: {provider} (felhő)"
       status_connect_hint: "/browser connect      — csatlakozás a futó Chromium-alapú böngésződhöz"
       status_disconnect_hint: "/browser disconnect   — visszaállás az alapértelmezettre"
-      usage: "Használat: /browser connect|disconnect|status|use"
+      usage: "Használat: /browser connect|disconnect|status"
       usage_connect: "connect      Böngészőeszközök csatlakoztatása a futó Chromium-alapú böngésződhöz"
       usage_disconnect: "disconnect   Visszaállás az alapértelmezett böngésző-háttérrendszerre"
       usage_status: "status       Jelenlegi böngészőmód megjelenítése"
-      usage_use: "use [off]    Átváltás Browser Use módra (CLI 3.0) / vissza a beépített eszközökre"
-    heartbeat:
-      label: "Szívverések"
-      paused: "⏸ Szívverés szüneteltetve: {prompt}"
-      none_set: "Nincs beállított szívverés."
-      none_to_resume: "Nincs folytatható szívverés."
-      resumed: "▶ Szívverés folytatva ({interval} időközzel): {prompt}"
-      cleared: "✓ Szívverés törölve."
-      usage: "Használat: /heartbeat every <interval> <prompt>   (pl. /heartbeat every 10m Nézd meg a CI-t)"
-      usage_also: "Továbbá: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Túl kicsi időköz — a minimum {min_seconds}s."
-      prompt_required: "Használat: /heartbeat every <interval> <prompt> — a prompt megadása kötelező."
-      invalid_label: "Érvénytelen szívverés"
-      set: "♥ Szívverés beállítva ({interval} időközzel): {prompt}"
-      set_note: "Normál körként fut le, amikor a munkamenet tétlen és letelt az időköz. Kezelés: /heartbeat pause | resume | clear; csak addig él, amíg ez a Hermes folyamat fut — tartós ütemezéshez használd a `hermes cron` parancsot."
+      remote_gateway: "A /browser connect és /browser disconnect egy Chromium böngészőt kezel az átjáró gépén — csak helyi átjáróval érhető el."
+      checking: "A Chromium böngésző távoli hibakeresésének ellenőrzése: {url}..."
+      status_gateway_default: "🌐 Böngésző: az átjáró alapértelmezett böngésző-háttere (nincs élő CDP-kapcsolat)"
     refine:
       nothing_yet: "Még nincs mit finomítani — küldj először egy üzenetet."
       empty: "Még nincs mit finomítani — a beszélgetés üres."
@@ -3048,8 +3103,8 @@ cli:
       goal_defers_note: "Megjegyzés: ezt a munkamenetet egy aktív /goal vezérli — a ciklusébresztések várnak, amíg a cél befejeződik, szünetel vagy parkolópályára kerül."
     subgoal:
       no_goal: "Nincs aktív cél. Állíts be egyet: /goal <text>."
-      usage_remove: "Használat: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: az <n> egész szám kell legyen (1-től számozva)."
+      usage_remove: "Használat: /goal remove <n>"
+      remove_needs_int: "/goal remove: az <n> egész szám kell legyen (1-től számozva)."
       removed: "✓ {index}. részcél eltávolítva: {text}"
       cleared_one: "✓ {count} részcél törölve."
       cleared_other: "✓ {count} részcél törölve."
@@ -3072,7 +3127,7 @@ cli:
       editor_failed: "(>_<) Nem sikerült megnyitni a szerkesztőt: {error}"
       empty: "(._.) Üres prompt — nem küldtünk semmit."
     focus:
-      usage: "Használat: /focus [on|off|status]"
+      usage: "Használat: /verbose focus [on|off|status]"
     toggle:
       save_failed: "A(z) {setting} beállítás mentése a config.yaml fájlba nem sikerült"
     footer:
@@ -3119,11 +3174,16 @@ cli:
     type_help: "A teljes listához írd be: /help."
     ambiguous: "Nem egyértelmű parancs: {command}"
     did_you_mean_many: "Erre gondoltál: {candidates}?"
+    messaging_only: "A(z) {command} üzenetküldő csevegésekben működik (Telegram, Discord, Slack, …), a CLI-ben nem — semmi sem lett elküldve."
   config:
     title: "(^_^) Konfiguráció"
     loaded: "(betöltve)"
     not_found: "(nem található)"
     microsoft_entra_id: "Microsoft Entra ID"
+    google_vertex_oauth: "Google OAuth (Vertex AI)"
+    key_cmd_token: "key_cmd token (command)"
+    minimax_oauth: "MiniMax OAuth"
+    token_provider: "Token provider"
     api_key_not_set: "Nincs beállítva!"
     value_not_set: "nincs beállítva"
     section_model: "Modell"
@@ -3205,7 +3265,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 Az MCP-konfiguráció megváltozott — újratöltés kihagyva (automatikus újratöltés kikapcsolva)."
     not_applied_run: "Az új beállítások még NINCSENEK érvényben. Azonnali alkalmazásukhoz futtasd:"
-    cache_note: "⚠️  Megjegyzés: a /reload-mcp újraépíti az eszközkészletet és érvényteleníti a szolgáltató prompt-cache-ét (a következő üzenet újra elküldi a teljes bemenetet)."
+    cache_note: "⚠️  Megjegyzés: a /reload mcp újraépíti az eszközkészletet és érvényteleníti a szolgáltató prompt-cache-ét (a következő üzenet újra elküldi a teljes bemenetet)."
     changed_reloading: "🔄 Az MCP-szerver konfigurációja megváltozott — kapcsolatok újratöltése..."
   plugin:
     command_error: "Pluginparancs-hiba: {error}"
@@ -3217,7 +3277,7 @@ cli:
     timed_out: "A gyorsparancs időtúllépésbe futott (30s)"
     error: "Gyorsparancs-hiba: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — figyelmeztetés a prompt-cache érvénytelenítésére"
+    title: "⚠️  /reload mcp — figyelmeztetés a prompt-cache érvénytelenítésére"
     detail: "Az MCP-szerverek újratöltése újraépíti a munkamenet eszközkészletét, és\nérvényteleníti a szolgáltató prompt-cache-ét. A következő üzenet újra\nelküldi a teljes bemenetet (hosszú kontextusú vagy erősen érvelő\nmodelleknél drága lehet)."
     choice_once: "Jóváhagyás egyszer"
     choice_once_hint: "újratöltés most"
@@ -3226,7 +3286,7 @@ cli:
     choice_cancel: "Mégse"
     choice_cancel_hint: "MCP-eszközök változatlanul hagyása"
     unchanged: "Az MCP-eszközök változatlanok."
-    always_msg: "🔒 A jövőbeli /reload-mcp hívások megerősítés nélkül futnak."
+    always_msg: "🔒 A jövőbeli /reload mcp hívások megerősítés nélkül futnak."
     once_verb: "újratöltés"
     reloading: "🔄 MCP-szerverek újratöltése..."
     reconnected: "♻️  Újracsatlakozva: {names}"
@@ -3239,6 +3299,10 @@ cli:
     total: "📚 {count} skill érhető el"
     added_header: "➕ Hozzáadott skillek:"
     removed_header: "➖ Eltávolított skillek:"
+  gateway_restart:
+    waiting: "A Hermes újraindul egy frissítés vagy újraindítás befejezéséhez; várakozás a visszatérésére…"
+    timed_out: "A Hermes nem tért vissza időben az újraindulásból. Nézd meg: `hermes gateway status`, majd indítsd újra a `hermes` parancsot."
+    stopped: "A Hermes újraindulására való várakozás leállítva; semmi sem indult el."
   session_store:
     unavailable_rich: "[bold yellow]⚠ A munkamenet-tároló nem érhető el[/bold yellow] — ez a beszélgetés [bold]NEM lesz mentve[/bold], és később nem folytatható. A korábbi munkamenetek keresése is le van tiltva.\n  Ok: {reason}.\n  {action}\n  [dim]Részletek: {details}[/dim]"
     unavailable_plain: "FIGYELEM: A munkamenet-tároló nem érhető el — ez a beszélgetés NEM lesz mentve, és később nem folytatható. Ok: {reason}. {action}"
@@ -3283,6 +3347,7 @@ cli:
     label_current_context: "Jelenlegi kontextus:"
     label_messages: "Üzenetek:"
     label_compressions: "Tömörítések:"
+    label_prompt_cache: "Prompt-gyorsítótár:"
   verbose:
     label_off: "Eszközfolyamat: KI"
     detail_off: "csendes mód, csak a végső válasz."
@@ -3292,6 +3357,7 @@ cli:
     detail_all: "minden eszközhívás megjelenik."
     label_verbose: "Eszközfolyamat: RÉSZLETES"
     detail_verbose: "teljes argumentumok, eredmények és gondolkodási blokkok."
+    usage: "Használat: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Te:"
     you_value: "cli (helyi terminál)"
@@ -3305,8 +3371,22 @@ cli:
     next_session_deepens: "A következő `hermes -w` munkamenet mélyíti a klónt, és automatikusan eltávolítja a beolvasztott worktree-ket."
     unpushed_keeping: "⚠ A worktree-ben feltöltetlen commitok vannak, megtartva: {path}"
     uncommitted_keeping: "⚠ A worktree-ben nem commitolt változások vannak, megtartva: {path}"
+    kept_reason: "⚠ Worktree megtartva ({reason}): {path}"
     clean_up_manually: "Kézi takarításhoz: git worktree remove --force {path}"
     cleaned_up: "✓ Worktree eltakarítva: {path}"
+    exit_question_dirty: "Ebben a worktree-ben nem commitolt változások vannak: {path}"
+    exit_question_unpushed: "Ebben a worktree-ben feltöltetlen commitok vannak: {path}"
+    exit_choice_keep: "Worktree megtartása (alapértelmezett)"
+    exit_choice_archive: "Archiválás és eltávolítás (visszaállítható)"
+    exit_choice_discard: "Eltávolítás a változások elvetésével"
+    archiving: "{path} archiválása … (nagy fánál ez eltarthat egy ideig)"
+    archived: "✓ Worktree archiválva ide: {ref}, és eltávolítva: {path}"
+    restore_hint: "Visszaállítás: hermes worktree restore {name}"
+    archive_failed: "✗ {path} archiválása sikertelen, megtartva: {error}"
+    archived_kept: "✓ Worktree archiválva ide: {ref}, de megtartva ({reason}): {path}"
+    sweep_archived_removed: "archiválva + eltávolítva → {ref}"
+    sweep_archived_kept: "archiválva, megtartva ({reason}) → {ref}"
+    discarded: "Worktree eltávolítva, változásai elvetve: {path}"
 display:
   verb:
     web_search: "Keresés a weben"
@@ -3516,7 +3596,7 @@ tips:
   t022: "A /browser connect CDP-n keresztül csatolja a böngészőeszközöket a futó Chromium-alapú böngésződhöz."
   t023: "A /plugins kilistázza a telepített pluginokat és állapotukat."
   t024: "A /cron az ütemezett feladatokat kezeli — állíts be ismétlődő promptokat, kézbesítéssel bármelyik platformra."
-  t025: "A /reload-mcp újraindítás nélkül, menet közben tölti újra az MCP-szerverek konfigurációját."
+  t025: "A /reload mcp újraindítás nélkül, menet közben tölti újra az MCP-szerverek konfigurációját."
   t026: "A /usage megmutatja a tokenhasználatot, a költségek bontását és a munkamenet időtartamát."
   t027: "A /insights az utolsó 30 nap használati statisztikáit mutatja."
   t028: "A /paste képet keres a vágólapodon, és csatolja a következő üzenetedhez."
@@ -3563,7 +3643,7 @@ tips:
   t069: "A hermes skills tap add myorg/skills-repo egyedi GitHub skill-forrást ad hozzá."
   t070: "A hermes skills snapshot export setup.json exportálja a skill-konfigurációdat biztonsági mentéshez vagy megosztáshoz."
   t071: "A hermes mcp add github --command npx parancssorból ad hozzá MCP-szervereket."
-  t072: "A hermes mcp serve magát a Hermest futtatja MCP-szerverként más ügynökök számára."
+  t072: "A hermes mcp-serve magát a Hermest futtatja MCP-szerverként más ügynökök számára."
   t073: "A hermes auth add több API-kulcsot is felvehet a hitelesítőadat-készlet rotálásához."
   t074: "A hermes completion bash >> ~/.bashrc bekapcsolja a Tab-kiegészítést minden parancshoz és profilhoz."
   t075: "A hermes logs -f valós időben követi az agent.log fájlt. A --level WARNING --since 1h szűri a kimenetet."
@@ -3589,7 +3669,7 @@ tips:
   t095: "Állítsd be az approvals.mode: smart értéket, hogy egy LLM automatikusan jóváhagyja a biztonságos parancsokat, és elutasítsa a veszélyeseket."
   t096: "Állítsd be a fallback_model értéket a config.yaml-ben, hogy automatikusan tartalék szolgáltatóra váltson hiba esetén."
   t097: "Állítsd be a privacy.redact_pii: true értéket, hogy a felhasználói azonosítók és telefonszámok hashelve kerüljenek az LLM-hez."
-  t098: "Állítsd be a browser.record_sessions: true értéket, hogy a böngésző-munkamenetek automatikusan WebM videóként rögzüljenek."
+  t098: "Állítsd be a browser.headed: true értéket, hogy lásd a helyi Chromium-ablakot, miközben az ügynök böngészik."
   t099: "Állítsd be a worktree: true értéket a config.yaml-ben, hogy mindig git worktree jöjjön létre (ugyanaz, mint a hermes -w)."
   t100: "Állítsd be a security.website_blocklist.enabled: true értéket, hogy bizonyos domaineket letilts a webeszközök számára."
   t101: "Állítsd be a cron.wrap_response: false értéket, hogy az ügynök nyers kimenete a cron fejléc/lábléc nélkül érkezzen."
@@ -3606,8 +3686,8 @@ tips:
   t112: "A patch támogatja a V4A formátumot több fájl tömeges szerkesztéséhez egyetlen hívásban."
   t113: "A read_file hasonló fájlneveket javasol, ha egy fájl nem található."
   t114: "A read_file automatikusan deduplikál — egy változatlan fájl újraolvasása csak egy könnyű helyettesítőt ad vissza."
-  t115: "A browser_vision képernyőképet készít, és MI-vel elemzi — CAPTCHA-kra és vizuális tartalomra is működik."
-  t116: "A browser_console JavaScript-kifejezéseket tud kiértékelni az oldal kontextusában."
+  t115: "Állítsd a browser.user_data_dir értékét egy mappára, hogy egy tartós Chromium-profil maradjon meg, így az oldalakon való bejelentkezések megmaradnak a munkamenetek között."
+  t116: "A browser.chromium_args további Chromium-kapcsolókat ad a helyi böngésző-munkamenetekhez, például --lang=de."
   t117: "Az image_generate képeket készít FLUX 2 Pro modellel és automatikus 2x felskálázással."
   t118: "A text_to_speech szöveget alakít hanggá — Telegramon hangüzenet-buborékként játszódik le."
   t119: "A send_message munkameneten belülről bármelyik csatlakoztatott üzenetküldő platformot elérheti."
@@ -3661,7 +3741,7 @@ tips:
   t167: "A veszélyes parancsok jóváhagyásának 4 szintje van: egyszer, munkamenet, mindig (állandó engedélylista), elutasítás."
   t168: "Az intelligens jóváhagyási mód LLM-mel hagyja jóvá automatikusan a biztonságos parancsokat, és jelöli meg a veszélyeseket."
   t169: "Az SSRF-védelem blokkolja a privát hálózatokat, a loopback és link-local címeket, valamint a felhő metaadat-címeit."
-  t170: "A Tirith futtatás előtti vizsgálata felismeri a homográf URL-hamisítást és a pipe-to-interpreter mintákat."
+  t170: "A munkamenet-azonosítók időbélyeggel kezdődnek (20250305_091523_abcd), így ls-ben és jq-ban természetesen rendeződnek."
   t171: "Az MCP alfolyamatok szűrt környezetet kapnak – csak a biztonságos rendszerváltozók jutnak át."
   t172: "A kontextusfájlokat (.hermes.md, AGENTS.md) betöltés előtt a rendszer prompt injection ellen átvizsgálja."
   t173: "A config.yaml command_allowlist beállítása véglegesen jóváhagy adott shell parancsmintákat."
@@ -3671,13 +3751,13 @@ tips:
   t177: "A Hermes a .hermes.md, AGENTS.md, CLAUDE.md vagy .cursorrules fájlból tölti be a projekt kontextusát (az első találatból)."
   t178: "Az almappák AGENTS.md fájljait az ügynök fokozatosan fedezi fel, ahogy a mappákba lép."
   t179: "A kontextusfájlok mérete legfeljebb 20 000 karakter, intelligens eleje/vége csonkolással."
-  t180: "Öt böngészőszolgáltató: helyi Chromium, Browserbase, Browser Use, Camofox és Firecrawl."
-  t181: "A Camofox felismerés elleni böngésző – Firefox-fork C++ alapú ujjlenyomat-hamisítással."
-  t182: "A browser_navigate automatikusan visszaad egy oldal-pillanatképet – nem kell utána browser_snapshot hívás."
-  t183: "A browser_vision annotate=true beállítással számozott címkéket helyez az interaktív elemekre."
-  t184: "A hermes mcp interaktív választót nyit a Nous által jóváhagyott MCP-kből, amelyeket egy billentyűnyomással telepíthetsz."
-  t185: "A hermes mcp catalog kilistázza a repóval szállított, Nous által jóváhagyott MCP-szervereket."
-  t186: "A hermes mcp install <name> telepít egy katalógusbejegyzést, bekéri a hitelesítő adatokat, és kiválaszthatod, mely eszközeit engedélyezed."
+  t180: "Böngésző-háttérrendszerek: helyi Chromium, Lightpanda, Browserbase, Browser Use és Firecrawl — plusz a Camofox bővítményként."
+  t181: "A Camofox (észlelésgátló Firefox) mostantól bővítmény: hermes plugins install camofox."
+  t182: "A browser_exec több böngészőlépést futtat egyetlen Python-hívásban — navigálás, kinyerés és kattintás együtt."
+  t183: "A browser.dialog_policy határozza meg, hogyan kezelődnek az oldal natív párbeszédablakai: must_respond (az ügynök a browser_dialog eszközzel válaszol), auto_dismiss vagy auto_accept."
+  t184: "A hermes mcp add <name> --url <url> --auth oauth csatlakoztat egy távoli MCP-szervert, és OAuth-tal bejelentkeztet."
+  t185: "A hermes mcp configure <name> egy jelölőlistát nyit, ahol kiválaszthatod, a szerver mely eszközeit látja az ügynök."
+  t186: "A hermes mcp test <name> csatlakozik egy beállított MCP-szerverhez, és kilistázza az eszközeit – gyors ellenőrzés hozzáadás után."
   t187: "Az MCP-szerverek a config.yaml fájlban konfigurálhatók – a stdio és a HTTP transport is támogatott."
   t188: "Szerverenkénti eszközszűrés: a tools.include engedélyezi, a tools.exclude kizárja a megadott eszközöket."
   t189: "Az MCP-szerverek futás közben automatikusan eszközkészleteket generálnak – a hermes tools platformonként kapcsolhatja őket."
@@ -3691,7 +3771,7 @@ tips:
   t197: "A trajektóriamentés (--save-trajectories) rögzíti a teljes eszközhasználati nyomokat a modelltanításhoz."
   t198: "Három plugintípus van: általános (eszközök/hookok), memóriaszolgáltatók és kontextusmotorok."
   t199: "A hermes plugins install owner/repo közvetlenül a GitHubról telepít plugint."
-  t200: "Külső memóriaszolgáltatók: az OpenViking és a Mem0 beépített; a Honcho, a Hindsight és mások a hermes plugins install parancson keresztül."
+  t200: "Külső memóriaszolgáltatók: a Honcho, a Hindsight, a Mem0, az OpenViking és mások a hermes plugins install parancson keresztül."
   t201: "A plugin hookok közé tartozik a pre/post_tool_call, a pre/post_llm_call és a transform_terminal_output a kimenet egységesítésére."
   t202: "A prompt-gyorsítótárazás (Anthropic) a rendszerprompt gyorsítótárazott előtagjainak újrahasznosításával csökkenti a költségeket."
   t203: "Az ügynök háttérszálon generálja a munkamenetek címét – nincs hatása a késleltetésre."
@@ -3735,12 +3815,12 @@ tips:
   t241: "Az átjáró munkamenetenként gyorsítótárazza az AIAgent példányokat – e cache törlése elrontja az Anthropic prompt-gyorsítótárazást."
   t242: "Bármely weboldal közzétehet skilleket a /.well-known/skills/index.json címen – a skill hub automatikusan felfedezi őket."
   t243: "A skill auditnapló a ~/.hermes/skills/.hub/audit.log fájlban minden telepítést és eltávolítást rögzít."
-  t244: "Az elavult git worktree-k indításkor automatikusan törlődnek: a tiszta, teljesen beolvasztott fák kikerülnek; a piszkos vagy fel nem töltött munka mindig megmarad."
+  t244: "Az elavult git worktree-k automatikusan törlődnek: a tiszta, beolvasztott fák kikerülnek; a tétlen, nem commitolt vagy fel nem töltött munkát tartalmazó fák előbb archiválódnak, és a hermes worktree restore paranccsal visszaállíthatók."
   t245: "A profilok a HERMES_HOME útján határolják a Hermes állapotát; a gazdagép eszközfolyamatai megtartják a valódi HOME-ot, hacsak a terminal.home_mode nem profile."
   t246: "A HERMES_HOME_MODE környezeti változó (oktális, pl. 0701) egyedi mappajogosultságot állít be a webszerver bejárásához."
   t247: "Konténer mód: helyezz egy .container-mode fájlt a HERMES_HOME-ba, és a gazda CLI automatikusan a konténerbe lép át."
   t248: "A Ctrl+C 5 prioritási szinttel bír: felvétel megszakítása → bekérések megszakítása → választó bezárása → ügynök megszakítása → kilépés."
-  t249: "Az ügynök futása közbeni minden megszakítás időbélyeggel a ~/.hermes/interrupt_debug.log fájlba kerül."
+  t249: "Az ügynök futása közbeni megszakítások az agent.log fájlba kerülnek (megtekintés: `hermes logs`); részletes nyomkövetéshez állítsd be: HERMES_DEBUG_INTERRUPT=1."
   t250: "A BROWSER_CDP_URL bármely futó Chromium-alapú böngészőhöz kapcsolja a böngészőeszközöket – elfogad WebSocket, HTTP vagy host:port címet."
   t251: "A BROWSERBASE_ADVANCED_STEALTH=true fejlett felismerés elleni védelmet kapcsol be egyedi Chromiummal (Scale csomag)."
   t252: "A CLI 80 oszlopnál keskenyebb terminálban automatikusan kompakt módra vált."
@@ -3753,7 +3833,7 @@ tips:
   t259: "A GPT és Codex modellek külön rendszerprompt-útmutatást kapnak az eszközfegyelemről és a kötelező eszközhasználatról."
   t260: "A Gemini modellek testreszabott direktívákat kapnak az abszolút útvonalakról, a párhuzamos eszközhívásokról és a nem interaktív parancsokról."
   t261: "A config.yaml context.engine beállítása plugin nevére állítható alternatív kontextuskezelési stratégiákhoz."
-  t262: "A 15 000 karakternél hosszabb böngésző-pillanatképek csonkolódnak vagy automatikusan összegződnek; a teljes pillanatkép a cache/web mappába kerül read_file lapozáshoz."
+  t262: "Felhőböngészővel a localhost és a helyi hálózati URL-ek helyette egy helyi Chromiumban nyílnak meg (browser.auto_local_for_private_urls, alapból bekapcsolva)."
   t263: "A tömörítő olcsó előfeldolgozást végez: a 200 karakternél hosszabb eszközkimeneteket helyőrzőre cseréli, mielőtt az LLM fut."
   t264: "Ha a tömörítés nem sikerül, a további próbálkozások 10 percre szünetelnek, hogy ne terheljék az API-t."
   t265: "A hosszú veszélyes parancsoknál (>70 karakter) a jóváhagyási kérdésben 'view' opció is van a teljes szöveg megtekintéséhez."
@@ -3766,7 +3846,7 @@ tips:
   t272: "A GPT-5 és a Codex az üzenetformátumban 'system' helyett 'developer' szerepet használ."
   t273: "Feladatonkénti kiegészítő felülírások: auxiliary.vision.provider, auxiliary.compression.model stb. a config.yaml-ban."
   t274: "A kiegészítő kliens a 'main' értéket szolgáltató-aliasként kezeli — a tényleges elsődleges szolgáltatódra és modelledre oldja fel."
-  t275: "A hermes claw migrate --dry-run megmutatja az OpenClaw-migráció eredményét anélkül, hogy bármit írna."
+  t275: "A hermes import-agent openclaw --dry-run megmutatja az OpenClaw-migráció eredményét anélkül, hogy bármit írna."
   t276: "Az idézőjelekkel vagy escape-elt szóközökkel beillesztett fájlútvonalakat automatikusan kezeljük — nem kell kézzel tisztogatni."
   t277: "A slash-parancsok sosem váltják ki a nagy beillesztések összecsukását — a /command nagy argumentumokkal is helyesen működik."
   t278: "Megszakítás módban az ügynök futása közben beírt slash-parancsok megkerülik a megszakítási logikát, és azonnal lefutnak."
@@ -3777,7 +3857,7 @@ tips:
   t283: "A ~/.hermes/skills/.hub/quarantine/ alatti skill-karantén a biztonsági felülvizsgálatra váró skilleket tárolja."
   t284: "A /steer <prompt> a következő eszközhívás után beszúr egy megjegyzést — így menet közben terelheted az irányt megszakítás nélkül."
   t285: "A /goal <text> állandó Ralph-loop célt állít be — a Hermes körről körre automatikusan folytatja, amíg egy bíráló késznek nem ítéli."
-  t286: "A /snapshot create [label] teljes állapot-pillanatképet ment a Hermes konfigurációjáról; a /snapshot restore <id> később visszaállítja."
+  t286: "A /backup snapshot create [label] teljes állapot-pillanatképet ment a Hermes konfigurációjáról; a /backup snapshot restore <id> később visszaállítja."
   t287: "A /copy [N] a vágólapra másolja az asszisztens utolsó válaszát, számmal pedig a hátulról N-ediket."
   t288: "A /redraw teljes UI-újrarajzolást kényszerít ki — javítja a tmux-átméretezés vagy az egérkijelölés utáni terminálhibákat."
   t289: "A /agents (alias: /tasks) megmutatja az aktív ügynököket és a futó háttérfeladatokat az aktuális munkamenetben."
@@ -3832,12 +3912,12 @@ tips:
   t338: "A /status egy pillantással mutatja a munkamenet adatait: azonosító, cím, modell, tokenhasználat és eltelt idő."
   t339: "A /image <path> helyi képfájlt csatol a következő promptodhoz beillesztés vagy húzd-és-ejtsd nélkül."
   t340: "A /platforms közvetlenül a chatből mutatja az átjáró és az üzenetküldő platformok kapcsolati állapotát."
-  t341: "A /commands lapozva listázza az összes slash-parancsot és telepített skillt — hasznos ott, ahol nincs tab-kiegészítés."
+  t341: "A /help lapozva listázza az összes slash-parancsot és telepített skillt — hasznos ott, ahol nincs tab-kiegészítés."
   t342: "A /toolsets kilistázza az összes elérhető eszközkészletet, így tudod, mit fogad el a -t/--toolsets."
   t343: "A /voice tts a csak-TTS módot kapcsolja — az ügynök hangosan válaszol, de a promptjaidat továbbra is gépeled."
-  t344: "A /reload-skills újraolvassa a ~/.hermes/skills/ mappát, így a bemásolt skillek a munkamenet újraindítása nélkül megjelennek."
-  t345: "A /indicator kaomoji|emoji|unicode|ascii kiválasztja a TUI elfoglaltságjelzőjének stílusát, amely az ügynök futása alatt látszik."
-  t346: "A /debug feltölt egy támogatási csomagot (rendszerinfó + naplók), és megosztható linkeket ad vissza — chatben is működik."
+  t344: "A /reload skills újraolvassa a ~/.hermes/skills/ mappát, így a bemásolt skillek a munkamenet újraindítása nélkül megjelennek."
+  t345: "A /statusbar indicator kaomoji|emoji|unicode|ascii kiválasztja a TUI elfoglaltságjelzőjének stílusát, amely az ügynök futása alatt látszik."
+  t346: "A /debug upload feltölt egy összefoglalót (verziók, konfigurációs kulcsok, hibaszámok; naplószöveg nélkül), és megosztható linket ad vissza — chatben is működik."
   t347: "A hermes -z \"<prompt>\" a legtisztább egylövetű mód: csak a végső válasz a stdout-on, semmi más — ideális szkriptekben csövezéshez."
   t348: "A hermes chat --pass-session-id beszúrja a munkamenet-azonosítót a rendszerpromptba, hogy az ügynök hivatkozhasson rá."
   t349: "A hermes chat --image path/to/pic.png helyi képet csatol egyetlen -q lekérdezéshez külön feltöltési lépés nélkül."
@@ -3866,12 +3946,9 @@ tips:
   t372: "Az image_gen.model a config.yaml-ban választja ki a FAL-modellt: flux-2/klein, gpt-image-2, nano-banana-pro és mások."
   t373: "Az image_gen.provider egy pluginon (OpenAI Images, Codex, FAL) át irányítja a képgenerálást az alapértelmezett helyett."
   t374: "Az AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY bármely OpenAI-kompatibilis végpontra irányítja a képelemzést."
-  t375: "A security.tirith_fail_open: false hatására a Hermes blokkolja a parancsokat, ha maga a tirith-ellenőrző hibázik."
-  t376: "A TIRITH_FAIL_OPEN környezeti változó felülírja a tirith_fail_open konfigurációt — gyors kapcsoló a config.yaml szerkesztése nélkül."
+  t375: "Az API_SERVER_MODEL_NAME testreszabja a modellnevet a /v1/models végponton — többprofilos Open WebUI felállásoknál elengedhetetlen."
+  t376: "A dashboard-pluginok a /dashboard-plugins/<name>/ útvonalról szolgálódnak ki — másold a fájlokat a ~/.hermes/dashboard-plugins/ mappába."
   t377: "A --source tool chatek alapból nem szerepelnek a hermes sessions list kimenetében — add meg a --source kapcsolót kifejezetten, hogy lásd őket."
-  t378: "A munkamenet-azonosítók időbélyeggel kezdődnek (20250305_091523_abcd), így ls-ben és jq-ban természetesen rendeződnek."
-  t379: "Az API_SERVER_MODEL_NAME testreszabja a modellnevet a /v1/models végponton — többprofilos Open WebUI felállásoknál elengedhetetlen."
-  t380: "A dashboard-pluginok a /dashboard-plugins/<name>/ útvonalról szolgálódnak ki — másold a fájlokat a ~/.hermes/dashboard-plugins/ mappába."
   placeholder:
     p01: "Kérdezz bármit, vagy írj / jelet a parancsokhoz…"
     p02: "Foglald össze, mi van ebben a mappában"
@@ -3884,3 +3961,32 @@ tips:
     p09: "Magyarázd el ezt a hibát, és hogyan javítsam"
     p10: "Állíts be emlékeztetőt, vagy ütemezz ismétlődő feladatot"
     p11: "Írj / jelet a parancsokhoz, vagy nyomj Ctrl+P-t a palettához"
+
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+plan_usage:
+  level_free: "Ingyenes"
+  basis_line: "1× = {model} ára"
+  resets_in: "visszaáll: {duration}"
+  resets_soon: "hamarosan visszaáll"
+  limit_reached: "Elérted a(z) {name} korlátot · {resets}"
+  limit_day: "napi"
+  limit_week: "heti"
+  limit_month: "havi"
+  limit_top_tier: "nagy modellekre vonatkozó havi"
+  then_credits: "a fizetős modellek most a kreditjeidet használják (használat alapú fizetés)"
+  then_credits_large: "a nagy modellek most a kreditjeidet használják (használat alapú fizetés)"
+  then_wait: "addig csak ingyenes modellek"
+  then_wait_large: "a nagy modellek addig szünetelnek"
+shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "A(z) '{profile}' profilhoz nincs modellszolgáltató beállítva. A szolgáltatót profilonként kell kiválasztani: futtasd a `hermes -p {profile} model` parancsot, vagy állítsd be a model.provider értékét itt: {config_path}."
+  # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
+  undo_rollback:
+    list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."
+    more: "+{count} további"
+commands:
+  retired: "A `/{old}` mostantól `/{new}`."
+  platforms_messaging_only: "A `/platforms {action}` egy futó gateway adapterén hat: küldd el egy üzenetküldő csevegésből."
+  backup_usage: "Használat: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — állapot-pillanatképek a Hermes beállításairól\n/backup export [profile] [-o output.tar.gz] — profil exportálása megosztható archívumba\n/backup import <archive.tar.gz> [--name <name>] — megosztott profilarchívum importálása új profilként"
+  reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp — MCP szerverek újratöltése a konfigurációból\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"

@@ -50,7 +50,7 @@ def _interrupt_agent_for_signal(agent, signum) -> None:
         pass  # never block signal handling
 
 
-def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str, run_turn=None, log=None) -> None:
+def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, log=None) -> None:
     """Drive a kanban goal_mode worker through ``goals.run_kanban_goal_loop`` after its first turn.
 
     ``run_turn`` defaults to the bare ``-Q`` turn (final answer only). The ``-q`` worker path
@@ -80,15 +80,27 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str, run_turn=None
     if not goal_text:
         return
 
-    def _quiet_turn(prompt: str) -> str:
+    def _quiet_turn(prompt: str) -> dict:
         result = cli.agent.run_conversation(user_message=prompt, conversation_history=cli.conversation_history)
         _sync_cli_session_id_from_agent(cli)
+        # A goal turn's handed-back /steer: the judge, not this turn, decides whether more turns
+        # run under the claim, so it goes to the worker log instead of being dropped.
+        from hermes_cli.single_query_steer import pop_pending_steer, report_undelivered_steers
+        _steers: list = []
+        pop_pending_steer(result, _steers)
+        report_undelivered_steers(_steers)
         resp = result.get("final_response", "") if isinstance(result, dict) else str(result)
         if resp:
             print(resp)
-        return resp or ""
+        # Carry failed/failure_reason so run_kanban_goal_loop can stop on a failed
+        # worker turn instead of grinding out empty continuation turns (#91264).
+        return {
+            "response": resp or "",
+            "failed": result.get("failed", False) if isinstance(result, dict) else False,
+            "failure_reason": result.get("failure_reason") if isinstance(result, dict) else None,
+        }
 
-    def _task_status() -> "str | None":
+    def _task_status() -> str | None:
         with _kbc.connect_closing() as c:
             return _kb.goal_run_status(c, task_id, worker_run_id)
 
@@ -104,7 +116,7 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str, run_turn=None
     )
 
 
-def _run_kanban_goal_loop_chat(cli: "HermesCLI", first_response: str) -> None:
+def _run_kanban_goal_loop_chat(cli: HermesCLI, first_response: str) -> None:
     """``-q`` worker variant: follow-up turns go through ``cli.chat`` (tool feed stays on stdout,
     which is the Kanban worker log) and judge verdicts are printed there too, so a goal_mode card's
     log reads like any other worker's instead of staying blank until the final answer."""
@@ -126,9 +138,7 @@ def _sync_cli_session_id_from_agent(cli) -> None:
 # ``failure_reason`` values that say nothing about the task itself: the provider is walled,
 # down or unreachable, or the account is out of credit, so a Kanban worker signals "try
 # later" instead of "I failed" and the dispatcher does not spend the task's retry budget on it.
-_TRANSIENT_PROVIDER_REASONS = frozenset({
-    "rate_limit", "upstream_rate_limit", "billing", "overloaded", "server_error", "timeout",
-})
+from hermes_cli.turn_exit import TRANSIENT_PROVIDER_REASONS as _TRANSIENT_PROVIDER_REASONS
 
 
 # ``failure_reason`` values a retry can never heal: the credential was rejected, the model does
@@ -138,9 +148,7 @@ _TRANSIENT_PROVIDER_REASONS = frozenset({
 # ``kanban.failure_limit`` is spent. ``billing`` stays transient: credit comes back.
 # ``upstream_blocked`` (a WAF/CDN refusing the SDK's User-Agent) is terminal too: only a
 # header change heals it, never a retry.
-_TERMINAL_PROVIDER_REASONS = frozenset({
-    "auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked",
-})
+from hermes_cli.turn_exit import TERMINAL_PROVIDER_REASONS as _TERMINAL_PROVIDER_REASONS
 
 
 def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
@@ -164,30 +172,18 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False,
     ``agent.kanban_turn_recovery``) so a whitespace-only value is not a worker here
     either — the exit mapping and the recovery gate must agree on what a worker is.
     """
-    from cli import _TERMINAL_PROVIDER_REASONS, _TRANSIENT_PROVIDER_REASONS
+    # Late-bound through the ``cli`` facade so a patched ``cli._*_PROVIDER_REASONS`` holds.
+    from cli import _TERMINAL_PROVIDER_REASONS as terminal_reasons
+    from cli import _TRANSIENT_PROVIDER_REASONS as transient_reasons
     from agent.kanban_turn_recovery import kanban_task_id
-
-    if not isinstance(result, dict):
-        if credentials_rate_limited and kanban_task_id():
-            from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
-            return KANBAN_RATE_LIMIT_EXIT_CODE
-        if credentials_terminal and kanban_task_id():
-            from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
-            return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
-        return 1
-    if result.get("interrupted"):
-        return 130
-    if not (result.get("failed") or result.get("partial") or result.get("completed") is False):
-        return 0
-    if kanban_task_id():
-        reason = result.get("failure_reason")
-        if reason in _TRANSIENT_PROVIDER_REASONS:
-            from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
-            return KANBAN_RATE_LIMIT_EXIT_CODE
-        if reason in _TERMINAL_PROVIDER_REASONS:
-            from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
-            return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
-    return 1
+    from hermes_cli.turn_exit import turn_exit_code
+    return turn_exit_code(
+        result, kanban_worker=kanban_task_id() is not None,
+        credentials_rate_limited=credentials_rate_limited,
+        credentials_terminal=credentials_terminal,
+        transient_reasons=transient_reasons,
+        terminal_reasons=terminal_reasons,
+    )
 
 
 def _run_quiet_single_query(cli, effective_query, emitter=None):
@@ -201,16 +197,13 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     from agent.interrupt_compat import _accepts_keyword
     from agent.turn_author import take_turn_author_from_env
     from hermes_cli.quiet_single_query import (
-        adopt_unanswered_turn, bind_quiet_session_key, continue_quiet_notify_completions,
-        exit_single_query, quiet_notify_linger_seconds, take_turn_report_path, write_turn_report,
+        bind_quiet_session_key, continue_quiet_notify_completions, exit_single_query, quiet_notify_linger_seconds, take_turn_report_path, write_turn_report,
     )
 
     author = take_turn_author_from_env()
     # A spawner that bounds only the turn (cron Bot Chat lane) learns the outcome from this
     # report, written before the linger below; popped so tool subprocesses do not inherit it.
     turn_report_path = take_turn_report_path()
-    # A dispatcher's re-run of a failed bot delivery resumes the DM row its first attempt persisted.
-    adopt_unanswered_turn(cli, effective_query)
     author_kwargs = {"turn_author": author} if author is not None and _accepts_keyword(cli.agent.run_conversation, "turn_author") else {}
     with bind_quiet_session_key(getattr(cli, "session_id", "") or "default"):
         try:
@@ -226,6 +219,11 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
         # The exit line below reports session_id to stderr for automation wrappers;
         # without this sync it would point at the ended parent after compression.
         _sync_cli_session_id_from_agent(cli)
+        # A /steer a turn handed back unplaced: carried here because recovery and notify
+        # follow-ups replace ``result``; delivered (or reported) once the turns below settle.
+        from hermes_cli import single_query_steer as _steer
+        steers: list = []
+        _steer.pop_pending_steer(result, steers)
         # Kanban worker: a turn that died on a retryable provider failure is retried
         # IN PLACE (same session, context preserved) instead of ending the run silently.
         # Authority (typed retryable failure, no interrupt / terminal settlement) and the
@@ -242,6 +240,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                 conversation_history=_history or cli.conversation_history,
                 **author_kwargs,
             )
+            _steer.pop_pending_steer(result, steers)
             _sync_cli_session_id_from_agent(cli)
 
         _recover_turns(
@@ -269,6 +268,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                 follow = cli.agent.run_conversation(
                     user_message=text, conversation_history=history, **author_kwargs,
                 )
+                _steer.pop_pending_steer(follow, steers)
                 if isinstance(follow, dict) and follow.get("messages"):
                     history = follow["messages"]
                 # Same sync contract as the main turn: a compression rotation during a
@@ -295,6 +295,25 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                 result = continued
                 # A teammate's reply displaced the answer this run prints; tell the spawner.
                 _report_turn(result)
+
+        def _take_steers() -> list:
+            _steer.drain_buffered_steer(cli.agent, steers)
+            taken = steers[:]
+            steers.clear()
+            return taken
+
+        def _steer_turn(text) -> bool:
+            nonlocal result
+            _history = result.get("messages") if isinstance(result, dict) else None
+            result = cli.agent.run_conversation(
+                user_message=text, conversation_history=_history or cli.conversation_history, **author_kwargs,
+            )
+            _steer.pop_pending_steer(result, steers)
+            _sync_cli_session_id_from_agent(cli)
+            return _steer.may_run_steer_turns(result)
+
+        if _steer.deliver_leftover_steers(_take_steers, _steer_turn, may_run=_steer.may_run_steer_turns(result)):
+            _report_turn(result)  # the steer's reply is the answer this run prints
         response = result.get("final_response", "") if isinstance(result, dict) else str(result)
     # Surface backend errors that produced no visible output (e.g. invalid model slug
     # -> provider 4xx) on stderr so piped stdout stays clean.
@@ -350,7 +369,7 @@ def _route_single_query_images(cli, query, effective_query, single_query_images,
     _img_mode = "text"
     _build_parts = None
     try:
-        from agent.image_routing import build_native_content_parts as _build_parts  # noqa: F811
+        from agent.image_routing import build_native_content_parts as _build_parts
         from agent.image_routing import decide_image_input_mode
         from hermes_cli.config import load_config
 
@@ -424,7 +443,7 @@ def _install_single_query_signal_handlers(cli):
     def _kill_foreground_and_exit(*_):
         # The worker's command runs in its own process group: SIGKILL it or it outlives os._exit.
         with suppress(Exception):
-            from tools.environments.base import kill_live_foreground_processes
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
             kill_live_foreground_processes(now=True)
         os._exit(0)
 
@@ -456,6 +475,9 @@ def _install_single_query_signal_handlers(cli):
                 # store here or the worker's turn (and its usage deltas) never become durable (#88583 /
                 # #50881 class). Best-effort under the SIGALRM deadman above.
                 _flush_one_shot_session_store(cli)
+            # The one-shot exit's shared_metrics shutdown_runtimes is skipped too: bounded inside the deadman.
+            from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit
+            flush_before_hard_exit()
             _flush_logging_and_stdio()
             _kill_foreground_and_exit()
         raise KeyboardInterrupt()
@@ -493,10 +515,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         cli._seeded_first_message = _SeededQueryMessage(seeded_query, seeded_images)
         return cli.run()
     cli._single_query_mode = True  # agent waits the full MCP cold-start before its only tool snapshot
-    # Only the interactive run loop set this, so plugin tools dispatched from a `-q`/`-Q` turn got no
-    # parent_agent (PluginContext.dispatch_tool reads it) — #67597.
-    from hermes_cli.plugins import get_plugin_manager
-    get_plugin_manager()._cli_ref = cli
+    # No PluginManager._cli_ref (#67597): the turn's plugin tools run in the gateway, and this process
+    # loads no plugins (PLG-7).
     # No user can answer approval prompts: the approval gate takes the deterministic path.
     # One-shot mode: no between-turns MCP late-binding refresh, so the agent must wait the full MCP
     # cold-start bound before its first (and only) tool snapshot. See #51316.
@@ -558,6 +578,11 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         if _query_label:
             cli.console.print(f"[bold blue]{t('cli.single_query.query_label')}[/] {_query_label}")
         cli._show_security_advisories()
+        # Same author contract as `-Q`: a spawner that sets HERMES_TURN_AUTHOR names who wrote this run's
+        # prompts. Consumed before the first turn so tool subprocesses never inherit it; every turn of
+        # the run (recovery and goal follow-ups included) carries it to memory providers.
+        from agent.turn_author import take_turn_author_from_env
+        cli._single_query_turn_author = take_turn_author_from_env()
         response = cli.chat(query, images=single_query_images or None)
         # Kanban worker: a failed-silently turn used to end the run as rc=0 with no
         # terminal kanban call, so the dispatcher booked a protocol violation and
@@ -577,6 +602,23 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
             lambda: getattr(cli, "_last_turn_result", None),
             emit=lambda msg: print(msg, file=sys.stderr, flush=True),
         )
+        # chat() queued any handed-back /steer on _pending_input as the next turn, which only the
+        # interactive input loop drains: run it here (literal text), or report it on stderr.
+        from hermes_cli import single_query_steer as _steer
+        from hermes_cli.cli_abandoned_turn import take_leftover_steers
+
+        def _take_steers() -> list:
+            taken = take_leftover_steers(cli)
+            _steer.drain_buffered_steer(getattr(cli, "agent", None), taken)
+            return taken
+
+        def _steer_turn(text) -> bool:
+            nonlocal response
+            response = cli.chat(text)
+            return _steer.may_run_steer_turns(getattr(cli, "_last_turn_result", None))
+
+        _steer.deliver_leftover_steers(
+            _take_steers, _steer_turn, may_run=_steer.may_run_steer_turns(getattr(cli, "_last_turn_result", None)))
         # Kanban goal_mode on the `-q` path: same judge loop as `-Q`, but each follow-up turn
         # runs through cli.chat so the worker log keeps its live tool feed (the dispatcher
         # used to force -Q here, which left goal_mode cards with a blank Worker log).
@@ -590,6 +632,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
                 _run_kanban_goal_loop_chat(cli, response or "")
             except Exception as _goal_exc:
                 logger.debug("kanban goal loop failed: %s", _goal_exc)
+        _steer.report_undelivered_steers(_take_steers())  # handed back by a goal turn
         cli._print_exit_summary(clear_screen=False)
         # Same exit contract as `-Q`: scripts and the Kanban dispatcher read the outcome from
         # the exit code. This path used to fall through to an implicit 0 for every outcome.

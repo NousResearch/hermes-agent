@@ -26,7 +26,7 @@ def _stub(monkeypatch, *, managed: bool):
     branch reads. The skill is curation-eligible and not bundled, so the
     eligibility guard passes and the code reaches the managed check.
     """
-    import tools.skill_usage as skill_usage
+    from tools import skill_usage
 
     calls: list[tuple[str, bool]] = []
     monkeypatch.setattr(skill_usage, "is_curation_eligible", lambda name, path=None: True)
@@ -51,7 +51,7 @@ def _stub(monkeypatch, *, managed: bool):
 
 def test_pin_still_refuses_bundled_skills_without_prune_builtins(monkeypatch, capsys):
     import hermes_cli.curator as curator_cli
-    import tools.skill_usage as skill_usage
+    from tools import skill_usage
 
     calls = _stub(monkeypatch, managed=True)
     # A bundled skill is curation-ineligible while curator.prune_builtins is

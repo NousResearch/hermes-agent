@@ -43,7 +43,7 @@ fitted face and hair stay fixed. Standalone wordmarks remain centered.
 
 GENERATED OUTPUTS ARE COMMITTED. Regular builds and installs consume them and
 never render; flavored release bundles (canary/commit) render to a product dir.
-icons-freshness-check.yml regenerates, runs --check, and fails on any diff.
+The icon step of repo-guards.yml regenerates, runs --check, and fails on any diff.
 
 Rendering: resvg (resvg-py) for SVG -> PNG fidelity at every size.
 Containers: Pillow for multi-size .ico and .icns.
@@ -52,7 +52,7 @@ Dependencies:
     Pillow and resvg-py are core runtime dependencies; run this file with a
     Hermes runtime interpreter (scripts/generate-icons.mjs uses HERMES_PYTHON).
 
-Outputs (44 files):
+Outputs (99 files):
   assets/icon-master.svg                              generated light master
   assets/icon-master-dark.svg                         generated dark master
   apps/desktop/assets/icon.png                        1024x1024 squircle (light)
@@ -66,11 +66,9 @@ Outputs (44 files):
   apps/desktop/assets/icon.icon/Assets/art-*.png      1024 girl (+ commit badge), light/dark
   apps/desktop/assets/icon.icon/Assets/mono.png       1024 Clear/Tinted material (grayscale + opacity)
   apps/bootstrap-installer/src-tauri/icons/icon.icon/**  same package, unbranded (Tauri bundle.icon)
-  apps/desktop/assets/appx/Wide310x150Logo.png        310x150, squircle 100 centered
-  apps/desktop/assets/appx/StoreLogo.png              50x50 squircle
-  apps/desktop/assets/appx/Square44x44Logo.png        44x44 squircle
-  apps/desktop/assets/appx/Square150x150Logo.png      150x150 squircle
-  apps/desktop/assets/appx/*-dark.png                 dark-appearance logos
+  apps/desktop/assets/appx/<Logo>[.scale-N].png       MSIX logos at 100/125/150/200/400% (wide: squircle centered)
+  apps/desktop/assets/appx/Square44x44Logo.targetsize-N[_altform-(light)unplated].png
+                                                      taskbar/Start bitmaps 16..256; unplated = dark tile
   apps/desktop/public/apple-touch-icon.png            1024x1024 squircle
   apps/desktop/public/nous-girl.png                   256x256 squircle, black girl (light mark)
   apps/desktop/public/nous-girl-dark.png              256x256 squircle, white girl (dark mark)
@@ -80,15 +78,15 @@ Outputs (44 files):
   apps/bootstrap-installer/src-tauri/icons/icon.ico        16,32,64,128,256
   apps/bootstrap-installer/src-tauri/icons/icon.icns       16..1024
   apps/bootstrap-installer/public/nous-girl.png   256x256 squircle mark (light)
-  website/static/img/logo.png                     1772x1799 girl alone, transparent (light)
-  website/static/img/logo-dark.png                1772x1799 girl alone, transparent (dark)
-  website/static/img/nous-logo.png                150x150 on white (opaque)
-  website/static/img/nous-logo-dark.png           150x150 on #0d1117 (opaque)
-  website/static/img/favicon-16x16.png            16x16
-  website/static/img/favicon-32x32.png            32x32
-  website/static/img/apple-touch-icon.png         180x180
-  website/static/img/favicon.ico                  16,32,48
-  website/static/img/favicon.svg                  copy of the light master
+  apps/docs/public/img/logo.png                     1772x1799 girl alone, transparent (light)
+  apps/docs/public/img/logo-dark.png                1772x1799 girl alone, transparent (dark)
+  apps/docs/public/img/nous-logo.png                150x150 on white (opaque)
+  apps/docs/public/img/nous-logo-dark.png           150x150 on #0d1117 (opaque)
+  apps/docs/public/img/favicon-16x16.png            16x16
+  apps/docs/public/img/favicon-32x32.png            32x32
+  apps/docs/public/img/apple-touch-icon.png         180x180
+  apps/docs/public/img/favicon.ico                  16,32,48
+  apps/docs/public/img/favicon.svg                  copy of the light master
   web/public/favicon.ico                          16,32,48
 """
 
@@ -104,7 +102,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image
+from defusedxml import ElementTree as SafeET
+from PIL import IcnsImagePlugin, IcoImagePlugin, Image
 
 try:
     import resvg_py
@@ -118,9 +117,10 @@ except ImportError:
 # on the runtime dependencies without the application package installed
 # (Docker, bundles). tests/scripts/test_icon_flavors.py pins it to the canonical one.
 _CANARY_TAG_RE = re.compile(
-    r"^v(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
-    r"\+canary\.20\d{6}T\d{6}Z$"
+    r"^canary\.(?P<stamp>20\d{6}T\d{6}Z)-v(?P<core>(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$"
 )
+# Commit claims use the same stamped grammar, but retain the SHA badge identity.
+_COMMIT_TAG_RE = re.compile(_CANARY_TAG_RE.pattern.replace("canary", "commit"))
 
 # The nous dark background (#0d1117) — fixed dark tile/background everywhere.
 DARK_HEX = "#0d1117"
@@ -153,8 +153,70 @@ GIRL_BOXES["icon.icon"] = ((_mx - 100.0) * _plate, (_my - 100.0) * _plate, _mw *
 # The brand-kit SVG canvas (both girl svgs share this viewBox).
 GIRL_VIEWBOX = 5487.0615
 
+# ─── MSIX (Windows) asset catalog ───────────────────────────────────────────
+# The manifest names only the base files; Windows resolves each through
+# resource qualifiers. targetsize-* is what the taskbar, Start and search
+# draw — an exact bitmap per slot, so nothing is ever upscaled (the bare 44px
+# tile was) — and altform-unplated / altform-lightunplated are the dark- and
+# light-theme forms Windows requires to exist even when identical (without
+# them it plates the icon itself). electron-builder runs makepri + `makeappx
+# /l` as soon as one qualified asset is staged (app-builder-lib
+# winAppUtil.isScaledAssetsProvided), so the qualifiers alone wire this in.
+APPX_DIR = "apps/desktop/assets/appx"
+APPX_SCALES = (100, 125, 150, 200, 400)
+APPX_TARGET_SIZES = (16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)
+# Base size at scale-100; the wide tile keeps its 100px squircle centered.
+APPX_LOGOS: dict[str, int | tuple[int, int]] = {
+    "Square44x44Logo": 44,
+    "Square150x150Logo": 150,
+    "StoreLogo": 50,
+    "Wide310x150Logo": (310, 150),
+}
+# Theme-qualified taskbar forms: (qualifier suffix, render kind). Dark theme
+# gets the dark tile like macOS dark mode does; the unqualified file stays the
+# light tile for hosts that ignore qualifiers.
+APPX_ALTFORMS = (("", "png"), ("_altform-unplated", "png_dark"), ("_altform-lightunplated", "png"))
+
+
+def appx_scaled(base: int, scale: int) -> int:
+    # Microsoft's tables round up (150 @ 125% = 188, 50 @ 125% = 63).
+    return math.ceil(base * scale / 100 - 1e-9)
+
+
+def appx_targets() -> list[tuple[str, str, object]]:
+    targets: list[tuple[str, str, object]] = []
+    for name, base in APPX_LOGOS.items():
+        for scale in APPX_SCALES:
+            qualifier = "" if scale == 100 else f".scale-{scale}"
+            if isinstance(base, tuple):
+                w, h = base
+                arg: object = (appx_scaled(w, scale), appx_scaled(h, scale), appx_scaled(100, scale))
+                targets.append((f"{APPX_DIR}/{name}{qualifier}.png", "wide", arg))
+            else:
+                targets.append((f"{APPX_DIR}/{name}{qualifier}.png", "png", appx_scaled(base, scale)))
+    for size in APPX_TARGET_SIZES:
+        for suffix, kind in APPX_ALTFORMS:
+            targets.append((f"{APPX_DIR}/Square44x44Logo.targetsize-{size}{suffix}.png", kind, size))
+    return targets
+
+
+APPX_TARGETS = appx_targets()
+
+
+def _appx_check_sizes() -> dict[str, tuple[str, tuple[int, int]]]:
+    sizes: dict[str, tuple[str, tuple[int, int]]] = {}
+    for rel, kind, arg in APPX_TARGETS:
+        if kind == "wide":
+            w, h, _tile = arg  # type: ignore[misc]
+            sizes[rel] = ("PNG", (w, h))
+        else:
+            sizes[rel] = ("PNG", (arg, arg))  # type: ignore[arg-type]
+    return sizes
+
+
 # Target sizes for --check's structural verification: relpath -> (format, size)
 CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
+    **_appx_check_sizes(),
     "apps/desktop/assets/icon.png": ("PNG", (1024, 1024)),
     "apps/desktop/assets/icon-dark.png": ("PNG", (1024, 1024)),
     "apps/desktop/packaging/dmg-volume.icns": ("ICNS", (1024, 1024)),
@@ -166,14 +228,6 @@ CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
     "apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/mono.png": ("PNG", (1024, 1024)),
     "apps/desktop/assets/icon.icon/Assets/art-light.png": ("PNG", (1024, 1024)),
     "apps/desktop/assets/icon.icon/Assets/art-dark.png": ("PNG", (1024, 1024)),
-    "apps/desktop/assets/appx/Wide310x150Logo.png": ("PNG", (310, 150)),
-    "apps/desktop/assets/appx/Wide310x150Logo-dark.png": ("PNG", (310, 150)),
-    "apps/desktop/assets/appx/StoreLogo.png": ("PNG", (50, 50)),
-    "apps/desktop/assets/appx/StoreLogo-dark.png": ("PNG", (50, 50)),
-    "apps/desktop/assets/appx/Square44x44Logo.png": ("PNG", (44, 44)),
-    "apps/desktop/assets/appx/Square44x44Logo-dark.png": ("PNG", (44, 44)),
-    "apps/desktop/assets/appx/Square150x150Logo.png": ("PNG", (150, 150)),
-    "apps/desktop/assets/appx/Square150x150Logo-dark.png": ("PNG", (150, 150)),
     "apps/desktop/public/apple-touch-icon.png": ("PNG", (1024, 1024)),
     "apps/desktop/public/nous-girl.png": ("PNG", (256, 256)),
     "apps/desktop/public/nous-girl-dark.png": ("PNG", (256, 256)),
@@ -181,13 +235,13 @@ CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
     "apps/bootstrap-installer/src-tauri/icons/128x128.png": ("PNG", (128, 128)),
     "apps/bootstrap-installer/src-tauri/icons/128x128@2x.png": ("PNG", (256, 256)),
     "apps/bootstrap-installer/public/nous-girl.png": ("PNG", (256, 256)),
-    "website/static/img/logo.png": ("PNG", (1772, 1799)),
-    "website/static/img/logo-dark.png": ("PNG", (1772, 1799)),
-    "website/static/img/nous-logo.png": ("PNG", (150, 150)),
-    "website/static/img/nous-logo-dark.png": ("PNG", (150, 150)),
-    "website/static/img/favicon-16x16.png": ("PNG", (16, 16)),
-    "website/static/img/favicon-32x32.png": ("PNG", (32, 32)),
-    "website/static/img/apple-touch-icon.png": ("PNG", (180, 180)),
+    "apps/docs/public/img/logo.png": ("PNG", (1772, 1799)),
+    "apps/docs/public/img/logo-dark.png": ("PNG", (1772, 1799)),
+    "apps/docs/public/img/nous-logo.png": ("PNG", (150, 150)),
+    "apps/docs/public/img/nous-logo-dark.png": ("PNG", (150, 150)),
+    "apps/docs/public/img/favicon-16x16.png": ("PNG", (16, 16)),
+    "apps/docs/public/img/favicon-32x32.png": ("PNG", (32, 32)),
+    "apps/docs/public/img/apple-touch-icon.png": ("PNG", (180, 180)),
 }
 
 # (relpath, kind, arg)
@@ -209,14 +263,7 @@ TARGETS: list[tuple[str, str, object]] = [
     ("apps/desktop/assets/icon.icon/Assets/art-light.png", "icon_art", "black"),
     ("apps/desktop/assets/icon.icon/Assets/art-dark.png", "icon_art", "white"),
     ("apps/desktop/assets/icon.icon/Assets/mono.png", "icon_mono", None),
-    ("apps/desktop/assets/appx/Wide310x150Logo.png", "wide", (310, 150)),
-    ("apps/desktop/assets/appx/StoreLogo.png", "png", 50),
-    ("apps/desktop/assets/appx/Square44x44Logo.png", "png", 44),
-    ("apps/desktop/assets/appx/Square150x150Logo.png", "png", 150),
-    ("apps/desktop/assets/appx/Wide310x150Logo-dark.png", "wide_dark", (310, 150)),
-    ("apps/desktop/assets/appx/StoreLogo-dark.png", "png_dark", 50),
-    ("apps/desktop/assets/appx/Square44x44Logo-dark.png", "png_dark", 44),
-    ("apps/desktop/assets/appx/Square150x150Logo-dark.png", "png_dark", 150),
+    *APPX_TARGETS,
     ("apps/desktop/public/apple-touch-icon.png", "png", 1024),
     # The dev-run Dock icon (app.dock.setIcon): same mac grid as the icns.
     ("apps/desktop/assets/icon-mac.png", "png_mac", 1024),
@@ -234,15 +281,15 @@ TARGETS: list[tuple[str, str, object]] = [
     ("apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/art-dark.png", "icon_art", "white"),
     ("apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/mono.png", "icon_mono", None),
     ("apps/bootstrap-installer/public/nous-girl.png", "girl_light", 256),
-    ("website/static/img/logo.png", "logo", None),
-    ("website/static/img/logo-dark.png", "logo_dark", None),
-    ("website/static/img/nous-logo.png", "png_white", 150),
-    ("website/static/img/nous-logo-dark.png", "png_dark_white", 150),
-    ("website/static/img/favicon-16x16.png", "png", 16),
-    ("website/static/img/favicon-32x32.png", "png", 32),
-    ("website/static/img/apple-touch-icon.png", "png", 180),
-    ("website/static/img/favicon.ico", "ico", [16, 32, 48]),
-    ("website/static/img/favicon.svg", "svg_copy", None),
+    ("apps/docs/public/img/logo.png", "logo", None),
+    ("apps/docs/public/img/logo-dark.png", "logo_dark", None),
+    ("apps/docs/public/img/nous-logo.png", "png_white", 150),
+    ("apps/docs/public/img/nous-logo-dark.png", "png_dark_white", 150),
+    ("apps/docs/public/img/favicon-16x16.png", "png", 16),
+    ("apps/docs/public/img/favicon-32x32.png", "png", 32),
+    ("apps/docs/public/img/apple-touch-icon.png", "png", 180),
+    ("apps/docs/public/img/favicon.ico", "ico", [16, 32, 48]),
+    ("apps/docs/public/img/favicon.svg", "svg_copy", None),
     ("web/public/favicon.ico", "ico", [16, 32, 48]),
 ]
 
@@ -266,6 +313,9 @@ class IconArt:
         # squircle: same art, mac-grid backgrounds, icns targets only.
         self.master_mac = compose_svg(self, "black", "squircle-mac-light.svg")
         self.master_mac_dark = compose_svg(self, "white", "squircle-mac-dark.svg")
+        # Badge-free twins for direct renders below BADGE_MIN_SIZE.
+        self.master_small = compose_svg(self, "black", "squircle-light.svg", badge=False)
+        self.master_dark_small = compose_svg(self, "white", "squircle-dark.svg", badge=False)
 
 
 def girl_path(art: IconArt, girl: str) -> str:
@@ -273,7 +323,7 @@ def girl_path(art: IconArt, girl: str) -> str:
     undeclared inkscape/sodipodi prefixes)."""
     if girl not in art.paths:
         src = art.girls[girl].read_text(encoding="utf-8-sig")
-        m = re.search(r"<path\b.*?/>", src, re.S)
+        m = re.search(r"<path\b.*?/>", src, re.DOTALL)
         assert m, f"no <path> found in {art.girls[girl].name}"
         path = re.sub(r'\s+(inkscape|sodipodi):[a-zA-Z-]+="[^"]*"', "", m.group(0))
         art.paths[girl] = path
@@ -314,7 +364,7 @@ def background_inner(art: IconArt, name: str) -> tuple[str, int, int]:
     if art.colors:
         text = text.replace('fill="#ffffff"', f'fill="{art.colors[0]}"')
         text = text.replace(f'fill="{DARK_HEX}"', f'fill="{art.colors[1]}"')
-    root = ET.fromstring(text)
+    root = SafeET.fromstring(text)
     m = re.fullmatch(r"0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)", root.get("viewBox", ""))
     assert m, f"cannot parse viewBox of {name}"
     w, h = float(m.group(1)), float(m.group(2))
@@ -346,18 +396,30 @@ HEX_GLYPHS = {
 }
 
 
+# Commit badge plate and glyph origin on the 1024 canvas.
+BADGE_RECT = (160, 28, 704, 152)
+BADGE_GLYPH_ORIGIN = (184, 48)
+# Below this edge length a direct render carries no badge: the plate's top
+# row is then under one device pixel from the badge, whose anti-aliased edge
+# would stack coverage on the tile's own corner pixels and change the alpha
+# channel between flavors. Nobody reads a SHA at 16px anyway.
+BADGE_MIN_SIZE = 32
+
+
 def commit_layer(commit: str, bg: str) -> str:
     cells = []
+    gx, gy = BADGE_GLYPH_ORIGIN
     for index, char in enumerate(commit[:7]):
         for row, bits in enumerate(HEX_GLYPHS[char]):
             for col in range(5):
                 if bits & (1 << (4 - col)):
-                    x, y = 184 + (index * 6 + col) * 16, 48 + row * 16
+                    x, y = gx + (index * 6 + col) * 16, gy + row * 16
                     cells.append(f"M{x} {y}h16v16h-16z")
     # The badge follows the tile's mac HIG inset, never the outer canvas.
     transform = f' transform="translate(100 100) scale({824 / 1024})"' if "-mac-" in bg else ""
+    bx, by, bw, bh = BADGE_RECT
     return (
-        f'<g{transform}><rect x="160" y="28" width="704" height="152" rx="24" fill="#29090c"/>'
+        f'<g{transform}><rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="24" fill="#000000"/>'
         f'<path fill="#ffffff" d="{"".join(cells)}"/></g>'
     )
 
@@ -401,7 +463,7 @@ def portrait_layer(art: IconArt, girl: str, bg: str, join_bottom: float) -> ET.E
     """The registered girl with her lowest nodes dragged down to `join_bottom`
     (the border's inner edge) so hair meets the ring instead of floating."""
     box = GIRL_BOXES[bg]
-    portrait = ET.fromstring(girl_layer(art, girl, box, align="xMidYMax"))
+    portrait = SafeET.fromstring(girl_layer(art, girl, box, align="xMidYMax"))
     _, y, portrait_width, portrait_height = box
     _, by, bw, bh = girl_bbox(art, girl)
     scale = min(portrait_width / bw, portrait_height / bh)
@@ -414,12 +476,12 @@ def portrait_layer(art: IconArt, girl: str, bg: str, join_bottom: float) -> ET.E
     return portrait
 
 
-def compose_svg(art: IconArt, girl: str, bg: str) -> str:
+def compose_svg(art: IconArt, girl: str, bg: str, *, badge: bool = True) -> str:
     """Full svg text: background + girl layer, in the background's native
     coordinate space (resvg scales to whatever output size is requested, so
     the composition is size-agnostic — no manual box scaling)."""
     inner, w, h = background_inner(art, bg)
-    background = ET.fromstring(f"<g>{inner}</g>")
+    background = SafeET.fromstring(f"<g>{inner}</g>")
     tile = background.find("{http://www.w3.org/2000/svg}rect")
     assert tile is not None, f"no background rectangle in {bg}"
     geometry = {key: float(tile.attrib[key]) for key in ("x", "y", "width", "height", "rx")}
@@ -440,13 +502,13 @@ def compose_svg(art: IconArt, girl: str, bg: str) -> str:
     inner = "".join(ET.tostring(child, encoding="unicode") for child in background)
     clip = ET.tostring(silhouette, encoding="unicode")
     portrait = portrait_layer(art, girl, bg, join_bottom)
-    badge = f"  {commit_layer(art.commit, bg)}\n" if art.commit else ""
+    # The badge shares the portrait's clip so it can never paint past the plate.
+    badge_svg = commit_layer(art.commit, bg) if art.commit and badge else ""
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">\n'
         f'  <defs><clipPath id="icon-silhouette">{clip}</clipPath></defs>\n'
         f"  {inner.strip()}\n"
-        f"{badge}"
-        f'  <g clip-path="url(#icon-silhouette)">{ET.tostring(portrait, encoding="unicode")}</g>\n'
+        f'  <g clip-path="url(#icon-silhouette)">{badge_svg}{ET.tostring(portrait, encoding="unicode")}</g>\n'
         "</svg>\n"
     )
 
@@ -742,11 +804,11 @@ def target_bytes(art: IconArt, kind: str, arg: object) -> bytes:
 
     buf = io.BytesIO()
     if kind == "png":
-        save_png(render(art.master, arg), buf)
+        save_png(render(art.master if arg >= BADGE_MIN_SIZE else art.master_small, arg), buf)
     elif kind == "png_mac":
         save_png(render(art.master_mac, arg), buf)
     elif kind == "png_dark":
-        save_png(render(art.master_dark, arg), buf)
+        save_png(render(art.master_dark if arg >= BADGE_MIN_SIZE else art.master_dark_small, arg), buf)
     elif kind == "png_white":
         render(art.master, arg, background="#ffffff").convert("RGB").save(buf, "PNG", optimize=True)
     elif kind == "png_dark_white":
@@ -780,14 +842,9 @@ def target_bytes(art: IconArt, kind: str, arg: object) -> bytes:
         frames = [img.resize((s, s), Image.LANCZOS) for s in (16, 32, 64, 128, 256, 512, 1024)]
         img.save(buf, format="ICNS", append_images=frames[1:])
     elif kind == "wide":
-        w, h = arg
+        w, h, tile = arg
         canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        paste_centered(canvas, render(art.master, 100))
-        canvas.save(buf, "PNG")
-    elif kind == "wide_dark":
-        w, h = arg
-        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        paste_centered(canvas, render(art.master_dark, 100))
+        paste_centered(canvas, render(art.master, tile))
         canvas.save(buf, "PNG")
     elif kind == "logo":
         build_logo_image(art, dark=False).save(buf, "PNG")
@@ -804,7 +861,7 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
     tag = os.environ.get("HERMES_PAYLOAD_TAG", "")
     commit = os.environ.get("HERMES_BUILD_COMMIT", "")
     if commit:
-        if tag:
+        if tag and not _COMMIT_TAG_RE.fullmatch(tag):
             raise ValueError("Commit builds cannot also select HERMES_PAYLOAD_TAG")
         if not re.fullmatch(r"[a-f0-9]{40}", commit):
             raise ValueError("HERMES_BUILD_COMMIT requires an exact full 40-character SHA")
@@ -812,6 +869,40 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
     if _CANARY_TAG_RE.match(tag.strip()):
         return art, IconArt(source, colors=("#f5cc32", "#443808"))
     return art, art
+
+
+TEXT_KINDS = frozenset({"svg", "svg_dark", "svg_copy", "icon_manifest"})
+
+
+def decoded_frames(data: bytes) -> list[tuple]:
+    """Every frame of a PNG/ICO/ICNS as (format, size, mode, palette, transparency, pixels)."""
+    im = Image.open(io.BytesIO(data))
+    if isinstance(im, IcoImagePlugin.IcoImageFile):
+        frames = [im.ico.getimage(size) for size in sorted(im.ico.sizes())]
+    elif isinstance(im, IcnsImagePlugin.IcnsImageFile):
+        frames = [im.icns.getimage(size) for size in sorted(im.icns.itersizes())]
+    else:
+        frames = [im]
+    return [(im.format, f.size, f.mode, f.getpalette(), f.info.get("transparency"), f.tobytes()) for f in frames]
+
+
+def write_target(path: Path, kind: str, data: bytes) -> None:
+    """Write `data`, unless the file already holds the same decoded image.
+
+    The PNG streams Pillow's bundled zlib-ng emits are not reproducible on CI
+    runners: one Repository guards run re-encoded the committed
+    128x128@2x.png (11953 -> 11969 bytes) while its byte-identical twin
+    nous-girl.png, rendered from the same SVG at the same size in the same
+    process, came out unchanged. The decoded image is the contract.
+    """
+    if kind not in TEXT_KINDS and path.is_file():
+        old = path.read_bytes()
+        try:
+            if old == data or decoded_frames(old) == decoded_frames(data):
+                return
+        except (OSError, ValueError):
+            pass  # an unreadable file on disk is replaced; a bad `data` fails verify
+    path.write_bytes(data)
 
 
 def cmd_write(source: Path, out: Path) -> int:
@@ -824,9 +915,9 @@ def cmd_write(source: Path, out: Path) -> int:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             selected = desktop_art if rel.startswith("apps/desktop/") else art
-            path.write_bytes(target_bytes(selected, kind, arg))
+            write_target(path, kind, target_bytes(selected, kind, arg))
             written += 1
-        except Exception as exc:  # noqa: BLE001 - report all, then fail
+        except Exception as exc:
             failures += 1
             print(f"  !! {rel}: FAILED ({exc})")
     print(f"[write] wrote {written}/{len(TARGETS)} files")
@@ -871,7 +962,7 @@ def cmd_check(source: Path, out: Path) -> int:
         try:
             selected = desktop_art if rel.startswith("apps/desktop/") else art
             target_bytes(selected, kind, arg)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             problems.append(f"{rel}: REGENERATE FAILED ({exc})")
 
     # PNG targets must have the expected format + size
@@ -884,7 +975,7 @@ def cmd_check(source: Path, out: Path) -> int:
             im = Image.open(path)
             if im.format != fmt or im.size != size:
                 problems.append(f"{rel}: got {im.format} {im.size}, expected {fmt} {size}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             problems.append(f"{rel}: UNREADABLE ({exc})")
 
     # squircles must keep transparent corners (alpha extrema include 0)
@@ -912,7 +1003,6 @@ def cmd_check(source: Path, out: Path) -> int:
         for i in range(count):
             entry = data[6 + i * 16 : 6 + (i + 1) * 16]
             w = entry[0] or 256
-            h = entry[1] or 256
             sizes.append(w)
         return sorted(set(sizes))
 
@@ -929,7 +1019,7 @@ def cmd_check(source: Path, out: Path) -> int:
             got = ico_sizes(path)
             if got != sizes:
                 problems.append(f"{rel}: ICO frames {got}, expected {sizes}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             problems.append(f"{rel}: UNREADABLE ({exc})")
 
     if not problems:

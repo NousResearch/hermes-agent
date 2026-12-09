@@ -1,6 +1,7 @@
 import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
-import type { ConfigFieldSchema, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
+import { localShowReasoning } from '@/store/reasoning-disclosure'
+import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
 import { BUILTIN_PERSONALITIES, ENUM_OPTIONS, PROVIDER_GROUPS, SECTIONS } from './constants'
 
@@ -189,11 +190,25 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
   }
 
   const selected = String(getNested(config, `${domain}.provider`) ?? '')
+    .trim()
+    .toLowerCase()
   // Backend defaults when the key is unset: TTS → edge, STT → local.
   // An empty string used to hide every nested model field.
   const fallback = domain === 'tts' ? 'edge' : 'local'
+  // The Nous subscription is served by the OpenAI audio path
+  // (`tools/tts_tool.py:_get_provider` and
+  // `speech/transcription/transcriber.py:_get_provider` both map ``nous`` to
+  // ``openai``), so the openai.* fields are the ones that actually configure it.
+  // The managed Nous gateway proxies only the REST audio API, not the OpenAI
+  // Realtime socket (`speech/transcription/streaming.py:_openai_credentials`),
+  // so the streaming model cannot run while Nous is selected.
+  if (key === 'stt.openai.streaming_model' && selected === 'nous') {
+    return false
+  }
 
-  return provider === (selected || fallback)
+  const effective = selected === 'nous' ? 'openai' : selected || fallback
+
+  return provider === effective
 }
 
 export function inferFieldSchema(value: unknown): ConfigFieldSchema {
@@ -256,6 +271,32 @@ export function setNested(obj: HermesConfigRecord, path: string, value: unknown)
   return clone
 }
 
+// Reasoning Blocks edits what local surfaces show, and they read the local key a local
+// `/reasoning show|hide` saves (`display.platforms.cli.show_reasoning`) before the global one.
+// The schema has no entry for that per-platform key, so the field stays on the global key and
+// shows the local value, and a change writes both.
+const LOCAL_SHOW_REASONING = 'display.platforms.cli.show_reasoning'
+
+/** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`. */
+export function configFieldValue(config: HermesConfigRecord, key: string): unknown {
+  if (key !== 'display.show_reasoning') {
+    return getNested(config, key)
+  }
+
+  const value = localShowReasoning((config as HermesConfig).display)
+
+  return typeof value === 'string' ? GATEWAY_TRUTHY.has(value.trim().toLowerCase()) : value
+}
+
+const GATEWAY_TRUTHY = new Set(['true', '1', 'yes', 'on', 'raw', 'verbose'])
+
+/** The config after a Settings field edit. */
+export function setConfigField(config: HermesConfigRecord, key: string, value: unknown): HermesConfigRecord {
+  const next = setNested(config, key, value)
+
+  return key === 'display.show_reasoning' ? setNested(next, LOCAL_SHOW_REASONING, value) : next
+}
+
 function personalityOptions(config: HermesConfigRecord): string[] {
   // The Python runtime (`hermes_cli.personality.available_personalities`) honours both
   // the root-level `personalities` block and `agent.personalities` (agent wins on a name
@@ -293,12 +334,15 @@ function personalityOptions(config: HermesConfigRecord): string[] {
 //
 // These are deliberately NOT derived from `ENUM_OPTIONS`, which is a *display*
 // list and already drifts from the runtime sets: it omits `deepinfra` (TTS) and
-// `deepinfra`/`local_command` (STT). Filtering on the display list would offer
+// `deepinfra`/`local_command` (STT). It also includes `nous`, which the runtime
+// resolves to `openai` before any command-provider lookup, so it must never be
+// offered as a command provider. Filtering on the display list would offer
 // those names as command providers that the runtime would never honour.
 const BUILTIN_TTS_PROVIDERS = new Set([
   'edge',
   'elevenlabs',
   'openai',
+  'nous',
   'minimax',
   'xai',
   'mistral',
@@ -314,6 +358,7 @@ const BUILTIN_STT_PROVIDERS = new Set([
   'local_command',
   'groq',
   'openai',
+  'nous',
   'mistral',
   'xai',
   'elevenlabs',
@@ -425,13 +470,10 @@ export function enumOptionsFor(
 
 // Built-in memory (MEMORY.md/USER.md) is controlled by memory_enabled, not
 // memory.provider — only a real external plugin name gets provider-shaped
-// affordances (config panel, OAuth connect). See #49513.
+// affordances (config panel, OAuth connect). See #49513. Mirrors
+// CORE_MEMORY_PROVIDER_SENTINELS in agent/memory_provider.py.
+const CORE_MEMORY_PROVIDER_SENTINELS = new Set(['', 'default', 'builtin', 'built-in', 'none'])
+
 export function isExternalMemoryProvider(value: unknown): value is string {
-  if (typeof value !== 'string') {
-    return false
-  }
-
-  const normalized = value.trim().toLowerCase()
-
-  return normalized !== '' && normalized !== 'builtin' && normalized !== 'built-in' && normalized !== 'none'
+  return typeof value === 'string' && !CORE_MEMORY_PROVIDER_SENTINELS.has(value.trim().toLowerCase())
 }

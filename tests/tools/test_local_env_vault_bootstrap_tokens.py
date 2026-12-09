@@ -186,7 +186,9 @@ def test_a_terminal_opened_before_the_source_registered_drops_the_token(monkeypa
     kept = {"PLUGIN_VAULT_TOKEN_V2": "fake-kept"}  # not a numbered sibling
     for name in names:  # one value: on Windows the two spellings are the same variable
         monkeypatch.setenv(name, "fake-vault-token")
-    monkeypatch.setenv(*next(iter(kept.items())))
+    # Only the login shell exports it: from the parent env every command would get a fresh copy,
+    # and a snapshot exclusion that wrongly took it would go unnoticed.
+    (child_env / ".bash_profile").write_text("export PLUGIN_VAULT_TOKEN_V2=fake-kept\n", encoding="utf-8")
     reg._reset_registry_for_tests()
     env = local.LocalEnvironment(cwd=str(child_env), timeout=30)
     try:

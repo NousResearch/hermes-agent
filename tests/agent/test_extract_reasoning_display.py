@@ -61,3 +61,61 @@ def test_reasoning_with_non_opaque_prefix_is_not_filtered():
     message = _message(reasoning="The token rt1.0 is mentioned as an example.")
 
     assert extract_reasoning(None, message) == "The token rt1.0 is mentioned as an example."
+
+
+def test_serialized_reasoning_details_extracts_only_readable_fields():
+    import json
+
+    details = [
+        {"type": "reasoning.summary", "summary": "Checked the response shape.", "signature": "sig-secret"},
+        {"type": "redacted_thinking", "data": "encrypted-replay-payload"},
+        {"type": "reasoning.text", "text": "The fields are consistent."},
+    ]
+    message = _message(reasoning_details=json.dumps(details))
+
+    assert extract_reasoning(None, message) == (
+        "Checked the response shape.\\n\\nThe fields are consistent."
+    )
+    assert message.reasoning_details == json.dumps(details)
+
+
+def test_serialized_opaque_only_details_do_not_render_payload():
+    import json
+
+    details = [
+        {"type": "redacted_thinking", "data": "encrypted-replay-payload"},
+        {"type": "reasoning.encrypted", "data": "rt1.0.ABCDEFGHIJKLMNOP"},
+    ]
+    message = _message(reasoning_details=json.dumps(details))
+
+    assert extract_reasoning(None, message) is None
+
+
+def test_native_assistant_carrier_does_not_render_answer_or_signature_as_reasoning():
+    import json
+
+    carrier = [{
+        "type": "provider.native_assistant",
+        "messages": [{
+            "content": [
+                {"type": "thinking", "thinking": "", "signature": "opaque-signature"},
+                {"type": "text", "text": "This is the public answer."},
+            ],
+        }],
+        "projection": {"content": "This is the public answer.", "tool_calls": []},
+    }]
+    message = _message(reasoning_details=json.dumps(carrier))
+
+    assert extract_reasoning(None, message) is None
+
+
+def test_malformed_serialized_reasoning_details_are_not_rendered():
+    message = _message(reasoning_details='[{"type":"thinking","thinking":"truncated"')
+
+    assert extract_reasoning(None, message) is None
+
+
+def test_plain_string_reasoning_details_remain_displayable():
+    message = _message(reasoning_details="Readable persisted reasoning.")
+
+    assert extract_reasoning(None, message) == "Readable persisted reasoning."

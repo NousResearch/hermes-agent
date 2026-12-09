@@ -24,7 +24,6 @@ from hermes_cli.gateway_connections_ssh_transport import (
     _SshTimeout,
     build_exec_args,
     classify_ssh_error,
-    login_shell_quote,
     resolve_ssh_binary,
     run_ssh,
     ssh_error_message,
@@ -33,6 +32,7 @@ from hermes_cli.gateway_connections_ssh_transport import (
 )
 from hermes_cli.machine_facts import facts_probe_command, hardware_summary, parse_facts, split_probe_output
 from hermes_cli.machine_notes import HERMES_PRESENCE_SH, hermes_presence
+from terminal_backends.remote_common import login_shell_quote
 from tools.user_device.machines import machine_target
 
 _PROBE_SCRIPT = (

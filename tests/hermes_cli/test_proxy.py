@@ -361,6 +361,38 @@ def _build_retrying_fake_upstream(captured: dict[str, Any]) -> web.Application:
 
 
 
+def test_alternate_key_headers_never_reach_the_upstream_including_on_retry():
+    """A client that also sends its key as x-api-key / api-key / x-goog-api-key must not have
+    that copy forwarded, on the first attempt or the refreshed-credential retry."""
+    async def run():
+        seen: list[dict[str, str]] = []
+
+        async def upstream(request):
+            seen.append({k.lower(): v for k, v in request.headers.items()})
+            status = 401 if request.headers.get("Authorization") == "Bearer stale" else 200
+            return web.json_response({}, status=status)
+
+        upstream_app = web.Application()
+        upstream_app.router.add_route("*", "/v1/chat/completions", upstream)
+        upstream_runner, upstream_base = await _start_runner(upstream_app)
+        adapter = FakeAdapter(f"{upstream_base}/v1", bearer="stale", retry_bearer="fresh")
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
+        alternates = {"x-api-key": PROXY_TOKEN, "api-key": PROXY_TOKEN, "x-goog-api-key": PROXY_TOKEN}
+        try:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
+                async with session.post(f"{proxy_base}/v1/chat/completions", json={}, headers=alternates) as resp:
+                    assert resp.status == 200
+        finally:
+            await proxy_runner.cleanup()
+            await upstream_runner.cleanup()
+        assert [h["authorization"] for h in seen] == ["Bearer stale", "Bearer fresh"]
+        for headers in seen:
+            assert not set(alternates) & set(headers)
+            assert PROXY_TOKEN not in headers.values()
+
+    asyncio.run(run())
+
+
 def test_server_never_forwards_the_callers_token():
     """The caller's Authorization (the proxy token) MUST NOT reach the upstream."""
     async def run():

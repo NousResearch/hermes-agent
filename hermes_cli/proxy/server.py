@@ -30,10 +30,13 @@ from hermes_cli.proxy.sse_done import DONE_SSE_FRAME, SseDoneTracker, content_ty
 logger = logging.getLogger(__name__)
 
 # Stripped when forwarding upstream: ``host``/``content-length`` are recomputed by aiohttp,
-# ``authorization`` is replaced with our bearer; everything else passes through.
+# ``authorization`` is replaced with our bearer, and the other key headers clients send
+# (Anthropic ``x-api-key``, Azure ``api-key``, Google ``x-goog-api-key``) may carry the caller's
+# proxy token, which must never leave; everything else passes through.
 _HOP_BY_HOP_HEADERS = frozenset({
     "host", "content-length", "connection", "keep-alive", "proxy-authenticate",
     "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "authorization",
+    "x-api-key", "api-key", "x-goog-api-key",
 })
 # aiohttp recomputes Content-Encoding/Content-Length on stream — let it.
 _RESPONSE_DROP_HEADERS = _HOP_BY_HOP_HEADERS | {"content-encoding", "content-length"}

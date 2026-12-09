@@ -618,14 +618,15 @@ class _SummaryFailureKind:
     empty_content: bool
     truncated: bool
     overloaded: bool
+    server_error: bool
 
     def fallback_reason(self) -> str:
         """Reason string for the one-shot main-model retry log line, most specific first."""
         reasons = (
             (self.json_decode, "returned invalid JSON"), (self.truncated, "returned a truncated summary (output token cap)"),
             (self.empty_content, "returned empty content"), (self.overloaded, "was overloaded"),
-            (self.model_not_found, "unavailable"),
-            (self.streaming_closed, "closed stream prematurely"), (self.timeout, "timed out"),
+            (self.model_not_found, "unavailable"), (self.streaming_closed, "closed stream prematurely"),
+            (self.timeout, "timed out"), (self.server_error, "returned a server error"),
         )
         return next((reason for flagged, reason in reasons if flagged), "failed")
 
@@ -664,6 +665,7 @@ def _classify_summary_failure(e: Exception, verdict: ClassifiedError) -> _Summar
         truncated=isinstance(e, RuntimeError) and _TRUNCATED_SUMMARY_MARKER in err,
         overloaded=verdict.reason is FailoverReason.overloaded
         or any(marker in err for marker in ("overloaded", "at capacity", "over capacity")),
+        server_error=verdict.reason is FailoverReason.server_error,
     )
 
 
@@ -703,6 +705,12 @@ _TERMINAL_SUMMARY_FAILURES = (
         "summary_overload_failure",
         "Summary generation failed because the provider is overloaded — aborting compression. %d message(s) "
         "preserved unchanged; the session was NOT rotated. Retry with /compress once capacity recovers, "
+        "or continue the conversation as-is.",
+    ),
+    (
+        "_last_summary_server_failure", "summary_server_failure",
+        "Summary generation failed with a provider server error — aborting compression. %d message(s) "
+        "preserved unchanged; the session was NOT rotated. Retry with /compress once the provider recovers, "
         "or continue the conversation as-is.",
     ),
 )
@@ -3756,6 +3764,25 @@ Target ~{summary_budget + (_LEAN_SESSION_LOG_BUDGET_TOKENS if _session_log_secti
 {_temporal_anchoring_rule}
 Write only the summary body. Do not include any preamble or prefix."""
 
+    def _record_terminal_summary_failure(self, kind: _SummaryFailureKind, access_error: bool) -> None:
+        """Set the terminal-failure flag after fallback exhaustion so compress() aborts preserving history."""
+        if kind.streaming_closed:
+            self._last_summary_network_failure = True
+        elif kind.truncated:
+            self._last_summary_truncated_failure = True
+        elif kind.empty_content:
+            self._last_summary_empty_content_failure = True
+        elif kind.overloaded and not access_error:
+            # A 403/402 that also says "overloaded" is an auth/quota abort (#29559), not an overload strike.
+            self._increment_consecutive_overload_aborts()
+            self._last_summary_overload_failure = self._consecutive_overload_aborts < _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION
+            self._last_summary_overload_degraded = not self._last_summary_overload_failure
+            if self._last_summary_overload_degraded:
+                self._clear_terminal_summary_failures()
+        elif kind.server_error and not kind.timeout and not access_error:
+            self._clear_terminal_summary_failures()  # the current 5xx replaces any stale terminal class
+            self._last_summary_server_failure = True
+
     def _on_summary_failure(
         self, e: Exception, turns_to_summarize: list[dict[str, Any]], focus_topic: Optional[str], memory_context: str,
     ) -> Optional[str]:
@@ -3765,14 +3792,10 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
+        # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).
+        self._last_summary_server_failure = False
         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response
-        # RuntimeErrors are transient and must get the main-model retry below first.
-        # ``call_llm`` raises ``RuntimeError`` for two very different cases: 1. 2. An empty/invalid response
-        # from a configured provider (``_validate_llm_response`` empty-``choices``/``None``, or our
-        # empty-``content`` guard above) — a transient/proxy fault that should fall back to the main model
-        # first, exactly like the transport errors handled below. Only (1) belongs in the long no-provider
-        # cooldown; (2) and every other exception flow into the generic fallback logic so they get a
-        # main-model retry before any cooldown. (#11978, #11914)
+        # RuntimeErrors are transient and must get the main-model retry below first (#11978, #11914).
         if isinstance(e, RuntimeError) and "no llm provider configured" in str(e).lower():
             self._record_compression_failure_cooldown(_SUMMARY_FAILURE_COOLDOWN_SECONDS, "no auxiliary LLM provider configured")
             self._last_summary_error = "no auxiliary LLM provider configured"
@@ -3821,32 +3844,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         err_text = ("data_policy_denied: " if verdict.reason is FailoverReason.data_policy_denied else "") + _short_error_text(e)
         self._record_compression_failure_cooldown(_transient_cooldown, err_text)
         self._last_summary_error = err_text
-        # Terminal network/empty-content failure after any fallback: flag so compress() ABORTS
-        # and preserves the session; independent of abort_on_summary_failure.
-        if kind.streaming_closed:
-            # A terminal connection/network failure or empty-content response from a degraded provider (we
-            # reach this branch only after any main-model fallback has already been tried or is
-            # unavailable). Flag it so compress() ABORTS and preserves the session unchanged instead of
-            # destroying the middle window for a placeholder marker — retrying once the provider recovers is
-            # strictly better than dropping context (#29559, #25585, #94448).
-            self._last_summary_network_failure = True
-        elif kind.truncated:
-            self._last_summary_truncated_failure = True
-        elif kind.empty_content:
-            self._last_summary_empty_content_failure = True
-        elif kind.overloaded and not access_error:
-            # A 403/402 that also says "overloaded" is an auth/quota abort (#29559), not an
-            # overload strike: counting it would let the next real 503 skip its grace (#115906).
-            self._increment_consecutive_overload_aborts()
-            # Sustained overload stops being terminal after N strikes (#123167; see the constant).
-            self._last_summary_overload_failure = (
-                self._consecutive_overload_aborts < _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION
-            )
-            self._last_summary_overload_degraded = not self._last_summary_overload_failure
-            if self._last_summary_overload_degraded:
-                # The latest failure class decides: a stale network/empty/truncated/auth flag from
-                # an earlier failure (only a success clears those) must not keep aborting forever.
-                self._clear_terminal_summary_failures()
+        self._record_terminal_summary_failure(kind, access_error)
         logger.warning(
             "Failed to generate context summary: %s. Further summary attempts paused for %d seconds.", e,
             _transient_cooldown,
@@ -5079,12 +5077,12 @@ Write only the summary body. Do not include any preamble or prefix."""
         )
         summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
         if not merge_into_tail:
-            # End marker stops weak models treating the quoted summary as fresh input (#11475) or regurgitating it (#33256).
-            compressed.append({
-                "role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
-                COMPRESSED_SUMMARY_METADATA_KEY: True,
-                COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
-            })
+            # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
+            summary_ts = max((float(ts) for m in summarized if isinstance(m, dict)
+                              and not isinstance(ts := m.get("timestamp"), bool) and isinstance(ts, (int, float)) and ts > 0), default=None)
+            compressed.append({"role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
+                               COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
+                               **({"timestamp": summary_ts} if summary_ts is not None else {})})
             stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
         # Default carrier is tail[0]: an exempt row absorbs the summary invisibly; the forced repair path needs a non-empty role=user row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0

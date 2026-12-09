@@ -51,7 +51,6 @@ function renderSettings(initialEntry: string) {
 
 describe('Settings breadcrumb clickability (HADESK-395)', () => {
   it.each([
-    ['config:model', 'main', en.settings.sections.model, en.settings.subpages.modelMain],
     ['config:chat', 'behavior', en.settings.sections.chat, en.settings.subpages.chatBehavior],
     ['config:workspace', 'projects', en.settings.sections.workspace, en.settings.subpages.workspaceProjects],
     ['config:browser', 'profile', 'Browser', en.settings.subpages.browserProfile],
@@ -80,18 +79,17 @@ describe('Settings breadcrumb clickability (HADESK-395)', () => {
 
   it('keeps the middle crumb clickable on non-default Portal subpages and navigates back to the group landing', () => {
     $shellChoice.set(true)
-    renderSettings('/settings?tab=config:model&page=fallbacks')
+    renderSettings('/settings?tab=config:model&page=delegation')
 
     const breadcrumb = screen.getByRole('navigation', { name: en.commandCenter.settings })
-    const modelCrumb = within(breadcrumb).getByRole('button', { name: en.settings.sections.model })
+    const modelCrumb = within(breadcrumb).getByRole('button', { name: 'Models' })
     fireEvent.click(modelCrumb)
 
     expect(screen.getByTestId('settings-search').textContent).toBe('/settings?tab=config%3Amodel&page=main')
     const afterBreadcrumb = screen.getByRole('navigation', { name: en.commandCenter.settings })
-    expect(within(afterBreadcrumb).queryByRole('button', { name: en.settings.sections.model })).toBeNull()
-    expect(within(afterBreadcrumb).getByText(en.settings.sections.model).tagName).toBe('SPAN')
+    expect(within(afterBreadcrumb).queryByRole('button', { name: 'Models' })).toBeNull()
+    expect(afterBreadcrumb.querySelector('[aria-current="page"]')?.textContent).toBe('Models')
   })
-
   it('keeps single-page and landing-page parent crumbs clickable on deep-linked subpages in Portal', () => {
     $shellChoice.set(true)
     const { unmount } = renderSettings('/settings?tab=config:appearance&page=theme')

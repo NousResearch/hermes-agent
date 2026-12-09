@@ -822,6 +822,8 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
     # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
     from hermes_cli.config import require_readable_config_before_write
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
+    from hermes_cli.config_read_errors import _refuse_empty_read_overwrite
 
     path = Path(path)
     from hermes_constants import mkdir_under_hermes_home
@@ -830,6 +832,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     require_readable_config_before_write(path)
     creating = not path.exists() or not path.read_text(encoding="utf-8").strip()
     yaml_rt, existing = _roundtrip_load(path)
+    _refuse_empty_read_overwrite(path, new_state, existing, new_state)
 
     def _unchanged(current: Any, value: Any) -> bool:
         # ``True == 1`` in Python; a bool↔int flip is a real change for YAML readers.

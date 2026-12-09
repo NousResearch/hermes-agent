@@ -153,11 +153,36 @@ def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
     return (override.get("base_url") or "").rstrip("/") in managed_hosts
 
 
-def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) -> dict:
-    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_url: Optional[str]) -> dict:
+    """Credentials for a saved /model override: the provider's ordinary route (its api_mode and key
+    order) when it serves the saved endpoint; a bare ``custom`` override at another endpoint (a model
+    alias) is resolved for that endpoint, never handed the profile route's key (#161848)."""
+    from gateway.run import _resolve_runtime_agent_kwargs_for_provider as resolve
+    from hermes_cli.runtime_provider_custom import _route_key
+    pinnable = str(provider).strip().lower() == "custom" and bool(_route_key(base_url))
+    try:
+        runtime = resolve(provider, target_model=model or None)
+    except RuntimeError:
+        if not pinnable:
+            raise
+        runtime = {}  # the profile route has no credential; the saved endpoint may still have its own
+    if not pinnable:
+        from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+        from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+        from utils import same_base_url_origin
+        resolved = str(runtime.get("base_url") or "")
+        if base_url and resolved and str(provider).strip().lower() not in LLAMACPP_ALIASES \
+                and not same_base_url_origin(str(base_url), resolved):
+            # A named provider's alias at another host: its official key stays home (as on a live switch).
+            runtime = {**runtime, "api_key": NO_KEY_PLACEHOLDER, "credential_pool": None}
+        return runtime
+    if _route_key(base_url) == _route_key(runtime.get("base_url")):
+        return runtime
+    return resolve(provider, target_model=model or None, base_url=base_url)
 
-    runtime = _resolve_runtime_agent_kwargs_for_provider(
-        override["provider"], target_model=override.get("model") or None)
+
+def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) -> dict:
+    runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"))
     if managed_oauth:
         if (runtime.get("provider") != override["provider"]
                 or (runtime.get("base_url") or "").rstrip("/") != override["base_url"].rstrip("/")
@@ -259,7 +284,7 @@ class GatewayTurnPrepareMixin:
             override_runtime = _session_override_snapshot(override)
             if override_runtime.get("api_key") and not managed_oauth:
                 if override_runtime.get("credential_pool") is None:
-                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model)
+                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model, override.get("base_url"))
                 logger.debug(
                     "Session model override (fast): session=%s config_model=%s -> override_model=%s provider=%s",
                     skey or "", model, override_model, override_runtime.get("provider"),
@@ -285,7 +310,7 @@ class GatewayTurnPrepareMixin:
                     logger.warning("Session /model override %s: auth store did not resolve (%s); keeping the "
                                    "session's last-known credential", override["provider"], exc)
                     if override_runtime.get("credential_pool") is None:
-                        override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model)
+                        override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model, override.get("base_url"))
                     return _recover_or_remember_model(self, skey, override_model), override_runtime
                 # Layering the override on the default runtime sent its model to the default provider's
                 # endpoint (openai-codex on the Nous URL). Run this turn on the whole default route and say

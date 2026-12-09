@@ -66,6 +66,7 @@ interface PortalAgentMenuProps {
   agent: SimplifiedAgent
   hidden: boolean
   pending: boolean
+  onNewChat?: () => void
   onOpen: () => void
   /** Move this agent within its machine (HADESK-226); absent when it is alone. */
   moveDownDisabled?: boolean
@@ -80,6 +81,7 @@ function PortalAgentMenuItems({
   moveDownDisabled,
   moveUpDisabled,
   onMove,
+  onNewChat,
   onOpen,
   pending
 }: PortalAgentMenuProps & { kit: AgentMenuKit }) {
@@ -107,6 +109,12 @@ function PortalAgentMenuItems({
       {touchPointer && (
         <kit.Item
           onSelect={() => {
+            if (onNewChat) {
+              onNewChat()
+
+              return
+            }
+
             recordAction('session.new', 'click')
             recordIaAction('ia.new_session.agent_row')
             startSimplifiedAgentSession(agent)

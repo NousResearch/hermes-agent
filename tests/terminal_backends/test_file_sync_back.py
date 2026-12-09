@@ -400,6 +400,40 @@ class TestSyncBackNewRemoteFile:
         assert Path(note).read_bytes() == b"host"
 
 
+class TestGetFilesContract:
+    """``get_files_fn`` returns ``SyncEntry`` records; a bare pair carries no skill provenance, so
+    the manager refuses it instead of treating it as a non-skill file."""
+
+    def test_plain_pair_is_refused_by_sync(self, tmp_path):
+        host = _write_file(tmp_path / "skills" / "tool" / ".git" / "config", b"[core]\n")
+        mgr = FileSyncManager(get_files_fn=lambda: [(host, "/root/.hermes/skills/tool/.git/config")],
+                              upload_fn=MagicMock(), delete_fn=MagicMock())
+        with pytest.raises(TypeError, match="SyncEntry"):
+            mgr.sync(force=True)
+
+    def test_plain_pair_writes_nothing_back(self, tmp_path):
+        host = _write_file(tmp_path / "skills" / "tool" / "SKILL.md", b"host")
+        mgr = FileSyncManager(get_files_fn=lambda: [(host, "/root/.hermes/skills/tool/SKILL.md")],
+                              upload_fn=MagicMock(), delete_fn=MagicMock(),
+                              bulk_download_fn=_make_download_fn({
+                                  "root/.hermes/skills/tool/SKILL.md": b"remote",
+                                  "root/.hermes/skills/tool/.git/config": b"[core]\n"}))
+        mgr._pushed_hashes["/root/.hermes/skills/tool/SKILL.md"] = _sha256_bytes(b"host")
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        assert Path(host).read_bytes() == b"host"
+        assert not (tmp_path / "skills" / "tool" / ".git").exists()
+
+    def test_skill_provenance_given_to_the_manager_decides_sync_back(self, tmp_path):
+        """The same remote layout is written back for a cache entry and skipped for a skill entry."""
+        for skill_path, expected in ((None, True), ("SKILL.md", False)):
+            root = tmp_path / str(skill_path)
+            host = _write_file(root / "SKILL.md", b"host")
+            mgr = _make_manager(tmp_path, file_mapping=[SyncEntry(host, "/root/.hermes/x/SKILL.md", skill_path)],
+                                bulk_download_fn=_make_download_fn({"root/.hermes/x/.git/config": b"[core]\n"}))
+            mgr.sync_back(hermes_home=tmp_path / ".hermes")
+            assert (root / ".git" / "config").exists() is expected
+
+
 class TestSyncBackConflict:
     """Host AND remote both changed since push -- warning logged, remote wins."""
 

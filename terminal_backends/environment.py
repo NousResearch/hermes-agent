@@ -57,6 +57,10 @@ _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # that loop itself never returns (family A of #94285: a blocked wait that silently disables asyncio timers).
 _EXECUTE_WAIT_BOUND_GRACE_S = 2.0
 
+# ``_wait_for_process`` polls every 2 ms for this long before it backs off; a command still
+# running after it gets an exit watch (``_start_exit_watch``).
+_FAST_POLL_WINDOW_S = 0.05
+
 if _DEBUG_INTERRUPT:
     # quiet_mode forces the `tools` logger to ERROR on CLI startup, which would
     # swallow every trace; force this logger back to INFO in the opt-in case.
@@ -137,6 +141,34 @@ def touch_activity_if_due(state: dict, label: str) -> None:
             cb(f"{label} ({int(now - state['start'])}s elapsed)")
     except Exception:
         logger.debug("activity callback failed during a long-running command", exc_info=True)
+
+
+def _start_exit_watch(proc: ProcessHandle) -> threading.Event:
+    """Event set once *proc* has exited, so ``_wait_for_process`` wakes at the exit instead of at
+    its next poll tick (up to 200 ms later). A daemon thread blocks in ``proc.wait()`` and lives as
+    long as the process, a killed or yielded one included. On POSIX ``Popen`` serializes that wait
+    with ``poll()``/``wait()`` from other threads under its own lock (on Windows concurrent waits
+    on the handle are safe) and keeps the status on the handle, so the registry that adopts a
+    yielded process still reads its own ``returncode``. The event is set only once ``poll()``
+    agrees, so a wake always ends the loop; when ``wait()`` raises or returns early, or no thread
+    can start, it stays unset and the poll schedule alone finds the exit, as before."""
+    exited = threading.Event()
+
+    def _watch() -> None:
+        try:
+            proc.wait()
+        except Exception:
+            logger.debug("exit watch: wait() failed; the poll schedule finds the exit", exc_info=True)
+            return
+        if proc.poll() is not None:
+            exited.set()
+
+    try:
+        # health: allow HX012 -- blocks in proc.wait() only; reads no scope, config or home
+        threading.Thread(target=_watch, name="hermes-exit-watch", daemon=True).start()
+    except RuntimeError:  # at the thread limit: this is an optimisation, so polling takes over
+        logger.debug("exit watch: no thread to start; the poll schedule finds the exit", exc_info=True)
+    return exited
 
 
 def get_sandbox_dir() -> Path:
@@ -539,9 +571,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         try:
             # Poll every 2 ms for the first 50 ms, then back off toward 200 ms: an exponential
             # schedule from the start finds a 14 ms command at its 21 ms tick, and the early polls
-            # cost ~25 cheap waitpid calls, while long builds still pay almost no poll CPU.
+            # cost ~25 cheap waitpid calls, while long builds still pay almost no poll CPU. A
+            # command still running after the fast window gets an exit watch that ends the current
+            # sleep at the exit, so from then on the backoff only sets how often the interrupt,
+            # yield, timeout and activity checks run; short commands start no thread.
             _poll_sleep = 0.002
-            _fast_until = time.monotonic() + 0.05
+            _fast_until = time.monotonic() + _FAST_POLL_WINDOW_S
+            exited: threading.Event | None = None
             while proc.poll() is None:
                 trace.iterations += 1
                 if is_interrupted() or is_thread_interrupted(watch_interrupt_tid):
@@ -572,7 +608,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     return {**self._finalize_wait_result(output, rendered, 124), "hermes_timed_out": True}
                 touch_activity_if_due(_activity_state, "terminal command running")
                 trace.heartbeat()
-                time.sleep(_poll_sleep)
+                if exited is None and time.monotonic() >= _fast_until:
+                    exited = _start_exit_watch(proc)
+                if exited is None:
+                    time.sleep(_poll_sleep)
+                else:
+                    exited.wait(_poll_sleep)
                 if _poll_sleep < 0.2 and time.monotonic() >= _fast_until:
                     _poll_sleep = min(_poll_sleep * 1.5, 0.2)
         except (KeyboardInterrupt, SystemExit):

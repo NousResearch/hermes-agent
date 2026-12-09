@@ -1,7 +1,7 @@
 name: msg91
 title: MSG91
 repo: https://github.com/walkover-mcp/msg91
-sha: 0c011805c76c4f1989337571d11b04f253f4786b
+sha: 1e38c2943ab0ddc6a0a45c9f8689df10d7330c8f
 description: >-
   Cloud communication through MSG91's hosted MCP server (Streamable HTTP, OAuth): search the MSG91
   docs and call MSG91 APIs for SMS, WhatsApp, email, voice and OTP verification. Portable Agent

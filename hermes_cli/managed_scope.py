@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Dict, Optional
@@ -28,8 +29,15 @@ from hermes_cli.profile_env import load_env_file
 
 logger = logging.getLogger(__name__)
 
-# POSIX default. Other-platform locations belong ONLY inside get_managed_dir().
-_DEFAULT_MANAGED_DIR = Path("/etc/hermes")
+
+def default_managed_dir(os_family: str = sys.platform) -> Optional[Path]:
+    """``/etc/hermes`` on POSIX. None on Windows: there that path is ``<drive>:\\etc\\hermes``, a
+    folder any local account may create, so it says nothing about who wrote it; IT sets
+    ``HERMES_MANAGED_DIR`` instead. Other-platform locations belong ONLY here."""
+    return None if os_family == "win32" else Path("/etc/hermes")
+
+
+_DEFAULT_MANAGED_DIR = default_managed_dir()
 
 _CACHE_LOCK = threading.Lock()
 # path_key -> (*file_cache_version, parsed)
@@ -47,13 +55,14 @@ def get_managed_dir() -> Optional[Path]:
     """Resolve the managed-scope directory, or None when no scope is present.
 
     Priority: ``$HERMES_MANAGED_DIR`` (IT-only bootstrap override; never persisted to any .env;
-    honored only when non-empty AND the directory exists), then ``/etc/hermes`` when it exists.
-    A missing directory resolves to None — the common case, so it must be cheap + side-effect-free.
+    honored only when non-empty AND the directory exists), then ``/etc/hermes`` when it exists
+    (``default_managed_dir``: none on Windows). A missing directory resolves to None — the common
+    case, so it must be cheap + side-effect-free.
     """
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
     if override:
         p = Path(override)
-    elif _under_pytest():
+    elif _under_pytest() or _DEFAULT_MANAGED_DIR is None:
         return None
     else:
         p = _DEFAULT_MANAGED_DIR
@@ -64,10 +73,11 @@ def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
     which must not read as "no managed scope"."""
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    if not override and _under_pytest():
+    path = Path(override) if override else _DEFAULT_MANAGED_DIR
+    if path is None or (not override and _under_pytest()):
         return
     try:
-        (Path(override) if override else _DEFAULT_MANAGED_DIR).stat()
+        path.stat()
     except (FileNotFoundError, NotADirectoryError):
         return
 

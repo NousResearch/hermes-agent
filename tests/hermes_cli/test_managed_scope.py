@@ -1,7 +1,28 @@
 """Unit tests for hermes_cli.managed_scope (resolver + loaders + key helpers)."""
 import textwrap
 
+import pytest
+
 # ── Directory resolver ───────────────────────────────────────────────────────
+
+def test_windows_has_no_default_managed_dir():
+    """On Windows ``/etc/hermes`` is ``<drive>:\\etc\\hermes``, a folder any local account may
+    create, so only an explicit ``HERMES_MANAGED_DIR`` names a managed scope there."""
+    from pathlib import Path
+
+    from hermes_cli.managed_scope import default_managed_dir
+
+    assert default_managed_dir("win32") is None
+    assert default_managed_dir("linux") == Path("/etc/hermes")
+    assert default_managed_dir("darwin") == Path("/etc/hermes")
+
+
+@pytest.mark.platforms("windows")
+def test_windows_host_reads_no_default_managed_dir():
+    from hermes_cli.managed_scope import default_managed_dir
+
+    assert default_managed_dir() is None
+
 
 # ── Loaders + key helpers ────────────────────────────────────────────────────
 

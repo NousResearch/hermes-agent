@@ -68,6 +68,12 @@ on macOS.
 export HERMES_MANAGED_DIR=/opt/org/hermes-policy
 ```
 
+On Windows there is no default directory: `/etc/hermes` would mean
+`C:\etc\hermes`, a folder any local account may create, so Hermes does not read
+it. Set `HERMES_MANAGED_DIR` as a machine-level environment variable pointing at
+a folder where only administrators can create or change files (a folder under
+`C:\ProgramData` inherits a rule that lets every user add files: remove it).
+
 :::warning
 A user who can set `HERMES_MANAGED_DIR` can repoint managed scope at a directory
 they control, defeating it. In a real deployment this variable should be fixed

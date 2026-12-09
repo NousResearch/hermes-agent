@@ -70,7 +70,7 @@ import {
   visibleCatalogRows
 } from './catalog-platforms'
 import { appliedLive, hasChanges, needsCredentials, optimisticToggleState, platformChanges, restartReason } from './live-apply'
-import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
+import { fieldCopy, introCopy, localizeCatalog, localizePlatforms, pairingKey, pairingLabel } from './platform-copy'
 import { PlatformAvatar } from './platform-icon'
 import { MessagingPortal } from './portal-view'
 import { RelayLinkSetup } from './relay-link'
@@ -273,7 +273,7 @@ function AgentChannelRow({ platform, pending, onEdit }: AgentChannelRowProps) {
 }
 
 export function MessagingView({ embedded = false, setStatusbarItemGroup: _setStatusbarItemGroup, ...props }: MessagingViewProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const frame = usePageFrameCopy()
   const m = t.messaging
   // Shared settings "Applies to" scope, request-shaped (undefined → follow
@@ -287,9 +287,12 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   // gateway too: an agent page's pinned machine + profile owner, else the "Applies to" profile.
   const restartScope = scopeProfile
   const scopeDetails = useScopeConfirmDetails()
-  const [platforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(null)
+  const [rawPlatforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(null)
+
+  const platforms = useMemo(() => localizePlatforms(rawPlatforms, locale), [rawPlatforms, locale])
   // Catalog platforms this profile has not installed: picking one installs it, then its card takes over.
-  const [available, setAvailable] = useState<MessagingCatalogPlatform[]>([])
+  const [catalog, setAvailable] = useState<MessagingCatalogPlatform[]>([])
+  const available = useMemo(() => localizeCatalog(catalog, locale), [catalog, locale])
   // A catalog row stays listed only while this page's install of it runs: the plugin lands on disk (and the
   // platforms.changed refresh drops the row) before the install call returns with the card to open. A row
   // installed elsewhere (background default install, another terminal) leaves with the refreshed list.
@@ -1373,7 +1376,7 @@ function DirectSetupSections({
   saving: string | null
   scopeProfile: ProfileScope | undefined
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const m = t.messaging
   const [showAdvanced, setShowAdvanced] = useState(false)
 
@@ -1396,7 +1399,7 @@ function DirectSetupSections({
       <section>
         <SectionTitle>{m.getCredentials}</SectionTitle>
         <p className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-          {introCopy(platform, m)}
+          {introCopy(platform, m, locale)}
         </p>
         {platform.docs_url && (
           <div className="mt-3">

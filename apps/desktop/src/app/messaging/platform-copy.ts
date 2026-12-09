@@ -1,5 +1,6 @@
-import type { MessagingEnvVarInfo, MessagingPlatformInfo, PairingUser } from '@/hermes'
+import type { MessagingCatalogPlatform, MessagingEnvVarInfo, MessagingPlatformInfo, PairingUser } from '@/hermes'
 import type { Translations } from '@/i18n'
+import { messagingMetadata } from '@/i18n/messaging-metadata'
 
 const FIELD_COPY: Record<string, { advanced?: boolean }> = {
   TELEGRAM_PROXY: { advanced: true },
@@ -24,17 +25,15 @@ export function fieldCopy(field: MessagingEnvVarInfo, m: Translations['messaging
   return {
     label: localized.label || field.prompt || field.key,
     help: localized.help || field.description,
-    placeholder: localized.placeholder || field.prompt,
+    placeholder: localized.placeholder || localized.label || field.prompt,
     advanced: Boolean(copy.advanced || field.advanced)
   }
 }
-
 
 /** Stable row identity: a user id is only unique within its platform. */
 export const pairingKey = (user: PairingUser) => `${user.platform}:${user.user_id}`
 
 export const pairingLabel = (user: PairingUser) => user.user_name || user.user_id
-
 
 const PLATFORM_INTRO: Record<string, string> = {
   telegram:
@@ -73,6 +72,34 @@ const PLATFORM_INTRO: Record<string, string> = {
     'Run an HTTP server that other tools (GitHub, GitLab, custom apps) can POST to. Use the secret to verify signatures.'
 }
 
-export const introCopy = (platform: MessagingPlatformInfo, m: Translations['messaging']) =>
-  m.platformIntro[platform.id] || PLATFORM_INTRO[platform.id] || platform.description
+export const introCopy = (platform: MessagingPlatformInfo, m: Translations['messaging'], locale: string) =>
+  m.platformIntro[platform.id] ||
+  messagingMetadata(locale)?.intros?.[platform.id] ||
+  PLATFORM_INTRO[platform.id] ||
+  platform.description
 
+export function localizePlatforms(platforms: MessagingPlatformInfo[] | null, locale: string) {
+  const metadata = messagingMetadata(locale)
+  if (!metadata || !platforms) {return platforms}
+  return platforms.map(platform => {
+    if (!Object.hasOwn(metadata.descriptions, platform.id)) {return platform}
+    return {
+      ...platform,
+      name: metadata.names?.[platform.id] ?? platform.name,
+      description: metadata.descriptions[platform.id] ?? platform.description,
+      env_vars: platform.env_vars.map(field => {
+        const copy = metadata.fields?.[field.key]
+        return copy ? { ...field, prompt: copy.label ?? field.prompt, description: copy.help } : field
+      })
+    }
+  })
+}
+
+export function localizeCatalog(catalog: MessagingCatalogPlatform[], locale: string) {
+  const metadata = messagingMetadata(locale)
+  if (!metadata) {return catalog}
+  return catalog.map(row => {
+    if (row.badge !== 'official' || !Object.hasOwn(metadata.descriptions, row.name)) {return row}
+    return { ...row, title: metadata.names?.[row.name] ?? row.title, summary: metadata.descriptions[row.name] }
+  })
+}

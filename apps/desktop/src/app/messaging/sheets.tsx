@@ -492,7 +492,7 @@ function SheetSetupSections({
   showAdvanced: boolean
   toggleAdvanced: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const m = t.messaging
 
   const requiredFields = platform.env_vars.filter(field => field.required)
@@ -519,7 +519,7 @@ function SheetSetupSections({
 
       <section className="msg-sheet-section">
         <h3 className="msg-sheet-section-title">{m.getCredentials}</h3>
-        <p className="msg-sheet-help">{introCopy(platform, m)}</p>
+        <p className="msg-sheet-help">{introCopy(platform, m, locale)}</p>
         {platform.docs_url ? (
           <button
             className="msg-quiet-link"

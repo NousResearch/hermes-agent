@@ -124,7 +124,7 @@ function prober(gitBin: string, env: NodeJS.ProcessEnv, config: string[], deadli
   const pins = config.flatMap(entry => ['-c', entry])
 
   return async (args, timeoutMs, maxBytes) => {
-    const remaining = Math.min(timeoutMs, deadline - Date.now())
+    const remaining = Math.min(timeoutMs, deadline - performance.now())
 
     if (remaining <= 0 || maxBytes <= 0) {
       return null
@@ -145,11 +145,12 @@ function prober(gitBin: string, env: NodeJS.ProcessEnv, config: string[], deadli
 }
 
 // *work* (filesystem discovery) settled within the scan's deadline; rejects once it has passed.
+// Deadlines are on the monotonic clock: a wall-clock change neither extends nor cuts a scan.
 function beforeDeadline<T>(scan: Scan, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
 
   const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('discovery deadline')), Math.max(0, scan.deadline - Date.now()))
+    timer = setTimeout(() => reject(new Error('discovery deadline')), Math.max(0, scan.deadline - performance.now()))
   })
 
   return Promise.race([work, expired]).finally(() => clearTimeout(timer))
@@ -448,7 +449,7 @@ export async function repoProgramEnv(
     // A partial clone's missing object would otherwise be fetched through the repository's
     // transport; discovery's own commands carry this and the read's `-c` pins too.
     const base: NodeJS.ProcessEnv = { ...env, GIT_NO_LAZY_FETCH: '1' }
-    const deadline = Date.now() + DISCOVERY_BUDGET_MS
+    const deadline = performance.now() + DISCOVERY_BUDGET_MS
 
     const names = await discoveredNames(cwd, {
       probe: prober(gitBin, base, config, deadline),
@@ -461,7 +462,8 @@ export async function repoProgramEnv(
 
     const planned = names === null ? null : pinsFor(names)
 
-    if (planned === null) {
+    // A lookup that settled after the cutoff (before its timer fired) does not admit the scan.
+    if (planned === null || performance.now() > deadline) {
       return null
     }
 

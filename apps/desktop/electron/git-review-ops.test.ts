@@ -575,6 +575,37 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
+  'a filesystem lookup that settles after the discovery deadline does not admit the read',
+  async () => {
+    const dir = makeRepo()
+
+    // A gitlink that is not checked out: its `.git` lookup is the last step of discovery.
+    git(dir, 'update-index', '--add', '--cacheinfo', `160000,${git(dir, 'rev-parse', 'HEAD').trim()},mod`)
+
+    const now = performance.now.bind(performance)
+    let late = 0
+
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + late)
+    const original = fsPromises.lstat.bind(fsPromises)
+
+    // The monotonic clock passes the cutoff exactly as that lookup settles, before any timer runs.
+    const lstat = vi
+      .spyOn(fsPromises, 'lstat')
+      .mockImplementation(((target: string) => original(target).finally(() => (late = 60_000))) as typeof fsPromises.lstat)
+
+    try {
+      assert.equal(await repoStatus(dir, 'git'), null)
+      late = 0
+      lstat.mockRestore()
+      assert.ok(await repoStatus(dir, 'git'))
+    } finally {
+      lstat.mockRestore()
+      clock.mockRestore()
+    }
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
   "the commit-message context does not verify signatures with the repository's gpg.program",
   async () => {
     const dir = makeRepo()

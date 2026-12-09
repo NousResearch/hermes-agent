@@ -116,6 +116,19 @@ def cancel_attempt(flow) -> bool:
     return False
 
 
+def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[], None]) -> None:
+    """Cancel any in-flight OAuth attempt for *(hermes_home, server_name)* and run *mutate* under
+    ``_COMMIT_GUARD``, so a late browser callback cannot commit stale config after disable/remove."""
+    stale_flow = None
+    with _COMMIT_GUARD:
+        stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
+        if stale_flow is not None:
+            stale_flow.cancelled = True
+        mutate()
+    if stale_flow is not None:
+        stale_flow.mark_error("canceled", cancelled=True)
+
+
 def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]], flow=None) -> None:
     from hermes_cli.mcp_config import _save_mcp_server
 

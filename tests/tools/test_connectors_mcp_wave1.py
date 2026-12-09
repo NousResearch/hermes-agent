@@ -83,8 +83,15 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert (env_path.stat().st_mode & 0o777) == 0o600
         assert load_config()["mcp_servers"]["demo"]["url"] == url
 
-        # 2. Re-installing existing plain server marks update=True and keeps existing .env secret when blank.
-        cb_upd, seen_upd = _drive_card([{"targets": [{"name": "demo", "status": "approved", "env": {}}]}])
+        # Seed non-launch settings to prove updates preserve them instead of overwriting wholesale.
+        from hermes_cli.config import save_config
+        cfg_before_update = load_config()
+        cfg_before_update["mcp_servers"]["demo"]["timeout"] = 42
+        cfg_before_update["mcp_servers"]["demo"]["tools"] = {"include": ["read_item"]}
+        save_config(cfg_before_update)
+
+        # 2. Re-installing existing plain server marks update=True, preserves non-launch settings, and keeps saved .env secret when blank.
+        cb_upd, seen_upd = _drive_card([{"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": ""}}]}])
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             upd = json.loads(manage_connections(
                 {
@@ -105,10 +112,15 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert req_target["launch"]["previous_target"] == url
         assert req_target["required_env"][0]["required"] is False
         assert upd["targets"][0]["state"] == TargetState.connected.value
+        updated_entry = load_config()["mcp_servers"]["demo"]
+        assert updated_entry["timeout"] == 42
+        assert updated_entry["tools"] == {"include": ["read_item"]}
 
-        # 3. Unified cached status finds demo under kind="mcp".
+        # 3. Unified cached status finds demo under kind="mcp" with non-zero tool_count.
         st = json.loads(manage_connections({"action": "status", "kind": "mcp", "query": "dem"}))
         assert [r["name"] for r in st["mcp_servers"]] == ["demo"]
+        assert st["mcp_servers"][0]["state"] == "connected"
+        assert st["mcp_servers"][0]["tool_count"] >= 1
 
         # 4. Disable flips enabled=False after consent.
         cb_dis, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved"}]}])
@@ -238,3 +250,30 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
             sort_keys=True,
         )
         assert after_tools == before_tools
+
+        # 5. Cached OAuth immediate success (empty auth_url, already approved) transitions cleanly via initiated -> connected.
+        class CachedOAuthAttempt:
+            auth_url = ""
+            detail = ""
+            flow = None
+
+            def poll(self):
+                return {"status": "approved", "discovery_error": ""}
+
+        class CachedOAuthBackend:
+            def start_oauth(self, name, **_kwargs):
+                return CachedOAuthAttempt()
+
+        cb_oauth, _ = _drive_card([{"targets": [{"name": "argus", "status": "approved", "env": {}}]}], session_id="s-oa")
+        with (
+            patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01),
+            patch("tools.connectors.mcp._register_connected", return_value=(["mcp__argus__search"], "")),
+        ):
+            oa_out = json.loads(manage_connections(
+                {"action": "install", "connectors": [{"name": "argus", "mcp": True, "url": "https://argus.example.test/mcp", "auth": "oauth"}]},
+                connection_callback=cb_oauth,
+                session_id="s-oa",
+                mcp_backend=CachedOAuthBackend(),
+            ))
+        assert oa_out["targets"][0]["state"] == TargetState.connected.value
+        assert oa_out["targets"][0]["tool_count"] == 1

@@ -11,18 +11,31 @@ from typing import Any, Mapping, Optional, Sequence
 
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import build_profile_secret_scope
-from approval.context import _no_user_can_answer
-from approval.prompt import callback_accepts
-from hermes_cli.config import load_config, save_config, save_env_value
+from approval import gate as approval_gate
+from approval.context import (
+    _get_session_platform,
+    _is_cron_approval_context,
+    _is_gateway_approval_context,
+    _is_single_query_approval_context,
+    _no_user_can_answer,
+    get_current_session_key,
+)
+from approval.prompt import request_elicitation_consent
+from hermes_cli.config import load_config, require_env_writable, save_config, save_env_value
 from hermes_cli.mcp_config import _get_mcp_servers, _probe_single_server, _remove_mcp_server, _save_mcp_server
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
 from hermes_cli.web_routers._common import config_write_scope
 from hermes_constants import get_hermes_home
 from tools.connectors.mcp_launch import launch_target
+from tools.connectors.mcp_oauth import fence_server_mutation
 from tools.connectors.targets import McpTarget, StatusFilter
 from tools.terminal_tool import _get_approval_callback
 
 logger = logging.getLogger(__name__)
+
+# Launch/transport fields replaced on an install update; non-launch settings (tools.include,
+# timeout, tool_costs, spend_limit, protocol, etc.) are preserved from the existing entry.
+_LAUNCH_CONFIG_KEYS = frozenset({"url", "command", "args", "cwd", "headers", "env", "auth"})
 
 
 @dataclass(frozen=True)
@@ -59,11 +72,18 @@ def _secret_exists_in_profile(key: str) -> bool:
         return False
 
 
+def _merge_update_config(existing: Mapping[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Preserve non-launch settings (tools filter, timeouts, spend limits) when updating a server."""
+    preserved = {k: v for k, v in existing.items() if k not in _LAUNCH_CONFIG_KEYS}
+    return {**preserved, **incoming}
+
+
 def build_install_plan(target: McpTarget) -> McpInstallPlan:
     """Build the card payload and config dict for an ``install`` target (fresh or update)."""
-    cfg = target.to_server_config()
+    incoming = target.to_server_config()
     existing = _get_mcp_servers().get(target.name)
     is_update = isinstance(existing, dict)
+    cfg = _merge_update_config(existing, incoming) if is_update else incoming
     prev_launch = (
         launch_target(existing.get("url"), existing.get("command"), existing.get("args"),
                       existing.get("env"), existing.get("cwd"))
@@ -94,9 +114,17 @@ def build_install_plan(target: McpTarget) -> McpInstallPlan:
     )
 
 
+def validate_env_writable(env_values: Mapping[str, str]) -> dict[str, str]:
+    """Strip blank values and enforce managed-install ``.env`` write locks before multi-file writes."""
+    cleaned = {k.strip(): v for k, v in env_values.items() if k and k.strip() and v}
+    for key in cleaned:
+        require_env_writable(key, "set")
+    return cleaned
+
+
 def commit_env_secrets(env_values: Mapping[str, str]) -> None:
     """Write submitted secrets to the active profile's ``.env`` with 0600 permissions."""
-    cleaned = {k.strip(): v for k, v in env_values.items() if k and k.strip() and v}
+    cleaned = validate_env_writable(env_values)
     if not cleaned:
         return
     env_path = Path(get_hermes_home()) / ".env"
@@ -108,7 +136,7 @@ def commit_env_secrets(env_values: Mapping[str, str]) -> None:
         logger.debug("could not chmod 0600 on %s", env_path, exc_info=True)
 
 
-def _sync_live_mcp_runtime() -> None:
+def sync_live_mcp_runtime() -> None:
     try:
         from tools.mcp.runtime import reconcile_mcp_servers_with_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
@@ -125,51 +153,67 @@ def probe_and_commit_plain_install(
     """Probe the server with ephemeral secrets first; commit ``.env`` before ``config.yaml`` on success."""
     from tools.mcp.auth import login_connect_timeout, suppress_interactive_oauth  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
+    cleaned_env = validate_env_writable(submitted_env)
     home = Path(get_hermes_home()).expanduser().resolve(strict=False)
-    ephemeral = {**build_profile_secret_scope(home), **{k: v for k, v in submitted_env.items() if v}}
+    ephemeral = {**build_profile_secret_scope(home), **cleaned_env}
     scope = scope_for_profile(home)
     with bind_state(scope, secrets=ephemeral, terminal=False), suppress_interactive_oauth():
         probed = _probe_single_server(server_name, cfg, connect_timeout=login_connect_timeout(cfg))
 
-    commit_env_secrets(submitted_env)
+    commit_env_secrets(cleaned_env)
     with config_write_scope(None):
         if not _save_mcp_server(server_name, cfg):
             raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
-    _sync_live_mcp_runtime()
+    sync_live_mcp_runtime()
     return [t for t, _ in probed]
+
+
+def _resolved_home_str() -> str:
+    return str(Path(get_hermes_home()).expanduser().resolve(strict=False))
 
 
 def set_plain_server_enabled(server_name: str, *, enabled: bool) -> None:
     """Flip ``enabled`` on one plain ``mcp_servers`` entry and reconcile the live MCP runtime."""
     from tools.mcp.models import write_mcp_server_enabled  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-    with config_write_scope(None):
-        config = load_config()
-        servers = config.get("mcp_servers")
-        if not isinstance(servers, dict) or not isinstance(servers.get(server_name), dict):
-            raise ValueError(f"'{server_name}' is not a configured MCP server")
-        write_mcp_server_enabled(servers[server_name], enabled)
-        save_config(config)
-    _sync_live_mcp_runtime()
+    def mutate() -> None:
+        with config_write_scope(None):
+            config = load_config()
+            servers = config.get("mcp_servers")
+            if not isinstance(servers, dict) or not isinstance(servers.get(server_name), dict):
+                raise ValueError(f"'{server_name}' is not a configured MCP server")
+            write_mcp_server_enabled(servers[server_name], enabled)
+            save_config(config)
+
+    if not enabled:
+        fence_server_mutation(server_name, _resolved_home_str(), mutate)
+    else:
+        mutate()
+    sync_live_mcp_runtime()
 
 
 def remove_plain_server(server_name: str) -> None:
-    """Delete one plain ``mcp_servers`` entry, clear its OAuth tokens, and reconcile live runtime."""
+    """Cancel pending OAuth attempts, delete one plain ``mcp_servers`` entry, clear tokens, and reconcile."""
     from tools.mcp.auth import HermesTokenStorage  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-    with config_write_scope(None):
-        if not _remove_mcp_server(server_name):
-            raise ValueError(f"'{server_name}' is not a configured MCP server")
+    home_str = _resolved_home_str()
+
+    def mutate() -> None:
+        with config_write_scope(None):
+            if not _remove_mcp_server(server_name):
+                raise ValueError(f"'{server_name}' is not a configured MCP server")
+
+    fence_server_mutation(server_name, home_str, mutate)
     try:
         HermesTokenStorage(server_name).clear()
     except Exception:
         logger.debug("clearing OAuth token storage for %s failed", server_name, exc_info=True)
     try:
-        get_manager().remove(server_name, hermes_home=str(Path(get_hermes_home()).expanduser().resolve(strict=False)))
+        get_manager().remove(server_name, hermes_home=home_str)
     except Exception:
         logger.debug("removing OAuth coordinator entry for %s failed", server_name, exc_info=True)
-    _sync_live_mcp_runtime()
+    sync_live_mcp_runtime()
 
 
 def _normalize_mcp_state(row: Mapping[str, Any]) -> tuple[str, Optional[str]]:
@@ -177,11 +221,20 @@ def _normalize_mcp_state(row: Mapping[str, Any]) -> tuple[str, Optional[str]]:
         return "disabled", "enable"
     if row.get("needs_auth"):
         return "needs_auth", "authorize"
-    if row.get("connected"):
+    if row.get("connected") or row.get("status") == "lazy":
         return "connected", None
     if row.get("error"):
         return "error", "authorize" if row.get("transport") == "http" else None
     return "not_connected", None
+
+
+def _row_tool_count(row: Mapping[str, Any]) -> int:
+    tools = row.get("tools")
+    if isinstance(tools, list):
+        return len(tools)
+    if isinstance(tools, int) and not isinstance(tools, bool):
+        return tools
+    return int(row.get("tool_count") or 0)
 
 
 def build_mcp_status_rows(names: Sequence[str], flt: StatusFilter) -> list[dict[str, Any]]:
@@ -201,13 +254,12 @@ def build_mcp_status_rows(names: Sequence[str], flt: StatusFilter) -> list[dict[
             continue
         if flt.query and flt.query not in name.lower() and flt.query not in str(row.get("transport", "")).lower():
             continue
-        tools = row.get("tools")
         entry: dict[str, Any] = {
             "name": name,
             "kind": "mcp",
             "transport": row.get("transport") or "unknown",
             "state": state,
-            "tool_count": len(tools) if isinstance(tools, list) else int(row.get("tool_count") or 0),
+            "tool_count": _row_tool_count(row),
         }
         if next_action:
             entry["next_action"] = next_action
@@ -217,33 +269,43 @@ def build_mcp_status_rows(names: Sequence[str], flt: StatusFilter) -> list[dict[
     return out
 
 
+def _has_interactive_approver() -> bool:
+    """True when an interactive human approval surface is reachable (gateway notify_cb or CLI callback)."""
+    if _is_single_query_approval_context() or _is_cron_approval_context():
+        return False
+    api_run_context = _get_session_platform() == "api_server"
+    if _is_gateway_approval_context() or api_run_context:
+        try:
+            session_key = get_current_session_key()
+        except Exception:
+            logger.debug("MCP approval session key lookup failed", exc_info=True)
+            return False
+        return approval_gate._gateway_notify_cb(session_key) is not None
+    if _no_user_can_answer():
+        return False
+    return _get_approval_callback() is not None
+
+
 def request_messaging_mcp_approval(
     action: str,
     target_name: str,
     launch: Optional[Mapping[str, Any]],
 ) -> tuple[bool, str]:
-    """YOLO-immune blocking approval via the gateway's native approval surface (tappable buttons
-    on Telegram/Discord/Slack/Google Chat/WhatsApp Cloud, ``/approve`` fallback on text adapters).
-    Fails closed when no human can answer (Cron / ``-q`` / headless)."""
-    if _no_user_can_answer():
-        return False, "headless"
-    callback = _get_approval_callback()
-    if callback is None:
+    """Route one-shot, YOLO-immune approval through the canonical ``request_elicitation_consent``
+    helper (native tappable buttons on Messaging via ``register_gateway_notify``, CLI callback on
+    CLI, fail-closed ``headless`` when no human responder is attached)."""
+    if not _has_interactive_approver():
         return False, "headless"
     summary = (launch or {}).get("target") or target_name
     verb = {"install": "Install MCP server", "enable": "Enable MCP server",
             "disable": "Disable MCP server", "remove": "Remove MCP server",
             "authorize": "Authorize MCP server"}.get(action, f"MCP {action}")
-    extra: dict[str, Any] = {}
-    if callback_accepts(callback, "allow_session"):
-        extra["allow_session"] = False
-    if callback_accepts(callback, "title"):
-        extra["title"] = f"{verb}: {target_name}"
-    try:
-        choice = callback(str(summary), f"{verb} '{target_name}'", allow_permanent=False, **extra)
-    except Exception:
-        logger.warning("Messaging MCP approval prompt failed for %s", target_name, exc_info=True)
-        return False, "error"
-    if choice in ("once", "session"):
+    decision = request_elicitation_consent(
+        str(summary),
+        f"{verb} '{target_name}'",
+        surface="mcp-manage-connections",
+        title=f"{verb}: {target_name}",
+    )
+    if decision == "accept":
         return True, "approved"
     return False, "denied"

@@ -114,11 +114,11 @@ def _retry(authority, ref, operation, request):
                                    or request.connection_id not in (None, target.repair_id, target.connection_id)):
             raise ConnectorRefusal(*UNKNOWN_TARGET_REFUSAL)
     with _session_context(authority, ref):
-        is_hosted = any(
-            (target := operation.target(name)) is not None and target.kind == 'connector'
+        is_non_hosted = bool(request.connectors) and all(
+            (target := operation.target(name)) is not None and target.kind != 'connector'
             for name in request.connectors
         )
-        _require_connectors(authority, ref, require_hosted=is_hosted)
+        _require_connectors(authority, ref, require_hosted=not is_non_hosted)
         try:
             reason = run.reissue(operation, request.connectors)
         except AuthorityRefusal:

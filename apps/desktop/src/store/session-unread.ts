@@ -1,4 +1,5 @@
 import { observeCanonicalAdmissions } from '@/api/canonical-protocol'
+import type { ClientSessionState } from '@/app/types'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { isMessagingSource } from '@/lib/session-source'
 import { stableArray } from '@/lib/stable-array'
@@ -413,10 +414,14 @@ export function noteLiveSessionSource(
  *  slice, the project tree included: it lists messaging rows and is the only loaded copy of one older
  *  than the messaging page. */
 export function isMessagingCompletion(storedSessionId: string, profile?: string): boolean {
-  const row = resolveOwnedRow(storedSessionId, profile) ?? projectTreeRow(storedSessionId, profile)
-  const polled = liveSources.get(liveSourceKey(profile ?? $activeGatewayProfile.get(), storedSessionId))
+  return isMessagingSource(completionSource(storedSessionId, profile))
+}
 
-  return isMessagingSource(row ? row.source : polled)
+/** The source the loaded row (or, with none, the last live poll) gives a session. */
+function completionSource(storedSessionId: string, profile?: string): null | string | undefined {
+  const row = resolveOwnedRow(storedSessionId, profile) ?? projectTreeRow(storedSessionId, profile)
+
+  return row ? row.source : liveSources.get(liveSourceKey(profile ?? $activeGatewayProfile.get(), storedSessionId))
 }
 
 /** UNREAD WRITER — the live busy→idle edge (session-states.ts) and any surface
@@ -436,7 +441,27 @@ export function markSessionUnreadFinished(storedSessionId: string, profileHint?:
   )
 }
 
-type UnseenCompletionListener = (storedSessionId: string, runtimeId: string | undefined) => void
+/** The turn that just ended left an error card after the user's last message, so a notification
+ *  should say it failed, not that a response is ready. (Same test the stream's own completion uses.) */
+export function settledInError(state: ClientSessionState): boolean {
+  const lastUser = state.messages.findLastIndex(message => message.role === 'user')
+
+  return state.messages.some(
+    (message, index) => index > lastUser && message.role === 'assistant' && Boolean(message.error) && !message.hidden
+  )
+}
+
+/** One chat that finished out of view, as the busy→idle edge saw it. */
+export interface UnseenCompletion {
+  /** The turn ended on an error card, not a reply. */
+  failed: boolean
+  runtimeId: string | undefined
+  /** The session's source (`cron`, `desktop`, …) when a loaded row or live poll names it. */
+  source: null | string | undefined
+  storedSessionId: string
+}
+
+type UnseenCompletionListener = (completion: UnseenCompletion) => void
 
 const unseenCompletionListeners = new Set<UnseenCompletionListener>()
 
@@ -455,14 +480,22 @@ export function onUnseenCompletion(listener: UnseenCompletionListener): () => vo
 export function markCompletionUnseen(
   storedSessionId: string,
   profileHint: null | string | undefined,
-  runtimeId?: string
+  runtimeId?: string,
+  failed = false
 ) {
   markSessionUnreadFinished(storedSessionId, profileHint)
+
+  const completion: UnseenCompletion = {
+    failed,
+    runtimeId,
+    source: completionSource(storedSessionId, profileHint ?? undefined),
+    storedSessionId
+  }
 
   // A listener (an OS notification) must never break the session state transition that called here.
   for (const listener of unseenCompletionListeners) {
     try {
-      listener(storedSessionId, runtimeId)
+      listener(completion)
     } catch (error) {
       console.warn('unseen-completion listener failed', error)
     }

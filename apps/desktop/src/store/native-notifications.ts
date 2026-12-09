@@ -4,12 +4,14 @@ import { translateNow } from '@/i18n'
 import { browserNotificationsAllowed } from '@/lib/browser-notifications'
 import { type HermesOpenTarget, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { isBrowserHostedDesktop } from '@/lib/platform'
+import { normalizeSessionSource } from '@/lib/session-source'
 import { persistString, storedString } from '@/lib/storage'
 
 import { recordFeatureToggle } from './desktop-metrics'
 import { $gateway } from './gateway'
 import { $hapticsMuted } from './haptics'
 import { withinNativeNotifyBaseline } from './notify-baseline'
+import { allProjectTreeSessions } from './project-tree'
 import {
   answerApproval,
   clearApprovalRequest,
@@ -19,6 +21,7 @@ import {
 } from './prompts'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { $activeSessionId, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
+import { $focusedStoredSessionId } from './session-focus'
 import { storedSessionIdForRuntimeId } from './session-states'
 import { onUnseenCompletion } from './session-unread'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
@@ -211,20 +214,32 @@ function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, glo
     return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get())
   }
 
-  // Turn completions for interactive Desktop chats (active or tracked in this
+  // Turn completions for interactive Desktop chats (on screen or tracked in this
   // window) alert while backgrounded; unknown gateway sessions (messaging,
   // kanban, cron) remain suppressed so they can't spam a toast per bot run.
   if (TURN_COMPLETION_KINDS.has(kind)) {
-    return (
-      isBackgrounded() &&
-      Boolean(sessionId) &&
-      (sessionId === $activeSessionId.get() || isTrackedDesktopChatSession(sessionId))
-    )
+    return isBackgrounded() && Boolean(sessionId) && (isOnScreen(sessionId) || isTrackedDesktopChatSession(sessionId))
   }
 
-  // Other completion kinds: only the active session, only while away — so a busy
+  // Other completion kinds: only the session on screen, only while away — so a busy
   // gateway (messaging, kanban, cron) can't spam a toast per background session.
-  return isBackgrounded() && Boolean(sessionId) && sessionId === $activeSessionId.get()
+  return isBackgrounded() && Boolean(sessionId) && isOnScreen(sessionId)
+}
+
+/** The session the user last had in front of them: the primary pane's chat, or the chat in the
+ *  focused session tile (whose runtime id is never `$activeSessionId`). */
+function isOnScreen(sessionId: null | string | undefined): boolean {
+  if (!sessionId) {
+    return false
+  }
+
+  if (sessionId === $activeSessionId.get()) {
+    return true
+  }
+
+  const focusedStoredId = $focusedStoredSessionId.get()
+
+  return focusedStoredId !== null && storedSessionIdForRuntimeId(sessionId) === focusedStoredId
 }
 
 /** Last-resort label for a session the renderer has no row for (yet): the id
@@ -240,9 +255,13 @@ const NAMED_TITLE_KEYS: Partial<Record<NativeNotificationKind, string>> = {
 }
 
 /** Sidebar naming order (title → preview → short id), truncated for OS notification titles. */
-function sessionLabel(runtimeSessionId: string): string {
-  const storedId = storedSessionIdForRuntimeId(runtimeSessionId) ?? runtimeSessionId
-  const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedId))
+function sessionLabel(runtimeSessionId: string, storedSessionId?: string): string {
+  const storedId = storedSessionIdForRuntimeId(runtimeSessionId) ?? storedSessionId ?? runtimeSessionId
+  // A chat held only in a project's tree (a preview, the shelf or a lane not paged into recents) has
+  // no row in the recents slices.
+  const row =
+    ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedId)) ??
+    allProjectTreeSessions().find(session => sessionMatchesStoredId(session, storedId))
   const name = row?.title?.trim() || row?.preview?.trim() || shortSessionId(storedId)
 
   return name.length > 80 ? `${name.slice(0, 80).trimEnd()}…` : name
@@ -278,6 +297,9 @@ export interface NativeNotificationInput {
   /** The chat finished while the user was looking elsewhere (its unread dot lit): fires even while
    *  Hermes is focused on another chat. */
   unseen?: boolean
+  /** The chat's stored id, for click-to-focus and its name when the runtime id has no live binding
+   *  (a settle parked across a reconnect, whose runtime was dropped). */
+  storedSessionId?: string
   silent?: boolean
   actions?: NativeNotificationAction[]
   /**
@@ -389,17 +411,15 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
   const title =
     namedKey && input.sessionId
       ? withSessionLabel(namedKey, input.sessionId)
-      : input.sessionId &&
-          TURN_COMPLETION_KINDS.has(input.kind) &&
-          input.sessionId !== $activeSessionId.get()
-        ? `${input.title} — ${sessionLabel(input.sessionId)}`
+      : input.sessionId && TURN_COMPLETION_KINDS.has(input.kind) && input.sessionId !== $activeSessionId.get()
+        ? `${input.title} — ${sessionLabel(input.sessionId, input.storedSessionId)}`
         : input.title
 
   void window.hermesDesktop?.notify({
     actions: input.actions,
     activate: input.activate,
     body: input.body,
-    focusSessionId: input.sessionId ? (storedSessionIdForRuntimeId(input.sessionId) ?? undefined) : undefined,
+    focusSessionId: (input.sessionId ? storedSessionIdForRuntimeId(input.sessionId) : null) ?? input.storedSessionId,
     icon: input.icon,
     kind: input.kind,
     notifyId: input.notifyId,
@@ -417,14 +437,23 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
 // edge, which already skips the focused chat and messaging conversations. Only the window that keeps
 // the sidebar alerts: a single-chat or browser pop-out has no dot to match.
 if (!isSecondaryWindow() && !isBrowserWindow()) {
-  onUnseenCompletion((storedSessionId, runtimeId) => {
+  onUnseenCompletion(({ failed, runtimeId, source, storedSessionId }) => {
+    // Cron runs keep their unread dot (the cron list is part of unread) but are the gateway's own
+    // scheduled work, not a chat the user is waiting on: no alert per run.
+    if (normalizeSessionSource(source) === 'cron') {
+      return
+    }
+
     const sessionId = runtimeId ?? storedSessionId
 
+    // No body: the title already names the chat, as it does for any turn-complete alert for a chat
+    // that isn't the active one.
     dispatchNativeNotification({
-      body: sessionLabel(sessionId),
-      kind: 'turnDone',
+      // A turn that ended on an error says so, and follows the Turn failed switch instead of Response ready.
+      kind: failed ? 'turnError' : 'turnDone',
       sessionId,
-      title: translateNow('notifications.native.turnDoneTitle'),
+      storedSessionId,
+      title: translateNow(failed ? 'notifications.native.turnErrorTitle' : 'notifications.native.turnDoneTitle'),
       unseen: true
     })
   })

@@ -113,7 +113,7 @@ import {
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
-import { ackSessionWithOwnerHints, isMessagingCompletion, markCompletionUnseen } from './session-unread'
+import { ackSessionWithOwnerHints, isMessagingCompletion, markCompletionUnseen, settledInError } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
@@ -834,12 +834,12 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
       return
     }
 
-    lightUnreadCompletion(storedId, runtimeId)
+    lightUnreadCompletion(storedId, runtimeId, settledInError(next))
   }
 }
 
 /** Mark a completed turn unread unless the user is already looking at it. */
-function lightUnreadCompletion(storedId: string, runtimeId?: string) {
+function lightUnreadCompletion(storedId: string, runtimeId?: string, failed = false) {
   // The marker's profile bucket comes from the loaded row when there is one;
   // with no row, the socket-proven owner profile keeps a background profile's
   // finish out of the ACTIVE profile's bucket (#91710). The same owner decides
@@ -868,7 +868,7 @@ function lightUnreadCompletion(storedId: string, runtimeId?: string) {
   if (Date.now() > lastReadAt) {
     // Flags the transient atom AND persists a marker, so the green dot
     // survives an app restart (see session-unread.ts).
-    markCompletionUnseen(storedId, profileHint, runtimeId)
+    markCompletionUnseen(storedId, profileHint, runtimeId, failed)
   }
 }
 

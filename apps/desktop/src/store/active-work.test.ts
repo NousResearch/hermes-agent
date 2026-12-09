@@ -15,7 +15,7 @@ const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDeskt
 const setActiveWork = vi.fn()
 
 const busy = (storedSessionId: string, isBusy: boolean) =>
-  ({ busy: isBusy, needsInput: false, storedSessionId }) as ClientSessionState
+  ({ busy: isBusy, messages: [], needsInput: false, storedSessionId }) as unknown as ClientSessionState
 
 const session = (id: string, title: null | string) => ({ id, title }) as (typeof $sessions.value)[number]
 

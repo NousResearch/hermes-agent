@@ -31,12 +31,12 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_cli.gateway as gw
-import hermes_cli.update_cmd_fleet as fleet
-from hermes_cli.update_cmd import (
-    _launchd_label_pinned_home,
-    _launchd_real_gateway_pid,
-    _refresh_sibling_launchd_plist,
-    _restart_macos_launchd_gateways,
+import hermes_cli.update_fleet_scope as fleet_scope
+from hermes_cli.update_cmd import _restart_macos_launchd_gateways
+from hermes_cli.update_fleet_scope import (
+    launchd_label_pinned_home,
+    launchd_real_gateway_pid,
+    refresh_sibling_launchd_plist,
 )
 
 
@@ -70,15 +70,15 @@ class TestLaunchdLabelPinnedHome:
         agents = _fake_launchd_account(monkeypatch, tmp_path)
         home = tmp_path / "hermes-root" / "profiles" / "ops"
         _write_pinned_plist(agents, "ai.hermes.gateway-ops", home)
-        assert _launchd_label_pinned_home("ai.hermes.gateway-ops") == str(home)
+        assert launchd_label_pinned_home("ai.hermes.gateway-ops") == str(home)
 
     def test_missing_or_unreadable_plist_is_none(self, monkeypatch, tmp_path):
         agents = _fake_launchd_account(monkeypatch, tmp_path)
-        assert _launchd_label_pinned_home("ai.hermes.gateway-absent") is None
+        assert launchd_label_pinned_home("ai.hermes.gateway-absent") is None
         agents.mkdir(parents=True, exist_ok=True)
         broken = agents / "ai.hermes.gateway-broken.plist"
         broken.write_text("junk")
-        assert _launchd_label_pinned_home("ai.hermes.gateway-broken") is None
+        assert launchd_label_pinned_home("ai.hermes.gateway-broken") is None
 
 
 class TestRefreshSiblingLaunchdPlist:
@@ -98,7 +98,7 @@ class TestRefreshSiblingLaunchdPlist:
             gw, "refresh_launchd_plist_if_needed", lambda: rewritten.append(1) or True
         )
 
-        assert _refresh_sibling_launchd_plist(str(tmp_path / "sibling-home")) is False
+        assert refresh_sibling_launchd_plist(str(tmp_path / "sibling-home")) is False
         assert rewritten == []  # never wrote in an unverified context
         import os
 
@@ -117,7 +117,7 @@ class TestRefreshSiblingLaunchdPlist:
             gw, "refresh_launchd_plist_if_needed", lambda: rewritten.append(1) or True
         )
 
-        assert _refresh_sibling_launchd_plist(str(tmp_path / "sibling-home")) is False
+        assert refresh_sibling_launchd_plist(str(tmp_path / "sibling-home")) is False
         assert rewritten == []
 
     def test_stale_plist_is_refreshed_under_the_sibling_home(self, monkeypatch, tmp_path):
@@ -138,7 +138,7 @@ class TestRefreshSiblingLaunchdPlist:
             gw, "refresh_launchd_plist_if_needed", lambda: calls.append(1) or True
         )
 
-        assert _refresh_sibling_launchd_plist(str(tmp_path / "sibling-home")) is True
+        assert refresh_sibling_launchd_plist(str(tmp_path / "sibling-home")) is True
         assert calls == [1]
         # The refresh ran with the sibling home active in the environment.
         assert seen["home"] == str(tmp_path / "sibling-home")
@@ -151,7 +151,7 @@ class TestLaunchdRealGatewayPid:
         import gateway.status as status
 
         monkeypatch.setattr(status, "live_gateway_pid_for_home", lambda path: 4242)
-        assert _launchd_real_gateway_pid(str(home)) == 4242
+        assert launchd_real_gateway_pid(str(home)) == 4242
 
     def test_recycled_state_file_pid_is_not_trusted(self, monkeypatch, tmp_path):
         """#109680 seam: a state-file PID that merely exists is not identity. A record
@@ -162,13 +162,13 @@ class TestLaunchdRealGatewayPid:
         import gateway.status as status
 
         monkeypatch.setattr(status, "live_gateway_pid_for_home", lambda path: None)
-        assert _launchd_real_gateway_pid(str(home)) is None
+        assert launchd_real_gateway_pid(str(home)) is None
 
     def test_dead_or_missing_gateway_is_none(self, monkeypatch, tmp_path):
         import gateway.status as status
 
         monkeypatch.setattr(status, "live_gateway_pid_for_home", lambda path: None)
-        assert _launchd_real_gateway_pid(str(tmp_path / "no-such-home")) is None
+        assert launchd_real_gateway_pid(str(tmp_path / "no-such-home")) is None
 
 
 class TestSiblingRestartUsesRealGatewayAndRefresh:
@@ -232,7 +232,8 @@ class TestSiblingRestartUsesRealGatewayAndRefresh:
         # Refresh is a no-op stub: this test isolates the DRAIN-target selection.
         refreshed = []
         monkeypatch.setattr(
-            fleet, "_refresh_sibling_launchd_plist", lambda home: refreshed.append(home) or False
+            fleet_scope, "refresh_sibling_launchd_plist",
+            lambda home: refreshed.append(home) or False,
         )
         # State file knows the real gateway child.
         if state_pid is not None:

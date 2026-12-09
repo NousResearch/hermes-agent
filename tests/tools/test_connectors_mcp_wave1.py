@@ -1,5 +1,3 @@
-"""End-to-end behaviour contracts for Wave 1 plain-MCP manage_connections."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ from tools.connectors.tool import manage_connections
 
 
 def _drive_card(answers: list[dict], *, session_id: str = "s-w1"):
-    """Callback that answers a live connection.request (and retries after a failed probe)."""
     from tests.waiting import wait_until
 
     seen: list[dict] = []
@@ -47,13 +44,11 @@ def _drive_card(answers: list[dict], *, session_id: str = "s-w1"):
 
 
 def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
-    """Real HTTP MCP wire test: bad-key rollback + in-place retry, update diff, status, disable, remove."""
     with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
         srv.faults.require_bearer = "good-secret-token"
         url = srv.url
         env_path = Path(get_hermes_home()) / ".env"
 
-        # 1. Install with bad key first -> probe fails, .env and config.yaml stay clean -> retry in place succeeds.
         cb, _ = _drive_card([
             {"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": "wrong-token"}}]},
             {"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": "good-secret-token"}}]},
@@ -83,14 +78,12 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert (env_path.stat().st_mode & 0o777) == 0o600
         assert load_config()["mcp_servers"]["demo"]["url"] == url
 
-        # Seed non-launch settings to prove updates preserve them instead of overwriting wholesale.
         from hermes_cli.config import save_config
         cfg_before_update = load_config()
         cfg_before_update["mcp_servers"]["demo"]["timeout"] = 42
         cfg_before_update["mcp_servers"]["demo"]["tools"] = {"include": ["read_item"]}
         save_config(cfg_before_update)
 
-        # 2. Re-installing existing plain server marks update=True, preserves non-launch settings, and keeps saved .env secret when blank.
         cb_upd, seen_upd = _drive_card([{"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": ""}}]}])
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             upd = json.loads(manage_connections(
@@ -116,13 +109,11 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert updated_entry["timeout"] == 42
         assert updated_entry["tools"] == {"include": ["read_item"]}
 
-        # 3. Unified cached status finds demo under kind="mcp" with non-zero tool_count.
         st = json.loads(manage_connections({"action": "status", "kind": "mcp", "query": "dem"}))
         assert [r["name"] for r in st["mcp_servers"]] == ["demo"]
         assert st["mcp_servers"][0]["state"] == "connected"
         assert st["mcp_servers"][0]["tool_count"] >= 1
 
-        # 3b. Updating a server with tools.include: [] and resources/prompts disabled succeeds cleanly with 0 tools and no discovery_error.
         cfg_empty_filter = load_config()
         cfg_empty_filter["mcp_servers"]["demo"]["tools"] = {"include": [], "resources": False, "prompts": False}
         save_config(cfg_empty_filter)
@@ -147,7 +138,6 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert zero_row.get("tool_count", 0) == 0
         assert "discovery_error" not in zero_row
 
-        # 4. Disable flips enabled=False after consent.
         cb_dis, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved"}]}])
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             dis = json.loads(manage_connections(
@@ -159,7 +149,6 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert dis["targets"][0]["disabled"] is True
         assert load_config()["mcp_servers"]["demo"]["enabled"] is False
 
-        # 5. Remove deletes entry after consent.
         cb_rm, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved"}]}])
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             rm = json.loads(manage_connections(
@@ -173,7 +162,6 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
 
 
 def test_boundary_guardrails_reject_invalid_slug_raw_secrets_mcp_remote_non_loopback_http_and_plugin_conflicts():
-    """All input guardrails fire at the boundary before any card opens or file is written."""
     cases = [
         (
             {"name": "My Bad Server!", "mcp": True, "url": "https://example.test/mcp"},
@@ -212,7 +200,6 @@ def test_boundary_guardrails_reject_invalid_slug_raw_secrets_mcp_remote_non_loop
 
 
 def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance():
-    """Messaging uses native one-shot approval callback (refusing secrets); Cron fails closed; tools[] stays byte-identical."""
     from tools.schemas import _compute_tool_definitions
     from tools.terminal_tool import set_approval_callback
 
@@ -222,7 +209,6 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
             sort_keys=True,
         )
 
-        # 1. Secret-needing install without a card is refused immediately.
         sec_refused = json.loads(manage_connections({
             "action": "install",
             "connectors": [{
@@ -232,7 +218,6 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
         }))
         assert "interactive connection card" in sec_refused["error"]
 
-        # 2. Cron / headless (no callback) fails closed on writes while status succeeds.
         set_approval_callback(None)
         headless = json.loads(manage_connections({
             "action": "install",
@@ -241,7 +226,6 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
         assert "interactive user" in headless["error"]
         assert "mcp_servers" in json.loads(manage_connections({"action": "status", "kind": "mcp"}))
 
-        # 3. Messaging native approval callback (allow_permanent=False, allow_session=False) gates install.
         seen_calls: list[dict] = []
 
         def msg_cb(command, description, *, allow_permanent=True, allow_session=True, title=None):
@@ -269,14 +253,12 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
 
         assert all(c["allow_permanent"] is False and c["allow_session"] is False for c in seen_calls)
 
-        # 4. Eager tools[] sent to the LLM remains byte-identical after installing a new MCP server.
         after_tools = json.dumps(
             _compute_tool_definitions(enabled_toolsets=["connections"], quiet_mode=True),
             sort_keys=True,
         )
         assert after_tools == before_tools
 
-        # 5. Cached OAuth immediate success (empty auth_url, already approved) registers real tools over the wire.
         from hermes_cli.mcp_config import _save_mcp_server
 
         class CachedOAuthAttempt:
@@ -290,7 +272,6 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
         class CachedOAuthBackend:
             def start_oauth(self, name, *, cfg=None, **_kwargs):
                 assert isinstance(cfg, dict)
-                # Commit a reachable server config so real _register_connected reconciles & discovers tools over HTTP.
                 _save_mcp_server(name, {"url": cfg["url"]})
                 return CachedOAuthAttempt()
 

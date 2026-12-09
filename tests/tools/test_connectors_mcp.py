@@ -234,7 +234,6 @@ def test_off_desktop_authorize_returns_the_link_at_once_and_opens_no_operation(b
 
 
 def test_registry_dispatch_never_blocks_and_fails_closed_on_headless_mutations(backend):
-    # registry.dispatch forwards no callback and no human approval channel: mutating MCP verbs fail closed.
     out = json.loads(registry.dispatch("manage_connections", {"action": "enable", "connectors": [_linear()]}))
     assert "error" in out and "interactive" in out["error"]
     assert backend.calls == []

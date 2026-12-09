@@ -183,8 +183,6 @@ def test_focus_mode_coding_posture_gets_the_tool(monkeypatch):
 
 
 def test_oss_session_without_portal_still_receives_manage_connections_for_mcp(tmp_path, monkeypatch):
-    """Plain MCP servers require no Nous Portal sign-in: manage_connections stays available on
-    every surface when connectors_available() is False, while hosted-only actions fail cleanly."""
     from tools.toolsets import _get_platform_tools
     from tools.registry import registry
     from tui_gateway.server import _load_enabled_toolsets

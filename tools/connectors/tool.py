@@ -159,23 +159,14 @@ def manage_connections(
 MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
     "name": "manage_connections",
     "description": (
-        "Connect the user's app accounts and install or manage plain MCP servers. Two kinds: hosted connector "
-        "accounts (Gmail, Notion, ...) when signed in to Nous Portal, and plain MCP servers stored in "
-        "mcp_servers (available on every install). "
-        "Action 'status' inspects hosted connectors and/or plain MCP servers (cached, no network probes; "
-        "supports kind/state/query filters). "
-        "Hosted actions: 'display' (desktop directory card), 'connect' (start OAuth when CONNECTION_REQUIRED), "
-        "'reconnect' (repair disconnected accounts), 'rename' (name or rename an account). Hosted accounts "
-        "cannot be disconnected or deleted from this tool; direct the user to Nous Portal or Desktop. "
-        "Plain MCP actions (every target needs mcp:true): 'install' adds or updates an HTTP/OAuth or stdio MCP "
-        "server (pass url or command/args/cwd/headers/env/env_keys/auth; never put raw secrets in headers or "
-        "env — list secret names in env_keys and reference ${VAR} so the user enters them via the masked card; "
-        "never wrap remote URLs in mcp-remote). 'enable', 'disable', 'remove', and 'authorize' manage plain "
-        "configured servers. Plugin-provided MCP servers are not modified here. "
-        "Every mutating action requires explicit user consent via a card (Desktop/CLI/TUI/Tern) or native "
-        "approval prompt (Messaging, non-secret only); Cron and headless runs are read-only for MCP writes. "
-        "Connected servers' tools are callable immediately via tool_describe/tool_call without restarting or "
-        "hand-editing config.yaml. After a skip or timeout, do not re-ask on your own unless the user asks again."
+        "Connect hosted app accounts (Nous Portal) and install or manage plain MCP servers (every install). "
+        "Action 'status' inspects hosted connectors and/or plain MCP servers (cached; supports kind/state/query). "
+        "Hosted actions: display, connect, reconnect, rename (disconnecting is portal/desktop-only). "
+        "Plain MCP actions (require mcp:true): install (add/update HTTP/OAuth or stdio server; pass url or "
+        "command/args/cwd/headers/env/env_keys/auth; list secrets in env_keys and reference ${VAR} — never raw "
+        "tokens or mcp-remote), enable, disable, remove, authorize. Plugin MCP servers are not modified here. "
+        "Mutations require explicit user consent; Cron/headless runs are read-only. Connected tools are callable "
+        "immediately via tool_describe/tool_call. Do not re-ask after a skip or timeout unless asked again."
     ),
     "parameters": {
         "type": "object",

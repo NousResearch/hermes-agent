@@ -157,9 +157,9 @@ function recordBackendProfileSkin(profileKey: string, name: string): void {
  *  switching back repaints while a later `default` report keeps its own baseline. */
 export function retainBackendProfileSkins(reported: ReadonlySet<string>): void {
   const active = normalizeProfileKey($activeGatewayProfile.get())
-  const known = new Set([...Object.keys($backendProfileSkins.get()), ...skinsByProfile.keys()])
 
-  for (const profile of known) {
+  // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin).
+  for (const profile of [...skinsByProfile.keys()]) {
     if (!reported.has(profile)) {
       ingestBackendSkin({ name: 'default' }, { apply: false, profile, background: profile !== active })
     }

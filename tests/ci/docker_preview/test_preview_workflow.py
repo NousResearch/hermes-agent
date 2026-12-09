@@ -75,7 +75,8 @@ GUARD_ENV = {
     ("publish", "validate"): {"PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"), **PLAN_ENV,
                               "VARIANTS": out("plan", "variants")},
     ("publish", "publish"): {
-        "ACR_USERNAME": "${{ secrets.ACR_USERNAME }}", "ACR_PASSWORD": "${{ secrets.ACR_PASSWORD }}", **GH_TOKEN,
+        "DOCKERHUB_USERNAME": "${{ secrets.DOCKERHUB_USERNAME }}", "DOCKERHUB_TOKEN": "${{ secrets.DOCKERHUB_TOKEN }}",
+        **GH_TOKEN,
         "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"), **PLAN_ENV, "VARIANTS": out("plan", "variants")},
     ("report", "report"): {
         **{f"{name.upper()}_RESULT": result(name) for name in ("auth", "admit", "ack", "plan", "build", "publish")},
@@ -219,7 +220,7 @@ def test_the_build_job_runs_with_no_token_permission():
 
 def test_only_auth_and_publish_use_an_environment():
     assert {name: spec.get("environment") for name, spec in jobs().items() if "environment" in spec} == {
-        "auth": "preview-auth", "publish": "preview-publish"}
+        "auth": "trusted-automation", "publish": "container-publish"}
 
 
 def test_pr_code_is_built_only_on_the_blacksmith_runner():
@@ -241,16 +242,16 @@ def test_secrets_appear_only_in_the_members_token_step_and_the_publish_step():
     found = {(*located(path), name) for path, text in strings(workflow())
              for name in re.findall(r"\bsecrets\b(?:\.(\w+))?", text)}
     assert found == {
-        ("auth", "members-token", "with", "private-key", "PREVIEW_AUTH_APP_PRIVATE_KEY"),
-        ("publish", "publish", "env", "ACR_USERNAME", "ACR_USERNAME"),
-        ("publish", "publish", "env", "ACR_PASSWORD", "ACR_PASSWORD"),
+        ("auth", "members-token", "with", "private-key", "APP_PRIVATE_KEY"),
+        ("publish", "publish", "env", "DOCKERHUB_USERNAME", "DOCKERHUB_USERNAME"),
+        ("publish", "publish", "env", "DOCKERHUB_TOKEN", "DOCKERHUB_TOKEN"),
     }
 
 
 def test_variables_appear_only_as_the_app_client_id():
     found = {(*located(path), name) for path, text in strings(workflow())
              for name in re.findall(r"\bvars\b(?:\.(\w+))?", text)}
-    assert found == {("auth", "members-token", "with", "client-id", "PREVIEW_AUTH_APP_CLIENT_ID")}
+    assert found == {("auth", "members-token", "with", "client-id", "APP_CLIENT_ID")}
 
 
 def test_the_members_token_reaches_only_the_membership_step():
@@ -263,8 +264,8 @@ def test_the_members_token_is_a_members_read_app_token_with_no_fallback():
     assert token.get("uses") == APP_TOKEN
     # Exactly these inputs: no other permission-*, no skip-token-revoke, no `||` default.
     assert token.get("with") == {
-        "client-id": "${{ vars.PREVIEW_AUTH_APP_CLIENT_ID }}",
-        "private-key": "${{ secrets.PREVIEW_AUTH_APP_PRIVATE_KEY }}",
+        "client-id": "${{ vars.APP_CLIENT_ID }}",
+        "private-key": "${{ secrets.APP_PRIVATE_KEY }}",
         "owner": "NousResearch",
         "permission-members": "read",
     }
@@ -650,16 +651,23 @@ def test_build_and_report_output_nothing():
 
 # --- retired concepts -----------------------------------------------------------------------
 
+# Exact retired names: the publish concurrency group docker-preview-publish-pr-<N> is not one.
 RETIRED_IN_PREVIEW = re.compile(
-    r"labeled|'preview-image'|preview-image([^-s]|$)|container-publish|preview-publish-approval"
-    r"|docker-preview-cleanup|docker\.io|hub\.docker\.com", re.IGNORECASE)
+    r"labeled|'preview-image'|preview-image([^-s]|$)|preview-publish-approval|docker-preview-cleanup"
+    r"|azurecr|hermesagentpreviews|\bACR_|PREVIEW_AUTH_|(?<![\w-])preview-auth(?![\w-])"
+    r"|(?<![\w-])preview-publish(?![\w-])", re.IGNORECASE)
 # Docker Hub's lowercase image name; the GitHub repository NousResearch/hermes-agent is fine.
 DOCKER_HUB_IMAGE = re.compile(r"nousresearch/hermes-agent")
 
 
-def test_the_preview_workflow_names_no_retired_mechanism_or_docker_hub():
+def test_the_preview_workflow_names_no_retired_mechanism_and_the_image_only_in_comments():
     lines = WORKFLOW_PATH.read_text(encoding="utf-8").splitlines()
-    assert lines and not [line for line in lines if RETIRED_IN_PREVIEW.search(line) or DOCKER_HUB_IMAGE.search(line)]
+    assert lines and not [line for line in lines if RETIRED_IN_PREVIEW.search(line) or (
+        DOCKER_HUB_IMAGE.search(line) and not line.strip().startswith("#"))]
+
+
+def test_the_retired_names_do_not_match_the_publish_concurrency_group():
+    assert RETIRED_IN_PREVIEW.search("      group: docker-preview-publish-pr-${{ github.event.issue.number }}") is None
 
 
 def test_no_workflow_file_keeps_the_label_approval_cleanup_or_publish_follower():

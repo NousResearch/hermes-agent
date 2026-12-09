@@ -1,6 +1,6 @@
 # Builds a preview image of a pull request when an active member of the all-of-nous team
-# comments exactly `/preview` on it, and publishes it to hermesagentpreviews.azurecr.io as
-# hermes-agent:v<base>-pr<N>-<sha7> (slim) and the same tag with -desktop.
+# comments exactly `/preview` on it, and publishes it to Docker Hub as
+# nousresearch/hermes-agent:v<base>-pr<N>-<sha7> (slim) and the same tag with -desktop.
 #
 # issue_comment runs this file and every tool from the default branch (github.workflow_sha),
 # never from the PR. The PR's files are only data: they are built inside BuildKit on a runner
@@ -30,7 +30,7 @@ jobs:
       contains(github.event.comment.body, '/preview')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: preview-auth
+    environment: trusted-automation
     permissions:
       contents: read
       pull-requests: read
@@ -63,8 +63,8 @@ jobs:
       - id: members-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          client-id: ${{ vars.PREVIEW_AUTH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.PREVIEW_AUTH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: NousResearch
           permission-members: read
 
@@ -338,7 +338,7 @@ jobs:
       needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    environment: preview-publish
+    environment: container-publish
     permissions:
       contents: read
       pull-requests: read
@@ -383,8 +383,8 @@ jobs:
 
       - id: publish
         env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.auth.outputs.pr }}
           HEAD_SHA: ${{ needs.auth.outputs.head-sha }}

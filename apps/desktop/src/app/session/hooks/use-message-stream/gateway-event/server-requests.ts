@@ -33,6 +33,7 @@ import {
 } from '@/store/prompts'
 import { rememberServerRequest } from '@/store/server-requests'
 import { $selectedStoredSessionId, $sessions, lineageAliases, sessionMatchesStoredId } from '@/store/session'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $sessionStates,
   $sessionTiles,
@@ -166,6 +167,41 @@ export function requestNamesActiveSession({
     )
 }
 
+/**
+ * Whether a request's session is the tile the user has focused. Bot chats are
+ * always tiles (never the primary selection) and a split chat is one too, so
+ * the primary-only check refused the very chat on screen. Only the FOCUSED
+ * tile counts: an open tile the user is not in stays a background turn.
+ */
+export function requestNamesFocusedTile({
+  sessionId,
+  storedIdForRuntimeId = () => undefined
+}: {
+  sessionId: string
+  storedIdForRuntimeId?: (runtimeId: string) => string | undefined
+}): boolean {
+  const focused = $focusedSessionIsTile.get() ? $focusedStoredSessionId.get() : null
+
+  if (!sessionId || !focused) {
+    return false
+  }
+
+  if ($sessionTiles.get().some(tile => tile.storedSessionId === focused && tile.runtimeId === sessionId)) {
+    return true
+  }
+
+  return requestNamesActiveSession({ activeSessionId: focused, sessionId, storedIdForRuntimeId })
+}
+
+/** The session the user is looking at: the primary view, or the focused tile. */
+export function requestNamesViewedSession(args: {
+  activeSessionId: null | string
+  sessionId: string
+  storedIdForRuntimeId?: (runtimeId: string) => string | undefined
+}): boolean {
+  return requestNamesActiveSession(args) || requestNamesFocusedTile(args)
+}
+
 /** This window hosts the session: it is the primary view or an open session tile. */
 export function windowHostsSession(
   sessionId: string,
@@ -196,7 +232,7 @@ export function windowHostsSession(
  * No shown conversation — nothing claimed, as before.
  *
  * Scoped to window.read only. preview.act and tour refuse unless
- * isActiveSession (raw id equality), so a tolerated claim there would turn
+ * isActiveSession (the primary or the focused tile), so a tolerated claim there would turn
  * another window's silence into a false refusal that wins the multi-window
  * race — and a tour refusal latches session["tour_bridge"] = "answered",
  * converting every later tour action in the session into a full 45s wait.
@@ -456,18 +492,19 @@ const previewRead: Handler = ({ request, sessionId }) => {
   // A browser host has no pop-out and no readable surface to forward to, so
   // asking would only wait out the pop-out timeout before the same answer.
   void (async () => {
-    const result = hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
-      ? await readActivePreview(opts, owner)
-      : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
+    const result =
+      hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
+        ? await readActivePreview(opts, owner)
+        : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
 
     answerValue(request, result)
   })()
 }
 
 const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
-  // drive_preview tool: click/type/scroll/press inside the guest page. Active
-  // session only: a background turn (including one in a tile this window hosts)
-  // must never reach into the page the user is working in (desktop AGENTS.md:
+  // drive_preview tool: click/type/scroll/press inside the guest page. Viewed
+  // session only (the primary or the focused tile): a background turn (including
+  // an unfocused tile this window hosts) must never reach into the page the user is working in (desktop AGENTS.md:
   // offer, don't hijack). Window ownership is settled by WINDOW_OWNED_REQUESTS
   // before this runs, so a refusal here reaches the tool instead of stalling it.
   const p = request.params
@@ -483,7 +520,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       const storedIdForRuntimeId = (runtimeId: string) =>
         deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
 
-      return requestNamesActiveSession({
+      return requestNamesViewedSession({
         activeSessionId: deps.activeSessionIdRef.current,
         sessionId,
         storedIdForRuntimeId
@@ -707,7 +744,7 @@ const tour: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   // The built-in tour waits for local-model data before it opens, and the user
   // may switch chats meanwhile: ask again, against the live active id.
   const stillActive = () =>
-    requestNamesActiveSession({
+    requestNamesViewedSession({
       activeSessionId: deps.activeSessionIdRef.current,
       sessionId,
       storedIdForRuntimeId: runtimeId =>
@@ -911,7 +948,8 @@ export function handleServerRequest(
     deps,
     request,
     sessionId,
-    isActiveSession: requestNamesActiveSession({ activeSessionId, sessionId, storedIdForRuntimeId })
+    // The primary view or the focused tile: both are the chat the user is looking at.
+    isActiveSession: requestNamesViewedSession({ activeSessionId, sessionId, storedIdForRuntimeId })
   })
 
   return true

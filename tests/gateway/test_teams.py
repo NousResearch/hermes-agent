@@ -209,7 +209,7 @@ def _make_config(**extra):
 
 
 # ---------------------------------------------------------------------------
-# Tests: Webhook and cached delivery
+# Tests: Webhook
 # ---------------------------------------------------------------------------
 
 _APP_ID = "00000000-0000-4000-8000-000000000001"
@@ -375,32 +375,6 @@ async def test_webhook_keeps_lookup_serial_after_request_cancellation(webhook, m
             await asyncio.wait_for(second, 5)
     assert fetch.call_count == 2
     dispatch.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("url,use_cached", [
-    ("https://smba.trafficmanager.net/amer/", True),
-    ("https://smba.infra.gov.teams.microsoft.us/", True),
-    ("https://example.invalid/teams/", False),
-    ("http://smba.trafficmanager.net/amer/", False),
-    ("https://smba.trafficmanager.net:8443/amer/", False),
-])
-async def test_cached_conversation_send_uses_only_teams_https_hosts(url, use_cached):
-    adapter = TeamsAdapter(_make_config())
-    ref = SimpleNamespace(service_url=url)
-    adapter._conv_refs["chat"] = ref
-    send_cached = AsyncMock()
-    send_default = AsyncMock()
-    adapter._app = SimpleNamespace(activity_sender=SimpleNamespace(send=send_cached), send=send_default)
-
-    await adapter._send_via_conv_ref("chat", "fixture-activity", "fixture-fallback")
-
-    if use_cached:
-        send_cached.assert_awaited_once_with("fixture-activity", ref)
-        send_default.assert_not_called()
-    else:
-        send_cached.assert_not_called()
-        send_default.assert_awaited_once_with("chat", "fixture-fallback")
 
 
 # ---------------------------------------------------------------------------

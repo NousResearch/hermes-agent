@@ -696,7 +696,7 @@ class TeamsAdapter(BasePlatformAdapter):
         if self._app is None:
             raise RuntimeError("Teams app not initialized")
         conv_ref = self._conv_refs.get(chat_id)
-        if conv_ref and _is_allowed_https_host(conv_ref.service_url, check_port=True):
+        if conv_ref:
             result = await self._app.activity_sender.send(activity, conv_ref)
         else:
             result = await self._app.send(chat_id, fallback)

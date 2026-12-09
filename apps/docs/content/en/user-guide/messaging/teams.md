@@ -106,8 +106,6 @@ TEAMS_TENANT_ID=<your-tenant-id>
 TEAMS_ALLOWED_USERS=<your-aad-object-id>
 ```
 
-Once the integration is enabled, Bot Framework activities and Microsoft Entra activities for this app can use the same webhook. For proactive cards and media, Hermes uses a cached Teams connector URL only when it points to an allowed HTTPS endpoint; otherwise it uses the SDK's default connector URL.
-
 ---
 
 ## Step 5: Start the Gateway

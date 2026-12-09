@@ -4,11 +4,10 @@ inline ``!`cmd``` shell expansion."""
 import json
 import logging
 import re
-import subprocess
 from pathlib import Path
 
 from agent.compression_marker import elide
-from hermes_cli._subprocess_compat import IS_WINDOWS, windows_hide_flags
+from hermes_cli._subprocess_compat import IS_WINDOWS, bounded_probe_run
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +18,9 @@ _SKILL_TEMPLATE_RE = re.compile(r"\$\{(HERMES_SKILL_DIR|HERMES_SESSION_ID)\}")
 _INLINE_SHELL_RE = re.compile(r"!`([^`\n]+)`")
 # Cap inline-shell output so a runaway command can't blow out the context.
 _INLINE_SHELL_MAX_OUTPUT = 4000
+# Bytes kept per stream while the snippet runs; past it the snippet's tree is killed. Comfortably
+# above the char cap (4 bytes per char at worst), so an over-cap result is still elided as such.
+_INLINE_SHELL_CAPTURE_BYTES = 64 * 1024
 
 
 def load_skills_config() -> dict:
@@ -47,8 +49,10 @@ def substitute_template_vars(content: str, skill_dir: Path | None, session_id: s
 def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
     """Run one inline-shell snippet and return its stdout (trimmed; stderr when
     stdout is empty). Failures return an ``[inline-shell ...]`` marker instead
-    of raising, so one bad snippet can't wreck the whole skill message."""
-    _popen_kwargs = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {}
+    of raising, so one bad snippet can't wreck the whole skill message.
+
+    The snippet runs in its own process group (a kill-on-close job on Windows): a timeout kills
+    every process it started, not just ``bash``, and output past the capture cap ends it early."""
     from agent.delegation_context import delegated_child_subprocess_env
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("skill_inline_shell", "Inline skill shell"):
@@ -60,27 +64,20 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
             # launcher. Reuse the terminal's native Git Bash resolution.
             from terminal_backends.local import _find_bash
             bash = _find_bash()
-        completed = subprocess.run(
+        completed = bounded_probe_run(
             [bash, "-c", command],
             cwd=str(cwd) if cwd else None,
-            capture_output=True,
-            text=True, encoding='utf-8', errors='replace',
             timeout=max(1, int(timeout)),
-            check=False,
-            stdin=subprocess.DEVNULL,
+            max_output_bytes=_INLINE_SHELL_CAPTURE_BYTES,
+            raise_on_spawn_failure=True,
             env=delegated_child_subprocess_env(),
-            **_popen_kwargs,
         )
-    except subprocess.TimeoutExpired:
-        return f"[inline-shell timeout after {timeout}s: {command}]"
     except FileNotFoundError:
         return "[inline-shell error: bash not found]"
     except Exception as exc:
-        # tests/conftest.py's live-system guard may block the os.kill that
-        # subprocess.run uses to clean up a timed-out shell; report the timeout.
-        if isinstance(exc, RuntimeError) and "live-system guard: blocked os.kill" in str(exc):
-            return f"[inline-shell timeout after {timeout}s: {command}]"
         return f"[inline-shell error: {exc}]"
+    if completed is None:
+        return f"[inline-shell timeout after {timeout}s: {command}]"
     output = (completed.stdout or "").rstrip("\n") or (completed.stderr or "").rstrip("\n")
     if completed.returncode != 0 and not output:
         # rc!=0 with no output at all is indistinguishable from a legit empty result; it is the

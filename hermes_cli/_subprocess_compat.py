@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Mapping, NoReturn, Sequence
 
@@ -930,10 +931,16 @@ def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
     raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False,
+    max_output_bytes: int | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
     ``input`` is written to the child's stdin (closed afterwards); without it stdin is ``DEVNULL``.
+
+    ``max_output_bytes`` keeps at most that many bytes of each captured stream: the pipes are
+    drained as they fill instead of buffered whole, and the first byte past the cap tree-kills
+    the child, which is returned with what was kept (its returncode is the kill's). Without it a
+    runaway writer is held in memory until it exits or the timeout fires.
 
     ``owned=True`` (POSIX) hands the probe's process group to the owner-death supervisor until it
     finishes, so a probe still running when this process exits (one started from a daemon thread,
@@ -980,7 +987,12 @@ def bounded_probe_run(
 
         own_process_groups([proc.pid])
     try:
-        stdout, stderr = proc.communicate(input=input, timeout=timeout)
+        if max_output_bytes is None:
+            stdout, stderr = proc.communicate(input=input, timeout=timeout)
+        else:
+            stdout, stderr = _communicate_capped(
+                proc, input, timeout, max_output_bytes, errors,
+                kill=lambda: (_close_job(job), kill_process_tree(proc)))
     except Exception:
         # Timeout OR any other communicate() failure (torn-down pipe, decode error): tree-kill and
         # drain bounded — leaving it running would leak the suspended-descendant class this guards.
@@ -995,6 +1007,60 @@ def bounded_probe_run(
         # A member it left running keeps the group covered, so it still dies with us.
         release_process_group_once_empty(proc.pid, proc=proc, timeout=0)
     return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
+
+
+def _communicate_capped(
+    proc: subprocess.Popen, input: str | None, timeout: float, cap: int, errors: str, *, kill,
+) -> tuple[str, str]:
+    """``proc.communicate(input, timeout)`` for a text-mode ``proc`` that keeps at most ``cap``
+    bytes of each stream; the first byte past it runs ``kill()`` (the whole tree), so a runaway
+    writer stops instead of filling memory. EOF on both pipes and the child's exit must both land
+    before the deadline, as with ``communicate``. Each reader closes its pipe when it is done; on
+    ``TimeoutExpired`` the pipes are detached from ``proc`` and left to them, as
+    :func:`kill_and_drain` expects."""
+    deadline = time.monotonic() + timeout
+    killed = threading.Lock()
+    sinks: tuple[list[bytes], list[bytes]] = ([], [])
+
+    def drain(stream, sink: list[bytes]) -> None:
+        # The thread holds the text wrapper, not just its buffer: dropping the wrapper's last
+        # reference would close the buffer, which blocks on the lock this read holds.
+        kept = 0
+        with stream:
+            while chunk := stream.buffer.read1(1 << 16):
+                if kept + len(chunk) > cap:
+                    sink.append(chunk[:cap - kept])
+                    if killed.acquire(blocking=False):  # once, whichever stream overflows first
+                        kill()
+                    return
+                sink.append(chunk)
+                kept += len(chunk)
+
+    def feed(stdin) -> None:
+        try:
+            stdin.write(input)
+            stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass  # the child exited or closed stdin without reading it all, as communicate allows
+
+    # health: allow HX012 -- pipe readers touch only their pipe and the kill callback, no profile state
+    threads = [threading.Thread(target=drain, args=(stream, sink), daemon=True)
+               for stream, sink in zip((proc.stdout, proc.stderr), sinks)]
+    if input is not None:
+        # health: allow HX012 -- writes the given input to the child's stdin, no profile state
+        threads.append(threading.Thread(target=feed, args=(proc.stdin,), daemon=True))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    proc.stdin = proc.stdout = proc.stderr = None
+    if any(thread.is_alive() for thread in threads):
+        raise subprocess.TimeoutExpired(proc.args, timeout)
+    proc.wait(max(0.0, deadline - time.monotonic()))
+    # Same decoding as text-mode communicate: UTF-8 with ``errors``, universal newlines.
+    out, err = (b"".join(sink).decode("utf-8", errors).replace("\r\n", "\n").replace("\r", "\n")
+                for sink in sinks)
+    return out, err
 
 
 def kill_and_drain(proc: subprocess.Popen, seconds: float) -> tuple | None:

@@ -4792,7 +4792,7 @@ async def _host_attach_or_none(replace: bool, force: bool = False) -> Optional[b
         logger.warning("--force: starting a gateway without asking the host owner.")
         return None
 
-    from gateway.host_attach import ATTACH, REFUSE, REPLACE_HOST, decide
+    from gateway.host_attach import ATTACH, REFUSE, REPLACE_HOST, decide, refuse_start
 
     decision = decide(get_hermes_home(), replace=replace)
     if decision.outcome == ATTACH:
@@ -4803,8 +4803,7 @@ async def _host_attach_or_none(replace: bool, force: bool = False) -> Optional[b
     if decision.outcome == REFUSE:
         logger.error("Refusing to start a second gateway on this host: %s",
                      decision.owner.describe() if decision.owner else "unknown")
-        print(decision.message)
-        return False
+        return refuse_start(decision)
     if decision.outcome == REPLACE_HOST and decision.owner is not None:
         # decide() only targets an owner that serves this profile or has not published its served set.
         if not await _start_gateway_replace_existing_instance(decision.owner.pid, True):

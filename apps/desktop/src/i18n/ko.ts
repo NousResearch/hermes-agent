@@ -170,7 +170,12 @@ export const koOverrides = {
     },
     mostUsed: '가장 많이 사용',
     updateAvailable: '업데이트',
-    updatesAvailable: count => `업데이트 · ${count}`
+    updatesAvailable: count => `업데이트 · ${count}`,
+    relevance: '관련도',
+    searchCategories: '카테고리 검색',
+    noCategoryMatches: (query: string) => `“${query}”와 일치하는 카테고리가 없습니다.`,
+    clearSearch: '검색 지우기',
+    showAllCategories: (count: number) => `${count}개 모두 보기`
   },
 
   connectorsPage: {
@@ -199,12 +204,9 @@ export const koOverrides = {
 
     card: {
       kindManaged: '관리형',
-      kindCatalog: 'MCP · 카탈로그',
       kindCustom: 'MCP · 직접 추가',
       kindPlugin: (plugin: string) => `MCP · 플러그인 ${plugin}`,
       inCatalog: 'Hermes 카탈로그에 있음',
-      hostedTwin: '관리형 버전 사용 가능',
-      alsoLocal: '이 기기에서도 실행됨',
       open: (name: string) => `${name} 열기`,
       turnServerOn: (name: string) => `${name} 켜기`,
       turnServerOff: (name: string) => `${name} 끄기`,
@@ -233,7 +235,6 @@ export const koOverrides = {
       verb: {
         authenticate: '인증',
         connect: '연결',
-        install: '설치',
         openLogs: '로그 열기',
         reconnect: '재연결',
         stopWaiting: '대기 중단',
@@ -314,11 +315,6 @@ export const koOverrides = {
       removeServerTitle: (name: string) => `${name}을(를) 삭제할까요?`,
       removeServerBody: '이 컴퓨터의 mcp.json에서 항목이 빠집니다. 그 밖에 삭제되는 것은 없습니다.',
       appSwitch: (name: string) => `Hermes가 ${name}을(를) 사용할 수 있습니다`,
-      waysTitle: (name: string) => `${name}이(가) 실행되는 위치`,
-      wayNotConnected: (name: string) => `아직 연결되지 않았습니다. 브라우저에서 ${name}에 로그인하세요.`,
-      wayHosted: '관리형',
-      bothOn: (name: string) => `둘 다 켜져 있어 Hermes에 ${name} 도구가 두 번씩 보입니다.`,
-      turnOffLocal: '로컬 서버 끄기',
       providedByPlugin: (plugin: string) => `플러그인 ${plugin} 제공`,
       openPlugins: '플러그인 탭 열기',
       nousLine: 'Nous 앱은 프로필이 아니라 계정을 따릅니다.',
@@ -362,7 +358,6 @@ export const koOverrides = {
 
     tools: {
       title: '도구',
-      notInstalledBody: '어떤 도구가 제공되는지 보려면 이 기기에 설치하세요.',
       summaryTitle: (name: string) => `Hermes가 ${name}에서 할 수 있는 일`,
       summaryPreviewTitle: (name: string) => `연결하면 Hermes가 ${name}에서 할 수 있는 일`,
       summaryCount: (count: number) => `도구 ${count}개`,
@@ -608,6 +603,26 @@ export const koOverrides = {
       description: '현재 모델로 첫 실행 단계를 안내하는 새 설정 대화를 엽니다.',
       action: '다시 실행',
       failed: '온보딩을 시작하지 못했습니다'
+    },
+    guide: {
+      title: '에이전트 설정',
+      resume: '설정 이어서 하기',
+      upgradeRequired:
+        '이 컴퓨터의 Hermes를 세션 없이 설정하려면 업데이트가 필요합니다. 해당 컴퓨터에서 hermes update 를 실행하고 Hermes를 다시 시작한 뒤 재시도하세요. 채팅은 그대로 유지됩니다.',
+      intro: '몇 가지 선택 사항을 정한 뒤 일반 채팅으로 이어집니다. 설정 과정에서는 대화가 만들어지지 않습니다.',
+      appearance: '모양',
+      model: '모델 선택',
+      ready: '모델이 준비되었습니다.',
+      providerNeeded: '메시지를 보내기 전에 공급자를 연결하거나 무료 모델을 사용하세요.',
+      freeModel: '무료 모델 사용',
+      freeUnavailable: '여기서는 무료 모델을 사용할 수 없습니다. 공급자를 연결하거나 나중에 모델을 선택하세요.',
+      providers: '공급자 연결',
+      finish: '설정 완료',
+      skip: '설정 건너뛰기',
+      back: '뒤로',
+      check: '준비 상태 확인',
+      checking: '확인 중…',
+      privacy: '사용량 지표 공유는 선택 사항입니다.'
     }
   },
 
@@ -708,7 +723,8 @@ export const koOverrides = {
       signInFailed: '로그인 실패',
       signInToRemoteGateway: '원격 게이트웨이에 로그인',
       signInWithProvider: provider => `${provider}(으)로 로그인`,
-      identityProvider: '사용 중인 ID 공급자'
+      identityProvider: '사용 중인 ID 공급자',
+      browserSignInIncompleteMessage: '브라우저에서 로그인이 완료되지 않았습니다.'
     },
     updateHold: {
       title: '이전 업데이트가 아직 Hermes를 붙잡고 있습니다',
@@ -734,6 +750,10 @@ export const koOverrides = {
       confirmKeepWaiting: '계속 기다리기',
       confirmStart: '그래도 시작',
       startAnywayRefused: 'Hermes가 시작하기 전에 설치를 붙잡고 있는 대상이 바뀌었습니다. 확인한 뒤 다시 시도하세요.'
+    },
+    webapp: {
+      ready: 'Hermes가 준비되었습니다',
+      steps: { startingConnection: '연결 시작 중', startingHermes: 'Hermes 시작 중…' }
     }
   },
 
@@ -791,7 +811,11 @@ export const koOverrides = {
       codeSkewRestartRequired:
         'Hermes가 업데이트되었지만 아직 이전 버전으로 실행 중입니다. 재시작해 업데이트를 마치세요.',
       rpcOutOfSync: '앱과 백엔드의 버전이 다릅니다. 둘 다 업데이트하세요.',
-      restartHermesFailed: 'Hermes를 재시작하지 못했습니다'
+      restartHermesFailed: 'Hermes를 재시작하지 못했습니다',
+      errorPage: (status: null | number) =>
+        status === null
+          ? '서버에서 오류가 반환되었습니다. 다시 시도하세요.'
+          : `서버에서 오류가 반환되었습니다 (${status}). 다시 시도하세요.`
     },
     actions: {
       restartHermes: 'Hermes 재시작',
@@ -849,6 +873,11 @@ export const koOverrides = {
       denyAction: '거부',
       networkTitle: '웹사이트 접근 필요',
       networkTitleNamed: session => `웹사이트 접근 필요 — ${session}`
+    },
+    configIssues: {
+      title: 'config.yaml 문제',
+      message: count =>
+        `Hermes가 config.yaml에서 문제 ${count}건을 발견했습니다. 문제를 해결하기 전까지 해당 설정은 무시될 수 있습니다.`
     }
   },
 
@@ -897,7 +926,10 @@ export const koOverrides = {
       queueEditKept: '편집을 저장하기 전에 메시지가 시작되었거나 거부되었습니다. 편집한 내용은 입력창에 있습니다.',
       queueEditUnconfirmedTitle: '편집이 확인되지 않음',
       queueEditUnconfirmed:
-        'Hermes가 편집을 확인하지 못했습니다. 다시 저장하면 같은 편집을 재시도하며, 대기열에 두 번 들어가지 않습니다.'
+        'Hermes가 편집을 확인하지 못했습니다. 다시 저장하면 같은 편집을 재시도하며, 대기열에 두 번 들어가지 않습니다.',
+      titleSet: (title: string, queued: boolean) =>
+        `세션 제목 설정됨: ${title}${queued ? ' (세션 초기화 중이라 대기열에 추가됨)' : ''}`,
+      titleCleared: '세션 제목을 지웠습니다.'
     },
     desktopCommands: {
       error: message => `오류: ${message}`,
@@ -1135,7 +1167,10 @@ export const koOverrides = {
       'composer.slash': '슬래시 명령 팔레트',
       'composer.help': '빠른 도움말',
       'composer.history': '팝오버 / 기록 순환',
-      'composer.cancel': '팝오버 닫기 · 실행 취소'
+      'composer.cancel': '팝오버 닫기 · 실행 취소',
+      'nav.back': '뒤로 가기',
+      'nav.forward': '앞으로 가기',
+      'agents.new': '새 프로필 (프로필 페이지)'
     }
   },
 
@@ -1241,7 +1276,10 @@ export const koOverrides = {
       vault: '비밀번호와 로그인',
       plugins: '플러그인',
       backup: '백업 및 전송',
-      backupOnly: '백업'
+      backupOnly: '백업',
+      keysCustom: '사용자 지정',
+      usage: '사용량',
+      system: '시스템'
     },
     plugins: {
       title: '데스크톱 플러그인',
@@ -1321,7 +1359,8 @@ export const koOverrides = {
         sourceMoved: sha =>
           sha
             ? `검토한 뒤 저장소가 바뀌었습니다. 설치하기 전에 새 버전(커밋 ${sha})을 검토하세요.`
-            : '검토한 뒤 저장소가 바뀌었습니다. 새 버전을 읽는 중…'
+            : '검토한 뒤 저장소가 바뀌었습니다. 새 버전을 읽는 중…',
+        runInBackground: '백그라운드에서 실행'
       }
     },
     vault: {
@@ -1398,7 +1437,16 @@ export const koOverrides = {
         unlockDescription:
           '마스터 비밀번호를 입력하세요. 이 머신의 비밀번호 관리자에 전달된 뒤 폐기됩니다 — 저장되거나 기록되거나 에이전트에게 보이지 않습니다.',
         masterPasswordPlaceholder: '마스터 비밀번호'
-      }
+      },
+      editAction: '저장된 항목 편집',
+      editTitle: '저장된 항목 편집',
+      editDescription: '저장된 비밀 값은 다시 표시되지 않습니다. 비밀 값 입력란을 비워 두면 저장된 값이 유지됩니다.',
+      editConfirm: '변경 사항 저장',
+      saving: '저장하는 중…',
+      updated: '저장된 항목을 업데이트했습니다',
+      keepSecretPlaceholder: '비워 두면 유지',
+      editUnsupported:
+        '이 Hermes 버전에서는 저장된 항목을 아직 편집할 수 없습니다. Hermes를 업데이트하거나 이 항목을 삭제한 뒤 다시 추가하세요.'
     },
     notifications: {
       title: '알림',
@@ -1434,7 +1482,8 @@ export const koOverrides = {
         plugin: {
           label: '플러그인 알림',
           description: 'Hermes가 백그라운드에 있는 동안 데스크톱 플러그인이 알림을 보냈습니다.'
-        }
+        },
+        inbox: { label: '예약 작업 결과', description: '예약 작업이 끝나 그 결과가 수신함에 도착했습니다.' }
       },
       test: '테스트 알림 보내기',
       testTitle: 'Hermes',
@@ -1659,6 +1708,13 @@ export const koOverrides = {
         noneAvailable: '지금 켤 수 있는 펫이 없습니다.',
         turnOnFailed: '펫을 켜지 못했습니다.',
         turnOffFailed: '펫을 끄지 못했습니다.'
+      },
+      redesign: {
+        toolViewTitle: '도구 호출',
+        toolViewDesc: '간단 모드는 원본 도구 데이터를 숨기고, 기술 모드는 입출력 전체를 보여줍니다.',
+        product: '간단',
+        introSplashTitle: '시작 화면',
+        embedsTitle: '링크 미리보기'
       }
     },
     fieldLabels: defineFieldCopy({
@@ -2049,7 +2105,10 @@ export const koOverrides = {
           `이 빌드는 안정 릴리스 ${v}보다 최신입니다. 세션이 이미 ${v}에서 열 수 없는 게이트웨이 런타임을 쓰고 있어, 더 새로운 안정 릴리스가 나올 때까지 Hermes는 이 빌드에 머뭅니다.`,
         rollbackAction: v => `${v}(으)로 롤백`,
         allChanges: '모든 변경 사항 보기'
-      }
+      },
+      prestageTitle: '백그라운드에서 업데이트 준비',
+      prestageDesc: 'Hermes가 실행되는 동안 앱 업데이트를 내려받아 준비해 두어, 다시 시작하는 데 몇 초면 됩니다.',
+      prestageFailed: '백그라운드 업데이트 설정을 저장하지 못했습니다'
     },
     config: {
       minimizeToTrayTitle: '트레이로 최소화',
@@ -2223,7 +2282,11 @@ export const koOverrides = {
       save: '연결 저장',
       saving: '저장 중…',
       cancel: '취소',
-      empty: '등록된 연결이 없습니다.'
+      empty: '등록된 연결이 없습니다.',
+      updateAllConfirmTitle: '모든 곳에서 Hermes를 업데이트할까요?',
+      updateAllConfirmDesc:
+        '각 대상에서 Hermes가 업데이트되고 다시 시작됩니다. 해당 대상에서 실행 중인 턴은 다시 시작될 때까지 중지됩니다.',
+      updateSkippedTargetChanged: '업데이트하지 않음: 확인한 주소와 다른 주소를 가리키고 있습니다'
     },
     managedUpdates: {
       title: '관리형 업데이트',
@@ -2291,7 +2354,10 @@ export const koOverrides = {
           preparing: '웹 앱을 준비하는 중입니다. 빌드에 몇 분 걸릴 수 있습니다.',
           registering: '이 주소에 대한 Nous 로그인을 설정하는 중입니다.',
           restarting: '웹 앱을 제공하기 위해 게이트웨이를 다시 시작하는 중입니다.'
-        }
+        },
+        multiAccount: providers =>
+          `${providers}을 통한 로그인은 둘 이상의 계정을 허용할 수 있습니다. 로그인한 모든 사람이 같은 채팅, 메모리, 에이전트, 터미널을 사용하며 본인처럼 동작합니다. 사람마다 별도의 프로필이나 Hermes 인스턴스를 사용하세요.`,
+        multiAccountDocs: 'Hermes당 소유자 한 명'
       },
       title: '게이트웨이 연결',
       envOverride: '환경 변수 재정의',
@@ -2309,40 +2375,8 @@ export const koOverrides = {
         '호스팅 게이트웨이는 OAuth나 사용자 이름·비밀번호를 쓰고, 자체 호스팅은 세션 토큰을 쓸 수 있습니다.',
       cloudTitle: 'Hermes Cloud',
       cloudDesc: 'Hermes Cloud에 한 번 로그인하고 계정의 에이전트 중에서 고르세요 — URL을 붙여넣을 필요가 없습니다.',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Hermes Cloud에 로그인',
-      cloudSignedIn: 'Hermes Cloud에 로그인됨',
-      cloudNeedsSignIn: '계정의 에이전트를 찾으려면 Hermes Cloud에 로그인하세요.',
-      cloudSignedInDesc: '로그인되어 있습니다. 아래에서 에이전트를 고르세요. 세션은 자동으로 갱신됩니다.',
-      cloudAgentsTitle: '내 에이전트',
-      cloudOrgPickerTitle: '조직 선택',
-      cloudOrgSelect: '선택',
-      cloudOrgChange: '조직 변경',
-      cloudOrgRole: role => `역할: ${role}`,
-      cloudLoadingAgents: '에이전트를 불러오는 중…',
-      cloudNoAgents: {
-        before: '이 계정에서 에이전트를 찾지 못했습니다. ',
-        linkText: 'Nous 포털',
-        after: '에서 만든 뒤 새로고침하세요.'
-      },
-      cloudRefresh: '새로고침',
-      cloudConnect: '연결',
-      cloudSavedTitle: '저장된 Cloud 게이트웨이',
-      cloudSavedDesc:
-        '기본값을 바꾸지 않고 저장된 게이트웨이를 사용합니다. 인스턴스를 추가하려면 아래에서 로그인하세요. 이름과 로그인은 저장된 연결 목록에서 관리합니다.',
-      cloudUseSaved: '게이트웨이 사용',
-      cloudActive: '이 창에서 사용 중',
-      cloudConnecting: '연결 중…',
-      cloudDiscoverFailed: 'Hermes Cloud 에이전트를 불러오지 못했습니다',
       cloudConnectFailed: '그 에이전트에 연결하지 못했습니다',
       cloudSignInFailed: 'Hermes Cloud 로그인 실패',
-      cloudSignedOutTitle: 'Hermes Cloud에서 로그아웃됨',
-      cloudSignedOutMessage: 'Hermes Cloud 세션을 지웠습니다.',
-      cloudConnectedTitle: '연결됨',
-      cloudConnectedPill: '연결됨',
-      cloudConnectedTo: name => `${name}에 연결되었습니다.`,
-      cloudAgentProvisioning: '준비 중…',
-      cloudStatusLabel: status => `상태: ${status}`,
       remoteUrlTitle: '원격 URL',
       remoteUrlDesc: '원격 대시보드 백엔드의 기본 URL입니다. /hermes처럼 경로 접두사도 지원합니다.',
       probing: '이 게이트웨이의 인증 방식을 확인하는 중…',
@@ -2447,16 +2481,51 @@ export const koOverrides = {
         finish: '완료',
         placeholder: 'http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…',
         title: '로그인 마무리'
-      }
+      },
+      userDevice: {
+        section: '내 컴퓨터',
+        title: '이 컴퓨터에서 실행',
+        description:
+          'Hermes Cloud 등 다른 곳에서 실행 중인 에이전트가 이 컴퓨터에서 명령을 실행하고, 파일을 읽고 편집하고, 앱을 사용하도록 허용합니다. Hermes의 명령 승인은 그대로 적용됩니다.',
+        modes: { off: '끄기', ask: '매번 묻기', always: '항상 허용' },
+        status: (os, shell) => `${os} · ${shell}`,
+        noGitBash:
+          '여기서 명령을 실행하려면 Git for Windows가 필요합니다. git-scm.com에서 설치한 뒤 Hermes를 다시 시작하세요.',
+        computerUseOn: '컴퓨터 사용을 이용할 수 있습니다.',
+        computerUseOff: '이 컴퓨터에 컴퓨터 사용이 설치되어 있지 않습니다.',
+        failed: '이 설정을 변경하지 못했습니다'
+      },
+      cloudBrowserPendingTitle: '브라우저에서 로그인을 마치세요',
+      cloudBrowserPendingDesc: '기본 브라우저에서 Hermes Cloud 로그인 페이지가 열려 있습니다.',
+      cloudCopySignInLink: '로그인 링크 복사',
+      cloudCancelSignIn: '로그인 취소',
+      cloudSignInLinkCopied: '로그인 링크를 복사했습니다',
+      cloudSignInLinkCopiedMessage: '브라우저에 붙여넣어 로그인을 계속하세요.'
     },
     keys: {
       loading: 'API 키와 자격 증명을 불러오는 중...',
       failedLoad: 'API 키를 불러오지 못했습니다',
-      empty: '이 분류에는 아직 설정된 항목이 없습니다.'
+      empty: '이 분류에는 아직 설정된 항목이 없습니다.',
+      customTitle: '사용자 지정 키',
+      customHint:
+        'Hermes가 직접 정의하지 않는 .env의 환경 변수입니다. 스킬, 스크립트, MCP 서버 또는 직접 만든 도구에 사용하세요.',
+      addCustomKey: '사용자 지정 키 추가',
+      customKeyName: '변수 이름',
+      customKeyNamePlaceholder: '예: MY_SERVICE_API_KEY',
+      customKeyExists: '이 이름의 변수가 이미 있습니다.',
+      invalidKeyName: '영문자, 숫자, 밑줄만 사용할 수 있으며 영문자나 밑줄로 시작해야 합니다.',
+      add: '추가'
     },
     search: {
       placeholder: '모든 설정 검색…',
-      pill: '검색'
+      pill: '검색',
+      menuPlaceholder: '설정 검색…',
+      menuLabel: '설정 검색',
+      appearancePlaceholder: '모양 검색…',
+      advancedPlaceholder: '고급 설정 검색…',
+      noResults: (query: string) => `“${query}”와 일치하는 설정이 없습니다`,
+      searchAll: '모든 설정 검색',
+      agentPrefix: '에이전트'
     },
     profileScope: {
       appliesTo: '적용 대상',
@@ -2475,9 +2544,6 @@ export const koOverrides = {
       serverJson: '서버 JSON',
       remove: '삭제',
       test: '연결 테스트',
-      catalogLoading: 'MCP 카탈로그를 불러오는 중...',
-      catalogInstallFailed: name => `${name} 설치에 실패했습니다`,
-      catalogEnvRequired: '설치하기 전에 필수 값을 채우세요.',
       capabilitySummary: (tools, prompts, resources) =>
         `${[`도구 ${tools}개`, ...(prompts ? [`프롬프트 ${prompts}개`] : []), ...(resources ? [`리소스 ${resources}개`] : [])].join(', ')} 사용 중`,
       costTokens: tokens => `호출당 약 ${tokens} 토큰`,
@@ -2700,9 +2766,15 @@ export const koOverrides = {
             'Advanced Delegation 플러그인이 아직 Daybreak 경로를 지원하지 않습니다. 플러그인을 업데이트하거나 이 옵션을 끄세요.',
           daybreakOff: '끔',
           daybreakOn: '켬',
-          daybreakUnlisted: '이 모델은 계정의 Daybreak 목록에 없습니다. 끄거나 다른 모델을 선택하세요.'
+          daybreakUnlisted: '이 모델은 계정의 Daybreak 목록에 없습니다. 끄거나 다른 모델을 선택하세요.',
+          contextLabel: '컨텍스트',
+          contextStandard: '표준',
+          contextExtended: (size: string) => `확장 (${size})`,
+          contextHint: '이 경로에만 더 큰 컨텍스트 윈도우를 적용합니다. 턴마다 요금제 사용량이 더 많아집니다.'
         }
-      }
+      },
+      moaNotConnected: '연결되지 않음',
+      moaOpenProviders: '공급자 열기'
     },
     localModels: {
       title: '로컬 모델',
@@ -2910,7 +2982,8 @@ export const koOverrides = {
         processing: '처리 중… 정산을 확인하고 있습니다',
         added: amount => `${amount}을(를) 충전했습니다. 잔액을 갱신하는 중입니다.`,
         retry: '재시도',
-        openPortal: '포털 열기'
+        openPortal: '포털 열기',
+        portalAction: '크레딧 구매'
       },
       plan: {
         title: '요금제',
@@ -2982,7 +3055,9 @@ export const koOverrides = {
             customerDefault: '고객 기본 카드',
             subPin: '구독 카드',
             suffix: label => ` - ${label}`
-          }
+          },
+          manageAction: '관리',
+          managePaymentMethodAction: '결제 수단 관리'
         },
         buyCredits: {
           description: '카드에서 한 번 결제되어 오늘 잔액에 더해집니다.'
@@ -3156,7 +3231,16 @@ export const koOverrides = {
         description:
           'OpenAI 호환 엔드포인트라면 무엇이든 Hermes에 연결할 수 있습니다(Zyphra, vLLM, llama.cpp, Ollama 등).'
       },
-      loading: '공급자를 불러오는 중...'
+      loading: '공급자를 불러오는 중...',
+      revokeFailedTitle: '로컬 자격 증명을 삭제했지만 원격 해지에 실패했습니다',
+      revokeFailedMessage: provider => `${provider}의 로컬 로그인 정보는 삭제했지만 원격 해지에 실패했습니다.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `${provider}의 로컬 로그인 정보는 삭제했지만 원격 해지에 실패했습니다. ${url}에서 접근 권한을 해지하세요.`,
+      manageConnections: '연결된 앱 관리',
+      signOutLocal: '이 기기에서 로그아웃',
+      disconnectAccount: '계정 연결 해제',
+      signOutConfirm: '이 계정으로 로그인한 다른 기기는 계속 연결됩니다.',
+      disconnectConfirm: '공급자에서 Hermes의 접근 권한을 해지하고 이 기기의 자격 증명을 삭제합니다.'
     },
     sessions: {
       loading: '보관된 세션을 불러오는 중…',
@@ -3309,7 +3393,11 @@ export const koOverrides = {
         signinsImported: count => `브라우저 프로필의 쿠키 ${count}개로 앱 내 브라우저에 로그인했습니다.`,
         signinsImportedTitle: '앱 내 브라우저 로그인',
         signinsRemote:
-          '이 백엔드는 다른 컴퓨터에서 실행되므로 해당 브라우저 프로필을 앱 내 브라우저로 가져오지 않습니다.'
+          '이 백엔드는 다른 컴퓨터에서 실행되므로 해당 브라우저 프로필을 앱 내 브라우저로 가져오지 않습니다.',
+        unavailable:
+          '사용할 수 없음: Hermes가 실행되는 컴퓨터에 Chrome, Edge, Brave, Chromium이 기본 브라우저로 설정되어 있지 않아 복사할 프로필이 없습니다. 클라우드 에이전트에는 프로필이 없습니다.',
+        unavailableNoProfile:
+          '아직 사용할 수 없음: Hermes가 실행되는 컴퓨터의 기본 브라우저를 한 번도 연 적이 없어 복사할 프로필이 없습니다. 브라우저를 한 번 열어 프로필을 만든 뒤 다시 돌아오세요.'
       }
     },
     backup: {
@@ -3368,7 +3456,11 @@ export const koOverrides = {
       undoNote: agent => `먼저 ${agent}의 백업을 만들므로 실행 취소할 수 있습니다.`,
       undoing: '실행 취소하는 중…',
       undoneHelp: agent => `${agent}의 내용이 원래 상태로 돌아왔습니다.`,
-      undoneTitle: '실행 취소됨'
+      undoneTitle: '실행 취소됨',
+      unavailableHere:
+        '이 에이전트에서는 사용할 수 없습니다. 이 에이전트의 설정은 해당 머신의 설정 파일이 아니라 원격 구성에 있으며, 백업과 전송은 그 파일을 복사하기 때문입니다.',
+      routinesPaused: (count, agent) =>
+        `예약 작업 ${count}개가 ${agent}에 일시중지된 상태로 넘어왔으므로 각 작업은 여전히 여기서만 실행됩니다. 준비되면 예약 작업 페이지에서 옮기세요. 여기서는 일시중지하고 그쪽에서 재개하면 됩니다.`
     },
     memoryLayers: {
       activeProvider: '활성 메모리 공급자',
@@ -3399,6 +3491,35 @@ export const koOverrides = {
       },
       statusUnavailable: '메모리 상태를 확인할 수 없음',
       statusUnavailableDesc: '어떤 메모리 공급자가 활성인지, 준비되었는지 확인하지 못했습니다.'
+    },
+    personalities: {
+      custom: '직접 만들기…',
+      edit: '편집',
+      delete: '삭제',
+      createTitle: '새 성향',
+      editTitle: name => `${name} 편집`,
+      dialogDescription: '이 설정이 적용되는 에이전트에 저장됩니다. 선택해 둔 동안에는 새 채팅에서 사용됩니다.',
+      name: '이름',
+      namePlaceholder: '예: poet',
+      nameHint: '한 단어로 입력하세요(문자, 숫자, - 또는 _). 어떤 채팅에서든 /personality 로 전환할 수 있습니다.',
+      description: '설명',
+      descriptionPlaceholder: '성향 목록에 표시되는 짧은 메모',
+      optional: '선택 사항',
+      systemPrompt: '시스템 프롬프트',
+      systemPromptPlaceholder: 'Hermes가 어떻게 말하고 행동할지 설명하세요.',
+      errors: {
+        nameRequired: '이름을 입력하세요.',
+        nameInvalid: '한 단어로 입력하세요(문자, 숫자, - 또는 _).',
+        nameTaken: '같은 이름의 성향가 이미 있습니다.',
+        promptRequired: '시스템 프롬프트를 입력하세요.'
+      },
+      cancel: '취소',
+      create: '만들기',
+      save: '저장',
+      deleteTitle: name => `${name} 성향를 삭제할까요?`,
+      deleteDescription: '선택된 상태라면 새 채팅은 성향 없이 시작됩니다.',
+      deleteUnsupported:
+        '이 에이전트는 여기서 성향를 삭제할 수 없습니다. Hermes 버전이 오래됐거나 패키지 관리자가 설정을 관리하고 있습니다. 설정이 저장된 위치에서 해당 항목을 직접 제거하세요.'
     }
   },
   skillDeepLink: {
@@ -3599,7 +3720,19 @@ export const koOverrides = {
       updateAllFailed: '플러그인을 업데이트하지 못했습니다',
       updateAllNone: '모든 플러그인이 최신입니다',
       updateAllTip: '설치된 모든 플러그인을 확인하고 검토가 필요 없는 업데이트를 적용합니다',
-      updatingAll: '업데이트하는 중…'
+      updatingAll: '업데이트하는 중…',
+      restartRequired: '다시 시작 필요',
+      restartRequiredTip: '이 플러그인을 적용하려면 Hermes를 다시 시작하세요.',
+      restartRequiredToast: (name: string) => `${name} 플러그인이 켜졌습니다. 적용하려면 Hermes를 다시 시작하세요.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} 플러그인을 적용하려면 Hermes를 다시 시작해야 합니다.`
+          : `플러그인 ${count}개를 적용하려면 Hermes를 다시 시작해야 합니다: ${names}.`,
+      checkForUpdates: '업데이트 확인',
+      checkingForUpdates: '확인 중…',
+      updatesAvailable: (count: number) => `플러그인 업데이트 ${count}개 사용 가능`,
+      checkFailed: '업데이트를 확인하지 못했습니다',
+      checkUnsupported: '이 백엔드는 플러그인 업데이트를 확인할 수 없습니다. 사용하려면 Hermes를 업데이트하세요'
     },
     officialCatalog: '설치 가능',
     officialPill: '공식',
@@ -3660,7 +3793,17 @@ export const koOverrides = {
     lock: '잠금',
     lockHint: '잠겨 있는 동안 에이전트는 이 스킬을 변경할 수 없습니다. 직접 편집하는 것은 여전히 가능합니다.',
     locked: '잠김',
-    unlockedHint: '잠그면 에이전트가 이 스킬을 변경하지 못합니다. 직접 편집하는 것은 여전히 가능합니다.'
+    unlockedHint: '잠그면 에이전트가 이 스킬을 변경하지 못합니다. 직접 편집하는 것은 여전히 가능합니다.',
+    agentScopeHint: '변경 사항은 이 에이전트에만 적용됩니다. 기존 대화는 현재 도구를 그대로 유지합니다.',
+    openToolLibrary: '도구 라이브러리 둘러보기',
+    toolSecretsHint:
+      '이 에이전트가 사용하는 API 키, 엔드포인트, 공급자입니다. 공급자 로그인은 에이전트 간에 공유할 수 있으며, 호스팅 커넥터 계정은 같은 Nous 계정을 쓰는 에이전트끼리 공유됩니다.',
+    remotePluginHint:
+      '이 프로필의 플러그인을 관리하려면 해당 게이트웨이에서 프로필을 여세요. 플러그인 설치는 연결된 게이트웨이를 사용합니다.',
+    inventoryScopeHint:
+      '설치는 선택한 에이전트와 컴퓨터 단위로 적용됩니다. 에이전트별 도구 활성화와 재정의는 에이전트 설정에서 관리합니다. 호스팅 커넥터 계정은 같은 Nous 계정을 쓰는 에이전트끼리 공유됩니다.',
+    openAgentSettings: '프로필 설정',
+    showAllToolsets: (count: number) => `${count}개 모두 보기`
   },
 
   starmap: {
@@ -3924,7 +4067,16 @@ export const koOverrides = {
       debugShareConfirm: '디버그 보고서를 공개 붙여넣기 서비스에 업로드할까요?',
       debugShareConfirmDesc:
         '요약을 공개 붙여넣기 서비스에 업로드합니다: Hermes·Python·OS 버전, 연결된 플랫폼과 도구 세트 이름, 설정 키 이름(값 제외), 경고·오류 개수. 로그 줄이나 메시지 내용은 포함되지 않습니다. 게시물은 6시간 뒤 자동 삭제되며, paste.rs에 연결할 수 없으면 대체 서비스인 dpaste.com에 1일간 공개로 유지되고 그 전에는 삭제할 수 없습니다.'
-    }
+    },
+    allAgents: '모든 에이전트',
+    agentLabel: '에이전트',
+    portalBilling: '결제와 크레딧은 Portal에서 관리합니다',
+    status: '상태',
+    troubleshooting: '문제 해결',
+    logs: '로그',
+    thisDevice: '이 기기',
+    activeChats: '진행 중인 채팅',
+    versionLabel: '버전'
   },
   messaging: {
     search: '메시징 검색...',
@@ -4175,8 +4327,25 @@ export const koOverrides = {
       title: 'Team Gateway',
       unlink: '연결 해제',
       unlinkFailed: '해당 계정의 연결을 해제하지 못했습니다',
-      waiting: '봇이 메시지를 확인하길 기다리는 중입니다. 코드는 한 번만 사용할 수 있습니다.'
-    }
+      waiting: '봇이 메시지를 확인하길 기다리는 중입니다. 코드는 한 번만 사용할 수 있습니다.',
+      unlinkConfirmTitle: '이 계정의 연결을 해제할까요?',
+      unlinkConfirmDesc: (account, platform) =>
+        `다시 연결하기 전까지 ${account} 계정은 ${platform}에서 Hermes에게 메시지를 보낼 수 없습니다.`
+    },
+    sections: { setUp: '설정됨', notSetUp: '설정 안 됨' },
+    manage: '관리',
+    setUp: '설정',
+    filter: '필터',
+    filterShow: '표시',
+    clearSearch: '검색어 지우기',
+    waitingChip: count => `${count}개 대기 중`,
+    turnOn: name => `${name} 켜기`,
+    noChanges: '저장할 변경 사항이 없습니다',
+    emptyTitle: '메시징 플랫폼을 찾을 수 없습니다',
+    emptyQuery: query => `“${query}”와 일치하는 플랫폼이 없습니다.`,
+    emptyBody: '다른 검색어나 필터를 사용해 보세요.',
+    clearConfirmTitle: key => `${key} 값을 지울까요?`,
+    clearConfirmDesc: platform => `${platform}에서 이 저장된 값이 삭제됩니다. 복원하려면 다시 붙여넣으세요.`
   },
 
   webhooks: {
@@ -4657,7 +4826,10 @@ export const koOverrides = {
       open: '열림',
       merged: '병합됨',
       closed: '닫힘',
-      noPR: 'PR 없음'
+      noPR: 'PR 없음',
+      source: '출처',
+      hideMessagingChats: '메시징 채팅 숨기기',
+      messagingChatsHidden: '메시징 채팅 숨김'
     },
     gatewayGroups: {
       grouping: '게이트웨이와 프로필',
@@ -4683,7 +4855,8 @@ export const koOverrides = {
       capabilities: '기능',
       messaging: '메시징',
       artifacts: '아티팩트',
-      cron: '예약 작업'
+      cron: '예약 작업',
+      inbox: '수신함'
     },
     searchAria: '세션 검색',
     searchPlaceholder: '세션 검색…',
@@ -4843,7 +5016,30 @@ export const koOverrides = {
       ageNow: '방금',
       ageDay: '일',
       ageHour: '시간',
-      ageMin: '분'
+      ageMin: '분',
+      branchTag: branch => `브랜치 ${branch}`,
+      alreadyOpen: '이미 열려 있음',
+      openInNewTabAlreadyOpen: '새 탭에서 열기 불가, 이미 열려 있음',
+      statusWorking: '작업 중',
+      statusNeedsYou: '확인 필요',
+      statusNeedsInput: '입력 필요',
+      statusDelegatingSimple: count => `${count}개 실행 중`,
+      statusDelegatingAdvanced: count => `서브에이전트 ${count}개`,
+      statusBackgroundSimple: '실행 중',
+      statusBackgroundAdvanced: '백그라운드 작업',
+      popoverWorkingSimple: count => `답변 작성 중 · 작업 ${count}개 실행 중`,
+      popoverWorkingAdvanced: count => `답변 작성 중 · 서브에이전트 ${count}개 실행 중`,
+      popoverDelegatingSimple: count => `마무리 중 · 남은 작업 ${count}개`,
+      popoverDelegatingAdvanced: count => `서브에이전트 ${count}개 실행 중`,
+      taskStatusRunning: '실행 중',
+      taskStatusDone: '완료',
+      srDelegatingSimple: count => `답변 준비됨, 작업 ${count}개 아직 실행 중`,
+      srDelegatingAdvanced: count => `답변 준비됨, 서브에이전트 ${count}개 아직 실행 중`,
+      srAllTasksDoneSimple: '모든 작업 완료',
+      srAllTasksDoneAdvanced: '모든 서브에이전트 완료',
+      rollupNeedsYou: count => `${count}개 확인 필요`,
+      rollupWorking: count => `${count}개 작업 중`,
+      rollupRunning: count => `${count}개 실행 중`
     },
     dateDivider: {
       today: '오늘 이전',
@@ -4856,7 +5052,8 @@ export const koOverrides = {
       working: '작업 중',
       done: '완료'
     },
-    markAllRead: '모두 읽음으로 표시'
+    markAllRead: '모두 읽음으로 표시',
+    loadOlder: '이전 항목 불러오기'
   },
   composer: {
     message: '메시지',
@@ -5091,7 +5288,43 @@ export const koOverrides = {
     switchProfileFailed: profile => `${profile} 전환에 실패했습니다`,
     switchingProfile: profile => `${profile} 전환 중…`,
     switchingProfileSlow: '아직 연결 중입니다. 지금 보내는 메시지는 대기했다가 이 에이전트로 전달됩니다.',
-    willSendTo: profile => `${profile}에게 전송됩니다`
+    willSendTo: profile => `${profile}에게 전송됩니다`,
+    browseAllSessions: '모든 세션 둘러보기…',
+    sessionControls: '세션 제어',
+    wakeWordLabel: '호출어',
+    wakeWordHint: phrase => `"${phrase}"라고 말하면 시작합니다`,
+    messageHermes: 'Hermes에게 메시지 보내기',
+    portalPlaceholders: [
+      agent => `${agent}에게 무엇이든 물어보세요`,
+      agent => `${agent}에게 작업을 맡겨 보세요`,
+      agent => `${agent}와 함께 무언가를 자동화해 보세요`
+    ],
+    talkToHermes: 'Hermes와 대화하기',
+    dictate: '음성 받아쓰기',
+    cancelDictation: '받아쓰기 취소',
+    stopAndSend: '중지하고 보내기',
+    dictationStarted: '받아쓰기를 시작했습니다',
+    dictationAdded: '받아쓴 내용을 메시지에 추가했습니다',
+    dictationCanceled: '받아쓰기를 취소했습니다',
+    hermesWorking: 'Hermes가 작업 중입니다',
+    stopAnnouncement: '중지됨',
+    hermesListening: agent => `${agent}가 듣는 중…`,
+    hermesTalking: agent => `${agent}가 말하는 중…`,
+    announceListening: agent => `${agent}가 듣는 중입니다`,
+    announceTalking: agent => `${agent}가 말하는 중입니다`,
+    hermesMuted: agent => `${agent}의 소리가 꺼져 있습니다`,
+    voiceConversationEnded: '음성 대화가 종료되었습니다',
+    fileAdded: name => `${name} 추가됨`,
+    voiceOptions: '음성 옵션',
+    voiceSettings: '음성 설정',
+    addFilesOrLinks: '파일 또는 링크 추가',
+    filesAndPhotos: '파일 및 사진',
+    link: '링크',
+    attachTipSimple: paste => `파일을 끌어다 놓거나 붙여넣기 (${paste})`,
+    attachTipAdvanced: '@로 파일, /로 명령어',
+    moreOptions: '옵션 더 보기',
+    changeModel: '모델 변경',
+    queuedForRun: '대기 중 · 현재 실행이 끝나면 전송됩니다'
   },
   statusStack: {
     hideStack: '상태 스택 숨기기',
@@ -5244,8 +5477,15 @@ export const koOverrides = {
       branchOffFrom: base => `${base} 기준으로 새 브랜치`,
       switchTo: branch => `${branch}(으)로 전환`,
       switchFailed: branch => `${branch}(으)로 전환하지 못했습니다`,
-      worktrees: '워크트리'
-    }
+      worktrees: '워크트리',
+      branchInFolder: (branch, folder) => `${branch}, ${folder}에서 체크아웃됨`,
+      sessionBranches: count => `브랜치 ${count}개`,
+      sessionBranchesTitle: '이 채팅에서 작업 중인 브랜치',
+      mainLane: '이 채팅'
+    },
+    backgroundTask: '백그라운드 작업',
+    subagent: '서브에이전트',
+    tasksRunning: count => `작업 ${count}개 실행 중`
   },
 
   updates: {
@@ -5404,7 +5644,42 @@ export const koOverrides = {
         `백엔드는 업데이트됐지만 아직 남은 작업이 있습니다: ${steps}. 마무리하려면 \`hermes update\`를 다시 실행하세요.`
     },
     versionDetailsBackend: '연결된 백엔드',
-    versionDetailsClient: '이 기기'
+    versionDetailsClient: '이 기기',
+    latestBodyBackendAhead: track => `백엔드가 최신 릴리스(${track})보다 앞서 있습니다.`,
+    updatePreparingBackground: '백그라운드에서 업데이트를 준비하는 중…',
+    wait: {
+      preflightHeading: count => `실행 중인 작업 ${count}개`,
+      preflightBody:
+        '진행 중인 작업은 중단되지 않습니다. 지금 업데이트를 시작하면 이 작업들이 끝날 때까지 기다린 뒤 다시 시작합니다.',
+      preflightErrorHeading: '실행 중인 작업을 확인하지 못했습니다',
+      retryCheck: '다시 확인',
+      updateWhenIdle: '유휴 상태일 때 업데이트',
+      waitingTitle: '진행 중인 작업이 끝나기를 기다리는 중',
+      waitingBody: '진행 중인 작업은 중단되지 않습니다. 작업이 끝나면 업데이트가 자동으로 이어집니다.',
+      waitingCountdown: remaining => `대기 시간: ${remaining} 남음`,
+      waitingForAnswer: '답변이 필요합니다',
+      openChat: '채팅 열기',
+      continueInBackground: '백그라운드에서 계속',
+      cancelUpdate: '업데이트 취소',
+      cancelling: '취소하는 중…',
+      cancelUnavailable: '업데이트 적용이 이미 시작되어 더 이상 취소할 수 없습니다.',
+      forceAction: '진행 중인 작업을 중지하고 지금 업데이트',
+      forceConfirmTitle: '진행 중인 작업을 중지하고 지금 업데이트할까요?',
+      forceConfirmBody: count => `실행 중인 작업 ${count}개를 중단하여 백엔드를 즉시 다시 시작합니다.`,
+      forceConfirmAction: '중지하고 지금 업데이트',
+      forcing: '진행 중인 작업을 중지하는 중…',
+      keepWaiting: '계속 기다리기',
+      pillHint: count => (count > 0 ? `대기 중 · ${count}` : '대기 중'),
+      pillTooltip: count => `백엔드 업데이트가 진행 중인 작업 ${count}개를 기다리는 중 — 클릭하여 보기`,
+      kindChat: '진행 중인 채팅',
+      kindRoutine: '예약 작업',
+      kindSubagent: '서브에이전트',
+      kindProcess: '백그라운드 명령',
+      kindWork: '진행 중인 작업'
+    },
+    restartToUpdate: '다시 시작하여 업데이트',
+    latestBodyBackendTrack: track => `백엔드가 최신 버전(${track})을 실행 중입니다.`,
+    updateStagedReady: '업데이트 준비됨 — 다시 시작하면 적용됩니다'
   },
   install: {
     stageStates: {
@@ -5570,7 +5845,9 @@ export const koOverrides = {
     price: (input, output) => `100만 토큰당 입력 ${input} / 출력 ${output}`,
     change: '변경',
     startChatting: '시작',
-    docs: provider => `${provider} 문서`
+    docs: provider => `${provider} 문서`,
+    qwenOAuthDiscontinued:
+      'Qwen OAuth 로그인은 중단되었습니다. 터미널에서 이 명령을 실행하고 API 키 방식의 Qwen 공급자를 선택한 다음, 돌아와서 "로그인했습니다"를 선택하세요:'
   },
 
   freeTier: {
@@ -5674,13 +5951,8 @@ export const koOverrides = {
     limitThenWaitLarge: '그때까지 대형 모델 일시 중지',
     percentUsed: percent => `${percent} 사용`,
     resetsIn: duration => `${duration} 후 초기화`,
-    usageLevels: {
-      free: '무료',
-      top_tier: '대형'
-    },
     sectionRecommended: '권장',
     sectionOther: '기타 모델',
-    largeFootnote: '대형 모델은 월간 대형 모델 한도도 함께 씁니다.',
     addProvider: '공급자 추가',
     loadFailed: '모델을 불러오지 못했습니다',
     loadingIntoMemory: '메모리에 불러오는 중',
@@ -5692,7 +5964,11 @@ export const koOverrides = {
     free: '무료',
     freeTier: '무료 등급',
     priceTitle: '100만 토큰당 입력 / 출력 가격',
-    wasPrice: '이전'
+    wasPrice: '이전',
+    usageFree: '무료',
+    usageBasis: model => `1× = ${model} 가격`,
+    usageMultiplierTip: (multiplier, model) => `요청당 요금제 사용량을 ${model}의 약 ${multiplier}배 사용합니다.`,
+    usageLessTip: model => `요청당 요금제 사용량이 ${model}보다 적습니다.`
   },
 
   modelVisibility: {
@@ -5771,7 +6047,8 @@ export const koOverrides = {
       updateFailed: '모델 옵션을 변경하지 못했습니다',
       fastFailed: '빠름 모드를 변경하지 못했습니다',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak 업데이트 실패'
+      daybreakFailed: 'Daybreak 업데이트 실패',
+      extendedContext: (size: string) => `컨텍스트 ${size}`
     },
     gatewayMenu: {
       gateway: '게이트웨이',
@@ -5787,7 +6064,24 @@ export const koOverrides = {
       connection: label => `연결: ${label}`,
       recentActivity: '최근 활동',
       viewAllLogs: '모든 로그 보기 →',
-      messagingPlatforms: '메시징 플랫폼'
+      messagingPlatforms: '메시징 플랫폼',
+      connectionLabel: '연결',
+      inferenceLabel: '추론',
+      machineStatus: (machine, status) => `${machine} 상태: ${status}`,
+      address: '주소',
+      deviceActions: device => `기기 세부 정보 및 작업: ${device}`,
+      expandAgentsFor: device => `${device}의 에이전트 펼치기`,
+      collapseAgentsFor: device => `${device}의 에이전트 접기`,
+      openInSettings: '설정에서 열기',
+      ordering: '순서',
+      troubleshootConnection: '연결 문제 해결',
+      viewActivity: '활동 보기',
+      reconnectDevice: '이 기기 다시 연결',
+      checkAgain: '다시 확인',
+      switchToMachine: '이 게이트웨이로 전환',
+      machineSettings: '게이트웨이',
+      restartTitle: '게이트웨이를 다시 시작할까요?',
+      restartBody: '이 게이트웨이에서 실행 중인 턴이 중지됩니다. 몇 초 안에 다시 시작되며 자동으로 다시 연결됩니다.'
     },
     approvalMode: {
       title: '승인 방식',
@@ -6125,6 +6419,12 @@ export const koOverrides = {
     advanced: {
       label: '고급',
       description: '개발자를 위한 모드입니다. 터미널, 파일, diff, 상태 표시줄, 레이아웃을 원하는 대로 씁니다.'
+    },
+    actions: {
+      switchToAdvanced: '고급 모드로 전환',
+      switchToSimple: '간단 모드로 전환',
+      currentlySimple: '현재 간단 모드',
+      currentlyAdvanced: '현재 고급 모드'
     }
   },
 
@@ -6177,7 +6477,8 @@ export const koOverrides = {
     notExpressible: '이 배치는 서로 맞물려 있어(바람개비 형태) 아직 중첩 분할로 표현할 수 없습니다',
     zoneCount: count => `영역 ${count}개`,
     tabCount: count => `탭 ${count}개`,
-    tabActions: title => `${title} 작업`
+    tabActions: title => `${title} 작업`,
+    resizePanes: '창 크기 조절'
   },
 
   contextMenu: {
@@ -6419,6 +6720,11 @@ export const koOverrides = {
         session_read_only: {
           body: 'Hermes가 보여 줄 수는 있지만 이어갈 수 없는 저장된 기록이라 메시지가 실행되지 않았습니다. 보내려면 새 대화를 시작하세요.',
           title: '이 대화는 읽기 전용입니다'
+        },
+        data_policy_denied: {
+          title: '이 채팅에는 데이터를 학습에 사용하지 않는 모델이 필요합니다',
+          body: (provider, model) =>
+            `이 채팅에는 연결된 앱의 결과가 들어 있습니다. ${provider}의 ${model || '이 모델'}은(는) 데이터를 학습에 사용할 수 있어 Hermes가 전송하지 않았습니다. 학습에 사용하지 않는 모델을 선택하거나 새 채팅을 시작하세요.`
         }
       },
       errorAuthKinds: {
@@ -6495,7 +6801,24 @@ export const koOverrides = {
       errorRetryAtResetShort: time => `${time}에 재시도`,
       errorSetupGuideLink: '설정 가이드',
       errorStartNewChatLink: '새 대화 시작',
-      responseContinuing: '이어가는 중…'
+      responseContinuing: '이어가는 중…',
+      showNewer: '최신 메시지 보기',
+      worked: '작업함',
+      workedFor: duration => `${duration} 동안 작업함`,
+      failedTurnRetry: {
+        before: '요청이 처리되지 않았습니다. ',
+        action: '다시 보내기',
+        after: ' 그래도 실행하길 원하시면 다시 보내세요.'
+      },
+      errorUpgradePlan: '요금제 업그레이드',
+      errorChooseCompressionModel: '압축 모델 선택',
+      errorDataPolicyFreeModel: {
+        title: '무료 모델은 이 채팅을 읽을 수 없습니다',
+        body: '이 채팅에는 연결된 앱의 결과가 들어 있고, 무료 모델은 데이터를 학습에 사용할 수 있습니다. 업그레이드해서 학습에 사용하지 않는 모델을 쓰거나, 해당 결과 없이 새 채팅을 시작하세요.'
+      },
+      errorConnectProvider: '다른 공급자 사용',
+      pinPrompts: '프롬프트 고정',
+      unpinPrompts: '프롬프트 고정 해제'
     },
     approval: {
       gatewayDisconnected:
@@ -6539,6 +6862,15 @@ export const koOverrides = {
         timedOut: site =>
           `요청 시간이 초과되어 ${site} 접근이 허용되지 않았습니다. Hermes에게 다시 시도하도록 요청하세요.`,
         title: '웹사이트 접근'
+      },
+      device: {
+        title: '내 컴퓨터에서 실행할까요?',
+        allowOnce: '한 번 허용',
+        allowSession: '이 채팅에서 허용',
+        deny: '거부',
+        badge: '내 컴퓨터',
+        badgeHint: '에이전트가 실행되는 곳이 아니라 내 컴퓨터에서 실행되었습니다.',
+        sendFailed: '답변을 보내지 못했습니다'
       }
     },
     clarify: {
@@ -6733,7 +7065,14 @@ export const koOverrides = {
         web_extract: { done: '웹페이지를 읽음', pending: '웹페이지를 읽는 중', pendingAction: '읽는 중' },
         web_search: { done: '웹을 검색함', pending: '웹을 검색하는 중', pendingAction: '검색하는 중' },
         write_file: { done: '파일을 편집함', pending: '파일을 편집하는 중', pendingAction: '편집하는 중' }
-      }
+      },
+      notRecordedCalls: (count: number) => `도구 호출 ${count}건이 더 있지만 기록되지 않았습니다`,
+      previewSummary: size => `미리보기 표시 중 (전체 ${size})`,
+      previewSummaryUnknown: '미리보기 표시 중',
+      showAllOutput: '모두 보기',
+      loadingFullOutput: '불러오는 중…',
+      loadFullOutputFailed: '전체 출력을 불러오지 못했습니다',
+      retryLoadFullOutput: '다시 시도'
     }
   },
   prompts: {
@@ -6776,7 +7115,8 @@ export const koOverrides = {
     vaultCodeFootnote:
       '팁: 설정 → 비밀번호와 로그인에서 이 로그인과 함께 인증 앱 키를 저장하면 Hermes가 코드를 대신 입력합니다.',
     vaultCodeSkip: '건너뛰기',
-    vaultCodeConfirm: '코드 입력'
+    vaultCodeConfirm: '코드 입력',
+    sudoRequestClosed: '명령이 비밀번호 입력 대기를 중단했습니다. 다시 실행하세요.'
   },
 
   desktop: {
@@ -6876,7 +7216,16 @@ export const koOverrides = {
       startMessaging: '메시징 시작'
     },
     attachFailed: '첨부 실패',
-    dropFilesMore: count => `외 ${count}개`
+    dropFilesMore: count => `외 ${count}개`,
+    sessionOpenFailed: '이 세션을 열 수 없습니다',
+    sessionOwnerConflictTitle: '이 채팅을 열 수 없습니다',
+    sessionOwnerConflictBody:
+      '같은 ID의 다른 채팅이 이미 열려 있습니다. 먼저 그 채팅을 닫거나 이 채팅을 새 창에서 여세요.',
+    steerAttachmentsIgnoredBody:
+      '개입(Steer)에는 첨부 파일을 포함할 수 없습니다. /queue를 사용하거나 턴이 끝난 뒤에 보내세요.',
+    stopRetry: '재시도',
+    previousImage: '이전 이미지',
+    nextImage: '다음 이미지'
   },
 
   tips: {
@@ -6962,6 +7311,123 @@ export const koOverrides = {
     restarting: '샌드박스를 다시 시작하는 중…',
     starting: '샌드박스를 시작하는 중…',
     stopping: '샌드박스를 중지하는 중…'
+  },
+  inbox: {
+    title: '수신함',
+    unreadCount: (count: number) => `읽지 않음 ${count}건`,
+    loading: '수신함을 불러오는 중…',
+    loadFailed: '수신함을 불러오지 못했습니다',
+    emptyTitle: '아직 결과가 없습니다',
+    emptyDesc:
+      '이 수신함에는 이 프로필의 예약 작업이 보낸 결과가 표시됩니다. 예약 작업에서 작업의 전달 설정과 최근 실행 내역을 확인하세요.',
+    running: '실행 중',
+    unread: '읽지 않음',
+    noPreview: '응답 없이 완료되었습니다.',
+    refresh: '새로고침',
+    refreshing: '새로고침 중…',
+    markReadFailed: '결과를 읽음으로 표시하지 못했습니다',
+    newResultsTitle: (count: number) => `새 예약 작업 결과 ${count}건`,
+    newResultsBody: '수신함을 열어 확인하세요.'
+  },
+  linearIssueLink: {
+    stateTriage: '분류',
+    stateBacklog: '백로그',
+    stateUnstarted: '할 일',
+    stateStarted: '진행 중',
+    stateCompleted: '완료',
+    stateCanceled: '취소됨',
+    priorityUrgent: '긴급',
+    priorityHigh: '높음',
+    priorityMedium: '보통',
+    priorityLow: '낮음',
+    priority: '우선순위',
+    assignee: '담당자',
+    labels: '라벨'
+  },
+  chatAgentChip: { hideAgentName: '에이전트 이름 숨기기', showAgentName: '에이전트 이름 표시' },
+  gatewayAutostart: {
+    sectionTitle: '시작',
+    title: '로그인할 때 Hermes를 백그라운드에서 실행',
+    tooltip:
+      '앱을 열지 않아도 예약 작업과 휴대폰 연결이 동작합니다. 이 설정을 끄면 사용하기 전에 로그인 후 Hermes를 직접 열어야 합니다.',
+    changeLater: '설정 → 게이트웨이에서 언제든지 바꿀 수 있습니다.',
+    infoLabel: 'Hermes 백그라운드 실행 정보',
+    status: {
+      updating: '업데이트 중…',
+      activeLaunchd: '활성 · macOS LaunchAgent',
+      activeSystemd: '활성 · systemd 사용자 서비스',
+      activeWindows: '활성 · Windows 로그인 시 시작',
+      activeGeneric: '활성 · 로그인 서비스 설치됨'
+    },
+    applyFailed: '백그라운드 실행을 켜지 못했습니다. 나중에 설정에서 바꿀 수 있습니다.',
+    loadFailed: '백그라운드 설정을 읽지 못했습니다',
+    saveFailed: '백그라운드 설정을 변경하지 못했습니다',
+    unavailable: {
+      managed: '시스템 구성에서 관리하는 항목이라 여기서는 Hermes가 변경할 수 없습니다.',
+      aliasUnavailable:
+        'Windows 설정 > 앱 > 고급 앱 설정 > 앱 실행 별칭에서 Hermes 앱 실행 별칭을 켠 뒤 다시 시도하세요.',
+      container: 'Hermes가 컨테이너에서 실행 중일 때는 사용할 수 없습니다.',
+      unsupported: '이 컴퓨터는 로그인할 때 Hermes를 백그라운드에서 실행할 수 없습니다.'
+    }
+  },
+  githubPrLink: {
+    stateMerged: '병합됨',
+    stateOpen: '열림',
+    stateDraft: '초안',
+    stateClosed: '닫힘',
+    branch: '브랜치',
+    privateRepo: '비공개 저장소'
+  },
+  simplifiedAgents: {
+    title: '새 인터페이스',
+    description: '새 탐색, 사이드바, 채팅 레이아웃을 사용합니다. 끄면 기존 인터페이스로 돌아갑니다.',
+    chats: '채팅',
+    agents: '에이전트',
+    settings: '에이전트 설정',
+    library: '라이브러리',
+    hideChats: '채팅 숨기기',
+    showChats: '채팅 보기',
+    hidePanel: '패널 숨기기',
+    showPanel: '패널 보기',
+    noChats: '아직 채팅이 없습니다',
+    chatCount: n => `채팅 ${n}개`,
+    chatCountAtLeast: n => `채팅 ${n}개 이상`,
+    showAllChats: n => `모두 보기 (${n})`,
+    showMoreChats: '더 보기',
+    switchBackToClassic: '기존 인터페이스로 되돌리기',
+    showFewerChats: '간단히 보기',
+    feedbackTitle: '되돌리는 이유가 있나요? (선택)',
+    feedbackPlaceholder: '이유를 선택하세요',
+    feedbackThanks: '의견 주셔서 감사합니다.',
+    feedbackReasons: {
+      missing_chats: '내 채팅을 찾을 수 없었어요',
+      hard_to_navigate: '탐색하기가 더 어려웠어요',
+      missing_features: '필요한 기능이 없었어요',
+      prefer_classic: '기존 인터페이스가 더 좋아요',
+      performance: '느리거나 오류가 많았어요',
+      other: '기타'
+    }
+  },
+  freePlanLimit: {
+    title: '무료 사용 한도에 도달했습니다',
+    body: time =>
+      (time ? `무료 사용량은 ${time}에 초기화됩니다. ` : '') +
+      '요금제는 월 $20부터 시작하며, 모든 모델 사용량이 포함되고 컴퓨터가 꺼져 있어도 계속 작동하는 클라우드 Hermes를 이용할 수 있습니다.',
+    status: time => (time ? `무료 한도 도달 · ${time}에 초기화` : '무료 한도 도달'),
+    viewPlans: '요금제 보기',
+    sendWhenResets: '초기화되면 보내기',
+    sendsAt: time => `${time}에 전송`,
+    welcomeBack: '다시 오셨네요! 이전 프롬프트를 보내 드릴까요?',
+    sendPrompt: '이전 프롬프트 보내기'
+  },
+  pageDescriptions: {
+    library: '에이전트가 만들거나 저장한 이미지, 파일, 링크를 한곳에서 확인합니다.',
+    agent: '이 에이전트가 할 수 있는 일, 알고 있는 것, 스스로 작업하는 시점을 설정합니다.',
+    providers: '에이전트가 실행되는 AI 서비스입니다. 계정으로 로그인하거나 키를 추가하세요.',
+    toolsKeys: '에이전트가 웹 검색이나 음성 같은 외부 도구를 사용할 수 있게 해 주는 키입니다.',
+    mainModel: '새 채팅이 시작될 때 쓰는 모델, 실패 시 대신 쓰는 예비 모델, 그리고 생각하는 강도를 정합니다.',
+    behavior: '에이전트가 말하는 방식과 채팅에 표시하는 내용을 정합니다.',
+    projectsDiscovery: '이 컴퓨터에서 에이전트가 작업하는 위치와 Hermes가 프로젝트를 찾을 폴더를 정합니다.'
   }
 } satisfies TranslationOverrides
 

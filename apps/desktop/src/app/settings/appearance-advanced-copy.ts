@@ -122,6 +122,24 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     pricing: ['Precios de modelos', 'Muestra precios por millón de tokens en el selector de modelo.'],
     welcome: ['Pantalla de bienvenida', 'Logotipo e indicación en un chat vacío.']
   },
+  ko: {
+    groups: { text: '텍스트', chat: '채팅', layout: '레이아웃', device: '이 기기' },
+    interfaceScale: ['인터페이스 크기', '메뉴와 컨트롤의 크기를 조절합니다. Ctrl/Cmd + 및 −로도 조절할 수 있습니다.'],
+    chatFont: ['채팅 글꼴', 'OpenDyslexic 같은 가독성 글꼴로 바꿉니다.'],
+    textDirection: ['텍스트 방향', '자동은 각 문단의 첫 글자를 따릅니다. 코드는 항상 왼쪽에서 오른쪽입니다.'],
+    toolCalls: ['도구 호출', '간단히는 원시 페이로드를 숨기고, 기술적으로는 전체 입력과 출력을 보여 줍니다.'],
+    hideCodeDiffs: ['코드 diff 숨기기', '파일 수정을 추가·삭제된 줄 수의 한 줄 요약으로 표시합니다.'],
+    linkPreviews: ['링크 미리보기', 'YouTube, X 같은 사이트의 리치 임베드입니다.'],
+    reactions: ['메시지 반응', '메시지에 이모지 반응을 주고받습니다.'],
+    vibeHearts: ['바이브 하트', '고맙다고 말하면 하트가 떠오릅니다.'],
+    bubble: ['메시지 말풍선 투명도', '0%에서는 채워진 상태, 100%에서는 윤곽선만 표시됩니다.'],
+    collapseThinking: ['생각 접기', 'Hermes의 추론을 열기 전까지 접어 둡니다.'],
+    density: ['간격', '목록과 사이드바에서 각 행이 차지하는 공간입니다.'],
+    readingWidth: ['읽기 너비', '큰 모니터에서 채팅 메시지와 입력창이 얼마나 넓게 늘어나는지 정합니다.'],
+    timeline: ['스레드 타임라인', '대화 오른쪽 가장자리의 탐색 막대입니다.'],
+    pricing: ['모델 가격', '모델 선택기에 100만 토큰당 가격을 표시합니다.'],
+    welcome: ['시작 화면', '빈 채팅에 워드마크와 프롬프트를 표시합니다.']
+  },
   ja: {
     groups: { text: 'テキスト', chat: 'チャット', layout: 'レイアウト', device: 'このデバイス' },
     interfaceScale: ['画面の拡大率', 'メニューと操作部品のサイズです。Ctrl/Cmd と + / − でも変更できます。'],
@@ -223,6 +241,7 @@ const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: s
   fr: { comfortable: 'Confortable', wide: 'Large', full: 'Plein' },
   de: { comfortable: 'Komfortabel', wide: 'Breit', full: 'Voll' },
   es: { comfortable: 'Cómodo', wide: 'Ancho', full: 'Completo' },
+  ko: { comfortable: '기본', wide: '넓게', full: '전체' },
   ja: { comfortable: '標準', wide: 'ワイド', full: '全幅' },
   zh: { comfortable: '舒适', wide: '宽屏', full: '全宽' },
   'zh-hant': { comfortable: '舒適', wide: '寬螢幕', full: '全寬' },

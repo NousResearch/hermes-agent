@@ -249,6 +249,59 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       inAppDesc: 'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
     }
   },
+  ko: {
+    showAll: count => `${count}개 모두 보기`,
+    moreTools: count => `+${count}개 더`,
+    less: '간략히',
+    notAdded: '이 에이전트에 추가되지 않음',
+    notAddedDesc: '카탈로그에는 있지만 아직 이 에이전트에는 없습니다.',
+    tools: {
+      summary: (toolsets, tools) =>
+        `도구 세트 ${toolsets}개 켜짐 · 도구 ${tools}개. 이 에이전트가 쓰지 않아야 할 항목은 끄세요.`,
+      bannerTitle: '카탈로그에 더 많은 도구 세트가 있습니다',
+      bannerBody: '검색, 미디어, 데스크톱 제어 등. 모두 기본 제공됩니다.',
+      onDesc: '도구 세트는 포함된 모든 도구를 한꺼번에 켜거나 끕니다.',
+      offDesc: (shown, total) =>
+        shown < total
+          ? `${total}개 중 ${shown}개 표시 중. 하나를 켜면 이 에이전트가 해당 도구를 사용할 수 있습니다.`
+          : '하나를 켜면 이 에이전트가 해당 도구를 사용할 수 있습니다.',
+      otherKeys: '기타'
+    },
+    skills: {
+      summary: count => `이 에이전트에 스킬 ${count}개가 켜져 있습니다. 쓰지 않아야 할 스킬은 끄세요.`,
+      bannerTitle: '이 에이전트에 새로운 전문성을 더해 보세요',
+      bannerBody: count => `바로 쓸 수 있는 스킬 ${count}개를 클릭 한 번으로 추가합니다.`,
+      browse: '스킬 카탈로그 둘러보기',
+      builtIn: '기본 제공',
+      builtInDesc: (shown, total) =>
+        shown < total
+          ? `모든 에이전트에 기본 포함됩니다. ${total}개 중 ${shown}개 표시 중.`
+          : '모든 에이전트에 기본 포함됩니다.',
+      added: '카탈로그에서 추가함',
+      addedDesc: '이 에이전트에만 설치됩니다. 하나를 제거해도 다른 에이전트에는 영향이 없습니다.'
+    },
+    connectors: {
+      bannerTitle: '내 앱을 채팅으로 가져오세요',
+      bannerBody: '한 번 로그인하면 모든 에이전트에서 사용할 수 있습니다.',
+      browse: '앱 연결 및 MCP 서버 추가',
+      connected: '연결된 앱',
+      connectedDesc: '모든 에이전트에 대해 한 번 로그인합니다. 이 에이전트가 쓰지 않아야 할 앱은 끄세요.',
+      servers: 'MCP 서버',
+      serversDesc: '이 에이전트에만 설치되며, 자체 서버 주소와 인수를 가집니다.',
+      addServer: 'MCP 서버 추가'
+    },
+    plugins: {
+      bannerTitle: '플러그인으로 Hermes를 확장하세요',
+      bannerBody: count => `Nous와 커뮤니티가 만든 플러그인 ${count}개.`,
+      browse: '플러그인 카탈로그 둘러보기',
+      onAgent: '이 에이전트에서 사용 중',
+      onAgentDesc:
+        '이 에이전트가 가진 각 플러그인의 사본입니다. 여기서 하나를 제거해도 다른 에이전트에는 영향이 없습니다.',
+      inApp: '앱에서 실행',
+      inAppDesc:
+        '데스크톱 플러그인은 모든 에이전트에 한꺼번에 적용됩니다. 여기서 전환하거나 제거하면 모든 에이전트에 적용됩니다.'
+    }
+  },
   ja: {
     showAll: count => `すべて表示（${count}）`,
     moreTools: count => `+${count}件`,

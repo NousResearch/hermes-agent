@@ -259,6 +259,59 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       advanced: 'Inicio, límites, importación y exportación, y otras opciones técnicas'
     }
   },
+  ko: {
+    description: {
+      firstVisit:
+        '모든 에이전트에 걸쳐 Hermes가 나를 위해 작동하는 방식입니다. 에이전트 하나에만 적용되는 설정은 해당 에이전트 페이지에 있습니다.',
+      dismissed:
+        '이 설정은 모든 에이전트에 적용됩니다. 각 에이전트에는 사용하는 모델과 연결하는 공급자에 대한 자체 설정이 따로 있습니다.'
+    },
+    agentSettingsLink: '에이전트 설정으로 이동',
+    banner: {
+      title: '이 설정은 모든 에이전트에 적용됩니다',
+      body: '각 에이전트에는 AI 모델, 지침, 도구, 먼저 확인을 요청하는 시점에 대한 자체 설정도 있습니다. 해당 설정은 에이전트 페이지에서 변경하세요.',
+      dismiss: '확인',
+      agentSettings: '에이전트 설정으로 이동'
+    },
+    sections: {
+      account: {
+        title: '내 계정과 데이터',
+        description: '로그인한 사용자, 요금제, 사용량, 지난 채팅을 확인합니다.'
+      },
+      models: {
+        title: '모델',
+        description: '기본 모델, 예비 대체 모델, 서브에이전트, 공급자 키를 선택합니다.'
+      },
+      look: {
+        title: '모양과 느낌',
+        description: 'Hermes의 모양과 알림 방식을 설정합니다.'
+      },
+      computers: {
+        title: '내 컴퓨터',
+        description: '에이전트가 실행되는 위치와 그곳에서 Hermes가 잘 실행되고 있는지 확인합니다.'
+      },
+      help: {
+        title: '도움말 및 고급',
+        description: '업데이트, 가이드, 고급 사용자를 위한 옵션입니다. 대부분의 사용자는 고급 항목이 필요하지 않습니다.'
+      }
+    },
+    modelsRowLabel: '모델 및 대체 모델',
+    rows: {
+      billing: 'Nous 계정, 요금제, 결제',
+      usage: '모델별, 에이전트별 AI 사용량',
+      sessions: '오래된 채팅 보관과 새 채팅이 시작되는 위치',
+      models: '기본 모델, 대체 모델 체인, 서브에이전트 위임, 보조 모델',
+      providers: '활성 에이전트가 AI 모델에 접근할 때 사용하는 계정과 API 키를 관리합니다.',
+      appearance: '라이트 또는 다크, 글자 크기, 언어, 배경',
+      notifications: 'Hermes가 사용자를 필요로 할 때의 알림과 소리',
+      keybinds: '자주 쓰는 동작의 단축키와 변경 방법',
+      gateway: '에이전트가 실행되는 컴퓨터와 더 연결하는 방법',
+      system: '이 컴퓨터에서 Hermes가 잘 실행되는지 확인하고 문제를 해결합니다',
+      about: '현재 버전과 최신 버전 받기',
+      documentation: 'Hermes 웹사이트의 가이드와 답변',
+      advanced: '시작, 제한, 가져오기 및 내보내기, 기타 기술 옵션'
+    }
+  },
   ja: {
     description: {
       firstVisit:

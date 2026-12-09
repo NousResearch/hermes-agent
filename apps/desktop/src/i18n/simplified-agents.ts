@@ -161,6 +161,36 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       other: 'Otro motivo'
     }
   },
+  ko: {
+    title: '새로워진 인터페이스',
+    description: '새 탐색, 사이드바, 채팅 레이아웃을 사용합니다. 끄면 기존 인터페이스로 돌아갑니다.',
+    chats: '채팅',
+    agents: '에이전트',
+    settings: '에이전트 설정',
+    library: '라이브러리',
+    hideChats: '채팅 숨기기',
+    showChats: '채팅 보기',
+    hidePanel: '패널 숨기기',
+    showPanel: '패널 보기',
+    noChats: '아직 채팅이 없습니다',
+    chatCount: n => `채팅 ${n}개`,
+    chatCountAtLeast: n => `채팅 ${n}개 이상`,
+    showAllChats: n => `모두 보기 (${n})`,
+    showMoreChats: '더 보기',
+    switchBackToClassic: '기존 인터페이스로 전환',
+    showFewerChats: '간단히 보기',
+    feedbackTitle: '왜 다시 전환하시나요? (선택 사항)',
+    feedbackPlaceholder: '이유를 선택하세요',
+    feedbackThanks: '의견을 보내 주셔서 감사합니다.',
+    feedbackReasons: {
+      missing_chats: '내 채팅을 찾을 수 없었어요',
+      hard_to_navigate: '탐색하기가 더 어려웠어요',
+      missing_features: '필요한 기능이 없었어요',
+      prefer_classic: '기존 인터페이스가 더 좋아요',
+      performance: '느리거나 버그가 있는 것 같았어요',
+      other: '기타'
+    }
+  },
   ja: {
     title: '新しいインターフェース',
     description:

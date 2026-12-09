@@ -22,6 +22,11 @@ const copy = {
     blank: 'Iniciar chat en blanco',
     blankHint: 'Usa el agente predeterminado de esta máquina.'
   },
+  ko: {
+    newSessionIn: '새 채팅 시작 위치',
+    blank: '빈 채팅 시작',
+    blankHint: '이 컴퓨터의 기본 에이전트를 사용합니다.'
+  },
   ja: {
     newSessionIn: '新しいチャットの開始先',
     blank: '空のチャットを開始',

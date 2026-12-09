@@ -1646,6 +1646,8 @@ export const CANONICAL_GROUP_LOCALES = {
     ...GROUP_REASON_LOCALES["ko"],
     roomStopped: '중지 요청됨',
     roomDisbanded: '그룹 해산됨',
+    memberAdded: '{name} 님이 그룹 채팅에 추가되었습니다',
+    memberRemoved: '{name} 님이 그룹 채팅에서 제거되었습니다',
     authorityLost: '그룹 소유자 변경됨',
     workLimitReached: '그룹 작업 한도 도달',
     turnFailed: '턴 실패',

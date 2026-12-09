@@ -88,6 +88,27 @@ const copy = {
     running: 'En ejecución',
     unread: 'Sin leer'
   },
+  ko: {
+    hiddenAgents: '숨긴 에이전트',
+    hide: '채팅 목록에서 숨기기',
+    show: '표시',
+    showInChatList: '채팅 목록에 표시',
+    newChat: '이 에이전트와 새 채팅',
+    manageAgent: '에이전트 보기 및 관리',
+    actions: '에이전트 작업',
+    hiddenNotMuted: '숨김, 알림은 유지',
+    hideDescription:
+      '이 에이전트를 채팅 목록에서만 제거합니다. 채팅은 검색에 계속 표시되고, 에이전트도 계속 작동합니다.',
+    notificationsContinue: '알림은 계속 받습니다.',
+    attentionExplanation:
+      '승인이나 실패한 예약 작업처럼 사용자의 확인이 필요하면 숨긴 에이전트 아래에 점이 표시됩니다.',
+    restoreExplanation: '채팅 목록 맨 아래의 숨긴 에이전트에서 언제든 되돌릴 수 있습니다.',
+    approval: '승인 대기 중',
+    input: '입력 필요',
+    failed: '실패',
+    running: '실행 중',
+    unread: '읽지 않음'
+  },
   ja: {
     hiddenAgents: '非表示のエージェント',
     hide: 'チャット一覧から非表示にする',

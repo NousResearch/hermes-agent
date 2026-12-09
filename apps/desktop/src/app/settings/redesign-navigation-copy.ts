@@ -48,6 +48,15 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
     agentSettings: 'Ajustes del agente',
     agentSettingsDescription: 'Modelo, seguridad, memoria y más, por agente'
   },
+  ko: {
+    accountPlan: '계정 및 요금제',
+    models: '모델',
+    gateways: '기기',
+    sessions: '채팅 및 기록',
+    about: '정보 및 업데이트',
+    agentSettings: '에이전트 설정',
+    agentSettingsDescription: '모델, 안전, 메모리 등을 에이전트별로 설정합니다'
+  },
   ja: {
     accountPlan: 'アカウントとプラン',
     models: 'モデル',

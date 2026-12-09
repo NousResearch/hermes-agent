@@ -45,6 +45,15 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
     schedulesDescription: 'Tareas que tus agentes ejecutan según un horario. Cambia lo que hace una rutina en los ajustes de su agente.',
     webhooksTitle: 'Webhooks'
   },
+  ko: {
+    agentsDescription:
+      '이 기기와 연결한 머신에 있는 모든 에이전트입니다. 하나를 열면 설정을 확인하고 변경할 수 있습니다.',
+    libraryDescription: '에이전트가 만들거나 저장한 이미지, 파일, 링크를 한곳에 모아 둡니다.',
+    messagingDescription: '평소 쓰는 채팅 앱에서 에이전트에게 말을 걸고, 누가 대화할 수 있는지 선택하세요.',
+    schedulesDescription:
+      '에이전트가 일정에 따라 실행하는 작업입니다. 루틴의 동작은 해당 에이전트의 설정에서 변경하세요.',
+    webhooksTitle: '웹훅'
+  },
   ja: {
     agentsDescription: 'このデバイスと接続したマシン上のすべてのエージェント。開くと設定を確認・変更できます。',
     libraryDescription: 'エージェントが作成または保存した画像・ファイル・リンクを、ひとつの場所にまとめます。',

@@ -96,6 +96,24 @@ const es: ChatItemsCopy = {
   close: 'Cerrar'
 }
 
+const ko: ChatItemsCopy = {
+  pane: '항목',
+  tabs: { all: '전체', artifacts: '라이브러리', files: '파일', web: '웹' },
+  tabsLabel: '채팅 항목',
+  seeAll: section => `${section} 모두 보기`,
+  seeAllShort: '모두 보기',
+  artifactsIntro:
+    '이 채팅에서 만든 페이지, 그래픽, 긴 코드입니다. 같은 결과물의 새 버전은 하나의 카드에 모여 표시됩니다.',
+  madeForYou: '나를 위해 만든 항목',
+  allItems: '모든 항목',
+  itemsButton: count => `${count}개`,
+  emptyTitle: '아직 아무것도 없습니다',
+  emptyDescription: '에이전트가 이 채팅에서 만들거나 찾은 페이지, 파일, 링크가 여기에 표시됩니다.',
+  noChat: '채팅을 열면 만들어진 항목을 볼 수 있습니다.',
+  version: version => `v${version}`,
+  close: '닫기'
+}
+
 const ja: ChatItemsCopy = {
   pane: 'アイテム',
   tabs: { all: 'すべて', artifacts: 'ライブラリ', files: 'ファイル', web: 'Web' },
@@ -184,7 +202,7 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ko, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function chatItemsCopy(locale: string): ChatItemsCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']

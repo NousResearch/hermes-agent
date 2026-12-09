@@ -229,6 +229,54 @@ const es: DesignSystemCopy = {
   stillToUnifyIntro: 'Donde la implementación aún difiere del lenguaje, según DESIGN.md, que mantiene la lista.'
 }
 
+const ko: DesignSystemCopy = {
+  title: '디자인 시스템',
+  description:
+    '리디자인을 구성하는 토큰과 프리미티브를, 이를 실제로 배포하는 코드에서 가져와 그립니다. 방향은 Figma가 정하고, 이 페이지와 토큰, DESIGN.md가 기준입니다.',
+  contents: '목차',
+  preview: '미리보기',
+  previewNote: '여기서 바꾸면 화면 모양 설정이 변경됩니다.',
+  mode: '모드',
+  light: '라이트',
+  dark: '다크',
+  accent: '강조색',
+  tokens: '토큰',
+  tokensIntro:
+    'src/app/redesign/tokens의 모든 토큰을 CSS에서 읽어 옵니다. 값은 현재 테마 기준으로 계산되며, 이름을 선택하면 복사됩니다.',
+  tokenCount: count => `토큰 ${count}개`,
+  families: {
+    raw: '프리미티브',
+    color: '색상',
+    type: '타이포그래피',
+    space: '간격과 레이아웃',
+    shape: '모양',
+    motion: '모션',
+    layers: '레이어',
+    bridge: '브리지',
+    sidebar: '채팅 사이드바',
+    tailwind: '유틸리티'
+  },
+  copyName: name => `${name} 복사`,
+  components: '컴포넌트',
+  componentsIntro: 'src/components/ui의 프리미티브와 페이지 프레임을 변형과 상태별로 실시간 렌더링해 보여 줍니다.',
+  groups: {
+    actions: '동작',
+    inputs: '입력',
+    overlays: '오버레이',
+    feedback: '피드백',
+    layout: '레이아웃',
+    text: '텍스트',
+    icons: '아이콘'
+  },
+  notShown: '표시하지 않음',
+  notShownIntro: '이 페이지에서 렌더링하지 않는 src/components/ui 파일과 그 이유입니다.',
+  contentSystem: '콘텐츠 시스템',
+  contentSystemIntro:
+    '섹션, 행, 알림, 사용량 행이 하나의 텍스트 가장자리, 하나의 글꼴 계열, 두 가지 크기를 공유하는 방식입니다.',
+  stillToUnify: '아직 통일되지 않은 부분',
+  stillToUnifyIntro: '구현이 아직 디자인 언어와 다른 부분입니다. 목록은 DESIGN.md가 관리합니다.'
+}
+
 const ja: DesignSystemCopy = {
   title: 'デザインシステム',
   description:
@@ -464,7 +512,7 @@ const ar: DesignSystemCopy = {
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
-const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ko, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function designSystemCopy(locale: string): DesignSystemCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']

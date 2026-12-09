@@ -115,6 +115,19 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Imagen de fondo',
     artworkDescription: 'Muestra una imagen detrás de la app. Desactivada, queda el fondo liso con su grano.',
     advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas'
+  },
+  ko: {
+    intro: 'Hermes의 모양을 선택하세요. 기본 항목은 아래에 있고, 나머지는 모두 고급에 있습니다.',
+    reading: '읽기 및 화면 표시',
+    size: '텍스트 크기',
+    sizeDescription: '채팅 텍스트와 입력창의 크기를 조절합니다.',
+    defaultBadge: '기본값',
+    languageDescription: '인터페이스 언어입니다. 채팅은 입력하는 언어 그대로 유지됩니다.',
+    tips: '팁 및 안내 투어',
+    tipsDescription: '앱을 익히는 동안 가끔 힌트를 보여 드립니다. 30일 후에 꺼집니다.',
+    artwork: '배경 아트워크',
+    artworkDescription: '앱 뒤에 아트워크를 그립니다. 끄면 단색 배경과 그 질감만 남습니다.',
+    advancedDescription: '테마, 크기, 글꼴, 채팅 세부 설정, 창 레이아웃'
   }
 }
 

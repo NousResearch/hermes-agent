@@ -39,6 +39,13 @@ const copy = {
     reorderInstructions:
       'Para mover este elemento, pulsa Espacio o Intro. Usa las flechas para moverlo, Espacio o Intro para soltarlo, o Escape para cancelar.'
   },
+  ko: {
+    collapse: '상태 표시줄 접기',
+    open: '상태 표시줄 열기',
+    resetOrder: '순서 초기화',
+    reorderInstructions:
+      '이 항목을 이동하려면 Space 또는 Enter를 누르세요. 방향키로 이동하고, Space 또는 Enter로 놓거나, Escape로 취소합니다.'
+  },
   ja: {
     collapse: 'ステータスバーを折りたたむ',
     open: 'ステータスバーを開く',

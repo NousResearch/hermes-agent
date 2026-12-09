@@ -7,6 +7,7 @@ const copy = {
   de: ['Wichtige Chats anpinnen.', 'Chat hierher ziehen zum Anpinnen.'],
   es: ['Fija tus chats habituales.', 'Arrastra un chat aquí para fijarlo.'],
   fr: ['Épinglez vos conversations favorites.', 'Glissez une conversation ici pour l’épingler.'],
+  ko: ['자주 쓰는 채팅을 고정하세요.', '채팅을 여기에 놓으면 고정됩니다.'],
   ja: ['よく使うチャットをピン留め。', 'チャットをここにドロップしてピン留め。'],
   zh: ['置顶常用聊天。', '将聊天拖到此处即可置顶。'],
   'zh-hant': ['釘選常用聊天。', '將聊天拖到此處即可釘選。'],

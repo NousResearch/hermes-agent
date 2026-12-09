@@ -159,6 +159,40 @@ const copy = {
       limits: 'Dónde se ejecutan los comandos de este agente y hasta dónde puede llegar cada ejecución.'
     }
   },
+  ko: {
+    general: '일반',
+    access: '접근',
+    runtime: '런타임',
+    limits: '런타임 및 제한',
+    browser: '브라우저 및 로그인',
+    providers: '공급자 및 키',
+    safety: '안전 및 승인',
+    invalid: '이 설정은 이 에이전트에 속하지 않습니다. 아래에서 섹션을 선택하세요.',
+    soulDescription: '일반 텍스트 또는 Markdown입니다. 변경 사항은 새 채팅부터 적용됩니다.',
+    characters: '글자 수',
+    voiceGroups: { conversation: '대화', listening: '듣기', speaking: '말하기' },
+    voiceAdvancedDescription: '녹음, 음성 인식, 공급자 옵션',
+    voiceModeDescription:
+      'Chained: 음성 인식, 에이전트, 음성 합성 순으로 처리합니다. GPT-Live: 실제 작업을 에이전트에 넘기는 하나의 실시간 음성 모델입니다.',
+    descriptions: {
+      general: '이 에이전트의 이름, 색상, 실행 위치입니다.',
+      instructions: '이 에이전트의 시스템 프롬프트와 페르소나입니다. 모든 새 채팅은 이를 기준으로 시작합니다.',
+      model: '이 에이전트가 사용하는 모델과 모델이 실패했을 때의 동작입니다.',
+      chat: '이 에이전트가 사용자에게 응답하고 보낸 내용을 처리하는 방식입니다.',
+      memory: '이 에이전트가 채팅 사이에 기억하는 내용과 긴 채팅을 처리하는 방식입니다.',
+      voice: '이 에이전트가 듣고 말로 응답하는 방식입니다.',
+      tools: '이 에이전트가 사용하면 안 되는 도구를 끄세요.',
+      skills: '이 에이전트가 사용할 수 있는 스킬을 선택하세요.',
+      plugins: '이 에이전트에 설치된 플러그인입니다.',
+      messaging: 'Hermes 밖에서 이 에이전트와 대화할 수 있는 채널입니다.',
+      schedules: '이 에이전트가 일정에 따라 실행하는 작업과 결과를 보내는 위치입니다.',
+      safety: '이 에이전트가 먼저 묻는 경우와 볼 수 있고 접근할 수 있는 대상입니다.',
+      browser: '이 에이전트가 사용할 수 있는 저장된 로그인과 브라우저 동작 방식입니다.',
+      providers: '이 에이전트가 모델에 접근할 때 사용하는 계정과 키입니다.',
+      workspace: '이 에이전트가 작업하는 위치와 코드가 실행되는 방식입니다.',
+      limits: '이 에이전트의 명령이 실행되는 위치와 한 번의 실행이 진행할 수 있는 범위입니다.'
+    }
+  },
   ja: {
     general: '一般',
     access: 'アクセス',
@@ -334,6 +368,7 @@ const duplicate = {
   fr: 'Dupliquer',
   de: 'Duplizieren',
   es: 'Duplicar',
+  ko: '복제',
   ja: '複製',
   zh: '复制',
   'zh-hant': '複製',
@@ -447,6 +482,27 @@ const general = {
     defaultAgentDescription: 'Se usa en los chats nuevos cuando no eliges un agente.',
     isDefaultAgentDescription:
       'Se usa en los chats nuevos cuando no eliges un agente. Para cambiarlo, haz que otro agente sea el predeterminado.'
+  },
+  ko: {
+    identity: '정체성',
+    nameDescription: '에이전트 목록과 채팅 머리글에 표시됩니다.',
+    profile: '파일',
+    folder: '에이전트 폴더',
+    folderDescription: '이 에이전트의 설정, SOUL.md, 메모리가 저장된 위치입니다.',
+    manage: '관리',
+    duplicateDescription: '이 에이전트의 사본으로 새 에이전트를 만듭니다.',
+    deleteTitle: '에이전트 삭제',
+    deleteDescription: '이 에이전트와 설정을 영구적으로 삭제합니다.',
+    color: '색상',
+    colorDescription: '목록에서 이 에이전트에 색을 입힙니다.',
+    colorSwatch: '색상',
+    envKeys: '환경 변수 키',
+    envKeysDescription: '이 에이전트의 .env 파일에 있는 변수와 API 키입니다.',
+    editKeys: '키 편집',
+    defaultAgent: '기본 에이전트',
+    defaultAgentDescription: '에이전트를 선택하지 않으면 새 채팅에 사용됩니다.',
+    isDefaultAgentDescription:
+      '에이전트를 선택하지 않으면 새 채팅에 사용됩니다. 변경하려면 다른 에이전트를 기본으로 지정하세요.'
   },
   ja: {
     identity: 'ID',

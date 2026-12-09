@@ -137,6 +137,32 @@ const es: UsageStatsCopy = {
   }
 }
 
+const ko: UsageStatsCopy = {
+  card: {
+    title: '사용 통계를 공유할까요?',
+    body: 'Hermes 사용 정보를 공유해 더 나은 경험을 만드는 데 도움을 주세요.',
+    details: '자세히',
+    share: 'Nous와 공유',
+    decline: '괜찮습니다',
+    later: '알림으로 이동'
+  },
+  dialog: {
+    title: 'Hermes 개선에 참여하기',
+    intro:
+      '사용 통계를 공유하면 버그를 찾고 무엇이 잘 작동하는지 파악하는 데 도움이 됩니다. 채팅과 파일은 절대 공유되지 않습니다.',
+    sending: '임의의 ID와 함께 하루에 한 번 전송됩니다. 설정에서 언제든 끌 수 있습니다.',
+    seeShared: '공유되는 내용 보기',
+    share: '통계 공유',
+    notNow: '나중에'
+  },
+  tray: {
+    title: '사용 통계를 공유할까요?',
+    description: 'Hermes 개선에 도움을 주세요. 채팅과 파일은 절대 공유되지 않습니다.',
+    action: '검토',
+    clear: '지우기'
+  }
+}
+
 const ja: UsageStatsCopy = {
   card: {
     title: '利用統計を共有しますか？',
@@ -264,7 +290,7 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ko, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function usageStatsCopy(locale: string): UsageStatsCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']

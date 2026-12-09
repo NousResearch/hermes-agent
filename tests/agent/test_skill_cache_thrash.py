@@ -250,3 +250,51 @@ def test_reload_invalidates_every_identity_slot(tmp_path):
             assert "/b-skill" in get_skill_commands()
         finally:
             reset_hermes_home_override(token)
+
+
+def test_plugin_skill_projection_cache_survives_profile_switching(tmp_path, monkeypatch):
+    """Switching between profile A and profile B must not thrash a single-slot plugin skill cache (#166416)."""
+    import agent.skill_commands as sc_mod
+    from hermes_cli import plugins
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    homes = {}
+    for label in ("a", "b"):
+        home = tmp_path / f"profile-{label}"
+        plugin = home / "plugins" / f"p-{label}"
+        (plugin / "skills" / "guide").mkdir(parents=True)
+        (plugin / "plugin.yaml").write_text(f"name: p-{label}\nversion: 0.1.0\n", encoding="utf-8")
+        (plugin / "__init__.py").write_text(
+            "from pathlib import Path\ndef register(ctx):\n"
+            "    ctx.register_skill('guide', Path(__file__).parent / 'skills' / 'guide' / 'SKILL.md')\n",
+            encoding="utf-8",
+        )
+        (plugin / "skills" / "guide" / "SKILL.md").write_text(
+            f"---\nname: guide\ndescription: {label} guide\n---\nbody\n", encoding="utf-8"
+        )
+        (home / "config.yaml").write_text(f"plugins:\n  enabled: [p-{label}]\n", encoding="utf-8")
+        homes[label] = home
+
+    scans = 0
+    real_scan = sc_mod._scan_plugin_skill_commands
+
+    def counting_scan(*args, **kwargs):
+        nonlocal scans
+        scans += 1
+        return real_scan(*args, **kwargs)
+
+    plugins._reset_plugin_managers_for_tests()
+    sc_mod.invalidate_plugin_skill_commands()
+    monkeypatch.setattr(sc_mod, "_scan_plugin_skill_commands", counting_scan)
+    try:
+        for label in ("a", "b", "a"):
+            token = set_hermes_home_override(homes[label])
+            try:
+                cmds = sc_mod.get_plugin_skill_commands()
+                assert f"/p-{label}:guide" in cmds
+            finally:
+                reset_hermes_home_override(token)
+        assert scans == 2
+    finally:
+        plugins._reset_plugin_managers_for_tests()
+        sc_mod.invalidate_plugin_skill_commands()

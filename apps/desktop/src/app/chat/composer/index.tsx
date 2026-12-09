@@ -642,7 +642,7 @@ export function ChatBar({
 
   // Resting / reconnecting / starting placeholder text, re-rolled only on a real
   // conversation change.
-  const { placeholder, sessionCreated } = useComposerPlaceholder({
+  const { followUp, placeholder, sessionCreated } = useComposerPlaceholder({
     disabled,
     profile,
     reconnecting,
@@ -1703,6 +1703,7 @@ export function ChatBar({
                       dictate={dictate}
                       disabled={controlsDisabled(disabled, backendTransition)}
                       editorRef={editorRef}
+                      followUp={followUp}
                       guidedChat={guidedChat}
                       hasComposerPayload={hasComposerPayload}
                       input={input}

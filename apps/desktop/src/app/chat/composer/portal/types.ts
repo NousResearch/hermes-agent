@@ -48,6 +48,9 @@ export interface PortalComposerProps {
   queuedOverlapsDrawer?: boolean
   /** Resets the cycling placeholder for a fresh draft / another chat. */
   scopeKey: string
+  /** In an existing conversation, the resting follow-up line the headline shows instead of the
+   *  new-chat starters (an Inbox item is a reply, never "Make a routine with ..."). */
+  followUp?: string
   hideModelPill?: boolean
 }
 

@@ -35,6 +35,8 @@ interface PortalComposerHostProps {
   dictate: () => void
   disabled: boolean
   editorRef: RefObject<HTMLDivElement | null>
+  /** An existing conversation's resting follow-up line: the headline then says it, not a starter. */
+  followUp?: string
   guidedChat: boolean
   hasComposerPayload: boolean
   input: ReactNode
@@ -92,6 +94,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       }}
       disabled={props.disabled}
       editorRef={props.editorRef}
+      followUp={props.followUp}
       hasComposerPayload={props.hasComposerPayload}
       hideModelPill={props.guidedChat}
       input={props.input}

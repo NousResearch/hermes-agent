@@ -107,3 +107,25 @@ it('renders each inbox item on the shared card surface with unread status and pr
   expect(screen.getByText('Checked release assets and open PRs.')).toBeTruthy()
   expect(screen.getByText('Running')).toBeTruthy()
 })
+
+it('previews a Markdown reply as plain words, never raw stars', async () => {
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValueOnce({
+    items: [
+      {
+        delivered_at: 1_800_000_000,
+        job_id: 'awareness',
+        job_name: 'Awareness',
+        preview: '**Dana Lee** emailed about "Contract signature needed by **5pm** today."',
+        running: false,
+        session_id: 'awareness',
+        unread: true
+      }
+    ],
+    unread_count: 1
+  })
+
+  await renderInbox(true)
+
+  expect(screen.getByText('Dana Lee emailed about "Contract signature needed by 5pm today."')).toBeTruthy()
+  expect(screen.queryByText(/\*\*/)).toBeNull()
+})

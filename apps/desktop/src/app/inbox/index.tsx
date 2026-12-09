@@ -12,6 +12,7 @@ import { ErrorState } from '@/components/ui/error-state'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { markdownPreviewText } from '@/lib/markdown-plain'
 import { MINUTE, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
@@ -185,7 +186,7 @@ export function InboxView(props: InboxViewProps) {
                       </span>
                     </span>
                     <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
-                      {item.preview || copy.noPreview}
+                      {markdownPreviewText(item.preview ?? '') || copy.noPreview}
                     </span>
                   </span>
                 </RowButton>

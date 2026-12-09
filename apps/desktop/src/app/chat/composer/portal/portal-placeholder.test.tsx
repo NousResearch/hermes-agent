@@ -149,6 +149,19 @@ describe('the chat agent’s name in the rotating placeholder', () => {
     expect(result.current.phrase).toBe('Make a routine with Research')
   })
 
+  it('shows an existing conversation’s follow-up line alone and still, never a starter', () => {
+    vi.useFakeTimers()
+
+    const { result } = renderHook(
+      () => useCyclingPlaceholder({ agent: 'Hermes', followUp: 'Send a follow-up', scopeKey: 'inbox-item', stopped: false }),
+      { wrapper }
+    )
+
+    expect(result.current).toMatchObject({ animated: false, phrase: 'Send a follow-up' })
+    act(() => void vi.advanceTimersByTime(30_000))
+    expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Send a follow-up' })
+  })
+
   it('still reads “Hermes” for the default agent', () => {
     const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
       wrapper

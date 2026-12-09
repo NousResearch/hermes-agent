@@ -2135,6 +2135,7 @@ export interface ClientCapabilitiesResult {
   project_sessions_paging?: boolean
   device_bridge?: boolean
   device_bridge_profiles?: boolean
+  device_bridge_connections?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]

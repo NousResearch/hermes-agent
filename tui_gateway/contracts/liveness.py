@@ -81,7 +81,7 @@ class UserDeviceDescriptor(Params):
     #: The app's saved connection this declaration came over (its registry id, ``local`` for none). Two
     #: saved connections to one backend share ``device_id`` but each keeps its own per-agent settings, so a
     #: per-agent Off or On reaches only the sessions that connection serves, on whichever of its sockets.
-    #: Sent only to a backend whose answer said ``device_bridge_profiles``.
+    #: Sent only to a backend whose answer said ``device_bridge_connections``.
     connection_id: Annotated[str, Field(max_length=128)] = ""
 
 
@@ -149,6 +149,9 @@ class ClientCapabilitiesResult(Result):
     #: This backend reads a device declaration's ``off_profiles``: the setting is per agent. An older one
     #: refuses the unknown key, so a client sends it only when this is true.
     device_bridge_profiles: bool = False
+    #: This backend reads a device declaration's ``connection_id`` (per-agent settings are per saved
+    #: connection). One that only says ``device_bridge_profiles`` refuses the key, so it is sent only on this.
+    device_bridge_connections: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

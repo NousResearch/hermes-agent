@@ -315,6 +315,7 @@ export class JsonRpcRequestChannel {
   private backendDeviceBridge = false
   /** ...and reads its per-agent `off_profiles` (`device_bridge_profiles`); an older one refuses the key. */
   private backendDeviceProfiles = false
+  private backendDeviceConnections = false
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
@@ -424,6 +425,7 @@ export class JsonRpcRequestChannel {
     this.backendProjectSessionsPaging = false
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
+    this.backendDeviceConnections = false
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -444,6 +446,7 @@ export class JsonRpcRequestChannel {
     this.backendProjectSessionsPaging = false
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
+    this.backendDeviceConnections = false
     this.capabilitiesReady = null
     this.rejectAllPending(error)
   }
@@ -824,6 +827,7 @@ export class JsonRpcRequestChannel {
     this.backendProjectSessionsPaging = result?.project_sessions_paging === true
     this.backendDeviceBridge = result?.device_bridge === true
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
+    this.backendDeviceConnections = result?.device_bridge_connections === true
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
@@ -855,16 +859,20 @@ export class JsonRpcRequestChannel {
     await this.request('client.capabilities', { device: this.deviceForBackend(device) }).catch(() => undefined)
   }
 
-  /** An older backend refuses `off_profiles` and `connection_id`: it gets the computer as is (the app still
-   *  refuses those agents). */
+  /** An older backend refuses the keys it does not advertise (`off_profiles`, `connection_id`): it gets the
+   *  computer without them (the app still refuses those agents). */
   private deviceForBackend(device: UserDeviceDeclaration | null): UserDeviceDeclaration | null {
-    if (!device || this.backendDeviceProfiles || !('off_profiles' in device)) {
+    if (!device || !('off_profiles' in device)) {
       return device
     }
 
-    const { connection_id: _connection, off_profiles: _withheld, ...rest } = device
+    const { connection_id, off_profiles, ...rest } = device
 
-    return rest
+    return {
+      ...rest,
+      ...(this.backendDeviceProfiles ? { off_profiles } : {}),
+      ...(this.backendDeviceConnections ? { connection_id } : {})
+    }
   }
 
   /**

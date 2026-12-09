@@ -583,6 +583,9 @@ async def test_an_agents_setting_follows_its_saved_connection_across_sockets(dev
         tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
         spark = {**tower, "connection_id": "spark"}
         apply_client_capabilities(chat.client, {"device": tower})
+        session_socket = _DesktopDevice(loop)
+        session_socket.has_session_authority = True  # what reads connection_id says so
+        assert apply_client_capabilities(session_socket, {"device": tower})["device_bridge_connections"] is True
         route = user_device_bridge.session_route(chat.authority, chat.session_id)
         other = _DesktopDevice(loop)
         apply_client_capabilities(other, {"device": {**spark, "off_profiles": ["default"]}})

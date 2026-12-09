@@ -14,6 +14,8 @@ export const enModelSettings: ModelSettingsTranslations = {
   moaAddPreset: 'Add preset',
   customModel: 'Custom model…',
   customModelPlaceholder: 'Model id',
+  searchModels: 'Search models',
+  noModelsMatch: 'No models match your search.',
   chooseFromList: 'Choose from list',
   moaDefault: 'Default:',
   moaReferenceToggle: (enabled, index) => `${enabled ? 'Disable' : 'Enable'} reference ${index}`,

@@ -464,10 +464,58 @@ const ar: DesignSystemCopy = {
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
+const tr: DesignSystemCopy = {
+  title: 'Tasarım sistemi',
+  description:
+    'Yeniden tasarımın üzerine kurulduğu belirteçler ve temel öğeler; onları gönderen koddan alındı. Figma yönü belirler; bu sayfa, belirteçler ve DESIGN.md başvurudur.',
+  contents: 'İçindekiler',
+  preview: 'Önizleme',
+  previewNote: 'Bunlar görünüm ayarınızı değiştirir.',
+  mode: 'Mod',
+  light: 'Açık',
+  dark: 'Koyu',
+  accent: 'Vurgu',
+  tokens: 'Belirteçler',
+  tokensIntro:
+    'src/app/redesign/tokens içindeki her belirteç, CSS’ten okundu. Değerler geçerli temada çözülür; kopyalamak için bir adı seçin.',
+  tokenCount: count => `${count} belirteç`,
+  families: {
+    raw: 'İlkeller',
+    color: 'Renk',
+    type: 'Yazı',
+    space: 'Boşluk ve yerleşim',
+    shape: 'Şekil',
+    motion: 'Hareket',
+    layers: 'Katmanlar',
+    bridge: 'Köprü',
+    sidebar: 'Sohbet kenar çubuğu',
+    tailwind: 'Yardımcılar'
+  },
+  copyName: name => `${name} kopyala`,
+  components: 'Bileşenler',
+  componentsIntro: 'src/components/ui içindeki ilkeller ve sayfa çerçevesi, varyantları ve durumlarıyla canlı gösterilir.',
+  groups: {
+    actions: 'Eylemler',
+    inputs: 'Girdiler',
+    overlays: 'Kaplamalar',
+    feedback: 'Geribildirim',
+    layout: 'Yerleşim',
+    text: 'Metin',
+    icons: 'Simgeler'
+  },
+  notShown: 'Gösterilmeyenler',
+  notShownIntro: 'Bu sayfanın göstermediği src/components/ui dosyaları ve nedeni.',
+  contentSystem: 'İçerik sistemi',
+  contentSystemIntro:
+    'Bir bölümün, satırlarının, bir bildirimin ve bir kullanım satırının tek metin kenarını, tek aileyi ve iki boyutu nasıl paylaştığı.',
+  stillToUnify: 'Hâlâ birleştirilecekler',
+  stillToUnifyIntro: 'Uygulamanın DESIGN.md’deki dilden hâlâ ayrıldığı yerler; liste ondadır.'
+}
+
 const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function designSystemCopy(locale: string): DesignSystemCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useDesignSystemCopy(): DesignSystemCopy {

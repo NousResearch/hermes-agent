@@ -214,8 +214,29 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   }
 }
 
+const tr: AppearanceAdvancedCopy = {
+  groups: { text: 'Metin', chat: 'Sohbet', layout: 'Düzen', device: 'Bu cihaz' },
+  interfaceScale: ['Arayüz ölçeği', 'Menüleri ve denetimleri boyutlandırır. Ctrl/Cmd + ve − tuşları da çalışır.'],
+  chatFont: ['Sohbet yazı tipi', 'OpenDyslexic gibi okunması kolay bir yazı tipine geçin.'],
+  textDirection: ['Metin yönü', 'Otomatik, her paragrafın ilk harfini izler. Kod soldan sağa kalır.'],
+  toolCalls: ['Araç çağrıları', 'Basit seçeneği ham verileri gizler; Teknik seçeneği girdiyi ve çıktıyı bütünüyle gösterir.'],
+  hideCodeDiffs: ['Kod farklarını gizle', 'Dosya düzenlemelerini, eklenen ve çıkarılan satırların tek satırlık özeti olarak gösterin.'],
+  linkPreviews: ['Bağlantı önizlemeleri', 'YouTube ve X gibi sitelerin zengin gömülü içeriklerini gösterir.'],
+  reactions: ['Mesaj tepkileri', 'Mesajlara iki yönlü emoji tepkisi verir.'],
+  vibeHearts: ['Teşekkür kalpleri', 'Teşekkür ettiğinizde uçuşan kalpler.'],
+  bubble: ['Mesaj balonu saydamlığı', '%0’da dolu; %100’de yalnızca dış çizgi.'],
+  collapseThinking: ['Düşünmeyi daralt', 'Hermes’in akıl yürütme bölümünü siz genişletinceye kadar gizli tutun.'],
+  density: ['Aralık', 'Satırların listelerde ve kenar çubuğunda kapladığı alanı belirler.'],
+  readingWidth: ['Okuma genişliği', 'Sohbet mesajlarının ve yazı alanının büyük ekranlarda ne kadar genişleyeceğini belirler.'],
+  timeline: ['Konu zaman çizgisi', 'Bir sohbetin sağ kenarındaki gezinme çubuğu.'],
+  pricing: ['Model fiyatları', 'Model seçicide milyon belirteç başına fiyatları gösterin.'],
+  welcome: ['Karşılama ekranı', 'Boş sohbette logo ve istemi gösterir.']
+}
+
+const trReadingWidthLabels = { comfortable: 'Rahat', wide: 'Geniş', full: 'Tam' }
+
 export function appearanceAdvancedCopy(locale: string): AppearanceAdvancedCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
@@ -231,5 +252,5 @@ const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: s
 }
 
 export function readingWidthLabels(locale: string): { comfortable: string; wide: string; full: string } {
-  return READING_WIDTH_LABELS[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? trReadingWidthLabels : READING_WIDTH_LABELS[isBundledLocale(locale) ? locale : 'en']
 }

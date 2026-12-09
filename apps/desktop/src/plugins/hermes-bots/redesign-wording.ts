@@ -1800,6 +1800,246 @@ const es: BotsWording = {
   }
 }
 
+const tr: BotsWording = {
+  avatar: {
+    blobFromName: 'Leke yüz — ajanın adından çizildi',
+    pickPet: 'Bu ajanın resmi olarak bir evcil hayvan seçin.',
+    tabBot: 'Ajan',
+    unlockFollowsName: 'Kilidi aç — yüz yeniden ajanın adını izler'
+  },
+  bot: {
+    attentionBlocked: 'Ajan engellendi — son iletisine bakın',
+    attentionProviderAuth: 'Bu ajan için yeniden oturum açın',
+    createFailed: 'Ajan henüz oluşturulamadı',
+    createFirstHint: 'Ajanlar bölmesini açın ve “Yeni ajan”a basın.',
+    deleteTitle: 'Ajan silinsin mi?',
+    descriptionHint: 'Ajanın adı ve açıklamasından oluşturmak için boş bırakın.',
+    editTitle: 'Ajanı düzenle',
+    groupsLoadFailed: 'Ajan grupları yüklenemedi',
+    helpPromptPlaceholder: 'Bu ajan neye yardım etsin?',
+    hiddenToast: name => `${name} gizlendi — gizli ajanları görmek için Ajanlar başlığındaki göz düğmesini kullanın`,
+    loadFailed: 'Ajan yüklenemedi',
+    metadataLoadFailed: 'Ajan üstverileri yüklenemedi',
+    newChatWith: 'Bu ajanla yeni sohbet',
+    newTitle: 'Yeni ajan',
+    openAnotherChatUnsupported: 'Başka bir ajan sohbeti açmak için Hermes Desktop’ı güncelleyin.',
+    openBotChat: 'Ajan sohbetini aç',
+    openBotChatInNewTab: 'Ajan sohbetini yeni sekmede aç',
+    openGateways: 'Makineleri aç',
+    openNeedsUpdateTitle: 'Bu ajan daha eski bir Hermes’te yaşıyor',
+    openUnreachableTitle: 'Hermes, bu ajanın çalıştığı bilgisayara ulaşamadı',
+    remoteConnectionsUnsupported: 'Başka bağlantılardaki ajanlarla sohbet etmek için Hermes Desktop’ı güncelleyin.'
+  },
+  canonical: {
+    roomDisbanded: 'Grup sohbeti silindi',
+    disbandUnconfirmed:
+      'Grup sohbetinin silindiğini onaylayamadık. Bir ajanın bilgisayarı uyuyor ya da çevrimdışı olabilir. Geri döndüğünde yeniden deneyin.',
+    disbandPeerUnreachable:
+      'Onun işi durduruldu. Bir üyenin bilgisayarı yanıt vermiyor. O bilgisayarı yeniden bağlayın, sonra grup sohbetini silmeyi yeniden deneyin.',
+    disbandStopPending:
+      'Bu grup sohbetindeki ajanların hepsi durduklarını henüz onaylamadı. Onaylayınca grup sohbetini silmeyi yeniden deneyin. Bekleyen bir tur için grup sohbetinde sunuluyorsa Yeniden dene ya da Bırak’ı kullanın.',
+    disbandMemberHomeUnknown:
+      'Grup sohbeti hâlâ çalışıyor olabilir ama ajanlarından biri artık bu grup sohbetini çalıştıran bilgisayarda yapılandırılmadı. Durdurmasının onaylanabilmesi için o ajanı hosted_rooms.profiles’a geri ekleyin, sonra grup sohbetini silmeyi yeniden deneyin.',
+    disbandInProgress:
+      'Grup sohbeti henüz silinemedi. Bir an bekleyin, grup sohbetine bakın, gerekirse silmeyi yeniden deneyin.',
+    disbandRevokeUnsupported:
+      'Onun işi durduruldu. Bir üye bu grup sohbetine erişimini kaldıramıyor. O üyenin bilgisayarındaki Hermes’i güncelleyin, sonra grup sohbetini silmeyi yeniden deneyin.',
+    disbandServiceRequired:
+      'Ajanlarını durdurmak ve erişimlerini kaldırmak için bu grup sohbetini çalıştıran bilgisayarda Hermes çalışıyor olmalı. Hermes’i orada başlatın ya da yeniden bağlanın, sonra grup sohbetini silmeyi yeniden deneyin.',
+    peerStartWithoutKept:
+      'Yeni grup sohbeti oluşturuldu ve özgün grup sohbeti tutuldu. {reason} Hazır olduğunuzda özgün grup sohbetini silin.',
+    createDuplicateMember:
+      'Bu makinede barındırılan bir grup sohbetine benzersiz takma adları olan farklı ajanlar gerekir; @all ve @everyone ayrılmıştır.',
+    createEnded:
+      'Hermes bu grup sohbetini reddetti, bu yüzden başka bir yerde değiştirilmiş ya da kaldırılmış olabilir. Yeni bir tane başlatmak için yeniden deneyin.',
+    createGroupSize: 'Bu makinede barındırılan bir grup sohbetine iki ile altı ajan gerekir.',
+    createOtherConnection: 'Bu makinede barındırılan bir grup sohbeti yalnızca bu bağlantıdaki ajanlara yer ayırabilir.',
+    createRefused: 'Hermes bu grup sohbetini oluşturamadı.',
+    createUncertain:
+      'Hermes yanıt vermedi, bu grup sohbeti çoktan var olabilir. Açmak için yeniden deneyin. İki kez oluşturulmayacak.',
+    discardWarning:
+      'Yan etkiler çoktan gerçekleşmiş olabilir. Bırakmak onları geri almaz. Başka bir bilgisayardaki bir ajan için Bırak, o bilgisayar turun durduğunu ya da hiç başlamadığını onaylayana kadar bekler.',
+    driverUnavailable:
+      'Bu grup sohbeti kullanılamıyor. Onu barındıran makinedeki Hermes’i güncelleyin ya da o makineye yeniden bağlanın.',
+    groupDriverStopped:
+      'Grup sohbetleri şu anda burada açılamıyor: grup sohbetleri bu bağlantının makinesinde çalışmıyor. O makinedeki Hermes’i yeniden başlatın ya da güncelleyin, sonra yeniden deneyin. Hiçbir şey kaybolmaz: önceki iletiler oldukları yerde kalır.',
+    groupsUnreachable:
+      'Bu grup sohbetini açmak için bu bağlantının makinesine ulaşılamadı. Hermes’in orada çalıştığından ve bağlı olduğunuzdan emin olun, sonra yeniden deneyin. Hiçbir şey kaybolmaz: önceki iletiler oldukları yerde kalır.',
+    legacyRoom:
+      'Masaüstü uygulaması bu grup sohbetini kendisi çalıştırdı, bu yüzden bu makinede süremez. Aynı ajanlarla yeni bir grup başlatın: Masaüstü uygulaması kapalıyken bile çalışmaya devam eder. Önceki iletiler ona kopyalanmaz.',
+    legacyRoomBlocked:
+      'Masaüstü uygulaması bu grup sohbetini kendisi çalıştırdı, bu yüzden bu makinede süremez; ayrıca bu ajanlar oldukları hâliyle bu makinede barındırılan bir grup sohbeti kuramaz (nedeni aşağıda). Yeni bir grup sohbeti başlatın ve ajanlarını seçin. Önceki iletiler ona kopyalanmaz.',
+    legacyRoomElsewhere:
+      'Bu grup sohbeti burada süremez: başka bilgisayarlardaki ajanları var ve bu makinede barındırılan bir grup sohbeti yalnızca tek bağlantıdan ajanlara yer ayırır. O ajanların çalıştığı bağlantıya geçip orada bir grup başlatın ya da bu bağlantıdan ajanlarla yeni bir grup sohbeti başlatın. Önceki iletiler yeni gruba kopyalanmaz.',
+    otherConnections: 'Başka bağlantılardaki ajanlar: {connections}',
+    peerJoinChanged:
+      '{name} bu grup sohbetine katılamıyor: bilgisayarının ajan ayarları grup sohbeti oluşturulduğundan beri değişti. Onu katmak için yeni bir grup sohbeti başlatın.',
+    peerStartWithoutConfirm:
+      'Yeni bir grup sohbeti öbür ajanlarla başlar. Özgün yalnızca hepsi katıldıktan ve her özgün üye Durdur’u ve erişim kaldırmayı onayladıktan sonra biter. Adımlardan biri başarısız olursa iki grup sohbeti de kalır. Önceki iletiler kopyalanmaz. Bu eylemi oluşturduktan sonra yeniden kullanmak başka bir grup sohbeti yapar.',
+    peerStartWithoutRetry: 'Bu ajanlar için yeni grup sohbetinde Yeniden dene’yi kullanın.',
+    peerTargetSetup: '{connection} başka bir bilgisayardaki grup sohbeti için henüz ajan barındıramıyor. {reason}',
+    readTimedOut:
+      'Hermes zamanında yanıt vermedi. Bir ajanın bilgisayarını bekliyor olabilir. Yeniden denemek için Yenile’yi seçin.',
+    reasonAgentBlocked: 'Ajan engellendi',
+    reasonGatewayRestarted: 'Ajanın makinesindeki Hermes yeniden başladı',
+    reasonMemberUnavailable: 'Ajan kullanılamıyor',
+    reasonPrepareFailed: 'Ajanlar başlatılamadı',
+    reasonRuntimeOffline: 'Ajan çevrimdışı',
+    reasonSlotWait: 'Çok fazla ajan çalışıyor',
+    reasonTargetBusy: 'Ajan meşgul',
+    reasonTargetScope: 'Ajan kimlik bilgilerine erişemedi',
+    sendRefused: 'Hermes bu iletiyi reddetti. Düzenleyip yeniden gönderin.',
+    turnNoAnswer: 'ajan zamanında yanıt vermedi'
+  },
+  cron: {
+    botChatTarget: bot => `${bot} sohbeti (ajan yanıtlar)`,
+    detailDescription: 'Bu zamanlamanın neyi çalıştırdığı ve bir sonra ne zaman çalışacağı.',
+    filterHint:
+      'Bu ajan için zamanlamalar var ama hiçbirinin onun etiketi yok. Burada göstermek için bir zamanlamayı “[bot:<ad>] …” diye adlandırın ya da aşağıdaki Zamanlamalarda görün.',
+    instructionNul: 'Zamanlama yönergesi NUL (U+0000) içeremez.',
+    legacyUnsafe: 'Güvenlik için duraklatıldı: yeniden çalıştırmadan önce bu eski zamanlamayı silip yeniden oluşturun.',
+    nameNul: 'Zamanlama adı NUL (U+0000) içeremez.',
+    needsRosterFirst: 'Bu ajanın önce listede görünmesi gerekir.',
+    staleNotice: 'Zamanlamalar yenilenemedi. Elimizdeki son liste gösteriliyor.',
+    untitled: 'Başlıksız zamanlama'
+  },
+  crossGateway: {
+    gatewayPeer: (owner, local = false) =>
+      `${local ? 'Bu cihazda' : owner + ' üzerinde'} çalışır; bu Masaüstü uygulaması kapalıyken bile. Başka bilgisayarlardaki ajanlara yalnızca metin gönderilir.`,
+    ownerCannotSeatPeers: place =>
+      `${place} üzerindeki Hermes henüz başka bilgisayarlardaki ajanlara yer ayıramıyor. Hermes’i orada güncelleyin ve ağ geçidini çalıştırın (hermes gateway run), sonra yeniden deneyin.`,
+    peerGatewayChanged: place =>
+      `${place} artık bu ajanın geldiğinden farklı bir Hermes kurulumu çalıştırıyor. Yeniden bağlayın, sonra yeniden deneyin.`,
+    peerRouteMissing: 'Seçili bir ajanın bilgisayarı bağlı değil. Yeniden bağlayın, sonra yeniden deneyin.',
+    pickBots: max => `2–${max} ajan seçin.`,
+    selectionElsewhere: connection =>
+      `Bu ajanların hepsi ${connection} üzerinde yaşıyor. Bu bağlantıdan bir ajan ekleyin ya da ajanlarının grubunu başlatmak için ${connection}a geçin.`
+  },
+  editor: {
+    cloneFrom: 'Ajandan kopyala',
+    cloneFromOn: target => `Ajandan kopyala (${target} üzerinde)`,
+    createBot: 'Ajan oluştur',
+    created: name => `“${name}” eklendi`,
+    createdOn: (name, target) => `“${name}”, ${target} üzerinde eklendi`,
+    freshProfile: 'Yeni ajan (paketli beceriler)',
+    fullConfigHint: 'Tam yapılandırma daha yeni bir Hermes sürümü gerektirir (Hermes’i güncelleyin, sonra yeniden başlatın).',
+    gatewayDefault: 'makine varsayılanı',
+    inheritLaunch: 'Miras al (başlatma ajanı)',
+    inheritedModel: 'başlatma ajanından miras alındı',
+    mcpHint:
+      'Yapılandırılmış sunucular ana ajandan kopyalanır. Bağlantılardan ya da `hermes mcp add` ile başka bir sunucu ekleyin.',
+    nameFirstHint: 'Önce ajanı adlandırın — bu sekmeyi açtığınızda bir taslak ajan oluşturulur (vazgeçerseniz atılır).',
+    newerGateway: 'Yetenek kataloğu daha yeni bir Hermes sürümü gerektirir (Hermes’i güncelleyin, sonra yeniden başlatın).',
+    noImageModel:
+      'Kullanılabilir görüntü modeli yok. Yeni etkinleştirdiyseniz (ya da Hermes’i güncellediyseniz) Hermes’i yeniden başlatın: Ctrl+K → "Hermes’i yeniden başlat".',
+    remoteHint: target =>
+      `Ajan ${target} üzerinde oluşturulur ve listede Bağlantılar ajanı olarak görünür. Sohbet o makineye yönlenir.`,
+    shareKeys: 'Anahtarları ve hesapları ana ajanla paylaş',
+    shareKeysHint:
+      'Oturumlar ana ajanla paylaşılır kalır (kopyalanmaz), böylece belirteç yenilemeleri birbirini geçersiz kılmaz. Yeni ajan, kendi oturumları olan başka bir ajandan (kopyaladığı ajan ya da yeni ajan için onu oluşturan adlı ajan) başlarsa onun yerine onların bir kopyasını alır. API anahtarları her durumda kopyalanır. Yalıtılmış bir kopya için işaretini kaldırın. Kopyalanamayan abonelik oturumları bunun yerine ana ajandan okunur.',
+    shareKeysOn: target => `Anahtarları ve hesapları ${target} üzerindeki varsayılan ajanla paylaş`
+  },
+  group: {
+    disbandTitle: 'Grup sohbeti silinsin mi?',
+    disbandHint: group => `“${group}” grup sohbetini sil`,
+    disbandLabel: group => `“${group}” grup sohbetini sil`,
+    disbandAction: 'Grup sohbetini sil',
+    disbanding: 'Siliniyor…',
+    disbandDone: 'Grup sohbeti silindi',
+    disbanded: group => `“${group}” grup sohbeti silindi`,
+    disbandDescPrefix: 'Bu, “',
+    disbandDescSuffix: () => '” grubunu ve paylaşılan sohbet geçmişini siler. Ajanlarınız ve bireysel sohbetleri tutulur.',
+    activityBot: 'Bir ajan',
+    activitySlotWait: "başlatılamadı — çok fazla ajan çalışıyor",
+    allHeldStatus: count => (count === 1 ? 'Ajan duraklatıldı' : `Tüm ${count} ajan duraklatıldı`),
+    attachHint: 'Dosya ekle — yanıt veren her ajan onları görür',
+    composerPlaceholder: 'Bir şey söyleyin — bu grup sohbetindeki her ajan iletinizi görür.',
+    createBotFirst: 'Henüz ajan yok — önce bir tane oluşturun.',
+    noSeatableBots: 'Ajanlarınızın hiçbiri henüz buradaki grup sohbetine katılamaz:',
+    cannotJoinHere: 'Bu ajanlar buradaki grup sohbetine katılamaz:',
+    nonePicked: 'Henüz ajan seçilmedi',
+    unseatableHere:
+      'Bu makinedeki Hermes onu grup sohbetlerine oturtmuyor — burada sunulmuyor ya da emekliye ayrılıyor',
+    createDesc: max =>
+      `2–${max} ajan seçin. Yerel üyelikler her ajan üzerinden eşitlenir; başka bilgisayarlardaki ajanlar için üyelik yalnızca bu grup sohbetinde kaydedilir.`,
+    created: (group, count) => `“${group}”, ${count} ajanla oluşturuldu`,
+    deleteDesc: group =>
+      `Bu, “${group}”u ajanlarından kaldırır ve paylaşılan grup sohbeti geçmişini temizler. Ajanlar ve bireysel sohbetleri tutulur.`,
+    dropToRoom: 'Eklemek için bırakın — yanıt veren her ajan onu görür',
+    everyoneMeta: 'Grup sohbetindeki her ajan',
+    holdReleaseHint: 'Duraklatılmış bir ajanı anın ya da bırakmak için @all resume gönderin.',
+    manageDesc: 'Bir ajan birden çok grup sohbetine katılabilir. Üyelikler her makineye eşitlenir.',
+    manageMembersDesc: (max, group) =>
+      `“${group}” için 2–${max} ajan seçin. Grup sohbeti, geçmişi ve üye oturumları oldukları gibi kalır.`,
+    memberCount: count => `${count} ajan`,
+    memberSizeError: max => `Bir grup sohbetine 2 ile ${max} ajan gerekir`,
+    mentionBot: 'Bu grup sohbetindeki ajan',
+    needsYourInput: 'Bu grup sohbetinde bir ajanın girdinize ihtiyacı var',
+    noBots: 'Bu grup sohbetinde ajan yok',
+    noBotsMatch: query => `“${query}” ile eşleşen ajan yok`,
+    noMembersToSend: group =>
+      `${group}ın gönderilecek üyesi yok — bir ajan ekleyin ya da üyeler hâlâ yükleniyorsa grup sohbetini yeniden açın.`,
+    searchToAdd: 'Eklenecek ajanları ara',
+    searchToAddPlaceholder: 'Eklenecek ajanları ara…',
+    sendRouteRequired: 'Bu grup sohbetine gönderim, bağlantısını, ajanını ve grup sohbeti kimliğini gerektirir',
+    slashCommandsUnsupported:
+      'Eğik çizgi komutları grup sohbetlerinde desteklenmiyor. Onları kullanmak için tekil bir ajan sohbeti açın.'
+  },
+  roster: {
+    allGateways: 'Tüm makineler',
+    allHidden: 'Tüm ajanlar gizli',
+    botsAndGroups: 'Ajanlar ve grup sohbetleri',
+    botsOnly: 'Yalnızca ajanlar',
+    currentGateway: 'Geçerli makine',
+    emptyDesc: 'İlk ajanınızı oluşturun.',
+    emptyTitle: 'Henüz ajan yok',
+    gatewayRemoved: 'Makine kaldırıldı',
+    newBotOrGroup: 'Yeni ajan ya da grup sohbeti',
+    noHiddenMatch: 'Bu filtrelerle eşleşen gizli ajan yok.',
+    noMatchFilters: 'Bu filtrelerle eşleşen ajan ya da grup sohbeti yok.',
+    noMatchFiltersOn: gateway => `${gateway} üzerinde bu filtrelerle eşleşen ajan ya da grup sohbeti yok`,
+    noMatchQuery: query => `“${query}” ile eşleşen ajan ya da grup sohbeti yok`,
+    noMatchQueryOn: (query, gateway) => `${gateway} üzerinde “${query}” ile eşleşen ajan ya da grup sohbeti yok`,
+    rosterUnavailable: reason =>
+      `Liste kullanılamıyor: ${reason}. Hermes sürümünüz profiles.list desteğinden önceyse Hermes’i güncelleyin ve yeniden başlatın.`,
+    search: 'Ajanları ve grup sohbetlerini ara',
+    searchPlaceholder: 'Ajanları ve grup sohbetlerini ara…',
+    showHidden: 'Gizli ajanları göster',
+    title: 'Ajanlar',
+    waitingForGateway:
+      'Makine bağlantısı bekleniyor… (uzak makineler birkaç saniye sürebilir; otomatik yeniden denenir)'
+  },
+  screen: {
+    holderAgent: 'Ajan',
+    agentControls: 'Ajan denetliyor',
+    autoOpenMenu: 'Ekranı otomatik aç',
+    imageSwitchBody: (current, target) =>
+      `Korumalı alanınız hâlâ masaüstü olmayan ${current} çalıştırıyor. ${target}a geçmek, ajan terminalini bir sonraki kullanışında kapsayıcıyı yeniden oluşturur: /root ve /workspace içindeki dosyalar bu makinede kalır, kapsayıcıya kurulan paketler istendiğinde yeniden kurulur.`,
+    installHint: 'Makinede, Hermes’in çalıştığı kullanıcı olarak çalışır; sudo bir kez, Hermes üzerinden istenir.',
+    managedNotIncludedBody:
+      'Hermes Cloud, 8 GB ya da daha çok belleği olan ajanlarda Ekranı içerir. Daha küçük bir ajana kurulamaz.',
+    managedNotIncludedTitle: 'Ekran bu ajanda yok',
+    needsHttps:
+      'Ajan ekranları güvenli bağlantı gerektirir. Bunu görmek için Web uygulamasını HTTPS üzerinden ya da 127.0.0.1’e SSH tüneliyle açın.',
+    noPackageManager: 'Makinede desteklenen paket yöneticisi (apt, dnf, pacman) bulunamadı.',
+    notInstalledBody: 'Makinenin bu ajana ekran vermesi için TigerVNC ve Xfce çekirdeği gerekir. Makinede çalıştırın:',
+    openNeedsUpdate: 'Ajan ekranlarını açmak için Hermes Desktop’ı güncelleyin.',
+    portalUnavailable: 'Ekranı kullanmak için ajanın Hermes’ini güncelleyin',
+    portalWatching: 'Canlı · ajan denetliyor',
+    stoppedBody: 'Ne yaptığını izlemek ve gerektiğinde devralmak için bu ajanın masaüstünü başlatın.',
+    unsupportedBody: 'Ajan ekranları Linux makinelerinde çalışır. Bu ajan makinenin kendi ekranını kullanır.',
+    unsupportedTitle: 'Bu ana bilgisayarda ajan ekranı yok'
+  },
+  sections: {
+    deleted: (name, count) =>
+      count === 0
+        ? `“${name}” silindi`
+        : `“${name}” silindi — ${count} ajan Atanmadı bölümüne taşındı`,
+    emptyHint: 'Ajanları buraya sürükleyin',
+    headingTip: 'Ajanları buraya bırakın · yeniden adlandırmak için çift tıklayın'
+  }
+}
+
 export const BOTS_REDESIGN_WORDING: PluginLocaleBundles = {
   en,
   ja,
@@ -1809,5 +2049,6 @@ export const BOTS_REDESIGN_WORDING: PluginLocaleBundles = {
   ru,
   fr,
   de,
-  es
+  es,
+  tr
 }

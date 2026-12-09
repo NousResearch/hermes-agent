@@ -11,6 +11,8 @@ import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 
+import { catalogDescription } from '../capabilities/connectors/connector-row-card'
+
 import { PlatformAvatar } from './platform-icon'
 import { CatalogInfoBadge } from './portal-list'
 
@@ -262,10 +264,10 @@ export function CatalogPlatformDetail({
             <BadgePill badge={row.badge} />
             <span className={CAPTION}>{c.notInstalled}</span>
           </div>
-          <p className={cn('mt-1', CAPTION)}>{row.summary}</p>
+          <p className={cn('mt-1', CAPTION)}>{catalogDescription(row.summary)}</p>
           {row.disclosure && (
             <p className={cn('mt-1', CAPTION)}>
-              <span className="font-medium">{c.disclosure}</span> {row.disclosure}
+              <span className="font-medium">{c.disclosure}</span> {catalogDescription(row.disclosure)}
             </p>
           )}
         </div>

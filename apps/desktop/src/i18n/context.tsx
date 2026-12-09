@@ -126,6 +126,14 @@ export function I18nProvider({
     localeRef.current = locale
     setRuntimeI18nLocale(locale)
     applyDocumentLocale(locale, isRtlLocale(locale))
+
+    // Mirror the display language into the machine-level shared preferences so the
+    // Electron main process (native dialogs, boot messages) can follow it.
+    try {
+      localStorage.setItem('hermes.desktop.language', locale)
+    } catch {
+      // Storage unavailable (private mode, quota): the main process stays on English.
+    }
   }, [locale, registryVersion])
 
   // A saved `display.language` the app could not render at read time (`pl`

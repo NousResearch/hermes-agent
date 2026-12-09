@@ -50,6 +50,7 @@ import {
 } from '@/store/sidebar-messaging'
 import { $gatewayRestarting, runGatewayRestart, watchGatewayRestartOutcome } from '@/store/system-actions'
 
+import { catalogDescription } from '../capabilities/connectors/connector-row-card'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { DetailColumn, ListColumn, MasterDetail } from '../master-detail'
@@ -1254,7 +1255,7 @@ function PlatformDetail({
             )}
           </div>
           <p className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-            {platform.description}
+            {catalogDescription(platform.description)}
           </p>
           <PlatformHint platform={platform} />
         </div>

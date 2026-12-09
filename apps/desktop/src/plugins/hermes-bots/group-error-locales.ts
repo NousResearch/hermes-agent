@@ -20,6 +20,15 @@ export const GROUP_CHAT_ERRORS = {
     attachmentFallback: "attachment",
     pastedImage: "pasted image"
   },
+  'tr': {
+    sendRouteRequired: "Bu grup sohbetine gönderim, bağlantısını, profilini ve grup sohbeti kimliğini gerektirir",
+    savedMessagesUnreadable: "Kaydedilmiş grup sohbeti iletileri okunamadı",
+    savedMessageUnreadable: "Kaydedilmiş bir grup sohbeti iletisi okunamadı",
+    sendNeedsUpdate: "Bu grup sohbetine gönderim güncellenmiş bir Masaüstü uygulaması gerektirir; Hermes Desktop’ı yeniden başlatın",
+    attachmentTooLarge: name => `${name}: çok büyük (en çok 15 MB).`,
+    attachmentFallback: "ek",
+    pastedImage: "yapıştırılan görüntü"
+  },
   'ja': {
     sendRouteRequired: "このグループチャットへの送信には接続、プロファイル、グループチャットIDが必要です",
     savedMessagesUnreadable: "保存されたグループチャットのメッセージを読み込めませんでした",

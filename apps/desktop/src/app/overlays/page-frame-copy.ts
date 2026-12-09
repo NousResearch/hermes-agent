@@ -83,8 +83,17 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
   }
 }
 
+const tr: PageFrameCopy = {
+  agentsDescription:
+    'Bu cihazda ve bağladığınız makinelerde tüm ajanlar. Ayarlarını görmek ve değiştirmek için birini açın.',
+  libraryDescription: 'Ajanlarınızın ürettiği veya kaydettiği görüntüler, dosyalar ve bağlantılar; hepsi bir arada.',
+  messagingDescription: 'Ajanlarınıza zaten kullandığınız sohbet uygulamalarından erişin ve kimin onlarla konuşabileceğini seçin.',
+  schedulesDescription: 'Ajanlarınızın zamanlamayla çalıştırdığı görevler. Bir rutinin ne yaptığını ajanının ayarlarından değiştirin.',
+  webhooksTitle: 'Web kancaları'
+}
+
 export function usePageFrameCopy(): PageFrameCopy {
   const { locale } = useI18n()
 
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }

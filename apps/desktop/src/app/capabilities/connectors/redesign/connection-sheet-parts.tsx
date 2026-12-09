@@ -27,6 +27,7 @@ import { readableError } from '@/store/notifications'
 import { StatusLabel } from '../../../redesign/status-label'
 import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
+import { catalogDescription } from '../connector-row-card'
 import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
 import { accountName, type ConnectorPolicyView, connectorToolRows, memberRevision } from '../data/join'
@@ -261,7 +262,7 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
             </SheetTitle>
             {connected ? <StatusLabel tone="ok">{copy.sheet.connected}</StatusLabel> : null}
           </div>
-          {card.description ? <p className="conn-sheet-subtitle">{card.description}</p> : null}
+          {card.description ? <p className="conn-sheet-subtitle">{catalogDescription(card.description)}</p> : null}
         </div>
       </div>
     </header>

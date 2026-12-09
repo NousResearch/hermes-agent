@@ -186,8 +186,25 @@ const ar: ChatItemsCopy = {
 
 const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
+const tr: ChatItemsCopy = {
+  pane: 'Öğeler',
+  tabs: { all: 'Tümü', artifacts: 'Kütüphane', files: 'Dosyalar', web: 'Web' },
+  tabsLabel: 'Sohbet öğeleri',
+  seeAll: section => `Tümünü gör (${section})`,
+  seeAllShort: 'Tümünü gör',
+  artifactsIntro: 'Bu sohbette oluşturulan sayfalar, grafikler ve uzun kodlar. Aynı parçanın yeni sürümü tek kartta kalır.',
+  madeForYou: 'Sizin için üretildi',
+  allItems: 'Tüm öğeler',
+  itemsButton: count => `${count} öğe`,
+  emptyTitle: 'Henüz burada hiçbir şey yok',
+  emptyDescription: 'Ajanın bu sohbette ürettiği veya bulduğu sayfalar, dosyalar ve bağlantılar burada görünür.',
+  noChat: 'Ne ürettiğini görmek için bir sohbet açın.',
+  version: version => `v${version}`,
+  close: 'Kapat'
+}
+
 export function chatItemsCopy(locale: string): ChatItemsCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useChatItemsCopy(): ChatItemsCopy {

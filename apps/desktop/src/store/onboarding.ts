@@ -16,6 +16,7 @@ import {
   validateProviderCredential
 } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { getRuntimeI18nLocale, isTurkishUiLocale } from '@/i18n/runtime'
 import { writeClipboardText } from '@/lib/clipboard'
 import { restOfLongPollGap } from '@/lib/long-poll'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
@@ -351,22 +352,31 @@ const DESKTOP_LOCAL_RUNTIME_DOWN =
 
 function keepConfiguredWithLocalRuntimeDown(reason: string) {
   const pane = $localModelsEnabled.get()
+  // The readiness check can fire before the language pack promotes the runtime locale;
+  // the requested language is already known then, so consult it too.
+  const turkish = isTurkishUiLocale()
 
   writeCachedConfigured(true)
   patch({ configured: true, reason })
   notify({
     action: pane
-      ? { label: 'Open Local models', onClick: () => requestRoute(LOCAL_MODELS_ROUTE) }
-      : { label: 'Choose another model', onClick: () => setModelPickerOpen(true) },
+      ? { label: turkish ? 'Yerel modelleri aç' : 'Open Local models', onClick: () => requestRoute(LOCAL_MODELS_ROUTE) }
+      : { label: turkish ? 'Başka bir model seçin' : 'Choose another model', onClick: () => setModelPickerOpen(true) },
     id: LOCAL_RUNTIME_NOTICE_ID,
     kind: 'warning',
-    message: pane ? DESKTOP_LOCAL_RUNTIME_DOWN : WEBAPP_LOCAL_RUNTIME_DOWN,
-    title: 'Local model unavailable'
+    message: pane
+      ? turkish
+        ? 'Yerel model sunucusu hizmet vermiyor. Hâlâ başlıyor olabilir ya da kapatılmış olabilir: Ayarlar → Sağlayıcılar → Yerel modeller’e bakın ya da başka bir model seçin.'
+        : DESKTOP_LOCAL_RUNTIME_DOWN
+      : turkish
+        ? 'Yerel model sunucusu hizmet vermiyor. Onu Hermes masaüstü uygulamasından ya da bir uçbirimde `hermes model` ile başlatın ya da başka bir model seçin.'
+        : WEBAPP_LOCAL_RUNTIME_DOWN,
+    title: turkish ? 'Yerel model kullanılamıyor' : 'Local model unavailable'
   })
 }
 
 function notifyReady(provider: string) {
-  notify({ kind: 'success', title: 'Hermes is ready', message: `${provider} connected.` })
+  notify({ kind: 'success', title: getRuntimeI18nLocale() === 'tr' ? 'Hermes hazır' : 'Hermes is ready', message: getRuntimeI18nLocale() === 'tr' ? `${provider} bağlandı.` : `${provider} connected.` })
 }
 
 // Human-friendly labels for tools auto-routed through the Nous Tool Gateway,
@@ -588,7 +598,7 @@ async function completeWithModelConfirm(
         return
       }
 
-      onFail(error instanceof Error ? error.message : 'Hermes could not save the selected model.')
+      onFail(error instanceof Error ? error.message : (getRuntimeI18nLocale() === 'tr' ? 'Hermes seçili modeli kaydedemedi.' : 'Hermes could not save the selected model.'))
 
       return
     }
@@ -954,9 +964,11 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
       notify({
         id: 'runtime-not-ready',
         kind: 'info',
-        title: 'Runtime not ready',
+        title: getRuntimeI18nLocale() === 'tr' ? 'Çalışma zamanı hazır değil' : 'Runtime not ready',
         message:
-          'Hermes Desktop could not verify the running backend on startup. Some features may be unavailable until the gateway is reachable.'
+          getRuntimeI18nLocale() === 'tr'
+            ? 'Hermes Masaüstü, başlangıçta çalışan arka ucunu doğrulayamadı. Ağ geçidine ulaşılana kadar bazı özellikler kullanılamayabilir.'
+            : 'Hermes Desktop could not verify the running backend on startup. Some features may be unavailable until the gateway is reachable.'
       })
     }
 
@@ -1391,7 +1403,7 @@ export async function saveOnboardingApiKey(
 
     return { ok: true }
   } catch (error) {
-    notifyError(error, `Could not save ${label}`)
+    notifyError(error, getRuntimeI18nLocale() === 'tr' ? `${label} kaydedilemedi` : `Could not save ${label}`)
 
     return { ok: false, message: errMessage(error) }
   }
@@ -1439,7 +1451,7 @@ export async function saveOnboardingLocalEndpoint(
   const manualModel = modelName?.trim() ?? ''
 
   if (!url) {
-    return { ok: false, message: 'Enter the endpoint URL first.' }
+    return { ok: false, message: getRuntimeI18nLocale() === 'tr' ? 'Önce uç nokta adresini girin.' : 'Enter the endpoint URL first.' }
   }
 
   // Probe connectivity + discover the served models. Any HTTP response proves
@@ -1459,17 +1471,26 @@ export async function saveOnboardingLocalEndpoint(
     }
 
     if (!probe.ok && probe.reachable) {
-      return { ok: false, message: probe.message || 'Could not reach that endpoint.' }
+      return {
+        ok: false,
+        message: probe.message || (getRuntimeI18nLocale() === 'tr' ? 'O uç noktaya ulaşılamadı.' : 'Could not reach that endpoint.')
+      }
     }
 
     if (!probe.reachable) {
-      return { ok: false, message: probe.message || `Could not reach ${url}.` }
+      return {
+        ok: false,
+        message: probe.message || (getRuntimeI18nLocale() === 'tr' ? `${url} adresine ulaşılamadı.` : `Could not reach ${url}.`)
+      }
     }
 
     model = (probe.models?.[0] ?? '').trim()
     resolvedUrl = probe.resolved_base_url?.trim() || url
   } catch {
-    return { ok: false, message: `Could not reach ${url}.` }
+    return {
+      ok: false,
+      message: getRuntimeI18nLocale() === 'tr' ? `${url} adresine ulaşılamadı.` : `Could not reach ${url}.`
+    }
   }
 
   // Prefer the user-supplied model name when present; fall back to discovery.
@@ -1523,7 +1544,7 @@ export async function saveOnboardingLocalEndpoint(
 
     return { ok: true }
   } catch (error) {
-    notifyError(error, 'Could not save local endpoint')
+    notifyError(error, getRuntimeI18nLocale() === 'tr' ? 'Yerel uç nokta kaydedilemedi' : 'Could not save local endpoint')
 
     return { ok: false, message: errMessage(error) }
   }
@@ -1578,7 +1599,7 @@ export async function setOnboardingModel(model: string, providerSlug: string, la
       return
     }
 
-    notifyError(error, 'Could not change model')
+    notifyError(error, getRuntimeI18nLocale() === 'tr' ? 'Model değiştirilemedi' : 'Could not change model')
     const current = $desktopOnboarding.get().flow
 
     if (current.status === 'confirming_model') {
@@ -1617,7 +1638,7 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
 
       notifyGatewayTools(res.gateway_tools)
     } catch (error) {
-      notifyError(error, 'Could not save the selected model.')
+      notifyError(error, getRuntimeI18nLocale() === 'tr' ? 'Seçili model kaydedilemedi.' : 'Could not save the selected model.')
     }
   }
 

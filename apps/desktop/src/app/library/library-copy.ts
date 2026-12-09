@@ -412,8 +412,47 @@ const ar: LibraryCopy = {
 
 const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
+const tr: LibraryCopy = {
+  summary: (items, time) => `${items} öğe${time ? ` · ${time} güncellendi` : ''}`,
+  tabs: { all: 'Tümü', image: 'Görüntüler', file: 'Dosyalar', link: 'Bağlantılar' },
+  search: { all: 'Kütüphanede ara', image: 'Görüntü ara', file: 'Dosya ara', link: 'Bağlantı ara' },
+  refresh: 'Yenile',
+  refreshing: 'Yenileniyor',
+  viewAll: 'Tümünü gör',
+  columns: { name: 'Ad', location: 'Konum', path: 'Yol', url: 'URL', chat: 'Sohbet' },
+  range: (start, end, total, tab) =>
+    `Toplam ${total} ${{ all: 'öğe', image: 'görüntü', file: 'dosya', link: 'bağlantı' }[tab]} içinden ${start}–${end}`,
+  pages: 'Sayfalar',
+  page: page => `Sayfa ${page}`,
+  previousPage: 'Önceki sayfa',
+  nextPage: 'Sonraki sayfa',
+  position: (index, total) => `${total} içinden ${index}`,
+  previousImage: 'Önceki görüntü',
+  nextImage: 'Sonraki görüntü',
+  meta: { chat: 'Sohbet', created: 'Oluşturuldu', path: 'Yol' },
+  copyPath: 'Yolu kopyala',
+  download: 'İndir',
+  openChat: 'Sohbeti aç',
+  close: 'Kapat',
+  zoomIn: 'Yakınlaştır',
+  zoomOut: 'Uzaklaştır',
+  fit: 'Sığdır',
+  enlarge: 'Tam boyutta aç',
+  imageSource: (type, chat, when) => `${type} · “${chat}” sohbetinden · ${when}`,
+  thumbnails: 'Görüntüler',
+  emptyTitle: 'Henüz burada hiçbir şey yok',
+  emptyDescription: 'Son sohbetlerinizdeki görüntüler, dosyalar ve bağlantılar burada görünür.',
+  noMatchesTitle: 'Eşleşme yok',
+  noMatchesDescription: query => `“${query}” ile burada hiçbir şey eşleşmiyor.`,
+  errorTitle: 'Kütüphane yüklenemedi',
+  errorDescription: 'Sohbetleriniz denetlenemedi. Daha önce bulunanlar hâlâ burada.',
+  retry: 'Yeniden dene',
+  loading: 'Kütüphane yükleniyor',
+  imageUnavailable: 'Görüntü kullanılamıyor'
+}
+
 export function libraryCopy(locale: string): LibraryCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useLibraryCopy(): LibraryCopy {

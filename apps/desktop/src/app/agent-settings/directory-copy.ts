@@ -121,7 +121,20 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   }
 }
 
-export const agentDirectoryCopy = (locale: string) => (isBundledLocale(locale) ? COPY[locale] : COPY.en)
+const tr: AgentDirectoryCopy = {
+  addSection: 'Bölüm ekle',
+  importAgent: 'Dosyadan ajan içe aktar…',
+  createAgent: 'Ajan oluştur',
+  sectionDialog: {
+    title: 'Bölüm ekle',
+    name: 'Bölüm adı',
+    create: 'Bölüm oluştur',
+    helper:
+      'Ajanları Müşteriler gibi bir başlık altında düzenleyin. Oluşturduktan sonra bir ajanı buraya taşımak için ajanın menüsünü kullanın.'
+  }
+}
+
+export const agentDirectoryCopy = (locale: string) => (locale === 'tr' ? tr : isBundledLocale(locale) ? COPY[locale] : COPY.en)
 
 export function useAgentDirectoryCopy() {
   const { locale } = useI18n()

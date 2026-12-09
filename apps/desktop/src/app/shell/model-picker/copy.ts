@@ -1,4 +1,4 @@
-export type ModelPickerLocale = 'ar' | 'de' | 'en' | 'es' | 'fr' | 'ja' | 'ko' | 'pt' | 'ru' | 'zh-CN' | 'zh-TW'
+export type ModelPickerLocale = 'ar' | 'de' | 'en' | 'es' | 'fr' | 'ja' | 'ko' | 'pt' | 'ru' | 'tr' | 'zh-CN' | 'zh-TW'
 
 export interface ModelPickerCopy {
   allProviders: string
@@ -57,6 +57,34 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     taskFilterSort: 'Task filter: sorted by {sort}',
     taskRankingsBody: 'Sorted by benchmark scores. Results may vary by task.',
     viewBench: 'View Hermes Bench'
+  },
+  tr: {
+    aboutTaskRankings: 'İş sıralamaları hakkında',
+    allProviders: 'Tüm sağlayıcılar',
+    alphabetical: 'Alfabetik sıra',
+    bestFor: 'En uygun olduğu işler',
+    codingTasks: 'Kodlama işleri',
+    compactProviders: 'Sağlayıcılar',
+    compactSearchPlaceholder: 'Ara',
+    effortForModel: 'Çaba · {model}',
+    everydayTasks: 'Günlük işler',
+    favoritesOnly: 'Yalnızca favoriler',
+    filter: 'Filtre',
+    filterMenuLabel: 'Modelleri filtrele',
+    filterResults: 'Sonuçları filtrele',
+    mostRecentlyUsed: 'En son kullanılanlar',
+    opensInNewTab: ' (yeni sekmede açılır)',
+    providerFilterActive: 'Sağlayıcı filtresi: {provider}',
+    providerFilterAll: 'Sağlayıcı filtresi: tüm sağlayıcılar',
+    providerMenuLabel: 'Bir sağlayıcı seçin',
+    show: 'Göster',
+    sortBy: 'Sıralama ölçütü',
+    taskFilterFavorites: 'İş filtresi: yalnızca favoriler',
+    taskFilterFavoritesAndSort: 'İş filtresi: yalnızca favoriler, {sort} ile sıralı',
+    taskFilterNone: 'İş filtresi: yok',
+    taskFilterSort: 'İş filtresi: {sort} ile sıralı',
+    taskRankingsBody: 'Ölçüm puanlarına göre sıralanır. Sonuçlar işe göre değişebilir.',
+    viewBench: 'Hermes Bench’i görüntüle'
   },
   ar: {
     aboutTaskRankings: 'حول ترتيب المهام',
@@ -342,6 +370,7 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
 
 const aliases: Record<string, ModelPickerLocale> = {
   ar: 'ar',
+  tr: 'tr',
   'ar-ae': 'ar',
   'ar-eg': 'ar',
   'ar-sa': 'ar',

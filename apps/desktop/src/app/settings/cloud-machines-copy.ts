@@ -917,8 +917,97 @@ const ar: CloudMachinesCopy = {
 
 const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
+const tr: CloudMachinesCopy = {
+  title: 'Hermes Cloud',
+  desc: 'Nous hesabınızın Hermes Cloud’da çalıştırdığı makineler. Hazır olur olmaz ajanlarıyla birlikte buraya kaydedilir.',
+  editorSignedIn: 'Hermes Cloud makineleriniz otomatik kaydedilir ve bu sayfada Hermes Cloud altında listelenir.',
+  accountProvider: 'Bu Hermes’in kendi Nous oturumu',
+  accountMenu: team => `Hesap seçenekleri: ${team}`,
+  refresh: 'Yenile',
+  refreshFailed: 'Hermes Cloud makineleri yenilenemedi',
+  providerSignOutHint: 'Bu, Hermes’in modeller için kullandığı hesaptır. Model ayarlarından oturumunu kapatın.',
+  loading: 'Hermes Cloud makineleri yükleniyor',
+  loadFailed: 'Hermes Cloud hesaplarınız okunamadı.',
+  tooOld: 'Bu Hermes, Cloud makinelerinizi listelemek için çok eski. Görmek için güncelleyin.',
+  noGateway: 'Hermes Cloud’un bu bilgisayarın Hermes’ine ihtiyacı var ve yanıt vermedi.',
+  retry: 'Yeniden dene',
+  noMachines: 'Bu ekipte henüz makine yok.',
+  listStale: error => `Yenilenemedi (${error}). Son liste gösteriliyor.`,
+  status: { running: 'Çalışıyor', sleeping: 'Uyuyor', starting: 'Başlıyor', stopped: 'Durduruldu', error: 'Hata' },
+  health: { degraded: 'Bozuk', unhealthy: 'Sağlıksız' },
+  saved: 'Kaydedildi',
+  missing: 'Artık bu ekipte değil',
+  start: 'Başlat',
+  startFailed: 'Makine başlatılamadı',
+  disconnect: 'Bağlantıyı kes',
+  disconnected: 'Bağlantı kesildi',
+  disconnectFailed: 'Makinenin bağlantısı kesilemedi',
+  disconnectConfirmTitle: 'Makinenin bağlantısı kesilsin mi',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `“${label}” bu uygulamadan bağlantısı kesilecek ve bu pencere Bu cihaz’a dönecek. Hermes onu otomatik geri eklemez; istediğiniz zaman buradan yeniden bağlanabilirsiniz. Nous hesabınız oturum açık kalır.`
+      : `“${label}” bu uygulamadan bağlantısı kesilecek. Hermes onu otomatik geri eklemez; istediğiniz zaman buradan yeniden bağlanabilirsiniz. Nous hesabınız oturum açık kalır.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `“${label}” bu uygulamadan kaldırılacak ve bu pencere Bu cihaz’a dönecek. Nous hesabınız oturum açık kalır.`
+      : `“${label}” bu uygulamadan kaldırılacak. Nous hesabınız oturum açık kalır.`,
+  reconnect: 'Yeniden bağlan',
+  reconnectFailed: 'Makine yeniden bağlanamadı',
+  signInAgain: 'Yeniden oturum aç',
+  scopeRequiredHint:
+    'Bu oturum Hermes Cloud erişiminden önce açıldı. Bu hesaptan makine açmak için Nous’a yeniden oturum açın (Sağlayıcılar ayarları veya `hermes auth add nous`).',
+  signInNous: 'Nous’a oturum aç',
+  waking: label => `${label} uyandırılıyor… bu bir dakikaya kadar sürebilir.`,
+  rowTeam: team => `Hermes Cloud · ${team}`,
+  removeAutoDesc: (label, team) =>
+    `“${label}” bu uygulamadan bağlantısı kesilecek ve Hermes, ${team} makinelerini listelerken onu otomatik geri eklemez. İstediğiniz zaman Hermes Cloud’dan yeniden bağlanabilirsiniz.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `“${label}” bu uygulamadan kaldırıldı ama Hermes, ${team} makinelerini bir sonraki listelemesinde onu geri ekler.`,
+  page: {
+    savedTitle: 'Kaydedilmiş Cloud makineleri',
+    savedDesc: 'Elinizle kaydettiğiniz makineler. Varsayılanınızı değiştirmeden birini kullanın.',
+    useMachine: 'Makineyi kullan',
+    active: 'Bu pencerede etkin',
+    thisDevice: 'Bu cihaz',
+    thisDeviceDesc: 'Şu anda kullandığınız makine. Bağlantı olarak kaydedilmez.',
+    signInDesc:
+      'Hermes’te Nous’a oturum açın (Sağlayıcılar ayarları veya `hermes auth add nous`) ve o hesaptaki her makine burada görünür.'
+  },
+  errors: {
+    account_deletion_pending:
+      'Nous hesabınız silinmek üzere zamanlandı. Makine başlatmak için Nous Portal’da geri yükleyin.',
+    agent_manage_forbidden: 'Bu makineyi görebilirsiniz ama başlatamazsınız. Sahibine veya bir ekip yöneticisine sorun.',
+    agent_not_found: 'Bu makine artık bu ekipte değil. Listeyi yenileyin.',
+    busy: 'Bu makine başka bir değişiklikle meşgul. Birkaç saniye sonra yeniden deneyin.',
+    forbidden: 'Hesabınız bu ekipte Hermes Cloud makinelerini yönetemez. Erişim için bir ekip yöneticisine sorun.',
+    insufficient_balance: min =>
+      min === null
+        ? 'Bakiyeniz bir makine başlatmak için çok düşük. Nous Portal’da kredi ekleyin, sonra yeniden deneyin.'
+        : `Bir makine başlatmak için en az ${usd('tr', min)} bakiye gerekir. Nous Portal’da kredi ekleyin, sonra yeniden deneyin.`,
+    insufficient_scope:
+      'Bu oturum makine başlatamaz. Nous’a yeniden oturum açın (Sağlayıcılar ayarları veya `hermes auth add nous`), sonra yeniden deneyin.',
+    internal_error: 'Hermes Cloud bir hatayla karşılaştı. Yeniden deneyin.',
+    invalid_agent_id: 'Hermes Cloud bu makineyi tanımıyor. Listeyi yenileyin.',
+    migration_in_progress: 'Bu makine taşınıyor. Birkaç dakika sonra yeniden deneyin.',
+    not_connectable: 'Bu makine henüz bağlanmaya hazır değil. Başlaması bitince listeyi yenileyin.',
+    not_startable: 'Bu makine geçerli durumunda başlatılamaz. Nerede olduğunu görmek için listeyi yenileyin.',
+    org_access_denied: 'Artık bu ekibe erişiminiz yok. İçinde hesabınız olan bir ekiple Nous’a yeniden oturum açın.',
+    org_not_found: 'Bu ekip artık Hermes Cloud’da yok.',
+    org_selection_required: 'Bu oturum tek bir ekibe sabitlenmedi. Nous’a yeniden oturum açın ve bir ekip seçin.',
+    owner_left_team: 'Bu makinenin sahibi ekipten ayrıldı, bu yüzden başlatılamaz. Bir ekip yöneticisine sorun.',
+    portal_error: 'Nous Portal bu makineyi başlatırken bir hatayla karşılaştı. Yeniden deneyin.',
+    portal_signin_required:
+      'Nous oturumunuzun süresi doldu. Yeniden oturum açın (Sağlayıcılar ayarları veya `hermes auth add nous`).',
+    portal_unreachable: 'Nous Portal’a ulaşılamadı. Bağlantınızı denetleyin, sonra yeniden deneyin.',
+    rate_limited: 'Hermes Cloud’a çok fazla istek. Bir süre bekleyin, sonra yeniden deneyin.',
+    temporarily_unavailable: 'Hermes Cloud geçici olarak kullanılamıyor. Birazdan yeniden deneyin.',
+    unknown: 'Bir şeyler ters gitti. Yeniden deneyin.',
+    unknown_account: 'Bu makine, Hermes’in artık oturum açmadığı bir Nous hesabına ait. Listeyi yenileyin.'
+  }
+}
+
 export function cloudMachinesCopy(locale: string): CloudMachinesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useCloudMachinesCopy(): CloudMachinesCopy {

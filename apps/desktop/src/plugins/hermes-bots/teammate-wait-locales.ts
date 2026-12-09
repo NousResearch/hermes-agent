@@ -146,4 +146,35 @@ const zhHant: TeammateWaitMessages = {
   stale: '無法重新整理——顯示的是上次已知的狀態。'
 }
 
-export const TEAMMATE_WAIT_LOCALES = { en, ja, zh, 'zh-hant': zhHant }
+const tr: TeammateWaitMessages = {
+  title: 'Takım arkadaşları bekleniyor',
+  queued: 'Sırada',
+  claimed: 'Üstlenildi',
+  working: 'Üzerinde çalışıyor',
+  waitingClarify: 'Sizi bekliyor — sorusunu yanıtlayın',
+  waitingApproval: 'Sizi bekliyor — onaylayın ya da reddedin',
+  failed: reason => `Başarısız oldu: ${reason}`,
+  reasons: {
+    provider_auth_or_access: 'model sağlayıcısı anahtarı reddetti',
+    provider_quota_limit: 'sağlayıcısının kredisi bitti',
+    provider_rate_limit: 'sağlayıcısı hız sınırlıyor',
+    provider_server_error: 'sağlayıcısına ulaşılamıyor',
+    missing_config: 'kurulu modeli yok',
+    model_unavailable: 'modeli kullanılamıyor',
+    context_overflow: 'bağlamı dolu',
+    runtime_offline: 'çevrimdışı',
+    queued_expired: 'hiç üstlenmedi',
+    delivery_timeout: 'zaman aşımı',
+    agent_blocked: 'engellendi',
+    cancelled: 'iptal edildi',
+    unknown: 'bilinmeyen hata'
+  },
+  unknownOutcome: 'Sonuç bilinmiyor',
+  open: 'Aç',
+  dismiss: 'Kapat',
+  neverResent:
+    'Buradaki hiçbir şey yeniden gönderilmez. Bilinmeyen bir sonuç, takım arkadaşının çoktan eyleme geçmiş olabileceği anlamına gelir — yeniden sormadan önce sohbetini açın.',
+  stale: 'Yenilenemedi — son bilinen durum gösteriliyor.'
+}
+
+export const TEAMMATE_WAIT_LOCALES = { en, ja, zh, 'zh-hant': zhHant, tr }

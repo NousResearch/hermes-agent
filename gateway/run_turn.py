@@ -1766,7 +1766,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 with suppress(asyncio.CancelledError):
                     await stream_task
             else:
-                await self._await_stream_task(stream_task)
+                with suppress(Exception):  # a consumer that died must not skip the settle below
+                    await self._await_stream_task(stream_task)
 
         # Abort + bounded wait for streaming TTS: covers paths where normal finalisation was skipped.
         _stts_finally = turn_ctx.streaming_tts_consumer_holder[0]
@@ -1790,8 +1791,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     await task
                 except asyncio.CancelledError:
                     pass
-                except Exception:
-                    # A background task that died of a real error must not abort the cleanup path.
+                except Exception:  # a task that died of a real error must not abort the cleanup path
                     logger.debug("background turn task failed during cleanup", exc_info=True)
 
     async def _run_agent_mark_streamed_delivery(self, response: Any, turn_ctx: TurnContext) -> None:

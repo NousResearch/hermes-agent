@@ -82,7 +82,8 @@ def llama_swap_context(client, server_url: str, model: str) -> Optional[int]:
         running = _json_object(resp).get("running")
         states = {str(e.get("model")): e.get("state") for e in running if isinstance(e, dict) and e.get("model")} \
             if isinstance(running, list) else {}
-        name = model if model in states else (_llama_swap_pin_target(client, server_url, model) or model)
+        # The pin comes first: llama-swap rewrites a pinned name even when a model of that id is loaded.
+        name = _llama_swap_pin_target(client, server_url, model) or model
         model_id = name if name in states else _llama_swap_alias_target(client, server_url, name)
         if not model_id or states.get(model_id) != "ready":
             return None

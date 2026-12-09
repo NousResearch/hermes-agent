@@ -86,6 +86,15 @@ def test_a_pin_to_an_alias_is_resolved(resolver):
     assert resolver(transport) == N_CTX
 
 
+def test_a_pin_wins_over_a_loaded_model_of_the_same_name(resolver):
+    # llama-swap rewrites "main" to the pin target before routing, so asking for /props?model=main would
+    # load "qwen4-35b" on releases that ignore autoload=false, even though a model named "main" is loaded.
+    transport, seen = _server(running=[{"model": "main", "state": "ready"}],
+                              profiles=_profiles("coding", {"main": "qwen4-35b"}))
+    assert resolver(transport) is None
+    assert not any(p.startswith("/props?") for p in seen)
+
+
 @pytest.mark.parametrize(
     "running,profiles",
     [

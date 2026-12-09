@@ -14,6 +14,7 @@ import { useI18n } from '@/i18n'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
+import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile } from '@/store/agent-plugins'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -29,7 +30,7 @@ import { PROFILES_ROUTE } from '../routes'
 import { SettingsOwnerContext, settingsScopeLabel } from '../settings/profile-scope'
 import type { SettingsPageProps } from '../settings/types'
 
-import { agentPageHref, type AgentPageRoute, agentSettingsPage } from './agent-page-route'
+import { agentPageHref, type AgentPageRoute, agentPluginSettingsHref, agentSettingsPage } from './agent-page-route'
 import { AgentCollectionPage } from './collection-page'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
@@ -187,12 +188,9 @@ function AgentSettingsContent({
   const profile = profiles.find(item => item.name === owner.profile)
   const roster = useStore($fleetRoster)
   const route = agentSettingsPage(params)
-  const pageKey =
-    route.kind === 'collection'
-      ? `collection:${route.collection}`
-      : route.kind === 'legacy'
-        ? `legacy:${route.section}`
-        : route.kind
+  const requestedPlugin = requestedPluginKey(route, params)
+  const pluginTitle = useAgentPluginTitle(owner, requestedPlugin)
+  const pageKey = agentPageKey(route, requestedPlugin)
   const pageScroll = useRef<HTMLDivElement | null>(null)
 
   // A subpage is a fresh page: entering Skills/Chats/Instructions from a deep Overview position
@@ -294,26 +292,21 @@ function AgentSettingsContent({
   }
 
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
-  const subpage = subpageLabel(route, copy, sectionLabels, editorCopy)
-  const breadcrumbItems = [
-    { label: t.simplifiedAgents.agents, onClick: () => go(PROFILES_ROUTE) },
-    {
-      label: agentName,
-      onClick: subpage ? () => go(agentPageHref(owner, { kind: 'overview', choice: null })) : undefined
-    },
-    ...(subpage ? [{ label: subpage.label }] : [])
-  ]
+  const subpage = pluginTitle ? { label: pluginTitle } : subpageLabel(route, copy, sectionLabels, editorCopy)
+  const breadcrumbItems = agentBreadcrumbItems({
+    agentName,
+    agentsLabel: t.simplifiedAgents.agents,
+    go,
+    owner,
+    pluginsLabel: copy.plugins,
+    pluginTitle,
+    subpage
+  })
+  const redirectTarget = agentRedirectTarget(owner, route, params)
 
-  // An old link to the Connectors page this agent's settings had.
-  if (isAgentConnectorsLink(params)) {
-    return <Navigate replace to={agentConnectorsHref(owner)} />
+  if (redirectTarget) {
+    return <Navigate replace to={redirectTarget} />
   }
-
-  // An agent's routines and connected apps have their own pages; an old section link goes there.
-  if (route.kind === 'routines' || route.kind === 'connections') {
-    return <Navigate replace to={agentPageHref(owner, route)} />
-  }
-
   const closeSheet = () => navigate(agentPageHref(owner, { kind: 'overview', choice: null }))
 
   return (
@@ -364,6 +357,101 @@ function AgentSettingsContent({
       />
     </Panel>
   )
+}
+
+function agentRedirectTarget(owner: AgentRouteOwner, route: AgentPageRoute, params: URLSearchParams): null | string {
+  // An old link to the Connectors page this agent's settings had.
+  if (isAgentConnectorsLink(params)) {
+    return agentConnectorsHref(owner)
+  }
+
+  // An agent's routines and connected apps have their own pages; an old section link goes there.
+  if (route.kind === 'routines' || route.kind === 'connections') {
+    return agentPageHref(owner, route)
+  }
+
+  // Pre-HADESK-622 agent plugin settings links wrote `?plugin=<key>` instead of `?agent=<key>`.
+  const legacyPlugin =
+    route.kind === 'legacy' && route.section === 'plugins' && !params.get('agent') && !params.get('ppage')
+      ? params.get('plugin')
+      : null
+
+  return legacyPlugin ? agentPluginSettingsHref(owner, legacyPlugin) : null
+}
+
+function requestedPluginKey(route: AgentPageRoute, params: URLSearchParams): null | string {
+  return route.kind === 'legacy' && route.section === 'plugins' ? params.get('agent') : null
+}
+
+function useAgentPluginTitle(owner: AgentRouteOwner, requested: null | string): null | string {
+  const rows = useStore($agentPlugins)
+  const loadedOwnerKey = useStore($agentPluginsOwnerKey)
+  const loadedProfile = useStore($agentPluginsProfile)
+
+  if (!requested) {
+    return null
+  }
+
+  const ownerKey = JSON.stringify([owner.connectionId ?? '', owner.profile])
+  const matched =
+    loadedOwnerKey === ownerKey && loadedProfile === owner.profile
+      ? rows.find(row => row.key === requested)?.name
+      : undefined
+
+  return matched || requested
+}
+
+function agentPageKey(route: AgentPageRoute, requestedPlugin: null | string): string {
+  if (route.kind === 'collection') {
+    return `collection:${route.collection}`
+  }
+
+  if (route.kind === 'legacy') {
+    return requestedPlugin ? `legacy:${route.section}:${requestedPlugin}` : `legacy:${route.section}`
+  }
+
+  return route.kind
+}
+
+function agentBreadcrumbItems({
+  agentName,
+  agentsLabel,
+  go,
+  owner,
+  pluginsLabel,
+  pluginTitle,
+  subpage
+}: {
+  agentName: string
+  agentsLabel: string
+  go: (target: string) => void
+  owner: AgentRouteOwner
+  pluginsLabel: string
+  pluginTitle: null | string
+  subpage: { label: string } | null
+}) {
+  const trail: { label: string; onClick?: () => void }[] = [
+    { label: agentsLabel, onClick: () => go(PROFILES_ROUTE) },
+    {
+      label: agentName,
+      onClick: subpage ? () => go(agentPageHref(owner, { kind: 'overview', choice: null })) : undefined
+    }
+  ]
+
+  if (pluginTitle) {
+    trail.push(
+      { label: pluginsLabel, onClick: () => go(agentPageHref(owner, { collection: 'plugins', kind: 'collection' })) },
+      { label: pluginTitle }
+    )
+
+    return trail
+  }
+
+  if (subpage) {
+    trail.push({ label: subpage.label })
+  }
+
+  return trail
 }
 
 function subpageLabel(

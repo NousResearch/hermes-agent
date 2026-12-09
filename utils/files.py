@@ -694,13 +694,8 @@ def _reads_back_as(text: str, config: Any) -> bool:
     return _same_yaml_data(yaml.roundtrip_yaml().load(text) or {}, config)
 
 
-def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
-    """Dump *config* to *path*, but only once the text is proven to read back as *config*.
-
-    The round-trip emitter's comment handling has written files that no longer parse (#148524)
-    and files that parse as different values (two list items fused into one string). Either way
-    the file is the user's only copy of their settings, so it is never replaced by text that does
-    not reload as exactly the data being saved."""
+def _serialize_roundtrip_yaml(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> str:
+    """Serialize *config* via *yaml_rt* and verify it reloads with identical values."""
     out = StringIO()
     yaml_rt.dump(config, out)
     text = out.getvalue() + (extra_content or "")
@@ -714,6 +709,17 @@ def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = 
         from hermes_cli.config_read_errors import _refuse_overwrite
         raise _refuse_overwrite(path, "would have been rewritten incorrectly", ValueError(problem),
                                 "Make this change by editing the file directly.")
+    return text
+
+
+def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
+    """Dump *config* to *path*, but only once the text is proven to read back as *config*.
+
+    The round-trip emitter's comment handling has written files that no longer parse (#148524)
+    and files that parse as different values (two list items fused into one string). Either way
+    the file is the user's only copy of their settings, so it is never replaced by text that does
+    not reload as exactly the data being saved."""
+    text = _serialize_roundtrip_yaml(path, yaml_rt, config, extra_content=extra_content)
     _atomic_write(path, lambda f: f.write(text), prefix=f".{path.stem}_", mode=preserve_file_mode(path))
 
 
@@ -816,6 +822,8 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
     # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
     from hermes_cli.config import require_readable_config_before_write
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
+    from hermes_cli.config_read_errors import _refuse_empty_read_overwrite
 
     path = Path(path)
     from hermes_constants import mkdir_under_hermes_home
@@ -824,6 +832,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     require_readable_config_before_write(path)
     creating = not path.exists() or not path.read_text(encoding="utf-8").strip()
     yaml_rt, existing = _roundtrip_load(path)
+    _refuse_empty_read_overwrite(path, new_state, existing, new_state)
 
     def _unchanged(current: Any, value: Any) -> bool:
         # ``True == 1`` in Python; a bool↔int flip is a real change for YAML readers.
@@ -865,6 +874,32 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
 
     _merge(existing, new_state)
     _roundtrip_dump(path, yaml_rt, existing, extra_content=extra_content_on_create if creating else None)
+
+
+def atomic_roundtrip_yaml_create_exclusive(path: str | Path, new_state: dict) -> bool:
+    """Create *path* (following a symlink to its target) with *new_state* only if absent; return whether created."""
+    from hermes_constants import mkdir_under_hermes_home
+    from utils.atomic_rename import publish_file_exclusive
+
+    path = Path(path)
+    is_link = os.path.islink(path)
+    dest = Path(_publish_path(str(path)))
+    if not is_link:
+        mkdir_under_hermes_home(dest.parent)
+    yaml_rt = yaml.roundtrip_yaml()
+    doc = _rt_value(new_state)
+    text = _serialize_roundtrip_yaml(dest, yaml_rt, doc)
+    fd, tmp_path = tempfile.mkstemp(dir=str(dest.parent), prefix=f".{dest.stem}_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        restore_file_mode(Path(tmp_path), default_new_file_mode())
+        return publish_file_exclusive(tmp_path, str(dest))
+    finally:
+        with suppress(OSError):
+            os.unlink(tmp_path)
 
 
 def safe_json_loads(text: str, default: Any = None) -> Any:

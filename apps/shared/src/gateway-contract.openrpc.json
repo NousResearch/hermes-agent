@@ -11052,6 +11052,18 @@
             "default": null,
             "title": "Yolo"
           },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Mode"
+          },
           "api_mode": {
             "anyOf": [
               {
@@ -11996,6 +12008,18 @@
             "default": null,
             "title": "Yolo"
           },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Mode"
+          },
           "api_mode": {
             "anyOf": [
               {
@@ -12938,6 +12962,11 @@
           "client_activity": {
             "default": false,
             "title": "Client Activity",
+            "type": "boolean"
+          },
+          "client_activity_connection": {
+            "default": false,
+            "title": "Client Activity Connection",
             "type": "boolean"
           },
           "project_sessions_paging": {

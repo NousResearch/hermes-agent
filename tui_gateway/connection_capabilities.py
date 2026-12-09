@@ -52,6 +52,7 @@ def apply_client_capabilities(transport, params: dict) -> dict:
     return {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
             "canonical_clarify_batch": True,
             "client_activity": getattr(transport, "client_presence", None) is not None,
+            "client_activity_connection": hasattr(getattr(transport, "client_presence", None), "read_client"),
             "project_sessions_paging": True, "device_bridge": True}
 
 

@@ -508,7 +508,7 @@ async def _update_live_bubble_via_adapter(
     bubble_text: str,
     status_chat_id: Any,
     *,
-    status_thread_metadata: Optional[Dict[str, Any]] = None,
+    status_thread_metadata: Optional[dict[str, Any]] = None,
     platform: Any = None,
 ) -> None:
     """Edit the tracked live-thinking bubble in place, or replace it.
@@ -548,7 +548,7 @@ async def _update_live_bubble_via_adapter(
                 live_thinking_post_ids.append(str(new_id))
 
 
-def _live_thinking_final_footer_markers(send_result: Any, final_text: str) -> Optional[Dict[str, Any]]:
+def _live_thinking_final_footer_markers(send_result: Any, final_text: str) -> Optional[dict[str, Any]]:
     """Decide whether a live-thinking final new-post send is safe to
     edit-append a footer onto.
 

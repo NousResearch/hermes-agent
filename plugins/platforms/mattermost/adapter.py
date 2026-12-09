@@ -222,12 +222,12 @@ class MattermostAdapter(BasePlatformAdapter):
         return _post_result(await self._post_message(chat_id, caption or "", reply_to, metadata, [file_id]),
                             _POST_WITH_FILE_ERROR)
 
-    async def _api_delete(self, path: str) -> Dict[str, Any]:
+    async def _api_delete(self, path: str) -> dict[str, Any]:
         """DELETE /api/v4/{path}. Returns the parsed JSON body (e.g. {\"status\": \"OK\"})."""
         data, _status = await self._api_delete_with_status(path)
         return data
 
-    async def _api_delete_with_status(self, path: str) -> "tuple[Dict[str, Any], int]":
+    async def _api_delete_with_status(self, path: str) -> tuple[dict[str, Any], int]:
         """DELETE /api/v4/{path}, returning (parsed JSON body, HTTP status).
 
         Status is 0 on network error. Callers that need to distinguish error

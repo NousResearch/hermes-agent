@@ -116,7 +116,7 @@ class TurnContext:
     #     _interim_assistant_cb and the agent callback-wiring block.
     _live_thinking_enabled: bool = False
     _live_thinking_adapter: Any = None
-    _live_thinking_post_ids: List[str] = field(default_factory=list)
+    _live_thinking_post_ids: list[str] = field(default_factory=list)
     _live_thinking_lock: Any = None
 
     @property

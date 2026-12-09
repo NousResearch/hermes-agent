@@ -14,8 +14,18 @@ from typing import Any
 # (method, path under the base URL, json body) -> (http status, parsed json)
 Fetch = Callable[[str, str, dict | None], tuple[int, Any]]
 
+TIMEOUT_SECONDS = 30
 
-def http_fetch(base: str, token: str | None = None) -> Fetch:
+
+class FetchError(RuntimeError):
+    """The request got no usable answer: redirect, timeout, connection error or a body that is not JSON."""
+
+
+def no_redirect_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener()
+
+
+def http_fetch(base: str, token: str | None = None, *, opener: urllib.request.OpenerDirector | None = None) -> Fetch:
     """``Fetch`` over HTTPS to ``base`` (the GitHub API, or Docker Hub without a token). An HTTP
     error answers its status with no body; callers decide what a status means."""
     def fetch(method: str, path: str, body: dict | None) -> tuple[int, Any]:
@@ -28,7 +38,7 @@ def http_fetch(base: str, token: str | None = None) -> Fetch:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(f"{base}{path}", method=method, data=data, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with (opener or no_redirect_opener()).open(request, timeout=TIMEOUT_SECONDS) as response:
                 return response.status, json.load(response)
         except urllib.error.HTTPError as error:
             return error.code, None

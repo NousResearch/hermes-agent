@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import threading
 from pathlib import Path
@@ -45,11 +46,19 @@ class GatewayPluginRewireMixin:
         def _on_loaded(_names) -> None:
             # Fires on the discovering thread (tool worker, control-socket executor, or the loop itself):
             # adapters own PTB/Bolt handler tables, so always hop onto the gateway loop.
+            # Schedule in a fresh Context so a served profile's _profile_runtime_scope on the
+            # discovering thread never leaks onto loop callbacks (#164491).
             if loop is None or loop.is_closed():
                 return
-            loop.call_soon_threadsafe(self._rewire_plugin_handlers, profile_name, profile_home)
+            loop.call_soon_threadsafe(
+                self._rewire_plugin_handlers, profile_name, profile_home,
+                context=contextvars.Context(),
+            )
             # A plugin that registers a platform the profile configures starts its adapter now.
-            loop.call_soon_threadsafe(self._schedule_platform_reconcile, profile_name, "plugin-loaded")
+            loop.call_soon_threadsafe(
+                self._schedule_platform_reconcile, profile_name, "plugin-loaded",
+                context=contextvars.Context(),
+            )
 
         subs[scope] = manager.on_plugin_loaded(_on_loaded)
 
@@ -143,8 +152,8 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     multiplex = bool(getattr(getattr(runner, "config", None), "multiplex_profiles", False))
 
     def _reconcile() -> None:
-        from tools.mcp_oauth import suppress_interactive_oauth
-        from tools.mcp_tool_discovery import reconcile_mcp_servers_with_config
+        from tools.mcp.auth import suppress_interactive_oauth
+        from tools.mcp.manager import reconcile_mcp_servers_with_config
         scope = _profile_runtime_scope(home) if multiplex else GatewayTurnMixin._standalone_launch_scope()
         try:
             with scope, suppress_interactive_oauth():

@@ -192,6 +192,18 @@ def _codex_backend_urls(base_url: str) -> tuple[str, str, str]:
     return (prefix + "/usage", prefix + "/rate-limit-reset-credits", prefix + "/rate-limit-reset-credits/consume")
 
 
+class NoCodexUsageCredential(RuntimeError):
+    """No Codex credential anywhere: the usage fetcher's "nothing to report", not a failed fetch."""
+
+
+class UsageCredentialUnavailable(RuntimeError):
+    """Credentials are configured but none can be used now (quota cooldown, disabled): a failed fetch
+    whose cause is this fixed text, never "no credential"."""
+
+    def __init__(self) -> None:
+        super().__init__("every configured credential is cooling down or disabled")
+
+
 def _resolve_codex_usage_credentials(
     base_url: Optional[str], api_key: Optional[str], *, force_refresh: bool = False,
 ) -> tuple[str, str, Optional[str]]:
@@ -238,9 +250,12 @@ def _resolve_codex_usage_credentials(
         logger.debug("codex ▸ /usage runtime resolver returned no creds; trying pool", exc_info=True)
     # Tier 3: pool credentials have no account_id concept → header omitted.
     from agent.credential_pool import load_pool
-    entry = load_pool("openai-codex").select()
+    pool = load_pool("openai-codex")
+    entry = pool.select()
     if entry is None:
-        raise RuntimeError("No available openai-codex credential in credential pool")
+        if pool.entries():
+            raise UsageCredentialUnavailable()
+        raise NoCodexUsageCredential("No available openai-codex credential in credential pool")
     # Pool rows keep the canonical URL; a gateway key must go to its route host, not chatgpt.com (#121486).
     return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
 
@@ -331,7 +346,10 @@ def _fetch_codex_account_usage_read_only(
 def _fetch_codex_account_usage_impl(
     base_url: Optional[str] = None, api_key: Optional[str] = None, *, read_only: bool = False,
 ) -> Optional[AccountUsageSnapshot]:
-    token, resolved_base_url, account_id = _resolve_codex_usage_credentials(base_url, api_key)
+    try:
+        token, resolved_base_url, account_id = _resolve_codex_usage_credentials(base_url, api_key)
+    except NoCodexUsageCredential:
+        return None  # not signed in: the same None as every fetcher with no credential, and not logged
     try:
         payload = _get_json(
             _codex_backend_urls(resolved_base_url)[0], _codex_headers(token, account_id), timeout=15.0,
@@ -416,8 +434,8 @@ def _codex_reset_guard(payload: dict, available: int, force: bool) -> Optional[C
     )
 
 
-def _codex_reset_outcome(body: dict, available: int) -> CodexResetRedeemResult:
-    """Map the consume response ``code`` to a result (``reset`` also lifts persisted pool cooldowns)."""
+def _codex_reset_outcome(body: dict, available: int, access_token: str) -> CodexResetRedeemResult:
+    """Map the consume response ``code`` to a result and unfreeze only the redeemed pool credential."""
     code = str(body.get("code", "") or "").strip().lower()
     remaining = max(0, available - 1)
     outcomes: dict[str, tuple[str, int]] = {
@@ -435,7 +453,7 @@ def _codex_reset_outcome(body: dict, available: int) -> CodexResetRedeemResult:
         # stale ``last_error_reset_at``.
         try:
             from hermes_cli.auth import clear_codex_pool_quota_cooldowns
-            clear_codex_pool_quota_cooldowns()
+            clear_codex_pool_quota_cooldowns(access_token)
         except Exception:
             logger.debug("Failed to clear Codex pool cooldowns after reset redemption", exc_info=True)
         raw = body.get("windows_reset")
@@ -495,7 +513,43 @@ def redeem_codex_reset_credit(
         return _unavailable(f"Codex backend error (HTTP {code}) — try again shortly.")
     except Exception as exc:
         return _unavailable(f"Could not reach the Codex backend: {exc}")
-    return _codex_reset_outcome(body, available)
+    return _codex_reset_outcome(body, available, token)
+
+
+def _get_anthropic_usage_payload(token: str) -> dict:
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
+               "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0"}
+    return _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+
+
+def _load_anthropic_pool():
+    from agent.credential_pool import load_pool
+    return load_pool("anthropic")
+
+
+def _refresh_anthropic_usage_token(stale_token: str) -> Optional[str]:
+    """A replacement for the rejected *stale_token*, or None. Never raises.
+
+    Only a pool OAuth entry with refresh material is force-refreshed: the pool benches an entry it
+    cannot refresh, and a usage read must not disable a credential (an env token, a manual login).
+    When no entry holds *stale_token* any more, another process already renewed it: re-read the
+    read-only resolver and take the saved replacement instead of reporting the 401."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH
+
+    try:
+        pool = _load_anthropic_pool()
+        issuer = next((e for e in pool.entries() if e.runtime_api_key == stale_token), None)
+        if issuer is None:
+            current = (resolve_anthropic_token() or "").strip()
+            return current if current != stale_token and _is_oauth_token(current) else None
+        if issuer.auth_type != AUTH_TYPE_OAUTH or not issuer.refresh_token:
+            return None
+        entry = pool.try_refresh_matching(api_key_hint=stale_token, credential_id=issuer.id)
+    except Exception:
+        logger.debug("Anthropic usage: pool refresh after 401 failed", exc_info=True)
+        return None
+    token = str(getattr(entry, "runtime_api_key", "") or getattr(entry, "access_token", "") or "").strip() if entry else ""
+    return token if token and token != stale_token else None
 
 
 def _fetch_anthropic_account_usage(
@@ -512,9 +566,19 @@ def _fetch_anthropic_account_usage(
     if not _is_oauth_token(token):
         return _snapshot("anthropic", "oauth_usage_api", [], [],
                          unavailable_reason="Anthropic account limits are only available for OAuth-backed Claude accounts.")
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json",
-               "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0"}
-    payload = _get_json("https://api.anthropic.com/api/oauth/usage", headers, timeout=15.0)
+    try:
+        payload = _get_anthropic_usage_payload(token)
+    except httpx.HTTPStatusError as exc:
+        # The resolver is deliberately read-only, so a pool row whose access token expired while no
+        # inference ran (e.g. dashboards polling `hermes usage`) answers 401 here forever. Refresh
+        # exactly that row through the pool (locked, single-use-safe, persisted) and retry once.
+        # An explicit credential belongs to its caller's refresh path and is never rotated here.
+        if exc.response.status_code != 401 or explicit:
+            raise
+        refreshed = _refresh_anthropic_usage_token(token)
+        if not refreshed:
+            raise
+        payload = _get_anthropic_usage_payload(refreshed)
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
                   ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
@@ -585,8 +649,9 @@ PLUGIN_USAGE_HOOK_DEADLINE_S = 10.0
 
 
 def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
-    """Run the profile hook under the shared deadline; past it → None. Exceptions re-raise in the
-    caller so ``fetch_account_usage`` fails open without a worker-thread traceback on ``/usage``."""
+    """Run the profile hook under the shared deadline. Exceptions, and a hook past the deadline
+    (``TimeoutError``), re-raise in the caller so ``fetch_account_usage`` fails open, names the
+    cause, and prints no worker-thread traceback on ``/usage``."""
     from agent.deadline import run_bounded_sync
     from providers.base import ProviderProfile
 
@@ -595,13 +660,37 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[
     bounded = run_bounded_sync(
         lambda: profile.fetch_account_usage(base_url=base_url, api_key=api_key),
         PLUGIN_USAGE_HOOK_DEADLINE_S, label="plugin-account-usage")
-    return None if bounded.timed_out else bounded.value
+    if bounded.timed_out:
+        raise TimeoutError(f"provider usage hook exceeded {PLUGIN_USAGE_HOOK_DEADLINE_S:g}s")
+    return bounded.value
+
+
+def describe_fetch_error(exc: BaseException) -> str:
+    """Short, non-secret cause of a failed usage fetch.
+
+    Only structured fields Hermes controls are spelled out: an HTTP status (with the standard
+    reason phrase) and the fixed text of ``UsageCredentialUnavailable``. Every other exception —
+    a transport error (``ConnectError``, ``ReadTimeout``), a plugin hook's, an ``OSError`` —
+    contributes only its class name: its message is free text a transport or plugin chose, and an
+    opaque credential in it is something no redaction pattern can recognize."""
+    name = type(exc).__name__
+    if isinstance(exc, httpx.HTTPStatusError):
+        # The standard phrase, not the server's status line: a remote party controls that text.
+        code = exc.response.status_code
+        return f"{name}: HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
+    if isinstance(exc, UsageCredentialUnavailable):
+        return str(exc)
+    return name
 
 
 def fetch_account_usage(
     provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
     read_only: bool = False, identity_id: Optional[str] = None,
+    on_error: Optional[Callable[[BaseException], None]] = None,
 ) -> Optional[AccountUsageSnapshot]:
+    """Snapshot for *provider*, or None: no credential, no usage endpoint, or an exception from
+    the fetch (fail-open — ``/usage`` shows nothing rather than breaking a turn). ``on_error``
+    receives that exception so a CLI surface can name the cause; it never changes the return."""
     from agent.account_usage_cache import remember_account_usage
 
     slug = str(provider or "").strip().lower()
@@ -621,7 +710,17 @@ def fetch_account_usage(
 
             profile = get_provider_profile(slug)
             snapshot = _call_plugin_usage_hook(profile, base_url, api_key) if profile else None
-    except Exception:
+    except Exception as exc:  # health: allow BLE001 -- fail-open /usage boundary; no exc_info: a plugin traceback can carry an opaque credential
+        # No handler means logging setup failed: lastResort would add a second stderr line to the
+        # CLI's one-line contract, while the caller still gets the cause through ``on_error``.
+        # A pool in cooldown is an expected state, not a failure: every background refresh would
+        # otherwise write a WARNING to agent.log/errors.log for the whole cooldown.
+        if logger.hasHandlers():
+            logger.log(logging.DEBUG if isinstance(exc, UsageCredentialUnavailable) else logging.WARNING,
+                       "Account usage fetch failed for provider %r: %s",
+                       slug or "<configured>", describe_fetch_error(exc))
+        if on_error is not None:
+            on_error(exc)
         return None
     # Every fetch (``/usage``, the per-turn ``session.usage``) keeps the picker's cache current.
     # A per-credential fetch is remembered under its account slot only; the provider-wide fetch

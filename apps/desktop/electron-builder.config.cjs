@@ -51,9 +51,32 @@ function mustStoreMsix(value) {
 // The out-of-store MSIX publisher (ATS cert subject) — single source, shared
 // with the .appinstaller generator so the manifest and the App Installer can
 // never drift (see scripts/msix-shared.mjs).
-const { OUT_OF_STORE_PUBLISHER, channelBuildRequest, stageChannelManifest } = require('../../scripts/msix-shared.mjs')
+const {
+  OUT_OF_STORE_PUBLISHER,
+  artifactFileVersion,
+  channelBuildRequest,
+  releaseVersion,
+  sideloadAutoUpdateFeed,
+  stageChannelManifest
+} = require('../../scripts/msix-shared.mjs')
 const { macIconResource } = require('./scripts/mac-icon.cjs')
 const channelRequest = channelBuildRequest()
+
+// SemVer build metadata (`+canary.<stamp>`, `+commit.<stamp>`) stays intact in
+// package/feed `version`, while emitted filenames replace `+` with `_` so R2
+// object keys never carry `+` through CDN layers.
+const payloadTagVersion = releaseVersion(process.env.HERMES_PAYLOAD_TAG || '')
+const payloadEnvVersion =
+  !channelRequest &&
+  typeof process.env.HERMES_PAYLOAD_VERSION === 'string' &&
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\+[0-9A-Za-z.-]+$/.test(process.env.HERMES_PAYLOAD_VERSION)
+    ? process.env.HERMES_PAYLOAD_VERSION
+    : null
+const artifactVersionSource = payloadTagVersion ?? payloadEnvVersion
+const artifactVersionPattern =
+  artifactVersionSource && artifactVersionSource.includes('+')
+    ? artifactFileVersion(artifactVersionSource)
+    : '${version}'
 
 /** @typedef {import("app-builder-lib").Configuration} Configuration */
 
@@ -70,6 +93,14 @@ const feedChannel = channel === 'canary' || channel === 'light-canary' ? 'canary
 const macFeed = channelRequest ? null : feedContract.darwinFeed(feedChannel, light)
 const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
 const linuxFeed = channelRequest || light ? null : feedContract.linuxFeed(feedChannel, 'x64')
+const autoUpdateFeed = sideloadAutoUpdateFeed({
+  tag: process.env.HERMES_PAYLOAD_TAG,
+  store,
+  light,
+  channelRequest,
+  publicUrl,
+  variant: process.env.HERMES_DESKTOP_VARIANT || ''
+})
 
 /** @satisfies {Configuration} */
 module.exports = {
@@ -86,7 +117,7 @@ module.exports = {
   // A store build is archived, never served to a feed — prefix its artifact
   // so it can't collide with the out-of-store MSIX of the same tag/arch, and
   // the release pipeline can keep the two apart.
-  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-\${version}-\${os}-\${arch}.\${ext}`,
+  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-${artifactVersionPattern}-\${os}-\${arch}.\${ext}`,
   icon: 'assets/icon',
   // The electron-updater feed. CI builds set CLOUDFLARE_R2_PUBLIC_URL (the R2
   // public bucket / custom domain) and publish there — the feed yml, blockmaps
@@ -113,7 +144,10 @@ module.exports = {
   directories: {
     output: 'release'
   },
-  files: ['dist/**', 'assets/**', 'public/**', 'package.json'],
+  // Vite copies public/** into dist/** during the renderer build, extraResources
+  // ships assets/icon.ico to resources/icon.ico, and all other assets/ files
+  // are read from the source tree at packaging time, never from app.asar.
+  files: ['dist/**', 'package.json'],
   beforeBuild: channelRequest ? async () => {
     await require(path.join(__dirname, 'scripts/before-build.mjs')).default()
     stageChannelManifest(__dirname, channelRequest)
@@ -244,7 +278,11 @@ module.exports = {
     // The updaters' relaunch waiter is PowerShell run outside the package. The
     // sealed payload's snapshot omits scripts/, so it ships as a resource
     // (RELAUNCH_WAITER_SCRIPT in electron/updater/relaunch-waiter.ts).
-    extraResources: [{ from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' }],
+    extraResources: [
+      { from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' },
+      { from: 'scripts/stage-msix-update.ps1', to: 'stage-msix-update.ps1' },
+      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
+    ],
     ...windowsSigning()
   },
   msix: {
@@ -291,8 +329,17 @@ module.exports = {
       : 'Native desktop shell for Hermes Agent.',
     target: ['AppImage'],
     // The packaged AppImage updater reads the app-update.yml generated from this.
+    // Cloudflare R2 rejects multipart Range requests with HTTP 400, which otherwise
+    // forces electron-updater to fall back from ~10–25 MiB deltas to full 1.8+ GiB downloads.
     publish: publicUrl && channel && linuxFeed
-      ? [{ provider: 'generic', url: `${publicUrl}/${linuxFeed.directory}/`, channel: linuxFeed.channel }]
+      ? [
+          {
+            provider: 'generic',
+            url: `${publicUrl}/${linuxFeed.directory}/`,
+            channel: linuxFeed.channel,
+            useMultipleRangeRequest: false
+          }
+        ]
       : null
   }
 }
@@ -346,6 +393,7 @@ function isMachO(file) {
   return MACHO_MAGICS.has(buf.readUInt32BE(0))
 }
 
+/** @returns {Pick<import("app-builder-lib").WindowsConfiguration, 'sign'>} */
 function windowsSigning() {
   if (!process.env.AZURE_SIGN_ENDPOINT || !process.env.AZURE_CLIENT_ID) {
     return {}

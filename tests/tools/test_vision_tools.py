@@ -53,7 +53,7 @@ class TestValidateImageUrl:
     """URL validation on the live (async) download path: urlparse-based netloc check + SSRF."""
 
     def test_accepts_valid_http_and_https_urls(self):
-        with patch("tools.url_safety.socket.getaddrinfo", return_value=_RESOLVES):
+        with patch("utils.url_safety.socket.getaddrinfo", return_value=_RESOLVES):
             assert _validate("https://example.com/image.jpg") is True
             assert _validate("http://cdn.example.org/photo.png") is True
             # CDN endpoints that redirect to images should still pass.
@@ -353,7 +353,7 @@ class TestVisionSafetyGuards:
 
         with (
             patch("tools.website_policy.check_website_access", return_value=blocked),
-            patch("tools.url_safety.is_safe_url", return_value=True),
+            patch("utils.url_safety.is_safe_url", return_value=True),
             patch("tools.vision_tools._download_image", new_callable=AsyncMock) as mock_download,
         ):
             result = json.loads(await vision_analyze_tool("https://blocked.test/cat.png", "describe"))

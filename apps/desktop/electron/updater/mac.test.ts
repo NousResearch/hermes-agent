@@ -197,4 +197,23 @@ describe('native signature verification', () => {
     expect(native.listenerCount('error')).toBe(0)
     expect(native.listenerCount('update-downloaded')).toBe(0)
   })
+
+  it('pre-stages download and Squirrel verification in the background so apply jumps straight to stop and quitAndInstall', async () => {
+    const { deps, strategy, events } = fixture()
+
+    expect(await strategy.prepare()).toEqual({ version: '0.29.0' })
+    expect(events).toEqual(['check', 'download', 'verify'])
+    expect(await strategy.check()).toMatchObject({
+      updateAvailable: true,
+      preparedVersion: '0.29.0',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+
+    events.length = 0
+    expect(await strategy.apply()).toEqual({ ok: true, bundled: true, handedOff: true, mechanism: 'electron-updater' })
+    expect(events).toEqual(['check', 'stop', 'install'])
+    expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(deps.prepareInstall).toHaveBeenCalledTimes(1)
+  })
 })

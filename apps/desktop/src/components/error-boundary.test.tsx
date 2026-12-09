@@ -2,6 +2,9 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { readOutbox } from '@/lib/ui-preferences/outbox'
+import { hydrateFromSnapshot, startUiPreferencesSync } from '@/lib/ui-preferences/sync'
+
 import { ErrorBoundary, RootErrorBoundary } from './error-boundary'
 
 const CURRENT_LOOKUP_ERROR = new Error('useClientLookup: Index 6 out of bounds (length: 2)')
@@ -32,7 +35,6 @@ describe('ErrorBoundary assistant-ui lookup recovery', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
-
   it.each([
     ['the current useClientLookup error', CURRENT_LOOKUP_ERROR],
     ['the legacy tapClientLookup error', new Error('tapClientLookup: Index 6 out of bounds (length: 2)')],
@@ -316,5 +318,95 @@ describe('ErrorBoundary portal teardown recovery', () => {
 
     expect(screen.getByText('recovered')).toBeTruthy()
     expect(portalRecoveryWarningCount(warnSpy.mock.calls)).toBe(1)
+  })
+})
+
+describe('RootErrorFallback classic recovery', () => {
+  const SHELL_KEY = 'hermes.desktop.agentShell.v1'
+  let stopSync: (() => void) | undefined
+  let resetChoice: (() => void) | undefined
+
+  afterEach(() => {
+    stopSync?.()
+    stopSync = undefined
+    resetChoice?.()
+    resetChoice = undefined
+    cleanup()
+    vi.restoreAllMocks()
+    document.documentElement.removeAttribute('data-shell')
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  })
+
+  it('persists the classic choice through the outbox so the next boot cannot restore the redesign', async () => {
+    const { $shellChoice } = await import('@/store/shell-variant')
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    resetChoice = () => $shellChoice.set(null)
+    // The running sync turns the explicit choice into an outbox entry; `hydrateFromSnapshot`
+    // honours that entry over the machine snapshot on the next native boot.
+    stopSync = startUiPreferencesSync({
+      read: () => new Promise<never>(() => {}),
+      write: async () => ({ exists: true, revision: 1, values: {} })
+    })
+
+    const reload = vi.fn()
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', { configurable: true, value: { reload } })
+    const SWITCH = { name: 'Switch back to classic', role: 'button' } as const
+
+    try {
+      document.documentElement.setAttribute('data-shell', 'portal')
+      const Bomb = makeBomb({ error: new Error('an unrelated application error') })
+
+      render(
+        <RootErrorBoundary>
+          <Bomb />
+        </RootErrorBoundary>
+      )
+
+      fireEvent.click(screen.getByRole(SWITCH.role, { name: SWITCH.name }))
+
+      expect(window.localStorage.getItem(SHELL_KEY)).toBe('false')
+      expect(readOutbox().values.get(SHELL_KEY)).toBe('false')
+      expect(document.documentElement.getAttribute('data-shell')).toBeNull()
+      expect(reload).toHaveBeenCalledTimes(1)
+
+      // The next native boot still carries the redesign in its machine snapshot. The user's
+      // explicit classic choice must survive it rather than trap them in the crash loop.
+      hydrateFromSnapshot({
+        exists: true,
+        generation: 'g1',
+        revision: 2,
+        values: { [SHELL_KEY]: 'true' }
+      })
+
+      expect(window.localStorage.getItem(SHELL_KEY)).toBe('false')
+    } finally {
+      Object.defineProperty(window, 'location', originalLocation)
+    }
+  })
+
+  it('offers switching back to classic only in the portal shell', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const Bomb = makeBomb({ error: new Error('an unrelated application error') })
+    const SWITCH = { name: 'Switch back to classic', role: 'button' } as const
+
+    const classic = render(
+      <RootErrorBoundary>
+        <Bomb />
+      </RootErrorBoundary>
+    )
+    expect(screen.queryByRole(SWITCH.role, { name: SWITCH.name })).toBeNull()
+    classic.unmount()
+
+    document.documentElement.setAttribute('data-shell', 'portal')
+    render(
+      <RootErrorBoundary>
+        <Bomb />
+      </RootErrorBoundary>
+    )
+    expect(screen.getByRole(SWITCH.role, { name: SWITCH.name })).toBeTruthy()
   })
 })

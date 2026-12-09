@@ -17,7 +17,7 @@ async def probe():
     from gateway.wake import persist_delegation_delivery
     from persistence.conversation.sessions import NewSession
     from persistence_assembly import open_persistence, profile_scope
-    from tools.delegate_tool_dispatch import _resolve_async_wake_sid
+    from agent.subagents.batch import _resolve_async_wake_sid
 
     decisions = {}
     for name, capable in (("headerless", ""), ("explicit", "1")):

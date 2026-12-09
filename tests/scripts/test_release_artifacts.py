@@ -8,11 +8,11 @@ import shutil
 import subprocess
 import sys
 import zipfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import hermes_yaml
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from scripts.bundles.release_artifacts import materialize, record, stamp_matches
 from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -75,7 +75,7 @@ def test_windows_executable_version_is_read_from_msix_not_clobbered_unpacked_dir
     tag, commit = 'canary.20261120T173138Z-v0.23.3', 'a' * 40
     root = tmp_path / 'release'
     root.mkdir()
-    package = root / 'HermesBundled-0.23.3+canary.20261120T173138Z-win-x64.msix'
+    package = root / 'HermesBundled-0.23.3_canary.20261120T173138Z-win-x64.msix'
     manifest = (
         '<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">'
         '<Identity Name="NousResearch.HermesBundledCanary" Publisher="CN=Test" '
@@ -120,6 +120,48 @@ def test_windows_executable_version_is_read_from_msix_not_clobbered_unpacked_dir
         archive.writestr('app/resources/install-stamp.json', json.dumps(stamp))
     with pytest.raises(ValueError, match='Expected exactly one'):
         record('windows', 'x64', root, tag, commit, out, executable_version_probe=probe)
+
+    # A canary MSIX carrying '+' in its filename must be rejected so '+' never reaches R2/CDN77.
+    plus_root = tmp_path / 'plus-canary'
+    plus_root.mkdir()
+    plus_pkg = plus_root / 'HermesBundled-0.23.3+canary.20261120T173138Z-win-x64.msix'
+    with zipfile.ZipFile(plus_pkg, 'w') as archive:
+        archive.writestr('AppxManifest.xml', manifest)
+        archive.writestr('app/resources/install-stamp.json', json.dumps(stamp))
+        archive.writestr('app/Hermes Agent Canary.exe', b'bundled-canary-exe-bytes')
+    with pytest.raises(ValueError, match='filename differs from release tag'):
+        record('windows', 'x64', plus_root, tag, commit, plus_root / 'meta.json', executable_version_probe=probe)
+
+
+@pytest.mark.parametrize('filename', [
+    'HermesBundled-0.23.3_commit.20261120T173138Z-win-x64.msix',
+    'HermesBundled-0.23.3+commit.20261120T173138Z-win-x64.msix',
+])
+def test_commit_claim_windows_record_accepts_underscore_and_legacy_plus_filenames(tmp_path, filename):
+    """Controller-side commit-claim recording must accept both post-change '_' and pre-change '+' payloads."""
+    tag, commit = 'commit.20261120T173138Z-v0.23.3', 'b' * 40
+    root = tmp_path / 'release'
+    root.mkdir()
+    package = root / filename
+    manifest = (
+        '<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">'
+        '<Identity Name="NousResearch.HermesBundledCommitbbbbbbb" Publisher="CN=Test" '
+        'Version="26.1120.17.3138" ProcessorArchitecture="x64"/>'
+        '<Applications><Application Id="HermesBundledCommitbbbbbbb" '
+        'Executable="app\\Hermes Agent.exe"/></Applications></Package>'
+    )
+    stamp = {
+        'tag': tag, 'commit': commit, 'baseVersion': '0.23.3+commit.20261120T173138Z',
+        'source': 'commit-build',
+    }
+    with zipfile.ZipFile(package, 'w') as archive:
+        archive.writestr('AppxManifest.xml', manifest)
+        archive.writestr('app/resources/install-stamp.json', json.dumps(stamp))
+        archive.writestr('app/Hermes Agent.exe', b'commit-exe-bytes')
+    out = root / 'metadata-windows-x64.json'
+    record('windows', 'x64', root, tag, commit, out, executable_version_probe=lambda _p: '26.1120.17.3138')
+    metadata = json.loads(out.read_text(encoding='utf-8-sig'))
+    assert metadata['version'] == '26.1120.17.3138'
 
 
 def test_windows_executable_is_found_under_its_percent_encoded_msix_part_name(tmp_path):
@@ -342,7 +384,7 @@ def test_candidate_publication_and_store_selection(tmp_path, monkeypatch, r2_ser
             assert not local.exists(), item['path']
         else:
             assert local.read_bytes() == r2_server.store[f"releases/tag/{manifest['archive']}/{item['path']}"][0]
-    descriptor = ET.fromstring(r2_server.store['releases/win32/stable/stable.appinstaller'][0])
+    descriptor = SafeET.fromstring(r2_server.store['releases/win32/stable/stable.appinstaller'][0])
     assert descriptor.attrib == {
         'Uri': base + '/releases/win32/stable/stable.appinstaller',
         'Version': WINDOWS_VERSION,
@@ -400,6 +442,23 @@ def test_promote_writes_the_stable_mac_feed_from_the_attempt_archive(tmp_path, m
                     '/hermes-releases/releases/win32/stable/stable.appinstaller']
     feed = hermes_yaml.safe_load(r2_server.store['releases/darwin/stable/stable-mac.yml'][0].decode())
     assert [entry['url'].rsplit('/', 1)[1] for entry in feed['files']] == ['HermesBundled-1.2.3-mac-arm64.zip']
+
+
+def test_embedded_descriptor_is_the_stable_feed_promotion_publishes(tmp_path, monkeypatch, r2_server, https_origin,
+                                                                    staged_candidate):
+    """A sideload MSIX embeds (uap13:AutoUpdate) the descriptor its stable promotion publishes."""
+    import urllib.request
+
+    manifest, _, base = staged_candidate
+    monkeypatch.setattr(urllib.request, 'urlopen', https_origin.opener)
+    artifacts.promote(manifest, tmp_path / 'promote', base)
+    windows = next(row for row in manifest['packages'] if row['platform'] == 'windows')
+    bundle = next(item['path'] for item in manifest['files'] if item['url'] == windows['artifact']['url'])
+    embedded = tmp_path / 'Update.appinstaller'
+    artifacts.write_embedded_appinstaller(embedded, tag=manifest['tag'], archive=manifest['archive'], bundle=bundle,
+                                          identity=windows['identity'], publisher=windows['publisher'],
+                                          version=windows['version'], public_base=base + '/')
+    assert embedded.read_bytes() == r2_server.store['releases/win32/stable/stable.appinstaller'][0]
 
 
 def test_promote_refuses_when_the_macos_feed_is_missing(tmp_path, monkeypatch, r2_server, https_origin, staged_candidate):

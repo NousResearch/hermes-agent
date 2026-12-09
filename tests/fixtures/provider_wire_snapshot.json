@@ -4143,6 +4143,9 @@
      "type": "adaptive"
     }
    },
+   "inferenceConfig": {
+    "maxTokens": 128000
+   },
    "messages": [
     {
      "content": [
@@ -4234,6 +4237,9 @@
   "off": {
    "__bedrock_converse__": true,
    "__bedrock_region__": "us-east-1",
+   "inferenceConfig": {
+    "maxTokens": 128000
+   },
    "messages": [
     {
      "content": [
@@ -4324,6 +4330,9 @@
   "unset": {
    "__bedrock_converse__": true,
    "__bedrock_region__": "us-east-1",
+   "inferenceConfig": {
+    "maxTokens": 128000
+   },
    "messages": [
     {
      "content": [
@@ -4782,6 +4791,672 @@
     }
    ]
   }
+ },
+ "compat:azure-cap": {
+  "case": "azure-cap",
+  "max_completion_tokens": 123,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:caller-body-cache": {
+  "case": "caller-body-cache",
+  "extra_body": {
+   "prompt_cache_key": "pck_56846f2db153afa893bd18d0"
+  },
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:caller-top-cache": {
+  "case": "caller-top-cache",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "prompt_cache_key": "pck_09ecb6ebc8bcefc733f6f2ec",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:direct-cap": {
+  "case": "direct-cap",
+  "max_completion_tokens": 123,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "prompt_cache_key": "pck_d374e241e3e007fde602d131",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:family-cap": {
+  "case": "family-cap",
+  "max_completion_tokens": 123,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "developer"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-5-test",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:host-hook": {
+  "case": "host-hook",
+  "hook_budget": 123,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:legacy-codex": {
+  "case": "legacy-codex",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "developer"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-codex-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:legacy-explicit-cache": {
+  "case": "legacy-explicit-cache",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "prompt_cache_key": "pck_d374e241e3e007fde602d131",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:legacy-gpt5": {
+  "case": "legacy-gpt5",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "developer"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-5-test",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:legacy-lookalike": {
+  "case": "legacy-lookalike",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:legacy-openai-cache": {
+  "case": "legacy-openai-cache",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "prompt_cache_key": "pck_d374e241e3e007fde602d131",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:named-hook": {
+  "case": "named-hook",
+  "hook_budget": 123,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:nonleading-system": {
+  "case": "nonleading-system",
+  "messages": [
+   {
+    "content": "hello",
+    "role": "user"
+   },
+   {
+    "content": "later",
+    "role": "system"
+   }
+  ],
+  "model": "gpt-5-test",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:ordinary-cap": {
+  "case": "ordinary-cap",
+  "max_tokens": 123,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:profile-cache-off": {
+  "case": "profile-cache-off",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:profile-cache-on": {
+  "case": "profile-cache-on",
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "prompt_cache_key": "pck_d374e241e3e007fde602d131",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:profile-default-cap": {
+  "case": "profile-default-cap",
+  "max_tokens": 456,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:profile-explicit-cap": {
+  "case": "profile-explicit-cap",
+  "max_tokens": 123,
+  "messages": [
+   {
+    "content": "stable",
+    "role": "system"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   }
+  ],
+  "model": "my-model",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "compat:profile-prepared": {
+  "case": "profile-prepared",
+  "messages": [
+   {
+    "content": "prepared",
+    "role": "developer"
+   },
+   {
+    "content": "hello",
+    "role": "user"
+   },
+   {
+    "content": "later",
+    "role": "system"
+   }
+  ],
+  "model": "gpt-5-test",
+  "tools": [
+   {
+    "function": {
+     "description": "Run a shell command.",
+     "name": "terminal",
+     "parameters": {
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ],
+      "type": "object"
+     }
+    },
+    "type": "function"
+   }
+  ]
  },
  "custom": {
   "api_mode": "chat_completions",
@@ -5493,194 +6168,6 @@
     }
    ],
    "model": "accounts/fireworks/models/kimi-k2p6",
-   "timeout": 1800.0,
-   "tools": [
-    {
-     "function": {
-      "description": "Run a shell command.",
-      "name": "terminal",
-      "parameters": {
-       "properties": {
-        "command": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "command"
-       ],
-       "type": "object"
-      }
-     },
-     "type": "function"
-    }
-   ]
-  }
- },
- "gemini": {
-  "api_mode": "chat_completions",
-  "base_url": "https://generativelanguage.googleapis.com/v1beta",
-  "high": {
-   "extra_body": {
-    "thinking_config": {
-     "includeThoughts": true,
-     "thinkingLevel": "high"
-    }
-   },
-   "messages": [
-    {
-     "content": "You are a test agent.",
-     "role": "system"
-    },
-    {
-     "content": "list files",
-     "role": "user"
-    },
-    {
-     "content": "",
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": "{\"command\": \"ls\"}",
-        "name": "terminal"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "a.txt\nb.txt",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    },
-    {
-     "content": "thanks, now summarize",
-     "role": "user"
-    }
-   ],
-   "model": "gemini-3-pro",
-   "timeout": 1800.0,
-   "tools": [
-    {
-     "function": {
-      "description": "Run a shell command.",
-      "name": "terminal",
-      "parameters": {
-       "properties": {
-        "command": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "command"
-       ],
-       "type": "object"
-      }
-     },
-     "type": "function"
-    }
-   ]
-  },
-  "model": "gemini-3-pro",
-  "off": {
-   "extra_body": {
-    "thinking_config": {
-     "includeThoughts": false,
-     "thinkingLevel": "low"
-    }
-   },
-   "messages": [
-    {
-     "content": "You are a test agent.",
-     "role": "system"
-    },
-    {
-     "content": "list files",
-     "role": "user"
-    },
-    {
-     "content": "",
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": "{\"command\": \"ls\"}",
-        "name": "terminal"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "a.txt\nb.txt",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    },
-    {
-     "content": "thanks, now summarize",
-     "role": "user"
-    }
-   ],
-   "model": "gemini-3-pro",
-   "timeout": 1800.0,
-   "tools": [
-    {
-     "function": {
-      "description": "Run a shell command.",
-      "name": "terminal",
-      "parameters": {
-       "properties": {
-        "command": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "command"
-       ],
-       "type": "object"
-      }
-     },
-     "type": "function"
-    }
-   ]
-  },
-  "unset": {
-   "messages": [
-    {
-     "content": "You are a test agent.",
-     "role": "system"
-    },
-    {
-     "content": "list files",
-     "role": "user"
-    },
-    {
-     "content": "",
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": "{\"command\": \"ls\"}",
-        "name": "terminal"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "a.txt\nb.txt",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    },
-    {
-     "content": "thanks, now summarize",
-     "role": "user"
-    }
-   ],
-   "model": "gemini-3-pro",
    "timeout": 1800.0,
    "tools": [
     {
@@ -10048,200 +10535,6 @@
       "type": "object"
      },
      "strict": false,
-     "type": "function"
-    }
-   ]
-  }
- },
- "solstice": {
-  "api_mode": "chat_completions",
-  "base_url": "https://generativelanguage.googleapis.com/v1beta",
-  "high": {
-   "extra_body": {
-    "thinking_config": {
-     "includeThoughts": true,
-     "thinkingLevel": "high"
-    }
-   },
-   "messages": [
-    {
-     "content": "You are a test agent.",
-     "role": "system"
-    },
-    {
-     "content": "list files",
-     "role": "user"
-    },
-    {
-     "content": "",
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": "{\"command\": \"ls\"}",
-        "name": "terminal"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "a.txt\nb.txt",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    },
-    {
-     "content": "thanks, now summarize",
-     "role": "user"
-    }
-   ],
-   "model": "gemini-4-hydrogen",
-   "timeout": 1800.0,
-   "tools": [
-    {
-     "function": {
-      "description": "Run a shell command.",
-      "name": "terminal",
-      "parameters": {
-       "properties": {
-        "command": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "command"
-       ],
-       "type": "object"
-      }
-     },
-     "type": "function"
-    }
-   ]
-  },
-  "model": "gemini-4-hydrogen",
-  "off": {
-   "extra_body": {
-    "thinking_config": {
-     "includeThoughts": false,
-     "thinkingLevel": "low"
-    }
-   },
-   "messages": [
-    {
-     "content": "You are a test agent.",
-     "role": "system"
-    },
-    {
-     "content": "list files",
-     "role": "user"
-    },
-    {
-     "content": "",
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": "{\"command\": \"ls\"}",
-        "name": "terminal"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "a.txt\nb.txt",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    },
-    {
-     "content": "thanks, now summarize",
-     "role": "user"
-    }
-   ],
-   "model": "gemini-4-hydrogen",
-   "timeout": 1800.0,
-   "tools": [
-    {
-     "function": {
-      "description": "Run a shell command.",
-      "name": "terminal",
-      "parameters": {
-       "properties": {
-        "command": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "command"
-       ],
-       "type": "object"
-      }
-     },
-     "type": "function"
-    }
-   ]
-  },
-  "unset": {
-   "extra_body": {
-    "thinking_config": {
-     "includeThoughts": true,
-     "thinkingLevel": "high"
-    }
-   },
-   "messages": [
-    {
-     "content": "You are a test agent.",
-     "role": "system"
-    },
-    {
-     "content": "list files",
-     "role": "user"
-    },
-    {
-     "content": "",
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": "{\"command\": \"ls\"}",
-        "name": "terminal"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "a.txt\nb.txt",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    },
-    {
-     "content": "thanks, now summarize",
-     "role": "user"
-    }
-   ],
-   "model": "gemini-4-hydrogen",
-   "timeout": 1800.0,
-   "tools": [
-    {
-     "function": {
-      "description": "Run a shell command.",
-      "name": "terminal",
-      "parameters": {
-       "properties": {
-        "command": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "command"
-       ],
-       "type": "object"
-      }
-     },
      "type": "function"
     }
    ]

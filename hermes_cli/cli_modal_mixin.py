@@ -20,6 +20,14 @@ from typing import Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
 
+
+def _raise_if_unanswered(result) -> None:
+    """A vault panel that timed out was never answered: not the user's decline (ESC / empty Enter is)."""
+    if result is _TIMED_OUT:
+        # health: allow PLC0415 -- the vault store costs ~30 ms; only a timed-out vault panel needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
+        raise VaultPromptUnavailable
+
 # Typed answers accepted by the slash-confirm modal, mapped onto the canonical choice values.
 _CONFIRM_ALIASES = {
     "1": "once", "once": "once", "approve": "once", "yes": "once", "y": "once", "ok": "once",
@@ -401,7 +409,7 @@ class CLIModalMixin:
 
         def _teardown_modal() -> None:
             self._slash_confirm_state = None
-            self._slash_confirm_deadline = 0
+            self._slash_confirm_deadline = 0.0
             self._restore_modal_input_snapshot()
             self._sync_program_status()
             self._invalidate()
@@ -443,7 +451,7 @@ class CLIModalMixin:
             return
         state["response_queue"].put(value)
         self._slash_confirm_state = None
-        self._slash_confirm_deadline = 0
+        self._slash_confirm_deadline = 0.0
         self._invalidate()
 
     def _normalize_slash_confirm_choice(
@@ -545,7 +553,8 @@ class CLIModalMixin:
         if not state:
             return
         rows = self._command_palette_visible_entries()
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         if not (0 <= selected < len(rows)):
             self._close_command_palette()
             return
@@ -1056,7 +1065,7 @@ class CLIModalMixin:
 
     def _clarify_panel(self, questions, ticket):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
-        from tools.clarify_gateway import resolve_clarify_timeout
+        from approval.clarify_gateway import resolve_clarify_timeout
 
         timeout = resolve_clarify_timeout(CLI_CONFIG)
         response_queue = queue.Queue()
@@ -1203,7 +1212,8 @@ class CLIModalMixin:
         state = self._approval_state
         if not state:
             return
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         choices = state.get("choices")
         if not isinstance(choices, list):
             choices = []
@@ -1212,9 +1222,10 @@ class CLIModalMixin:
         chosen = choices[selected]
         if chosen == "view":
             state["show_full"] = True
-            state["choices"] = [choice for choice in choices if choice != "view"]
-            if state["selected"] >= len(state["choices"]):
-                state["selected"] = max(0, len(state["choices"]) - 1)
+            new_choices = [choice for choice in choices if choice != "view"]
+            state["choices"] = new_choices
+            if selected >= len(new_choices):
+                state["selected"] = max(0, len(new_choices) - 1)
             self._invalidate()
             return
         state["response_queue"].put(chosen)
@@ -1240,6 +1251,7 @@ class CLIModalMixin:
         self._paint_now()
         if result is _TIMED_OUT or not result:
             _cprint(f"\n{_DIM}  {t('cli.secret.stays_locked', name=display_name)}{_RST}")
+            _raise_if_unanswered(result)
             return ""
         _cprint(f"\n{_DIM}  {t('cli.secret.unlocking_for_session', name=display_name)}{_RST}")
         return result
@@ -1266,6 +1278,7 @@ class CLIModalMixin:
             self._paint_now()
             if result is _TIMED_OUT or not result:
                 _cprint(f"\n{_DIM}  {t('cli.secret.login_not_saved', site=site)}{_RST}")
+                _raise_if_unanswered(result)
                 return None
             answer[step] = result
         _cprint(f"\n{_DIM}  {t('cli.secret.login_saved', site=site)}{_RST}")
@@ -1289,6 +1302,7 @@ class CLIModalMixin:
         self._paint_now()
         if result is _TIMED_OUT or not result:
             _cprint(f"\n{_DIM}  {t('cli.secret.code_not_entered', site=site)}{_RST}")
+            _raise_if_unanswered(result)
             return ""
         _cprint(f"\n{_DIM}  {t('cli.secret.code_entered', site=site)}{_RST}")
         return result

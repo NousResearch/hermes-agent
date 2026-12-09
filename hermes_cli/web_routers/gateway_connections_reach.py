@@ -59,7 +59,7 @@ async def _call(fn: Callable[[], Any]) -> Any:
 
 
 def _ssh_entry(connection_id: str) -> dict:
-    entry = next((c for c in store.read_registry()["connections"] if c["id"] == connection_id), None)
+    entry = store.find_connection(connection_id)
     if entry is None:
         raise store.NoSuchConnection(f'No connection with id "{connection_id}".')
     if entry.get("kind") != "ssh":

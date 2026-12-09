@@ -17,15 +17,27 @@ const AGENT: DesktopCloudAgent = {
 }
 
 const mocks = vi.hoisted(() => ({
+  backup: vi.fn(),
+  cloudStatus: vi.fn(),
+  configFile: true,
+  pending: false,
   signedIn: true,
   transferAgent: vi.fn(),
   undoTransfer: vi.fn(async () => undefined)
 }))
 
+vi.mock('../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: mocks.configFile, pending: mocks.pending, realBrowserProfile: true })
+}))
+
 vi.mock('@/lib/hermes-cloud-agents', () => ({
-  backup: vi.fn(),
+  backup: mocks.backup,
   cloudLogin: vi.fn(),
-  cloudStatus: async () => ({ portalBaseUrl: '', signedIn: mocks.signedIn }),
+  cloudStatus: async () => {
+    mocks.cloudStatus()
+
+    return { portalBaseUrl: '', signedIn: mocks.signedIn }
+  },
   connectCloudAgent: async () => 'cloud-conn',
   discoverCloudAgents: async () => ({ agents: [AGENT], needsOrgSelection: false, org: null, orgs: [] }),
   PORTAL_AGENTS_URL: 'https://portal.example/agents',
@@ -44,6 +56,10 @@ afterEach(() => {
   mocks.transferAgent.mockReset()
   mocks.undoTransfer.mockClear()
   mocks.signedIn = true
+  mocks.configFile = true
+  mocks.pending = false
+  mocks.cloudStatus.mockReset()
+  mocks.backup.mockReset()
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
 })
 
@@ -114,5 +130,38 @@ describe('Transfer to Hermes Cloud', () => {
 
     expect(await screen.findByText(/Settings ▸ Providers/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Open Providers' })).toBeTruthy()
+  })
+})
+
+describe('Back up this agent', () => {
+  it('is off, with the reason, on an agent whose settings live in remote configuration', async () => {
+    mocks.configFile = false
+    renderPage()
+
+    const button = screen.getByRole('button', { name: 'Back up' })
+    expect(button).toHaveProperty('disabled', true)
+    expect(screen.getAllByText(/remote configuration/).length).toBe(2) // backup and transfer
+    fireEvent.click(button)
+    expect(mocks.backup).not.toHaveBeenCalled()
+    // The transfer, whose first step is that same backup, never starts its cloud sign-in flow.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByRole('button', { name: /Agent One/ })).toBeNull()
+  })
+
+  it('waits for the machine to say what it supports before offering Back up or Transfer', async () => {
+    mocks.pending = true
+    renderPage()
+
+    expect(screen.getByRole('button', { name: 'Back up' })).toHaveProperty('disabled', true)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(mocks.cloudStatus).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /Agent One/ })).toBeNull()
+  })
+
+  it('stays available on a machine with a config file', () => {
+    renderPage()
+
+    expect(screen.getByRole('button', { name: 'Back up' })).toHaveProperty('disabled', false)
+    expect(screen.queryByText(/remote configuration/)).toBeNull()
   })
 })

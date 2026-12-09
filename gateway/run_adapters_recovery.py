@@ -537,11 +537,9 @@ class GatewaySecondaryReconnectMixin:
             # Taken before the build, as boot's: an edit landing meanwhile reads as a change, never as built.
             build_print = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
                 self._secondary_build_print, profile_home, platform, profile_config)  # ty: ignore[missing-attribute]
-            outcome: dict = {}
-            adapter = await self._create_adapter_off_loop_deps(platform, profile_config, outcome)
+            adapter, requirements_met = await self._create_adapter_off_loop_probed(platform, profile_config)  # ty: ignore[missing-attribute] -- mixin
             if adapter is None:
-                # Unmet requirements on this attempt are the environment: retry like the primary (#166243).
-                if outcome.get("requirements_met") is False or self._adapter_may_heal(platform, profile_config):
+                if self._adapter_may_heal(platform, profile_config, requirements_met):
                     logger.info("Secondary %s: no adapter yet (profile: %s)", platform.value, profile_name)
                     return None, False
                 logger.warning(

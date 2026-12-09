@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { expect, test } from 'vitest'
 
-import { buildBundlePlan, stageAndSignBundles } from '../scripts/stage-msixbundle.mjs'
+import { buildBundlePlan, stageAndSignBundles, stageAndSignBundlesAsync } from '../scripts/stage-msixbundle.mjs'
 
 const VERSION = '2026.7988.2224.0'
 const UNIVERSAL = `HermesBundled-${VERSION}-win.msixbundle`
@@ -196,5 +196,65 @@ test('commit claims accept legacy + inputs on the controller while canary stays 
   } finally {
     fs.rmSync(commitDir, { recursive: true, force: true })
     fs.rmSync(canaryDir, { recursive: true, force: true })
+  }
+})
+
+test('stageAndSignBundlesAsync runs all planned bundles concurrently, retries signing, and cleans staging dirs', async () => {
+  const { releaseDir, plan } = release([
+    'HermesBundled-0.23.6-win-x64.msix',
+    'HermesBundled-0.23.6-win-arm64.msix',
+  ])
+
+  try {
+    let arrived = 0
+    let releaseBarrier
+    const allStarted = new Promise(resolve => { releaseBarrier = resolve })
+    const failedOnce = new Set()
+    const verified = new Set()
+
+    const outputs = await stageAndSignBundlesAsync({
+      plan,
+      version: VERSION,
+      makeappx: 'makeappx.exe',
+      signtool: 'signtool.exe',
+      dlib: 'dlib.dll',
+      metaPath: path.join(releaseDir, 'msixbundle-sign.json'),
+      signing: true,
+      signEnv: {},
+      execFile: async (command, args) => {
+        const target = path.basename(args.at(-1))
+        if (command === 'makeappx.exe') {
+          arrived += 1
+          if (arrived === plan.length) releaseBarrier()
+          // Serial execution would deadlock here and fail the timeout.
+          await Promise.race([
+            allStarted,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('serial makeappx execution')), 2000)),
+          ])
+          fs.writeFileSync(args.at(-1), 'bundle')
+          return { stdout: '', stderr: '' }
+        }
+        if (args[0] === 'sign') {
+          if (!failedOnce.has(target)) {
+            failedOnce.add(target)
+            throw new Error('transient timestamp error')
+          }
+          return { stdout: '', stderr: '' }
+        }
+        if (args[0] === 'verify') {
+          verified.add(target)
+          return { stdout: '', stderr: '' }
+        }
+        throw new Error(`unexpected command: ${command}`)
+      },
+    })
+
+    expect(outputs.map(file => path.basename(file))).toEqual([UNIVERSAL, X64, ARM64])
+    expect([...verified].sort()).toEqual([ARM64, UNIVERSAL, X64].sort())
+    for (const spec of plan) {
+      expect(fs.existsSync(spec.stagingDir)).toBe(false)
+    }
+  } finally {
+    fs.rmSync(releaseDir, { recursive: true, force: true })
   }
 })

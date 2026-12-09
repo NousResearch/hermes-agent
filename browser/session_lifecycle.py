@@ -195,12 +195,21 @@ def _bu_cli():
     return bu_cli
 
 
-def _daemons_for_session(cache_key: str, session_info: dict[str, Any]) -> list[tuple[str, ...]]:
-    """Harness daemons exclusively owned by named session ``cache_key`` (empty for unnamed sessions)."""
+def _daemons_for_session(cache_key: str, session_info: dict[str, Any], *,
+                         exclusive: bool = False) -> list[tuple[str, ...]]:
+    """Harness daemons of named session ``cache_key`` (empty for unnamed sessions). ``exclusive`` also
+    returns none while another live record (e.g. the cloud route beside its ``::rp`` one) drives that BU_NAME."""
     name = _named_daemon_name(cache_key)
     if not name:
         return []
-    return _bu_cli().named_harness_daemons(name, session_info.get("home_key"))
+    home = session_info.get("home_key")
+    if exclusive:
+        bs = _bs()
+        with bs._cleanup_lock:
+            others = [(k, info) for k, info in bs._active_sessions.items() if k != cache_key]
+        if any(_named_daemon_name(k) == name and info.get("home_key") in (None, "", home) for k, info in others):
+            return []
+    return _bu_cli().named_harness_daemons(name, home)
 
 
 def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
@@ -446,7 +455,7 @@ def _release_shared_session_tabs(cache_key: str, session_info: dict[str, Any]) -
         other_owned.update(_session_explicit_targets(info))
     if bs.human_holds_shared_browser(session_info):
         return
-    daemons = _daemons_for_session(cache_key, session_info)
+    daemons = _daemons_for_session(cache_key, session_info, exclusive=True)
     driven.update(_daemon_current_targets(daemons))
     _stop_session_daemons(daemons)
     with _tab_state_lock:  # a driven tab closes only if Hermes created it, never a pre-existing (human) page

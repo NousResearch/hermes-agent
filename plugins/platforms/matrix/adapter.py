@@ -2379,7 +2379,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return True, prompt, None
         if not await self._validate_matrix_prompt_reactor(room_id, reacts_to, sender, prompt, label):
             return True, prompt, None
-        # The spec wants U+FE0F on emoji keys; Beeper sends it, other clients omit it. Match either form.
+        # Support emoji reactions suffixed with U+FE0F sent by some clients (e.g. Beeper)
         bare = {k.replace("\ufe0f", ""): v for k, v in (prompt.choices if choices is None else choices).items()}
         selection = bare.get(key.replace("\ufe0f", ""))
         if selection is None:

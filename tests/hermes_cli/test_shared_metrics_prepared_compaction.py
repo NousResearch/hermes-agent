@@ -211,7 +211,9 @@ def test_waste_modes_say_why(monkeypatch, marks):
     _run_pass(failed, msgs, "tool-batch")
 
     rows = _events(marks)
-    assert ("discarded", "none", "wait_timeout", "none", "lt_1s") in rows
+    # The wait itself is measured, but its bucket is wall time: a loaded host can push the 0.2s
+    # deadline past 1s, so only the measured-not-"none" part is invariant.
+    assert any(r[:4] == ("discarded", "none", "wait_timeout", "none") and r[4] != "none" for r in rows), rows
     assert ("pass_cancelled", "tool_batch", "wait_timeout", "none", "none") in rows
     assert ("compaction_failed", "none", "none", "session_split_failed", "none") in rows
     assert ("pass_failed", "tool_batch", "none", "summary_auth_failure", "none") in rows

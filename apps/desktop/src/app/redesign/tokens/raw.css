@@ -44,6 +44,8 @@
      see-through (LB-08; Figma 878:6044 #0D0D1E on dark, white on light). */
   --portal-raw-elevated-dark: #0d0d1e;
   --portal-raw-elevated-light: #ffffff;
+  /* Opaque navy-charcoal for model picker, filter, provider, effort, and benchmark help floating menus on dark. */
+  --portal-raw-floating-dark: #202033;
   /* Figma secondary/green (live dots and gradients); at .6 it is the connected / online ink on dark
      (1089:8305). */
   --portal-raw-green: #00f279;

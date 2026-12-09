@@ -26,6 +26,7 @@ import {
   $selectedStoredSessionId,
   $sessions
 } from '@/store/session'
+import { $botChatScopes } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 
 import { type SessionView, SessionViewProvider } from './session-view'
@@ -159,6 +160,10 @@ describe('floating chat identity chip', () => {
     $selectedStoredSessionId.set('hidden-bot-chat')
     // Canonical Bot Chats are hidden and never listed.
     $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' },
+      'tile-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:boris', workspaceTabTitle: 'Bot Chat' }
+    } as never)
 
     const contribution: ChatHeaderIdentityContribution = {
       resolve: ({ sessionId }) =>
@@ -191,30 +196,23 @@ describe('floating chat identity chip', () => {
     $messages.set([])
     $selectedStoredSessionId.set(null)
     $sessions.set([])
+    $botChatScopes.set({})
   })
 
-  it('renders the bot identity floating in the visible primary chat stage', () => {
+  it('drops the floating identity chip in the Advanced bot-mode agent chat', () => {
     renderInApp(<ChatView {...chatProps()} />)
 
-    const bar = screen.getByTestId('chat-agent-chip')
-    expect(bar.tagName).toBe('BUTTON')
-    // Never the zero-height titlebar band the tree hides.
-    expect(bar.closest('header')).toBeNull()
-    expect(within(bar).getByText('Ada Lovelace')).toBeTruthy()
-    expect(within(bar).getByTestId('identity-badge')).toBeTruthy()
+    expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
   })
 
-  it('renders the same identity in a split-pane tile surface', () => {
+  it('drops the floating identity chip in a bot-mode agent chat tile', () => {
     renderInApp(
       <SessionViewProvider value={tileView('tile-bot-chat', [assistantMessage('tile-1', 'Hi')])}>
         <ChatView {...chatProps()} />
       </SessionViewProvider>
     )
 
-    const bar = screen.getByTestId('chat-agent-chip')
-    expect(bar).toBeTruthy()
-    expect(within(bar).getByText('Boris')).toBeTruthy()
-    expect(within(bar).getByTestId('identity-badge')).toBeTruthy()
+    expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
   })
 
   it('renders nothing for a non-bot chat on a single-agent setup', () => {
@@ -234,7 +232,12 @@ describe('floating chat identity chip', () => {
     $sessions.set([{ connection_id: 'local', id: 'regular-chat', message_count: 2, profile: 'research', title: 'Notes' } as never])
     renderInApp(<ChatView {...chatProps()} />)
 
+    const chip = screen.getByTestId('chat-agent-chip')
     expect(screen.getByText('research')).toBeTruthy()
+    // The floating chip stays inside the chat stage and is marked for the
+    // left-aligned placement CSS (HADESK-584) rather than the Simple band.
+    expect(chip.closest('[data-chat-surface]')).toBeTruthy()
+    expect(chip.closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe('floating')
   })
 
   it('portals the chip into the Simple-mode band host', () => {

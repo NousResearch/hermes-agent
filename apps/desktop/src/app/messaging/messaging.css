@@ -69,20 +69,18 @@
   gap: 2.25rem;
 }
 
-:root[data-shell='portal'] .conn-grid.msg-grid {
-  column-gap: 2rem;
-  row-gap: 1rem;
-}
-
 :root[data-shell='portal'] .conn-app-row.msg-app-row {
   gap: 0.625rem;
-  min-height: 3.125rem;
-  padding-block: 0;
 }
 
-/* The 50px logo tile is the full row height; the shared 4px inset would clip it top and bottom. */
+/* Round the full row highlight to the 12px tile radius inside the 15px outer card;
+   keep the same bounds and radius when pressed, strengthening only the fill (HADESK-605). */
 :root[data-shell='portal'] .conn-app-row.msg-app-row::before {
-  inset: -0.375rem -0.5rem;
+  border-radius: var(--portal-radius-tile);
+}
+
+:root[data-shell='portal'] .conn-app-row.msg-app-row:not(.conn-skeleton-row):active::before {
+  background: var(--portal-surface-selected);
 }
 
 :root[data-shell='portal'] .msg-app-row .conn-app-trigger {
@@ -795,6 +793,7 @@
 
   :root[data-shell='portal'] .conn-grid.msg-grid {
     grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
   }
 
   :root[data-shell='portal'] .msg-sheet,

@@ -38,6 +38,9 @@ export interface FirstTimeCopy {
     signUp: string
     lookAround: string
     start: string
+    /** Under the first step's way on, only with a cloud machine connected: that machine's web app,
+     *  opened in the person's own browser. */
+    webApp: { title: string; body: string; open: string; dismiss: string }
   }
   tray: {
     signUp: { title: string; description: string; action: string }
@@ -45,10 +48,10 @@ export interface FirstTimeCopy {
     checkIn: { title: string; description: string; action: string }
   }
   landing: {
-    /** Over a newcomer's empty chat: Hermes' name where sign up is required (the hosted Portal), and
-     *  the splash's own eyebrow elsewhere. */
-    eyebrowPortal: string
+    /** Over a newcomer's empty chat: the agent's name in the one-line heading. */
     title: string
+    /** The same heading where sign up is required: it names the hosted Portal instead. */
+    titlePortal: string
     /** In the composer while sign up is required. */
     signUp: string
     /** The composer's resting text before a first task, and after. */
@@ -195,7 +198,13 @@ const en: FirstTimeCopy = {
     footnote: 'Click anywhere in the nav to close. Find this again in notifications.',
     signUp: 'Sign up',
     lookAround: 'Look around',
-    start: 'Let’s get to work'
+    start: 'Let’s get to work',
+    webApp: {
+      title: 'Hermes works in your browser too',
+      body: 'Open your cloud machine’s agents from any browser, even your phone.',
+      open: 'Open in browser',
+      dismiss: 'Dismiss'
+    }
   },
   tray: {
     signUp: {
@@ -215,8 +224,8 @@ const en: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Welcome to Hermes',
+    title: 'Welcome to Hermes Agent',
+    titlePortal: 'Welcome to Hermes Portal',
     signUp: 'Sign up to start',
     placeholderIdeas: 'Give Hermes a task',
     placeholderRetired: 'Give your agent a task',
@@ -352,7 +361,13 @@ const fr: FirstTimeCopy = {
     footnote: 'Cliquez n’importe où dans la navigation pour fermer. Retrouvez cette page dans les notifications.',
     signUp: 'S’inscrire',
     lookAround: 'Jeter un œil',
-    start: 'Au travail'
+    start: 'Au travail',
+    webApp: {
+      title: 'Hermes fonctionne aussi dans votre navigateur',
+      body: 'Ouvrez les agents de votre machine cloud depuis n’importe quel navigateur, même sur votre téléphone.',
+      open: 'Ouvrir dans le navigateur',
+      dismiss: 'Fermer'
+    }
   },
   tray: {
     signUp: {
@@ -372,8 +387,8 @@ const fr: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Bienvenue dans Hermes',
+    title: 'Bienvenue dans Hermes Agent',
+    titlePortal: 'Bienvenue dans Hermes Portal',
     signUp: 'S’inscrire pour commencer',
     placeholderIdeas: 'Confiez une tâche à Hermes',
     placeholderRetired: 'Confiez une tâche à votre agent',
@@ -509,7 +524,13 @@ const de: FirstTimeCopy = {
     footnote: 'Klicke irgendwo in die Navigation, um zu schließen. Du findest das wieder unter Benachrichtigungen.',
     signUp: 'Registrieren',
     lookAround: 'Umschauen',
-    start: 'An die Arbeit'
+    start: 'An die Arbeit',
+    webApp: {
+      title: 'Hermes läuft auch in deinem Browser',
+      body: 'Öffne die Agenten deiner Cloud-Maschine in jedem Browser, sogar auf deinem Handy.',
+      open: 'Im Browser öffnen',
+      dismiss: 'Schließen'
+    }
   },
   tray: {
     signUp: {
@@ -529,8 +550,8 @@ const de: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Willkommen bei Hermes',
+    title: 'Willkommen bei Hermes Agent',
+    titlePortal: 'Willkommen bei Hermes Portal',
     signUp: 'Registrieren und loslegen',
     placeholderIdeas: 'Gib Hermes eine Aufgabe',
     placeholderRetired: 'Gib deinem Agenten eine Aufgabe',
@@ -667,7 +688,13 @@ const es: FirstTimeCopy = {
     footnote: 'Haz clic en cualquier parte de la navegación para cerrar. Encuéntralo de nuevo en las notificaciones.',
     signUp: 'Regístrate',
     lookAround: 'Echar un vistazo',
-    start: 'Manos a la obra'
+    start: 'Manos a la obra',
+    webApp: {
+      title: 'Hermes también funciona en tu navegador',
+      body: 'Abre los agentes de tu máquina en la nube desde cualquier navegador, incluso desde tu teléfono.',
+      open: 'Abrir en el navegador',
+      dismiss: 'Descartar'
+    }
   },
   tray: {
     signUp: {
@@ -687,8 +714,8 @@ const es: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Te damos la bienvenida a Hermes',
+    title: 'Te damos la bienvenida a Hermes Agent',
+    titlePortal: 'Te damos la bienvenida a Hermes Portal',
     signUp: 'Regístrate para empezar',
     placeholderIdeas: 'Dale una tarea a Hermes',
     placeholderRetired: 'Dale una tarea a tu agente',
@@ -824,7 +851,13 @@ const ja: FirstTimeCopy = {
     footnote: 'ナビゲーションのどこかをクリックすると閉じます。通知からもう一度開けます。',
     signUp: '登録',
     lookAround: '見てまわる',
-    start: 'さっそく始める'
+    start: 'さっそく始める',
+    webApp: {
+      title: 'Hermes はブラウザでも使えます',
+      body: 'クラウドマシンのエージェントを、スマートフォンを含むどのブラウザからでも開けます。',
+      open: 'ブラウザで開く',
+      dismiss: '閉じる'
+    }
   },
   tray: {
     signUp: {
@@ -844,8 +877,8 @@ const ja: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Hermes へようこそ',
+    title: 'Hermes Agent へようこそ',
+    titlePortal: 'Hermes Portal へようこそ',
     signUp: '登録して始める',
     placeholderIdeas: 'Hermes にタスクを任せる',
     placeholderRetired: 'エージェントにタスクを任せる',
@@ -981,7 +1014,13 @@ const zh: FirstTimeCopy = {
     footnote: '点击导航中的任意位置即可关闭。可在通知中再次找到此页。',
     signUp: '注册',
     lookAround: '先看看',
-    start: '开始工作'
+    start: '开始工作',
+    webApp: {
+      title: 'Hermes 也能在浏览器中使用',
+      body: '在任意浏览器中打开你云端机器上的智能体，手机也可以。',
+      open: '在浏览器中打开',
+      dismiss: '关闭'
+    }
   },
   tray: {
     signUp: {
@@ -1001,8 +1040,8 @@ const zh: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: '欢迎使用 Hermes',
+    title: '欢迎使用 Hermes Agent',
+    titlePortal: '欢迎使用 Hermes Portal',
     signUp: '注册并开始',
     placeholderIdeas: '给 Hermes 布置任务',
     placeholderRetired: '给你的智能体布置任务',
@@ -1138,7 +1177,13 @@ const zhHant: FirstTimeCopy = {
     footnote: '點按導覽中的任何位置即可關閉。可在通知中再次找到此頁。',
     signUp: '註冊',
     lookAround: '先看看',
-    start: '開始工作'
+    start: '開始工作',
+    webApp: {
+      title: 'Hermes 也能在瀏覽器中使用',
+      body: '在任何瀏覽器中開啟你雲端機器上的代理，手機也可以。',
+      open: '在瀏覽器中開啟',
+      dismiss: '關閉'
+    }
   },
   tray: {
     signUp: {
@@ -1158,8 +1203,8 @@ const zhHant: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: '歡迎使用 Hermes',
+    title: '歡迎使用 Hermes Agent',
+    titlePortal: '歡迎使用 Hermes Portal',
     signUp: '註冊並開始',
     placeholderIdeas: '交辦任務給 Hermes',
     placeholderRetired: '交辦任務給你的代理',
@@ -1295,7 +1340,13 @@ const ru: FirstTimeCopy = {
     footnote: 'Нажмите в любом месте навигации, чтобы закрыть. Эту страницу можно снова найти в уведомлениях.',
     signUp: 'Зарегистрироваться',
     lookAround: 'Осмотреться',
-    start: 'За работу'
+    start: 'За работу',
+    webApp: {
+      title: 'Hermes работает и в браузере',
+      body: 'Открывайте агентов своей облачной машины в любом браузере, даже на телефоне.',
+      open: 'Открыть в браузере',
+      dismiss: 'Закрыть'
+    }
   },
   tray: {
     signUp: {
@@ -1315,8 +1366,8 @@ const ru: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'Добро пожаловать в Hermes',
+    title: 'Добро пожаловать в Hermes Agent',
+    titlePortal: 'Добро пожаловать в Hermes Portal',
     signUp: 'Зарегистрироваться',
     placeholderIdeas: 'Дайте Hermes задачу',
     placeholderRetired: 'Дайте агенту задачу',
@@ -1452,7 +1503,13 @@ const ar: FirstTimeCopy = {
     footnote: 'انقر في أي مكان في شريط التنقل للإغلاق. ستجد هذه الصفحة مجددًا في الإشعارات.',
     signUp: 'سجّل',
     lookAround: 'ألقِ نظرة',
-    start: 'لنبدأ العمل'
+    start: 'لنبدأ العمل',
+    webApp: {
+      title: 'يعمل Hermes في متصفحك أيضًا',
+      body: 'افتح وكلاء جهازك السحابي من أي متصفح، حتى من هاتفك.',
+      open: 'افتح في المتصفح',
+      dismiss: 'إغلاق'
+    }
   },
   tray: {
     signUp: {
@@ -1472,8 +1529,8 @@ const ar: FirstTimeCopy = {
     }
   },
   landing: {
-    eyebrowPortal: 'Hermes Portal',
-    title: 'مرحبًا بك في Hermes',
+    title: 'مرحبًا بك في Hermes Agent',
+    titlePortal: 'مرحبًا بك في Hermes Portal',
     signUp: 'سجّل للبدء',
     placeholderIdeas: 'أعطِ Hermes مهمة',
     placeholderRetired: 'أعطِ وكيلك مهمة',

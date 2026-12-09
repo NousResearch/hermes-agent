@@ -320,19 +320,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _publish_execution(self, event_type, payload):
         if self._approval_owner is not None:
             authority, session_id, generation = self._approval_owner
-            return authority.publish_execution(
-                session_id, generation, event_type, self._stamp_segment(generation, event_type, payload))
+            # ``publish_execution`` stamps the turn's wire identity on reply frames (#144609).
+            return authority.publish_execution(session_id, generation, event_type, payload)
         return False
-
-    def _stamp_segment(self, generation, event_type, payload):
-        """The turn's wire identity on its reply frames (tui_gateway/stream_segments.py), so a viewer
-        upserts a re-sent delta or seal instead of painting a second copy (#144609). The same
-        stamping rule as tui_gateway's ``_emit``, with one cursor per execution generation."""
-        from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
-        segments = getattr(self, "_segments", None)
-        if segments is None or segments[0] != generation:
-            segments = self._segments = (generation, TurnSegments())
-        return stamp_reply_frame(segments[1], event_type, payload)
 
     def _publish_api_tool(self, event_type, call_id, tool_name, args, result=None):
         """The retained tool payload reaches the API observers of this exact admission only;
@@ -417,16 +407,23 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ]
         stream_delta_cb = None
         local_viewer_route = getattr(ctx.source, "platform", None) == Platform.LOCAL
+        segment_has_deltas = False
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
+                nonlocal segment_has_deltas
                 if not ctx._run_still_current():
                     return
                 delivered = bool(delta_sinks)
                 if text is not None:
                     delivered = self._publish_execution("message.delta", {"text": text}) or delivered
-                elif local_viewer_route:
+                    if text:
+                        segment_has_deltas = True
+                elif local_viewer_route and segment_has_deltas:
                     # The segment boundary (main's ``_stream_delta(None)`` closes the reply box
                     # before tool lines); messaging routes only close their native stream.
+                    # Only emit when deltas were streamed into an unsealed segment — an empty
+                    # pre-tool turn or one already sealed by ``message.interim`` has no open box.
+                    segment_has_deltas = False
                     self._publish_execution("message.delta", {"text": None})
                 for sink in delta_sinks:
                     sink.on_delta(text)
@@ -438,17 +435,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     raise _NoStreamConsumer()
 
         def interim_assistant_cb(text: str, *, already_streamed: bool = False) -> None:
+            nonlocal segment_has_deltas
             if not ctx._run_still_current():
                 return
             unseen = False
-            if local_viewer_route and not already_streamed and str(text or "").strip():
-                # LocalSessionAdapter.send publishes nothing, so unstreamed commentary handed to the
-                # consumer would be recorded as delivered while no viewer saw it. A codex app-server
-                # final that arrives with no deltas then suppresses the reply (message.complete "").
-                # Publish the in-process TUI's message.interim contract instead, and count the text
-                # as delivered only when a viewer or observer actually took it.
-                payload = {"text": text, "already_streamed": False}
-                unseen = not self._publish_execution("message.interim", payload)
+            if local_viewer_route and str(text or "").strip():
+                # Publish the in-process TUI's message.interim contract for both streamed and
+                # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
+                # For unstreamed commentary (e.g. codex app-server without deltas), LocalSessionAdapter
+                # publishes nothing, so count it as delivered only when a viewer or observer took it.
+                payload = {"text": text, "already_streamed": bool(already_streamed)}
+                published = self._publish_execution("message.interim", payload)
+                segment_has_deltas = False
+                if not already_streamed:
+                    unseen = not published
             if stts is not None:
                 # Flush accepted deltas; completed commentary is a separate speech segment.
                 stts.on_delta(None)
@@ -1545,6 +1545,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             local_sinks = local_viewer_events.wire(self, agent)
             from gateway.session_usage import TURN_BASE_ATTR
             setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
+        from gateway import user_device_bridge
+        device_token = user_device_bridge.bind_turn(self)  # device="user" calls of this turn reach the session's device
         try:
             agent_history, observed_group_context, history_media_paths = self._load_turn_history(agent, reused_cached_agent)
             persist_msg, persist_ts = self._prepare_turn_message(agent_history)
@@ -1557,6 +1559,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
+            user_device_bridge.release_turn(device_token)
             if local_sinks is not None:
                 from gateway import local_viewer_events
                 local_viewer_events.restore(agent, local_sinks)

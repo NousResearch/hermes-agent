@@ -570,19 +570,8 @@ def _billing_or_entitlement_message(
         ])
 
     # Provider-agnostic billing URL so every text surface shows the same actionable link.
-    try:
-        from agent.billing_links import build_billing_block
-        _link = build_billing_block(provider=provider, base_url=base_url, model=model)
-        provider_label = _link.provider_label or provider_label
-        billing_url = _link.billing_url
-    except Exception:
-        billing_url = None
-    return "\n".join([
-        f"{provider_label} reported that billing, credits, or account entitlement is exhausted for {model_label}.",
-        "Add credits or update billing with that provider, then retry.",
-        *([f"{provider_label} billing: {billing_url}"] if billing_url else []),
-        "You can switch providers temporarily with /model <model> --provider <provider>.",
-    ])
+    from agent.billing_links import format_provider_billing_guidance
+    return format_provider_billing_guidance(provider=provider, base_url=base_url, model=model)
 
 
 def _billing_block_dict(provider, base_url, model, message="", *, unverified: bool = False) -> Optional[dict]:
@@ -1007,6 +996,9 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     # prompt — so TERMINAL_CWD sessions are not falsely rejected.
     stored_cwd = runtime_host_value(prompt, "Current working directory")
     if stored_cwd and stored_cwd != str(resolve_agent_cwd()):
+        return False
+    from agent.user_device_prompt import stored_prompt_matches_device
+    if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
         return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by

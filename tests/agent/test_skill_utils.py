@@ -376,6 +376,43 @@ def test_skill_support_path_uses_explicit_discovery_root_not_cwd(tmp_path, monke
     assert is_excluded_skill_path(relative, root=discovery_root) is True
 
 
+@pytest.mark.require_symlinks
+def test_iter_skill_index_files_prunes_symlink_loops_and_keeps_siblings(tmp_path):
+    """Symlink cycles (self-loop and mutual cycle) must not repeat; sibling links stay discoverable."""
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    # Self-loop: skills/a/self -> skills/a
+    a = skills / "a"
+    a.mkdir()
+    (a / "SKILL.md").write_text("---\nname: a\n---\n", encoding="utf-8")
+    (a / "self").symlink_to(a, target_is_directory=True)
+    # Mutual cycle outside the tree: x/to_y -> y, y/to_x -> x
+    ext_x, ext_y = tmp_path / "ext_x", tmp_path / "ext_y"
+    ext_x.mkdir()
+    ext_y.mkdir()
+    (ext_x / "SKILL.md").write_text("---\nname: x\n---\n", encoding="utf-8")
+    (ext_y / "SKILL.md").write_text("---\nname: y\n---\n", encoding="utf-8")
+    (ext_x / "to_y").symlink_to(ext_y, target_is_directory=True)
+    (ext_y / "to_x").symlink_to(ext_x, target_is_directory=True)
+    (skills / "x").symlink_to(ext_x, target_is_directory=True)
+    # Sibling symlinks to the same shared skill (not a cycle)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("---\nname: shared\n---\n", encoding="utf-8")
+    for cat in ("cat1", "cat2"):
+        (skills / cat).mkdir()
+        (skills / cat / "shared").symlink_to(shared, target_is_directory=True)
+
+    found = list(iter_skill_index_files(skills, "SKILL.md"))
+    assert found == sorted([
+        skills / "a" / "SKILL.md",
+        skills / "cat1" / "shared" / "SKILL.md",
+        skills / "cat2" / "shared" / "SKILL.md",
+        skills / "x" / "SKILL.md",
+        skills / "x" / "to_y" / "SKILL.md",
+    ])
+
+
 # ── skill_matches_platform on Termux ──────────────────────────────────────
 
 

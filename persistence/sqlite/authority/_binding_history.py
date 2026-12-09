@@ -23,9 +23,9 @@ def _history_row(row, owner):
     return row['source'] == 'import' or legacy_history_row(dict(row), owner)
 
 
-def _owner_user(row):
-    """The row's owner identity; main's Desktop Nous-account label is not one (see validate_legacy_row)."""
-    return None if legacy_account_label(dict(row)) else row['user_id']
+def _owner_user(row, owner=None):
+    """The row's owner identity; main's Desktop and client-app Nous-account label is not one (see validate_legacy_row)."""
+    return None if legacy_account_label(dict(row), owner) else row['user_id']
 
 
 def import_history_control(conn, actor, session_ids):
@@ -52,7 +52,7 @@ def authorize_history(conn, actor, session_id, *, claim=False, owner=None):
         return True
     if not _history_row(row, owner):
         return False
-    if _owner_user(row) and not same_owner(row['user_id'], actor.subject, owner):
+    if _owner_user(row, owner) and not same_owner(row['user_id'], actor.subject, owner):
         raise AuthorityRefusal('permission_denied')
     if not actor.may_create:
         raise AuthorityRefusal('permission_denied')
@@ -64,6 +64,13 @@ def authorize_history(conn, actor, session_id, *, claim=False, owner=None):
 def history_binding(conn, session_id):
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (BINDING_PREFIX + session_id,)).fetchone()
     return saved[0] if saved else None
+
+
+def history_bindings(conn, session_ids):
+    keys = json.dumps([BINDING_PREFIX + sid for sid in session_ids])
+    saved = dict(conn.execute('SELECT key, value FROM state_meta WHERE key IN (SELECT value FROM json_each(?))',
+                              (keys,)).fetchall())
+    return {sid: saved.get(BINDING_PREFIX + sid) for sid in session_ids}
 
 
 def same_history_owner(conn, anchor_id, session_id, owner=None):
@@ -87,9 +94,10 @@ def same_history_owner(conn, anchor_id, session_id, owner=None):
     if not bindings_agree(binding, history_binding(conn, anchor_id), owner):
         return False
     routeless_peer = row['source'] == anchor['source'] and not any(tuple(anchor)[2:5])
+    row_owner = _owner_user(row, owner)
     return binding is not None or (
         (_history_row(row, owner) or routeless_peer)
-        and (_owner_user(row) in (None, '') or owners_agree(_owner_user(row), anchor['user_id'], owner)))
+        and (row_owner in (None, '') or owners_agree(row_owner, anchor['user_id'], owner)))
 
 
 def require_history_claim(holder, conn, actor, sid, native_transport, owner=None):
@@ -102,7 +110,7 @@ def require_history_claim(holder, conn, actor, sid, native_transport, owner=None
     if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (BINDING_PREFIX + sid,)).fetchone():
         return  # authorize_history checks the already committed importer identity.
     own_profile = row['profile_name'] in (None, '', _own_profile_name(holder) or 'default')
-    if own_profile and _owner_user(row) and same_owner(row['user_id'], actor.subject, owner):
+    if own_profile and _owner_user(row, owner) and same_owner(row['user_id'], actor.subject, owner):
         return  # Its owner (a login stamp is the machine owner's); authorize_history re-checks it.
     if not native_transport:
         raise AuthorityRefusal('permission_denied')

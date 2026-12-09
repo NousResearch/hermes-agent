@@ -23,6 +23,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
@@ -1389,8 +1390,8 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     """Save raw document bytes to the cache as ``doc_{uuid12}_{original_name}`` and return
     the absolute path; raises ValueError if the sanitized path escapes the cache directory."""
     cache_dir = get_document_cache_dir()
-    # Sanitize: strip directory components, null bytes, and control characters
-    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").strip()
+    # Sanitize: no directory parts, NULs or "@" (the path is echoed into text read for @ references)
+    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
     filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
@@ -2155,43 +2156,27 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         release_scoped_lock(self._platform_lock_scope, identity)
         self._platform_lock_identity = None
 
-    # Plugin handler factories wired on the live native client: ``(plugin, qualname)`` keys, reset when
-    # the native client is rebuilt. ``None`` = ``connect()`` has not wired yet (class defaults so
-    # subclasses that skip ``super().__init__`` still re-wire safely).
+    # Plugin handler factories wired on the live native client: ``(plugin, qualname) -> (weakref(module), cleanup)``,
+    # reset on native rebuild; a re-imported directory plugin retires its prior native handlers and re-wires (#166360).
+    # ``None`` = ``connect()`` has not wired yet.
     _plugin_handler_native: Any = None
-    _plugin_handlers_wired: Optional[set] = None
+    _plugin_handlers_wired: Optional[dict] = None
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """Invoke plugin-registered native handler factories (``ctx.register_platform_handler``)
-        with ``(native, adapter)``; adapters call this from ``connect()`` once the native
-        client exists and :meth:`rewire_plugin_handlers` re-runs it for plugins loaded later.
-        Idempotent per native client: a factory is keyed by ``(plugin, qualname)`` and skipped once
-        wired on this ``native`` (a force re-discovery hands back NEW function objects for the same
-        plugin, so identity alone would double-register). Each factory is isolated so a bad plugin
-        can't block connecting."""
+        with ``(native, adapter)`` at ``connect()`` and on :meth:`rewire_plugin_handlers`.
+        Keyed by ``(plugin, qualname)`` plus owning module so repeated re-wires stay idempotent
+        while a re-imported directory plugin retires prior native handlers and re-wires (#166360)."""
         try:
             from hermes_cli.plugins import get_plugin_manager
-            factories = get_plugin_manager().get_platform_handler_factories(
-                getattr(self.platform, "value", str(self.platform)))
+            manager = get_plugin_manager()
+            factories = snapshot_platform_factories(manager, getattr(self.platform, "value", str(self.platform)))
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[%s] Could not load plugin handler factories: %s", self.name, e)
             return
         if self._plugin_handler_native is not native or self._plugin_handlers_wired is None:
-            # A rebuilt native client (transient-init rebuild, reconnect) starts with nothing wired.
-            self._plugin_handler_native = native
-            self._plugin_handlers_wired = set()
-        for factory, plugin_name in factories:
-            key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-            if key in self._plugin_handlers_wired:
-                continue
-            try:
-                factory(native, self)
-                logger.info("[%s] Wired native handlers from plugin '%s'", self.name, plugin_name)
-            except Exception as exc:
-                logger.error("[%s] Plugin '%s' handler factory raised: %s", self.name, plugin_name,
-                             exc, exc_info=True)
-            # A raising factory is recorded too: re-wire must not re-raise it on every plugin load.
-            self._plugin_handlers_wired.add(key)
+            self._plugin_handler_native, self._plugin_handlers_wired = native, {}
+        wire_platform_handlers(self, native, factories)
 
     def rewire_plugin_handlers(self) -> None:
         """Register handlers of plugins loaded AFTER ``connect()`` wired the first batch (#87770);

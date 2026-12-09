@@ -12,13 +12,10 @@ import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $settingsScopeOverride } from '@/store/settings-scope'
 import type { ProfileInfo } from '@/types/hermes'
 
-import { openSession } from '../open-session'
-
 import { AgentSettingsView } from './index'
 
 const { queryData } = vi.hoisted(() => ({
   queryData: {
-    sessions: [] as { id: string; title: string; hidden?: boolean }[],
     messaging: undefined as MessagingPlatformsResponse | undefined
   }
 }))
@@ -26,17 +23,12 @@ const { queryData } = vi.hoisted(() => ({
 vi.mock('@tanstack/react-query', async importOriginal => ({
   ...(await importOriginal<typeof ReactQuery>()),
   useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) =>
-    queryKey.includes('recent')
-      ? { data: { sessions: queryData.sessions } }
-      : queryKey.includes('messaging')
-        ? { data: queryData.messaging }
-        : {}
+    queryKey.includes('messaging') ? { data: queryData.messaging } : {}
 }))
 vi.mock('../hooks/use-config-record', () => ({ useHermesConfigRecord: () => ({}) }))
 vi.mock('../capabilities/skills/skills-data', () => ({ useSkillsQuery: () => ({}) }))
 vi.mock('../capabilities/toolsets/toolsets-data', () => ({ useToolsetsQuery: () => ({}) }))
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
-vi.mock('../open-session', () => ({ openSession: vi.fn() }))
 
 afterEach(() => {
   cleanup()
@@ -46,12 +38,11 @@ afterEach(() => {
   $fleetRoster.set(null)
   $profiles.set([])
   $settingsScopeOverride.set(null)
-  queryData.sessions = []
   queryData.messaging = undefined
   vi.clearAllMocks()
 })
 
-it('keeps canonical chat and recent sessions on their owner and removes them when the owner changes', async () => {
+it('opens the canonical chat on its owner, lists no chats, and drops the page when the owner changes', async () => {
   $activeGatewayProfile.set('research')
   $apiRequestScope.set({ profile: 'research', connectionId: 'alpha' })
   $fleetRoster.set({
@@ -75,17 +66,13 @@ it('keeps canonical chat and recent sessions on their owner and removes them whe
       }
     ]
   })
-  queryData.sessions = [
-    { id: 'side-chat', title: 'Research notes' },
-    { id: 'canonical', title: 'Bot Chat', hidden: true }
-  ]
   const onClose = vi.fn()
   render(
     <MemoryRouter initialEntries={['/settings?agentProfile=research&connection=alpha']}>
       <AgentSettingsView onClose={onClose} owner={{ connectionId: 'alpha', profile: 'research' }} />
     </MemoryRouter>
   )
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open chat' })))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Chat with agent' })))
   expect(openRosterBot).toHaveBeenCalledWith(
     expect.objectContaining({
       name: 'research',
@@ -95,14 +82,11 @@ it('keeps canonical chat and recent sessions on their owner and removes them whe
     })
   )
   expect(onClose).toHaveBeenCalledOnce()
+  // The agent's settings open on its settings: its chats live in the sidebar, not here.
   expect(screen.queryByRole('button', { name: 'Bot Chat' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Research notes' }))
-  expect(openSession).toHaveBeenCalledWith('side-chat', expect.any(Function), 'in-place', {
-    workspaceMode: 'sessions',
-    ownerRoute: { connectionId: 'alpha', profile: 'research' }
-  })
-  act(() => $apiRequestScope.setKey('connectionId', 'beta'))
   expect(screen.queryByRole('button', { name: 'Research notes' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Chats' })).toBeNull()
+  act(() => $apiRequestScope.setKey('connectionId', 'beta'))
   expect(screen.getByRole('button', { name: 'Open agent' })).toBeTruthy()
 })
 

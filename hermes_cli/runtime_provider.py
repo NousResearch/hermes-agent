@@ -128,8 +128,8 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
 # so the runtime resolver stays in lockstep: api.meta.ai — prompt caching only on Responses;
 # api.router.com — /v1/chat/completions is a minimal shim; api.anthropic.com — native Messages.
 _HOST_MANDATED_API_MODES = {
-    "api.x.ai": "codex_responses", "api.meta.ai": "codex_responses", "api.actual.inc": "chat_completions",
-    "api.router.com": "codex_responses", "api.anthropic.com": "anthropic_messages",
+    "api.x.ai": "codex_responses", "cli-chat-proxy.grok.com": "codex_responses", "api.meta.ai": "codex_responses",
+    "api.actual.inc": "chat_completions", "api.router.com": "codex_responses", "api.anthropic.com": "anthropic_messages",
 }
 
 # codex_app_server is opt-in: hand the whole turn to a `codex app-server` subprocess (Codex's own
@@ -382,10 +382,29 @@ def _config_base_url_for_provider(model_cfg: dict[str, Any], provider: str) -> s
 
 def pool_row_route_override(provider: str, row_url: Any) -> str:
     """The endpoint a ``provider`` pool row is called at when the profile overrides its canonical URL, else "".
-    openai-codex: ``HERMES_CODEX_BASE_URL``. openrouter: while the row keeps the canonical URL, an https
-    ``model.base_url`` on OpenRouter's own domain (eu.openrouter.ai): the pool authenticates, config routes (#91591)."""
+    openai-codex: ``HERMES_CODEX_BASE_URL``. xai-oauth: explicit ``HERMES_XAI_BASE_URL``/``XAI_BASE_URL``,
+    else migrate empty/legacy ``api.x.ai`` rows onto ``model.base_url`` or the Grok proxy default while
+    keeping explicit per-credential routes intact. openrouter: while the row keeps the canonical URL, an
+    https ``model.base_url`` on OpenRouter's own domain (eu.openrouter.ai): the pool authenticates, config
+    routes (#91591)."""
     if provider == "openai-codex":
         return get_secret_str("HERMES_CODEX_BASE_URL", "").strip().rstrip("/")
+    if provider == "xai-oauth":
+        from hermes_cli.auth_constants import DEFAULT_XAI_API_BASE_URL
+        from hermes_cli.auth_xai import _xai_validate_inference_base_url
+        override = (
+            get_secret_str("HERMES_XAI_BASE_URL", "").strip().rstrip("/")
+            or get_secret_str("XAI_BASE_URL", "").strip().rstrip("/")
+        )
+        if override:
+            return _xai_validate_inference_base_url(override, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+        row = str(row_url or "").strip().rstrip("/")
+        if row in ("", DEFAULT_XAI_API_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL):
+            cfg_url = _config_base_url_for_provider(_get_model_config(), "xai-oauth")
+            if cfg_url and cfg_url != DEFAULT_XAI_API_BASE_URL:
+                return _xai_validate_inference_base_url(cfg_url, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+            return DEFAULT_XAI_OAUTH_BASE_URL if row != DEFAULT_XAI_OAUTH_BASE_URL else ""
+        return ""
     if str(row_url or "").rstrip("/") not in ("", OPENROUTER_BASE_URL.rstrip("/")):
         return ""
     cfg_url = _config_base_url_for_provider(_get_model_config(), "openrouter")

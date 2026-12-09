@@ -567,6 +567,10 @@ interface GroupChatWorkspaceProps {
   origin?: CanonicalGroupOrigin
   members: GroupMember[]
   onBack?: () => void
+  /** Mounted inside a closeable main-window tab: omit the redundant Back button. */
+  inMainTab?: boolean
+  /** Workspace pane id when mounted as a main tab, so Overview matches this exact tab. */
+  paneId?: string
   visible?: boolean
   owner?: Omit<GatewayGroupEngine, 'kind'>
 }
@@ -589,7 +593,7 @@ export function GroupChatWorkspace(props: GroupChatWorkspaceProps) {
           <GateEarlierMessages labels={b.canonical} room={record} />
         </details>}
       <div className="min-h-0 flex-1">
-        <CanonicalGroupWorkspace binding={binding} onBack={props.onBack ?? (() => $groupChatWorkspace.set(null))} onReplaced={key => openGroupChat(key, 'key')} visible={props.visible} />
+        <CanonicalGroupWorkspace binding={binding} onBack={props.inMainTab ? undefined : (props.onBack ?? (() => $groupChatWorkspace.set(null)))} onReplaced={key => openGroupChat(key, 'key')} paneId={props.paneId} visible={props.visible} />
       </div>
     </div>
   }
@@ -1778,20 +1782,19 @@ function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
   const roster = useValue($lastRoster)
   const members = groupChatMemberBots(group, roster, allMeta)
 
+  const paneId = `plugin-workspace:${ID}:group:${slugifyProfileName(group)}`
+
   // Older SDKs have no paneVisibility: fall back to an always-visible atom so
   // the hook order stays stable and behavior matches the previous build.
   const $visible = useMemo(
-    () =>
-      typeof host.paneVisibility === 'function'
-        ? host.paneVisibility(`plugin-workspace:${ID}:group:${slugifyProfileName(group)}`)
-        : atom(true),
-    [group]
+    () => (typeof host.paneVisibility === 'function' ? host.paneVisibility(paneId) : atom(true)),
+    [paneId]
   )
 
   const visible = useValue($visible)
 
   return (
-    <GroupChatWorkspace group={group} members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} visible={visible} />
+    <GroupChatWorkspace group={group} inMainTab members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} paneId={paneId} visible={visible} />
   )
 }
 

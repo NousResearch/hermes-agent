@@ -88,6 +88,7 @@ import {
 } from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
 import { ModelPickerHeaderControls } from './model-picker/filter-controls'
+import { providerDisplayName } from './model-picker/filter-state'
 import { ModelCatalogFooter } from './model-picker/model-catalog-footer'
 import {
   LOCAL_PROVIDER_SLUG,
@@ -767,11 +768,13 @@ export function ModelCatalogMenu({
               where every match is listed in its provider's place instead. */}
           {favoriteRows.length > 0 ? (
             <DropdownMenuGroup className="py-0.5">
-              <DropdownMenuLabel className={catalogGroupLabel}>{copy.favorites}</DropdownMenuLabel>
+              <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">{copy.favorites}</DropdownMenuLabel>
               {favoriteRows.map(({ family, provider }, index) => (
                 <Fragment key={`${provider.slug}:${family.id}`}>
                   {favoritesSpanProviders && favoriteRows[index - 1]?.provider.slug !== provider.slug ? (
-                    <DropdownMenuLabel className={favoriteProviderLabel}>{provider.name}</DropdownMenuLabel>
+                    <DropdownMenuLabel className={favoriteProviderLabel} data-model-picker-heading="subheading">
+                      {providerDisplayName(provider.name)}
+                    </DropdownMenuLabel>
                   ) : null}
                   <ModelFamilyRow
                     controller={controller}
@@ -804,6 +807,7 @@ export function ModelCatalogMenu({
                     catalogGroupLabel,
                     'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:-outline-offset-2'
                   )}
+                  data-model-picker-heading="true"
                   onSelect={event => {
                     event.preventDefault()
                     toggleCollapsedProvider(slug)
@@ -811,7 +815,7 @@ export function ModelCatalogMenu({
                   textValue=""
                 >
                   <span className="truncate">
-                    <HighlightMatches foldSeparators query={search} text={group.provider.name} />
+                    <HighlightMatches foldSeparators query={search} text={providerDisplayName(group.provider.name)} />
                   </span>
                   <DisclosureCaret
                     className="shrink-0 text-(--ui-text-tertiary) opacity-0 transition group-hover/label:opacity-100"
@@ -829,7 +833,7 @@ export function ModelCatalogMenu({
                   group.families.map((family, familyIdx) => (
                     <Fragment key={`${group.provider.slug}:${family.id}`}>
                       {!search && sectionTitle(group, familyIdx, copyPicker) ? (
-                        <DropdownMenuLabel className="px-2 pb-0.5 pt-1.5 text-[0.6rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)">
+                        <DropdownMenuLabel className="px-2 pb-0.5 pt-1.5 text-[0.6rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)" data-model-picker-heading="true">
                           {sectionTitle(group, familyIdx, copyPicker)}
                         </DropdownMenuLabel>
                       ) : null}
@@ -858,7 +862,7 @@ export function ModelCatalogMenu({
           })}
           {!hasLocalGroup && shownDownloads.length > 0 && (
             <DropdownMenuGroup className="py-0.5" key="local-downloads">
-              <DropdownMenuLabel className={catalogGroupLabel}>{copyPicker.localDownloadsHeading}</DropdownMenuLabel>
+              <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">{copyPicker.localDownloadsHeading}</DropdownMenuLabel>
               {shownDownloads.map(job => (
                 <DownloadingModelRow jobId={job.jobId} key={job.jobId} owner={owner} target={job.target} />
               ))}
@@ -870,7 +874,7 @@ export function ModelCatalogMenu({
       {!hideCatalog && shownMoaPresets.length > 0 ? (
         <div>
           {hasList ? <DropdownMenuSeparator className="mx-0" /> : null}
-          <DropdownMenuLabel className={dropdownMenuSectionLabel}>MoA presets</DropdownMenuLabel>
+          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">MoA presets</DropdownMenuLabel>
           {shownMoaPresets.map(preset => {
             const isCurrentMoa = current.provider === 'moa' && current.model === preset
 
@@ -896,7 +900,7 @@ export function ModelCatalogMenu({
       {customSlug && customProviders.length > 0 ? (
         <div>
           {hasList || shownMoaPresets.length > 0 ? <DropdownMenuSeparator className="mx-0" /> : null}
-          <DropdownMenuLabel className={dropdownMenuSectionLabel}>{copyPicker.customModel}</DropdownMenuLabel>
+          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">{copyPicker.customModel}</DropdownMenuLabel>
           {customProviders.map(provider => (
             <DropdownMenuItem
               key={`custom:${provider.slug}`}
@@ -908,7 +912,7 @@ export function ModelCatalogMenu({
             >
               <span className="min-w-0 flex-1 truncate">
                 {customSlug}
-                <span className="text-(--ui-text-tertiary)"> {provider.name}</span>
+                <span className="text-(--ui-text-tertiary)"> {providerDisplayName(provider.name)}</span>
               </span>
             </DropdownMenuItem>
           ))}
@@ -1173,17 +1177,22 @@ function ModelFamilyRow({
         {/* The star IS the favorite control: filled when starred, a quiet
             outline otherwise. Its click never reaches the row, so starring
             neither selects the model nor closes the menu. Not a tab stop —
-            the search field owns keyboard focus (Shift+Enter stars). */}
+            the search field owns keyboard focus (Shift+Enter stars). At rest a
+            starred row keeps this glyph visible; an unstarred row keeps the
+            fixed 1rem box (so the name never shifts) and fades the outline in
+            on hover, keyboard row focus, or its own focus ring — the portal
+            rule lives in model-picker-filters.css, leaving Classic as it was. */}
         <Tip label={<TipHintLabel hint={favorite ? undefined : copy.favoriteShortcut} text={favoriteLabel} />}>
           <button
             aria-label={favoriteLabel}
             aria-pressed={favorite}
             className={cn(
-              '-mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
+              'mp-favorite-star -mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
               favorite
                 ? 'text-(--ui-text-primary)'
                 : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
             )}
+            data-favorite={favorite ? 'true' : 'false'}
             onClick={event => {
               event.preventDefault()
               event.stopPropagation()
@@ -1242,6 +1251,7 @@ function ModelFamilyRow({
         daybreak={daybreak}
         defaultEffort={defaultEffort}
         effort={effEffort}
+        effortLevels={((activeId && provider.capabilities?.[activeId]) || caps)?.reasoning_efforts}
         effortWire={isCurrent ? current.effortWire : undefined}
         fastControl={fastControl}
         isActive={isCurrent}

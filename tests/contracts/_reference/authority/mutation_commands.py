@@ -78,10 +78,12 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
     return affected, result
 
 
-def _delete(repo: Any, session_id: str, media_root: str | None, owner: Any) -> tuple[set[str], dict[str, Any]]:
-    """The delete handler; the retired admissions' hosted documents are those under ``media_root``, the walk reads stored owners under ``owner``."""
+def _delete(repo: Any, session_id: str, payload: Mapping[str, Any], media_root: str | None, owner: Any) -> tuple[set[str], dict[str, Any]]:
+    """The delete handler; the retired admissions' hosted documents are those under ``media_root``, the walk reads stored owners under ``owner``; ``keep_pinned`` refuses when a walked row is pinned."""
     store, authority, tables = _ctx(repo)
     targets = guards.delete_targets(store, authority, tables, session_id, owner)
+    if payload.get("keep_pinned") and any(tables.get("sessions", {}).get(sid, {}).get("pinned") for sid in targets):
+        raise AuthorityRefusal("session_pinned", field="session_id", detail="the delete would remove a pinned chat")
     guards.require_idle(store, authority, tables, targets)
     for sid in targets:
         advance_conversation_generation(store, store.scope, sid, "session_reset")
@@ -323,7 +325,7 @@ def apply_command(repo: Any, session_id: str, command: MutationCommand, prepared
     if command.operation in _PREPARED:
         return _PREPARED[command.operation](repo, session_id, payload, prepared)
     if command.operation == "delete":
-        return _delete(repo, session_id, media_root, owner)
+        return _delete(repo, session_id, payload, media_root, owner)
     if command.operation == "import":
         return _import(repo, session_id, payload, owner)
     if command.operation == "rewind":

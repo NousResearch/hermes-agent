@@ -87,4 +87,28 @@ describe('MarkdownLink authored labels', () => {
 
     expect(screen.getByRole('link').textContent).toBe('PR #164443')
   })
+
+  // A Linear issue link shortens only when its label restates the issue; an authored label wins.
+  it('keeps an authored label on a Linear issue link', () => {
+    render(
+      <MarkdownTextContent
+        isRunning={false}
+        text="[`the link preview ticket`](https://linear.app/hermes/issue/HADESK-455/link-previews#comment-1)"
+      />
+    )
+
+    const anchor = screen.getByRole('link') as HTMLAnchorElement
+
+    expect(anchor.textContent).toBe('the link preview ticket')
+    expect(anchor.querySelector('code')?.textContent).toBe('the link preview ticket')
+    expect(anchor.getAttribute('href')).toBe('https://linear.app/hermes/issue/HADESK-455/link-previews#comment-1')
+  })
+
+  it('shortens a bare Linear issue URL to its identifier', () => {
+    render(
+      <MarkdownTextContent isRunning={false} text="See https://linear.app/hermes/issue/HADESK-455/link-previews" />
+    )
+
+    expect(screen.getByRole('link').textContent).toBe('HADESK-455')
+  })
 })

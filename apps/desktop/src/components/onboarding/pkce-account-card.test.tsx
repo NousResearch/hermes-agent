@@ -55,6 +55,8 @@ describe('generic PKCE account card', () => {
 
     const { unmount } = render(<ProviderRow onSelect={vi.fn()} provider={pkceProvider(declared)} />)
     expect(screen.getByText('Sign in with Example')).toBeTruthy()
+    expect(screen.getByText('Opens your browser to sign in, then continues here')).toBeTruthy()
+    expect(screen.queryByText('Using your Example plan')).toBeNull()
     unmount()
 
     render(

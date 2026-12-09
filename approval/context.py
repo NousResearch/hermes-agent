@@ -8,11 +8,16 @@ gate in :mod:`approval.gate`.
 import contextvars
 import logging
 import os
+import re
+from typing import Any
+
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
-from hermes_cli.config import cfg_get
+from hermes_cli.config import cfg_get, get_config_path
+from hermes_cli.config_backend import get_config_backend
+from hermes_cli.config_read_errors import FailedConfigRead
 from utils import env_var_enabled, is_truthy_value
 
 logger = logging.getLogger("approval.gate")
@@ -87,15 +92,22 @@ def gateway_approval_surface() -> str:
 _LOCAL_INTERACTIVE_SOURCES = frozenset({"cli", "tui", "gui", "acp"})
 
 
-def is_local_interactive_session() -> bool:
+# ``is_local_interactive_session``'s default: judge the policy bound to this turn. Any other value,
+# ``None`` included, is the policy to judge, so a caller's "no policy" never falls back to a bound one.
+BOUND_POLICY = object()
+
+
+def is_local_interactive_session(policy: Any = BOUND_POLICY) -> bool:
     """True for a classic CLI, TUI, Desktop or ACP session's turn, read from the launch policy the gateway
     froze at ``session.create`` (never a per-turn client flag). Kanban, cron and forwarded routes keep
-    their own sources and stay out."""
-    try:
-        from gateway.session_policy import active_policy
-    except ImportError:  # install without the gateway package: no local session can be running
-        return False
-    policy = active_policy()
+    their own sources and stay out. *policy*: judge that session's policy (``None``: none) instead of
+    the bound one, for a caller running before the turn binds it."""
+    if policy is BOUND_POLICY:
+        try:
+            from gateway.session_policy import active_policy
+        except ImportError:  # install without the gateway package: no local session can be running
+            return False
+        policy = active_policy()
     return policy is not None and policy.source in _LOCAL_INTERACTIVE_SOURCES
 
 
@@ -329,13 +341,45 @@ def _normalize_approval_mode(mode) -> str:
 
 def _get_approval_config() -> dict:
     """Read the approvals config block: the LIVE config-cache sub-dict
-    (load_config_readonly contract) — callers must not mutate it or any nested structure."""
+    (load_config_readonly contract) — callers must not mutate it or any nested structure.
+    A :class:`FailedConfigRead` (same contents) when this read cannot vouch for ``approvals.deny``
+    (:func:`_deny_rules_unverifiable`) or failed outright: the deny floor blocks on it, and every
+    reader gets its answer from this one read (#165098)."""
     try:
         from hermes_cli.config import load_config_readonly
-        return load_config_readonly().get("approvals", {}) or {}
+        config = load_config_readonly()
+        approvals = config.get("approvals", {}) or {}
+        if _deny_rules_unverifiable(config):
+            return FailedConfigRead(approvals, error=RuntimeError("approvals.deny rules could not be read"))
+        return approvals
     except Exception as e:
-        logger.warning("Failed to load approval config: %s", e)
-        return {}
+        logger.warning("Failed to load approval config: %s", e, exc_info=True)
+        return FailedConfigRead(error=e)
+
+
+# A ``deny`` mapping key in the usual YAML spellings (block, flow, quoted), comments included: a parse
+# failure leaves only the raw text, and a false hit costs a block until the file is fixed. Escaped
+# double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
+
+
+def _deny_rules_unverifiable(config) -> bool:
+    """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny``
+    rules: the loader served defaults for a config.yaml it could not read or parse (no
+    last-known-good) whose text may declare rules. Those rules are documented as never bypassable,
+    so a lost list must not read as an empty one. A file that cannot declare rules stays usable;
+    one that cannot be read at all (EACCES, EIO), or a non-file backend, cannot be ruled out."""
+    if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+        return False
+    if not get_config_backend().supports_file_tooling():
+        return True  # a non-file user layer leaves no text to inspect
+    try:
+        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
+    except OSError:
+        return True
+    # NULs: UTF-16/32 (Windows PowerShell 5.1 ``>`` / ``Out-File`` writes UTF-16) or binary bytes, which the
+    # loader cannot decode either and whose text hides a ``deny`` key from the regex.
+    return "\x00" in text or _DENY_KEY_RE.search(text) is not None
 
 
 def _get_approval_mode() -> str:

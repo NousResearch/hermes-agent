@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $approvalModes } from '@/store/approval-mode'
-import { $projectTree } from '@/store/projects'
+import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
 import { $currentCwd, $gatewayState } from '@/store/session'
 const setApprovalModeForProfile = vi.hoisted(() => vi.fn(async () => {}))
 const openProjectRename = vi.hoisted(() => vi.fn())
@@ -67,6 +67,7 @@ describe('ComposerWorkspaceControls', () => {
   afterEach(() => {
     cleanup()
     $projectTree.set([])
+    $startWorkSessionRequest.set(null)
     $currentCwd.set('')
     $approvalModes.set({})
   })
@@ -127,5 +128,88 @@ describe('ComposerWorkspaceControls', () => {
     fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
     expect(refreshProjectTree).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(scanAndRecordRepos).toHaveBeenCalledTimes(1))
+  })
+
+  it('stays visible as Home on folderless chats, disables path actions, and lets the user pick a project', async () => {
+    $currentCwd.set('')
+    const onChangeCwd = vi.fn(async () => {})
+
+    render(<ComposerWorkspaceControls busy={false} cwd="" disabled={false} onChangeCwd={onChangeCwd} sessionId="s-home" />)
+
+    const trigger = screen.getByTestId('composer-project-pill')
+    expect(trigger.textContent).toContain('Home')
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    const homeItem = await screen.findByRole('menuitem', { name: 'Home' })
+    expect(screen.getByRole('menuitem', { name: 'Copy path' }).getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByRole('menuitem', { name: 'Reveal in filetree' }).getAttribute('aria-disabled')).toBe('true')
+
+    // Selecting Home while already Home is a no-op (does not spawn a duplicate Home tab).
+    fireEvent.click(homeItem)
+    expect($startWorkSessionRequest.get()).toBeNull()
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+    await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/docs-site', 's-home'))
+  })
+
+  it('offers Home from a folder chat and requests a detached Home session', async () => {
+    render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} />)
+
+    fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Home' }))
+
+    expect($startWorkSessionRequest.get()).toMatchObject({ openTab: true, path: null })
+  })
+
+  it('moves a worktree chat back to its project root but skips a pick of the folder it is already in', async () => {
+    $projectTree.set([
+      {
+        id: 'proj-1',
+        label: 'Hermes Desktop',
+        path: '/home/user/hermes-desktop',
+        repos: [
+          {
+            groups: [
+              { id: 'main', isMain: true, label: 'main', path: '/home/user/hermes-desktop', sessions: [] },
+              { id: 'retry', label: 'retry', path: '/home/user/hermes-desktop-retry', sessions: [] }
+            ],
+            id: '/home/user/hermes-desktop',
+            label: 'hermes-desktop',
+            path: '/home/user/hermes-desktop',
+            sessionCount: 0
+          }
+        ],
+        sessionCount: 3
+      }
+    ])
+    const onChangeCwd = vi.fn(async () => {})
+
+    const { rerender } = render(
+      <ComposerWorkspaceControls
+        busy={false}
+        cwd="/home/user/hermes-desktop-retry"
+        disabled={false}
+        onChangeCwd={onChangeCwd}
+        sessionId="sess-1"
+      />
+    )
+
+    fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
+    await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/hermes-desktop', 'sess-1'))
+
+    rerender(
+      <ComposerWorkspaceControls
+        busy={false}
+        cwd="/home/user/hermes-desktop/"
+        disabled={false}
+        onChangeCwd={onChangeCwd}
+        sessionId="sess-1"
+      />
+    )
+    fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
+    expect(onChangeCwd).toHaveBeenCalledTimes(1)
   })
 })

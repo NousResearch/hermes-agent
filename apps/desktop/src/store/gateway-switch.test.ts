@@ -67,6 +67,12 @@ vi.mock('@/lib/github-pr-links', () => ({
 
 const { resetGithubPrPreviews } = await import('@/lib/github-pr-links')
 
+vi.mock('@/lib/linear-issue-links', () => ({
+  resetLinearIssuePreviews: vi.fn()
+}))
+
+const { resetLinearIssuePreviews } = await import('@/lib/linear-issue-links')
+
 vi.mock(import('@/store/profile'), async importOriginal => {
   const actual = await importOriginal()
 
@@ -108,6 +114,12 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     vi.mocked(resetGithubPrPreviews).mockClear()
     wipeSessionListsForGatewaySwitch()
     expect(resetGithubPrPreviews).toHaveBeenCalledTimes(1)
+  })
+
+  it("forgets the outgoing gateway's Linear issue link previews", () => {
+    vi.mocked(resetLinearIssuePreviews).mockClear()
+    wipeSessionListsForGatewaySwitch()
+    expect(resetLinearIssuePreviews).toHaveBeenCalledTimes(1)
   })
 
   it('clears lists and arms loading so sidebar skeletons retrigger', () => {

@@ -37,14 +37,18 @@
   --portal-sidebar-pin-row: 2.25rem;
   --portal-sidebar-chat-row: 2.5rem;
   --portal-sidebar-row-gap: 0px;
+  /* HADESK-467: 4px of background between two lit chat fills. The fills inset by half of it on each
+     edge; the rows keep their pitch, so the hit areas stay edge to edge. */
+  --portal-sidebar-chat-fill-gap: 0.25rem;
   --portal-sidebar-section-gap: 0.5rem;
   --portal-sidebar-label-top: 0.625rem;
   --portal-sidebar-label-bottom: 0.5rem;
   /* The 5px leading dot, 12px before the title (16px past its box in Figma's item). */
   --portal-sidebar-dot: 0.3125rem;
   --portal-sidebar-dot-gap: 0.75rem;
-  /* Tags, ages and statuses: Figma's Nous/Uppercase, the mono signal font at 10px, 0.6px tracking. */
-  --portal-sidebar-caption: 0.625rem;
+  /* Tags, ages and statuses: Figma's Nous/Uppercase at 0.6px tracking, on the shared 12px meta step
+     (LB-08, HADESK-322: no redesign label under the 11px floor; Figma draws 10). */
+  --portal-sidebar-caption: var(--portal-type-meta-size);
   --portal-sidebar-caption-tracking: 0.06em;
   --portal-sidebar-meta-font: var(--portal-font-signal);
   /* Section captions: Nous/Metadata, the mono signal font in sentence case (16292:15526); 14px where
@@ -130,6 +134,17 @@
   --portal-sidebar-chat-title: calc(
     var(--portal-sidebar-chat-start) + var(--portal-sidebar-dot) + var(--portal-sidebar-chat-dot-gap)
   );
+  /* Branched chat rows (Figma 3159:10891 / 3159:10935): indented 24px from the parent's leading
+     edge with zero connector lines/elbows; 32px pill on a 36px pitch (4px gap) and 10px inner
+     horizontal padding. */
+  --portal-sidebar-branch-indent: 1.5rem;
+  --portal-sidebar-branch-row: 2rem;
+  --portal-sidebar-branch-gap: 0.25rem;
+  --portal-sidebar-branch-pad: 0.625rem;
+  /* The corner arrow before a nested chat's title (3159:10935): a 10x11 glyph in a 16px slot,
+     tertiary ink quieted to Figma's .42 so the marker reads without competing with the title. */
+  --portal-sidebar-branch-arrow-slot: 1rem;
+  --portal-sidebar-branch-arrow-ink: color-mix(in srgb, var(--ui-text-tertiary) 42%, transparent);
   /* A draft row's ring and the project draft chat's dot; a read session row draws no dot. */
   --portal-sidebar-dot-ink: var(--ui-text-quaternary);
   /* Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. */
@@ -141,6 +156,7 @@
      New agent, and the disclosure at the far right. The dropdown is 300 wide with 16px insets and
      36px detail/action rows; it borrows the sidebar's popover radius and the floating shadow. */
   --portal-device-dot: 0.375rem;
+  --portal-device-heading-gap: 0.25rem;
   --portal-device-status-slot: 5.5rem;
   --portal-device-menu-width: 18.75rem;
   --portal-device-menu-radius: var(--portal-sidebar-popover-radius);
@@ -167,6 +183,37 @@
   --portal-sidebar-offer-art-blend: lighten;
   --portal-sidebar-offer-art-filter: none;
   --portal-sidebar-offer-art-opacity: 0.8;
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): tighter sidebar gutters, header insets, wordmark
+   and agent-card padding so headings, touch actions, machine names and agent labels stay legible. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] {
+    --portal-sidebar-head-top: 1rem;
+    --portal-sidebar-head-bottom: 1rem;
+    --portal-sidebar-head-start: 1rem;
+    --portal-sidebar-head-end: 0.75rem;
+    --portal-sidebar-wordmark-size: 1.5rem;
+    --portal-sidebar-wordmark-line: 1.75rem;
+    --portal-sidebar-inset: 1rem;
+    --portal-sidebar-bleed: 0.375rem;
+    --portal-sidebar-agent-pad-start: 0.5rem;
+    --portal-sidebar-agent-pad-end: 0.25rem;
+    --portal-sidebar-agent-avatar: 1.75rem;
+    --portal-sidebar-agent-gap: 0.5rem;
+    --portal-sidebar-agent-action-gap: 0;
+    --portal-sidebar-chat-start: 0.5rem;
+    --portal-sidebar-chat-end: 0.5rem;
+    --portal-device-heading-gap: 0.125rem;
+  }
+}
+
+/* Touch and pen hide the "Connected" status label in favour of the ellipsis (portal-sidebar.css),
+   so the machine header yields its 88px text reserve back to the machine name. */
+@media (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] {
+    --portal-device-status-slot: 1.75rem;
+  }
 }
 
 /* Compact spacing (tokens/space.css): pinned rows 30, an agent's chats 32. An explicit Compact

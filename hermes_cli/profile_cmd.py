@@ -192,7 +192,7 @@ def _print_mirrored(mirrored: dict, launch: str, auth_label: str, *, isolate_hin
         hint = " (--isolated-auth copies them)" if isolate_hint else ""
         print(f"Logins and subscriptions are shared with the default profile{hint}.")
     elif mirrored.get("auth"):
-        print(f"Copied logins from '{auth_label}' (single-use OAuth logins are still read from the default profile).")
+        print(f"Copied logins from '{auth_label}' (single-use OAuth logins are not copied).")
     if mirrored.get("model_inherited"):
         print(f"Model inherited from '{launch}'.")
 
@@ -372,6 +372,17 @@ def _profile_describe(args):
     sys.exit(0 if (ok_count > 0 if all_flag else ok_count == 1) else 1)
 
 
+def _no_profile_error(name: str) -> str:
+    """``show``/``alias`` refusal: a delete that did not finish names itself (#141466)."""
+    from hermes_cli.profiles import get_profile_dir, normalize_profile_name
+    from hermes_cli.profiles_remove import delete_incomplete_message
+    missing = f"Profile '{name}' does not exist."
+    try:
+        return f"Error: {delete_incomplete_message(normalize_profile_name(name), get_profile_dir(name)) or missing}"
+    except ValueError:  # not a valid profile id: nothing on disk to describe
+        return f"Error: {missing}"
+
+
 def _profile_show(args):
     name = args.profile_name
     from hermes_cli.profiles import (
@@ -380,7 +391,7 @@ def _profile_show(args):
         find_alias_for_profile, format_profile_label, read_profile_meta,
     )
     if not profile_exists(name):
-        _die(f"Error: Profile '{name}' does not exist.")
+        _die(_no_profile_error(name))
     profile_dir = get_profile_dir(name)
     model, provider = _read_config_model(profile_dir)
     gw = _check_gateway_running(profile_dir) or _served_by_running_multiplexer(name)
@@ -421,7 +432,7 @@ def _profile_alias(args):
     if remove:  # runs without the profile: an orphan alias outlives it
         exists = profile_exists(name)
         if custom_name and not exists:  # orphan cleanup is `alias <alias> --remove`
-            _die(f"Error: Profile '{name}' does not exist.")
+            _die(_no_profile_error(name))
         if remove_wrapper_script(alias_name):
             print(f"✓ Removed alias '{alias_name}'")
         elif not exists:
@@ -430,7 +441,7 @@ def _profile_alias(args):
             print(f"No alias '{alias_name}' found to remove.")
         return
     if not profile_exists(name):
-        _die(f"Error: Profile '{name}' does not exist.")
+        _die(_no_profile_error(name))
     collision = check_alias_collision(alias_name)
     if collision:
         _die(f"Error: {collision}")

@@ -39,6 +39,13 @@ vi.mock('@/store/interface-mode', async importOriginal => ({
   $showsAdvancedChrome: atom(true)
 }))
 
+// The Git row probes its repo 100 ms after mounting. With no bridge that probe wipes the seeded
+// status and unmounts the row (and any menu opened from it) mid-test, so answer with the seed.
+vi.mock('@/lib/desktop-git', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  desktopGit: () => ({ repoStatus: async () => SEEDED_REPO_STATUS, worktreeList: async () => [] })
+}))
+
 vi.mock('@/store/projects', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>()
 
@@ -106,24 +113,24 @@ function Harness({
   )
 }
 
+const SEEDED_REPO_STATUS = {
+  added: 12,
+  ahead: 0,
+  behind: 0,
+  branch: 'bb/hitbox',
+  changed: 1,
+  conflicted: 0,
+  defaultBranch: 'main',
+  detached: false,
+  files: [],
+  removed: 3,
+  staged: 0,
+  unstaged: 1,
+  untracked: 0
+}
+
 function seedRepoStatus() {
-  $repoStatusByCwd.set({
-    '/home/user/hermes-desktop': {
-      added: 12,
-      ahead: 0,
-      behind: 0,
-      branch: 'bb/hitbox',
-      changed: 1,
-      conflicted: 0,
-      defaultBranch: 'main',
-      detached: false,
-      files: [],
-      removed: 3,
-      staged: 0,
-      unstaged: 1,
-      untracked: 0
-    }
-  })
+  $repoStatusByCwd.set({ '/home/user/hermes-desktop': SEEDED_REPO_STATUS })
 }
 
 describe('ComposerCompactControlsSheet (HADESK-369)', () => {
@@ -341,6 +348,22 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     fireEvent.click(await screen.findByText('bb/hitbox'))
     expect(toggleReview).toHaveBeenCalledWith(null, 'main')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+  })
+
+  it('keeps the Workspace row visible inside the compact sheet on a folderless Home chat', async () => {
+    $currentCwd.set('')
+    const onChangeCwd = vi.fn(async () => {})
+    render(<Harness compactControls cwd="" onChangeCwd={onChangeCwd} />)
+
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    const projectTrigger = screen.getByTestId('composer-project-pill')
+    expect(projectTrigger.textContent).toContain('Home')
+
+    fireEvent.pointerDown(projectTrigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+    await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/docs-site', 'sess-1'))
   })
 
   it('closes the sheet when a Git row branch action opens the worktree dialog', async () => {

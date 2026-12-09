@@ -8,7 +8,8 @@ The gateway is the only writer of auto-saved cloud rows (Electron reads the same
 - a row saved by hand at the same URL is ADOPTED: it gains the ids, keeps its label and stays
   ``autoDiscovered`` unset;
 - a machine whose dashboard URL changed moves its row (same id);
-- a saved machine absent from the listing is never deleted here (the snapshot reports it
+- an auto row whose machine is absent from the account's whole listing is removed (the machine was
+  deleted or left the team); a hand-saved row that adopted it is kept (the snapshot reports it
   ``missing``); a failed listing never reaches this module;
 - the machine this gateway IS (``self``) is never saved, and an auto row for it is removed;
 - primary / last-used are never touched, except that they follow a machine whose auto row was
@@ -151,8 +152,12 @@ def reconcile(
     held: Callable[[], bool],
     *,
     unblock: Optional[tuple[Iterable[str], str]] = None,
+    complete: bool = False,
 ) -> dict:
     """Apply *listing* while its account is still ``held``; returns the registry as written.
+
+    *complete* says *listing* is the account's whole answer, so its auto rows for machines the
+    listing no longer names are removed (a one-machine reconnect listing is not).
 
     When *unblock* is ``(account_ids, machine_id)``, suppression for that machine is cleared inside
     the same registry lock only if *listing* contains a connectable, non-self entry for it.
@@ -180,7 +185,10 @@ def reconcile(
                 _place(connections, listing, machine, released)
         # The launch choices follow the machine to the row that took it over, not back to local.
         launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
-        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
+        listed = {m["id"] for m in listing.machines}
+        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released or (
+            complete and bool(c.get("autoDiscovered")) and c.get("cloudAccountId") == listing.account_id
+            and c.get("cloudMachineId") not in listed)), None
 
     return store.mutate_registry(change)
 

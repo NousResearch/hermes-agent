@@ -68,7 +68,8 @@ PLAN_ENV = {"BASE": out("plan", "base"), "VERSION": out("plan", "version")}
 GUARD_ENV = {
     ("auth", "gate"): {},
     ("auth", "membership"): {"MEMBERS_TOKEN": "${{ steps.members-token.outputs.token }}"},
-    ("auth", "resolve"): {**GH_TOKEN, "PR": "${{ steps.gate.outputs.pr }}"},
+    ("auth", "resolve"): {**GH_TOKEN, "PR": "${{ steps.gate.outputs.pr }}",
+                          "COMMIT": "${{ steps.gate.outputs.commit }}"},
     ("plan", "plan"): {"PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha")},
     ("build", "prepare"): {
         "SOURCE_DIR": "${{ runner.temp }}/src", "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"),
@@ -83,7 +84,7 @@ GUARD_ENV = {
     ("report", "report"): {
         **{f"{name.upper()}_RESULT": result(name) for name in ("auth", "admit", "ack", "plan", "build", "publish")},
         **{name.upper().replace("-", "_"): out("auth", name)
-           for name in ("pr", "head-sha", "head-repo", "comment-id", "requester-login", "requester-id")},
+           for name in ("pr", "head-sha", "head-repo", "comment-id", "requester-login", "requester-id", "refusal")},
         "DECISION": out("admit", "decision"), "ACTIVE_RUN_ID": out("admit", "active-run-id"),
         "ACK_COMMENT_ID": out("ack", "comment-id"),
         **{name.upper().replace("-", "_"): out("plan", name)
@@ -148,7 +149,7 @@ def github(**overrides: Any) -> dict:
     base = {
         "event_name": "issue_comment", "repository": REPOSITORY, "repository_owner": "NousResearch",
         "run_id": 77, "run_attempt": "1", "workflow_sha": WORKFLOW_SHA, "token": "***",
-        "event": {"action": "created", "comment": {"body": "/preview", "user": {"login": "octocat"}},
+        "event": {"action": "created", "comment": {"body": f"/preview {HEAD_SHA}", "user": {"login": "octocat"}},
                   "issue": {"number": PR, "pull_request": {"url": "https://api.github.com/x"}},
                   "repository": {"full_name": REPOSITORY, "name": "hermes-agent"}},
     }
@@ -531,50 +532,76 @@ def test_auth_is_skipped_for_anything_that_cannot_be_a_request(gh):
     assert auth_runs(**gh) is False
 
 
-# body -> (auth's prefilter lets it through, gate admits it). The prefilter is the whole-body
-# `==` of an Actions expression, which ignores case only; gate is exact.
+# body -> (auth's prefilter lets it through, gate's verdict). The prefilter is `startsWith(body,
+# '/preview ')` or `body == '/preview'` in an Actions expression, and Actions compares strings
+# ignoring case; gate is exact and case-sensitive. "bound" names the commit, "unbound" is a request
+# in another form (its author is told the accepted form once membership is confirmed), "ignored"
+# is not a request.
+OTHER = "f" * 40
 PREFILTER_AND_GATE = {
-    "/preview": (True, True),
-    "/Preview": (True, False),
-    "/PREVIEW": (True, False),
-    "https://example.com/preview/x": (False, False),
-    "see https://github.com/NousResearch/hermes-agent/pull/1/preview": (False, False),
-    "see /preview": (False, False),
-    "please /preview": (False, False),
-    "/preview please": (False, False),
-    "/preview now": (False, False),
-    "/preview\n": (False, False),
-    "/preview\r\n": (False, False),
-    "/preview ": (False, False),
-    " /preview": (False, False),
-    "\t/preview": (False, False),
-    "/preview\n/preview": (False, False),
-    "/previews": (False, False),
-    "": (False, False),
+    f"/preview {HEAD_SHA}": (True, "bound"),
+    f"/preview {OTHER}": (True, "bound"),
+    "/preview": (True, "unbound"),
+    "/preview ": (True, "unbound"),
+    f"/preview {HEAD_SHA[:7]}": (True, "unbound"),
+    f"/preview {HEAD_SHA.upper()}": (True, "unbound"),
+    f"/preview {HEAD_SHA}\n": (True, "unbound"),
+    f"/preview {HEAD_SHA}\r\n": (True, "unbound"),
+    f"/preview {HEAD_SHA} ": (True, "unbound"),
+    f"/preview {HEAD_SHA} please": (True, "unbound"),
+    f"/preview {HEAD_SHA}\n/preview {HEAD_SHA}": (True, "unbound"),
+    "/preview please": (True, "unbound"),
+    "/preview now": (True, "unbound"),
+    f"/Preview {HEAD_SHA}": (True, "ignored"),
+    f"/PREVIEW {HEAD_SHA}": (True, "ignored"),
+    "/Preview": (True, "ignored"),
+    "/PREVIEW": (True, "ignored"),
+    "https://example.com/preview/x": (False, "ignored"),
+    "see https://github.com/NousResearch/hermes-agent/pull/1/preview": (False, "ignored"),
+    f"see /preview {HEAD_SHA}": (False, "ignored"),
+    "please /preview": (False, "ignored"),
+    "/preview\n": (False, "ignored"),
+    "/preview\r\n": (False, "ignored"),
+    f"/preview\n{HEAD_SHA}": (False, "ignored"),
+    f"/preview\t{HEAD_SHA}": (False, "ignored"),
+    f"/preview\u00a0{HEAD_SHA}": (False, "ignored"),
+    f" /preview {HEAD_SHA}": (False, "ignored"),
+    f"\t/preview {HEAD_SHA}": (False, "ignored"),
+    "/preview\n/preview": (False, "ignored"),
+    f"/previews {HEAD_SHA}": (False, "ignored"),
+    "/previews": (False, "ignored"),
+    "": (False, "ignored"),
 }
 
 
-def gate_admits(body: str) -> bool:
+def gate_verdict(body: str) -> str:
     comment = {"id": 1, "body": body, "user": {"login": "octocat", "id": 2, "type": "User"}}
     request = {**github()["event"], "comment": comment}
     try:
-        gate.check(event_name="issue_comment", event=request, repository=REPOSITORY, run_attempt="1")
+        checked = gate.check(event_name="issue_comment", event=request, repository=REPOSITORY, run_attempt="1")
     except gate.Refused:
-        return False
-    return True
+        return "ignored"
+    return "unbound" if checked.commit is None else "bound"
 
 
 @pytest.mark.parametrize("body", sorted(PREFILTER_AND_GATE))
-def test_only_a_comment_that_is_exactly_the_command_starts_auth_and_passes_gate(body):
-    prefilter, admitted = PREFILTER_AND_GATE[body]
+def test_only_a_comment_that_starts_with_the_command_starts_auth_and_gate_binds_only_the_exact_form(body):
+    prefilter, verdict = PREFILTER_AND_GATE[body]
     assert auth_runs(event=event(comment={"body": body, "user": {"login": "octocat"}})) is prefilter
-    assert gate_admits(body) is admitted
+    assert gate_verdict(body) == verdict
 
 
-@pytest.mark.parametrize("body", sorted(PREFILTER_AND_GATE))
-def test_auth_prefilter_is_a_superset_of_the_exact_rule(body):
-    # gate decides exactness; the prefilter must never skip a body gate would admit.
-    assert not gate_admits(body) or auth_runs(event=event(comment={"body": body, "user": {"login": "octocat"}}))
+BODY_ALPHABET = ("/preview", "/Preview", " ", "\n", "\t", HEAD_SHA, HEAD_SHA[:7], HEAD_SHA.upper(), "x", "")
+
+
+def test_auth_prefilter_is_a_superset_of_the_gate():
+    # gate decides the exact form; the prefilter must never skip a body gate treats as a request.
+    bodies = set(PREFILTER_AND_GATE) | {"".join(parts) for parts in itertools.product(BODY_ALPHABET, repeat=3)}
+    verdicts = {body: gate_verdict(body) for body in bodies}
+    assert {"bound", "unbound", "ignored"} <= set(verdicts.values())
+    skipped = [body for body, verdict in verdicts.items() if verdict != "ignored"
+               and not auth_runs(event=event(comment={"body": body, "user": {"login": "octocat"}}))]
+    assert skipped == []
 
 
 def test_a_rerun_is_not_skipped_by_the_prefilter_so_gate_refuses_it_loudly():
@@ -749,7 +776,10 @@ def outputs_of(job_name: str) -> dict:
 def test_auth_outputs_the_identity_it_checked():
     gate = {name: f"${{{{ steps.gate.outputs.{name} }}}}" for name in
             ("pr", "comment-id", "requester-login", "requester-id")}
-    resolve = {name: f"${{{{ steps.resolve.outputs.{name} }}}}" for name in ("head-sha", "head-repo")}
+    # head-sha is the commit the member named, once it equals the PR head; refusal and
+    # current-head are written only by resolve, which runs only after membership succeeded.
+    resolve = {name: f"${{{{ steps.resolve.outputs.{name} }}}}" for name in
+               ("head-sha", "head-repo", "refusal", "current-head")}
     assert outputs_of("auth") == {**gate, **resolve}
 
 
@@ -821,20 +851,37 @@ def test_the_setup_section_names_each_thing_a_maintainer_configures(needle):
 
 SETUP_SENTENCES = [
     # Using it.
-    "comment exactly `/preview` on an open PR (forks included)",
-    "The comment must be exactly `/preview`, with nothing else: no other text or link, no space or line break"
-    " before or after it, and in lowercase.",
+    "comment `/preview <sha>` on the open PR (forks included), where `<sha>` is that commit's full 40-character SHA"
+    " in lowercase",
+    "The comment must be exactly `/preview`, one space and the SHA, with nothing else: no other text or link, no"
+    " space or line break before or after it.",
+    "The commit must be the PR's head when `auth` reads it: an older commit of the PR, or any commit that is not"
+    " the PR's, builds nothing.",
+    "A member's comment that starts with `/preview` in any other form (a short SHA, uppercase, extra text or"
+    " lines, or `/preview` alone), or that names a commit that is not the PR's head, builds nothing and gets one"
+    " short reply naming the PR's current head SHA and the command for it.",
     "Only one preview runs per PR at a time: a `/preview` while one is running is ignored with a short reply"
     " linking the running one; comment again after it finishes.",
+    "The run builds only the commit named in the comment: if the head moved after the member reviewed it, `auth`"
+    " refuses the request before anything is built.",
     "Comments from others get no reply and start nothing.",
     "Re-running a run is refused and posts nothing; comment again.",
     "cancel a stuck run to free the PR",
     "members of child teams of all-of-nous are admitted",
     "Preview tags stay until someone deletes them",
     "This is the step that switches `/preview` on",
+    # Maintainer setup: fork previews.
+    "The member's comment is the only gate: it names the commit the member reviewed, and only that commit is"
+    " built.",
+    # After merge.
+    "A member's `/preview`, `/preview <sha7>`, `/preview <SHA>` in uppercase, or `/preview <sha>` of a commit that"
+    " is not the head (an older commit of the PR, or one pushed over): one reply naming the current head, no"
+    " build.",
     "No job of this workflow can restore or save Actions caches (`cache-mode: none`); `issue_comment` runs are"
     " read-only on main's caches by default anyway.",
     # Limitations.
+    "L2: `notify` reads `admit`'s outputs after `admit` failed, and `auth`'s `refusal` and `current-head` after"
+    " `auth` failed.",
     "L6: No exactly-once POST.",
     'A cancel during the ack POST can leave a "started" comment unedited.',
     "L8: GitHub does not document that the jobs API shows the first `admit`'s result before the next `admit` of"

@@ -97,7 +97,7 @@ def test_refuses_before_any_request(tmp_path, capsys, name, value):
     out = capsys.readouterr().out
     assert "::error" in out
     if name == "GITHUB_RUN_ATTEMPT":
-        assert "re-runs post nothing; comment /preview again" in out
+        assert "re-runs post nothing; comment /preview with the full head SHA again" in out
 
 
 # ── AD-shape, AD-proceed, AD-busy ────────────────────────────────────────────

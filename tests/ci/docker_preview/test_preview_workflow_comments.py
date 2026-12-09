@@ -79,6 +79,8 @@ COMMAND_ENV = {
     "ack": {**GH_TOKEN, "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"),
             "REQUESTER_LOGIN": out("auth", "requester-login")},
     "notify": {**GH_TOKEN, "PR": out("auth", "pr"), "REQUESTER_LOGIN": out("auth", "requester-login"),
+               "HEAD_SHA": out("auth", "head-sha"), "AUTH_RESULT": result("auth"),
+               "REFUSAL": out("auth", "refusal"), "CURRENT_HEAD": out("auth", "current-head"),
                "ADMIT_RESULT": result("admit"), "DECISION": out("admit", "decision"),
                "ACTIVE_RUN_ID": out("admit", "active-run-id")},
     "finish": {**GH_TOKEN, "COMMENT_ID": out("ack", "comment-id"), "PR": out("auth", "pr"),
@@ -155,10 +157,14 @@ def ancestors(name: str) -> set[str]:
     return found
 
 
-def produced(name: str, outcome: str, *, decision: str, active_run_id: str, comment_id: str) -> dict:
+def produced(name: str, outcome: str, *, decision: str, active_run_id: str, comment_id: str,
+             refusal: str = "") -> dict:
     """What a job that ran leaves in ``needs.<job>.outputs``."""
     if name == "admit":
         return {"decision": decision, "active-run-id": active_run_id}
+    if name == "auth" and outcome == "failure":
+        return {"pr": str(PR), "requester-login": "octocat", "refusal": refusal,
+                "current-head": "2" * 40 if refusal else ""}
     if outcome != "success":
         return {}
     return {
@@ -170,7 +176,8 @@ def produced(name: str, outcome: str, *, decision: str, active_run_id: str, comm
 
 
 def simulate(*, gh: dict | None = None, outcome: dict | None = None, decision: str = "proceed",
-             active_run_id: str = "", comment_id: str = "555", cancel_from: str | None = None) -> set[str]:
+             active_run_id: str = "", comment_id: str = "555", cancel_from: str | None = None,
+             refusal: str = "") -> set[str]:
     """The jobs that start, walking the graph in order; ``cancel_from`` is the first job evaluated
     after the run was cancelled."""
     results: dict[str, str] = {}
@@ -183,7 +190,7 @@ def simulate(*, gh: dict | None = None, outcome: dict | None = None, decision: s
         results[name] = (outcome or {}).get(name, "success") if started else "skipped"
         if started:
             outputs[name] = produced(name, results[name], decision=decision, active_run_id=active_run_id,
-                                     comment_id=comment_id)
+                                     comment_id=comment_id, refusal=refusal)
     return {name for name, r in results.items() if r != "skipped"}
 
 
@@ -193,7 +200,11 @@ BUILD_AND_PUBLISH = {"auth", "admit", "ack", "plan", "build", "publish", "report
 
 @pytest.mark.parametrize("kwargs,started", [
     pytest.param({"gh": ORDINARY}, set(), id="ordinary comment"),
-    pytest.param({"outcome": {"auth": "failure"}}, {"auth", "report"}, id="non-member, malformed or re-run"),
+    pytest.param({"outcome": {"auth": "failure"}}, {"auth", "report"}, id="non-member, not a request or re-run"),
+    pytest.param({"outcome": {"auth": "failure"}, "refusal": "not-head"}, {"auth", "notify", "report"},
+                 id="member named a commit that is not the head: reply, nothing built"),
+    pytest.param({"outcome": {"auth": "failure"}, "refusal": "malformed"}, {"auth", "notify", "report"},
+                 id="member's command in another form: reply, nothing built"),
     pytest.param({}, BUILD_AND_PUBLISH, id="admitted"),
     pytest.param({"comment_id": ""}, BUILD_AND_PUBLISH - {"finish"}, id="admitted, ack posted nothing"),
     pytest.param({"outcome": {"ack": "failure"}}, BUILD_AND_PUBLISH - {"finish"}, id="admitted, ack refused"),
@@ -240,10 +251,14 @@ def test_ack_needs_auth_to_have_succeeded_even_without_its_admit_conjunct():
 
 
 @pytest.mark.parametrize("auth,admit", list(itertools.product(RESULTS, RESULTS)))
+@pytest.mark.parametrize("refusal", ["", "malformed", "not-head", "bogus"])
 @pytest.mark.parametrize("cancelled", [False, True])
-def test_notify_comments_only_when_a_member_was_not_admitted(auth, admit, cancelled):
-    expected = auth == "success" and admit in ("failure", "cancelled")
-    assert runs(spec_of("notify"), {"auth": auth, "admit": admit}, cancelled=cancelled) is expected
+def test_notify_comments_only_when_a_member_was_not_admitted_or_named_no_head(auth, admit, refusal, cancelled):
+    # refusal is written only by resolve-pr, which runs only after membership succeeded.
+    expected = (auth == "success" and admit in ("failure", "cancelled")) or (
+        auth == "failure" and refusal in ("malformed", "not-head"))
+    outputs = {"auth": {"refusal": refusal}}
+    assert runs(spec_of("notify"), {"auth": auth, "admit": admit}, outputs=outputs, cancelled=cancelled) is expected
 
 
 @pytest.mark.parametrize("later", RESULTS)

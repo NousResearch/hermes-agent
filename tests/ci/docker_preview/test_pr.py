@@ -1,4 +1,5 @@
-"""The PR a request names: resolved once (open, upstream base, exact head), rechecked per variant."""
+"""The PR a request names: resolved once (open, upstream base, exact head), bound to the commit the
+member named, rechecked per variant."""
 from __future__ import annotations
 
 import copy
@@ -41,7 +42,7 @@ def api(monkeypatch):
 
 
 def run(tmp_path, **env):
-    values = {"GH_TOKEN": "gh-token", "PR": "1234", "GITHUB_OUTPUT": str(tmp_path / "out")}
+    values = {"GH_TOKEN": "gh-token", "PR": "1234", "COMMIT": HEAD, "GITHUB_OUTPUT": str(tmp_path / "out")}
     values.update(env)
     return pr.main(values), read_outputs(tmp_path / "out")
 
@@ -83,17 +84,89 @@ REFUSALS = {
 }
 
 
+@pytest.mark.parametrize("commit", [HEAD, ""])
 @pytest.mark.parametrize("case", sorted(REFUSALS))
-def test_every_other_answer_refuses(tmp_path, api, capsys, case):
+def test_every_other_answer_refuses(tmp_path, api, capsys, case, commit):
+    # No reply either: a closed or unreadable PR has no head to name.
     api["routes"][PATH] = REFUSALS[case]
 
-    code, outputs = run(tmp_path)
+    code, outputs = run(tmp_path, COMMIT=commit)
 
     assert code == 1
     assert outputs == {}
     out = capsys.readouterr().out
     assert len([line for line in out.splitlines() if line.startswith("::error ")]) == 1
     assert "MUST-NOT-LEAK" not in out
+
+
+# The member named a full commit that is not the PR's head now: the head moved after the review,
+# or the commit was never this PR's (main, another PR, anything else).
+NOT_HEAD = {
+    "head-moved-after-review": "f" * 40,
+    "main-commit": "0123456789abcdef0123456789abcdef01234567",
+    "parent-of-head": "1a2b3c4" + "d" * 32 + "e",
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_HEAD))
+def test_a_commit_that_is_not_the_head_now_binds_nothing(tmp_path, api, capsys, case):
+    code, outputs = run(tmp_path, COMMIT=NOT_HEAD[case])
+
+    assert code == 1
+    assert outputs == {"refusal": "not-head", "current-head": HEAD}
+    out = capsys.readouterr().out
+    assert len([line for line in out.splitlines() if line.startswith("::error ")]) == 1
+    assert NOT_HEAD[case] not in out
+
+
+def test_an_authorized_commit_is_refused_when_the_head_changed_before_resolve(tmp_path, api):
+    # The member reviewed and named HEAD; a push moved the PR before auth read it.
+    api["routes"][PATH] = (200, pull(head__sha="e" * 40))
+
+    code, outputs = run(tmp_path, COMMIT=HEAD)
+
+    assert code == 1
+    assert "head-sha" not in outputs and "head-repo" not in outputs
+    assert outputs == {"refusal": "not-head", "current-head": "e" * 40}
+
+
+def test_a_request_that_named_no_commit_is_told_the_head(tmp_path, api):
+    code, outputs = run(tmp_path, COMMIT="")
+
+    assert code == 1
+    assert outputs == {"refusal": "malformed", "current-head": HEAD}
+
+
+def test_a_request_without_the_commit_variable_binds_nothing(tmp_path, api):
+    values = {"GH_TOKEN": "gh-token", "PR": "1234", "GITHUB_OUTPUT": str(tmp_path / "out")}
+
+    assert pr.main(values) == 1
+    assert read_outputs(tmp_path / "out") == {"refusal": "malformed", "current-head": HEAD}
+
+
+@pytest.mark.parametrize("commit", [HEAD[:7], HEAD[:39], HEAD + "0", HEAD.upper(), HEAD + "\n", " " + HEAD,
+                                    "g" * 40, "\u0660" * 40])
+def test_a_commit_that_is_not_a_full_lowercase_sha_refuses_before_any_request(tmp_path, api, commit):
+    code, outputs = run(tmp_path, COMMIT=commit)
+
+    assert code == 1
+    assert outputs == {}
+    assert api["fetch"] is None or api["fetch"].calls == []
+
+
+def test_a_short_prefix_of_the_head_never_binds():
+    with pytest.raises(pr.Unbound) as unbound:
+        pr.bind(pr.Resolved(head_sha=HEAD, head_repo="someone/hermes-agent"), HEAD[:7])
+
+    assert unbound.value.kind == "malformed" and unbound.value.head == HEAD
+
+
+def test_bind_compares_case_sensitively_and_returns_the_named_commit():
+    resolved = pr.Resolved(head_sha=HEAD, head_repo="someone/hermes-agent")
+
+    assert pr.bind(resolved, HEAD) == resolved
+    with pytest.raises(pr.Unbound):
+        pr.bind(resolved, HEAD.upper())
 
 
 @pytest.mark.parametrize("value", ["", "0", "01", "12345678", "1a", "-1", "1234\n"])
@@ -127,7 +200,8 @@ def test_recheck_names_what_changed(case):
 
 
 def test_the_cli_runs_resolve_pr(tmp_path, api, monkeypatch):
-    for key, value in {"GH_TOKEN": "gh-token", "PR": "1234", "GITHUB_OUTPUT": str(tmp_path / "out")}.items():
+    for key, value in {"GH_TOKEN": "gh-token", "PR": "1234", "COMMIT": HEAD,
+                       "GITHUB_OUTPUT": str(tmp_path / "out")}.items():
         monkeypatch.setenv(key, value)
 
     assert cli.main(["resolve-pr"]) == 0

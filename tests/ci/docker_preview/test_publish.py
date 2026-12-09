@@ -496,7 +496,7 @@ def test_an_absent_variant_this_run_did_not_build_is_missing(world):
     assert outcomes(world)["slim"] == "published"
     outputs = read_outputs(world["out"])
     assert outputs.get("desktop-outcome") == "missing"
-    assert "comment /preview again" in outputs.get("desktop-detail", "")
+    assert "comment /preview with the full head SHA again" in outputs.get("desktop-detail", "")
 
 
 @pytest.mark.parametrize(("answer", "expected"), [(pull(sha="f" * 40), "stale-head"), (pull(state="closed"), "closed"),

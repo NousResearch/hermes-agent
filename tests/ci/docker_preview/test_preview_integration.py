@@ -20,13 +20,13 @@ from pathlib import Path
 import pytest
 
 from scripts.ci.docker_preview import __main__ as cli
-from scripts.ci.docker_preview import admission, comments, gate, github, oci, report
+from scripts.ci.docker_preview import admission, comments, gate, github, oci, pr, report
 from tests.ci import _gha_expr as gha
 from tests.ci.docker_preview import comment_fakes as fakes
 from tests.ci.docker_preview import test_oci as oci_fixtures
 from tests.ci.docker_preview.comment_fakes import Canned, admit, job, jobs_path, list_routes, run
 from tests.ci.docker_preview.test_preview_workflow import github as github_context
-from tests.ci.docker_preview.test_preview_workflow import PLANS, jobs, step_runs, steps, workflow
+from tests.ci.docker_preview.test_preview_workflow import PLANS, jobs, runs, step_runs, steps, workflow
 
 PR = 1234
 BASE = "0.23.3"
@@ -43,14 +43,14 @@ SUBCOMMANDS = ("gate", "membership", "resolve-pr", "plan", "prepare-context", "v
 # Set by the runner, never by a step's env.
 RUNNER = frozenset({"GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_REPOSITORY", "GITHUB_RUN_ATTEMPT",
                     "GITHUB_RUN_ID", "GITHUB_SERVER_URL", "GITHUB_WORKFLOW_SHA", "RUNNER_TEMP"})
-_AUTH = ("PR", "COMMENT_ID", "REQUESTER_LOGIN", "REQUESTER_ID", "HEAD_SHA", "HEAD_REPO")
+_AUTH = ("PR", "COMMENT_ID", "REQUESTER_LOGIN", "REQUESTER_ID", "HEAD_SHA", "HEAD_REPO", "REFUSAL")
 _PLAN = ("BASE", "VERSION", "DISTANCE", "COMMIT_DATE", "SLIM_TAG", "DESKTOP_TAG", "VARIANTS")
 _PUBLISH = tuple(f"{v}_{f}" for v in ("SLIM", "DESKTOP") for f in ("OUTCOME", "DIGEST", "DETAIL"))
 # The CLI contract: each subcommand's env in, runner variables included.
 CONTRACT_ENV = {
     "gate": {"GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_REPOSITORY", "GITHUB_RUN_ATTEMPT"},
     "membership": {"MEMBERS_TOKEN", "GITHUB_EVENT_PATH"},
-    "resolve-pr": {"GH_TOKEN", "PR"},
+    "resolve-pr": {"GH_TOKEN", "PR", "COMMIT"},
     "plan": {"PR", "HEAD_SHA", "RUNNER_TEMP"},
     "prepare-context": {"SOURCE_DIR", "PR", "HEAD_SHA", "BASE", "VERSION", "DISTANCE", "COMMIT_DATE", "VARIANT",
                         "RUNNER_TEMP"},
@@ -65,8 +65,8 @@ CONTRACT_ENV = {
     "admit": {"GH_TOKEN", "PR", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
     "ack": {"GH_TOKEN", "PR", "HEAD_SHA", "REQUESTER_LOGIN", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
             "GITHUB_REPOSITORY"},
-    "notify": {"GH_TOKEN", "PR", "REQUESTER_LOGIN", "ADMIT_RESULT", "DECISION", "ACTIVE_RUN_ID", "GITHUB_RUN_ID",
-               "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
+    "notify": {"GH_TOKEN", "PR", "REQUESTER_LOGIN", "HEAD_SHA", "AUTH_RESULT", "REFUSAL", "CURRENT_HEAD",
+               "ADMIT_RESULT", "DECISION", "ACTIVE_RUN_ID", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
     "finish": {"GH_TOKEN", "COMMENT_ID", "PR", "HEAD_SHA", "REQUESTER_LOGIN", "SLIM_TAG", "DESKTOP_TAG",
                "SLIM_OUTCOME", "SLIM_DIGEST", "DESKTOP_OUTCOME", "DESKTOP_DIGEST", "PLAN_RESULT", "BUILD_RESULT",
                "PUBLISH_RESULT", "REPORT_RESULT", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY"},
@@ -78,6 +78,9 @@ SAMPLES = {
     "PR": str(PR),
     "HEAD_SHA": fakes.HEAD_SHA,
     "REQUESTER_LOGIN": fakes.LOGIN,
+    "AUTH_RESULT": "success",
+    "REFUSAL": "",
+    "CURRENT_HEAD": "",
     "ADMIT_RESULT": "failure",
     "DECISION": "busy",
     "ACTIVE_RUN_ID": str(ACTIVE_RUN_ID),
@@ -345,3 +348,77 @@ def test_it7_the_model_reproduces_the_single_pattern_match_of_the_pinned_action(
     oci_fixtures.build(tmp_path / "in" / "desktop.oci.tar", "desktop")
     with pytest.raises(oci.ArchiveRefused, match="not exactly the planned variants"):
         oci.validate_artifacts(tmp_path / "in", ["desktop"], oci_fixtures.EXPECTED)
+
+
+# ── IT-8: the commit a member named is the only commit built ─────────────────
+
+REVIEWED = fakes.HEAD_SHA
+PUSHED = "e" * 40
+PULL_PATH = f"{REPO_API}/pulls/{PR}"
+
+
+def pull(head: str) -> dict:
+    return {"number": PR, "state": "open", "base": {"repo": {"full_name": fakes.REPOSITORY}},
+            "head": {"sha": head, "repo": {"full_name": "someone/hermes-agent"}}}
+
+
+def auth_steps(monkeypatch, tmp_path, body: str, head_now: str) -> tuple[str, dict]:
+    """``gate`` then ``resolve-pr`` with the env their steps get, as one ``auth`` job: the job's
+    result and its outputs (membership is taken as passed)."""
+    event = {"action": "created", "repository": {"full_name": fakes.REPOSITORY},
+             "issue": {"number": PR, "pull_request": {"url": "x"}},
+             "comment": {"id": COMMENT_ID, "body": body, "user": {"login": fakes.LOGIN, "id": 1, "type": "User"}}}
+    (tmp_path / "event.json").write_text(json.dumps(event), encoding="utf-8")
+    runner = {"GITHUB_EVENT_NAME": "issue_comment", "GITHUB_EVENT_PATH": str(tmp_path / "event.json"),
+              "GITHUB_REPOSITORY": fakes.REPOSITORY, "GITHUB_RUN_ATTEMPT": "1"}
+    step_outputs: dict[str, dict] = {}
+    monkeypatch.setattr(github, "http_fetch", lambda base, token=None: Canned({("GET", PULL_PATH): (200, pull(head_now))}))
+    for step_id, main in (("gate", gate.main), ("resolve", pr.main)):
+        spec = next(spec for spec in steps("auth") if spec.get("id") == step_id)
+        ctx = {"github": github_context(), "steps": {key: {"outputs": value} for key, value in step_outputs.items()}}
+        env = {key: gha.to_string(gha.render(value, ctx)) for key, value in (spec.get("env") or {}).items()}
+        folder = tmp_path / step_id
+        folder.mkdir()
+        env.update(runner, **fakes.env_files(folder))
+        code = main(env)
+        step_outputs[step_id] = fakes.outputs(env)
+        if code != 0:
+            break
+    ctx = {"steps": {key: {"outputs": value} for key, value in step_outputs.items()}}
+    outputs = {name: gha.to_string(gha.render(value, ctx)) for name, value in jobs()["auth"]["outputs"].items()}
+    return ("success" if code == 0 else "failure"), outputs
+
+
+def downstream(auth_result: str, auth_outputs: dict) -> dict[str, bool]:
+    results = {"auth": auth_result, "admit": "skipped"}
+    outputs = {"auth": auth_outputs}
+    return {name: runs(jobs()[name], results, outputs=outputs) for name in ("admit", "notify")}
+
+
+def test_it8_the_reviewed_commit_is_built_when_it_is_the_head(monkeypatch, tmp_path):
+    result, outputs = auth_steps(monkeypatch, tmp_path, f"/preview {REVIEWED}", REVIEWED)
+    assert result == "success"
+    assert outputs["head-sha"] == REVIEWED and outputs["refusal"] == ""
+    assert runs(jobs()["admit"], {"auth": "success"}) is True
+
+
+@pytest.mark.parametrize("body", [f"/preview {REVIEWED}", f"/preview {REVIEWED[:7]}", "/preview",
+                                  f"/preview {REVIEWED.upper()}", f"/preview {REVIEWED}\n",
+                                  f"/preview {REVIEWED} please"])
+def test_it8_a_push_after_the_review_builds_nothing_and_the_member_is_told_the_new_head(monkeypatch, tmp_path, body):
+    result, outputs = auth_steps(monkeypatch, tmp_path, body, PUSHED)
+    assert result == "failure"
+    assert outputs["head-sha"] == "" and outputs["current-head"] == PUSHED
+    assert downstream(result, outputs) == {"admit": False, "notify": True}
+
+    spec = step_of("notify")
+    ctx = {"github": github_context(),
+           "needs": {"auth": {"result": result, "outputs": outputs}, "admit": {"result": "skipped", "outputs": {}}}}
+    env = {key: gha.to_string(gha.render(value, ctx)) for key, value in (spec.get("env") or {}).items()}
+    env.update(fakes.env_files(tmp_path), GITHUB_RUN_ID=str(RUN_ID), GITHUB_RUN_ATTEMPT="1",
+               GITHUB_REPOSITORY=fakes.REPOSITORY)
+    fetch = Canned({("POST", f"{REPO_API}/issues/{PR}/comments"): (201, {"id": 1})})
+    assert comments.main_notify(env, fetch) == 0
+    reply = fetch.calls[0][2]["body"]
+    assert f"`/preview {PUSHED}`" in reply
+    assert REVIEWED not in reply and REVIEWED[:7] not in reply and "please" not in reply

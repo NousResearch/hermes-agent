@@ -17,7 +17,7 @@ SLIM = "v0.23.3-pr1234-1a2b3c4"
 DIGEST = {"slim": "sha256:" + "a" * 64, "desktop": "sha256:" + "b" * 64}
 EVENT = {"action": "created", "repository": {"full_name": "NousResearch/hermes-agent"},
          "issue": {"number": 1234, "pull_request": {}, "title": "TITLE-MUST-NOT-LEAK"},
-         "comment": {"id": 555, "body": "/preview", "user": {"login": "octocat", "id": 583231, "type": "User"}}}
+         "comment": {"id": 555, "body": f"/preview {HEAD}", "user": {"login": "octocat", "id": 583231, "type": "User"}}}
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def test_a_partial_result_names_the_other_variant_s_outcome(env, slim, desktop, 
 
 
 def test_an_ordinary_comment_is_ignored(env, event_path):
-    event = {**EVENT, "comment": {**EVENT["comment"], "body": "/Preview"}}
+    event = {**EVENT, "comment": {**EVENT["comment"], "body": f"/Preview {HEAD}"}}
     data = result(env, AUTH_RESULT="failure", GITHUB_EVENT_PATH=event_path(event), PR="", HEAD_SHA="")
 
     assert data["status"] == "ignored"
@@ -118,6 +118,29 @@ def test_a_refused_request_is_denied(env, changes):
 
     assert data["status"] == "denied"
     assert data["request"] == {"commentId": 555, "login": "octocat", "userId": 583231, "authorized": False}
+
+
+@pytest.mark.parametrize(("body", "refusal", "error"), [
+    ("/preview", "malformed", "the comment did not name the PR's head commit as /preview and its full SHA"),
+    (f"/preview {HEAD[:7]}", "malformed", "the comment did not name the PR's head commit as /preview and its full SHA"),
+    (f"/preview {'f' * 40}", "not-head", "the commit in the comment is not the PR's current head"),
+])
+def test_a_member_whose_command_bound_no_head_is_denied_with_the_reason(env, event_path, body, refusal, error):
+    event = {**EVENT, "comment": {**EVENT["comment"], "body": body}}
+    data = result(env, AUTH_RESULT="failure", GITHUB_EVENT_PATH=event_path(event), HEAD_SHA="", HEAD_REPO="",
+                  ADMIT_RESULT="skipped", REFUSAL=refusal)
+
+    assert data["status"] == "denied" and data["error"] == error
+    assert data["headSha"] is None
+    assert "f" * 40 not in json.dumps(data)
+
+
+@pytest.mark.parametrize("refusal", ["", "bogus", "not-head\n"])
+def test_an_unknown_refusal_is_the_generic_denial(env, refusal):
+    data = result(env, AUTH_RESULT="failure", HEAD_SHA="", HEAD_REPO="", REFUSAL=refusal)
+
+    assert data["status"] == "denied"
+    assert data["error"] == "the request was not authorized, or its PR could not be resolved"
 
 
 def test_denied_beats_busy(env):

@@ -1,4 +1,9 @@
-"""The gate: only an exact ``/preview`` comment by a person on an upstream PR, on attempt 1."""
+"""The gate: a ``/preview <full commit>`` comment by a person on an upstream PR, on attempt 1.
+
+Only ``/preview``, one ASCII space and 40 lowercase hex digits, with nothing before or after,
+binds a commit. Any other comment that starts with the command is still a request, with no
+commit bound, so a member can be told the accepted form after the membership check.
+"""
 from __future__ import annotations
 
 import copy
@@ -10,12 +15,13 @@ from scripts.ci.docker_preview import __main__ as cli
 from scripts.ci.docker_preview import gate
 from tests.ci.docker_preview.fakes import read_outputs
 
+HEAD = "1a2b3c4" + "d" * 33
 EVENT = {
     "action": "created",
     "repository": {"full_name": "NousResearch/hermes-agent"},
     "issue": {"number": 1234, "pull_request": {"url": "https://api.github.com/repos/NousResearch/hermes-agent/pulls/1234"},
               "title": "TITLE-MUST-NOT-LEAK"},
-    "comment": {"id": 987654321, "body": "/preview", "user": {"login": "octocat", "id": 583231, "type": "User"}},
+    "comment": {"id": 987654321, "body": f"/preview {HEAD}", "user": {"login": "octocat", "id": 583231, "type": "User"}},
 }
 
 
@@ -49,8 +55,63 @@ def test_an_exact_request_is_admitted_with_its_outputs(tmp_path, capsys):
     code, outputs = run(tmp_path)
 
     assert code == 0
-    assert outputs == {"pr": "1234", "comment-id": "987654321", "requester-login": "octocat", "requester-id": "583231"}
+    assert outputs == {"pr": "1234", "comment-id": "987654321", "requester-login": "octocat", "requester-id": "583231",
+                       "commit": HEAD}
     assert "TITLE-MUST-NOT-LEAK" not in capsys.readouterr().out
+
+
+def test_the_exact_form_binds_its_commit():
+    request = gate.check(event_name="issue_comment", event=EVENT, repository="NousResearch/hermes-agent",
+                         run_attempt="1")
+
+    assert request.commit == HEAD
+
+
+# Bodies that start with the command but bind no commit: a request whose author, once membership
+# is confirmed, is told the accepted form. Uppercase hex is refused, not normalized.
+UNBOUND = {
+    "bare": "/preview",
+    "trailing-space": "/preview ",
+    "short-sha": f"/preview {HEAD[:7]}",
+    "39-hex": f"/preview {HEAD[:39]}",
+    "41-hex": f"/preview {HEAD}0",
+    "upper-sha": f"/preview {HEAD.upper()}",
+    "mixed-case-sha": f"/preview {HEAD[:20]}{HEAD[20:].upper()}",
+    "trailing-newline": f"/preview {HEAD}\n",
+    "trailing-crlf": f"/preview {HEAD}\r\n",
+    "trailing-space-after-sha": f"/preview {HEAD} ",
+    "two-spaces": f"/preview  {HEAD}",
+    "tab-after-space": f"/preview \t{HEAD}",
+    "extra-text": f"/preview {HEAD} please",
+    "second-line": f"/preview {HEAD}\n/preview {HEAD}",
+    "word": "/preview please",
+    "not-hex": "/preview " + "g" * 40,
+    "arabic-indic-digits": "/preview " + "\u0660" * 40,
+    "fullwidth-digits": "/preview " + "\uff10" * 40,
+    "sha256-prefix": f"/preview sha256:{HEAD}",
+    "url": f"/preview https://github.com/NousResearch/hermes-agent/commit/{HEAD}",
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNBOUND))
+def test_a_command_in_any_other_form_binds_no_commit(tmp_path, case):
+    event = edit(("comment", "body"), UNBOUND[case])
+
+    code, outputs = run(tmp_path, event)
+
+    assert code == 0
+    assert outputs == {"pr": "1234", "comment-id": "987654321", "requester-login": "octocat", "requester-id": "583231",
+                       "commit": ""}
+    assert gate.check(event_name="issue_comment", event=event, repository="NousResearch/hermes-agent",
+                      run_attempt="1").commit is None
+
+
+@pytest.mark.parametrize("case", ["upper-sha", "trailing-newline", "extra-text", "second-line", "short-sha"])
+def test_the_comment_text_is_never_echoed(tmp_path, capsys, case):
+    run(tmp_path, edit(("comment", "body"), UNBOUND[case]))
+
+    out = capsys.readouterr().out
+    assert HEAD not in out and HEAD.upper() not in out and "please" not in out
 
 
 REFUSALS = {
@@ -64,23 +125,22 @@ REFUSALS = {
     "issue-not-pr": (edit(("issue", "pull_request"), DELETE), {}),
     "issue-pr-null": (edit(("issue", "pull_request"), None), {}),
     "issue-pr-string": (edit(("issue", "pull_request"), "yes"), {}),
-    "body-capital": (edit(("comment", "body"), "/Preview"), {}),
-    "body-trailing-word": (edit(("comment", "body"), "/preview x"), {}),
-    "body-leading-word": (edit(("comment", "body"), "x /preview"), {}),
-    "body-nbsp": (edit(("comment", "body"), "/preview\u00a0"), {}),
-    "body-unicode-space": (edit(("comment", "body"), "\u2003/preview"), {}),
+    "body-capital": (edit(("comment", "body"), f"/Preview {HEAD}"), {}),
+    "body-upper": (edit(("comment", "body"), f"/PREVIEW {HEAD}"), {}),
+    "body-leading-word": (edit(("comment", "body"), f"x /preview {HEAD}"), {}),
+    "body-nbsp": (edit(("comment", "body"), f"/preview\u00a0{HEAD}"), {}),
+    "body-unicode-space": (edit(("comment", "body"), f"\u2003/preview {HEAD}"), {}),
     "body-empty": (edit(("comment", "body"), ""), {}),
     "body-null": (edit(("comment", "body"), None), {}),
-    "body-two-lines": (edit(("comment", "body"), "/preview\n/preview"), {}),
-    "body-trailing-newline": (edit(("comment", "body"), "/preview\n"), {}),
-    "body-trailing-crlf": (edit(("comment", "body"), "/preview\r\n"), {}),
-    "body-trailing-space": (edit(("comment", "body"), "/preview "), {}),
-    "body-leading-space": (edit(("comment", "body"), " /preview"), {}),
-    "body-leading-tab": (edit(("comment", "body"), "\t/preview"), {}),
-    "body-upper": (edit(("comment", "body"), "/PREVIEW"), {}),
+    "body-newline-instead-of-space": (edit(("comment", "body"), f"/preview\n{HEAD}"), {}),
+    "body-tab-instead-of-space": (edit(("comment", "body"), f"/preview\t{HEAD}"), {}),
+    "body-bare-trailing-newline": (edit(("comment", "body"), "/preview\n"), {}),
+    "body-leading-space": (edit(("comment", "body"), f" /preview {HEAD}"), {}),
+    "body-leading-tab": (edit(("comment", "body"), f"\t/preview {HEAD}"), {}),
+    "body-leading-newline": (edit(("comment", "body"), f"\n/preview {HEAD}"), {}),
+    "body-previews": (edit(("comment", "body"), f"/previews {HEAD}"), {}),
     "body-url": (edit(("comment", "body"), "https://example.com/preview/x"), {}),
-    "body-see": (edit(("comment", "body"), "see /preview"), {}),
-    "body-please": (edit(("comment", "body"), "/preview please"), {}),
+    "body-see": (edit(("comment", "body"), f"see /preview {HEAD}"), {}),
     "attempt-2": (None, {"GITHUB_RUN_ATTEMPT": "2"}),
     "attempt-empty": (None, {"GITHUB_RUN_ATTEMPT": ""}),
     "user-bot": (edit(("comment", "user", "type"), "Bot"), {}),
@@ -119,7 +179,7 @@ def test_every_condition_refuses_on_its_own(tmp_path, capsys, case):
 def test_a_rerun_names_the_way_forward(tmp_path, capsys):
     run(tmp_path, None, GITHUB_RUN_ATTEMPT="2")
 
-    assert "re-runs are refused; comment /preview again" in capsys.readouterr().out
+    assert "re-runs are refused; comment /preview with the full head SHA again" in capsys.readouterr().out
 
 
 def test_an_unreadable_event_file_refuses(tmp_path):
@@ -129,7 +189,7 @@ def test_an_unreadable_event_file_refuses(tmp_path):
     assert gate.main(env) == 1
 
 
-@pytest.mark.parametrize(("case", "kind"), [("body-capital", "ignored"), ("body-trailing-newline", "ignored"),
+@pytest.mark.parametrize(("case", "kind"), [("body-capital", "ignored"), ("body-bare-trailing-newline", "ignored"),
                                             ("body-leading-space", "ignored"), ("action-edited", "ignored"),
                                             ("issue-not-pr", "ignored"), ("event-push", "ignored"),
                                             ("attempt-2", "denied"), ("user-bot", "denied"), ("login-bot-suffix", "denied")])

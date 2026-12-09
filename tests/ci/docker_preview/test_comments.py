@@ -16,6 +16,7 @@ from tests.ci.docker_preview import comment_fakes as fakes
 from tests.ci.docker_preview.comment_fakes import (
     DESKTOP_DIGEST,
     DESKTOP_TAG,
+    HEAD_SHA,
     LOGIN,
     PR,
     RUN_URL,
@@ -49,15 +50,26 @@ SUCCESS_EXISTING_SLIM = ("**Preview images published** for commit `1a2b3c4`, req
                          f"[Workflow run]({RUN_URL})")
 CANCELLED = ("**Preview build cancelled** for commit `1a2b3c4`, requested by `octocat`. "
              "No preview images are available from this run.\n\n"
-             f"Comment `/preview` to try again. [Workflow run]({RUN_URL})")
+             f"Comment `/preview {HEAD_SHA}` to try again. [Workflow run]({RUN_URL})")
 FAILED = ("**Preview build failed** for commit `1a2b3c4`, requested by `octocat`. "
           "No preview images are available from this run.\n\n"
-          f"Comment `/preview` to try again. [Workflow run]({RUN_URL})")
+          f"Comment `/preview {HEAD_SHA}` to try again. [Workflow run]({RUN_URL})")
 BUSY = ("Preview request from `octocat` ignored: another preview run for this pull request is in progress "
-        f"([run]({ACTIVE_RUN_URL})). Comment `/preview` again after it finishes.")
+        f"([run]({ACTIVE_RUN_URL})). Comment `/preview {HEAD_SHA}` again after it finishes.")
 NOT_STARTED = ("Preview request from `octocat` could not start: the check for other preview runs of this pull "
-               "request did not complete. Nothing was built. Comment `/preview` to try again. "
+               f"request did not complete. Nothing was built. Comment `/preview {HEAD_SHA}` to try again. "
                f"([run]({RUN_URL}))")
+# The member's comment named no commit in the accepted form, or not the head: the reply names the
+# head GitHub reports now, never anything from the comment.
+CURRENT_HEAD = "9" * 40
+MALFORMED = ("Preview request from `octocat` not started: the comment must be `/preview`, one space and the full "
+             "40-character SHA of this pull request's head commit, with nothing else. Nothing was built. "
+             f"The head is now `{CURRENT_HEAD}`; once you have reviewed it, comment `/preview {CURRENT_HEAD}` "
+             f"to build it. ([run]({RUN_URL}))")
+NOT_HEAD = ("Preview request from `octocat` not started: the commit in the comment is not this pull request's "
+            "current head. Nothing was built. "
+            f"The head is now `{CURRENT_HEAD}`; once you have reviewed it, comment `/preview {CURRENT_HEAD}` "
+            f"to build it. ([run]({RUN_URL}))")
 REASONS = {
     "conflict": "a different image already has this tag",
     "stale-head": "the pull request's head changed during the run",
@@ -76,7 +88,7 @@ def half(ok: str, missing: str, reason: str) -> str:
             "No complete preview is available from this run.\n\n"
             f"- {ok}: published (see the workflow run for the image reference)\n"
             f"- {missing}: not available ({reason})\n\n"
-            f"Comment `/preview` to try again. [Workflow run]({RUN_URL})")
+            f"Comment `/preview {HEAD_SHA}` to try again. [Workflow run]({RUN_URL})")
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +111,7 @@ def results(cancelled: str | None = None) -> dict:
 
 def final(slim: Variant, desktop: Variant, jobs: dict | None = None) -> str:
     state = comments.final_state(slim, desktop, jobs or results())
-    return comments.render_final(state, slim=slim, desktop=desktop, sha7=SHA7, login=LOGIN, run_url=RUN_URL)
+    return comments.render_final(state, slim=slim, desktop=desktop, head=HEAD_SHA, login=LOGIN, run_url=RUN_URL)
 
 
 # ── CM-valid ─────────────────────────────────────────────────────────────────
@@ -230,8 +242,13 @@ def test_cancelled_and_failed_bodies():
 
 
 def test_busy_and_not_started_bodies():
-    assert comments.render_busy(login=LOGIN, active_run_url=ACTIVE_RUN_URL) == BUSY
-    assert comments.render_not_started(login=LOGIN, run_url=RUN_URL) == NOT_STARTED
+    assert comments.render_busy(login=LOGIN, head=HEAD_SHA, active_run_url=ACTIVE_RUN_URL) == BUSY
+    assert comments.render_not_started(login=LOGIN, head=HEAD_SHA, run_url=RUN_URL) == NOT_STARTED
+
+
+def test_refused_bodies_name_the_current_head_ready_to_copy():
+    assert comments.render_refused("malformed", login=LOGIN, head=CURRENT_HEAD, run_url=RUN_URL) == MALFORMED
+    assert comments.render_refused("not-head", login=LOGIN, head=CURRENT_HEAD, run_url=RUN_URL) == NOT_HEAD
 
 
 # ── CM-state ─────────────────────────────────────────────────────────────────
@@ -260,7 +277,8 @@ def test_final_state_with_bad_digests_is_not_success():
 
 LONG_LOGIN = "a" * 39
 LONG_PR = 9_999_999
-LONG_SHA7 = "abcdef1"
+LONG_HEAD = "abcdef1" + "9" * 33
+LONG_SHA7 = LONG_HEAD[:7]
 LONG_SLIM = f"v999.999999999.999999999-pr{LONG_PR}-{LONG_SHA7}"
 LONG_RUN_URL = "https://github.com/NousResearch/hermes-agent/actions/runs/9007199254740991"
 RUN_LINK = re.compile(r"\]\(https://github\.com/NousResearch/hermes-agent/actions/runs/[1-9][0-9]{0,15}\)")
@@ -268,14 +286,16 @@ RUN_LINK = re.compile(r"\]\(https://github\.com/NousResearch/hermes-agent/action
 
 def all_bodies(login=LONG_LOGIN):
     bodies = {"ack": comments.render_ack(sha7=LONG_SHA7, login=login, run_url=LONG_RUN_URL),
-              "busy": comments.render_busy(login=login, active_run_url=LONG_RUN_URL),
-              "not-started": comments.render_not_started(login=login, run_url=LONG_RUN_URL)}
+              "busy": comments.render_busy(login=login, head=LONG_HEAD, active_run_url=LONG_RUN_URL),
+              "not-started": comments.render_not_started(login=login, head=LONG_HEAD, run_url=LONG_RUN_URL),
+              **{f"refused:{kind}": comments.render_refused(kind, login=login, head=LONG_HEAD, run_url=LONG_RUN_URL)
+                 for kind in ("malformed", "not-head")}}
     for slim_outcome, desktop_outcome in itertools.product(OUTCOMES, repeat=2):
         for cancelled in (None, "publish"):
             slim, desktop = variants(slim_outcome, desktop_outcome, slim_tag=LONG_SLIM,
                                      desktop_tag=f"{LONG_SLIM}-desktop", pr=LONG_PR, sha7=LONG_SHA7)
             state = comments.final_state(slim, desktop, results(cancelled))
-            body = comments.render_final(state, slim=slim, desktop=desktop, sha7=LONG_SHA7, login=login,
+            body = comments.render_final(state, slim=slim, desktop=desktop, head=LONG_HEAD, login=login,
                                          run_url=LONG_RUN_URL)
             bodies[f"{state.value}:{slim_outcome}:{desktop_outcome}:{cancelled}"] = body
     return bodies
@@ -335,7 +355,7 @@ def test_ack_refuses_a_rerun_before_any_request(tmp_path, capsys, attempt):
     assert comments.main_ack(env, fetch) == 1
     assert fetch.calls == []
     assert fakes.outputs(env) == {}
-    assert "re-runs post nothing; comment /preview again" in capsys.readouterr().out
+    assert "re-runs post nothing; comment /preview with the full head SHA again" in capsys.readouterr().out
 
 
 INVALID_INPUTS = [
@@ -392,7 +412,8 @@ def test_ack_api_failure_warns_and_exits_zero(tmp_path, capsys, answer):
 
 
 def notify_env(tmp_path, **overrides):
-    values = {"ADMIT_RESULT": "failure", "DECISION": "busy", "ACTIVE_RUN_ID": "4999"}
+    values = {"AUTH_RESULT": "success", "ADMIT_RESULT": "failure", "DECISION": "busy", "ACTIVE_RUN_ID": "4999",
+              "REFUSAL": "", "CURRENT_HEAD": ""}
     values.update(overrides)
     return fakes.base_env(tmp_path, **values)
 
@@ -427,7 +448,7 @@ def test_notify_refuses_a_rerun_before_any_request(tmp_path, capsys, attempt):
     fetch = notify_fetch()
     assert comments.main_notify(env, fetch) == 1
     assert fetch.calls == []
-    assert "re-runs post nothing; comment /preview again" in capsys.readouterr().out
+    assert "re-runs post nothing; comment /preview with the full head SHA again" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("result", ["success", "skipped", "", "failed", None])
@@ -444,6 +465,52 @@ def test_notify_refuses_invalid_input_before_any_request(tmp_path, name, value):
     fetch = notify_fetch()
     assert comments.main_notify(env, fetch) == 1
     assert fetch.calls == []
+
+
+@pytest.mark.parametrize(("name", "value"), INVALID_HEAD)
+def test_notify_refuses_an_invalid_head_before_any_request(tmp_path, name, value):
+    env = notify_env(tmp_path, **{name: value})
+    fetch = notify_fetch()
+    assert comments.main_notify(env, fetch) == 1
+    assert fetch.calls == []
+
+
+def refused_env(tmp_path, **overrides):
+    # auth failed after resolve-pr named the head; auth's own head-sha is empty then.
+    values = {"AUTH_RESULT": "failure", "ADMIT_RESULT": "skipped", "DECISION": "", "ACTIVE_RUN_ID": "",
+              "HEAD_SHA": "", "REFUSAL": "malformed", "CURRENT_HEAD": CURRENT_HEAD}
+    values.update(overrides)
+    return fakes.base_env(tmp_path, **values)
+
+
+@pytest.mark.parametrize(("refusal", "body"), [("malformed", MALFORMED), ("not-head", NOT_HEAD)])
+def test_notify_tells_a_refused_member_the_current_head(tmp_path, capsys, refusal, body):
+    env = refused_env(tmp_path, REFUSAL=refusal)
+    fetch = notify_fetch()
+    assert comments.main_notify(env, fetch) == 0
+    assert fetch.calls == [("POST", POST_PATH, {"body": body})]
+    assert "::warning" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("REFUSAL", ""), ("REFUSAL", None), ("REFUSAL", "bogus"), ("REFUSAL", "Malformed"), ("REFUSAL", "not-head\n"),
+    ("CURRENT_HEAD", ""), ("CURRENT_HEAD", None), ("CURRENT_HEAD", CURRENT_HEAD.upper().replace("9", "A")),
+    ("CURRENT_HEAD", CURRENT_HEAD[:7]), ("CURRENT_HEAD", CURRENT_HEAD + "\n"), ("CURRENT_HEAD", CURRENT_HEAD + "9"),
+    *INVALID_INPUTS,
+])
+def test_notify_refuses_an_invalid_refusal_before_any_request(tmp_path, name, value):
+    env = refused_env(tmp_path, **{name: value})
+    fetch = notify_fetch()
+    assert comments.main_notify(env, fetch) == 1
+    assert fetch.calls == []
+
+
+@pytest.mark.parametrize("auth", ["cancelled", "skipped", "", None])
+def test_notify_refuses_unless_auth_succeeded_or_refused(tmp_path, auth):
+    for env in (notify_env(tmp_path, AUTH_RESULT=auth), refused_env(tmp_path, AUTH_RESULT=auth)):
+        fetch = notify_fetch()
+        assert comments.main_notify(env, fetch) == 1
+        assert fetch.calls == []
 
 
 @pytest.mark.parametrize("answer", [(403, None), (500, None), (200, {}), OSError("reset")])
@@ -517,7 +584,7 @@ def test_finish_refuses_a_rerun_before_any_request(tmp_path, capsys, attempt):
     fetch = finish_fetch()
     assert comments.main_finish(env, fetch) == 1
     assert fetch.calls == []
-    assert "re-runs post nothing; comment /preview again" in capsys.readouterr().out
+    assert "re-runs post nothing; comment /preview with the full head SHA again" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("comment_id", ["", "0", "-1", "01", "1e3", " 12", "9007199254740992", "abc", "12\n", None])

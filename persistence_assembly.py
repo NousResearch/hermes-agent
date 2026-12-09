@@ -16,8 +16,9 @@ from __future__ import annotations
 import inspect
 import logging
 import re
+import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
@@ -30,6 +31,7 @@ __all__ = [
     "close_all_stores",
     "close_stores_under",
     "live_stores",
+    "open_long_read",
     "open_persistence",
     "open_persistence_reader",
     "open_profile_repair",
@@ -187,12 +189,14 @@ def _provider_for_home(home: Path) -> str:
 
 
 def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = False,
-              read_patience_s: Optional[float] = None, check_drift: bool = False) -> Any:
+              read_patience_s: Optional[float] = None, check_drift: bool = False,
+              record_init_error: bool = True) -> Any:
     """The one provider branch."""
     if provider == "sqlite":
         from persistence.sqlite import SQLiteBackend
 
-        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift)
+        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift,
+                             record_init_error=record_init_error)
     raise ValueError(f"unknown persistence provider {provider!r}")
 
 
@@ -242,7 +246,7 @@ def open_persistence(scope: ProfileScope, *, eager: bool = False) -> Persistence
 
 @contextmanager
 def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] = None,
-                            check_drift: bool = False) -> Iterator[Persistence]:
+                            check_drift: bool = False, record_init_error: bool = True) -> Iterator[Persistence]:
     """An owned, read-only handle over one target, closed on exit or by its ``close``.
 
     ``target`` is a profile name, a Hermes home directory, or a database file (a ``state.db`` path or any existing
@@ -253,7 +257,8 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
     With ``check_drift`` the handle's connection, when it opens (``ready()`` or the first repository read; fetching a
     repository such as ``reader.sessions`` opens nothing), also runs ``StoreAdmin.schema_drift_reason``'s probe and
     raises ``DeclarativeDrift`` with that reason, so a browse needs no second connection for it. Such a handle also
-    reports every open failure to its caller only and leaves the process's last session-store init error alone."""
+    reports every open failure to its caller only and leaves the process's last session-store init error alone;
+    ``record_init_error=False`` does that alone, without the drift probe."""
     path = target if isinstance(target, Path) and (target.name == "state.db" or target.is_file()) else None
     if isinstance(target, Path):
         scope = profile_scope(home=path.parent if path is not None else target)
@@ -264,7 +269,8 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
 
     def bind() -> Any:
         backend = _assemble(_provider_for_home(scope.profile_dir), {scope.hermes_home_key: store}, read_only=True,
-                            read_patience_s=patience_s, check_drift=check_drift)
+                            read_patience_s=patience_s, check_drift=check_drift,
+                            record_init_error=record_init_error)
         backends.append(backend)
         return backend.open(scope)
 
@@ -274,6 +280,74 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
 
     with Persistence(scope, read_only=True, bind=bind, release=release) as handle:
         yield handle
+
+
+_LONG_READS_PER_STORE = 4
+_long_reads_lock = threading.Lock()
+# resolved store file -> long-read side readers open on it; an entry is dropped when its count returns to 0.
+_long_reads: dict[Path, int] = {}
+
+
+def _claim_long_read(path: Path) -> bool:
+    with _long_reads_lock:
+        active = _long_reads.get(path, 0)
+        if active >= _LONG_READS_PER_STORE:
+            return False
+        _long_reads[path] = active + 1
+        return True
+
+
+def _release_long_read(path: Path) -> None:
+    with _long_reads_lock:
+        active = _long_reads.pop(path) - 1
+        if active:
+            _long_reads[path] = active
+
+
+def _long_read_fd_headroom() -> bool:
+    """Whether a side reader's descriptor fits one spare beyond the read pool's reserve, after closing an idle pooled
+    read connection when it does not."""
+    from persistence.sqlite._state.readpool import _fd_headroom_ok, _reclaim_idle_read_conn_anywhere
+
+    return _fd_headroom_ok(spare=1) or (_reclaim_idle_read_conn_anywhere() and _fd_headroom_ok(spare=1, fresh=True))
+
+
+@contextmanager
+def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[Any]:
+    """A handle for one long read of ``db``'s store that leaves the store's writer free: a side read-only handle on
+    the store's file, or ``db`` itself when one is not safe or cannot open.
+
+    ``db`` is yielded when it is not a writable ``Persistence``, its store has no file yet, the store's open holder
+    does not write in WAL mode (a rollback-journal reader's shared lock would block the writer's commits; a store no
+    holder has open yet counts as not WAL), ``_LONG_READS_PER_STORE`` side readers are already open on that file, the
+    process lacks a spare descriptor, or the side reader fails to open. A failed open is logged at debug and is never
+    recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
+    ``open_persistence_reader``). The side reader closes when the block exits."""
+    from persistence.core.errors import PersistenceError
+    from persistence.sqlite import _registry
+
+    path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
+    if path is not None:
+        path = path.resolve(strict=False)
+    if path is None or not path.is_file() or not _registry.wal_active(path) or not _claim_long_read(path):
+        yield db
+        return
+    try:
+        with ExitStack() as handles:
+            reader = None
+            if _long_read_fd_headroom():
+                try:
+                    reader = handles.enter_context(
+                        open_persistence_reader(path, patience_s=patience_s, record_init_error=False))
+                    reader.ready()
+                except (PersistenceError, sqlite3.Error, OSError, ValueError) as exc:
+                    logging.getLogger(__name__).debug("long-read handle for %s unavailable, reading the shared store: %s",
+                                                      path, exc)
+                    handles.close()
+                    reader = None
+            yield db if reader is None else reader
+    finally:
+        _release_long_read(path)
 
 
 def _admin_door(provider: str, stores: Mapping[str, Path], read_only: bool, open_admin: Callable[[Any], Any]) -> Any:

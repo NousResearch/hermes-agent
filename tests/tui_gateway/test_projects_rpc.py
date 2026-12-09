@@ -975,6 +975,7 @@ def _exhaust_shared_read_pool(monkeypatch):
     return holder
 
 
+@pytest.mark.requires_wal
 @_TREE_SHAPES
 def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
     launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)

@@ -155,10 +155,12 @@ def _fd_soft_limit() -> Optional[int]:
     return int(soft)
 
 
-def _fd_headroom_ok() -> bool:
+def _fd_headroom_ok(*, spare: int = 0, fresh: bool = False) -> bool:
     """Can the process spare a descriptor for a new read connection? Fails OPEN
     when unmeasurable (refusing every read would be a self-inflicted convoy);
-    fails CLOSED only on evidence (measured shortfall or a starved probe)."""
+    fails CLOSED only on evidence (measured shortfall or a starved probe).
+    ``spare`` descriptors are kept free beyond the reserve; ``fresh`` recounts
+    instead of answering from the cache (after a reclaim closed one)."""
     soft = _fd_soft_limit()
     if soft is None:
         return True
@@ -166,14 +168,14 @@ def _fd_headroom_ok() -> bool:
     now = time.monotonic()
     with _fd_usage_lock:
         stamp, cached = _fd_usage_cache
-        fresh = cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
-    if not fresh:
+        cache_valid = not fresh and cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
+    if not cache_valid:
         cached = _open_fd_count()
         with _fd_usage_lock:
             _fd_usage_cache = (now, cached)
     if cached is None:
         return True
-    return cached >= 0 and (soft - cached) > _FD_HEADROOM_RESERVE
+    return cached >= 0 and (soft - cached) > _FD_HEADROOM_RESERVE + spare
 
 
 def _reclaim_idle_read_conn_anywhere() -> bool:

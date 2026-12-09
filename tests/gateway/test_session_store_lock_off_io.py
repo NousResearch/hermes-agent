@@ -476,3 +476,106 @@ def test_retirements_in_persistent_fallback_mode_are_not_retained(tmp_path, monk
             store._ensure_loaded()  # a reconciliation pass that fails to read
     assert not (getattr(store, "_retired_during_load", None) or set())
     assert store._routing_db_loaded is False
+
+
+def test_local_reset_during_turn_marker_write_keeps_new_route_stored(tmp_path, monkeypatch):
+    """A local ``/new`` commits its route while ``mark_turn_active``'s UPSERT for the old route is still
+    running: the late UPSERT must not leave state.db on the old session."""
+    import json
+    from types import SimpleNamespace
+
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    monkeypatch.setattr(store, "_local_authority_epoch", 1, raising=False)
+    now = datetime.now(UTC)
+    source = SessionSource(platform=Platform.LOCAL, chat_id="L1", user_id="u1")
+    key = "agent:main:local:dm:L1"
+    store._entries[key] = SessionEntry(session_key=key, session_id="sid-old", created_at=now, updated_at=now,
+                                       origin=source, platform=Platform.LOCAL)
+    in_upsert, release_upsert = threading.Event(), threading.Event()
+
+    class _PausedRouting(_FakeRouting):
+        def upsert_routing_entry(self, session_key, entry_json, *, routing_scope=""):
+            if not in_upsert.is_set():
+                in_upsert.set()
+                assert release_upsert.wait(5.0)
+            super().upsert_routing_entry(session_key, entry_json, routing_scope=routing_scope)
+
+    routing = _PausedRouting({key: json.dumps(store._entries[key].to_dict())})
+    _fake_routing_store(monkeypatch, routing)
+
+    def reset_target(*, epoch, parent_session_id, entry):  # the reset's own commit of the new route
+        routing.rows[entry["session_key"]] = json.dumps(entry)
+
+    handle = SimpleNamespace(bindings=SimpleNamespace(reset_target=reset_target),
+                             scope=SimpleNamespace(hermes_home_key="home"))
+    monkeypatch.setattr(store, "_persistence_for_key", lambda _key: handle)
+    marker = threading.Thread(target=store.mark_turn_active, args=(key,), daemon=True)
+    marker.start()
+    try:
+        assert in_upsert.wait(5.0)
+        new_entry = store.reset_session(key)
+    finally:
+        release_upsert.set()
+        marker.join(5.0)
+
+    assert new_entry is not None and new_entry.session_id != "sid-old"
+    assert store._entries[key].session_id == new_entry.session_id
+    assert json.loads(routing.rows[key])["session_id"] == new_entry.session_id
+
+
+def test_stop_during_routing_outage_survives_recovery_and_restart(tmp_path, monkeypatch):
+    """``/stop`` while state.db routing reads fail writes only the mirror; once state.db answers, the
+    reconciled suspension must reach state.db, or the next start brings the session back active."""
+    import json
+
+    entry = _telegram_entry("1", "sid-stopped")
+    other = _telegram_entry("2", "sid-db-only")
+    routing = _FakeRouting({e.session_key: json.dumps(e.to_dict()) for e in (entry, other)}, failing_loads=10**6)
+    _fake_routing_store(monkeypatch, routing)
+    store = _make_store(tmp_path)
+    store._save_sessions_json({entry.session_key: entry.to_dict()})
+    store._ensure_loaded()  # boot: routing read fails, the mirror loads
+    assert store.suspend_session(entry.session_key)  # /stop during the outage
+    assert json.loads(routing.rows[entry.session_key]).get("suspended") is not True
+
+    routing.failing_loads = 0  # state.db recovers
+    store._ensure_loaded()
+    assert store._entries[entry.session_key].suspended is True
+    assert json.loads(routing.rows[entry.session_key])["suspended"] is True
+    assert other.session_key in routing.rows
+
+    restarted = _make_store(tmp_path)
+    restarted._ensure_loaded()
+    assert restarted._entries[entry.session_key].suspended is True
+
+
+def test_external_route_published_mid_replace_reaches_sqlite_and_mirror(tmp_path, monkeypatch):
+    """A reset committed and published while a full save's replace runs is newer than that save:
+    state.db and the sessions.json mirror both end on it."""
+    import json
+
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    old = _telegram_entry("1", "sid-old")
+    new = SessionEntry.from_dict({**old.to_dict(), "session_id": "sid-reset"})
+    store._entries[old.session_key] = old
+
+    class _RacingRouting(_FakeRouting):
+        def replace_routing_entries(self, entries, *, routing_scope=""):
+            # The reset commits its row and publishes it while this replace is in flight; the
+            # replace's stale snapshot then lands.
+            self.rows[new.session_key] = json.dumps(new.to_dict())
+            store.publish_external_route(new)
+            return super().replace_routing_entries(entries, routing_scope=routing_scope)
+
+    routing = _RacingRouting({old.session_key: json.dumps(old.to_dict())})
+    _fake_routing_store(monkeypatch, routing)
+    store._save_entries()
+
+    assert store._entries[old.session_key].session_id == "sid-reset"
+    assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-reset"
+    mirror = json.loads((store.sessions_dir / "sessions.json").read_text())
+    assert mirror[old.session_key]["session_id"] == "sid-reset"

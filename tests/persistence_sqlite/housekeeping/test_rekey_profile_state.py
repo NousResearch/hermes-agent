@@ -299,3 +299,23 @@ class TestRekeyProfileState:
         assert db.get_meta(LEGACY_PREFIX + "local-a") is None
         assert local_receipt(db, "local-b") == bystander
         assert counts["local_policy_receipts"] == 1
+
+    def test_rebinds_local_credential_reference_to_the_moved_home(self, db, store):
+        """#143333: in the renamed profile's own store, a frozen credential reference naming the departed
+        home follows the move (a retry rewrites nothing); one naming another home stays as stored."""
+        from gateway.session_policy_credentials import PREFIX
+
+        home, new = store.scope.profile_dir, store.scope.name
+        old_home = str(home.with_name("oldname"))
+        ref = {"home": old_home, "profile": old_home, "session": "local-a", "bound": [], "entries": []}
+        for sid, owner in (("local-a", old_home), ("local-b", "/elsewhere")):
+            receipt = _session_receipt("oldname", sid, "local")
+            receipt["policy"] = {"config_secret_ref": PREFIX + json.dumps(dict(ref, home=owner, profile=owner))}
+            db.set_meta(POLICY_PREFIX + sid, json.dumps(receipt))
+
+        assert _rekey(store, "oldname", new)["local_policy_receipts"] == 2
+        refs = {sid: json.loads(json.loads(db.get_meta(POLICY_PREFIX + sid))["policy"]["config_secret_ref"][len(PREFIX):])
+                for sid in ("local-a", "local-b")}
+        assert refs["local-a"] == dict(ref, home=str(home), profile=str(home))
+        assert refs["local-b"]["home"] == refs["local-b"]["profile"] == "/elsewhere"
+        assert _rekey(store, "oldname", new)["local_policy_receipts"] == 0

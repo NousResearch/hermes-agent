@@ -282,6 +282,9 @@ def _packaged_channel_from_stamp(stamp: dict) -> str | None:
     source = stamp.get("source")
     if source is not None and not isinstance(source, str):
         return None
+    tag = stamp.get("tag")
+    if tag is not None and not isinstance(tag, str):
+        return None
     if source == "channel-build":
         request = stamp.get("channelBuild")
         raw = request.get("channel") if isinstance(request, dict) else None
@@ -291,10 +294,13 @@ def _packaged_channel_from_stamp(stamp: dict) -> str | None:
             return validate_name(raw)
         except ValueError:
             return None
-    tag = stamp.get("tag")
-    if tag is not None and not isinstance(tag, str):
-        return None
-    return CHANNEL_CANARY if is_canary_tag(tag) else CHANNEL_STABLE
+    if tag is None or tag == "":
+        return CHANNEL_STABLE
+    if is_canary_tag(tag):
+        return CHANNEL_CANARY
+    if STABLE_TAG_RE.fullmatch(tag.strip()):
+        return CHANNEL_STABLE
+    return None
 
 
 def _channel_build_branding(stamp: dict) -> str:
@@ -339,26 +345,30 @@ def _packaged_channel_refusal_hint(stamp: dict) -> str | None:
         return (
             "This package follows Canary (nightly preview builds) as a separate side-by-side app "
             "(Hermes Agent Canary / hermes-canary).\n"
-            "To also use Stable releases, install Hermes Agent side by side from:\n"
+            "To also use Stable releases, install Hermes Agent side by side on macOS/Windows "
+            "(or see Linux install options; Stable Linux AppImages are not always published):\n"
             f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
         )
     branding = _channel_build_branding(stamp)
     if branding == "separate":
         return (
             f"This package is built for the {packaged_channel} channel as a separate side-by-side app.\n"
-            "To also use Stable releases, install Hermes Agent side by side from:\n"
+            "To also use Stable releases, install Hermes Agent side by side on macOS/Windows "
+            "(or see Linux install options; Stable Linux AppImages are not always published):\n"
             f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
         )
     if branding == "stable":
         return (
             f"This package is built for the {packaged_channel} channel and shares the Stable "
             "Hermes Agent app identity.\n"
-            "To switch to regular Stable releases, install Hermes Agent from:\n"
+            "To switch to regular Stable releases, install Hermes Agent on macOS/Windows "
+            "(or see Linux install options):\n"
             f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
         )
     return (
         f"This package is built for the {packaged_channel} channel.\n"
-        "To use regular Stable releases, install Hermes Agent from:\n"
+        "To use regular Stable releases, install Hermes Agent on macOS/Windows "
+        "(or see Linux install options):\n"
         f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
     )
 

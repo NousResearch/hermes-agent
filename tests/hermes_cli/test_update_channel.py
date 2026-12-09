@@ -333,6 +333,8 @@ class TestSetChannel:
         assert "nightly preview builds" in message
         assert "Hermes Agent Canary" in message
         assert "hermes-canary" in message
+        assert "macOS/Windows" in message
+        assert "Linux" in message
         assert "https://hermesagent.com/" in message
         assert "hermes-assets.nousresearch.com" not in message
         assert cfg.read_bytes() == before
@@ -703,6 +705,30 @@ class TestSetChannel:
                 "stable",
                 "channels don't apply here; updates are owned by desktop-app",
             ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "source": "channel-build",
+                    "tag": [],
+                    "channelBuild": {"channel": "r2-preview"},
+                },
+                "r2-preview",
+                "channels don't apply here; updates are owned by desktop-app",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "tag": "canary.bad",
+                },
+                "stable",
+                "channels don't apply here; updates are owned by desktop-app",
+            ),
         ],
         ids=[
             "list-payload-external",
@@ -712,6 +738,8 @@ class TestSetChannel:
             "list-distribution-bundled",
             "list-tag-bundled",
             "list-source-bundled",
+            "list-tag-channel-build",
+            "unrecognized-tag-bundled",
         ],
     )
     def test_malformed_unhashable_stamp_fields_never_raise_type_error(

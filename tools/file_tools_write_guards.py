@@ -597,8 +597,10 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
         return stale
     if _read_mtime_drifted(filepath, task_id):
         return (
-            f"{filepath} was modified since you last read it (external edit or "
-            "concurrent agent). Re-read the file before writing.")
+            f"{filepath} was modified since you last read it (by a terminal command, a script, "
+            "another process or a concurrent agent), so the content you read is out of date. "
+            "Re-read it in full (read_file without offset/limit) before overwriting it, or use "
+            "patch for a targeted edit.")
     from terminal_backends.hosted_scope import hosted_scope
     if not resolved or hosted_scope() is not None or _has_full_write_baseline(resolved, task_id):
         # A hosted agent's path names its sandbox, where no host baseline can exist (as for any
@@ -614,9 +616,15 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
         return (
             "Your patch changed this file without a full view of its current content. Read the current file "
             "in full before a whole-file overwrite, or continue with targeted patches.")
+    if resolved not in file_state.known_reads(task_id):
+        return (
+            f"{resolved} already exists and this task has not read it, so its current content "
+            "is unknown (a file created or changed by a terminal command, a script or another "
+            "agent counts as unread). Read it in full first (read_file without offset/limit), "
+            "or use patch for a targeted edit.")
     return (
         f"{resolved} exists but this task has not seen its full current content "
-        "(never read, patched without a prior full read, or only a redacted/partial view). Read the "
+        "(patched without a prior full read, or only a redacted/partial view). Read the "
         "file — every page of it, if it needs offset/limit — or use patch for a "
         "targeted edit; a stale conversation copy must not overwrite the current "
         "disk content.")
@@ -624,13 +632,16 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
 
 def _stale_write_refusal(filepath: str, reason: str, resolved: str | None = None) -> dict:
     """Model-facing refusal payload for write_file; ``stale_write_blocked`` lets
-    callers tell it apart from I/O errors."""
+    callers tell it apart from I/O errors. ``reason`` names the cause and its remedy;
+    the tail rules out the two non-fixes models reach for: resending the same call and
+    moving the file out of the way."""
     result = {
         "error": (
             f"Refusing to overwrite {filepath}: {reason} "
-            "The file was NOT modified. Reload the current contents with read_file "
-            "(every page, for a file that needs offset/limit), merge the requested "
-            "change, then call write_file again. For small edits, prefer patch so "
+            "The file was NOT modified. Sending the same write_file call again will be "
+            "refused the same way. Do not get around this check by deleting, moving or "
+            "copying files (rm/mv/cp, or a scratch copy copied into place): it protects "
+            "content on disk that this task has not seen. For small edits, prefer patch so "
             "existing unrelated changes are preserved."),
         "stale_write_blocked": True,
         "path": filepath,

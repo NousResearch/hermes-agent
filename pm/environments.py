@@ -655,7 +655,7 @@ _warned_publication_failures: set[tuple[Path, str]] = set()
 
 def _warn_publication_recovery_failure(project_root: Path, exc: RuntimeError) -> None:
     """Warn once per process when an unrecoverable publication journal is skipped at boot."""
-    key = (project_root.resolve(), str(exc))
+    key = (project_root.resolve(), str(exc))  # NOSONAR -- internal paths in a once-per-process local boot log; no remote oracle channel
     if key in _warned_publication_failures:
         return
     _warned_publication_failures.add(key)

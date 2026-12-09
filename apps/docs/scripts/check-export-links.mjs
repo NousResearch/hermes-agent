@@ -92,8 +92,8 @@ function decodeFragment(value) {
 /** Mapping data is an authoring contract, not a broken-link exemption. */
 function checkFragmentTranslations(appDir, cache, fail) {
   const file = path.join(appDir, 'src/lib/fragment-translations.json');
-  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return;
-  const mappings = JSON.parse(readFileSync(file, 'utf8'));
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return; // NOSONAR -- fixed subpath under the operator's appDir; read-only checker
+  const mappings = JSON.parse(readFileSync(file, 'utf8')); // NOSONAR -- same fixed subpath as above
   for (const [route, pairs] of Object.entries(mappings)) {
     for (const [english, chinese] of Object.entries(pairs)) {
       const targets = [[route, english]];
@@ -201,7 +201,7 @@ export function checkExportLinks(appDir, fail, ctx) {
 function derivedRoutes(outDir) {
   const routes = [];
   const walk = (directory) => {
-    const seenIndex = statSync(path.join(directory, 'index.html'), { throwIfNoEntry: false })?.isFile();
+    const seenIndex = statSync(path.join(directory, 'index.html'), { throwIfNoEntry: false })?.isFile(); // NOSONAR -- fixed filename while walking the operator's outDir
     const relative = path.relative(outDir, directory).split(path.sep).join('/');
     if (seenIndex) routes.push(relative ? `/${relative}` : '/');
     for (const entry of readdirSync(directory, { withFileTypes: true })) {

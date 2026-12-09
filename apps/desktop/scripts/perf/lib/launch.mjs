@@ -210,7 +210,7 @@ function stopIsolatedGateway(home, mayHaveStarted) {
   }
 
   // /T takes its MCP servers and tool children with it.
-  spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
+  spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
 }
 
 // gateway/status.py's start-time fingerprint: /proc/<pid>/stat field 22 on
@@ -238,7 +238,7 @@ function processBirth(pid) {
   }
 
   // macOS: `ps` reports the start to the second.
-  const { stdout } = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' })
+  const { stdout } = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' })
   const ms = Date.parse((stdout ?? '').trim())
 
   return Number.isFinite(ms) ? Math.round(ms / 10) : null
@@ -248,7 +248,7 @@ function processBirth(pid) {
 // centiseconds. Null when the process is gone.
 function windowsBirthCentis(pid) {
   const { stdout } = spawnSync(
-    'powershell',
+    join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-Command', `[DateTimeOffset]::new((Get-Process -Id ${pid}).StartTime).ToUnixTimeMilliseconds()`],
     { encoding: 'utf8', windowsHide: true }
   )

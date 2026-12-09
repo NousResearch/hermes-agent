@@ -2457,7 +2457,7 @@ def register(ctx):
         if not session_id:  # emit_to_session needs a session
             return
         ctx.emit_to_session(session_id, "terminal", {
-            "frames": ["⚒ϟ", "⚒✦", "⚒✧"], "interval_ms": 220,   # tab title prefixes, in turn
+            "frames": ["⚒ϟ", "⚒✦", "⚒✧"], "interval_ms": 220,   # tab title prefixes, cycled
             "label": "Fix the build",                             # text after the frame
             "status": "forging…", "tone": "strong",               # status-bar segment + skin style
         })
@@ -2481,13 +2481,15 @@ def register(ctx):
 - `frames`: up to 16, each up to 8 characters; zero-width joiners are kept, so joined emoji work.
 - `interval_ms`: whole milliseconds per frame, 100 to 60,000; 0 or a single frame is static. Each
   plugin animates on its own clock.
-- `label`, `status`: up to 60 characters. Keep `status` short: the bar is shared and trimmed to the
+- `label`, `status`: up to 60 characters. The title is the current frame plus `label`; the status-bar
+  segment is the current frame plus `status`. Keep `status` short: the bar is shared and trimmed to the
   terminal width.
 - `tone`: `strong`, `good`, `warn` or `dim`, drawn with the skin's `status-bar-<tone>` style.
 - `{"clear": true}` removes the plugin's chrome. When no chrome is left, or the chat ends, the title
-  is restored on Windows; other terminals cannot report their title, so it is cleared there.
-- With several plugins, the most recently updated one owns the title and every `status` shows in the
-  bar. Events also apply between turns, for example after a plugin slash command.
+  is restored on Windows; other terminals cannot report their title, so it is cleared there and the
+  shell's next prompt usually sets it again.
+- With several plugins, the most recently updated one with `frames` or a `label` owns the title (a
+  status-only event does not take it), and every plugin's segment shows in the bar. Events also apply between turns, for example after a plugin slash command.
 - Payload text is untrusted: the client reads at most 512 characters of each string, strips escape
   sequences and replaces other non-printable characters with spaces. Only an interactive terminal
   renders chrome; `-q`, `-z` and JSON modes ignore it.

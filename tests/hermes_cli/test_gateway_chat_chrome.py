@@ -152,7 +152,7 @@ def _status_bar():
 
 
 def test_session_state_feeds_chrome_listeners_on_every_frame_even_between_turns():
-    """Chrome is delivered through the session state's listeners, so it updates while idle too."""
+    """The turn queue runs only during a turn, so chrome uses the session state's listeners to update while idle."""
     connection, seen = _Connection(), []
     agent = _agent(connection, seen=seen)
     state = connection.state("s1")

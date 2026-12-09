@@ -385,7 +385,7 @@ class GatewayConnection:
         finally:
             self.client = None
             self._live = None
-            for state in list(self.states.values()):  # no further frames arrive on a lost socket
+            for state in list(self.states.values()):  # no more frames: stop the animation
                 state.forget_chrome()
 
     def _put_loss(self, error):

@@ -6,7 +6,7 @@ Plugins run in the gateway, not the CLI, so a plugin sends
 optional. Chrome that may be stale (the session was left, a replay gap, a lost socket) is dropped
 and shows again on the plugin's next event.
 
-    frames       list[str]  title prefixes shown in turn (at most 16, each at most 8 characters)
+    frames       list[str]  title prefixes shown one after another (at most 16, each at most 8 characters)
     interval_ms  int        time per frame; 0 or a single frame is static (100 ms to 60 s)
     label        str        text after the frame (at most 60 characters)
     status       str        status-bar segment (at most 60 characters)
@@ -55,7 +55,7 @@ def plugin_of(kind) -> str | None:
     return plugin_id if _PLUGIN_ID_RE.fullmatch(plugin_id) else None
 
 
-_ZWJ = "\u200d"  # zero-width joiner, kept in frames for emoji sequences
+_ZWJ = "\u200d"  # zero-width joiner: kept in frames for emoji; a frame of joiners alone is dropped
 
 
 def _clean(text, limit: int, *, keep_edges: bool = False) -> str:
@@ -76,7 +76,7 @@ def sanitize(payload) -> dict | None:
                for f in (raw_frames if isinstance(raw_frames, list) else [])[:MAX_FRAMES])
     frames = [f for f in cleaned if f.replace(_ZWJ, "").strip()]
     interval = payload.get("interval_ms")
-    if isinstance(interval, float):  # JSON may encode 220 as 220.0
+    if isinstance(interval, float):  # JSON may encode 220 as 220.0; fractions are truncated
         interval = int(interval) if math.isfinite(interval) else 0
     elif not isinstance(interval, int) or isinstance(interval, bool):
         interval = 0
@@ -106,7 +106,7 @@ class TerminalChrome:
     def __init__(self, clock=time.monotonic):
         self._clock = clock
         self._lock = threading.Lock()
-        self._entries: dict[str, dict] = {}  # most recently updated last; it owns the title
+        self._entries: dict[str, dict] = {}  # newest last; the newest with frames or a label owns the title
         self._loop: asyncio.AbstractEventLoop | None = None
         self._changed: asyncio.Event | None = None
         self._task = None
@@ -191,7 +191,8 @@ class TerminalChrome:
         self.restore()
 
     def restore(self) -> None:
-        """Restore the title if chrome changed it. Safe after the loop has closed."""
+        """Restore the original title, or clear it where unreadable, if chrome changed it.
+        Safe after the loop has closed."""
         self._loop = None
         if self._title_set:
             self._write_title(self._original_title)

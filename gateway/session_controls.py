@@ -1158,6 +1158,8 @@ class AuthorityConnection:
                     for session_id, subscription in list(self.subscriptions.items()):
                         live = self.authority.sessions.get(session_id)
                         if live is not None and subscription in live.subscribers:
+                            if set(live.subscribers) == {subscription}:
+                                await self._stop_orphaned_oneshot(session_id)
                             await self.authority.detach(self.actor, subscription, orphaned=True)
                     # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
                     from gateway.session_viewer_close import arm_detached_orphan_close
@@ -1165,6 +1167,27 @@ class AuthorityConnection:
                         await arm_detached_orphan_close(self.authority, session_id)
         finally:
             self._release()
+
+    async def _stop_orphaned_oneshot(self, session_id):
+        """A one-shot run (``hermes chat --oneshot``/``-Q``/``-z``) whose only viewer dropped without a Stop
+        (SIGKILL, crash, a supervisor's kill): its client never reattaches, and the orphan close waits for the
+        turn to settle, so the turn would spend model and tool time to the end for nobody. Stop it as the
+        client's own Ctrl+C would. Interactive sessions keep running detached, as before."""
+        from agent.session_source import ONESHOT_SOURCE
+        ref = SessionRef(self.authority.profile_id, session_id)
+        try:
+            def oneshot():
+                policy = authority_persistence(self.authority).bindings.receipt(session_id).policy
+                return policy.get('source') == ONESHOT_SOURCE
+            if not await asyncio.to_thread(oneshot):
+                return
+            handle = self.authority._handle(ref)
+            if handle.execution_state != 'running':
+                return
+            await self.interrupt(ref, {'execution_generation': handle.execution_generation})
+            logger.info('client_gone session=%s source=oneshot action=interrupt', session_id)
+        except Exception:  # never keep the socket's other sessions attached over one failed stop
+            logger.warning('client_gone stop failed session=%s', session_id, exc_info=True)
 
     def _release(self):
         from gateway.session_local_migration import unbind_native_transport

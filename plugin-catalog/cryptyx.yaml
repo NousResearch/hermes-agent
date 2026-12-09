@@ -1,7 +1,7 @@
 name: cryptyx
 title: CRYPTYX
 repo: https://github.com/cryptyx-ai/cryptyx-agents
-sha: 429b0e481c7bb25c887831d65949ac2e76f18af2
+sha: 6fad78613669bfb8fddceb694b936d024219c46e
 description: >-
   Institutional-grade quant intelligence for digital assets. Scan the market on hundreds of metrics,
   study every prior instance of a move, and test the rules your agent runs on years of history,
@@ -22,9 +22,9 @@ maintainer: cryptyx-ai
 tier: community
 category: tools
 requires_hermes: ">=0.22.0"
-docs_url: https://github.com/cryptyx-ai/cryptyx-agents/blob/429b0e481c7bb25c887831d65949ac2e76f18af2/README.md
-version: "0.8.2"
-image: https://raw.githubusercontent.com/cryptyx-ai/cryptyx-agents/429b0e481c7bb25c887831d65949ac2e76f18af2/assets/catalog-card.png
+docs_url: https://github.com/cryptyx-ai/cryptyx-agents/blob/6fad78613669bfb8fddceb694b936d024219c46e/README.md
+version: "0.8.3"
+image: https://raw.githubusercontent.com/cryptyx-ai/cryptyx-agents/6fad78613669bfb8fddceb694b936d024219c46e/assets/catalog-card.png
 platforms: []
 known_issues:
   - "Sign in once after installing: hermes mcp add cryptyx --url https://mcp.cryptyx.ai/api/mcp --auth oauth --connect-timeout 300"

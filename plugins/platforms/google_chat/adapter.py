@@ -1021,6 +1021,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
         return MessageEvent(
             text=text, message_type=message_type, source=source, raw_message=msg, message_id=msg.get("name") or None,
             media_urls=media_urls, media_types=media_types,
+            # A relay may mark a room message as not addressed to the bot (``reply_expected: false``),
+            # e.g. one it forwards so the agent can choose to chime in; a bare silence marker then
+            # stands instead of the "returned only a silence marker" notice. Absent = unchanged.
+            reply_expected=(False if envelope.get("reply_expected") is False else None),
         )
 
     async def _download_attachment(self, attachment: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
@@ -1320,6 +1324,14 @@ class GoogleChatAdapter(BasePlatformAdapter):
         )
         self._track_outbound_thread(chat_id, resp)
         return SendResult(success=True, message_id=resp.get("name"))
+
+    def _start_typing_refresh(self, event: MessageEvent, interrupt_event: asyncio.Event,
+                              metadata: Optional[dict]) -> Optional[asyncio.Task]:
+        """No marker for a message not addressed to the bot. Chat's marker is a real posted message,
+        and such turns usually end in silence, which would leave it behind as a "no reply" card."""
+        if event.reply_expected is False:
+            return None
+        return super()._start_typing_refresh(event, interrupt_event, metadata)
 
     async def send_typing(self, chat_id: str, metadata: Any = None) -> None:
         """Post a visible 'Hermes is thinking…' marker (Chat has no typing API); ``send()``

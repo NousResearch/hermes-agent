@@ -223,6 +223,18 @@ gets edited in place with the response — so whatever you set here briefly
 appears in the chat as a normal message. Set `typing_indicator: false` to
 disable the marker entirely.
 
+### Relayed room messages the bot may leave unanswered
+
+Chat delivers only messages that @mention the bot (and DMs). A relay that
+publishes other space messages to the bot's topic in the flat format
+(`event_type`, `sender_email`, `text`, `space_name`, `thread_name`, …) can add
+`"reply_expected": false` to mark a message as not addressed to the bot, for
+example to let the agent decide whether to chime in. For those turns a bare
+`[SILENT]` reply is honoured instead of the "returned only a silence marker"
+notice, and no working-state marker is posted, since it would otherwise stay
+behind as a "no reply" card. Without the field, relayed messages behave as
+before.
+
 ---
 
 ## Formatting and capabilities

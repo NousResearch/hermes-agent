@@ -302,33 +302,22 @@ _stdlib_which = getattr(shutil.which, "_hermes_stdlib_which", shutil.which)
 
 
 def _which_skipping_cwd(cmd, mode=os.F_OK | os.X_OK, path=None):
-    """``shutil.which`` for Windows Python < 3.12: PATH only, never the implicit cwd entry.
+    """``shutil.which`` for Windows Python < 3.12, minus the implicit current-directory entry.
 
-    3.12+ asks ``NeedCurrentDirectoryForExePath`` before prepending ``.``; older
-    releases always prepend it. Same PATHEXT walk as the stdlib, minus that entry.
+    Python 3.11 always searches the cwd first; 3.12+ skips it when the switch is set. Only
+    that decision changes: an explicit ``.`` or empty ``PATH`` entry, a directory-qualified
+    name, bytes, and a mode without ``X_OK`` behave as in 3.11's own ``which`` (which lacks
+    3.12's other PATHEXT changes).
     """
-    if not (mode & os.X_OK) or isinstance(cmd, bytes) or os.path.dirname(cmd):
-        return _stdlib_which(cmd, mode, path)
-    if path is None:
-        path = os.environ.get("PATH", os.defpath)
-    if isinstance(path, bytes):
-        return _stdlib_which(cmd, mode, path)
-    # PATHEXT is Windows-defined: ";"-separated wherever it is read.
-    pathext = [ext for ext in os.environ.get("PATHEXT", "").split(";") if ext] or [".COM", ".EXE", ".BAT", ".CMD"]
-    files = [cmd] if any(cmd.lower().endswith(ext.lower()) for ext in pathext) else [cmd + ext for ext in pathext]
-    seen: set[str] = set()
-    for directory in path.split(os.pathsep):
-        if not directory or directory == os.curdir:
-            continue
-        normdir = os.path.normcase(directory)
-        if normdir in seen:
-            continue
-        seen.add(normdir)
-        for name in files:
-            candidate = os.path.join(directory, name)
-            if os.path.exists(candidate) and os.access(candidate, mode) and not os.path.isdir(candidate):
-                return candidate
-    return None
+    hit = _stdlib_which(cmd, mode, path)
+    if hit is None or not mode & os.X_OK or os.path.dirname(cmd) or os.path.dirname(os.fsdecode(hit)) != os.curdir:
+        return hit
+    entries = os.fsdecode(os.environ.get("PATH", os.defpath) if path is None else path).split(os.pathsep)
+    if any(entry and os.path.normpath(entry) == os.curdir for entry in entries):
+        return hit  # the user listed the cwd: 3.12+ searches it too
+    # Listed last, the cwd is not prepended; a hit only it supplies is the implicit one.
+    hit = _stdlib_which(cmd, mode, os.pathsep.join([*entries, os.curdir]))
+    return None if hit is None or os.path.dirname(os.fsdecode(hit)) == os.curdir else hit
 
 
 def disable_cwd_executable_search() -> bool:
@@ -342,7 +331,7 @@ def disable_cwd_executable_search() -> bool:
     run as the user on the next ``git status``. Setting it once covers every current and
     future spawn site; it is deliberately left in child environments because cmd.exe,
     libuv/Node, Go and Bun children honor it too. ``shutil.which`` honors it from 3.12
-    (via ``NeedCurrentDirectoryForExePath``); 3.11 gets the PATH-only walk above.
+    (via ``NeedCurrentDirectoryForExePath``); 3.11 gets the wrapper above.
     True only when applied.
     """
     if not _IS_WINDOWS:

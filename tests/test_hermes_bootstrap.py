@@ -668,28 +668,41 @@ class TestNeverFreeEnviron:
 class TestCwdExecutableSearch:
     """Windows resolves bare program names through the parent's cwd before PATH — the repo
     the agent works in. The bootstrap flips Microsoft's process-wide switch
-    (``NoDefaultCurrentDirectoryInExePath``) and, on Python < 3.12, gives ``shutil.which``
-    the PATH-only walk that 3.12+ already performs when the switch is set."""
+    (``NoDefaultCurrentDirectoryInExePath``) and, on Python < 3.12, keeps ``shutil.which`` off
+    the implicit cwd entry, as 3.12+ already does when the switch is set."""
 
-    def test_which_skipping_cwd_never_returns_the_cwd_hit(self, tmp_path, monkeypatch):
-        """PATH-only: ``""``/``.`` entries and the implicit cwd are skipped, real PATH dirs win,
-        duplicates are walked once."""
+    @pytest.mark.platforms("linux", "macos")  # files named without a PATHEXT suffix
+    def test_which_skipping_cwd_drops_only_the_implicit_cwd_entry(self, tmp_path, monkeypatch):
+        """Under Python 3.11's Windows lookup (the cwd searched first unless PATH lists ``.``), the
+        implicit cwd hit is dropped and everything else matches that lookup."""
         hb = _fresh_import()
-        planted = tmp_path / "repo"
-        real_bin = tmp_path / "bin"
-        for directory in (planted, real_bin):
-            directory.mkdir()
-            exe = directory / "tool.exe"
-            exe.write_bytes(b"")
-            exe.chmod(0o755)
-        monkeypatch.chdir(planted)
-        monkeypatch.setenv("PATHEXT", ".exe")  # lowercase: case-sensitive test hosts
+        real_which = hb._stdlib_which
 
-        with_cwd_entries = os.pathsep.join(["", os.curdir, str(real_bin), str(real_bin)])
-        assert hb._which_skipping_cwd("tool", path=with_cwd_entries) == str(real_bin / "tool.exe")
-        assert hb._which_skipping_cwd("tool", path=os.pathsep.join(["", os.curdir])) is None
-        # An explicit directory is not a search: the stdlib handles it unchanged.
-        assert hb._which_skipping_cwd(str(planted / "tool.exe"), path="") == str(planted / "tool.exe")
+        def legacy_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+            entries = os.fsdecode(os.environ.get("PATH", os.defpath) if path is None else path).split(os.pathsep)
+            if not os.path.dirname(cmd) and os.curdir not in entries:
+                entries.insert(0, os.curdir)
+            return real_which(cmd, mode, os.pathsep.join(entries))
+
+        monkeypatch.setattr(hb, "_stdlib_which", legacy_which)
+        planted, real_bin, empty_bin = tmp_path / "repo", tmp_path / "bin", tmp_path / "empty"
+        for directory in (planted, real_bin, empty_bin):
+            directory.mkdir()
+        for directory in (planted, real_bin):
+            (directory / "tool").write_bytes(b"")
+            (directory / "tool").chmod(0o755)
+        monkeypatch.chdir(planted)
+        in_cwd = os.path.join(os.curdir, "tool")
+
+        assert hb._which_skipping_cwd("tool", path=str(real_bin)) == str(real_bin / "tool")
+        assert hb._which_skipping_cwd("tool", path=str(empty_bin)) is None
+        assert hb._which_skipping_cwd(b"tool", path=str(real_bin)) == os.fsencode(real_bin / "tool")
+        # Explicit entries are the user's: they behave as without the shim.
+        assert hb._which_skipping_cwd("tool", path=os.pathsep.join([os.curdir, str(real_bin)])) == in_cwd
+        assert hb._which_skipping_cwd("tool", path=os.pathsep.join([str(empty_bin), ""])) == "tool"
+        # A directory-qualified name or a mode without X_OK is not a bare-name search.
+        assert hb._which_skipping_cwd(str(planted / "tool"), path="") == str(planted / "tool")
+        assert hb._which_skipping_cwd("tool", mode=os.F_OK, path=str(real_bin)) == in_cwd
 
     @pytest.mark.platforms("linux", "macos")
     def test_posix_host_untouched(self, monkeypatch):

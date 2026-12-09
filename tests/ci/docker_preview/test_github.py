@@ -139,7 +139,7 @@ def test_a_redirect_is_an_error_and_its_location_is_never_requested(api, elsewhe
     assert len(api.requests) == 1
 
 
-@pytest.mark.parametrize("path", ["@{other}/x", "x", ".evil.test/x", "{other_base}/x"])
+@pytest.mark.parametrize("path", ["@{other}/x", "x", ".evil.test/x", "{other_base}/x", "?x"])
 def test_a_path_never_moves_the_request_to_another_host(api, elsewhere, path):
     elsewhere.routes[("GET", "/x")] = (200, {}, b"{}")
     other = elsewhere.base.removeprefix("http://")

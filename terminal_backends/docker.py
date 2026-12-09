@@ -662,6 +662,24 @@ def _abs_host_cwd(host_cwd: str) -> str:
     return os.path.abspath(expanded)
 
 
+def _host_cwd_mount_refusal(host_dir: str) -> str | None:
+    """Why *host_dir* must not be bind-mounted as the container's host working directory, or None.
+
+    The bind is read-write, so the active profile's Hermes home, any directory containing it (the
+    Hermes root holding every profile among them), and the user's home or anything above it would
+    hand the container config, ``.env`` and state databases. Symlinks are resolved on both sides,
+    so a link to the home is judged as the home. A directory inside the home (a project) is fine.
+    """
+    source = Path(host_dir).resolve()
+    for label, path in (("the Hermes home", get_hermes_home()), ("the home directory", Path.home())):
+        resolved = path.expanduser().resolve()
+        if resolved == source:
+            return f"it is {label} ({resolved})"
+        if resolved.is_relative_to(source):
+            return f"it contains {label} ({resolved})"
+    return None
+
+
 class DockerEnvironment(BaseEnvironment):
     """Hardened Docker container execution (caps dropped, no-new-privileges, PID limits,
     size-limited tmpfs). The container is the security boundary — its filesystem stays
@@ -901,6 +919,14 @@ class DockerEnvironment(BaseEnvironment):
             logger.debug("Skipping docker cwd mount: host_cwd is not a valid directory: %s", host_cwd)
 
         existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
+        # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
+        refusal = _host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
+        if refusal:
+            logger.warning(
+                "Not mounting host directory %s into the Docker sandbox: %s, and the mount would be "
+                "writable from the container. The sandbox keeps its own /workspace instead. Launch "
+                "Hermes from a project directory or set terminal.cwd to one.", host_cwd_abs, refusal)
+            should_bind = False
         if existing_mount:
             # Already bind-mounted (often the volume that claimed /workspace). Point
             # tools at that container path instead of adding a second -v.

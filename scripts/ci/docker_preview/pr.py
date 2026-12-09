@@ -18,7 +18,7 @@ REPOSITORY = gate.REPOSITORY
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 PR_PATTERN = re.compile(r"[1-9][0-9]{0,6}")
 # owner/name as GitHub allows them; anything else (a newline, a missing owner) is refused.
-_REPO_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/[A-Za-z0-9._-]{1,100}")
+REPO_NAME_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/[A-Za-z0-9._-]{1,100}")
 
 
 class PrRefused(Exception):
@@ -60,7 +60,7 @@ def resolve_pr(fetch: Fetch, pr: int) -> Resolved:
     if not isinstance(head_sha, str) or SHA_PATTERN.fullmatch(head_sha) is None:
         raise PrRefused(f"PR #{pr}'s head is not a full commit SHA")
     head_repo = _field(data, "head", "repo", "full_name")
-    if not isinstance(head_repo, str) or _REPO_NAME.fullmatch(head_repo) is None:
+    if not isinstance(head_repo, str) or REPO_NAME_PATTERN.fullmatch(head_repo) is None:
         raise PrRefused(f"PR #{pr}'s head repository is not available")
     return Resolved(head_sha=head_sha, head_repo=head_repo)
 

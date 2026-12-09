@@ -4,6 +4,7 @@ The fixture is shared byte-for-byte with Portal; both repositories assert the sa
 guarantees against their own copy.
 """
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
@@ -24,6 +25,14 @@ ADVERSARIAL = [
     "v0.23.3-pr1234-1a2b3c4-desktop\n",
     "v0.23.3-pr\u0661234-1a2b3c4",
 ]
+
+
+# Portal pins the same literal against its copy, so a change to either copy fails on both sides.
+FIXTURE_SHA256 = "48dd5e9915635b00ef93edeef70b9e5287f1563cb593de218aa0ccf1ac20c104"
+
+
+def test_the_fixture_bytes_are_the_shared_contract():
+    assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == FIXTURE_SHA256
 
 
 def test_pattern_constant_equals_the_fixture():

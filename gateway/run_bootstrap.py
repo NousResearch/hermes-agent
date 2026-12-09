@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.config import GatewayConfig
+from gateway.run_runtime_listener import exit_on_invalid_api_port
 
 
 def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
@@ -793,12 +794,16 @@ async def _start_gateway_listener_and_runner(
         _resolve_gateway_exit_verdict, _shutdown_gateway_health_export,
     )
     from gateway.run_common import abort_startup_if_shutdown_requested, startup_should_abort
-    from gateway.run_runtime_listener import WEBAPP_ADDRESS_WAIT_SECONDS, start_gateway_runtime_api
+    from gateway.run_runtime_listener import (
+        WEBAPP_ADDRESS_WAIT_SECONDS, ApiPortError, exit_ex_config, start_gateway_runtime_api,
+    )
     from hermes_cli.web_server_boundary import DashboardAuthRefusal
     try:
         # A client's own idle-exit gateway (TUI, chat -q) has that client waiting on a hard start budget
         # (Ink's is 30 s), and the boot race the address wait covers is a supervised unit's.
         await start_gateway_runtime_api(runner, address_wait=0.0 if idle_exit else WEBAPP_ADDRESS_WAIT_SECONDS)
+    except ApiPortError as exc:  # gateway.api_port edited to a non-port after the start's own check
+        exit_ex_config(exc)
     except DashboardAuthRefusal as refusal:
         # Fatal only here: a Webapp listener the gate refuses falls back to the private one. A refusal
         # the configuration decided exits EX_CONFIG, which the generated units park on; its message as
@@ -961,6 +966,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     # Config verdicts come before the duplicate-instance guard: `--replace` must not stop a healthy
     # gateway for a launch that cannot start.
     resolved_config = config if config is not None else load_gateway_config_for_runner()
+    exit_on_invalid_api_port()
     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
     # so it runs beside the boot imports instead of serially inside the pre-READY warm-up.
     _start_gateway_early_environment_probe()

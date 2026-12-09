@@ -592,8 +592,9 @@ def create_app(gateway, *, public_origin="http://127.0.0.1:8765"):
             credential = bearer(request)
             if not credential:
                 raise Refusal(401, "A Hermes Webapp credential is required.")
-            body, parsed = await read_chatkit_request(request)
+            # Connecting checks the credential with the Webapp, so a refused one never gets its body read.
             client = await stack.enter_async_context(gateway.connect(credential))
+            body, parsed = await read_chatkit_request(request)
             context = Context(client)
             await chat.prepare(parsed, request, context)
             result = await chat.process(body, context)

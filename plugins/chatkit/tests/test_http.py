@@ -323,6 +323,9 @@ def test_webapp_auth(upstream):
     with listen(create_app(NativeGateway(address))) as adapter, client(adapter) as browser:
         payload = request("threads.list", {})
         assert browser.post("/chatkit", json=payload, headers={"Authorization": "Bearer invalid"}).status_code == 401
+        # A refused credential never gets its body read: this body would otherwise get a 400.
+        assert browser.post("/chatkit", content=b"not json", headers={"Authorization": "Bearer invalid"}
+                            ).status_code == 401
         assert not gateway.calls
         assert browser.post("/chatkit", json=payload).status_code == 200
         assert gateway.calls[0][0] == "client.capabilities"

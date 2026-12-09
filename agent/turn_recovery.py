@@ -1141,6 +1141,7 @@ def nonretryable_client_error_result(
             classified=classified, summary=_nonretryable_summary, messages=messages,
             api_call_count=api_call_count, provider=provider, base_url=base_url, model=model,
             usage_window=_usage_window_refusal(agent, classified, api_messages),
+            oauth=getattr(agent, "_is_anthropic_oauth", True),
         )
     if _welcome_hint:
         # A free-tier refusal is fully explained by its own sentence; the raw provider summary
@@ -1217,7 +1218,8 @@ def max_retries_exhausted_result(
         )
         # A plan limit (usage-window 402) carries its own refusal line: no portal fetch, no second copy.
         if not (classified.error_context or {}).get("usage_window"):
-            _billing_guidance = _billing_or_entitlement_message(**_billing_kw)
+            _billing_guidance = _billing_or_entitlement_message(
+                **_billing_kw, oauth=getattr(agent, "_is_anthropic_oauth", True))
             _print_billing_or_entitlement_guidance(agent, **_billing_kw)
     elif is_rate_limited:
         _reset = reset_hint(api_error)

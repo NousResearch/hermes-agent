@@ -412,9 +412,9 @@ describe('ZoomableImage gallery', () => {
 
     const swipeBack = async () => {
       await act(async () => {
-        within(screen.getByRole('dialog')).getByRole('img').dispatchEvent(
-          new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 })
-        )
+        within(screen.getByRole('dialog'))
+          .getByRole('img')
+          .dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 }))
       })
     }
 

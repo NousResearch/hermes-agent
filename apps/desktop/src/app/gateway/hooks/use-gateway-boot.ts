@@ -558,11 +558,7 @@ export function useGatewayBoot({
         const fetchPrimaryConnection = () =>
           fetchPrimaryRouteConnection(desktop, primaryConnection, userWakeOpts(source))
 
-        let conn = await withTimeout(
-          fetchPrimaryConnection(),
-          budget(),
-          'Timed out reconnecting to Hermes backend'
-        )
+        let conn = await withTimeout(fetchPrimaryConnection(), budget(), 'Timed out reconnecting to Hermes backend')
 
         // A boot/connection apply that recorded a newer primary route during
         // the lookup owns the socket; recording, publishing or dialing the old
@@ -1187,7 +1183,10 @@ export function useGatewayBoot({
     // window-lifecycle probe reads, so a busy turn keeps #95327's deferral.
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: () => $connection.get(), workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({
+          dialTarget: () => $connection.get(),
+          workingSessionCount: () => $workingSessionIds.get().length
+        })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
@@ -1448,7 +1447,10 @@ export function useGatewayBoot({
       }
 
       if (options?.source !== 'restart-followthrough') {
-        const manualTarget = { profile: normalizeProfileKey($activeGatewayProfile.get()), activationEpoch: gatewayActivationEpoch() }
+        const manualTarget = {
+          profile: normalizeProfileKey($activeGatewayProfile.get()),
+          activationEpoch: gatewayActivationEpoch()
+        }
         primaryReauth.clear()
         clearReconnectTimer()
         resetReconnectBackoff()

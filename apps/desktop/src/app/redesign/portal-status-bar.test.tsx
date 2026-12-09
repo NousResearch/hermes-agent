@@ -624,8 +624,11 @@ describe('reordering the redesign’s status bar', () => {
     renderBar(MENU_CHIPS)
 
     const trigger = menuTrigger('workspace-cwd')
-    const finger = (target: Element | Document, type: 'pointerDown' | 'pointerUp' | 'pointerCancel', pointerId: number) =>
-      fireEvent[type](target, { button: 0, isPrimary: pointerId === 1, pointerId, pointerType: 'touch' })
+    const finger = (
+      target: Element | Document,
+      type: 'pointerDown' | 'pointerUp' | 'pointerCancel',
+      pointerId: number
+    ) => fireEvent[type](target, { button: 0, isPrimary: pointerId === 1, pointerId, pointerType: 'touch' })
 
     // A second finger lifting does not count as the first one's release.
     finger(trigger, 'pointerDown', 1)

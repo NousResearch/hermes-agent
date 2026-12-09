@@ -172,7 +172,11 @@ export function ChoiceSheet({
       )}
       <div className="agent-sheet-card" role="radiogroup">
         {options.map(option => (
-          <label className="agent-choice-option" data-selected={selected === option.value ? '' : undefined} key={option.value}>
+          <label
+            className="agent-choice-option"
+            data-selected={selected === option.value ? '' : undefined}
+            key={option.value}
+          >
             <input
               checked={selected === option.value}
               className="sr-only"
@@ -227,13 +231,7 @@ export function NameColorSheet({
   const { t } = useI18n()
   const colors = useStore($profileColors)
   const storedAvatars = useStore($portalAgentAvatars)
-  const current = resolvePortalAgentAvatar(
-    owner.profile,
-    storedAvatars,
-    colors,
-    undefined,
-    owner.connectionId
-  ).mask.id
+  const current = resolvePortalAgentAvatar(owner.profile, storedAvatars, colors, undefined, owner.connectionId).mask.id
   const [selected, setSelected] = useState(current)
   const [pending, setPending] = useState<null | string>(null)
   const [error, setError] = useState(false)
@@ -321,13 +319,7 @@ export function NameColorSheet({
   )
 }
 
-export function ConversationStyleSheet({
-  onClose,
-  owner
-}: {
-  onClose: () => void
-  owner: AgentRouteOwner
-}) {
+export function ConversationStyleSheet({ onClose, owner }: { onClose: () => void; owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const { config, saveFields, get } = useConfigFieldSave(owner)
   const options = (enumOptionsFor('display.personality', '', config.data ?? {}) ?? []).map(value => ({
@@ -438,11 +430,7 @@ export function ModelSheet({
   if (models.isError) {
     return (
       <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
-        <SheetError
-          message={copy.loadFailed}
-          onRetry={() => void models.refetch()}
-          retryLabel={copy.retry}
-        />
+        <SheetError message={copy.loadFailed} onRetry={() => void models.refetch()} retryLabel={copy.retry} />
         <SheetMoreLink href={agentSettingsFullHref(owner, 'model')} label={copy.moreSettings} />
       </SheetFrame>
     )

@@ -667,8 +667,8 @@ export function profileScreenCommand(route: ProfileGroupRoute): Omit<PaletteCont
     run: async () => {
       const bot = screenBotOwnFirst(route, $lastRoster.get())
 
-      const target = (await host.profileRoutes()).find(candidate =>
-        candidate.connectionId === (route.connectionId ?? 'local') && candidate.profile === route.profile
+      const target = (await host.profileRoutes()).find(
+        candidate => candidate.connectionId === (route.connectionId ?? 'local') && candidate.profile === route.profile
       )
 
       openBotScreen(target ? { ...bot, targetProfile: target.targetProfile || target.profile } : bot, null)

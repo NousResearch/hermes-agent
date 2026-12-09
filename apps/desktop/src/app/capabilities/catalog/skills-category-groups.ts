@@ -479,8 +479,7 @@ export function skillCategoryGrouping(
 
       return (
         b.count - a.count ||
-        (PARENT_ORDER.get(a.label) ?? Number.MAX_SAFE_INTEGER) -
-          (PARENT_ORDER.get(b.label) ?? Number.MAX_SAFE_INTEGER)
+        (PARENT_ORDER.get(a.label) ?? Number.MAX_SAFE_INTEGER) - (PARENT_ORDER.get(b.label) ?? Number.MAX_SAFE_INTEGER)
       )
     })
 

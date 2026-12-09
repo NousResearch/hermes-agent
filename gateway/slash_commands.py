@@ -1001,7 +1001,10 @@ class GatewaySlashCommandsMixin(
         # the store persists to the same MEMORY/USER.md and honors the configured char limits).
         out = handle_pending_subcommand(
             wa.MEMORY, event.get_command_args().strip().split(), memory_store=load_on_disk_store(),
-            set_mode_fn=self._write_approval_setter("memory", event))
+            set_mode_fn=self._write_approval_setter("memory", event),
+            # No live agent here either: the shared handler opens this profile's configured memory
+            # provider to mirror each approved write (it was skipped at tool-call time as staged).
+            platform=getattr(getattr(getattr(event, "source", None), "platform", None), "value", None) or "gateway")
         return out if out is not None else t("gateway.memory.unknown_subcommand")
 
     async def _handle_skills_command(self, event: MessageEvent) -> str:

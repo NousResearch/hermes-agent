@@ -296,7 +296,7 @@ def test_build_fetches_by_commit_with_no_credential_in_its_env():
         "WORKFLOW_SHA": "${{ github.workflow_sha }}", "HEAD_SHA": out("auth", "head-sha")}
 
 
-FAKE_GIT = r"""#!/bin/bash
+FAKE_GIT = r"""#!/usr/bin/env bash
 # Records argv; plays init/fetch/checkout/rev-parse on directories, never the network.
 printf '%s\n' "$*" >> "$FAKE_LOG"
 dir=.
@@ -323,7 +323,7 @@ case "$cmd" in
 esac
 """
 
-FAKE_DOCKER = r"""#!/bin/bash
+FAKE_DOCKER = r"""#!/usr/bin/env bash
 printf '%s\0' "$@" > "$FAKE_DOCKER_ARGV"
 """
 

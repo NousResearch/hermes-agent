@@ -28,7 +28,7 @@ from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import read_config_doc, user_config_ignored
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
-from hermes_cli.config_read_errors import _warn_config_parse_failure, section_mapping
+from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
@@ -171,6 +171,28 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         # the active home still writes its last-good copy.
         _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup)
         return effective
+
+
+def load_user_config_raw_last_good() -> dict[str, Any]:
+    """The user ``config.yaml`` as written (no defaults, managed overlay or ``${VAR}`` expansion),
+    from the shared raw-read cache. While the file cannot be read or parsed: the last good parse
+    instead (this process's, then the newest ``backups/config/*.good`` copy, else ``{}``), warned
+    once per file signature, so a torn write never reads as "nothing configured". For read-only
+    callers that expand values themselves (skill paths expand against the tool HOME, #12260).
+    The result may be the shared cached object: never mutate it."""
+    raw = _config.read_raw_config_readonly()
+    if not isinstance(raw, FailedConfigRead):
+        return raw
+    error = raw.read_error
+    if not isinstance(error, Exception):  # a backend outage (SystemExit) is not a bad file to recover from
+        raise error
+    config_path = _config.get_config_path()
+    path_key = str(config_path)
+    previous = _config._RAW_CONFIG_CACHE.get(path_key)  # a failed read never replaces the last good parse
+    if previous is not None:
+        _warn_config_parse_failure(config_path, error, fallback="last-known-good")
+        return previous[-1]
+    return _recover_user_raw(config_path, path_key, error)
 
 
 class RootConfigUnavailable(RuntimeError):

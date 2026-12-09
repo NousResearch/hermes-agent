@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.config import get_env_value
 from hermes_cli.proxy.adapters import ADAPTERS, get_adapter
 from hermes_cli.proxy.server import (
     AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, run_server
@@ -65,8 +66,14 @@ def cmd_proxy_start(args: Any) -> int:
     host = getattr(args, "host", None) or DEFAULT_HOST
     port = getattr(args, "port", None) or DEFAULT_PORT
     # Any local account can reach a loopback port, so callers must present a token only the
-    # operator's account can read: the pinned .env value, else a fresh one per start.
-    proxy_token = os.environ.get(PROXY_TOKEN_ENV) or secrets.token_urlsafe(32)
+    # operator's account can read: the pinned .env value (read through the profile's secret
+    # scope), else a fresh one per start.
+    pinned = get_env_value(PROXY_TOKEN_ENV) or ""
+    if pinned and pinned != pinned.strip():
+        _err(f"Error: {PROXY_TOKEN_ENV} has leading or trailing whitespace (or is only whitespace); "
+             f"clients could never send it as-is. Fix it in {display_hermes_home()}/.env or unset it.")
+        return 2
+    proxy_token = pinned or secrets.token_urlsafe(32)
 
     def publish() -> None:  # only once bound: a failed start must not replace a running proxy's token
         _write_token_file(get_hermes_home() / PROXY_TOKEN_FILE, proxy_token)

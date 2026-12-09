@@ -190,3 +190,29 @@ def test_start_uses_the_pinned_token(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_PROXY_TOKEN", "pinned-token")
     assert _start(monkeypatch) == "pinned-token"
     assert (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text().strip() == "pinned-token"
+
+
+def test_start_reads_the_pin_from_the_active_profile_env_file(tmp_path, monkeypatch):
+    """The pin lives in the profile's .env; it is read from there, not only from os.environ."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    (tmp_path / ".env").write_text("HERMES_PROXY_TOKEN=profile-pinned-token\n")
+    assert _start(monkeypatch) == "profile-pinned-token"
+
+
+@pytest.mark.parametrize("pin", [" leading", "trailing ", "   "])
+def test_start_refuses_a_pin_clients_could_never_send(tmp_path, monkeypatch, capsys, pin):
+    """Presented tokens are stripped, so a padded or blank pin would lock every client out."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_PROXY_TOKEN", pin)
+    monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
+
+    async def must_not_serve(*_args, **_kwargs):
+        raise AssertionError("served with an unusable token")
+
+    monkeypatch.setattr(proxy_cli, "run_server", must_not_serve)
+    assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host=None, port=None)) == 2
+    assert "HERMES_PROXY_TOKEN" in capsys.readouterr().err
+    assert not (tmp_path / proxy_cli.PROXY_TOKEN_FILE).exists()
+    with pytest.raises(ValueError):
+        create_app(FakeAdapter("http://127.0.0.1:1/v1"), proxy_token=pin)

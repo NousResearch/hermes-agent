@@ -227,8 +227,8 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, *, prox
     the single loop and every other in-flight streaming completion.
     """
     _require_aiohttp()
-    if not proxy_token:
-        raise ValueError("the proxy needs a caller token")
+    if not proxy_token or proxy_token != proxy_token.strip():  # presented values are stripped
+        raise ValueError("the proxy needs a caller token without surrounding whitespace")
     # The bind address is fixed for the app's lifetime, so derive the Host policy once.
     bound = _canonical_host(bound_host.strip("[]"))
     wildcard = _is_wildcard(bound)

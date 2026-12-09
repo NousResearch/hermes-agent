@@ -235,3 +235,49 @@ async def test_follow_session_runs_the_profiles_current_toolsets_and_a_frozen_on
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_follow_session_runs_an_mcp_server_the_profile_added_after_creation(home):
+    """Issue #166394: a following Bot Chat re-reads live ``mcp_servers`` (including private values)
+    each turn; pinned-toolset and editor-MCP sessions keep their frozen servers."""
+    from dataclasses import replace
+    from gateway.session_policy import active_policy, policy_for_source, policy_scope
+    old_srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer old-tok'}}
+    new_srv = {'url': 'http://127.0.0.1:9/mcp', 'headers': {'Authorization': 'Bearer new-tok'}}
+    _profile(home, 'old', 1, 'k', mcp_servers={'old_srv': old_srv})
+    store, runner, authority, owner = _owner(home)
+    try:
+        follow = await _create_bot_chat(owner, authority, home, 'follow-mcp')
+        pinned = await _create_bot_chat(owner, authority, home, 'pinned-mcp', toolsets=['web'])
+        _profile(home, 'old', 1, 'k', mcp_servers={'old_srv': old_srv, 'new_srv': new_srv})
+        follow_policy = policy_for_source(runner, follow.source)
+        with policy_scope(follow_policy, authority=authority):
+            assert {'old_srv', 'new_srv'} <= set(active_policy().toolsets)
+            cfg = follow_policy.config(authority)
+            assert cfg['mcp_servers']['new_srv']['headers'] == {'Authorization': 'Bearer new-tok'}
+            assert {'old_srv', 'new_srv'} <= set(follow_policy.current_toolsets(cfg))
+        pinned_policy = policy_for_source(runner, pinned.source)
+        with policy_scope(pinned_policy, authority=authority):
+            assert set(active_policy().toolsets) == {'web'}
+            pinned_cfg = pinned_policy.config(authority)
+            assert set(pinned_cfg.get('mcp_servers', {})) == {'old_srv'}
+            assert pinned_cfg['mcp_servers']['old_srv']['headers'] == {'Authorization': 'Bearer old-tok'}
+        editor_policy = replace(follow_policy, editor_mcp_json='{"scope":"s","fingerprint":"f","schemas":{}}')
+        assert set(editor_policy.config(authority, secrets=False).get('mcp_servers', {})) == {'old_srv'}
+        # Rotated private values reach the following chat on a fresh owner (no in-memory frozen secrets).
+        authority._local_config_secrets = {}
+        rotated = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer rotated-tok'}}
+        _profile(home, 'old', 1, 'k', mcp_servers={'old_srv': rotated, 'new_srv': new_srv})
+        with policy_scope(follow_policy, authority=authority):
+            cfg = follow_policy.config(authority)
+            assert cfg['mcp_servers']['old_srv']['headers'] == {'Authorization': 'Bearer rotated-tok'}
+            assert cfg['mcp_servers']['new_srv']['headers'] == {'Authorization': 'Bearer new-tok'}
+        # Removing mcp_servers from the profile removes them from the following chat too.
+        _profile(home, 'old', 1, 'k')
+        with policy_scope(follow_policy, authority=authority):
+            assert 'mcp_servers' not in follow_policy.config(authority)
+            assert not ({'old_srv', 'new_srv'} & set(active_policy().toolsets))
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

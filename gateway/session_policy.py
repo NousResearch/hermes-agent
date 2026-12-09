@@ -246,13 +246,22 @@ class LocalSessionPolicy:
         return (json.loads(self.request_json).get('follow_profile_config') is True
                 or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
+    @cached_property
+    def follows_mcp(self):
+        """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
+        a following local-surface session without editor MCP servers or an explicit toolset pick."""
+        return (self.follows_profile and self.source in SURFACES and self.editor_mcp_json is None
+                and 'toolsets' not in json.loads(self.request_json))
+
     @property
     def followed_sections(self):
         # The hosted member's stored policy already identifies its owner, including
         # rooms created before route following. Keep its tool and approval policy frozen.
         if self.source == 'bot_room' and not self.ignore_user_config:
             return FOLLOW_MODEL_SECTIONS
-        return FOLLOW_SECTIONS if self.follows_profile else ()
+        if not self.follows_profile:
+            return ()
+        return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
 
     def read_profile(self, authority, *, for_turn=False):
         """The owning profile's current config for a following session, else None; inside this policy's
@@ -271,8 +280,7 @@ class LocalSessionPolicy:
     def current_toolsets(self, config):
         """The next turn's toolsets from its resolved *config*: a following session without an explicit
         toolset pick runs the profile's current selection (main #124211), else the frozen launch set."""
-        if (not self.follows_profile or self.source not in SURFACES or self.editor_mcp_json is not None
-                or 'toolsets' in json.loads(self.request_json)):
+        if not self.follows_mcp:
             return self.toolsets
         # The workspace decision is the creation-time one: a project file the agent writes mid-session must
         # not switch this conversation's toolsets (prompt cache). Only a profile change (``focus`` off) does.

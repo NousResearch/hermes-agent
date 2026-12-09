@@ -31,6 +31,8 @@ from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
+from browser import session_lifecycle
+from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
@@ -54,6 +56,8 @@ _BOT_DESKTOP_BROWSER_SENTINEL = "_HERMES_BU_BOT_DESKTOP_BROWSER"
 _REAL_PROFILE_FALLBACK_SENTINEL = "_HERMES_BU_REAL_PROFILE_FALLBACK"
 # local=True whose real profile could not load: run on the local sidecar browser. Popped before launch.
 _LOCAL_FALLBACK_SENTINEL = "_HERMES_BU_LOCAL_FALLBACK"
+# The session key the real-profile route registered its browser under. Popped before launch.
+_REAL_PROFILE_KEY_SENTINEL = "_HERMES_BU_REAL_PROFILE_KEY"
 # Where new/hidden tabs may be brought to the front: a browser_use_shot.ACTIVATE_* mode. Popped before launch.
 _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
 
@@ -486,7 +490,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     return err
 
 
-def _resolve_real_profile_cdp(env: dict, force_local: bool) -> Optional[str]:
+def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "") -> Optional[str]:
     """Point the harness at the user's real-profile copy-browser (a SNAPSHOT of their default Chromium
     profile, hermes_cli.browser_connect) when consented. Two ways in: the effective backend is already local
     (no provider, CDP override, or legacy BU cloud config) → silent upgrade; or ``force_local`` (consent-gated
@@ -502,13 +506,20 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool) -> Optional[str]:
         return None
     # Only auto-upgrade genuinely-local attaches; any cloud path (provider, provider lookup failure, or
     # legacy BU cloud config) stays on its backend unless the model passes local=true.
-    if not force_local and (_quiet(get_cloud_provider, object()) is not None
-                            or is_legacy_browser_use_cloud_config(_read_browser_cfg())):
+    cloud = (_quiet(get_cloud_provider, object()) is not None
+             or is_legacy_browser_use_cloud_config(_read_browser_cfg()))
+    if not force_local and cloud:
         return None
     cdp, err = real_profile_cdp()
     if cdp and not err:
         _set_cdp_env(env, cdp)
         env[_BOT_DESKTOP_BROWSER_SENTINEL] = "local"  # the user's real Chromium, whatever browser.engine says
+        if cache_key:  # a session record, so teardown and the janitor close this route's tabs
+            rp_key = f"{cache_key}{REAL_PROFILE_SUFFIX}" if cloud else cache_key
+            session_lifecycle.start_cleanup_thread()
+            session_lifecycle.update_session_activity(rp_key)
+            register_real_profile_session(rp_key, cdp)
+            env[_REAL_PROFILE_KEY_SENTINEL] = rp_key
     return err or None
 
 
@@ -572,7 +583,8 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
     sidecar; unlike ``local`` (the consent-gated real-profile browser) it never touches the user's profile."""
     # ``real_profile=False``: this route already fell back, so it stays on its fresh browser instead
     # of swapping browsers mid-task once the profile frees up.
-    rp_err = _resolve_real_profile_cdp(env, force_local=local) if real_profile else None
+    rp_err = (_resolve_real_profile_cdp(env, force_local=local, cache_key=_backend_cache_key(task_id, session))
+              if real_profile else None)
     # local=True is only served by the real-profile route; consent off must not pretend.
     if local and not _has_cdp_env(env) and not _real_profile_consented():
         return ("local=true was requested but browser.use_real_profile is off. Enable it in config.yaml "
@@ -677,6 +689,20 @@ def stop_harness_daemons(home_key: Optional[str] = None) -> None:
         daemons = sorted(key for key, home in _driven_daemons.items() if home_key in (None, home))
         for key in daemons:
             _driven_daemons.pop(key, None)
+    _reload_daemons(daemons)
+
+
+def named_harness_daemons(name: str, home_key: Optional[str] = None) -> list[tuple[str, ...]]:
+    """Driven harness daemons whose BU_NAME is ``name`` (only ``home_key``'s when given)."""
+    with _driven_daemons_lock:
+        return [d for d, home in _driven_daemons.items() if d and d[-1] == name and home_key in (None, "", home)]
+
+
+def stop_driven_daemons(daemons) -> None:
+    """Forget and ``--reload``-stop these driven harness daemons."""
+    with _driven_daemons_lock:
+        for daemon in daemons:
+            _driven_daemons.pop(daemon, None)
     _reload_daemons(daemons)
 
 
@@ -800,10 +826,7 @@ def _reload_if_republished(env: dict, generation: int) -> None:
     """Stop this call's daemon if the profile published a new endpoint while it spawned on the old one."""
     if _live_generation() == generation:
         return
-    daemon = daemon_identity(env)
-    with _driven_daemons_lock:
-        _driven_daemons.pop(daemon, None)
-    _reload_daemons([daemon])
+    stop_driven_daemons([daemon_identity(env)])
 
 
 def _take_real_profile_note(route_key: str) -> dict:
@@ -871,7 +894,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
-    session_cache_key = _backend_cache_key(task_id, session, sidecar=local_sidecar)
+    session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
+                         or _backend_cache_key(task_id, session, sidecar=local_sidecar))
 
     workspace = _workspace_dir(task_id)
     if workspace:

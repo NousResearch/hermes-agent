@@ -292,3 +292,29 @@ def test_a_second_hermes_dashboard_without_a_terminal_prints_no_live_link(dashbo
     printed = redirected.getvalue() + real_stdout.getvalue()
     monkeypatch.undo()
     assert "/webapp/launch" not in printed and "hermes dashboard" in printed
+
+
+def test_the_reattach_link_opens_the_profile_and_signs_one_tab_in(dashboard, monkeypatch):
+    """A second `hermes dashboard` in a terminal prints a launch link at the running origin whose
+    fragment carries its window ticket and the profile the page opens on."""
+    import httpx
+    from types import SimpleNamespace
+
+    from gateway import host_rendezvous as hr
+    from hermes_cli.main_dashboard import _open_attached_dashboard
+
+    client = TestClient(web_server.app, base_url=ORIGIN)
+    monkeypatch.setattr(hr, "read_token", lambda role: web_server._SESSION_TOKEN)
+    monkeypatch.setattr(httpx, "post", lambda url, headers, **_: client.post(urlsplit(url).path, headers=headers))
+    terminal = _Terminal()
+    monkeypatch.setattr(sys, "__stdout__", terminal)
+
+    _open_attached_dashboard(SimpleNamespace(role="serve"), ORIGIN, f"{ORIGIN}/?profile=work", "work",
+                             no_open=True)
+
+    links = re.findall(r"http://\S+/webapp/launch#\S+", terminal.getvalue())
+    assert len(links) == 1, terminal.getvalue()
+    link = urlsplit(links[0])
+    assert f"{link.scheme}://{link.netloc}" == ORIGIN
+    assert parse_qs(link.fragment)["query"] == ["?profile=work"]
+    assert _spend(client, _ticket(links[0])).status_code == 200

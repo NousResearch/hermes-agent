@@ -12,6 +12,7 @@ import secrets
 import sys
 import threading
 import time
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -85,14 +86,18 @@ def mint_launch_ticket(state) -> str:
     return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=True)
 
 
+def launch_link(origin: str, ticket: str, query: str = "") -> str:
+    """The launch page at *origin* that spends *ticket* and opens the app at *query*: both ride the
+    fragment, which the browser never sends to a server."""
+    fragment = urlencode({"ticket": ticket, **({"query": query} if query else {})})
+    return f"{origin}/webapp/launch#{fragment}"
+
+
 def launch_url(state, origin: str, query: str = "", *, checked: bool) -> str:
     """*origin*'s one-use launch link: a launch ticket (``checked``) for a browser launcher, else one the
     user opens by hand (``mint_printed_launch_ticket``), opening the page at *query*."""
-    from urllib.parse import urlencode
-
     ticket = mint_launch_ticket(state) if checked else mint_printed_launch_ticket(state)
-    fragment = urlencode({"ticket": ticket, **({"query": query} if query else {})})
-    return f"{origin}/webapp/launch#{fragment}"
+    return launch_link(origin, ticket, query)
 
 
 def mint_printed_launch_ticket(state) -> str:

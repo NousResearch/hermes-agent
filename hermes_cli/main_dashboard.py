@@ -1135,7 +1135,7 @@ def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_
     user's process mints a one-use link with the token the owner wrote user-only beside its host
     record. A dashboard behind sign-in (no link to mint) opens at its address."""
     from gateway import host_rendezvous as hr
-    from hermes_cli.web_routers.webapp import WINDOW_TICKET_TTL_SECONDS
+    from hermes_cli.web_routers.webapp import WINDOW_TICKET_TTL_SECONDS, launch_link
     from hermes_cli.web_server_lifecycle import _terminal_stdout
     from hermes_cli.webapp_launcher import _open, _open_privately
     from hermes_constants import get_hermes_home
@@ -1147,8 +1147,7 @@ def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_
         answer = httpx.post(f"{origin}/api/webapp/window-ticket", headers={"X-Hermes-Session-Token": token},
                             timeout=5.0, trust_env=False) if token else None
         if answer is not None and answer.status_code == 200:
-            from urllib.parse import urlencode
-            link = f"{origin}/webapp/launch#{urlencode({'ticket': answer.json()['ticket'], 'query': f'?profile={profile}'})}"
+            link = launch_link(origin, answer.json()["ticket"], f"?profile={profile}")
     if link is None:
         if not no_open:
             _open(url)

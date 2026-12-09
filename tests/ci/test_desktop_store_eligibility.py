@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from tests.ci.desktop_release_roles import native_builds, universal_assembler
+from tests.ci.desktop_release_roles import native_builds, universal_assembler, workflow_jobs
 from tests.ci.test_desktop_release_tag_admission import _BASH, _child_env, _workflow
 
 
@@ -35,7 +35,7 @@ def test_bundle_only_requests_store_for_release_candidates(tmp_path, tag, commit
         wrapper = helper / tool
         wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(recorder))} "$@"\n', encoding='utf-8')
         wrapper.chmod(0o755)
-    jobs = _workflow()['jobs']
+    jobs = workflow_jobs('desktop-release-win32-bundle.yml')
     env = _child_env(HERMES_PAYLOAD_TAG=tag, HERMES_BUILD_COMMIT=commit,
                      HERMES_PAYLOAD_VERSION='0.28.0', RELEASE_PHASE='candidate' if store else '', CALL_LOG=str(log))
     env['PATH'] = str(helper) + os.pathsep + env['PATH']

@@ -71,13 +71,14 @@ BUNDLES = (*DESKTOP, "windows-store", "termux")
 # built every desktop package the channel serves. A partial set still stages, verifies and (for
 # Windows) submits its packages, but leaves the channels on the previous release.
 CHANNEL_DESKTOP = ("windows", "macos-arm64")
-DERIVED = ("bundles", "desktop-channel", "windows-build")
+DERIVED = ("bundles", "desktop-channel", "windows-build", "archive-inputs")
 
 # Each stable-release.yml job and the lanes that must all be on for it to run. A job named here
 # reports `skipped` when one is off and `success` otherwise; a job not named never skips. DERIVED
 # names are computed from the lanes: "bundles" is any build lane except docker, "desktop-channel"
 # is the full desktop set the protected channel serves, "windows-build" is either Windows lane (the
-# per-arch builds and the bundle assembly are shared, each lane only picks which package they make).
+# per-arch builds and the bundle assembly are shared, each lane only picks which package they make),
+# "archive-inputs" is any bundle or diagnostic Linux build that consumes pinned R2 inputs.
 JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs in {
     "ci": ("ci",),
     "nix": ("nix",),
@@ -88,6 +89,7 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "windows-live": ("windows-live",),
     "install-e2e": ("install-e2e",),
     "bootstrap-version": ("bootstrap-version",),
+    "archive-inputs": ("archive-inputs",),
     "candidates-darwin-arm64": ("macos-arm64",),
     "candidates-win32-arm64": ("windows-build",),
     "candidates-win32-x64": ("windows-build",),
@@ -95,6 +97,9 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "candidates-termux": ("termux",),
     "candidates-linux-x64": ("linux",),
     "candidates-linux-arm64": ("linux",),
+    "smoke-darwin-arm64": ("macos-arm64", "smoke"),
+    "smoke-win32-arm64": ("windows", "smoke"),
+    "smoke-win32-x64": ("windows", "smoke"),
     "candidate-manifest": ("bundles",),
     "publish-bundles": ("bundles",),
     # A canary only advances channels, so it publishes only the full desktop set they serve.
@@ -192,7 +197,8 @@ def effective(lanes: Iterable[str]) -> frozenset[str]:
     lanes = frozenset(lanes)
     return lanes | {name for name, derived in (("bundles", has_bundles(lanes)),
                                                ("desktop-channel", advances_desktop(lanes)),
-                                               ("windows-build", bool(lanes & set(WINDOWS)))) if derived}
+                                               ("windows-build", bool(lanes & set(WINDOWS))),
+                                               ("archive-inputs", has_bundles(lanes) or "linux" in lanes)) if derived}
 
 
 def flags(lanes: Iterable[str]) -> dict[str, bool]:

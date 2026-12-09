@@ -167,6 +167,26 @@ class _MovingAuthServer:
         return [post for post in self.token_posts if post[2] and post[0] != allowed]
 
 
+class _FlakyDiscoveryServer(_MovingAuthServer):
+    """``_MovingAuthServer`` whose PRM answers follow ``prm_plan`` (then ``current``) and whose authorization
+    servers listed in ``metadata_5xx`` answer their metadata fetch with 503."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.prm_plan: list[str] = []
+        self.metadata_5xx: set[str] = set()
+
+    def _handle(self, request):
+        url = urlsplit(str(request.url))
+        if url.netloc == "mcp.example.com" and url.path.startswith("/.well-known/oauth-protected-resource"):
+            current = self.prm_plan.pop(0) if self.prm_plan else self.current
+            return self.httpx2.Response(200, json={"resource": self.MCP_URL, "authorization_servers": [current]})
+        tail = url.path.partition("/.well-known/oauth-authorization-server")[2]
+        if url.path.startswith("/.well-known/") and f"{url.scheme}://{url.netloc}{tail}" in self.metadata_5xx:
+            return self.httpx2.Response(503)
+        return super()._handle(request)
+
+
 def test_configured_client_secret_is_never_sent_to_another_authorization_server(hermes_home, monkeypatch) -> None:
     """A configured ``oauth.client_id``/``client_secret`` signs in once with AS1. When the MCP server
     later names AS2, no ``/token`` POST to AS2 carries the secret (a new client is registered there):
@@ -518,6 +538,51 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
     assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (tenant_a, "configured", True))
     assert srv.secret_posts_outside(tenant_a) == []
 
+    # The same race through `hermes mcp login --flow device` at /tenant-b: its saved metadata says so.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="race_origin_issued_siblings_device")
+    srv.refresh_tokens, srv.current, srv.issued_by_origin = True, tenant_a, True
+    srv.connect()
+    srv.current, srv.registered_client_id = tenant_b, "configured"
+    srv.device_login()
+    storage = HermesTokenStorage(srv.name)
+    written = {path: path.read_text() for path in (storage._tokens_path(), storage._meta_path())}
+    held = srv.provider(flow="device")
+    for path, text in written.items():
+        path.write_text(text)
+    srv.expire_tokens()
+    with pytest.raises(OAuthNonInteractiveError):  # the grant is dropped; a device sign-in needs `hermes mcp login`
+        srv.connect(held)
+    assert srv.secret_posts_outside(tenant_a) == []
+
+    # A discovery that moves to a sibling but cannot fetch its metadata (503) leaves the old document in
+    # place: it is still /tenant-a's, whatever server the provider was last told about. Bound to
+    # /tenant-b, the secret goes to /tenant-a neither in a sign-in nor, once another process signed in at
+    # /tenant-b again, in a background refresh.
+    for name, interactive in (("stale_document_sign_in", True), ("stale_document_gateway", False)):
+        srv = _FlakyDiscoveryServer(hermes_home, monkeypatch, name=name)
+        srv.refresh_tokens, srv.issued_by_origin, srv.current = True, True, tenant_b
+        srv.connect()
+        srv.forget_metadata()
+        srv.expire_tokens()
+        held = srv.provider()
+        if not interactive:
+            async def no_browser(_url):
+                raise RuntimeError("non-interactive")
+
+            held.context.redirect_handler = no_browser
+        srv.prm_plan, srv.metadata_5xx = [tenant_a], {tenant_b}  # the prefetch sees /tenant-a, the sign-in /tenant-b
+        with pytest.raises(Exception):  # noqa: B017 -- /tenant-b's metadata is unavailable: no sign-in completes
+            srv.connect(held)
+        srv.metadata_5xx = set()
+        srv.connect()  # another process signs in at /tenant-b again
+        held._initialized = False  # what the disk watch does on that token write
+        srv.connect(held)
+        srv.expire_tokens()
+        held._initialized = False
+        srv.connect(held)
+        assert srv.secret_posts_outside(tenant_b) == [], name
+        assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (tenant_b, "configured", True)), name
+
     # (name, PRM-advertised server or None, metadata issuer suffix, metadata issued by the origin, flow).
     # A path-scoped issuer on a server without PRM is a device-flow shape: the browser flow refuses it.
     # Each signs in bound, or as before bindings existed: evidence from the tokens' recorded issuer
@@ -595,6 +660,28 @@ def test_configured_client_binding_is_never_replaced_by_evidence_from_a_concurre
     srv.login_wipe()
     srv.connect()
     assert srv.secret_posts_outside(tenant_a) == []
+
+
+def test_configured_client_metadata_cached_before_its_server_was_recorded(hermes_home, monkeypatch) -> None:
+    """A ``.meta.json`` an older Hermes saved records no server. Its document is fetched again where the
+    issuer alone cannot name the bound server (origin-issued sibling servers), and gains the server at the
+    next sign-in otherwise; either way the configured client keeps refreshing at its own server."""
+    as1 = "https://as1.example.com"
+    for name, current, by_origin in (("legacy_cache_plain", as1, False), ("legacy_cache_origin_issued", f"{as1}/tenant-a", True)):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.refresh_tokens, srv.current, srv.issued_by_origin = True, current, by_origin
+        srv.connect()
+        storage = HermesTokenStorage(name)
+        meta = json.loads(storage._meta_path().read_text())
+        meta.pop("hermes_server")
+        storage._meta_path().write_text(json.dumps(meta))
+        srv.expire_tokens()
+        srv.connect()
+        assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (current, "configured", True)), name
+        srv.login_wipe()  # `hermes mcp login` keeps the metadata; its discovery finds the same document
+        srv.connect()
+        storage.load_oauth_metadata()
+        assert storage.loaded_metadata_server == (True, current), name
 
 
 def _without_redirect_iss(provider):

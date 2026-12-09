@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Mapping, NoReturn, Sequence
+from typing import Mapping, NamedTuple, NoReturn, Sequence
 
 __all__ = [
     "FILTER_DISCOVERY_FAILED",
@@ -24,6 +24,7 @@ __all__ = [
     "NO_DRIVER_DIFF_FLAGS",
     "NO_LAZY_FETCH_ENV",
     "UPLOAD_PACK_ARGS",
+    "WorkspaceGit",
     "bounded_git_probe",
     "bounded_probe_run",
     "expose_pm_git",
@@ -937,12 +938,19 @@ def _guarded_workspace(
     return git, env
 
 
+class WorkspaceGit(NamedTuple):
+    """An automatic workspace git call's binary and env, kept together from the gate to the spawn."""
+
+    git: str  # the absolute git the version gate checked and discovery ran
+    env: dict[str, str]  # noninteractive_repo_git_env for that git
+
+
 def workspace_git(
     cwd: str | os.PathLike[str],
     base: Mapping[str, str] | None = None,
     *,
     worktree_add: bool = False,
-) -> tuple[str, dict[str, str]] | None:
+) -> WorkspaceGit | None:
     """``(git, env)`` for an automatic git call on the workspace *cwd*: the absolute ``git`` the
     version gate checked, which the call must spawn instead of a bare ``git`` (Windows'
     CreateProcess search does not follow *env*'s PATH), and :func:`noninteractive_repo_git_env`.
@@ -957,14 +965,14 @@ def workspace_git(
         return None
     git, env = guarded
     if not worktree_add:
-        return git, env
+        return WorkspaceGit(git, env)
     path = _discovery_probe(git, ["-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-path",
                                   "config.worktree"], env)
     if path is None or path.returncode != 0:
         return None
     copied = Path(path.stdout.removesuffix("\n"))
     if not copied.exists():
-        return git, env
+        return WorkspaceGit(git, env)
     proc = _discovery_probe(
         git, ["config", "--file", str(copied), "-z", "--get-regexp", r"^include(if\..*)?\.path$"], env)
     if proc is None or proc.returncode not in (0, 1):
@@ -974,7 +982,7 @@ def workspace_git(
         expanded = _child_expanduser(value, env)
         if value.startswith("%(prefix)/") or expanded is None or not os.path.isabs(expanded):
             return None
-    return git, env
+    return WorkspaceGit(git, env)
 
 
 def posix_is_zombie(pid: int) -> bool:

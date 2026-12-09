@@ -149,10 +149,19 @@ def _cleanup_stale_sync_back_temp(temp_dir: Path | None = None) -> int:
 
 
 def _extractable_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
-    """The regular-file and directory members of a sync-back tar. Link, device and FIFO members are
-    never extracted: a link in staging would make the hash and copy read the file it points at, so
-    the ``data`` filter's link checks are not the only thing keeping host files out of the copy."""
-    members = [m for m in tar.getmembers() if m.isfile() or m.isdir()]
+    """The regular-file and directory members of a sync-back tar, plus hard links to a regular-file
+    member accepted earlier (how ``tar`` stores a second name of a hard-linked file). Symlinks, other
+    hard links, devices and FIFOs are never extracted: a link in staging would make the hash and copy
+    read the file it points at, so the ``data`` filter's link checks are not the only thing keeping
+    host files out of the copy. With no symlink extracted, a kept hard link can only name a staged file."""
+    members: list[tarfile.TarInfo] = []
+    regular_names: set[str] = set()
+    for member in tar.getmembers():
+        if member.isfile():
+            regular_names.add(member.name)
+        elif not (member.isdir() or (member.islnk() and member.linkname in regular_names)):
+            continue
+        members.append(member)
     skipped = len(tar.getmembers()) - len(members)
     if skipped:
         logger.warning("sync_back: not extracting %d link or special tar member(s)", skipped)

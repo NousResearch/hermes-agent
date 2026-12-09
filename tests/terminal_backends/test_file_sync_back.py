@@ -729,3 +729,46 @@ class TestSyncBackLinkMembers:
         mgr = _make_manager(tmp_path, mapping, bulk_download_fn=_make_download_fn({"root/.hermes/skills/b.md": b"b-v2"}))
         mgr.sync_back(hermes_home=tmp_path / ".hermes")
         self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)
+
+    @staticmethod
+    def _tar_of(*members: tuple[str, bytes, bytes | str]):
+        """GNU-format tar of (name, type, content-or-linkname) members, in order."""
+        def download(dest: Path):
+            with tarfile.open(dest, "w", format=tarfile.GNU_FORMAT) as tar:
+                for name, kind, value in members:
+                    info = tarfile.TarInfo(name)
+                    info.type = kind
+                    if kind == tarfile.REGTYPE:
+                        info.size = len(value)
+                        tar.addfile(info, io.BytesIO(value))
+                    else:
+                        info.linkname = value
+                        tar.addfile(info)
+        return download
+
+    def test_hardlink_to_an_earlier_regular_member_syncs_back(self, setup):
+        """``tar`` stores the second name of a hard-linked remote file as a link to the first."""
+        tmp_path, marker, a, b, mapping = setup
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._tar_of(
+            ("root/.hermes/skills/b.md", tarfile.REGTYPE, b"shared-v2"),
+            ("root/.hermes/skills/a.md", tarfile.LNKTYPE, "root/.hermes/skills/b.md")))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        assert a.read_bytes() == b.read_bytes() == b"shared-v2"
+        assert not a.is_symlink() and os.stat(a).st_ino != os.stat(b).st_ino
+        assert marker.read_bytes() == self._MARKER
+
+    @pytest.mark.parametrize("members", [
+        # the target is listed after the link, so it was not accepted yet
+        [("root/.hermes/skills/a.md", tarfile.LNKTYPE, "root/.hermes/skills/b.md"),
+         ("root/.hermes/skills/b.md", tarfile.REGTYPE, b"b-v2")],
+        # the target is a symlink member, which is never extracted
+        [("root/.hermes/skills/s", tarfile.SYMTYPE, "MARKER"),
+         ("root/.hermes/skills/a.md", tarfile.LNKTYPE, "root/.hermes/skills/s"),
+         ("root/.hermes/skills/b.md", tarfile.REGTYPE, b"b-v2")],
+    ], ids=["target-listed-later", "target-is-a-symlink"])
+    def test_hardlink_not_to_an_earlier_regular_member_is_dropped(self, setup, members):
+        tmp_path, marker, a, b, mapping = setup
+        members = [(n, k, str(marker) if v == "MARKER" else v) for n, k, v in members]
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._tar_of(*members))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)

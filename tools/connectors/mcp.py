@@ -14,6 +14,7 @@ from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.gateway.config import operation_session_key
 from tools.connectors.mcp_launch import launch_for
 from tools.connectors.mcp_ops import (
+    McpInstallOutcome,
     McpInstallPlan,
     build_install_plan,
     commit_env_secrets,
@@ -114,8 +115,8 @@ class _McpBackend:
             on_commit=on_commit,
         )
 
-    def install(self, name: str, cfg: dict[str, Any], env: Mapping[str, str]) -> list[str]:
-        return probe_and_commit_plain_install(name, cfg, env)
+    def install(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
+        return probe_and_commit_plain_install(name, cfg, submitted_env)
 
     def enable(self, name: str) -> None:
         set_plain_server_enabled(name, enabled=True)
@@ -232,12 +233,10 @@ def adopt_late_connections(agent: Any) -> list[str]:
         if snapshot["status"] != "approved" or snapshot.get("discovery_error"):
             continue
         try:
-            from tools.mcp.manager import register_mcp_servers  # health: allow PLC0415 -- avoid connectors<->mcp startup import
             from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
             config = _load_mcp_config().get(name)
-            if isinstance(config, dict):
-                register_mcp_servers({name: config})
+            if isinstance(config, dict) and sync_live_mcp_runtime():
                 adopted.append(name)
         except Exception:
             logger.debug("late MCP connection %s was not adopted", name, exc_info=True)
@@ -449,21 +448,19 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
     if not _move(operation, target, TargetState.initiated, actor, detail=""):
         return
     try:
-        probed_tools = runner.backend.install(target.name, plan.cfg, submitted)
+        install_result = runner.backend.install(target.name, plan.cfg, submitted)
     except Exception as exc:
         logger.debug("MCP plain install probe failed for %s", target.name, exc_info=True)
         _fail(operation, target, _detail(exc, runner, target))
         return
-    registered = _registered_tool_names(target.name, wait_seconds=10.0)
-    if not registered and probed_tools:
-        _connect(
-            operation,
-            target,
-            [],
-            "Live MCP tool registration did not complete after saving configuration; retry enable to reload tools.",
-            **extra,
-        )
+    if isinstance(install_result, McpInstallOutcome):
+        if not install_result.registered:
+            _connect(operation, target, [], install_result.registration_error, **extra)
+            return
+        registered = _registered_tool_names(target.name, wait_seconds=2.0)
+        _connect(operation, target, registered, "", **extra)
         return
+    registered = _registered_tool_names(target.name, wait_seconds=5.0)
     _connect(operation, target, registered, "", **extra)
 
 

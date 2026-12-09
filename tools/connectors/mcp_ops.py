@@ -136,20 +136,46 @@ def commit_env_secrets(env_values: Mapping[str, str]) -> None:
         logger.debug("could not chmod 0600 on %s", env_path, exc_info=True)
 
 
-def sync_live_mcp_runtime() -> None:
+@dataclass(frozen=True)
+class McpInstallOutcome:
+    """Result of probing, committing, and reconciling a plain MCP install."""
+
+    probed_tools: tuple[str, ...]
+    registered: bool
+    registration_error: str = ""
+
+
+def sync_live_mcp_runtime() -> bool:
     try:
         from tools.mcp.runtime import reconcile_mcp_servers_with_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
         reconcile_mcp_servers_with_config()
+        return True
     except Exception:
         logger.debug("MCP runtime reconcile skipped", exc_info=True)
+        return False
+
+
+def _live_server_registration_state(server_name: str, cfg: dict[str, Any]) -> tuple[bool, str]:
+    """Check whether *server_name* finished live registration (even when tool filters yield 0 tools)."""
+    from tools.mcp.manager import get_mcp_status  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+
+    rows = get_mcp_status(configured={server_name: cfg}, include_runtime=True)
+    row = next((r for r in rows if str(r.get("name") or "") == server_name), None)
+    if row is None:
+        return False, "Live MCP server was not found after saving configuration; retry enable to reload."
+    if row.get("connected") or row.get("status") == "lazy":
+        return True, ""
+    if row.get("error"):
+        return False, str(row["error"])
+    return False, "Live MCP registration did not complete after saving configuration; retry enable to reload."
 
 
 def probe_and_commit_plain_install(
     server_name: str,
     cfg: dict[str, Any],
     submitted_env: Mapping[str, str],
-) -> list[str]:
+) -> McpInstallOutcome:
     """Probe the server with ephemeral secrets first; commit ``.env`` before ``config.yaml`` on success."""
     from tools.mcp.auth import login_connect_timeout, suppress_interactive_oauth  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
@@ -164,8 +190,15 @@ def probe_and_commit_plain_install(
     with config_write_scope(None):
         if not _save_mcp_server(server_name, cfg):
             raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
-    sync_live_mcp_runtime()
-    return [t for t, _ in probed]
+    reconciled = sync_live_mcp_runtime()
+    if not reconciled:
+        return McpInstallOutcome(
+            tuple(t for t, _ in probed),
+            registered=False,
+            registration_error="Live MCP reconciliation failed after saving configuration; retry enable to reload.",
+        )
+    registered, reg_err = _live_server_registration_state(server_name, cfg)
+    return McpInstallOutcome(tuple(t for t, _ in probed), registered=registered, registration_error=reg_err)
 
 
 def _resolved_home_str() -> str:

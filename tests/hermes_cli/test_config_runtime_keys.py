@@ -136,6 +136,19 @@ def test_every_selection_category_key_set_is_what_read_selection_returns(hermes_
         assert read_selection(section) == f"vendor-{section}"
 
 
+def test_agent_personality_set_and_get_is_what_available_personalities_reads(hermes_home, capsys):
+    """Regression for #147685: the set was refused as a wrong-prefix ``personalities.<name>``."""
+    from hermes_cli.config import get_config_value, load_config
+    from hermes_cli.personality import available_personalities
+
+    assert not _set_notice("agent.personalities.demo", "Be terse.", capsys)
+    get_config_value("agent.personalities.demo", as_json=True)
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == "Be terse."
+    assert NOTICE not in captured.err
+    assert available_personalities(load_config())["demo"] == "Be terse."
+
+
 def test_computer_use_backend_set_is_what_the_selector_reads(hermes_home, capsys):
     from plugins.computer_use import configured_backend_name
 

@@ -5,16 +5,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import secrets
 import sys
 from typing import Any
 
 from hermes_cli.proxy.adapters import ADAPTERS, get_adapter
 from hermes_cli.proxy.server import (
-    AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV,
-    _is_loopback_host, run_server
+    AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, run_server
 )
+from hermes_constants import display_hermes_home, get_hermes_home
+from utils.files import atomic_write_text
 
 logger = logging.getLogger(__name__)
+
+# Under HERMES_HOME, owner-only: where clients/scripts read the running proxy's caller token.
+PROXY_TOKEN_FILE = "proxy_token"
 
 
 def _err(msg: str) -> None:
@@ -40,27 +45,17 @@ def cmd_proxy_start(args: Any) -> int:
 
     host = getattr(args, "host", None) or DEFAULT_HOST
     port = getattr(args, "port", None) or DEFAULT_PORT
-    proxy_token = os.environ.get(PROXY_TOKEN_ENV, "")
-    if not proxy_token and host and not _is_loopback_host(host):
-        _err(
-            f"Error: binding {host} without an auth token would expose an open proxy that "
-            f"attaches your real {adapter.display_name} credential to anyone who can reach "
-            f"that address.\n"
-            f"Set {PROXY_TOKEN_ENV} in your .env to expose the proxy beyond loopback."
-        )
-        return 2
-    if proxy_token:
-        token_note = f"  Auth required:  Bearer <the {PROXY_TOKEN_ENV} value you set>\n"
-    else:
-        token_note = (
-            "  Use any bearer token in the client — the proxy attaches your real credential.\n"
-            f"  (Loopback only; set {PROXY_TOKEN_ENV} to also allow remote clients.)\n"
-        )
+    # Any local account can reach a loopback port, so callers must present a token only the
+    # operator's account can read: the pinned .env value, else a fresh one per start.
+    proxy_token = os.environ.get(PROXY_TOKEN_ENV) or secrets.token_urlsafe(32)
+    atomic_write_text(get_hermes_home() / PROXY_TOKEN_FILE, proxy_token + "\n", mode=0o600)
     _err(
         f"Starting Hermes proxy for {adapter.display_name}\n"
         f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"
         f"  Forwarding to: (resolved per-request from your subscription)\n"
-        f"{token_note}"
+        f"  API key:       {proxy_token}\n"
+        f"                 (also in {display_hermes_home()}/{PROXY_TOKEN_FILE}; "
+        f"set {PROXY_TOKEN_ENV} in .env to keep one across restarts)\n"
         f"\n"
         f"Press Ctrl+C to stop."
     )

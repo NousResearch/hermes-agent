@@ -18,7 +18,7 @@ This is different from the [API server](./api-server.md):
 |---|---|---|
 | What it serves | Your agent (full toolset, memory, skills) | Raw model inference |
 | Use case | "Use Hermes as a chat backend" | "Use my Portal sub from another app" |
-| Auth | Your `API_SERVER_KEY` | Any bearer (proxy attaches the real one) |
+| Auth | Your `API_SERVER_KEY` | The proxy's own token (it attaches the real credential) |
 | Tool calls | Yes — the agent runs tools | No — passthrough only |
 
 Use the API server when you want the **agent** as a backend. Use the
@@ -46,7 +46,8 @@ hermes proxy start
 Starting Hermes proxy for Nous Portal
   Listening on:  http://127.0.0.1:8645/v1
   Forwarding to: (resolved per-request from your subscription)
-  Use any bearer token in the client — the proxy attaches your real credential.
+  API key:       9f3k...  (printed per start)
+                 (also in ~/.hermes/proxy_token; set HERMES_PROXY_TOKEN in .env to keep one across restarts)
 ```
 
 Leave this running in the foreground. Use `tmux`, `nohup`, or a systemd
@@ -58,13 +59,18 @@ Any OpenAI-compatible app config takes the same triple:
 
 ```
 Base URL:   http://127.0.0.1:8645/v1
-API key:    anything (e.g. "sk-unused")
+API key:    the token printed by `hermes proxy start`
 Model:      Hermes-4-70B    # or Hermes-4.3-36B, Hermes-4-405B
 ```
 
-The proxy ignores the `Authorization` header from your app and attaches
-your real Portal credential to the upstream request. Refreshes happen
-automatically when the bearer approaches expiry.
+Every other local OS account can reach a loopback port, so the proxy
+answers only callers that send its token as `Authorization: Bearer <token>`.
+A new token is minted on each start and written owner-only to
+`~/.hermes/proxy_token`; to keep one across restarts (for apps whose config
+you don't want to edit each time) set `HERMES_PROXY_TOKEN` in `~/.hermes/.env`.
+The token never leaves the proxy: it attaches your real Portal credential to
+the upstream request instead. Refreshes happen automatically when the bearer
+approaches expiry.
 
 ## Available providers
 
@@ -152,7 +158,7 @@ bookmark summarization. In its config:
 ```bash
 # Karakeep .env
 OPENAI_API_BASE_URL=http://127.0.0.1:8645/v1
-OPENAI_API_KEY=any-non-empty-string
+OPENAI_API_KEY=<token from hermes proxy start>
 INFERENCE_TEXT_MODEL=Hermes-4-70B
 ```
 
@@ -173,10 +179,10 @@ network use it:
 hermes proxy start --host 0.0.0.0 --port 8645
 ```
 
-⚠ **Be aware:** anyone on your network can now use your Portal
-subscription. A wildcard bind skips the `Host` check (any name may reach it),
+⚠ **Be aware:** anyone on your network who has the proxy token can now use
+your Portal subscription, and the token travels in plain HTTP. A wildcard bind skips the `Host` check (any name may reach it),
 so it refuses every request a web page makes (any `Origin`, or a
-`Sec-Fetch-Site` other than `none`): browsers cannot use a wildcard-bound proxy. The proxy has no auth of its own — it accepts any bearer.
+`Sec-Fetch-Site` other than `none`): browsers cannot use a wildcard-bound proxy.
 Use a firewall, VPN, or reverse proxy with proper auth if you expose
 this beyond your trusted network.
 

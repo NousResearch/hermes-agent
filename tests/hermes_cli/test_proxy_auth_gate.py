@@ -1,13 +1,18 @@
 """Caller token for `hermes proxy` (#126757).
 
 The proxy attaches the operator's real upstream credential to every forwarded
-request, so a configured proxy token must be presented before anything is
-forwarded, and a non-loopback bind must not start without one. Browser
-requests are refused by the server's ``local_only`` middleware (test_proxy.py).
+request, and a loopback port is reachable from every local OS account, so each
+``/v1`` caller must present the proxy's own token before a credential is even
+resolved. ``hermes proxy start`` mints it per start (or takes the pinned
+HERMES_PROXY_TOKEN) and publishes it owner-only under HERMES_HOME. Browser
+requests are refused separately by the ``local_only`` middleware (test_proxy.py).
 """
 
 from __future__ import annotations
 
+import os
+import stat
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,8 +20,9 @@ import pytest
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web
 
+from hermes_cli.proxy import cli as proxy_cli
 from hermes_cli.proxy.adapters.base import UpstreamAdapter, UpstreamCredential
-from hermes_cli.proxy.server import _is_loopback_host, create_app, run_server
+from hermes_cli.proxy.server import create_app
 
 
 class FakeAdapter(UpstreamAdapter):
@@ -59,7 +65,7 @@ async def _start_runner(app: web.Application):
 
 def _build_capturing_upstream(captured: dict[str, Any]) -> web.Application:
     async def echo(request):
-        captured["calls"] += 1
+        captured["auth"].append(request.headers.get("Authorization"))
         return web.json_response({"reached": True})
     app = web.Application()
     app.router.add_route("*", "/v1/chat/completions", echo)
@@ -67,56 +73,64 @@ def _build_capturing_upstream(captured: dict[str, Any]) -> web.Application:
 
 
 @pytest.mark.asyncio
-async def test_no_token_accepts_anything_on_loopback():
-    """Default loopback posture is unchanged: any bearer works (back-compat)."""
-    captured: dict[str, Any] = {"calls": 0}
-    up_runner, up_base = await _start_runner(_build_capturing_upstream(captured))
-    adapter = FakeAdapter(f"{up_base}/v1")
-    px_runner, px_base = await _start_runner(create_app(adapter))
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{px_base}/v1/chat/completions",
-                json={"model": "m"},
-                headers={"Authorization": "Bearer anything-at-all"},
-            ) as resp:
-                assert resp.status == 200
-                assert (await resp.json())["reached"] is True
-    finally:
-        await px_runner.cleanup()
-        await up_runner.cleanup()
-
-
-@pytest.mark.asyncio
-async def test_configured_token_rejects_wrong_and_missing_bearer():
-    captured: dict[str, Any] = {"calls": 0}
+async def test_only_the_proxy_token_spends_the_attached_credential():
+    """A caller without the token (no header, any bearer, a wrong or non-ASCII one) is refused
+    before the credential is resolved; the token itself is never forwarded upstream."""
+    captured: dict[str, Any] = {"auth": []}
     up_runner, up_base = await _start_runner(_build_capturing_upstream(captured))
     adapter = FakeAdapter(f"{up_base}/v1")
     px_runner, px_base = await _start_runner(create_app(adapter, proxy_token="sekrit"))
     url = f"{px_base}/v1/chat/completions"
     try:
         async with aiohttp.ClientSession() as session:
-            for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Bearer wrong-é"}):
+            for headers in ({}, {"Authorization": "Bearer sk-unused"}, {"Authorization": "Bearer wrong-é"},
+                            {"Authorization": "Basic sekrit"}, {"Authorization": "Bearer"}):
                 async with session.post(url, json={"model": "m"}, headers=headers) as resp:
-                    assert resp.status == 401, headers  # non-ASCII is a mismatch, not a crash
+                    assert resp.status == 401, headers
+            assert adapter.calls == 0
             async with session.post(url, json={"model": "m"}, headers={"Authorization": "bearer sekrit"}) as resp:
                 assert resp.status == 200  # the auth scheme is case-insensitive
     finally:
         await px_runner.cleanup()
         await up_runner.cleanup()
-    assert captured["calls"] == 1  # only the authorized request reached upstream
+    assert captured["auth"] == ["Bearer real-upstream-bearer"]
 
 
-@pytest.mark.asyncio
-async def test_off_loopback_bind_without_token_refuses_to_start():
-    adapter = FakeAdapter("https://upstream.example/v1")
-    with pytest.raises(ValueError, match="without an auth token"):
-        await run_server(adapter, host="0.0.0.0", port=0, proxy_token="")
+def test_the_proxy_has_no_open_mode():
+    """An empty token would let a bare ``Authorization: Bearer`` through, so it is refused."""
+    with pytest.raises(ValueError):
+        create_app(FakeAdapter("http://127.0.0.1:1/v1"), proxy_token="")
 
 
-def test_loopback_host_detection():
-    assert _is_loopback_host("127.0.0.1") is True
-    assert _is_loopback_host("::1") is True
-    assert _is_loopback_host("localhost") is True
-    assert _is_loopback_host("0.0.0.0") is False
-    assert _is_loopback_host("192.168.1.5") is False
+def _start(monkeypatch) -> str:
+    """Run ``hermes proxy start`` up to the server and return the token it handed the server."""
+    served: dict[str, Any] = {}
+
+    async def fake_run_server(adapter, **kwargs):
+        served.update(kwargs)
+
+    monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
+    monkeypatch.setattr(proxy_cli, "run_server", fake_run_server)
+    assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host=None, port=None)) == 0
+    return served["proxy_token"]
+
+
+def test_start_mints_a_fresh_token_and_publishes_it_owner_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    first = _start(monkeypatch)
+    published = tmp_path / proxy_cli.PROXY_TOKEN_FILE
+    assert len(first) >= 32
+    assert published.read_text().strip() == first
+    if os.name == "posix":
+        assert stat.S_IMODE(published.stat().st_mode) == 0o600
+    second = _start(monkeypatch)
+    assert second != first
+    assert published.read_text().strip() == second
+
+
+def test_start_uses_the_pinned_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_PROXY_TOKEN", "pinned-token")
+    assert _start(monkeypatch) == "pinned-token"
+    assert (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text().strip() == "pinned-token"

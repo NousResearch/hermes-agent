@@ -49,6 +49,9 @@ from aiohttp import web
 
 from hermes_cli.proxy.server import create_app
 
+PROXY_TOKEN = "proxy-caller-token"
+PROXY_AUTH = {"Authorization": f"Bearer {PROXY_TOKEN}"}
+
 
 # How long the fake adapter blocks. Long enough that a starved loop records
 # zero heartbeats, short enough to keep the suite fast. The thread-identity
@@ -220,9 +223,9 @@ def test_get_credential_runs_off_the_event_loop():
         captured: dict[str, Any] = {"requests": []}
         upstream_runner, upstream_base = await _start_runner(_build_fake_upstream(captured))
         adapter = _RecordingAdapter(f"{upstream_base}/v1")
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions", json={}
                 ) as resp:
@@ -259,10 +262,10 @@ def test_event_loop_keeps_running_while_credentials_resolve():
         adapter = _RecordingAdapter(
             f"{upstream_base}/v1", stall=_STALL_SECONDS, ticks=ticks
         )
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         beat = asyncio.create_task(_heartbeat(ticks, running))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions", json={}
                 ) as resp:
@@ -295,9 +298,9 @@ def test_credential_failure_still_maps_to_401():
         captured: dict[str, Any] = {"requests": []}
         upstream_runner, upstream_base = await _start_runner(_build_fake_upstream(captured))
         adapter = _RecordingAdapter(f"{upstream_base}/v1", raise_on_credential=True)
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions", json={}
                 ) as resp:
@@ -345,9 +348,9 @@ def test_get_retry_credential_runs_off_the_event_loop():
         adapter = _RecordingAdapter(
             f"{upstream_base}/v1", retry_bearer="rotated-bearer"
         )
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions", json={}
                 ) as resp:
@@ -395,10 +398,10 @@ def test_event_loop_keeps_running_while_the_retry_credential_resolves():
             ticks=ticks,
             retry_bearer="rotated-bearer",
         )
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         beat = asyncio.create_task(_heartbeat(ticks, running))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions", json={}
                 ) as resp:
@@ -435,9 +438,9 @@ def test_retry_credential_failure_still_returns_the_upstream_rejection():
             )
         )
         adapter = _RecordingAdapter(f"{upstream_base}/v1", raise_on_retry=True)
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions", json={}
                 ) as resp:
@@ -470,9 +473,9 @@ def test_is_authenticated_runs_off_the_event_loop():
     async def run():
         loop_thread = threading.get_ident()
         adapter = _RecordingAdapter("http://127.0.0.1:1/v1")
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.get(f"{proxy_base}/health") as resp:
                     assert resp.status == 200
                     payload = await resp.json()
@@ -502,10 +505,10 @@ def test_event_loop_keeps_running_while_health_resolves_auth_state():
         adapter = _RecordingAdapter(
             "http://127.0.0.1:1/v1", stall=_STALL_SECONDS, ticks=ticks
         )
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         beat = asyncio.create_task(_heartbeat(ticks, running))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.get(f"{proxy_base}/health") as resp:
                     await resp.read()
 

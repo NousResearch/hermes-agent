@@ -44,30 +44,17 @@ DEFAULT_HOST = "127.0.0.1"
 # including chunked bodies.
 MAX_REQUEST_BYTES = 10_000_000
 
-# Optional bearer-token gate for the proxy itself (NOT the upstream credential).
-# Read once at create_app() time so a rotating env var can't half-apply mid-request.
-# Empty string = gate disabled (loopback-only default posture: any local bearer works).
+# Lets the operator pin the caller token (from .env) instead of a fresh one per start; it is the
+# proxy's own token, never the upstream credential, and is never forwarded upstream.
 PROXY_TOKEN_ENV = "HERMES_PROXY_TOKEN"
 
 
-def _is_loopback_host(host: str) -> bool:
-    """True when the bind address can only be reached from this machine."""
-    try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        return host in ("localhost",)
-    return addr.is_loopback
-
-
 def _request_is_authorized(authorization: str, proxy_token: str) -> bool:
-    """Constant-time bearer check of an ``Authorization`` value against the configured proxy token.
+    """Constant-time check of an ``Authorization: Bearer`` value against the proxy token.
 
-    With no token configured (loopback-only default), every request is accepted —
-    matching the documented "use any bearer token in the client" UX for local
-    apps. A configured token must match exactly; anything else is a 401.
+    Loopback is no boundary between OS accounts, so every forwarded request must present the
+    token; only an account that can read it (the operator's) can spend the attached credential.
     """
-    if not proxy_token:
-        return True
     scheme, _, presented = authorization.partition(" ")
     if scheme.lower() != "bearer":  # the auth scheme is case-insensitive (RFC 9110 §11.1)
         return False
@@ -226,8 +213,10 @@ async def _stream_back(request: web.Request, session, upstream_resp) -> web.Stre
     return resp
 
 
-def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, proxy_token: str = "") -> web.Application:
+def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, *, proxy_token: str) -> web.Application:
     """Build the aiohttp application bound to a specific upstream adapter.
+
+    ``proxy_token`` is the bearer every ``/v1`` caller must present; there is no open mode.
 
     Every adapter method is synchronous and blocking (the Nous adapter takes the 15s cross-process
     ``_auth_store_lock()`` and may POST a token refresh; xAI rotates its key pool under a lock),
@@ -235,6 +224,8 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, proxy_t
     the single loop and every other in-flight streaming completion.
     """
     _require_aiohttp()
+    if not proxy_token:
+        raise ValueError("the proxy needs a caller token")
     # The bind address is fixed for the app's lifetime, so derive the Host policy once.
     bound = _canonical_host(bound_host.strip("[]"))
     wildcard = _is_wildcard(bound)
@@ -313,18 +304,11 @@ async def run_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     shutdown_event: Optional[asyncio.Event] = None,
-    proxy_token: str = "",
+    *,
+    proxy_token: str,
 ) -> None:
     """Run the proxy in the current event loop until shutdown_event is set."""
     _require_aiohttp()
-    if not proxy_token and not _is_loopback_host(host):
-        # An off-loopback bind without a token is an open credential proxy: anyone
-        # who can reach the port spends the operator's upstream subscription.
-        raise ValueError(
-            f"refusing to bind {host} without an auth token: the proxy attaches your real "
-            f"upstream credential to every forwarded request. Set "
-            f"{PROXY_TOKEN_ENV} to expose it beyond loopback."
-        )
     app = create_app(adapter, bound_host=host, proxy_token=proxy_token)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()

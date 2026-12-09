@@ -9,7 +9,7 @@ import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
 import { ruClarify } from './ru_clarify'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
-import { ruErrorCodes } from './ru_error_codes'
+import { ruErrorCard } from './ru_error_codes'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
 import { ruInbox } from './ru_inbox'
@@ -172,6 +172,10 @@ export const ruOverrides = {
       disable: 'Отключить',
       disabledMessage: name => `${name} MCP отключён. Включить снова можно в любой момент в разделе Возможности → MCP.`,
       disableFailed: name => `Не удалось отключить ${name} MCP.`
+    },
+    configIssues: {
+      title: 'Проблемы в config.yaml',
+      message: (count: number) => `Hermes нашёл в config.yaml проблем: ${count}. Эти настройки могут игнорироваться, пока их не исправят.`
     },
     errors: {
       elevenLabsNeedsKey: 'Для STT ElevenLabs нужен ELEVENLABS_API_KEY.',
@@ -493,6 +497,7 @@ export const ruOverrides = {
       keybinds: 'Горячие клавиши',
       keysTools: 'Инструменты',
       keysSettings: 'Настройки',
+      keysCustom: 'Пользовательские',
       mcp: 'MCP',
       archivedChats: 'Архив чатов',
       sessions: 'Сеансы',
@@ -1264,10 +1269,32 @@ export const ruOverrides = {
         'Tailscale SSH требует интерактивной проверки в браузере. Выполните `ssh <host> true` в терминале, завершите проверку и повторите попытку — Hermes запускает SSH неинтерактивно.',
       sshErrUnknown: 'SSH-соединение не удалось.'
     },
+    // Edit saved item. Other vault strings: overlay-gaps.json.
+    vault: {
+      editAction: 'Изменить сохранённый элемент',
+      editTitle: 'Изменить сохранённый элемент',
+      editDescription:
+        'Сохранённые секреты больше никогда не показываются. Оставьте секретное поле пустым, чтобы сохранить текущее значение.',
+      editConfirm: 'Сохранить изменения',
+      saving: 'Сохранение…',
+      updated: 'Сохранённый элемент обновлён',
+      keepSecretPlaceholder: 'Оставьте пустым, чтобы не менять',
+      editUnsupported:
+        'Эта версия Hermes пока не умеет изменять сохранённые элементы. Обновите Hermes или удалите элемент и добавьте его заново.'
+    },
     keys: {
       loading: 'Загрузка API-ключей и учётных данных…',
       failedLoad: 'Не удалось загрузить API-ключи',
-      empty: 'В этой категории пока ничего не настроено.'
+      empty: 'В этой категории пока ничего не настроено.',
+      customTitle: 'Пользовательские ключи',
+      customHint:
+        'Переменные окружения в .env, которые Hermes не определяет сам. Используйте их для навыков, скриптов, серверов MCP или собственных инструментов.',
+      addCustomKey: 'Добавить пользовательский ключ',
+      customKeyName: 'Имя переменной',
+      customKeyNamePlaceholder: 'напр. MY_SERVICE_API_KEY',
+      customKeyExists: 'Переменная с таким именем уже существует.',
+      invalidKeyName: 'Используйте только буквы, цифры и подчёркивания (имя должно начинаться с буквы или подчёркивания).',
+      add: 'Добавить'
     },
     search: {
       placeholder: 'Поиск по всем настройкам…',
@@ -2553,6 +2580,9 @@ export const ruOverrides = {
       profile: 'Профиль',
       project: 'Проект',
       archived: 'Архивные',
+      source: 'Источник',
+      hideMessagingChats: 'Скрыть чаты из мессенджеров',
+      messagingChatsHidden: 'Чаты из мессенджеров скрыты',
       expandAll: 'Развернуть все',
       collapseAll: 'Свернуть все',
       updated: 'Обновление',
@@ -2942,6 +2972,7 @@ export const ruOverrides = {
     todos: (done, total) => `Задачи ${done}/${total}`,
     previousTodos: (done, total) => `Прошлые задачи ${done}/${total}`,
     running: 'Выполняется',
+    tasksRunning: count => `${count} ${RU_PLURAL(count, 'задача выполняется', 'задачи выполняются', 'задач выполняются')}`,
     stop: 'Стоп',
     dismiss: 'Скрыть',
     exit: code => `exit ${code}`,
@@ -3666,6 +3697,12 @@ export const ruOverrides = {
     advanced: {
       label: 'Расширенный',
       description: 'Для разработчиков. Терминал, файлы, diff, строка состояния и раскладки — как вы их настроили.'
+    },
+    actions: {
+      switchToAdvanced: 'Переключиться в расширенный режим',
+      switchToSimple: 'Переключиться в простой режим',
+      currentlySimple: 'Сейчас простой режим',
+      currentlyAdvanced: 'Сейчас расширенный режим'
     }
   },
   zones: {
@@ -3776,6 +3813,8 @@ export const ruOverrides = {
       thought: 'Помыслил',
       thoughtBriefly: 'Кратко подумал',
       thoughtFor: duration => `Думал ${duration}`,
+      worked: 'Работал',
+      workedFor: duration => `Работал ${duration}`,
       turnDuration: duration => `Этот ход занял ${duration}`,
       today: time => `Сегодня, ${time}`,
       yesterday: time => `Вчера, ${time}`,
@@ -3785,7 +3824,7 @@ export const ruOverrides = {
       branchNewChat: 'Ветка в новый чат',
       react: 'Реакция',
       dismissError: 'Скрыть ошибку',
-      errorCodes: ruErrorCodes,
+      ...ruErrorCard,
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,
       reviewChanges: 'Проверить',
       readAloudFailed: 'Не удалось зачитать вслух',
@@ -3795,6 +3834,11 @@ export const ruOverrides = {
       copyFullResponse: 'Копировать весь ответ',
       readAloudFullResponseHint: 'Shift+клик: прочитать весь ответ',
       contentRefusedNotice: 'Это сообщение отклонено фильтром безопасности модели — попробуйте другой запрос.',
+      failedTurnRetry: {
+        before: 'Ваш запрос не был обработан. ',
+        action: 'Отправьте его снова',
+        after: ', если всё ещё хотите, чтобы я его выполнил.'
+      },
       editMessage: 'Изменить сообщение',
       expandMessage: 'Развернуть сообщение',
       pinPrompts: 'Закреплять запросы',

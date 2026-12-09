@@ -1,6 +1,7 @@
 """Incremental sandbox log reads for ProcessRegistry's non-local poller."""
 
 import re
+import time
 from typing import Any, NamedTuple
 
 _HEADER = re.compile(r"([0-9]{1,20}) ([0-9]{1,20}) (?:(run)|exit:([0-9]{0,9}))")
@@ -95,3 +96,27 @@ def fallback_exit_code(env: Any, quoted_pid_path: str, quoted_exit_path: str) ->
         return int(exit_str.splitlines()[-1].strip())
     except (ValueError, IndexError):
         return -1
+
+
+# How long a background command's polls may fail to reach it (the user's computer: app restarting, connection
+# blip, a grant being re-asked) before it is reported lost.
+UNREACHABLE_GIVE_UP_S = 120.0
+_unreachable_since: dict[str, float] = {}
+
+
+def unreachable_tick(env: Any, result: dict, session: Any) -> bool:
+    """True when this poll never reached the process: the backend says the command did not run
+    (``DeviceEnvironment.not_run``), which is no exit. Once that persists past ``UNREACHABLE_GIVE_UP_S`` it is
+    written to the process's output and raised, so the poller reports the process lost."""
+    not_run = getattr(env, "not_run", None)
+    if not_run is None or not not_run(result):
+        _unreachable_since.pop(session.id, None)
+        return False
+    since = _unreachable_since.setdefault(session.id, time.monotonic())
+    if time.monotonic() - since < UNREACHABLE_GIVE_UP_S:
+        return True
+    _unreachable_since.pop(session.id, None)
+    note = f"\n[the user's computer is not reachable: {str(result.get('output') or '').strip()}]\n"
+    with session._lock:
+        session._append_locked(note)
+    raise ConnectionError("the user's computer is not reachable")

@@ -20,6 +20,7 @@ const gatewayMocks = vi.hoisted(() => {
     close: vi.fn(),
     connect: vi.fn(async () => undefined),
     handlers,
+    lastSocketClose: null as { code: number; reason: string } | null,
     on: vi.fn((event: string, handler: (event: unknown) => void) => {
       handlers.set(event, handler)
       return () => handlers.delete(event)
@@ -57,6 +58,9 @@ vi.mock('@/lib/gatewayClient', () => ({
     }
     close = gatewayMocks.close
     connect = gatewayMocks.connect
+    get lastSocketClose() {
+      return gatewayMocks.lastSocketClose
+    }
     on = gatewayMocks.on
     onState = gatewayMocks.onState
     request = gatewayMocks.request
@@ -155,6 +159,7 @@ async function render(ui: ReactNode) {
 
 beforeEach(() => {
   FakeWebSocket.instances = []
+  gatewayMocks.lastSocketClose = null
   vi.clearAllMocks()
   apiMocks.buildWsUrl.mockReset()
   apiMocks.buildWsUrl.mockResolvedValue('ws://localhost/api/events?channel=chat-1')
@@ -897,5 +902,51 @@ describe('ChatSidebar sidecar session', () => {
 
     // The effect's cleanup (also run before each redial on the reused client) removes it.
     expect(gatewayMocks.handlers.has('gateway.ready')).toBe(false)
+  })
+
+  it.each([
+    { code: 4513, reason: 'gateway_unavailable: starting', expectedCopy: /restarting|unavailable/i },
+    { code: 4514, reason: 'gateway_lost', expectedCopy: /connection lost.*reconnecting/i }
+  ])('auto-redials with clear relay copy on sidecar close $code without showing auth reload', async ({ code, reason, expectedCopy }) => {
+    const originalImpl = gatewayMocks.onState.getMockImplementation()
+    const stateHandlers: Array<(s: string) => void> = []
+    gatewayMocks.onState.mockImplementation((handler: (s: string) => void) => {
+      stateHandlers.push(handler)
+      return () => undefined
+    })
+    vi.useFakeTimers()
+
+    try {
+      const { ChatSidebar } = await import('./ChatSidebar')
+      await render(<ChatSidebar channel="chat-1" />)
+      expect(gatewayMocks.connect).toHaveBeenCalledTimes(1)
+
+      gatewayMocks.lastSocketClose = { code, reason }
+      const redialHandler = stateHandlers[stateHandlers.length - 1]
+      await act(async () => {
+        redialHandler('closed')
+      })
+
+      expect(container.textContent ?? '').toMatch(expectedCopy)
+      expect(container.textContent ?? '').not.toContain('Reload page')
+
+      // The retry's connect stalls (ticket mint / dial): the explanation stays up meanwhile.
+      gatewayMocks.connect.mockImplementationOnce(() => new Promise<undefined>(() => undefined))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250)
+      })
+      expect(gatewayMocks.connect).toHaveBeenCalledTimes(2)
+      expect(container.textContent ?? '').toMatch(expectedCopy)
+
+      gatewayMocks.lastSocketClose = null
+      const latestRedial = stateHandlers[stateHandlers.length - 1]
+      await act(async () => {
+        latestRedial('open')
+      })
+      expect(container.textContent ?? '').not.toMatch(expectedCopy)
+    } finally {
+      vi.useRealTimers()
+      gatewayMocks.onState.mockImplementation(originalImpl!)
+    }
   })
 })

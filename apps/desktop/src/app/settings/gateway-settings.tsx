@@ -2,6 +2,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { AgentUserDeviceSetting } from '@/app/agent-settings/user-device-setting'
 import { RemoteSetupFields } from '@/components/remote-setup/fields'
 import { useRemoteSetup } from '@/components/remote-setup/use-remote-setup'
 import { Button } from '@/components/ui/button'
@@ -23,7 +24,9 @@ import {
 } from '@/store/connections'
 import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
 import { requestRoute } from '@/store/recovery-requests'
+import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { CloudModePanel } from './cloud-mode-panel'
@@ -954,6 +957,13 @@ function GatewayDiagnosticsRows({ keychain }: { keychain: ReturnType<typeof useK
   )
 }
 
+function ClassicUserDeviceSetting() {
+  const connection = useStore($connection)
+  const profile = useStore($activeGatewayProfile)
+
+  return <AgentUserDeviceSetting owner={{ connectionId: connection?.connectionId || 'local', profile }} />
+}
+
 interface GatewayPageTailProps {
   keychain: ReturnType<typeof useKeychainEncryption>
   /** A subpage view: only the diagnostics, never the registry editors. */
@@ -1012,6 +1022,8 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
       </div>
       {/* Preserve the full legacy page outside subpage navigation, without
         mounting registry editors in connection-only or recovery views. */}
+      {/* Classic has no agent pages: the agent it is talking to gets its row on the primary gateway page. */}
+      <ClassicUserDeviceSetting />
       {standalone ? null : (
         <>
           <ConnectionsRegistrySection />

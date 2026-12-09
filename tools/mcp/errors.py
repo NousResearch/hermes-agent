@@ -103,23 +103,11 @@ def node_abi_error(server_name: str, stderr_text: str) -> Optional[NodeAbiMismat
     root, package = _addon_package_of(module) if module else (None, "")
     return NodeAbiMismatchError(f"{head}: {_node_abi_remedy(root, package, node, npm)}")
 
-# Stateless (2026-07-28) servers reject a legacy ``initialize`` with this or plain method-not-found.
-_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION = -32022
-
-
 def _jsonrpc_matches(exc: BaseException, codes: tuple, markers: tuple, code=None) -> bool:
     """Structural ``MCPError.error.code`` (or *code*) in *codes*, else any *marker* in ``str(exc).lower()``. Never
     ``isinstance`` on SDK exception types: they arrive wrapped in ExceptionGroups and drift across generations."""
     code = getattr(getattr(exc, "error", None), "code", None) or code
     return code in codes or any(marker in str(exc).lower() for marker in markers)
-
-
-def _handshake_rejected_as_modern(exc: BaseException) -> bool:
-    """True when a failed ``initialize`` signals a stateless-only (2026-07-28) server."""
-    return _jsonrpc_matches(
-        exc, (_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION, _models._JSONRPC_METHOD_NOT_FOUND),
-        ("unsupported protocol version", str(_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION)),
-        code=getattr(exc, "code", None)) or _is_method_not_found_error(exc)
 
 
 def _handshake_answered_with_unsupported_version(exc: BaseException) -> bool:
@@ -195,6 +183,7 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
 
 
 _TRACKED_RPC_METHODS = frozenset({
+    "ping",  # keepalive: a folded 401/403 must not fall back to list_tools
     "tools/call",
     "resources/list",
     "resources/read",
@@ -664,6 +653,13 @@ _SESSION_EXPIRED_MARKERS: tuple = (
     "unknown session", "session terminated", "closedresourceerror", "closed resource",
     "transport is closed", "connection closed", "broken pipe", "end of file")
 
+# The TS SDK's Streamable-HTTP session gate answers a session id a restarted server no longer knows
+# (README session example) or never initialized (its transport) with HTTP 400 and exactly these JSON-RPC
+# errors. Matched on code AND whole message: the same words inside another error (an -32602 whose text
+# quotes them) are an application answer, and stdio has no session gate at all.
+_TS_SESSION_GATE_CODE = -32000
+_TS_SESSION_GATE_MESSAGES = frozenset({"bad request: no valid session id provided", "bad request: server not initialized"})
+
 
 def _is_session_expired_error(exc: BaseException) -> bool:
     """True if ``exc`` looks like a transport session expiry (Streamable-HTTP servers GC session state on idle TTL /
@@ -687,6 +683,17 @@ def _is_session_expired_error(exc: BaseException) -> bool:
             or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
         )
     return found
+
+
+def _is_ts_session_gate_error(exc: BaseException) -> bool:
+    """True if ``exc`` carries the TS SDK's HTTP session-gate rejection (see ``_TS_SESSION_GATE_MESSAGES``).
+    Only meaningful for an HTTP transport; the caller checks that."""
+    for current in _iter_exception_nodes(exc):
+        error = getattr(current, "error", None)
+        if (getattr(error, "code", None) == _TS_SESSION_GATE_CODE
+                and str(getattr(error, "message", "")).strip().lower() in _TS_SESSION_GATE_MESSAGES):
+            return True
+    return False
 
 
 LivenessKind = _Literal["static", "server_json", "interactive_session"]

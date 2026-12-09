@@ -40,6 +40,7 @@ def pooled_home(tmp_path, monkeypatch):
     home = tmp_path / "hermes-home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
     # Only the pooled credential under test may authenticate anything.
     (home / "config.yaml").write_text(
         "model:\n  provider: nous\n  default: test-model\nauth:\n  adopt_external_logins: false\n")
@@ -54,8 +55,8 @@ def pooled_home(tmp_path, monkeypatch):
     return write
 
 
-# anthropic reaches the picker through the overlay section, gemini through the models.dev one.
-@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+# anthropic reaches the picker through the overlay section, xai through the canonical / models.dev section.
+@pytest.mark.parametrize("provider", ["anthropic", "xai"])
 @pytest.mark.parametrize("cooldown", ["exhausted", "model_cooldown"])
 @pytest.mark.parametrize("explicit_only", [True, False])
 def test_rate_limited_pool_keeps_its_provider_row(pooled_home, provider, cooldown, explicit_only):
@@ -68,7 +69,7 @@ def test_rate_limited_pool_keeps_its_provider_row(pooled_home, provider, cooldow
     assert row["models"], "the kept row must still offer the provider's models"
 
 
-@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+@pytest.mark.parametrize("provider", ["anthropic", "xai"])
 def test_kept_row_says_which_limit_and_when_it_resets(pooled_home, provider):
     """The row names the limit's scope and the pool's own reset time, and a healthy pool says nothing."""
     ctx = load_picker_context()

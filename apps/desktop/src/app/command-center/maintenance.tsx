@@ -34,6 +34,17 @@ import { MemoryLayersSummary } from '../settings/memory/memory-layers'
 const ACTION_POLL_MS = 1200
 const ACTION_POLL_LIMIT = 240 // ~5 minutes of polling before giving up.
 
+type CuratorStateKey = 'active' | 'disabled' | 'paused'
+
+const CURATOR_BADGE: Record<CuratorStateKey, { className: string; variant: 'muted' | 'success' | 'warn' }> = {
+  active: { className: 'bg-ds-success/15 text-ds-success', variant: 'success' },
+  disabled: { className: 'bg-(--ui-bg-quinary) text-(--ui-text-tertiary)', variant: 'muted' },
+  paused: { className: 'bg-ds-warning/15 text-ds-warning', variant: 'warn' }
+}
+
+const curatorStateKey = (curator: CuratorStatusResponse): CuratorStateKey =>
+  !curator.enabled ? 'disabled' : curator.paused ? 'paused' : 'active'
+
 function formatBytes(size: number): string {
   if (size <= 0) {
     return ''
@@ -306,14 +317,11 @@ export function MaintenancePanel() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-[length:var(--conversation-text-font-size)] font-medium">{mm.curator}</span>
+                {/* The variant carries the state into the redesign, which paints badges by variant; the
+                    classes keep classic's own tints (the dark: pins hold its dark ink as it was). */}
                 <Badge
-                  className={cn(
-                    !curator.enabled
-                      ? 'bg-(--ui-bg-quinary) text-(--ui-text-tertiary)'
-                      : curator.paused
-                        ? 'bg-amber-500/15 text-amber-400'
-                        : 'bg-emerald-500/15 text-emerald-400'
-                  )}
+                  className={cn(CURATOR_BADGE[curatorStateKey(curator)].className)}
+                  variant={CURATOR_BADGE[curatorStateKey(curator)].variant}
                 >
                   {!curator.enabled ? mm.curatorDisabled : curator.paused ? mm.curatorPaused : mm.curatorActive}
                 </Badge>

@@ -102,6 +102,88 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
     expect(container.textContent).not.toContain('└─')
   })
 
+  it('marks each nested branch with one decorative corner arrow while parents and normal chats stay unmarked (HADESK-585)', () => {
+    const parent = makeChat('parent', { last_active: 300, title: 'Plan a long weekend in Lisbon' })
+    const branch1 = makeBranch('b1', 'parent', { last_active: 290, title: 'Make day 2 a beach day' })
+    const branch2 = makeBranch('b2', 'parent', { last_active: 280, title: 'Add a day trip to Sintra' })
+    const normal = makeChat('normal', { last_active: 200, title: 'Unrelated chat' })
+
+    const { container } = renderList([parent, branch1, branch2, normal])
+
+    const branchRows = container.querySelectorAll('[data-branch-row="true"]')
+
+    expect(branchRows).toHaveLength(2)
+
+    for (const row of branchRows) {
+      const slots = row.querySelectorAll('[data-slot="branch-arrow"]')
+
+      expect(slots).toHaveLength(1)
+      expect(slots[0].getAttribute('aria-hidden')).toBe('true')
+      expect(slots[0].querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    }
+
+    // The parent row and an ordinary top-level chat carry no marker.
+    for (const name of ['Plan a long weekend in Lisbon', 'Unrelated chat']) {
+      const button = screen.getByRole('button', { name })
+
+      expect(button.querySelector('[data-slot="branch-arrow"]')).toBeNull()
+    }
+
+    // Each branch is announced as a branch of its parent.
+    expect(
+      screen.getByRole('button', { name: 'Make day 2 a beach day, branch of Plan a long weekend in Lisbon' })
+    ).toBeTruthy()
+  })
+
+  it('keeps the marker and its branch announcement on a selected branch with a long truncating title', () => {
+    const parentTitle = 'Plan a long weekend in Lisbon'
+    const longTitle = 'Make day 2 a beach day with a long enough title that it must ellipsize'
+    const parent = makeChat('parent', { last_active: 300, title: parentTitle })
+    const branch = makeBranch('b1', 'parent', { last_active: 290, title: longTitle })
+
+    const { container } = renderList([parent, branch], { activeSessionId: 'b1' })
+    const branchRow = container.querySelector('[data-branch-row="true"]')!
+    const arrow = branchRow.querySelector('[data-slot="branch-arrow"]')
+
+    expect(arrow).toBeTruthy()
+    expect(arrow?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(branchRow.querySelector('.portal-session-row')?.getAttribute('aria-current')).toBe('page')
+
+    const button = screen.getByRole('button', { name: `${longTitle}, branch of ${parentTitle}` })
+
+    expect(button.querySelector('[data-slot="session-title"]')?.textContent).toBe(longTitle)
+  })
+
+  it('gives "N more branches" no arrow but the same leading slot as the branch titles', () => {
+    const parent = makeChat('parent', { last_active: 300, title: 'API rewrite' })
+    const branches = ['Branch 1', 'Branch 2', 'Branch 3', 'Branch 4', 'Branch 5'].map((title, i) =>
+      makeBranch(`b${i + 1}`, 'parent', { last_active: 290 - i, title })
+    )
+
+    const { container } = renderList([parent, ...branches])
+
+    expect(container.querySelectorAll('[data-branch-row="true"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-slot="branch-arrow"]')).toHaveLength(2)
+
+    const moreBtn = screen.getByRole('button', { name: '3 more branches' })
+
+    expect(moreBtn.querySelector('svg')).toBeNull()
+    expect(moreBtn.querySelector('[data-slot="branch-arrow"]')).toBeNull()
+
+    const spacer = moreBtn.querySelector('[data-slot="branch-more-spacer"]')
+
+    expect(spacer).toBeTruthy()
+    expect(spacer).toBe(moreBtn.firstElementChild)
+    expect(spacer?.getAttribute('aria-hidden')).toBe('true')
+
+    // Expanding shows all five branches, each with its arrow, and retires the overflow row.
+    fireEvent.click(moreBtn)
+
+    expect(container.querySelectorAll('[data-branch-row="true"]')).toHaveLength(5)
+    expect(container.querySelectorAll('[data-slot="branch-arrow"]')).toHaveLength(5)
+    expect(screen.queryByRole('button', { name: /more branch/i })).toBeNull()
+  })
+
   it('shows 2 of 5 branches initially, expands remaining 3 in place, and always keeps an active branch visible', () => {
     const parent = makeChat('parent', { last_active: 300, title: 'API rewrite' })
     const branches = ['Branch 1', 'Branch 2', 'Branch 3', 'Branch 4', 'Branch 5'].map((title, i) =>
@@ -140,7 +222,7 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
     )
 
     expect(container.querySelectorAll('[data-branch-row="true"]')).toHaveLength(3)
-    expect(screen.getByRole('button', { name: 'Branch 4' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Branch 4, branch of API rewrite' })).toBeTruthy()
     const updatedMoreBtn = screen.getByRole('button', { name: '2 more branches' })
 
     // Activating the overflow button expands all 5 branches in place.
@@ -152,7 +234,12 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
   it('never renders or nests delegated subagent chats as user branches', () => {
     const parent = makeChat('parent', { last_active: 200, title: 'Main task' })
     const userBranch = makeBranch('b1', 'parent', { last_active: 190, title: 'Alternative approach' })
-    const subagent = makeChat('sub1', { last_active: 195, parent_session_id: 'parent', source: 'subagent', title: 'Subagent: grep' })
+    const subagent = makeChat('sub1', {
+      last_active: 195,
+      parent_session_id: 'parent',
+      source: 'subagent',
+      title: 'Subagent: grep'
+    })
     const internalChild = makeChat('sub2', {
       is_internal_child: true,
       last_active: 192,
@@ -163,7 +250,7 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
     const { container } = renderList([parent, userBranch, subagent, internalChild])
 
     expect(container.querySelectorAll('[data-branch-row="true"]')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Alternative approach' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Alternative approach, branch of Main task' })).toBeTruthy()
     expect(screen.queryByText(/Subagent:/)).toBeNull()
   })
 
@@ -185,8 +272,8 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
 
     renderList([parent, derived, renamed])
 
-    expect(screen.getByRole('button', { name: 'Switch login to passkeys' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'OAuth spike' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Switch login to passkeys, branch of Auth flow' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'OAuth spike, branch of Auth flow' })).toBeTruthy()
   })
 
   it('shows parent context above a branch that matched sidebar search', () => {
@@ -203,7 +290,11 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
     expect(cluster).toBeTruthy()
     expect(cluster.querySelector('[data-search-context-parent="true"]')).toBeTruthy()
     expect(within(cluster as HTMLElement).getByRole('button', { name: 'Database architecture' })).toBeTruthy()
-    expect(within(cluster as HTMLElement).getByRole('button', { name: 'Compare DuckDB vs SQLite' })).toBeTruthy()
+    expect(
+      within(cluster as HTMLElement).getByRole('button', {
+        name: 'Compare DuckDB vs SQLite, branch of Database architecture'
+      })
+    ).toBeTruthy()
   })
 
   it('traverses parent -> visible branches -> overflow row -> next top-level chat via Arrow keys', () => {
@@ -216,8 +307,8 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
     renderList([parent, ...branches, nextChat])
 
     const parentBtn = screen.getByRole('button', { name: 'Parent chat' })
-    const branchABtn = screen.getByRole('button', { name: 'Branch A' })
-    const branchBBtn = screen.getByRole('button', { name: 'Branch B' })
+    const branchABtn = screen.getByRole('button', { name: 'Branch A, branch of Parent chat' })
+    const branchBBtn = screen.getByRole('button', { name: 'Branch B, branch of Parent chat' })
     const moreBtn = screen.getByRole('button', { name: '2 more branches' })
     const nextBtn = screen.getByRole('button', { name: 'Next top-level chat' })
 
@@ -241,7 +332,6 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
     fireEvent.keyDown(nextBtn, { key: 'ArrowUp' })
     expect(doc.activeElement).toBe(moreBtn)
   })
-
 
   it('defines exact Figma 3159:10891 / 3159:10935 pure-indentation pill tokens and CSS rules', () => {
     const tokensCss = readFileSync(resolve(__dirname, '../../../redesign/tokens/sidebar.css'), 'utf8')

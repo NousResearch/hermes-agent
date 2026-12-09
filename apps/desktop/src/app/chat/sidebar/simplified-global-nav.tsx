@@ -17,13 +17,6 @@ import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger
-} from '@/components/ui/context-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
@@ -53,8 +46,8 @@ import {
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
+import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
-import { openRouteTile } from '@/store/route-tiles'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -83,7 +76,7 @@ import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
-import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
+import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 
@@ -143,9 +136,9 @@ interface RailButtonProps {
   collapsed: boolean
   /** Something here needs the user (Routines: a failed or overdue routine), as a dot or count. */
   alert?: string
-  count?: number
+  unreadCount?: number
   label: string
-  metric: IaAction
+  metric?: IaAction
   onNavigate: () => void
   panel: null | PanelToggle
   /** Where the splash points; unset falls back to `area`, null keeps this button off the map. */
@@ -161,15 +154,20 @@ function RailButton({
   area,
   children,
   collapsed,
-  count,
+  unreadCount = 0,
   label,
   metric,
   onNavigate,
   panel,
   spot
 }: RailButtonProps) {
+  const { t } = useI18n()
+  const description = unreadCount > 0 ? t.inbox.unreadCount(unreadCount) : alert
+  const tipLabel = description ? `${label} · ${description}` : label
   const handleClick = () => {
-    recordIaAction(metric)
+    if (metric) {
+      recordIaAction(metric)
+    }
 
     if (panel) {
       panel.toggle()
@@ -185,12 +183,16 @@ function RailButton({
   const row = (
     <button
       aria-current={active ? 'page' : undefined}
-      aria-description={alert}
+      aria-description={description}
       aria-expanded={panel ? panel.shown : undefined}
       aria-label={label}
       className="portal-nav-row"
+      // Rail destinations have no right-click menu: skip the app-wide fallback
+      // menu, and keep the browser's own menu off in the Webapp too.
+      data-context-menu-skip=""
       data-nav-spot={spot === null ? undefined : (spot ?? area)}
       onClick={handleClick}
+      onContextMenu={event => event.preventDefault()}
       onFocus={() => preloadRailPage(area)}
       onPointerEnter={() => preloadRailPage(area)}
       type="button"
@@ -198,20 +200,21 @@ function RailButton({
       <span aria-hidden className="portal-nav-row-icon">
         {children}
         {alert && <span aria-hidden className="portal-nav-row-dot" data-slot="rail-alert" />}
+        {unreadCount > 0 && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
       </span>
       <span className="portal-nav-row-label">{label}</span>
-      {typeof count === 'number' && count > 0 ? (
+      {unreadCount > 0 && (
         <span aria-hidden className="portal-nav-row-count">
-          {count}
+          {unreadCount}
         </span>
-      ) : null}
+      )}
     </button>
   )
 
   return (
     <Tip
       disabled={!collapsed}
-      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
+      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : tipLabel}
       placement="left-rail"
     >
       {row}
@@ -267,42 +270,6 @@ function GlobalNavWingBadge({
         {glyph}
       </button>
     </Tip>
-  )
-}
-
-interface RailSplitMenuProps {
-  children: ReactNode
-  label: string
-  openInSplitLabel: string
-  splitRoute: string
-  settingsAction?: { label: string; onSelect: () => void }
-}
-
-/** Right-click menu on route-backed rail buttons: opens any page in a split tile (Classic parity),
- *  and retains a plugin page's own Settings shortcut when present. */
-function RailSplitMenu({ children, label, openInSplitLabel, settingsAction, splitRoute }: RailSplitMenuProps) {
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <span className="contents">{children}</span>
-      </ContextMenuTrigger>
-      <ContextMenuContent aria-label={label}>
-        {settingsAction ? (
-          <>
-            <ContextMenuItem onSelect={settingsAction.onSelect}>
-              <Codicon name="settings-gear" />
-              {settingsAction.label}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        ) : null}
-        <SplitSubmenu
-          kit={CONTEXT_SPLIT_KIT}
-          label={openInSplitLabel}
-          onSplit={dir => openRouteTile(splitRoute, dir)}
-        />
-      </ContextMenuContent>
-    </ContextMenu>
   )
 }
 
@@ -910,6 +877,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
+  const inboxAvailable = useStore($inboxAvailable)
+  const inboxUnreadCount = useStore($inboxUnreadCount)
   const routinesAlert = useRoutinesAlert()
   useIaNavigationMetrics(view)
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
@@ -1005,6 +974,14 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     ...applySidebarNavPrefs(
       [
         ...movable.map(coreItem),
+        {
+          ...INBOX_NAV_ITEM,
+          label: t.sidebar.nav.inbox,
+          area: 'inbox',
+          active: view === 'inbox',
+          metric: undefined,
+          spot: undefined
+        },
         ...pluginPages.map(page => ({
           ...page,
           area: 'plugin' as const,
@@ -1013,7 +990,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           // A plugin page owns its route's subtree (`/board/settings` is still the board).
           active: !focusedSessionIsTile && (pathname === page.route || pathname.startsWith(`${page.route}/`))
         }))
-      ],
+      ].filter(inboxNavShown(inboxAvailable)),
       navPrefs
     )
   ]
@@ -1027,51 +1004,26 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const primaryItems = items.slice(0, pluginSplit)
   const pluginItems = items.slice(pluginSplit)
 
-  const renderRailItem = (item: (typeof items)[number]) => {
-    const button = (
-      <RailButton
-        active={item.active}
-        alert={item.area === 'cron' ? routinesAlert : undefined}
-        area={item.area}
-        collapsed={collapsed}
-        key={item.id}
-        label={item.label}
-        metric={item.metric}
-        onNavigate={() => {
-          RAIL_LANDINGS[item.area]?.()
-          onNavigate(item)
-        }}
-        panel={panelFor(item.area, item.active)}
-        spot={item.spot}
-      >
-        <item.icon />
-      </RailButton>
-    )
-
-    if (item.area === 'chat') {
-      return button
-    }
-    const settingsRoute = 'settingsRoute' in item ? item.settingsRoute : undefined
-
-    return (
-      <RailSplitMenu
-        key={item.id}
-        label={item.label}
-        openInSplitLabel={t.sidebar.row.openInSplit}
-        settingsAction={
-          settingsRoute
-            ? {
-                label: t.skills.plugins.settingsToggle(item.label),
-                onSelect: () => onNavigate({ ...item, route: settingsRoute })
-              }
-            : undefined
-        }
-        splitRoute={item.route}
-      >
-        {button}
-      </RailSplitMenu>
-    )
-  }
+  const renderRailItem = (item: (typeof items)[number]) => (
+    <RailButton
+      active={item.active}
+      alert={item.area === 'cron' ? routinesAlert : undefined}
+      area={item.area}
+      collapsed={collapsed}
+      key={item.id}
+      label={item.label}
+      metric={item.metric}
+      onNavigate={() => {
+        RAIL_LANDINGS[item.area]?.()
+        onNavigate(item)
+      }}
+      panel={panelFor(item.area, item.active)}
+      spot={item.spot}
+      unreadCount={item.area === 'inbox' ? inboxUnreadCount : undefined}
+    >
+      <item.icon />
+    </RailButton>
+  )
 
   return (
     <nav

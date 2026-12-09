@@ -148,7 +148,9 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
   }
 
   const current = $fleetRoster.get()
-  const incomplete = current?.sources.some(source => !source.reachable && source.error !== 'connect-on-demand')
+  const incomplete = current?.sources.some(
+    source => !source.reachable && source.error !== 'connect-on-demand' && !source.needsSignIn
+  )
   const staleMs = incomplete ? FLEET_ROSTER_RETRY_MS : FLEET_ROSTER_STALE_MS
 
   if (!options.force && current && Date.now() - fetchedAt < staleMs) {

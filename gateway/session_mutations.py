@@ -11,6 +11,7 @@ from functools import partial
 
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
+from gateway.user_device_bridge import release_session_devices
 from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -402,10 +403,9 @@ def _project_committed(authority, ref, operation, result):
         # per-session counters match cold recovery in this process too.
         from gateway.session import SessionEntry
         store = authority.runner.session_store
-        with store._lock:
-            entry = SessionEntry.from_dict(authority_persistence(authority).bindings.receipt(ref.session_id).entry)
-            entry.origin = authority.sessions[ref.session_id].source
-            store._entries[entry.session_key] = entry
+        entry = SessionEntry.from_dict(authority_persistence(authority).bindings.receipt(ref.session_id).entry)
+        entry.origin = authority.sessions[ref.session_id].source
+        store.publish_external_route(entry)
     if operation == 'delete':
         # Repeat local retirement on an exact retry too: publication may have
         # failed after the transaction committed. Never repeat the event.
@@ -483,5 +483,6 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
     release_editor_mcp(authority, session_ids)
     from gateway.session_worker_construct import release_session_prefill
     release_session_prefill(authority, session_ids)
+    release_session_devices(authority, session_ids)
     if fence_error is not None and require_fence:
         raise AuthorityRefusal('storage_unavailable') from fence_error

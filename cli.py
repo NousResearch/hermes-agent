@@ -847,6 +847,13 @@ class _SeededQueryMessage:
         return self.text
 
 
+class _LeftoverSteerMessage(_SeededQueryMessage):
+    """A /steer the turn finished before absorbing, sent as the next turn as LITERAL text: a leading
+    ``/`` or ``!`` is still the user's words, never a command, and a bare number never picks a /resume entry."""
+
+    __slots__ = ()
+
+
 def _should_seed_interactive(query, image, quiet: bool, oneshot: bool) -> bool:
     """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits).
     A ``-q`` a Hermes turn ran stays single-query even under a pty: its turn is that turn's request."""
@@ -1633,9 +1640,17 @@ def _run_legacy_gateway():
     with suppress(Exception):
         from hermes_startup_watchdog import arm_startup_watchdog
         arm_startup_watchdog()
-    from gateway.run import start_gateway
+    from gateway.run import _exit_after_graceful_shutdown, start_gateway
+    from gateway.run_exit_backstop import exit_after_teardown
     print(_t("cli.gateway.starting"))
-    asyncio.run(start_gateway())
+    try:
+        success = asyncio.run(exit_after_teardown(start_gateway))
+        exit_code = 0 if success else 1
+    except SystemExit as exc:
+        exit_code = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
+    except KeyboardInterrupt:
+        exit_code = 0
+    _exit_after_graceful_shutdown(exit_code)
 
 
 def _start_worktree_setup(list_tools, list_toolsets, worktree, w):

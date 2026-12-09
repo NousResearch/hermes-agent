@@ -51,8 +51,10 @@
   --portal-type-ui-size: 0.875rem;
   /* Timestamps, row meta, the composer's model row (906:19738). */
   --portal-type-meta-size: 0.75rem;
-  /* Nav counts, tags, keycaps, the "You" label (1036:7434). */
+  /* Nav counts, tags, the "You" label (1036:7434). */
   --portal-type-micro-size: 0.75rem;
+  /* Keycaps (1038:7401): one step under micro, so ⌘ N sits inside its 20px cap. */
+  --portal-type-keycap-size: 0.6875rem;
   /* The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the
      queued line and the sub-row's pills ride the prototype's 13. */
   --portal-type-composer-size: 0.9375rem;

@@ -52,6 +52,23 @@ describe('desktop connection scope', () => {
     expect(desktop.getGatewayWsUrl).not.toHaveBeenCalled()
   })
 
+  // A manual Reconnect after Sign in to Nous: the descriptor is cached from an earlier connect, so
+  // the fresh ticket is the only mint, and it must carry the user's intent or main answers it with
+  // the parked refusal again.
+  it.each(authModes)("the user's reconnect carries wake to the fresh-ticket mint (%s)", async authMode => {
+    const desktop = fakeDesktop()
+
+    await resolveDesktopGatewayWsUrl(desktop, registeredConnection(authMode), { wake: true })
+    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith({
+      connectionId: 'remote-device',
+      profile: 'remote-profile',
+      wake: true
+    })
+
+    await resolveDesktopGatewayWsUrl(desktop, aliasConnection(authMode), { wake: true })
+    expect(desktop.getGatewayWsUrl).toHaveBeenCalledWith('client-alias', { wake: true })
+  })
+
   it('a registry-scoped flag without a connectionId still takes the legacy mint', async () => {
     const desktop = fakeDesktop()
     const scopedWithoutId = { ...registeredConnection('token'), connectionId: undefined } as HermesConnection

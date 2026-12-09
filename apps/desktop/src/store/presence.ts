@@ -20,7 +20,13 @@ import type { PresenceSnapshot } from '../../electron/presence'
 
 import { $browserNotificationPermission } from './browser-notification-permission'
 import { $gateway } from './gateway'
-import { $nativeNotifyPrefs, readHostNotifySupport, turnDoneNotificationWouldFire } from './native-notifications'
+import {
+  $nativeNotifyPrefs,
+  noteDesktopChatSession,
+  readHostNotifySupport,
+  turnDoneHostCanAlert,
+  turnDoneNotificationWouldFire
+} from './native-notifications'
 import { mainChatShowing, mainChatShowingStores, presenceView } from './presence-view'
 import { $activeSessionId, $gatewayState, $selectedStoredSessionId } from './session'
 import { $sessionStates } from './session-states'
@@ -77,6 +83,10 @@ export function presenceEvidence(inputs: PresenceInputs): PresenceEvidence {
 
 export interface PresenceChannel {
   readonly clientActivity: boolean
+  /** The backend keeps a connection-level record, so `sessions: []` with `can_alert: true` claims the
+   *  user is at this computer. Absent or false on a session-only backend, which reads that frame as a
+   *  withdrawal that erases input it saw, so no connection-level claim goes there. */
+  readonly clientActivityConnection?: boolean
   /** `'open'` only once the connection is negotiated; a report never waits for it. */
   readonly connectionState: string
   request<T>(method: string, params: Record<string, unknown>): Promise<T>
@@ -84,10 +94,10 @@ export interface PresenceChannel {
 
 /** What this window presents, with the connection a submit for it would use (`presence-view.ts`). */
 export type PresenceView =
-  /** Nothing in view; `channel` is the window's own connection, for the readout only. */
+  /** Nothing in view; `channel` is the window's primary connection. */
   | { kind: 'none'; channel: PresenceChannel | null }
-  /** In view, but the backend could not tell it from another session on the same socket. */
-  | { kind: 'unroutable' }
+  /** In view, but the backend could not tell it from another session on the same socket; `channel` is the shared primary socket when known, and `sessionId` is preserved only for local interactive chat tracking. */
+  | { kind: 'unroutable'; channel?: PresenceChannel | null; sessionId?: string }
   /** `channel` is null while the owning connection is not open. */
   | { kind: 'session'; channel: PresenceChannel | null; sessionId: string }
 
@@ -98,12 +108,14 @@ export interface PresenceSystemSource {
 
 export interface PresenceReporterDeps {
   view: () => PresenceView
-  /** This client can get the user's attention for the session in view itself. */
-  canAlert: (sessionId: string) => boolean
+  /** This client can get the user's attention (for `sessionId`, or at the computer when `null`). */
+  canAlert: (sessionId: null | string) => boolean
   visible: () => boolean
   focused: () => boolean
   /** Where page input is listened for (the document). */
   inputTarget: EventTarget
+  /** Primary gateway connection for PC-wide away notifications when viewing another backend. */
+  primaryChannel?: () => PresenceChannel | null
   system?: PresenceSystemSource
   /** Monotonic milliseconds: a wall-clock change must not make old input look fresh. */
   now?: () => number
@@ -126,8 +138,10 @@ export interface PresenceReporter {
   stop: () => void
 }
 
-/** What the reporter last told one connection: a claim for `sessionId`, or nothing (null). */
+/** What the reporter last told one connection: an active claim (per-session or connection-level),
+ *  or a withdrawal (`active: false`). */
 interface Statement {
+  active: boolean
   at: number
   canAlert: boolean
   sessionId: null | string
@@ -216,21 +230,27 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     send(
       channel,
       {
-        ...(away && { away: true }),
+        ...(away ? { away: true } : { can_alert: false }),
         basis: current.basis,
         idle_seconds: current.idleSeconds ?? PRESENCE_ACTIVE_SECONDS,
         sessions: []
       },
-      { at: now(), canAlert: false, sessionId: null }
+      { active: false, at: now(), canAlert: false, sessionId: null }
     )
 
-  // Away once per episode on every connection that holds a statement or owns the session in view
-  // (server-seen input, a submit, may be there even before any report of ours).
+  // Away once per episode on every connection that holds a statement, owns the view, or is the
+  // window's primary connection (server-seen input, a submit, may be there before any report).
   const reportAway = (view: PresenceView, current: PresenceEvidence) => {
     const targets = new Set(told.keys())
 
-    if (view.kind !== 'unroutable' && view.channel) {
+    if (view.channel) {
       targets.add(view.channel)
+    }
+
+    const primary = deps.primaryChannel?.()
+
+    if (primary) {
+      targets.add(primary)
     }
 
     for (const channel of targets) {
@@ -241,22 +261,28 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
   }
 
-  const claim = (channel: PresenceChannel, sessionId: string, current: PresenceEvidence, wasActive: boolean) => {
+  const claim = (channel: PresenceChannel, sessionId: null | string, current: PresenceEvidence, wasActive: boolean) => {
     const last = told.get(channel)
     const canAlert = deps.canAlert(sessionId)
 
     if (current.active && current.idleSeconds !== null) {
       const due =
         !wasActive ||
-        last?.sessionId !== sessionId ||
+        !last?.active ||
+        last.sessionId !== sessionId ||
         last.canAlert !== canAlert ||
         now() - last.at >= PRESENCE_REPORT_MS
 
       if (due) {
         send(
           channel,
-          { basis: current.basis, can_alert: canAlert, idle_seconds: current.idleSeconds, sessions: [sessionId] },
-          { at: now(), canAlert, sessionId }
+          {
+            basis: current.basis,
+            can_alert: canAlert,
+            idle_seconds: current.idleSeconds,
+            sessions: sessionId ? [sessionId] : []
+          },
+          { active: true, at: now(), canAlert, sessionId }
         )
       }
 
@@ -264,7 +290,7 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
 
     // Stale evidence: nothing new to claim, but a claim that stopped being true is withdrawn.
-    if (last?.sessionId && (last.sessionId !== sessionId || (last.canAlert && !canAlert))) {
+    if (last?.active && (last.sessionId !== sessionId || (last.canAlert && !canAlert))) {
       withdraw(channel, current)
     }
   }
@@ -287,16 +313,21 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
 
     awayTold.clear()
-    const target = view.kind === 'session' && usable(view.channel) ? view.channel : null
+    // A connection-level claim (no session in view) goes only to a backend that keeps one; a
+    // session-only backend gets what it always got: the previous claim withdrawn once, then nothing.
+    const target =
+      usable(view.channel) && (view.kind === 'session' || view.channel.clientActivityConnection === true)
+        ? view.channel
+        : null
 
     for (const [channel, statement] of told) {
-      if (channel !== target && statement.sessionId !== null) {
+      if (channel !== target && statement.active) {
         withdraw(channel, current)
       }
     }
 
-    if (target && view.kind === 'session') {
-      claim(target, view.sessionId, current, wasActive)
+    if (target) {
+      claim(target, view.kind === 'session' ? view.sessionId : null, current, wasActive)
     }
   }
 
@@ -425,14 +456,28 @@ export function refreshWindowPresence(): void {
 /** Start this window's reporter; called once by the hook that owns the gateway connection. */
 export function startPresenceReporter(): () => void {
   const reporter = createPresenceReporter({
-    // The user sees the reply on screen, or this client would hand its own notification to a host
-    // that can show it.
-    canAlert: sessionId =>
-      (documentVisible() && documentFocused() && mainChatShowing()) || turnDoneNotificationWouldFire(sessionId),
+    // The user sees the reply on screen (or is actively in Hermes Desktop), or this client would
+    // hand its own OS notification to a host that can show it.
+    canAlert: sessionId => {
+      if (sessionId !== null) {
+        return (documentVisible() && documentFocused() && mainChatShowing()) || turnDoneNotificationWouldFire(sessionId)
+      }
+
+      return (documentVisible() && documentFocused()) || turnDoneHostCanAlert()
+    },
     focused: documentFocused,
     inputTarget: document,
+    primaryChannel: () => $gateway.get(),
     system: window.hermesDesktop?.presence,
-    view: presenceView,
+    view: () => {
+      const current = presenceView()
+
+      if (current.kind === 'session' || (current.kind === 'unroutable' && current.sessionId)) {
+        noteDesktopChatSession(current.sessionId)
+      }
+
+      return current
+    },
     visible: documentVisible
   })
 

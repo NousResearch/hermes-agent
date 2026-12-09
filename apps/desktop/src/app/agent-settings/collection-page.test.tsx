@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
@@ -16,6 +16,7 @@ import {
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
 import { bulkDelta, type CollectionItem, MemoryCollection, PluginsCollection, SwitchCollection } from './collection-page'
+import { AgentSettingsEditor } from './settings-editor'
 
 const { request } = vi.hoisted(() => ({
   request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
@@ -153,6 +154,49 @@ describe('collection page states', () => {
     expect(onToggleAll).toHaveBeenCalledWith(false)
   })
 
+  it('gives a needs-setup row its reason under the name and Set up in place of the switch, no badge', () => {
+    const onSetup = vi.fn()
+    const view = render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed={false}
+        items={[
+          { enabled: true, id: 'a', name: 'A' },
+          {
+            description: 'Read and send mail',
+            enabled: true,
+            id: 'google',
+            name: 'google-workspace',
+            needsSetup: 'Needs a Google sign-in'
+          }
+        ]}
+        loading={false}
+        onRetry={() => {}}
+        onSetup={onSetup}
+        onToggle={async () => {}}
+        onToggleAll={async () => {}}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    const row = screen.getByText('google-workspace').closest('.agent-collection-row') as HTMLElement
+    const reason = row.querySelector('.agent-collection-row-reason')
+
+    expect(reason?.textContent).toBe('Needs a Google sign-in')
+    expect(reason?.previousElementSibling?.textContent).toBe('google-workspace')
+    expect(row.querySelector('[data-slot="status-label"], .status-label')).toBeNull()
+    expect(row.querySelector('[role="switch"]')).toBeNull()
+    expect(row.querySelector('a')).toBeNull()
+
+    const setUp = screen.getByRole('button', { name: 'Set up' })
+
+    expect(setUp.getAttribute('aria-describedby')).toBe(reason?.id)
+    fireEvent.click(setUp)
+    expect(onSetup).toHaveBeenCalledWith(expect.objectContaining({ id: 'google' }))
+    // The row that is set up keeps its switch.
+    expect(view.container.querySelectorAll('[role="switch"]')).toHaveLength(1)
+  })
+
   it('retries the failed memory write from the banner', async () => {
     saveFields.mockRejectedValueOnce(new Error('gateway down'))
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -181,7 +225,17 @@ describe('PluginsCollection', () => {
       </MemoryRouter>
     )
 
-  it('lists bundled and user-installed desktop plugins under Runs in the app', () => {
+  /** Open a plugin row's trailing ⋯ menu and return its destructive Uninstall item. */
+  const openRowMenu = async (name: string) => {
+    const trigger = screen.getAllByRole('button', { name: `Show more: ${name}` }).at(-1)!
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    return screen.findByRole('menuitem', { name: 'Uninstall' })
+  }
+
+  it('lists bundled and user-installed desktop plugins under Runs in the app', async () => {
     $agentPlugins.set([
       { description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }
     ])
@@ -203,9 +257,12 @@ describe('PluginsCollection', () => {
     expect(screen.getByRole('switch', { name: 'Kanban: On' })).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Bot Mode: Off' })).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Accent Picker: On' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Uninstall: Accent Picker' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Uninstall: Kanban' })).toBeNull()
+    // Removal is behind the row's ⋯ menu, never a naked button beside the switch.
+    expect(screen.queryByRole('button', { name: 'Uninstall: Accent Picker' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show more: Accent Picker' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show more: Kanban' })).toBeNull()
     expect(screen.getByRole('switch', { name: 'Langfuse: On' })).toBeTruthy()
+    expect(await openRowMenu('Accent Picker')).toBeTruthy()
   })
 
   it('toggles kanban for the app and its toolset on this agent’s backend', async () => {
@@ -233,7 +290,8 @@ describe('PluginsCollection', () => {
     })
 
     renderPlugins()
-    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Accent Picker' }))
+
+    fireEvent.click(await openRowMenu('Accent Picker'))
 
     await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
     expect(uninstallDiskPlugin).not.toHaveBeenCalled()
@@ -263,12 +321,12 @@ describe('PluginsCollection', () => {
     )
 
     renderPlugins()
-    expect(screen.queryByRole('button', { name: 'Uninstall: Memory' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show more: Memory' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
     await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
+    fireEvent.click(await openRowMenu('Langfuse'))
     await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
     expect(manageCall('remove')).toBeUndefined()
 
@@ -297,10 +355,51 @@ describe('PluginsCollection', () => {
   })
 
   async function uninstall(name: string) {
-    fireEvent.click(screen.getAllByRole('button', { name: `Uninstall: ${name}` }).at(-1)!)
+    fireEvent.click(await openRowMenu(name))
     await waitFor(() => expect($confirmRequest.get()?.title).toContain(name))
     settleConfirm(true)
   }
+
+  it('offers Update for a catalog install pinned at its SHA, plus Uninstall for agent and desktop plugins', async () => {
+    // A catalog install records `pinned: true` at the reviewed SHA, so `pinned_sha` is set on every
+    // catalog install. `update_available` alone decides whether the row has a newer catalog pin.
+    $agentPlugins.set([
+      {
+        catalog_name: 'langfuse',
+        catalog_sha: 'b'.repeat(40),
+        catalog_tier: 'community',
+        catalog_version: '2.0.0',
+        description: '',
+        installed_sha: 'a'.repeat(40),
+        key: 'langfuse',
+        name: 'Langfuse',
+        pinned_sha: 'a'.repeat(40),
+        source: 'git',
+        status: 'enabled',
+        update_available: true,
+        version: '1.0.0'
+      }
+    ])
+    $pluginRecords.set({
+      toolbox: { id: 'toolbox', kind: 'disk', name: 'Toolbox', status: 'loaded' }
+    })
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+
+    render(
+      <MemoryRouter>
+        <PluginsCollection owner={owner} />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('button', { name: 'Show more: Langfuse' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show more: Toolbox' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Uninstall: Langfuse' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
+    await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
+  })
 
   it('uninstalls the plugin the user picked when two installs share a name, and keeps the other', async () => {
     await loadWorkbot([user('first/demo-review', 'demo-review'), user('second/demo-review', 'demo-review')])
@@ -357,5 +456,73 @@ describe('PluginsCollection', () => {
     await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledTimes(1))
     expect(manageCall('list')).toBeUndefined()
     expect($agentPlugins.get().map(row => row.key)).toEqual(['exa'])
+  })
+
+  it('opens an agent plugin settings form via ?agent=<key> without stacking CapabilitiesView above it (HADESK-622)', async () => {
+    let currentSearch = ''
+    function LocationProbe() {
+      currentSearch = useLocation().search
+
+      return null
+    }
+
+    const configurable: AgentPluginRow = {
+      description: 'Writes review summaries',
+      key: 'review-notes',
+      name: 'Review Notes',
+      settings_schema: [
+        {
+          description: '',
+          key: 'destination',
+          label: 'Destination',
+          required: false,
+          type: 'string',
+          value: '#reviews'
+        }
+      ],
+      source: 'user',
+      status: 'enabled',
+      version: '1.0.0'
+    }
+
+    await loadWorkbot([configurable])
+
+    const listView = render(
+      <MemoryRouter initialEntries={['/settings?agentProfile=workbot&connection=homelab&panel=capabilities&tab=plugins']}>
+        <LocationProbe />
+        <PluginsCollection owner={owner} />
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings: Review Notes' }))
+
+    const params = new URLSearchParams(currentSearch)
+    expect(params.get('tab')).toBe('plugins')
+    expect(params.get('agent')).toBe('review-notes')
+    expect(params.get('plugin')).toBeNull()
+    expect(params.get('agentProfile')).toBe('workbot')
+    expect(params.get('connection')).toBe('homelab')
+    listView.unmount()
+
+    // Navigating to that exact URL renders the plugin's schema form directly, with no CapabilitiesView above it.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[`/settings${currentSearch}`]}>
+          <AgentSettingsEditor
+            chrome={false}
+            onClose={vi.fn()}
+            onConfigSaved={vi.fn()}
+            onMainModelChanged={vi.fn()}
+            onProfileRenamed={vi.fn()}
+            owner={owner}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    const input = await screen.findByLabelText('Destination')
+    expect((input as HTMLInputElement).value).toBe('#reviews')
+    expect(container.querySelector('.agent-settings-capabilities')).toBeNull()
   })
 })

@@ -655,7 +655,7 @@ jobs:
         run: python -m scripts.bundles.release_artifacts publish --root verified
       - name: Publish the canary and advance its channels
         # The macOS feed merge parses YAML (hermes_yaml -> ruamel); the node toolchain has none.
-        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.channel_releases canary
+        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.channel_releases canary --verified-root verified
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Render the published canary downloads

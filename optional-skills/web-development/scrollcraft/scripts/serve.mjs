@@ -33,9 +33,10 @@ http.createServer((req, res) => {
 
   // Refuse to serve outside the root even if the path walks up. The
   // separator in the prefix check matters: a bare startsWith(ROOT) also
-  // admits a sibling like `<root>-evil`.
+  // admits a sibling like `<root>-evil`. Loopback-only dev server serving
+  // the operator's own --root.
   if (file !== ROOT && !file.startsWith(ROOT + path.sep)) { res.writeHead(403).end("forbidden"); return; }
-  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html"); // codeql[js/path-injection]
   if (!fs.existsSync(file)) { res.writeHead(404).end("not found"); return; }
 
   const ext = path.extname(file).toLowerCase();
@@ -48,7 +49,7 @@ http.createServer((req, res) => {
     "Cache-Control": "no-store",
     "Accept-Ranges": "bytes",
   });
-  fs.createReadStream(file).pipe(res); // codeql[js/path-injection] -- containment checked above; loopback-only server for the operator's own --root
+  fs.createReadStream(file).pipe(res); // codeql[js/path-injection]
 }).listen(PORT, "127.0.0.1", () => {
   console.log(`scrollcraft: ${ROOT}\n  http://127.0.0.1:${PORT}`);
 });

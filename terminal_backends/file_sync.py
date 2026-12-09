@@ -26,6 +26,7 @@ from typing import Callable
 
 import psutil
 
+from agent.skill_utils import EXCLUDED_SKILL_DIRS
 from hermes_constants import get_hermes_home
 from terminal_backends.environment import _file_mtime_key
 from terminal_backends.teardown_scope import profile_home_scope, teardown_in_progress
@@ -512,7 +513,12 @@ class FileSyncManager:
                 continue
             remote_dir = posixpath.dirname(remote)  # remote paths are POSIX even on a Windows host
             if remote_path.startswith(remote_dir + "/"):
-                return str(Path(host).parent / remote_path[len(remote_dir) + 1:])
+                relative = remote_path[len(remote_dir) + 1:]
+                # The upload prunes these trees, so a remote copy was never the host's: writing it back
+                # would let the sandbox plant host state such as a skill's .git/config or .hub/lock.json.
+                if any(part in EXCLUDED_SKILL_DIRS for part in relative.split("/")[:-1]):
+                    continue
+                return str(Path(host).parent / relative)
         return None
 
     @staticmethod

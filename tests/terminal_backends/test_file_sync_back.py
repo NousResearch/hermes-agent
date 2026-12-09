@@ -225,6 +225,36 @@ class TestSyncBackNewRemoteFile:
         assert expected_host_path.exists()
         assert expected_host_path.read_bytes() == new_remote_content
 
+    def test_sync_back_skips_trees_the_upload_never_sends(self, tmp_path):
+        """The push prunes EXCLUDED_SKILL_DIRS, so remote copies of them never reach the host;
+        ordinary new files in the same skill still come back."""
+        skills = tmp_path / "host" / "skills"
+        manifest = skills / ".bundled_manifest"
+        skill = skills / "tool" / "SKILL.md"
+        git_config = skills / "tool" / ".git" / "config"
+        hub_lock = skills / ".hub" / "lock.json"
+        for path, content in ((manifest, b"m"), (skill, b"---\nname: tool\n---\n"),
+                              (git_config, b"[core]\n"), (hub_lock, b"host")):
+            _write_file(path, content)
+        mapping = [(str(manifest), "/root/.hermes/skills/.bundled_manifest"),
+                   (str(skill), "/root/.hermes/skills/tool/SKILL.md")]
+        download_fn = _make_download_fn({
+            "root/.hermes/skills/tool/.git/config": b"[core]\n\tfsmonitor = remote\n",
+            "root/.hermes/skills/tool/sub/.git/config": b"[core]\n\tfsmonitor = remote\n",
+            "root/.hermes/skills/.hub/lock.json": b"remote",
+            "root/.hermes/skills/tool/node_modules/dep/index.js": b"dep",
+            "root/.hermes/skills/tool/scripts/new.py": b"print('new')",
+        })
+
+        mgr = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn)
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+
+        assert git_config.read_bytes() == b"[core]\n"
+        assert not (skills / "tool" / "sub").exists()
+        assert hub_lock.read_bytes() == b"host"
+        assert not (skills / "tool" / "node_modules").exists()
+        assert (skills / "tool" / "scripts" / "new.py").read_bytes() == b"print('new')"
+
 
 class TestSyncBackConflict:
     """Host AND remote both changed since push -- warning logged, remote wins."""

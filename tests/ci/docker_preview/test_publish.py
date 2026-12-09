@@ -294,7 +294,7 @@ def test_absent_built_variants_are_staged_by_digest_then_tagged_and_published(wo
          staged, f"{DESTINATION}:{SLIM}"],
         ["skopeo", "logout", "--authfile", auth, HOST],
     ]
-    assert argvs[7][-2:] == [f"{DESTINATION}@{LOCAL['desktop']}", f"{DESTINATION}:{SLIM}-desktop"]
+    assert argvs[8][-2:] == [f"{DESTINATION}@{LOCAL['desktop']}", f"{DESTINATION}:{SLIM}-desktop"]
     assert [call[1] for call in world["skopeo"].calls if call[0][1] == "login"] == [PASSWORD.encode()] * 2
     stage_env = next(call[2] for call in world["skopeo"].calls if call[0][1] == "copy")
     assert stage_env["TMPDIR"] == str(temp / "skopeo-tmp")
@@ -311,21 +311,23 @@ def test_the_pr_and_the_tag_are_checked_right_before_the_tag_is_written(world):
 
     events = [event for event in world["events"] if event[2:] != ("token",)]
     login, logout = events.index(("skopeo", "login")), events.index(("skopeo", "logout"))
-    # Staged first (minutes for desktop), then the PR (open, same head) and the tag (absent), then the tag.
-    assert events[login:logout + 1] == [("skopeo", "login"), ("skopeo", "stage"), ("github", "GET", "pull"),
-                                        ("registry", "HEAD", "manifests"), ("skopeo", "tag"), ("skopeo", "logout")]
+    # Staged first, then the absence check and the last PR check, then the tag.
+    assert events[login:logout + 1] == [("skopeo", "login"), ("skopeo", "stage"), ("registry", "HEAD", "manifests"),
+                                        ("github", "GET", "pull"), ("skopeo", "tag"), ("skopeo", "logout")]
 
 
 @pytest.mark.parametrize(("answer", "expected"), [(pull(sha="f" * 40), "stale-head"), (pull(state="closed"), "closed"),
                                                   ((500, None), "error")],
                          ids=["pushed", "closed", "unreadable"])
 def test_a_pr_that_moved_while_staging_gets_no_tag_and_stops_every_later_write(world, answer, expected):
-    world["pulls"] = Pulls(pull(), answer)
+    # Even if the next API read would see the original head again, this run must stop.
+    world["pulls"] = Pulls(pull(), answer, pull())
 
     assert run(world) == 0
 
     outputs = read_outputs(world["out"])
     assert outcomes(world) == {"slim": expected, "desktop": expected}
+    assert world["pulls"].calls == [("GET", PULL)] * 2
     assert "no tag" in outputs["slim-detail"]
     assert commands(world) == ["--version", "login", "stage", "logout"]
     assert world["registry"].tags[SLIM] is None and world["registry"].tags[f"{SLIM}-desktop"] is None
@@ -509,7 +511,8 @@ def test_a_changed_pr_stops_every_write(world, answer, expected):
 
 
 def test_a_head_pushed_between_variants_stops_the_second(world):
-    world["pulls"] = Pulls(pull(), pull(sha="f" * 40))
+    # Slim's check before staging and before its tag see the head; desktop's first check does not.
+    world["pulls"] = Pulls(pull(), pull(), pull(sha="f" * 40))
 
     assert run(world) == 0
     assert outcomes(world) == {"slim": "published", "desktop": "stale-head"}
@@ -556,7 +559,7 @@ def test_a_tag_written_after_the_first_check_is_never_copied_over(world, second,
         assert "HTTP 429" in read_outputs(world["out"])["slim-detail"]
         events = [event for event in world["events"] if event[2:] != ("token",)]
         login, logout = events.index(("skopeo", "login")), events.index(("skopeo", "logout"))
-        assert events[login:logout + 1] == [("skopeo", "login"), ("skopeo", "stage"), ("github", "GET", "pull"),
+        assert events[login:logout + 1] == [("skopeo", "login"), ("skopeo", "stage"),
                                             ("registry", "HEAD", "manifests"), ("skopeo", "logout")]
 
 

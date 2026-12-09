@@ -336,8 +336,9 @@ jobs:
           if-no-files-found: error
 
   # Validates the archives offline, then per variant: the PR still open at the same head, the
-  # tag absent (copy, then verify the digest) or already holding this exact image (existing),
-  # never overwritten. Tags and destination are re-rendered from auth/plan outputs, never read
+  # image pushed by digest with no tag, the PR and the tag absence checked again, then the tag
+  # written and its digest verified; a tag already there is never overwritten (existing:
+  # this run's digest, or this head's metadata when nothing was built; else conflict). Tags and destination are re-rendered from auth/plan outputs, never read
   # from an artifact. !cancelled(): build is skipped when both variants already exist.
   # Attempt 1 only: a re-run must not even enter the publish group, where it could replace
   # the pending publish of the PR's active run. The group is a backstop: admission already

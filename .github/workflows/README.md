@@ -385,8 +385,9 @@ ignored with a short reply linking the running one; comment again after it finis
 from others get no reply and start nothing. Re-running a run is refused and posts nothing; comment
 again. The run summary and the `preview-result` artifact carry the same refs and digests.
 
-The run builds the head it read when it started (the commit in the reply); a push after that
-stops the publish, and a new head gets new tags. This workflow never overwrites a tag it finds
+The run builds the head it read when it started (the commit in the reply); a push or a close
+after that stops the publish if seen at the final check before tagging (see L11), and a
+new head gets new tags. This workflow never overwrites a tag it finds
 (see L11 for the remaining race). A
 run that waits long (for example for a runner) keeps the PR busy until it ends: cancel a stuck run
 to free the PR.
@@ -400,7 +401,7 @@ to free the PR.
 | `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored" or "could not start" reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
 | `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
 | `build` | nothing | Runs the release pipeline's profile-export check (`scripts/ci/check_profile_archive_boundary.py` of the trusted checkout) on the PR tree, then builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
-| `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head and copies only this run's preview tag, only while it is absent (read again right before the copy; `skopeo copy --preserve-digests`, digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |
+| `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head, pushes the image by digest with no tag (`skopeo copy --preserve-digests`, digest verified), checks again that the PR is open at the same head and that the tag is absent, and only then writes this run's preview tag on that manifest (digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |
 | `report` | `contents: read` | Job summary and the `preview-result` artifact; red unless both images are published. |
 
 Security notes:
@@ -420,11 +421,10 @@ Security notes:
   least `nousresearch/hermes-agent` (including `latest`, `stable` and `vX.Y.Z`) and
   `nousresearch/hermes-sandbox` (`sandbox-image.yml`). The protections are code: only trusted
   code from `github.workflow_sha` runs in `publish`; the destination is a constant; the tag is
-  re-rendered from trusted inputs; a destination guard refuses any write that is not this run's
-  PR, head and variant; only validated archives are copied. The destination guard stops a bug
-  from writing anything but this run's preview tag; it is not a defence against a flaw in the
-  archive parsers (`validate`, `skopeo`), which read the build's untrusted output in the job
-  that holds the credential.
+  re-rendered from trusted inputs; only validated archives are copied. The destination guard
+  permits only this run's preview tag and the validated manifest digest in the preview repository.
+  It does not guard against flaws in the archive parsers (`validate`, `skopeo`), which read the
+  build's untrusted output in the job that holds the credential.
 - Any active `all-of-nous` member's `/preview` can start a job holding that credential, by
   design.
 - The App key in `trusted-automation` (`APP_PRIVATE_KEY`) carries every permission the App has,
@@ -509,15 +509,20 @@ merge:
 - L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that
   job's runtime token, which can upload artifacts to the same run. `publish` validates them before
   any credential is present. The token has no cache access (`cache-mode: none`).
-- L11: Docker Hub has no conditional push. `publish` reads the tag again right before
-  `skopeo copy`, but the copy writes the manifest only after uploading the layers (minutes for
-  desktop). A writer of the same tag inside that window would be overwritten by this run,
-  unnoticed, or overwrite it (then the HEAD after the copy serves another digest and the variant
-  ends `error`). Another run of the same PR cannot be that writer: `admit` admits one run per PR and
+- L11: Docker Hub has no conditional push. `publish` pushes the layers and the manifest by digest
+  first, with no tag (minutes for desktop), then rechecks that the tag is absent and that the PR
+  is open at the same head, and only then writes the tag. This copy reuses the staged layers.
+  GitHub's PR check and Docker Hub's tag write aren't atomic: a push or close after the final
+  PR check can still leave a tag for the old head. A writer of the same tag
+  inside that window would be overwritten by this run, unnoticed, or overwrite it (then the HEAD
+  after the copy serves another digest and the variant ends `error`). Another run of the same PR
+  cannot be that writer: `admit` admits one run per PR and
   the `publish` group `docker-preview-publish-pr-<N>` runs one `publish` of a PR at a time. A
   preview of another PR cannot: its tag holds its own PR number, and the destination guard ties
   every write to this run. The release pipeline cannot: its tag checks refuse the preview shape.
   Anyone else holding the Docker Hub token and pushing that exact tag is outside this guarantee.
+  A run stopped before the tag leaves its staged manifest in the repository with no tag, reachable
+  only by its digest; no job deletes it.
 - L12: Checking an already-published tag reads its manifest and config anonymously; those reads
   count toward Docker Hub's anonymous pull limit per runner IP, so a second `/preview` of a
   published head can end `error` instead of `existing`. It never overwrites.

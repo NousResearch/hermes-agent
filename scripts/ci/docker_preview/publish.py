@@ -16,11 +16,16 @@ Order, per variant (slim, then desktop), each ending in one outcome written to
    when its platform and all six labels are this head's (a metadata match, said so in the
    detail). Anything else is ``conflict``; a read error is ``error``. An absent tag this run did
    not build is ``missing``.
-4. An absent built variant is read once more right before the copy (after login; Docker Hub has
-   no conditional push), then copied by skopeo with ``--preserve-digests``; the digest skopeo
-   wrote and the digest the registry then serves must both equal the validated one
-   (``published``), else ``error``. The token reaches skopeo only on stdin; skopeo's auth
-   file is removed and skopeo logged out whatever happens.
+4. An absent built variant is first staged: skopeo copies the archive with ``--preserve-digests``
+   to ``…@<validated digest>``, which pushes the blobs and the manifest with no tag (minutes for
+   desktop); the digest it wrote must be the validated one. Then, immediately before the tag:
+   the tag is read once more (Docker Hub has no conditional push), then the PR is rechecked
+   (closed, a new head or an unreadable answer: no tag is written, and the outcome stops every
+   later write). Only then does a second copy, ``…@<digest>`` to ``…:<tag>``, write the tag on the staged
+   manifest (no layer is uploaded again). The digest it wrote and the digest the registry then
+   serves under the tag must both equal the validated one (``published``), else ``error``. The
+   token reaches skopeo only on stdin; skopeo's auth file is removed and skopeo logged out
+   whatever happens.
 """
 from __future__ import annotations
 
@@ -56,6 +61,7 @@ class Outcome:
     outcome: str
     digest: str = ""
     detail: str = ""
+    stops: bool = False  # the PR moved or cannot be read: no later variant may be written
 
 
 class Refused(Exception):
@@ -154,15 +160,18 @@ class Context:
     run: Commands
     transport: registry.Transport
     free_bytes: Callable[[str], int]
+    fetch: github.Fetch
 
     def child_env(self, **extra: str) -> dict[str, str]:
         return {**{key: value for key, value in self.env.items() if key not in _SECRETS}, **extra}
 
 
 def _write_refusal(inputs: Inputs, variant: str, tag: str, destination: str) -> str | None:
-    """Why writing ``destination`` is not exactly this run's ``variant`` preview, else None.
+    """Why writing ``destination`` is not exactly this run's ``variant`` preview, else None: the
+    preview tag ``tag``, or this run's validated build of ``variant`` by digest (no tag).
 
-    The Docker Hub credential can also write release tags, so nothing else may be written."""
+    The Docker Hub credential can also write release tags and other repositories, so nothing else
+    may be written."""
     if tag != inputs.tags.get(variant):
         return "not this run's tag"
     parsed = tags.parse(tag)
@@ -176,20 +185,67 @@ def _write_refusal(inputs: Inputs, variant: str, tag: str, destination: str) -> 
         return "a single-arch tag"
     if parsed.desktop != (variant == "desktop"):
         return f"not the {variant} tag"
-    if destination != "docker://docker.io/nousresearch/hermes-agent:" + tag:
-        return "not the preview repository"
+    allowed = {"docker://docker.io/nousresearch/hermes-agent:" + tag}
+    if variant in inputs.validated:
+        allowed.add("docker://docker.io/nousresearch/hermes-agent@" + inputs.validated[variant]["manifestDigest"])
+    if destination not in allowed:
+        return "not the preview repository, or not this run's build"
+    return None
+
+
+def _digest_written(path: Path) -> str:
+    return path.read_text(encoding="utf-8-sig").strip() if path.exists() else ""
+
+
+def _skopeo_copy(ctx: Context, auth: Path, digest_file: Path, source: str, destination: str,
+                 **extra_env: str) -> bool:
+    argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile", str(digest_file),
+            source, destination]
+    code, output = ctx.run(argv, None, ctx.child_env(**extra_env))
+    print(output)
+    return code == 0
+
+
+def _stage_then_tag(ctx: Context, variant: str, tag: str, auth: Path, staged: str,
+                    destination: str) -> Outcome | None:
+    """Logged in: push the blobs and the manifest by digest (no tag), then, right before the tag,
+    recheck the PR and that the tag is absent, and write the tag on the staged manifest. None
+    once the tag is written; else the outcome, with no tag written by this run."""
+    inputs, entry = ctx.inputs, ctx.inputs.validated[variant]
+    stage_file = inputs.temp / f"digest-{variant}"
+    scratch = inputs.temp / "skopeo-tmp"
+    scratch.mkdir(mode=0o700, exist_ok=True)
+    if not _skopeo_copy(ctx, auth, stage_file, f"oci-archive:{entry['path']}", staged, TMPDIR=str(scratch)):
+        return Outcome("error", "", "skopeo copy by digest failed; no tag written")
+    written = _digest_written(stage_file)
+    if written != entry["manifestDigest"]:
+        return Outcome("error", "", f"staged digest {written or 'nothing'}, not {entry['manifestDigest']}; "
+                                    "no tag written")
+    # Docker Hub has no conditional push. Check the tag and then recheck the PR as the last
+    # decision before assigning it; the upload took minutes and may have outlasted the head.
+    present = registry.head_manifest(ctx.transport, tag)
+    state = pr.recheck_pr(ctx.fetch, inputs.pr, inputs.head_sha)
+    if state != "ok":
+        return Outcome(state, "", f"PR #{inputs.pr} recheck before tagging: {state}; staged by digest only, "
+                                  "no tag written", stops=True)
+    if present is not None:
+        return identity(ctx.transport, tag, variant, inputs)
+    if not _skopeo_copy(ctx, auth, inputs.temp / f"tag-digest-{variant}", staged, destination):
+        return Outcome("error", "", "skopeo tag copy failed")
     return None
 
 
 def copy(ctx: Context, variant: str, tag: str) -> Outcome:
-    """skopeo copy of the validated archive to ``tag``, verified twice; logs out in any case.
-    Anything but this run's preview of ``variant`` is refused before any command or request. A
-    tag that appeared since ``decide`` read it is never copied over: ``existing`` or ``conflict``."""
-    destination = f"{DESTINATION}:{tag}"
-    refusal = _write_refusal(ctx.inputs, variant, tag, destination)
-    if refusal is not None:
-        return Outcome("error", "", f"refused to write {tag!r}: {refusal}")
+    """The validated archive of ``variant`` staged by digest, then tagged ``tag`` (see the module
+    docstring), verified twice; logs out in any case. Anything but this run's build of ``variant``
+    by digest and its preview tag is refused before any command or request. A tag that appeared
+    since ``decide`` read it is never copied over: ``existing`` or ``conflict``."""
     inputs, entry = ctx.inputs, ctx.inputs.validated[variant]
+    staged, destination = f"{DESTINATION}@{entry['manifestDigest']}", f"{DESTINATION}:{tag}"
+    for target in (staged, destination):
+        refusal = _write_refusal(inputs, variant, tag, target)
+        if refusal is not None:
+            return Outcome("error", "", f"refused to write {target!r}: {refusal}")
     code, _ = ctx.run(["skopeo", "--version"], None, ctx.child_env())
     if code != 0:
         return Outcome("error", "", "skopeo is not available")
@@ -197,25 +253,14 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
         return Outcome("error", "", "not enough disk space to copy the image")
     auth_dir = inputs.temp / "auth"
     auth = auth_dir / "auth.json"
-    digest_file = inputs.temp / f"digest-{variant}"
-    scratch = inputs.temp / "skopeo-tmp"
     old_umask = os.umask(0o077)
     try:
         auth_dir.mkdir(mode=0o700, exist_ok=True)
-        scratch.mkdir(mode=0o700, exist_ok=True)
         login = ["skopeo", "login", "--authfile", str(auth), "--username", ctx.env["DOCKERHUB_USERNAME"],
                  "--password-stdin", registry.REGISTRY]
         if ctx.run(login, ctx.env["DOCKERHUB_TOKEN"].encode("utf-8"), ctx.child_env())[0] != 0:
             return Outcome("error", "", "registry login failed")
-        # Docker Hub has no conditional push: the tag must still be absent right before the copy.
-        present = registry.head_manifest(ctx.transport, tag)
-        if present is None:
-            argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile",
-                    str(digest_file), f"oci-archive:{entry['path']}", destination]
-            code, output = ctx.run(argv, None, ctx.child_env(TMPDIR=str(scratch)))
-            print(output)
-            if code != 0:
-                return Outcome("error", "", "skopeo copy failed")
+        stopped = _stage_then_tag(ctx, variant, tag, auth, staged, destination)
     finally:
         try:
             ctx.run(["skopeo", "logout", "--authfile", str(auth), registry.REGISTRY], None, ctx.child_env())
@@ -223,14 +268,14 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
             auth.unlink(missing_ok=True)
             shutil.rmtree(auth_dir, ignore_errors=True)
             os.umask(old_umask)
-    if present is not None:
-        return identity(ctx.transport, tag, variant, inputs)
-    written = digest_file.read_text(encoding="utf-8-sig").strip() if digest_file.exists() else ""
+    if stopped is not None:
+        return stopped
+    written = _digest_written(inputs.temp / f"tag-digest-{variant}")
     if written != entry["manifestDigest"]:
-        return Outcome("error", "", f"skopeo wrote digest {written or 'nothing'}, not {entry['manifestDigest']}")
+        return Outcome("error", "", f"skopeo tagged digest {written or 'nothing'}, not {entry['manifestDigest']}")
     served = registry.head_manifest(ctx.transport, tag)
     if served != entry["manifestDigest"]:
-        return Outcome("error", "", f"copied, but the registry serves {served or 'nothing'}")
+        return Outcome("error", "", f"tagged, but the registry serves {served or 'nothing'}")
     return Outcome("published", entry["manifestDigest"], "")
 
 
@@ -267,9 +312,9 @@ def main(env: Mapping[str, str], *, run: Commands = run_command, transport: regi
         for variant in VARIANTS:
             _write(env, variant, Outcome("error", "", "registry credentials missing"))
         return 0
-    ctx = Context(env, inputs, run, transport or registry.https_transport(),
-                  free_bytes or (lambda path: shutil.disk_usage(path).free))
     fetch = fetch or github.http_fetch(API, env.get("GH_TOKEN"))
+    ctx = Context(env, inputs, run, transport or registry.https_transport(),
+                  free_bytes or (lambda path: shutil.disk_usage(path).free), fetch)
     stopped: Outcome | None = None
     try:
         for variant in VARIANTS:
@@ -278,7 +323,10 @@ def main(env: Mapping[str, str], *, run: Commands = run_command, transport: regi
                 if state != "ok":
                     # A closed PR, a new head or an unreadable answer stops this and every later write.
                     stopped = Outcome(state, "", f"PR #{inputs.pr} recheck: {state}")
-            _write(env, variant, stopped or decide(ctx, variant))
+            outcome = stopped or decide(ctx, variant)
+            _write(env, variant, outcome)
+            if stopped is None and outcome.stops:
+                stopped = Outcome(outcome.outcome, "", f"PR #{inputs.pr} recheck: {outcome.outcome}")
     except Exception as error:
         # Outcomes already written stay; the report shows the rest as unknown.
         actions.annotate("error", "Preview publish crashed", f"{type(error).__name__}: {error}")

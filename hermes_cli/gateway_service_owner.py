@@ -235,16 +235,40 @@ def api_server_config(load_gateway_config):
     *load_gateway_config*, except in another account's adopted home (``adopted_foreign_service_account``),
     where that loader would discover its plugins, bridge its settings into this process's env and back up
     its config. There it is the saved block read without side effects (``platform_blocks``); an
-    ``API_SERVER_KEY`` in this process's env does not enable it, as it is not the service's env."""
-    from gateway.config import Platform, PlatformConfig
+    ``API_SERVER_KEY`` in this process's env does not enable it, as it is not the service's env.
+    Its host and port come from the block, else the service's own env (``service_api_server_env``), else
+    the defaults, never from this process's env, which names this account's own listener."""
+    from gateway.config import Platform, PlatformConfig, _has_usable_api_server_key
     from gateway.config_loader import platform_blocks
+    from gateway.platforms.api_server import DEFAULT_HOST, DEFAULT_PORT
     from hermes_constants import get_hermes_home
     if not adopted_foreign_service_account():
         return load_gateway_config().platforms.get(Platform.API_SERVER)
     block = platform_blocks(get_hermes_home()).get(Platform.API_SERVER.value)
     if not block:
         return None
-    return PlatformConfig.from_dict({k: v for k, v in block.items() if k != "home_channel"})
+    config = PlatformConfig.from_dict({k: v for k, v in block.items() if k != "home_channel"})
+    env = service_api_server_env(get_hermes_home())
+    keyed = _has_usable_api_server_key(env.get("API_SERVER_KEY"))  # the gateway then takes the env's over the block's
+    for key, name, default in (("host", "API_SERVER_HOST", DEFAULT_HOST), ("port", "API_SERVER_PORT", DEFAULT_PORT)):
+        if env.get(name) and (keyed or key not in config.extra):
+            config.extra[key] = env[name]
+        config.extra.setdefault(key, default)
+    return config
+
+
+def service_api_server_env(home: Path) -> dict[str, str]:
+    """The ``API_SERVER_*`` values the system unit's gateway starts with: the unit's ``Environment=``, under
+    *home*'s ``.env``, which the gateway loads over it. Read only; other sources (``EnvironmentFile=``,
+    drop-ins) are not consulted, and a value they set reads as unset."""
+    from hermes_cli import gateway as gw
+    from hermes_cli.profile_env import load_env_file
+    unit_path = gw.get_systemd_unit_path(system=True)
+    names = ("API_SERVER_KEY", "API_SERVER_HOST", "API_SERVER_PORT")
+    env = {name: value for name in names if (value := (gw._unit_environment_value(unit_path, name) or "").strip())}
+    dotenv = load_env_file(home / ".env")
+    env.update({name: value for name in names if (value := (dotenv.get(name) or "").strip())})
+    return env
 
 
 def refuse_foreign_systemd_unit(action: str, system: bool) -> None:

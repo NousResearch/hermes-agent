@@ -232,6 +232,35 @@ def test_a_later_user_unit_command_at_a_once_adopted_home_records_and_checks(ser
     assert calls == [1]
 
 
+@pytest.mark.parametrize(("block", "dotenv", "expected"), [
+    ("", "API_SERVER_PORT=18765\n", 18765),
+    ("    port: 18766\n", "API_SERVER_PORT=18765\n", 18766),
+    ("    port: 18766\n", "API_SERVER_PORT=18765\nAPI_SERVER_KEY=k-0123456789abcdef-k\n", 18765),
+], ids=["env-port", "block-port-wins", "keyed-env-port-wins"])
+def test_restart_waits_on_the_address_in_the_service_homes_env_not_the_callers(service_account, monkeypatch,
+                                                                                block, dotenv, expected):
+    target = service_account.target_home
+    with (target / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("platforms:\n  api_server:\n    enabled: true\n" + block)
+    (target / ".env").write_text(dotenv, encoding="utf-8")
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(target))  # the host scope `--all` binds is the service home
+    monkeypatch.setenv("API_SERVER_PORT", "18764")  # this account's own api_server
+    monkeypatch.setenv("API_SERVER_HOST", "198.51.100.7")
+    monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.get_default_hermes_root", lambda: target)
+    monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
+    monkeypatch.setattr(gw, "kill_gateway_processes", lambda **k: 0)
+    monkeypatch.setattr(gw, "_wait_for_gateway_exit", lambda **k: True)
+    monkeypatch.setattr(gw, "_discard_dead_host_record", lambda: None)
+    monkeypatch.setattr("gateway.restart_notice.write_planned_restart_marker", lambda *a, **k: None)
+    waited = []
+    monkeypatch.setattr(gw, "_wait_for_tcp_port_free", lambda host, port, **k: waited.append((host, port)) or True)
+
+    _cli("restart", "--all", "--system", "--yes")
+
+    assert waited == [("127.0.0.1", expected)]
+
+
 def _wizard_gateway_section(monkeypatch, *, running: bool) -> tuple[list, list]:
     """``hermes setup gateway`` under sudo (HERMES_HOME stripped) with only the system unit installed;
     returns the home each config save went to and the home each service step ran with."""

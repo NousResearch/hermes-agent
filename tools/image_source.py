@@ -16,6 +16,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
+
+from speech.audio_container import sniff_container
+from tools.media_io import is_valid_audio_bytes, normalize_audio_mime
 
 # Raw-bytes INGEST budget for sandbox and data: sources (50 MiB). The sandbox exec-read returns
 # the file as base64 on stdout, so captured text + decoded bytes + copies peak near 4x the file
@@ -362,10 +366,19 @@ def _finalize(
     if "image" in permitted and b"<svg" in data[:4096].lower():
         # Pass SVG through — call sites rasterize it to PNG before embedding.
         return ResolvedImage(data=data, mime="image/svg+xml", origin=origin)
-    if "video" in permitted:
-        video_mime = _detect_video_mime(data, src)
-        if video_mime is not None:
-            return ResolvedImage(data=data, mime=video_mime, origin=origin)
+    if "video" in permitted or "audio" in permitted:
+        if "video" in permitted:
+            video_mime = _detect_video_mime(data, src)
+            if video_mime is not None:
+                return ResolvedImage(data=data, mime=video_mime, origin=origin)
+        if "audio" in permitted:
+            audio_mime = _detect_audio_mime(data, src)
+            if audio_mime is not None:
+                return ResolvedImage(data=data, mime=audio_mime, origin=origin)
+        if "video" in permitted and "audio" in permitted:
+            raise NotAnImage("source is not a recognized video or audio file", src=src, origin=origin)
+        if "audio" in permitted:
+            raise NotAnImage("source is not a recognized audio file", src=src, origin=origin)
         raise NotAnImage("source is not a recognized video (mp4 expected)", src=src, origin=origin)
     raise NotAnImage("source is not a recognized image", src=src, origin=origin)
 
@@ -381,6 +394,20 @@ def _detect_video_mime(data: bytes, src: str) -> Optional[str]:
         return by_extension
     if len(data) > 12 and data[4:8] == b"ftyp":
         return "video/mp4"
+    return None
+
+
+def _detect_audio_mime(data: bytes, src: str) -> Optional[str]:
+    """Audio MIME from the extension table or container magic bytes."""
+    from tools.vision_tools import _detect_audio_mime_type  # health: allow PLC0415 -- circular import with tools.vision_tools
+    path_part = urlsplit(src).path if _SCHEME_RE.match(src) else src
+    by_extension = _detect_audio_mime_type(Path(path_part))
+    if by_extension is not None:
+        return by_extension
+    if is_valid_audio_bytes(data):
+        sniffed = sniff_container(data[:64])
+        if sniffed is not None:
+            return normalize_audio_mime(sniffed[0])
     return None
 
 

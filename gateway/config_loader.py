@@ -7,6 +7,7 @@ silently replaced by the nested one. Both overwrite whatever legacy gateway.json
 """
 
 import contextlib
+import copy
 import functools
 import json
 import logging
@@ -552,14 +553,20 @@ def read_systemd_watchdog_setting(home: Path) -> Any:
     Read-only: a root ``gateway install --system`` reads the service user's home here, so this must
     not discover that home's plugins, bridge its settings into this process's env, back up its
     config.yaml or create its directory skeleton — the full loader does all four.
+
+    Same fallbacks as the loader: a non-mapping gateway.json leaves the setting off (the loader's
+    YAML merge cannot land on it and ``GatewayConfig.from_dict`` drops it), and a config.yaml that
+    ``_yaml_platform_blocks`` cannot merge (a platform block with ``extra: null``) leaves the
+    gateway.json value. A failure only a discovered plugin's YAML hook would raise is not seen here.
     """
     key = "systemd_watchdog_seconds"
-    gw_data = _coerce_dict(load_legacy_gateway_json(home))
+    gw_data = load_legacy_gateway_json(home)
+    if not isinstance(gw_data, dict):
+        return None
 
     def overlay() -> dict:
-        layered = dict(gw_data)
-        yaml_cfg = read_yaml_layers(home)
-        bridge_toplevel_keys(yaml_cfg, yaml_cfg.get("gateway"), layered)
+        layered = copy.deepcopy(gw_data)
+        _yaml_platform_blocks(home, frozenset(), layered)
         return layered
 
     data = with_yaml_fallback(home, overlay, lambda: gw_data)

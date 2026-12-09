@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import os
 
+import pytest
+
+from gateway.config import load_gateway_config
 from hermes_cli import gateway as gateway_cli
 
 
@@ -91,3 +94,28 @@ def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkey
     assert "WatchdogSec=60s" in unit
     assert list(elsewhere.iterdir()) == []
     assert sorted(p.relative_to(account) for p in account.rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    ("legacy", "yaml_text", "expected"),
+    [
+        # config.yaml the loader cannot merge (platform ``extra: null``): gateway.json alone applies.
+        ({"systemd_watchdog_seconds": 41},
+         "gateway: {systemd_watchdog_seconds: 52}\nplatforms: {discord: {extra: null}}\n", 41),
+        # A non-mapping gateway.json under a valid config.yaml: the loader leaves the watchdog off.
+        (["abc"], "gateway: {systemd_watchdog_seconds: 52}\n", 0),
+    ],
+    ids=["malformed-platform-block", "non-mapping-gateway-json"],
+)
+def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch, legacy, yaml_text, expected):
+    (tmp_path / "gateway.json").write_text(json.dumps(legacy), encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml_text, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    unit = gateway_cli.generate_systemd_unit(system=False)
+
+    assert load_gateway_config().systemd_watchdog_seconds == expected
+    if expected:
+        assert f"WatchdogSec={expected}s" in unit
+    else:
+        assert "WatchdogSec" not in unit and "Type=notify" not in unit

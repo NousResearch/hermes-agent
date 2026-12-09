@@ -294,7 +294,7 @@ def _packaged_channel_from_stamp(stamp: dict) -> str | None:
             return validate_name(raw)
         except ValueError:
             return None
-    if tag is None or tag == "":
+    if tag is None:
         return CHANNEL_STABLE
     if is_canary_tag(tag):
         return CHANNEL_CANARY

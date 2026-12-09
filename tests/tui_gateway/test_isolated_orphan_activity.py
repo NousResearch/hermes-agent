@@ -2,6 +2,7 @@
 
 import threading
 import time
+import types
 
 import pytest
 
@@ -40,3 +41,38 @@ def test_activity_relay_is_fenced_and_ages(monkeypatch, change):
         monkeypatch.setattr(server.time, "perf_counter_ns", lambda: params["activity_ns"] + 31_000_000_000)
         server._relay_compute_host_rpc({"method": "compute_host.activity", "params": params})
         assert not server._ws_orphan_turn_activity_is_fresh(session)
+
+
+@pytest.mark.parametrize("source, deferred", [("oneshot", False), ("cli", True), ("desktop", True)])
+def test_oneshot_orphan_is_interrupted_despite_fresh_activity(monkeypatch, source, deferred):
+    """A one-shot run whose client died without a Stop (SIGKILL) never reattaches: fresh
+    activity must not defer its client-gone interrupt. Interactive sources still defer."""
+    callbacks, interrupted = [], []
+
+    class _Timer:
+        def __init__(self, _delay, callback):
+            callbacks.append(callback)
+            self.daemon = False
+
+        def start(self):
+            return None
+
+    session = _session("oneshot-sid")
+    session.update(
+        source=source,
+        agent=types.SimpleNamespace(
+            get_activity_summary=lambda: {"seconds_since_activity": 0.5},
+            interrupt=lambda message=None: interrupted.append(message),
+        ),
+        _run_thread=types.SimpleNamespace(is_alive=lambda: True),
+    )
+    monkeypatch.setattr(server, "_sessions", {"oneshot-sid": session})
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0.01)
+    monkeypatch.setattr(server, "_WS_ORPHAN_ACTIVITY_STALE_S", 300.0)
+    monkeypatch.setattr(server.threading, "Timer", _Timer)
+    monkeypatch.setattr(server, "_load_cfg", dict)
+
+    server._schedule_ws_orphan_reap("oneshot-sid")
+    callbacks.pop(0)()
+    assert bool(interrupted) is not deferred
+    assert bool(session.get("_client_gone_interrupt_requested")) is not deferred

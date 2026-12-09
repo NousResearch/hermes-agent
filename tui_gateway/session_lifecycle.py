@@ -9,6 +9,8 @@ import logging
 
 import contextlib
 
+from agent.session_source import ONESHOT_SOURCE
+
 from .method_ctx import bind_module
 
 
@@ -992,8 +994,14 @@ def _ws_orphan_turn_activity_is_fresh(session: dict) -> bool:
     agent/turn_liveness.py). See #100325, #98028.
     Isolated turns mirror that clock from the child under a unique dispatch token;
     their monotonic samples keep aging even if the child or its pipe stalls.
+
+    A one-shot run (``hermes chat --oneshot``/``-Q``/``-z``) never reports fresh: its client is the only reader
+    and never reattaches, so a client killed without a clean interrupt (SIGKILL, crash, a supervisor's
+    stop) must not leave the turn spending model and tool time for nobody. It is interrupted at grace.
     """
     if _WS_ORPHAN_ACTIVITY_STALE_S <= 0:
+        return False
+    if session.get("source") == ONESHOT_SOURCE:
         return False
     if session.get("_compute_host_turn_id"):
         with session["history_lock"]:

@@ -48,6 +48,8 @@ def _probe_root(tmp_path):
     shutil.copy2(real / "run_tests_launch.py", scripts)
     shutil.copy2(real / "run_tests_fork_child.py", scripts)
     shutil.copy2(real / "run_tests_pooled.py", scripts)
+    shutil.copytree(real / "run_tests", scripts / "run_tests", ignore=shutil.ignore_patterns("__pycache__"),
+                    dirs_exist_ok=True)
     # The runner shares the platforms() spec resolver with the CI lane selector.
     shutil.copy2(real / "ci" / "list_os_marked_tests.py", scripts / "ci")
     return root

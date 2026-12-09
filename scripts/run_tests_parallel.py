@@ -65,6 +65,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 # "skipped on this host" note and the lanes can never disagree.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
+from scripts.run_tests.checkout_homes import checkout_souls, remove_seeded_homes
 from scripts.run_tests_launch import start_pytest
 
 
@@ -1358,8 +1359,25 @@ def _dispatch_suite_work(
     repo_root: Path,
     record_result,
     on_done,
+) -> list[str]:
+    """Execute *files* via pooled batches when ``--pooled`` is on, else per-file. Returns the Hermes
+    homes the run seeded inside the checkout (removed; any fails the run)."""
+    souls_before = checkout_souls(repo_root)
+    try:
+        _dispatch_files(files, args, pytest_passthrough, repo_root, record_result, on_done)
+    finally:
+        seeded = remove_seeded_homes(repo_root, souls_before)
+    return seeded
+
+
+def _dispatch_files(
+    files: list[Path],
+    args: argparse.Namespace,
+    pytest_passthrough: list[str],
+    repo_root: Path,
+    record_result,
+    on_done,
 ) -> None:
-    """Execute *files* via pooled batches when ``--pooled`` is on, else per-file."""
     if getattr(args, "pooled", False) and len(files) > 1:
         if str(repo_root / "scripts") not in sys.path:
             sys.path.insert(0, str(repo_root / "scripts"))
@@ -1725,7 +1743,7 @@ def main() -> int:
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     _sweep_killed_run_roots(_runner_scratch_root())
-    _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
+    seeded_homes = _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
 
     elapsed = time.monotonic() - started
     print()
@@ -1819,7 +1837,7 @@ def main() -> int:
         _print_failure_report(failures, repo_root)
         return 1
 
-    if no_tests_ran_at_all or skips_fail_the_run:
+    if no_tests_ran_at_all or skips_fail_the_run or seeded_homes:
         return 1
 
     return 0

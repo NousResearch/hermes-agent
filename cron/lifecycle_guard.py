@@ -54,7 +54,7 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # sit alongside `unload`: Apple deprecated load/unload in favour of bootstrap/bootout, so `bootout` is
     # the modern spelling of an already-listed verb, `remove` is its legacy sibling, and `disable` is what
     # makes an unload durable across boots. Omitting them left the bypassable approval layer
-    # (tools/approval.py, skipped on force=True) as the only cover, while this hard block — documented as
+    # (approval/gate.py, skipped on force=True) as the only cover, while this hard block — documented as
     # "force=True cannot help here" — let them through (#80260).
     r"|(?:launchctl\s+(?:kickstart|unload|load|stop|restart|submit|bootstrap|bootout|remove|disable)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch C: systemctl ops on a hermes-gateway unit.
@@ -425,7 +425,7 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # ``mask_code_consumers=False`` keeps python/osascript bodies visible: their payload reaches a
     # shell at runtime (``os.system``, ``do shell script``), so masking it here would let an inline
     # lifecycle command hide in the blanked body (#127698).
-    from tools.shell_heredoc import strip_inert_heredoc_bodies
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     text = strip_inert_heredoc_bodies(text, mask_code_consumers=False)
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
@@ -470,7 +470,7 @@ def first_gateway_lifecycle_match(text: str) -> Optional[str]:
     Covers the raw and shell-tokenized regex passes; None when only the profile-flag, split-label
     launchctl or interpreter-kill pass fired (callers then fall back to a generic message).
     """
-    from tools.shell_heredoc import strip_inert_heredoc_bodies
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text or ""))
     match = _GATEWAY_LIFECYCLE_PATTERN.search(normalized)
@@ -995,7 +995,7 @@ def _targets_gateway_pid(
     payloads go to *rescan* (the walk passes its own ``recurse``, so they open ``sh -c`` payloads and
     scripts too). Command substitutions are matched on raw text, quotes included, so they are re-scanned
     by this check alone: the full walk would fail closed on an inert ``'$(bash /dev/null)'``."""
-    from tools.shell_heredoc import strip_inert_heredoc_bodies
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     rescan = rescan or (lambda text: _targets_gateway_pid(text, gateway_pid, depth=depth + 1))
     # Only the top-level command can be a preview: a nested payload / script / substitution never is.
@@ -1252,7 +1252,7 @@ def _collect_heredoc_written_scripts(
     yet when the guard runs, so a later ``bash P`` / ``systemd-run P`` can only be scanned through
     the body text (#148561). EVERY body is kept, not the last: the script may run between two
     writes (``>`` then run then overwrite) or hold several appended bodies (``>>``)."""
-    from tools.shell_heredoc import iter_heredoc_bodies
+    from approval.detection.shell_heredoc import iter_heredoc_bodies
 
     written = {} if written is None else written
     for unit, body in iter_heredoc_bodies(command):
@@ -1470,7 +1470,7 @@ def _contains_unsafe_gateway_action(
     # "script" (#110422). Code-bearing bodies do not need walk visibility: an inline payload in
     # them is already caught by the direct scan, and a path they merely mention must stay a
     # mention (#113944).
-    from tools.shell_heredoc import strip_inert_heredoc_bodies
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     walk_command = strip_inert_heredoc_bodies(command)
 

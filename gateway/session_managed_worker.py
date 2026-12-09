@@ -73,9 +73,13 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # This turn's facts ride the per-turn hydrated request (the bootstrap field set is closed):
     # the admission's one-shot flags, the route's YOLO as of now (never the frozen launch flag) and
     # the committed surface (HUD / live voice / voice turn) when admission recorded one.
+    # A Kanban card's turn is the dispatcher's: finite (a card admitted before cards were finite keeps
+    # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
+    card = policy.kanban_json is not None
     request = dict(json.loads(policy.request_json), turn_v1={
-        'finite': row['payload'].get('finite', False), 'unattended': row['payload'].get('unattended') is True,
+        'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
+        **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
     from gateway.session_worker_construct import construct_inputs
@@ -116,8 +120,8 @@ def _worker_config(authority, policy):
 def _session_yolo(authority, route, policy):
     """The route's bypass as the in-process turn arms it on the owner, the one place a revocation
     is recorded: a ``--yolo`` launch seeded once per boundary, then the persisted ``/yolo`` copy."""
-    from tools.approval import is_session_yolo_enabled
-    from tools.approval_yolo import restore_gateway_yolo
+    from approval.gate import is_session_yolo_enabled
+    from approval.yolo import restore_gateway_yolo
     store = getattr(authority.runner, 'session_store', None)
     entry = store.lookup_by_session_key(route) if store is not None else None
     restore_gateway_yolo(route, getattr(entry, 'yolo', None), launch=bool(policy.yolo))
@@ -138,8 +142,9 @@ def worker_turn_scope(frame):
         yield
         return
     flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1')} if isinstance(turn, dict) else None
-    if (flags is None or set(flags) != {'finite', 'unattended', 'yolo'}
-            or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])):
+    if (flags is None or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched'}
+            or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
+            or flags.get('hermes_launched') is False):
         raise ValueError('invalid_managed_worker_bootstrap')
     try:
         surface = restore_surface(turn['surface_v1']) if 'surface_v1' in turn else None
@@ -147,9 +152,10 @@ def worker_turn_scope(frame):
     except AuthorityRefusal as exc:
         raise ValueError('invalid_managed_worker_bootstrap') from exc
     if turn['yolo']:
-        from tools.approval import enable_session_yolo
+        from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
-    with finite_turn_scope(turn['finite'], turn['unattended']), surface_turn_scope(surface), \
+    with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
+            surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
         yield
 
@@ -425,7 +431,7 @@ def _worker_env(authority):
     inherit the process env byte-for-byte, exactly as before."""
     from pathlib import Path
     from agent.secret_scope import is_multiplex_active
-    from tools.environments.local import _is_routed_home
+    from terminal_backends.local import _is_routed_home
     home = Path(str(authority.profile_id))
     if not home.is_absolute():
         return None
@@ -435,7 +441,7 @@ def _worker_env(authority):
     if not routed and not is_multiplex_active():
         return None
     from agent.secret_scope import build_profile_secret_scope
-    from tools.environments.local import _scrub_credentials, build_subprocess_env, strip_launch_profile_env
+    from terminal_backends.local import _scrub_credentials, build_subprocess_env, strip_launch_profile_env
     # The scrub removes credentials, not settings: the launch profile's TERMINAL_* policy and
     # its ``.env`` settings would otherwise reach the secondary's worker (cron/kanban rule).
     # Strip the RAW environ before the constructor injects this turn's own session/bridge context:
@@ -463,8 +469,8 @@ def _launch_env_only_credentials(home, env):
     (unbound session context, venv markers) stay removed, and Hermes-internal secrets
     (``AUXILIARY_*_API_KEY``, relay auth) never reach a child. Only the launch home's worker calls
     this; a routed home's worker sees its own files only."""
-    from tools.environments.local import _scrub_credentials
-    from tools.environments.local_env_policy import _is_hermes_internal_secret
+    from terminal_backends.local import _scrub_credentials
+    from terminal_backends.local_env_policy import _is_hermes_internal_secret
     from tui_gateway.launch_profile_policy import launch_secret_scope
     missing = {k: v for k, v in launch_secret_scope(home).items()
                if k not in env and not _is_hermes_internal_secret(k)}
@@ -635,8 +641,9 @@ async def admit_managed(authority, ref, row, policy):
     """The ingress route into a managed worker. A removed folder is refused before a worker exists,
     like the in-process runner: a worker failing in its policy scope reads as a LOST execution
     (``unknown``) and parks every follower behind it."""
-    from gateway.session_policy import workspace_ready, workspace_unavailable_result
-    if not workspace_ready(policy):
+    from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
+    if not workspace_ready(policy) and await asyncio.to_thread(
+            recover_workspace, authority, ref.session_id, policy) is None:
         result = workspace_unavailable_result(policy)
         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return result['final_response']
@@ -784,9 +791,9 @@ async def execute_managed(authority, ref, row, policy):
             raise
         await _settle_lost(authority, row, scope, _record_lost_attempt(authority, policy, exc, reason, scope))
         live = authority.sessions[ref.session_id]
+        authority._publish_pending(ref)  # reads storage: before the lock (persistence.core.io_guard)
         with live.event_stream.lock:
             live.controls.snapshot(ref.session_id, None)
-            authority._publish_pending(ref)
             live.event_stream.publish(ref.session_id, {'text': 'Worker execution is unknown.',
                 'content': 'Worker execution is unknown.', 'admission_id': row['admission_id'], 'outcome': 'unknown',
                 'status': 'error'})  # the message.complete TurnStatus: never painted as a normal finish

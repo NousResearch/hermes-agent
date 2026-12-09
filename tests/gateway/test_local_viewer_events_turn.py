@@ -233,8 +233,8 @@ def test_messaging_tool_events_carry_no_diff_or_todo_frame():
 def test_prompts_carry_the_gateway_wait_window_only_for_local_viewers(monkeypatch, platform):
     from gateway.session_pending_controls import PendingControls
     import threading
-    monkeypatch.setattr('tools.approval_context._get_approval_timeout', lambda: 90)
-    monkeypatch.setattr('tools.clarify_gateway.get_clarify_timeout', lambda: 600)
+    monkeypatch.setattr('approval.context._get_approval_timeout', lambda: 90)
+    monkeypatch.setattr('approval.clarify_gateway.get_clarify_timeout', lambda: 600)
     published = []
     events = SimpleNamespace(lock=threading.RLock(), publish=lambda sid, prompt, event_type: published.append((event_type, prompt)))
     controls = PendingControls(events)

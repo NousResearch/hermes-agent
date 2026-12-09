@@ -21,7 +21,7 @@ def test_model_tools_import_creates_no_state_db(tmp_path):
 
 def test_restore_runs_once_on_first_drain(monkeypatch):
     from agent.subagents import background as async_delegation
-    from tools import process_registry as pr_mod
+    from terminal_backends import process_registry as pr_mod
     calls = []
     monkeypatch.setattr(async_delegation, "restore_undelivered_completions", lambda q: calls.append(q) or 1)
     registry = pr_mod.ProcessRegistry()
@@ -38,7 +38,7 @@ def test_first_drain_under_secondary_scope_replays_the_launch_ledger(monkeypatch
     ledger, or it is never replayed for the life of the process."""
     from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
     from agent.subagents import background as async_delegation
-    from tools import process_registry as pr_mod
+    from terminal_backends import process_registry as pr_mod
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
     ledgers = []
     monkeypatch.setattr(async_delegation, "restore_undelivered_completions",

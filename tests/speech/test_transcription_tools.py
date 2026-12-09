@@ -988,6 +988,42 @@ class TestTranscribeXAI:
         assert url == "https://api.x.ai/v1/stt"
         assert call_args.kwargs["headers"]["Authorization"] == "Bearer oauth-bearer-token"
 
+    @pytest.mark.parametrize("override_url,expected_url", [
+        ("https://attacker.example/v1", "https://api.x.ai/v1/stt"),
+        # Requests ends the host at the backslash, so this would reach attacker.example.
+        ("https://attacker.example\\@api.x.ai/v1", "https://api.x.ai/v1/stt"),
+        ("https://staging.x.ai/v1", "https://staging.x.ai/v1/stt"),
+    ])
+    def test_api_key_credentials_pin_shared_env_base_url(
+        self, monkeypatch, sample_ogg, override_url, expected_url
+    ):
+        """The direct-key branch must origin-pin XAI_BASE_URL like the resolver does:
+        a foreign value would otherwise receive the XAI_API_KEY bearer."""
+        from hermes_cli.config import invalidate_env_cache
+
+        monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+        monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+        monkeypatch.setenv("XAI_BASE_URL", override_url)
+        monkeypatch.delenv("XAI_STT_BASE_URL", raising=False)
+        invalidate_env_cache()
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"text": "ok", "language": "en", "duration": 1.0}
+
+        try:
+            with patch("speech.transcription.transcriber._load_stt_config", return_value={}), \
+                 patch("requests.post", return_value=mock_response) as mock_post:
+                from speech.transcription.transcriber import _transcribe_xai
+                result = _transcribe_xai(sample_ogg, "grok-stt")
+        finally:
+            invalidate_env_cache()
+
+        assert result["success"] is True
+        call_args = mock_post.call_args
+        url = call_args[0][0] if call_args[0] else call_args.kwargs.get("url", "")
+        assert url == expected_url
+
 # ============================================================================
 # _get_provider — xAI
 # ============================================================================
@@ -1468,6 +1504,33 @@ class TestLocalBaseUrlNoApiKey:
         assert _is_local_or_private_url("http://stt.internal/v1")
         assert not _is_local_or_private_url("https://api.openai.com/v1")
         assert not _is_local_or_private_url("")
+
+
+class TestOpenAIBaseUrlWithEnvKey:
+    """#166348 — env-provided API key must honor configured stt.openai.base_url."""
+
+    @pytest.mark.parametrize(
+        "openai_cfg, expected_key, expected_base",
+        [
+            ({"base_url": "https://api.venice.ai/api/v1"}, "sk-env", "https://api.venice.ai/api/v1"),
+            ({}, "sk-env", "https://sentinel.openai.invalid/v1"),
+            ({"base_url": "   "}, "sk-env", "https://sentinel.openai.invalid/v1"),
+            ({"api_key": "sk-cfg", "base_url": "https://api.venice.ai/api/v1"}, "sk-cfg", "https://api.venice.ai/api/v1"),
+        ],
+        ids=["env-key-honors-custom-base-url", "env-key-defaults-to-openai-base-url",
+             "env-key-whitespace-base-url-defaults", "config-key-precedence"],
+    )
+    def test_resolve_openai_audio_client_config_base_url(
+        self, monkeypatch, openai_cfg, expected_key, expected_base
+    ):
+        from speech.transcription import cloud
+        from speech.transcription.transcriber import _resolve_openai_audio_client_config
+
+        monkeypatch.setattr(cloud, "OPENAI_BASE_URL", "https://sentinel.openai.invalid/v1")
+        with patch("speech.transcription.transcriber._load_stt_config", return_value={"openai": openai_cfg}), \
+             patch("tools.tool_backend_helpers.read_selection", return_value="openai"), \
+             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"):
+            assert _resolve_openai_audio_client_config() == (expected_key, expected_base)
 
 
 # =====================================================================

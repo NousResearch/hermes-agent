@@ -6,6 +6,7 @@ import logging
 import os
 import shlex
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -76,7 +77,7 @@ def test_delegated_child_context_suppresses_env_gated_kanban_tools(monkeypatch, 
 
     import tools.kanban_tools
     from agent.delegation_context import delegated_child_context
-    from model_tools import _clear_tool_defs_cache, get_tool_definitions
+    from tools.schemas import _clear_tool_defs_cache, get_tool_definitions
     from tools.registry import invalidate_check_fn_cache
 
     invalidate_check_fn_cache()
@@ -176,14 +177,20 @@ def test_delegate_child_execute_code_env_bridges_contextvar_and_scrubs_kanban(
     assert env["HERMES_KANBAN_WORKSPACE"] == str(tmp_path / "parent-workspace")
 
 
+@pytest.mark.parametrize("uptime", [None, 5.0], ids=["long-running-host", "just-booted-host"])
 def test_auto_heartbeat_reports_failure_without_mutating_fenced_child_board(
     monkeypatch,
     tmp_path,
     caplog,
+    uptime,
 ):
     """An inherited child marker fences both bridge writes instead of faking success, and says
     so once at WARNING (the DEBUG-only refusal hid a starving claim for a day). An in-process
-    delegate child stays fenced too, quietly, without consuming the worker's heartbeat window."""
+    delegate child stays fenced too, quietly, without consuming the worker's heartbeat window.
+    On a host booted seconds ago (a fresh CI VM) the first heartbeat is still attempted."""
+    if uptime is not None:
+        real_monotonic, booted = time.monotonic, time.monotonic() - uptime
+        monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() - booted)
     kb, tid, _workspace, _attachments_root = _make_running_kanban_task(monkeypatch, tmp_path)
     from agent.delegation_context import delegated_child_context
     from hermes_cli import kanban_db_connect as kbc
@@ -232,7 +239,7 @@ def test_delegate_child_kanban_cli_cannot_delete_parent_board(
     assert kb.board_exists("victim")
 
     from agent.delegation_context import delegated_child_context
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     code = (
         "from hermes_cli import kanban; "

@@ -28,14 +28,20 @@ from ..conversation.sessions import session_record
 from ._local_lineage import hand_off_conversations, moved_receipts
 from ._routes import (
     _COMPRESSION_LINEAGE_CTE, _ORPHAN_CONTIGUITY_DONORS_SQL, _ORPHAN_LINEAGE_DONOR_SQL, _ORPHANS_SQL,
-    _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ROUTE_RETIRED_SQL, apply_telegram_topic_migration, fence_shared_routes,
-    route_retired_params,
+    _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ROUTE_RETIRED_MANY_SQL, ROUTE_RETIRED_SQL, ROUTE_SAVE_DELETE_SQL,
+    ROUTE_SAVE_UPSERT_SQL, apply_telegram_topic_migration, fence_shared_routes, route_retired_many_params,
+    route_retired_params, route_save_batches,
 )
 
 __all__ = ["SQLiteRoutingRepository"]
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
+
+# How many routes one save statement carries. Binding the whole index as a single ``:wanted`` parameter
+# makes ``json_each`` materialise all of it at once; 5,000 routes a statement keeps the statement count
+# in single digits without holding the index a second time.
+_SAVE_BATCH = 5_000
 
 
 def _topic_binding_from_row(row) -> TopicBinding:
@@ -97,13 +103,15 @@ class SQLiteRoutingRepository:
         return found
 
     def _delete_routing_entries_for_sessions(self, session_ids: set[str]) -> int:
-        """Drop ``gateway_routing`` rows pointing at any of *session_ids*."""
-        doomed = [(scope, key) for scope, key, _ in self._routing_entries_for_sessions(session_ids)]
-        if not doomed:
+        """Drop ``gateway_routing`` rows pointing at any of *session_ids*. The read only decides whether
+        to write: the delete matches on the row's current entry inside its own write, so a route a
+        concurrent save re-pointed at a live session between the read and the delete survives."""
+        if not self._routing_entries_for_sessions(session_ids):
             return 0
-        self._store.holder()._write_sql(
-            "DELETE FROM gateway_routing WHERE scope = ? AND session_key = ?", doomed, many=True)
-        return len(doomed)
+        return self._store.holder()._write_rowcount(
+            "DELETE FROM gateway_routing WHERE (CASE WHEN json_valid(entry_json) THEN"
+            " CASE WHEN json_type(entry_json) = 'object' THEN json_extract(entry_json, '$.session_id') END END)"
+            " IN (SELECT value FROM json_each(?))", (json.dumps(sorted(session_ids)),))
 
     # ── writes ──────────────────────────────────────────────────────────────
 
@@ -124,19 +132,25 @@ class SQLiteRoutingRepository:
 
     def replace_routing_entries(self, entries: Mapping[str, str], *, routing_scope: str = "") -> set[str]:
         now = time.time()
-        rows = [{'scope': routing_scope, 'key': k, **route_retired_params(k, v, now)}
-                for k, v in entries.items() if k and v]
+        routes = [(k, v) for k, v in entries.items() if k and v]
+        # Every payload is serialised before the write starts: the transaction below is a fixed
+        # handful of set statements per _SAVE_BATCH routes and fetches no route into Python.
+        batches = route_save_batches(routes, _SAVE_BATCH)
+        keys = json.dumps([k for k, _ in routes])
 
         def _do(conn):
-            conn.execute("DELETE FROM gateway_routing WHERE scope = ?", (routing_scope,))
-            if rows:
-                conn.executemany(
-                    "INSERT INTO gateway_routing (scope, session_key, entry_json, updated_at) "
-                    "SELECT :scope, :key, :entry, :now WHERE NOT " + ROUTE_RETIRED_SQL,
-                    rows)
-            kept = {r[0] for r in conn.execute(
-                "SELECT session_key FROM gateway_routing WHERE scope = ?", (routing_scope,))}
-            return {row['key'] for row in rows} - kept
+            # The predicate is re-judged every save (a fence can land between two saves), so an
+            # unchanged route that was since retired still leaves the index.
+            retired: list[str] = []
+            for wanted in batches:
+                retired += json.loads(
+                    conn.execute(ROUTE_RETIRED_MANY_SQL, route_retired_many_params(wanted, now)).fetchone()[0])
+            skip = json.dumps(retired)
+            conn.execute(ROUTE_SAVE_DELETE_SQL, {'scope': routing_scope, 'keys': keys, 'retired': skip})
+            for wanted in batches:
+                conn.execute(ROUTE_SAVE_UPSERT_SQL,
+                             {'scope': routing_scope, 'now': now, 'wanted': wanted, 'retired': skip})
+            return set(retired)
         with translated():
             holder = self._store.holder()
             return holder._execute_write(_do)
@@ -279,7 +293,11 @@ class SQLiteRoutingRepository:
             artifacts.remove_for(outcome.removed_ids)
         kept = {str(sid) for sid in outcome.skipped_guarded}
         routing_deleted = sum(1 for _, _, sid in routed_before if sid not in kept)
-        return NeverActivePrune(outcome.deleted, routing_deleted, len(kept), tuple(sorted(ids - kept)), tuple(sorted(outcome.removed_ids)))
+        return NeverActivePrune(
+            outcome.deleted, routing_deleted, len(kept),
+            tuple(SessionId(sid) for sid in sorted(ids - kept)),
+            tuple(sorted(outcome.removed_ids)),
+        )
 
     def sweep_routing_entries_for_sessions(self, session_ids: Iterable[str]) -> int:
         with translated():
@@ -422,7 +440,7 @@ class SQLiteRoutingRepository:
                 # The binding's session_id references sessions(id): a missing row fails the foreign key.
                 if "FOREIGN KEY" not in str(exc):
                     raise
-                raise SessionRowMissing(session_id) from exc
+                raise SessionRowMissing(SessionId(session_id)) from exc
 
     # ── reads ───────────────────────────────────────────────────────────────
 

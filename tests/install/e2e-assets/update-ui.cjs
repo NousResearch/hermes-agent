@@ -20,53 +20,81 @@ async function pickAppWindow(app, log) {
   }
 }
 
+const SETTINGS_URL = /[#/]settings(?:[/?]|$)/
+
+async function waitForSettingsOpen(page, aboutMenuItem, timeoutMs) {
+  // Classic navigates straight to #/settings; Portal opens PortalSettingsMenu
+  // whose About & Updates entry is a role="menuitem" that navigates on click.
+  await Promise.any([
+    page.waitForURL(SETTINGS_URL, { timeout: timeoutMs }),
+    aboutMenuItem.waitFor({ state: 'visible', timeout: timeoutMs }),
+  ])
+}
+
 async function openAbout(page, { prepare, log, shot, confirmSettings = false, hitDump }) {
   const later = [
     page.getByRole('button', { name: /choose a provider later|skip/i }),
     page.getByText(/choose a provider later/i),
   ]
   const settings = [
+    page.getByRole('button', { name: /^(?:open )?settings$/i }),
     page.getByRole('button', { name: /open settings|settings/i }),
     page.getByLabel('Open settings'), page.locator('[aria-label="Open settings"]'),
     page.locator('[title="Open settings"]'),
   ]
+  const aboutMenuItem = page.getByRole('menuitem', { name: /about/i })
   const deadline = Date.now() + 180_000
-  let opened = false
-  for (let attempt = 1; !opened; attempt++) {
-    await prepare()
-    for (const locator of later) {
-      try {
-        await locator.first().click({ timeout: 1_500 })
-        log('dismissed onboarding overlay')
-        await locator.first().waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {})
-        await shot(page, '01b-onboarding-dismissed')
-        break
-      } catch { /* the overlay may still be mounting */ }
-    }
-    for (const locator of settings) {
-      try {
-        await locator.first().click({ timeout: 2_500 })
-        // Source shells can remount during hydration and lose a landed click.
-        if (confirmSettings) await page.waitForURL(/[#/]settings(?:[/?]|$)/, { timeout: 4_000 })
+  const openSettings = async () => {
+    let opened = false
+    for (let attempt = 1; !opened; attempt++) {
+      await prepare()
+      for (const locator of later) {
+        try {
+          await locator.first().click({ timeout: 1_500 })
+          log('dismissed onboarding overlay')
+          await locator.first().waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {})
+          await shot(page, '01b-onboarding-dismissed')
+          break
+        } catch { /* the overlay may still be mounting */ }
+      }
+      if (await aboutMenuItem.first().isVisible().catch(() => false)) {
         opened = true
         break
-      } catch (error) { log(`[overlay] settings click failed: ${String(error).split('\n')[0]}`) }
-    }
-    if (!opened && hitDump && (attempt === 1 || attempt % 5 === 0)) log(`[overlay] hit-test: ${await hitDump()}`)
-    if (!opened && Date.now() > deadline) {
-      await shot(page, 'ERROR-no-settings-button')
-      throw new Error('Settings not clickable within 180s')
+      }
+      for (const locator of settings) {
+        try {
+          await locator.first().click({ timeout: 2_500 })
+          // Source shells can remount during hydration and lose a landed click.
+          if (confirmSettings) await waitForSettingsOpen(page, aboutMenuItem.first(), 4_000)
+          opened = true
+          break
+        } catch (error) { log(`[overlay] settings click failed: ${String(error).split('\n')[0]}`) }
+      }
+      if (!opened && hitDump && (attempt === 1 || attempt % 5 === 0)) log(`[overlay] hit-test: ${await hitDump()}`)
+      if (!opened && Date.now() > deadline) {
+        await shot(page, 'ERROR-no-settings-button')
+        throw new Error('Settings not clickable within 180s')
+      }
     }
   }
+  await openSettings()
   await page.waitForTimeout(1_500)
   await shot(page, '02-settings-open')
-  const about = [page.getByRole('tab', { name: /about/i }), page.getByRole('button', { name: /about/i }), page.getByText('About', { exact: true })]
+  const about = [
+    aboutMenuItem,
+    page.getByRole('tab', { name: /about/i }),
+    page.getByRole('button', { name: /about/i }),
+    page.getByText('About', { exact: true }),
+  ]
   const aboutDeadline = Date.now() + 30_000
   for (;;) {
     for (const locator of about) {
       try {
         if (!await locator.first().isVisible()) continue
         await locator.first().click({ timeout: 2_500 })
+        if (confirmSettings && locator === aboutMenuItem) {
+          await page.waitForURL(SETTINGS_URL, { timeout: 10_000 })
+        }
         await page.waitForTimeout(1_500)
         await shot(page, '03-about-panel')
         return
@@ -76,6 +104,9 @@ async function openAbout(page, { prepare, log, shot, confirmSettings = false, hi
       await shot(page, 'ERROR-no-about-tab')
       throw new Error('could not find the About section in Settings')
     }
+    // A remount closes Portal's settings menu but keeps Classic's #/settings route.
+    // openSettings leaves a menu that is still open alone.
+    if (confirmSettings && !SETTINGS_URL.test(page.url())) await openSettings()
     await page.waitForTimeout(500)
   }
 }
@@ -119,7 +150,7 @@ async function assertStagedBranch(page, expectedSha, log, { repoDir, gitExe } = 
 }
 
 async function waitForUpdate(page, { log, shot }) {
-  const update = page.getByRole('button', { name: /update now/i }).first()
+  const update = page.getByRole('button', { name: /(?:update now|restart to update)/i }).first()
   const details = page.getByRole('button', { name: /^see what['’]s new$/i }).first()
   const deadline = Date.now() + 180_000
   while (!await update.isVisible().catch(() => false) && Date.now() < deadline) {
@@ -128,8 +159,8 @@ async function waitForUpdate(page, { log, shot }) {
       log("opened See what's new")
       continue
     }
-    await page.getByRole('button', { name: /check now/i }).first().click({ timeout: 5_000 })
-      .then(() => log('nudged Check now')).catch(() => {})
+    await page.getByRole('button', { name: /^check (?:now|for updates)$/i }).first().click({ timeout: 5_000 })
+      .then(() => log('nudged Check for updates')).catch(() => {})
     await page.waitForTimeout(15_000)
   }
   if (!await update.isVisible().catch(() => false)) {

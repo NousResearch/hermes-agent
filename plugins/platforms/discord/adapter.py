@@ -305,7 +305,7 @@ from gateway.platforms.helpers import (
     MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
     numbered_clarify_choices, tag_safe_display_name,
 )
-from gateway.platforms.helpers import cancel_task, inline_document_text
+from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
@@ -1169,7 +1169,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
     multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
@@ -5483,7 +5483,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     def _observe_exec_approval_settle(self, session_key: str, view) -> bool:
         """Retire ``view`` when its request settles (before it is sent: via ``view.pending_retire``)."""
-        from tools.approval import observe_gateway_settle
+        from approval.gate import observe_gateway_settle
         loop = asyncio.get_running_loop()
 
         def retire(reason):
@@ -5767,14 +5767,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             print(f"[Discord] Failed to cache {kind} attachment: {e}", flush=True)
             return att.url
 
-    async def _collect_attachment_media(self, all_attachments: list) -> tuple:
+    async def _collect_attachment_media(self, all_attachments: list, files_only: tuple | list = ()) -> tuple:
         """Cache every attachment and return ``(media_urls, media_types, media_text_inlined,
         pending_text_injection)``; ``media_text_inlined[i]`` is True only when attachment ``i``'s
-        text was injected."""
+        text was injected. ``files_only`` attachments are cached but never injected."""
         media_urls = []
         media_types = []
         media_text_inlined: list = []
         pending_text_injection: Optional[str] = None
+        notices: list[str] = []
         for att in all_attachments:
             content_type = att.content_type or "unknown"
             if content_type.startswith("image/"):
@@ -5803,6 +5804,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                         "[Discord] Document too large (%s bytes > cap %s), skipping: %s",
                         att.size, max_doc_bytes, att.filename,
                     )
+                    notices.append(skipped_attachment_notice(
+                        "Discord", att.filename or "this attachment", att.size, max_doc_bytes, content_type))
                     continue
                 try:
                     raw_bytes = await self._cache_discord_document(att, ext)
@@ -5825,7 +5828,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     # types rely on ``gateway/run.py`` emitting a (sandbox-translated) path note.
                     MAX_TEXT_INJECT_BYTES = 100 * 1024
                     _is_text = ext in _TEXT_INJECT_EXTENSIONS or (content_type or "").startswith("text/")
-                    if _is_text and len(raw_bytes) <= MAX_TEXT_INJECT_BYTES:
+                    if _is_text and len(raw_bytes) <= MAX_TEXT_INJECT_BYTES and not any(att is f for f in files_only):
                         try:
                             text_content = raw_bytes.decode("utf-8")
                             display_name = att.filename or f"document{ext or '.txt'}"
@@ -5840,6 +5843,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             pass
                 except Exception as e:
                     logger.warning("[Discord] Failed to cache document %s: %s", att.filename, e, exc_info=True)
+        if notices:
+            notice_block = "[Discord attachment notice]\n" + "\n".join(f"- {n}" for n in notices)
+            pending_text_injection = (
+                f"{notice_block}\n\n{pending_text_injection}" if pending_text_injection else notice_block)
         return media_urls, media_types, media_text_inlined, pending_text_injection
 
     def _attachment_message_type(self, att: Any) -> MessageType:
@@ -5982,11 +5989,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             notify_error,
                         )
                     return False
-        referenced_attachments = []
         reference = getattr(message, "reference", None)
         resolved_reference = getattr(reference, "resolved", None) if reference else None
-        if resolved_reference is not None:
-            referenced_attachments = list(getattr(resolved_reference, "attachments", []) or [])
+        referenced_attachments = list(getattr(resolved_reference, "attachments", None) or [])
+        others_files = files_not_the_senders(message, resolved_reference, snapshot_attachments, referenced_attachments)
         all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
         if normalized_content.startswith("/"):
             msg_type = MessageType.COMMAND
@@ -6029,7 +6035,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             ) if auto_threaded_channel is not None else None,
         )
         media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments)
+            all_attachments, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch
@@ -6212,7 +6218,7 @@ def _define_discord_view_classes() -> None:
 
     class SlashConfirmView(_HermesView):
         """Approve Once / Always Approve / Cancel for slash-command confirmations (``/reload mcp``,
-        ``GatewayRunner._request_slash_confirm``); clicks call ``tools.slash_confirm.resolve(...)``."""
+        ``GatewayRunner._request_slash_confirm``); clicks call ``approval.slash_confirm.resolve(...)``."""
 
         def __init__(self, session_key: str, confirm_id: str, allowed_user_ids: set, allowed_role_ids: Optional[set] = None):
             super().__init__(allowed_user_ids, allowed_role_ids, timeout=_read_discord_prompt_timeout())
@@ -6232,8 +6238,8 @@ def _define_discord_view_classes() -> None:
                 t("platform.discord.approval.by_user", label=t(label_key), user=interaction.user.display_name))
             # A returned follow-up message is posted in the same channel.
             try:
-                from tools import slash_confirm as _slash_confirm_mod
-                result_text = await _slash_confirm_mod.resolve(self.session_key, self.confirm_id, choice)
+                from approval.slash_confirm import resolve as resolve_slash_confirm
+                result_text = await resolve_slash_confirm(self.session_key, self.confirm_id, choice)
                 if result_text:
                     await interaction.followup.send(result_text)
                 logger.info(
@@ -6366,7 +6372,7 @@ def _define_discord_view_classes() -> None:
                     discord.SelectOption(
                         label=_truncate_discord_component_text(model_id.split("/")[-1], _DISCORD_SELECT_FIELD_LIMIT),
                         value=_truncate_discord_component_text(model_id, _DISCORD_SELECT_FIELD_LIMIT),
-                        # Usage-window plans: "Large" / "Free" (empty for every other account).
+                        # Usage-window plans: "3×" / "Free" (empty for every other account).
                         description=(_truncate_discord_component_text(suffix, _DISCORD_SELECT_FIELD_LIMIT)
                                      if (suffix := picker_row_suffix(provider, model_id)) else None),
                     )
@@ -6624,7 +6630,7 @@ def _define_discord_view_classes() -> None:
             # Round-trip the canonical choice text from the entry, not the button label.
             resolved_text: Optional[str] = None
             try:
-                from tools.clarify_gateway import get_pending
+                from approval.clarify_gateway import get_pending
                 entry = get_pending(self.clarify_id)
                 if entry and entry.choices and 0 <= index < len(entry.choices):
                     resolved_text = entry.choices[index]
@@ -6633,7 +6639,7 @@ def _define_discord_view_classes() -> None:
             if resolved_text is None:
                 resolved_text = choice
             try:
-                from tools.clarify_gateway import resolve_gateway_clarify
+                from approval.clarify_gateway import resolve_gateway_clarify
                 resolved = resolve_gateway_clarify(self.clarify_id, resolved_text)
                 logger.info(
                     "Discord clarify button resolved (id=%s, choice_index=%d, user=%s, ok=%s)",
@@ -6650,7 +6656,7 @@ def _define_discord_view_classes() -> None:
                 return
             # Don't pop: the gateway text-intercept needs the entry until the user types.
             try:
-                from tools.clarify_gateway import mark_awaiting_text
+                from approval.clarify_gateway import mark_awaiting_text
                 mark_awaiting_text(self.clarify_id)
             except Exception as exc:
                 logger.warning("Discord clarify mark_awaiting_text failed (id=%s): %s", self.clarify_id, exc)

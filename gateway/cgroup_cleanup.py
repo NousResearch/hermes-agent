@@ -133,7 +133,7 @@ def reap_foreground_scopes() -> bool:
     unreachable manager or an unnameable unit means no stop, and enqueuing a stop is
     not proof that the scope is gone before ``Restart=`` starts the next gateway.
     """
-    from tools.environments.local import sweep_dead_foreground_scopes
+    from terminal_backends.local import sweep_dead_foreground_scopes
 
     return sweep_dead_foreground_scopes() > 0
 

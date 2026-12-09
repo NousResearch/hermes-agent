@@ -318,8 +318,8 @@ def _skills_prompt(agent: Any) -> str:
     categories to names-only — never hidden, every name stays visible."""
     if not any(name in agent.valid_tool_names for name in ['skills_list', 'skill_view', 'skill_manage']):
         return ""
-    import model_tools
-    avail_toolsets = {model_tools.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
+    from tools import schemas as tool_schemas
+    avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
     try:
         from agent.coding_context import coding_compact_skill_categories
         _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
@@ -362,7 +362,7 @@ def _bot_mode_parts(agent: Any) -> list[str]:
     date pinned in a months-long session is misinformation."""
     parts: list[str] = []
     try:
-        from tools.bot_mode_probe import BOT_CHAT_TITLE, epoch_line, get_bot_mode_protocol_section
+        from bots.roster_probe import BOT_CHAT_TITLE, epoch_line, get_bot_mode_protocol_section
         _title = str(getattr(agent, "_session_title_hint", "") or "").strip()
         if not _title:
             from agent.agent_init_session import agent_interface
@@ -443,7 +443,7 @@ def _default_platform_hint(platform_key: str, tool_names: Any = ()) -> str:
                 from hermes_cli.plugins import discover_plugins
                 discover_plugins()
                 _entry = platform_registry.get(platform_key)
-            hint = (_entry and _entry.platform_hint) or ""
+            hint = (_entry.platform_hint if _entry is not None else None) or ""
             _notes = [note for tool, note in ((_entry and _entry.platform_hint_tool_notes) or {}).items()
                       if tool in (tool_names or ())]
             if hint and _notes:
@@ -738,13 +738,15 @@ def _post_workspace_parts(agent: Any) -> list[str]:
     parts: list[str] = []
     if getattr(agent, "_environment_probe", True):
         try:
-            from tools.env_probe import get_environment_probe_line
+            from agent.environment_probe import get_environment_probe_line
             parts.append(get_environment_probe_line())
         except Exception:
             pass  # Probe failure must never block prompt build.
     if getattr(agent, "_bot_mode_protocol", True):
         parts.extend(_bot_mode_parts(agent))
     parts.append(platform_hint(agent))
+    from agent.user_device_prompt import agent_user_device_block
+    parts.append(agent_user_device_block(agent))  # "" unless the session has the user's computer
     return parts
 
 

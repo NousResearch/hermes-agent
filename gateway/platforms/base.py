@@ -34,16 +34,6 @@ from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy as _sh
 logger = logging.getLogger(__name__)
 
 
-def _consume_detached_handler_exception(task: asyncio.Task) -> None:
-    """Done-callback for a detached fatal-error handler task (carrier cancelled in
-    ``_notify_fatal_error``): retrieve its exception so asyncio never logs "never retrieved"."""
-    if task.cancelled():
-        return
-    exc = task.exception()
-    if exc is not None:
-        logger.error("Detached fatal-error handler task failed: %s", exc, exc_info=exc)
-
-
 # Audio exts for native audio delivery; Telegram's narrower sets stay separate (.m2a is audio to
 # Hermes but not to sendAudio).
 _AUDIO_MIME_TYPES = {
@@ -436,7 +426,10 @@ if (_checkout_root := str(Path(__file__).resolve().parents[2])) not in sys.path:
     sys.path.append(_checkout_root)  # append, never prepend: never shadow same-named installed packages
 from gateway.config import Platform, PlatformConfig
 from gateway.platform_registry import registered_trait as _registered_trait
-from gateway.platforms.helpers import fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key, typing_refresh_wanted
+from gateway.platforms.helpers import (
+    append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
+    fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
+    typing_refresh_wanted)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
@@ -902,7 +895,7 @@ def _tenv(name: str, default: str = "") -> str:
     os.getenv reads whatever a prior turn pinned into the process env. Only ImportError falls
     back — a refusal scope must raise rather than rebuild another profile's policy from the env."""
     try:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         return os.getenv(name, default)
     return terminal_env(name, default)
@@ -952,7 +945,7 @@ def _cache_dir_container_mounts() -> list[tuple[Path, Path]]:
     if not _docker_env_active():
         return []
     try:
-        from tools.credential_files import get_cache_directory_mounts
+        from terminal_backends.credential_files import get_cache_directory_mounts
         return [(Path(m["host_path"]), Path(m["container_path"])) for m in get_cache_directory_mounts()]
     except Exception:
         return []
@@ -1396,8 +1389,8 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     """Save raw document bytes to the cache as ``doc_{uuid12}_{original_name}`` and return
     the absolute path; raises ValueError if the sanitized path escapes the cache directory."""
     cache_dir = get_document_cache_dir()
-    # Sanitize: strip directory components, null bytes, and control characters
-    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").strip()
+    # Sanitize: no directory parts, NULs or "@" (the path is echoed into text read for @ references)
+    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
     filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
@@ -1426,7 +1419,7 @@ class CachedMedia:
         """One-line transcript annotation pointing the agent at the file (sandbox-translated at
         render time, never baked into ``path``: ``event.media_urls`` must hold one coordinate
         system so the routed turn can re-home and translate every entry alike, #101134)."""
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         return f"[{self.kind} '{self.display_name}' saved at: {to_agent_visible_cache_path(self.path)}]"
 
 
@@ -1508,11 +1501,6 @@ class TextDebounceState:
             self.task.cancel()
 
 
-def _append_text(existing: Optional[str], new: Optional[str]) -> str:
-    """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
-    return f"{existing}\n{new}" if existing else new
-
-
 @dataclass
 class _ExtractedResponse:
     """Deliverable parts of a handler response (see ``_extract_response_content``)."""
@@ -1551,7 +1539,7 @@ class ExecApprovalPrompt:
     """One exec-approval prompt, ready for a platform to render natively (see
     ``BasePlatformAdapter.send_exec_approval``). ``actions`` rows are ``(label, choice, style)``
     with ``choice`` in ``once`` / ``session`` / ``always`` / ``deny`` — the vocabulary
-    ``tools.approval.resolve_gateway_approval`` accepts — and ``style`` in ``primary`` /
+    ``approval.gate.resolve_gateway_approval`` accepts — and ``style`` in ``primary`` /
     ``danger`` / ``""``."""
     chat_id: str
     session_key: str
@@ -1561,7 +1549,7 @@ class ExecApprovalPrompt:
     description: str
     smart_denied: bool
     metadata: Optional[dict[str, Any]] = None
-    request_id: Optional[str] = None  # the ``tools.approval`` request this card answers (and only that one)
+    request_id: Optional[str] = None  # the ``approval.gate`` request this card answers (and only that one)
 
     @property
     def choices(self) -> list[str]:
@@ -1778,6 +1766,7 @@ def _lazy_attr(obj: Any, name: str, factory: Callable[[], Any]) -> Any:
 
 
 _strip_media_directives = _strip_media_tag_directives
+
 
 
 class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
@@ -2024,6 +2013,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     #: getUpdates round-trip). Same ``retrying`` platform_state the runner
     #: uses for queued reconnects, so readers see "not delivering" (#101391).
     DEGRADED_STATUS_MESSAGE = "connected but not yet confirmed active; recovering in background"
+    #: ``error_code`` published with it; an adapter whose degraded state has a named cause sets one.
+    DEGRADED_STATUS_CODE: Optional[str] = None
 
     @property
     def send_path_degraded(self) -> bool:
@@ -2050,12 +2041,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _mark_degraded(self) -> None:
         """Publish ``retrying`` for a running adapter whose delivery path is unproven."""
-        self._write_runtime_status_safe(
-            "connected_degraded",
-            platform_state="retrying",
-            error_code=None,
-            error_message=self.DEGRADED_STATUS_MESSAGE,
-        )
+        self._write_runtime_status_safe("connected_degraded", platform_state="retrying",
+                                        error_code=self.DEGRADED_STATUS_CODE, error_message=self.DEGRADED_STATUS_MESSAGE)
 
     def _mark_disconnected(self) -> None:
         self._running = False
@@ -2744,7 +2731,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True,
         smart_denied: bool = False, request_id: Optional[str] = None,
     ) -> SendResult:
-        """Interactive exec-approval prompt; a press resolves via ``tools.approval.resolve_gateway_approval``.
+        """Interactive exec-approval prompt; a press resolves via ``approval.gate.resolve_gateway_approval``.
         Text and choice set are shared; adapters render them natively in ``_send_exec_approval_prompt``.
         A preview that cannot hold the whole command is preceded by the full command; when that cannot
         be sent, the card offers Deny only — nobody approves a command they could not read."""
@@ -2794,7 +2781,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         session_key: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Clarify prompt; button-capable adapters SHOULD override. Multiple choice (``choices``):
         one button per choice plus "Other"; callbacks MUST resolve via
-        ``tools.clarify_gateway.resolve_gateway_clarify(clarify_id, response)``, "Other" calls
+        ``approval.clarify_gateway.resolve_gateway_clarify(clarify_id, response)``, "Other" calls
         ``mark_awaiting_text(clarify_id)``. Open-ended: send the question as text (the gateway
         text-intercept resolves the next message). Default: numbered list +
         ``mark_awaiting_text``. Adapters whose prompt is a persistent card MAY define
@@ -2803,7 +2790,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if choices:
             # Multi-select flag lives on the pending entry (signature stays adapter-compatible).
             try:
-                from tools.clarify_gateway import get_pending
+                from approval.clarify_gateway import get_pending
                 _is_multi = bool(getattr(get_pending(clarify_id), "multi_select", False))
             except Exception:
                 _is_multi = False
@@ -2812,7 +2799,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                         for i, choice in enumerate(choices, start=1)]
             text = "\n".join([t("gateway.clarify.question", question=question), "", *numbered, "", hint])
             # Text fallback: let the gateway intercept capture the typed reply.
-            from tools.clarify_gateway import mark_awaiting_text
+            from approval.clarify_gateway import mark_awaiting_text
             mark_awaiting_text(clarify_id)
         else:
             text = t("gateway.clarify.question", question=question)
@@ -3449,17 +3436,17 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _dispatch_inline_reply(self, event: MessageEvent, *, log_cmd: Optional[str] = None) -> None:
         """Call the handler and send its reply inline, with retry, threading and
         ephemeral deletion — no session lifecycle (active-session bypass paths)."""
+        handler = self._message_handler
+        if handler is None:
+            raise RuntimeError("Message handler unavailable")
         thread_meta = _thread_metadata_for_event(event)
-        response = await self._message_handler(event)
+        response = await handler(event)
         text, eph_ttl = self._unwrap_ephemeral(response)
         if not text:
             return
         if log_cmd is not None:
-            logger.info("[%s] Sending command '/%s' response (%d chars) to %s", self.name, log_cmd,
-                        len(text), event.source.chat_id)
-        result = await self._send_with_retry(
-            chat_id=event.source.chat_id, content=text, reply_to=_reply_anchor_for_event(event),
-            metadata=_mark_notify_metadata(thread_meta))
+            logger.info("[%s] Sending command '/%s' response (%d chars) to %s", self.name, log_cmd, len(text), event.source.chat_id)
+        result = await self._send_with_retry(chat_id=event.source.chat_id, content=text, reply_to=_reply_anchor_for_event(event), metadata=_mark_notify_metadata(thread_meta))
         if eph_ttl > 0 and result.success and result.message_id:
             self._schedule_ephemeral_delete(event.source.chat_id, result.message_id, eph_ttl)
 
@@ -3958,7 +3945,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # See #4926.
         if not cmd and event.allow_gateway_control:
             try:
-                from tools import clarify_gateway as _clarify_mod
+                from approval import clarify_gateway as _clarify_mod
                 _has_text_clarify = _clarify_mod.get_pending_for_session(
                     session_key, include_choice_prompts=True) is not None
             except Exception:
@@ -4317,15 +4304,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 # in-band/finally boundary).
                 self._pending_messages[session_key] = late_pending
             else:
-                logger.debug(
-                    "[%s] Late-arrival pending message during cleanup — spawning drain task",
-                    self.name)
+                logger.debug("[%s] Late-arrival pending message during cleanup — spawning drain task", self.name)
                 self._spawn_drain_task(late_pending, session_key)
         elif current_task is not None and self._session_tasks.get(session_key) is current_task:
             self._cleanup_finished_session_task(session_key, interrupt_event)
 
     async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
-        """Background task that actually processes the message."""
+        """Background task that actually processes the message. The profile scopes it binds on the
+        event loop (authorization, media delivery) are prepared off the loop first (#153063)."""
+        from gateway.profile_scope_prefetch import prefetched_delivery_scopes
+        async with prefetched_delivery_scopes(self, event):
+            await self._process_message_in_task(event, session_key)
+
+    async def _process_message_in_task(self, event: MessageEvent, session_key: str) -> None:
+        """Body of ``_process_message_background``."""
         delivery_attempted = delivery_succeeded = False  # feeds the processing-complete hook
 
         def _record_delivery(result):
@@ -4337,14 +4329,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         interrupt_event = guard_under_commands(self._active_sessions.get(session_key)) or asyncio.Event()
         self._active_sessions.setdefault(session_key, interrupt_event)  # an in-flight command keeps its own
         _thread_metadata = _thread_metadata_for_event(event)
-        _typing_metadata = typing_metadata_for_turn(  # fixed now: a later inbound must not move it
-            self, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata)
+        _typing_metadata = typing_metadata_for_turn(self, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata)
         typing_task = self._start_typing_refresh(event, interrupt_event, _typing_metadata)
         generation = None
         try:
+            handler = self._message_handler
+            if handler is None:
+                raise RuntimeError("Message handler unavailable")
             await self._run_processing_hook("on_processing_start", event)
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
-            response = await self._message_handler(event)
+            response = await handler(event)
             generation = getattr(interrupt_event, "_hermes_run_generation", None)
             # A muted diagnostic wake ran for the session; its reply is not presented. The
             # policy read binds the routed profile; delivery itself stays in the launch scope.
@@ -4508,10 +4502,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if delay > 0:
             await asyncio.sleep(delay)
             await self._flush_text_debounce_now(session_key)  # as every other task exit does
-            pending_event = self._pending_messages.pop(session_key, None)
-            if pending_event is None:  # consumed elsewhere during the back-off
+            if (popped := self._pending_messages.pop(session_key, None)) is None:  # consumed elsewhere during the back-off
                 self._cleanup_finished_session_task(session_key, guard)
                 return
+            pending_event = popped
         await self._process_message_background(pending_event, session_key)
 
     def _clear_session_guard(self, session_key: str) -> None:

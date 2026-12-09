@@ -15,12 +15,14 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Optional
 
 import pytest
 
-from gateway.config import PlatformConfig
+from cron.scheduler_delivery import _deliver_result
+from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
 from gateway.relay.adapter import RelayAdapter
 from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
 from gateway.relay.media import RelayMediaClient, media_base_url
@@ -123,6 +125,113 @@ async def test_local_path_lanes_upload_first(tmp_path: Path):
     # The wire carries the RE-HOST reference, never the local path.
     assert action["source_url"] == fake.upload_result
     assert str(f) not in str(action)
+
+
+@pytest.mark.asyncio
+async def test_cron_voice_uses_telegram_on_a_cold_discord_primary_relay(
+    tmp_path, monkeypatch
+):
+    adapter, stub, fake = _adapter(platform="discord")
+    stub._identities.append(("telegram", "telegram-bot"))
+    chat_id = "12345"
+    audio = (tmp_path / "brief.mp3").resolve()
+    audio.write_bytes(b"fake audio")
+    monkeypatch.setattr(
+        "gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (audio.parent,)
+    )
+    config = GatewayConfig(
+        platforms={
+            Platform.RELAY: PlatformConfig(enabled=True),
+            Platform.TELEGRAM: PlatformConfig(
+                enabled=False,
+                home_channel=HomeChannel(
+                    platform=Platform.TELEGRAM,
+                    chat_id=chat_id,
+                    name="Cron target",
+                    user_id=chat_id,
+                ),
+            ),
+        },
+    )
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda: config)
+    monkeypatch.setattr(
+        "cron.scheduler.load_config", lambda: {"cron": {"wrap_response": False}}
+    )
+
+    error = await asyncio.to_thread(
+        _deliver_result,
+        {"id": "relay-cron", "deliver": "telegram"},
+        f"Scheduled brief\nMEDIA:{audio.as_posix()}\n[[audio_as_voice]]",
+        adapters={Platform.RELAY: adapter},
+        loop=asyncio.get_running_loop(),
+    )
+
+    assert error is None
+    assert fake.uploads == [(str(audio), None)]
+    assert [action["op"] for action in stub.sent] == ["send", "send_media"]
+    assert stub.sent_platforms == ["telegram", "telegram"]
+    action = stub.sent[-1]
+    assert action["media_kind"] == "voice"
+    assert action["chat_id"] == chat_id
+    assert action["metadata"]["user_id"] == chat_id
+    assert "_relay_logical_platform" not in action["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_send_media_rejects_an_explicit_unfronted_platform_before_upload(
+    tmp_path,
+):
+    adapter, stub, fake = _adapter(platform="discord")
+    audio = tmp_path / "brief.mp3"
+    audio.write_bytes(b"fake audio")
+
+    result = await adapter.send_voice(
+        "12345",
+        str(audio),
+        metadata={"_relay_logical_platform": "telegram"},
+    )
+
+    assert not result.success
+    assert result.error == "relay does not front platform telegram"
+    assert not fake.uploads
+    assert not stub.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("primary_media, target_media", [(False, True), (True, False)])
+async def test_explicit_platform_media_is_gated_on_the_target_platform_ops(
+    tmp_path, primary_media, target_media
+):
+    """supported_ops are per platform: a Telegram attachment follows Telegram's op set,
+    whatever the Discord primary advertises."""
+    def ops(media):
+        return ("send", "edit", "typing", "get_chat_info") + (("send_media",) if media else ())
+
+    class PerPlatformStub(StubConnector):
+        def descriptor_for_platform(self, platform):
+            media = {"discord": primary_media, "telegram": target_media}[platform]
+            return make_desc(platform=platform, supported_ops=ops(media))
+
+    primary = make_desc(platform="discord", supported_ops=ops(primary_media))
+    stub = PerPlatformStub(primary)
+    stub._identities.append(("telegram", "telegram-bot"))
+    adapter = RelayAdapter(PlatformConfig(), primary, transport=stub)
+    adapter._media_client = fake = FakeMediaClient()
+    audio = tmp_path / "brief.mp3"
+    audio.write_bytes(b"fake audio")
+
+    result = await adapter.send_voice(
+        "12345", str(audio), metadata={"_relay_logical_platform": "telegram"}
+    )
+
+    sent_media = [a for a in stub.sent if a["op"] == "send_media"]
+    if target_media:
+        assert result.success
+        assert fake.uploads and len(sent_media) == 1
+        assert stub.sent_platforms[stub.sent.index(sent_media[0])] == "telegram"
+    else:
+        assert not fake.uploads and not sent_media
+        assert stub.sent_platforms == ["telegram"]  # the fallback notice only
 
 
 @pytest.mark.asyncio
@@ -257,16 +366,16 @@ async def test_download_sends_a_user_agent_on_every_request():
         seen.append(dict(req.headers))
         return _Resp()
 
-    import urllib.request as _ur
+    import gateway.relay.media as _media
 
-    orig = _ur.urlopen
-    _ur.urlopen = _fake_urlopen  # type: ignore[assignment]
+    orig = _media.open_credentialed_url
+    _media.open_credentialed_url = _fake_urlopen  # type: ignore[assignment]
     try:
         c = RelayMediaClient("https://conn.example", "gw1", "sec")
         assert await c.download("https://cdn.discordapp.com/attachments/1/2/v.ogg")
         assert await c.download("https://conn.example/relay/media/deadbeef")
     finally:
-        _ur.urlopen = orig  # type: ignore[assignment]
+        _media.open_credentialed_url = orig  # type: ignore[assignment]
 
     assert len(seen) == 2
     for headers in seen:
@@ -328,9 +437,7 @@ async def test_download_routes_auth_decision_through_is_relay_media_url(monkeypa
         seen.append(dict(req.headers))
         return _Resp()
 
-    import urllib.request as _ur
-
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _fake_urlopen)
     assert await c.download("https://cdn.discordapp.com/attachments/1/2/i.png")
     assert asked[-1] == "https://cdn.discordapp.com/attachments/1/2/i.png"
     assert len(seen) == 1 and "Authorization" not in seen[0]
@@ -387,9 +494,7 @@ async def test_download_never_sends_bearer_to_foreign_origin_with_relay_path(mon
         seen.append((req.full_url, dict(req.headers)))
         return _Resp()
 
-    import urllib.request as _ur
-
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _fake_urlopen)
     c = RelayMediaClient("https://conn.example", "gw1", "sec")
     hostile = "https://evil.example/relay/media/abc.png"
     path = await c.download(hostile)
@@ -416,12 +521,10 @@ async def test_rehost_on_another_origin_names_both_origins_once(monkeypatch, cap
     """A connector whose PUBLIC_BASE_URL differs from GATEWAY_RELAY_URL mints re-hosts the
     bearer no longer reaches: the lost attachment is logged with both origins, once."""
     import urllib.error
-    import urllib.request as _ur
-
     def _unauthorized(req, timeout=None):
         raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
 
-    monkeypatch.setattr(_ur, "urlopen", _unauthorized)
+    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _unauthorized)
     c = RelayMediaClient("https://relay.example/team-a", "gw1", "sec")
     with caplog.at_level("WARNING", logger="gateway.relay.media"):
         assert await c.download("https://pilot.example/relay/media/a") is None
@@ -453,9 +556,7 @@ async def test_malformed_url_does_not_abort_later_attachments(monkeypatch):
         def __exit__(self, *_a):
             return False
 
-    import urllib.request as _ur
-
-    monkeypatch.setattr(_ur, "urlopen", lambda req, timeout=None: _Resp())
+    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", lambda req, timeout=None: _Resp())
     adapter, _stub, _fake = _adapter()
     adapter._media_client = RelayMediaClient("https://conn.example", "gw1", "sec")
     event = _make_event(["https://[::1/relay/media/x", "https://conn.example/relay/media/good"])

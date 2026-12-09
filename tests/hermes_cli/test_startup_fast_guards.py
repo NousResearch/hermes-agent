@@ -22,6 +22,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,7 @@ _FORBIDDEN_MODULES = (
     "argparse",
     "cli",
     "run_agent",
-    "model_tools",
+    "tools.schemas",
     "httpx",
     "openai",
 )
@@ -250,3 +251,78 @@ def test_termux_chat_shortcut_leaves_subcommands_to_dispatch(monkeypatch, argv):
     monkeypatch.delenv("HERMES_TERMUX_DISABLE_FAST_CLI", raising=False)
     monkeypatch.setattr(sys, "argv", ["hermes", *argv])
     assert main._try_termux_fast_cli_launch() is False
+
+
+def _write_hpkg(archive_path: Path, members: dict[str, bytes]) -> Path:
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for rel, data in members.items():
+            zf.writestr(rel, data)
+    return archive_path
+
+
+def test_read_openai_version_from_hpkg_archive(tmp_path, monkeypatch):
+    from hermes_cli import _startup_fast
+
+    corrupt = tmp_path / "corrupt.hpkg"
+    corrupt.write_bytes(b"not a zip archive")
+    other = _write_hpkg(tmp_path / "anthropic.hpkg", {"anthropic/__init__.py": b""})
+    openai_hpkg = _write_hpkg(
+        tmp_path / "openai.hpkg",
+        {"openai/_version.py": b'\xef\xbb\xbf__version__ = "2.54.0"  # x-release-please-version\n'},
+    )
+
+    monkeypatch.setattr(sys, "path", [str(corrupt), str(other), str(openai_hpkg)])
+    assert _startup_fast.read_openai_version() == "2.54.0"
+
+    loose_dir = tmp_path / "loose"
+    (loose_dir / "openai").mkdir(parents=True)
+    (loose_dir / "openai" / "_version.py").write_text('__version__ = "1.99.0"\n', encoding="utf-8")
+
+    monkeypatch.setattr(sys, "path", [str(loose_dir), str(openai_hpkg)])
+    assert _startup_fast.read_openai_version() == "1.99.0"
+
+    monkeypatch.setattr(sys, "path", [str(openai_hpkg), str(loose_dir)])
+    assert _startup_fast.read_openai_version() == "2.54.0"
+
+    prefixed = _write_hpkg(
+        tmp_path / "bundle.zip",
+        {"vendor/openai/_version.py": b'__version__ = "2.60.1"\n'},
+    )
+    monkeypatch.setattr(sys, "path", [f"{prefixed}{os.sep}vendor"])
+    assert _startup_fast.read_openai_version() == "2.60.1"
+
+
+def test_fast_version_reports_openai_sdk_from_hpkg_via_pth(tmp_path):
+    site_dir = tmp_path / "site-packages"
+    site_dir.mkdir()
+    _write_hpkg(site_dir / "anthropic.hpkg", {"anthropic/__init__.py": b""})
+    _write_hpkg(
+        site_dir / "openai.hpkg",
+        {"openai/_version.py": b'__version__ = "2.54.0"  # x-release-please-version\n'},
+    )
+    (site_dir / "_hermes_hpkg.pth").write_text("anthropic.hpkg\nopenai.hpkg\n", encoding="utf-8")
+    home = tmp_path / ".hermes"
+    home.mkdir()
+
+    probe = (
+        "import site, sys\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "sys.path.insert(0, sys.argv[2])\n"
+        "from hermes_cli import _startup_fast\n"
+        "_startup_fast.print_fast_version_info(check_updates=False)\n"
+        "assert 'openai' not in sys.modules\n"
+    )
+    env = {**os.environ, **_OFFLINE, "HERMES_HOME": str(home)}
+    env.pop("HERMES_DEV", None)
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", probe, str(site_dir), str(REPO_ROOT)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "OpenAI SDK: 2.54.0" in result.stdout, result.stdout
+    assert "OpenAI SDK: Not installed" not in result.stdout, result.stdout

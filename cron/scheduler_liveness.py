@@ -88,9 +88,11 @@ def raise_inactivity_timeout(agent, job_name: str, limit_s: float, tripped_idle:
         _last_desc, _activity.get("api_call_count", 0), _activity.get("max_iterations", 0),
         _activity.get("current_tool") or "none")
     request_hard_interrupt(agent, "Cron job timed out (inactivity)", tool_reason="cron inactivity watchdog")
+    # Rounded like the log line above: the trip sample is wall idle minus the meter's sleep credit,
+    # so clock jitter lands it at 699.9999s and int() would report a figure under the one logged.
     raise TimeoutError(
         f"Cron job '{job_name}' idle for "
-        f"{int(_reported)}s (limit {int(limit_s)}s) "
+        f"{_reported:.0f}s (limit {limit_s:.0f}s) "
         f"— last activity: {_last_desc}")
 
 

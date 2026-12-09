@@ -86,7 +86,7 @@ async def probe(mode):
                 assert sid not in authority.sessions, 'read restored a cold session'
                 authority.sessions[sid] = live
             else:
-                from tools.process_registry import process_registry
+                from terminal_backends.process_registry import process_registry
                 from agent.subagents.child_run import _register_child
                 from agent.subagents.registry import _unregister_subagent
                 class Agent:

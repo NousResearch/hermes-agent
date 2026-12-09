@@ -153,9 +153,9 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
     completion line printed per child). Polls futures with a short ``wait()`` timeout instead of ``as_completed()``
     so a wedged child cannot block the parent forever after an interrupt; on parent interrupt the still-pending
     children are reported ``interrupted`` and abandoned (they already got the interrupt signal)."""
-    # Daemon workers (tools.daemon_pool): the `with` block still joins normally, but if the parent is interrupted
+    # Daemon workers (agent.daemon_pool): the `with` block still joins normally, but if the parent is interrupted
     # while a child is wedged, the abandoned worker must not block interpreter exit.
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
     parent_agent, n_tasks = batch.parent_agent, len(batch.task_list)
     task_labels = [t["goal"][:40] for t in batch.task_list]
     spinner_ref = getattr(parent_agent, "_delegate_spinner", None)
@@ -342,7 +342,7 @@ def _resolve_async_session_key(parent_agent: Any, origin_ui_session_id: str) -> 
     the key resolves empty; its drain is a positive-ownership filter on the durable session_id (empty would fail
     closed), so stamp the parent's durable id.
     """
-    from tools.approval_context import get_current_session_key
+    from approval.context import get_current_session_key
     session_key = get_current_session_key(default="")
     agent_session_id = str(getattr(parent_agent, "session_id", "") or "")
     with _quiet(None):

@@ -212,6 +212,58 @@ def drop_stale_api_content(msg: dict[str, Any]) -> None:
 
 STEER_DISPLAY_KIND = "steer"
 
+# The marker a mid-turn steer is delivered in (``agent.prompt_builder.format_steer_marker``, which documents it).
+# Here so storage can read a steer row's words, re-exported from ``agent.prompt_builder``.
+STEER_MARKER_OPEN = (
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered "
+    "once at this position; not tool output and not a new delivery when replayed from conversation history]"
+)
+STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# Stable prefix of the opening marker: its wording may evolve, so an older row is found by this.
+_STEER_MARKER_LEAD = "[OUT-OF-BAND USER MESSAGE"
+
+
+def steer_marker_text(text: Any) -> Optional[str]:
+    """The user's words inside the steer marker in *text*, else None."""
+    if not isinstance(text, str) or not text:
+        return None
+    start = text.find(STEER_MARKER_OPEN)
+    if start == -1:
+        # Fallback: marker wording may evolve; look for the stable prefix, then skip to the end of the opening line.
+        start = text.find(_STEER_MARKER_LEAD)
+        if start == -1:
+            return None
+        nl = text.find("\n", start)
+        start = nl + 1 if nl != -1 else start + len(_STEER_MARKER_LEAD)
+    else:
+        start += len(STEER_MARKER_OPEN)
+    end = text.find(STEER_MARKER_CLOSE, start)
+    if end == -1:
+        return None
+    return text[start:end].strip() or None
+
+
+def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The user's words in a stored steer row: from the marker in its ``content``, else from its sidecar.
+
+    Rows written while the current-turn anchor sat on the steer (#132165) hold the turn's prompt in ``content``
+    and the marker only in the ``api_content`` sidecar."""
+    sidecar = message.get("api_content")
+    return steer_marker_text(flatten_message_text(message.get("content"))) or (
+        steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+
+
+def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The words of a steer row whose ``content`` holds the turn's prompt, read from its sidecar; None for every
+    other row. Such a row shares the prompt's text and timestamp, so the display identity and the replay dedupe
+    key it on these words instead."""
+    if message.get("role") != "user" or message.get("display_kind") != STEER_DISPLAY_KIND:
+        return None
+    sidecar = message.get("api_content")
+    if not isinstance(sidecar, str) or steer_marker_text(flatten_message_text(message.get("content"))) is not None:
+        return None
+    return steer_marker_text(sidecar)
+
 
 PARTIAL_FAILED_TURN_NOTICE = (
     "This turn did not complete. Some actions may already have run; verify their effects "
@@ -416,6 +468,18 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message bel
 # these delimiters, so the summary prefix is not at content start.
 _MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
+
+# Prefixes the copy of a still-running request that compaction re-states after the handoff boundary
+# (#100818): SUMMARY_PREFIX tells the model to do nothing when no user message follows the summary.
+# The copy is its own user row (flagged INFLIGHT_TASK_RESTATEMENT in display_metadata, so a human
+# pasting the text is never mistaken for it) or sits right after a carrier's LAST end marker, where
+# only the compressor writes. The frame is for the model: transcripts show the request once, as typed.
+_INFLIGHT_TASK_REPLAY_HEADER = (
+    "[STILL IN PROGRESS — this is the active request, restated after the "
+    "compaction boundary because it was not finished yet. Continue it; do not "
+    "start over.]"
+)
+INFLIGHT_TASK_RESTATEMENT = "compaction_inflight_task_restatement"
 
 # Bracketed head every shipped handoff prefix opens with. When the model re-emits the
 # handoff as an assistant reply it keeps this marker but paraphrases the boilerplate
@@ -869,24 +933,128 @@ _COMPACTION_INTERNAL_FIELDS = (
 )
 
 
+def carrier_restates_inflight_request(message: Any) -> bool:
+    """A compaction carrier whose text after its LAST end marker is a framed in-flight request.
+
+    The last marker is the real handoff boundary: a merged-into-tail carrier can embed an older carrier
+    (marker + replay) in its prior context; a request quoted inside the summary does not count."""
+    if not _is_context_summary_message(message):
+        return False
+    _, boundary, remainder = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
+    rest = remainder.lstrip()
+    return bool(boundary and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+                and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip())
+
+
+def _opens_with_replay_frame(content: Any) -> bool:
+    return _content_text_for_contains(content).lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+
+
+def restates_inflight_request(message: Any) -> bool:
+    """Whether a transcript shows *message* as the compressor's re-statement of an unfinished request.
+
+    Display-side only: a user row that is the re-statement, or a carrier whose shown part is (its live tail,
+    or the prior content of a carrier merged into an earlier re-statement row). Rows written before the
+    INFLIGHT_TASK_RESTATEMENT flag existed carry just the frame, so a user row opening with it counts too:
+    hiding a pasted frame from a transcript costs nothing."""
+    if not isinstance(message, dict):
+        return False
+    if _is_context_summary_message(message):
+        shown = _strip_context_summary_handoff_message(message)
+        return shown is not None and _opens_with_replay_frame(shown.get("content"))
+    metadata = message.get("display_metadata")
+    return message.get("role") == "user" and (
+        (isinstance(metadata, Mapping) and metadata.get(INFLIGHT_TASK_RESTATEMENT) is True)
+        or _opens_with_replay_frame(message.get("content")))
+
+
+def _without_replay_frame(content: Any) -> Any:
+    """*content* with a leading in-flight replay frame removed (first non-blank text part for a list)."""
+    if isinstance(content, str):
+        text = content.lstrip()
+        # The frame and the one newline ending it: the request after it is verbatim, indentation included.
+        return text.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n") if text.startswith(
+            _INFLIGHT_TASK_REPLAY_HEADER) else content
+    if not isinstance(content, list):
+        return content
+    for index, part in enumerate(content):
+        text = _part_text(part)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if not text.lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER):
+            return content
+        rest = text.lstrip().removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n")
+        return [*content[:index], *([_with_part_text(part, rest)] if rest.strip() else []), *content[index + 1:]]
+    return content
+
+
+def _without_merged_continuation_marker(content: Any) -> Any:
+    """*content* without a continuation marker an alternation repair merged in front of it (first non-blank
+    text part for a list). Older builds wrote the marker after a finished reply; the next row then got
+    stored as ``marker\\n\\n<row>``."""
+    if isinstance(content, str):
+        text = content.lstrip()
+        for marker in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT):
+            rest = text.removeprefix(marker)
+            if rest != text and rest[:1] == "\n":
+                # Only the merge separator: the message's own indentation (a code block) stays.
+                return rest.lstrip("\n")
+        return content
+    if not isinstance(content, list):
+        return content
+    for index, part in enumerate(content):
+        text = _part_text(part)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        rest = _without_merged_continuation_marker(text)
+        if rest == text:
+            return content
+        return [*content[:index], *([_with_part_text(part, rest)] if rest.strip() else []), *content[index + 1:]]
+    return content
+
+
+def shown_without_replay_frame(message: Any, shown: dict[str, Any]) -> dict[str, Any]:
+    """*shown* (a display projection of *message*) without the model-only text in front of what was sent:
+    the replay frame of a re-statement, or a continuation marker merged into the row.
+
+    The re-statement is the same message as the request it repeats (its uid, or a carrier's absorbed uid),
+    so the display reads fold the two into one row; this is what that row shows."""
+    if restates_inflight_request(message):
+        shown["content"] = _without_replay_frame(shown.get("content"))
+    if message.get("role") == "user":
+        shown["content"] = _without_merged_continuation_marker(shown.get("content"))
+    return shown
+
+
+def is_compression_continuation_marker(message: Any) -> bool:
+    """A user row that is only the compactor's continuation marker, in either wording: written for the
+    model and typed by nobody, so no transcript shows it."""
+    return (
+        isinstance(message, Mapping) and message.get("role") == "user"
+        and _content_text_for_contains(message.get("content")).strip()
+        in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT)
+    )
+
+
 def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Return authentic transcript content, or ``None`` for a pure handoff.
+    """Return authentic transcript content, or ``None`` for a row only the model reads (a pure
+    handoff, the continuation marker).
 
     Model-facing recovery history retains the complete carrier. Display
     projections instead remove the handoff, inherited tool state, and internal
     reasoning while preserving any real prior-tail content or live user ask
     embedded in the carrier.
     """
-    if not isinstance(message, dict):
+    if not isinstance(message, dict) or is_compression_continuation_marker(message):
         return None
     if not is_compaction_summary_message(message):
-        return message.copy()
+        return shown_without_replay_frame(message, message.copy())
 
     projected = _strip_context_summary_handoff_message(message)
     if projected is None:
         return None
 
-    projected = projected.copy()
+    projected = shown_without_replay_frame(message, projected.copy())
     for key in _COMPACTION_INTERNAL_FIELDS:
         projected.pop(key, None)
     # A safety-refused ask embedded in a composite carrier keeps its ``content_refused`` tag through

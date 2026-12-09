@@ -1173,7 +1173,7 @@ class GatewayStartupMixin:
             if Path(profile_home).resolve() == launch_home:
                 continue
             try:
-                with _profile_runtime_scope(Path(profile_home), {}):
+                with _profile_runtime_scope(Path(profile_home)):
                     recovered += process_registry.recover_from_checkpoint()
             except Exception:
                 logger.warning("Process checkpoint recovery for profile %r failed", profile_name, exc_info=True)
@@ -1195,7 +1195,7 @@ class GatewayStartupMixin:
         # reads every profile's checkpoint and probes each PID, so it runs in a worker thread: on
         # the loop a slow disk held it past the liveness watchdog (#153063).
         with _log_suppressed(logging.WARNING, "Process checkpoint recovery: %s"):
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             recovered = await asyncio.to_thread(self._recover_process_checkpoints, process_registry)
             if recovered:
                 logger.info("Recovered %s background process(es) from previous run", recovered)
@@ -1239,6 +1239,9 @@ class GatewayStartupMixin:
         enabled_platform_count = 0
         _multiplex_skipped_platforms: list[Platform] = []
         _pending_connects = []  # (platform, platform_config, adapter); connected concurrently later
+        from gateway.run_sessions_only import runner_sessions_only
+        if runner_sessions_only(self):  # gateway run --sessions-only: no messaging bot wakes
+            return False, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         for platform, platform_config in self.config.platforms.items():
             if await self._abort_startup_if_shutdown_requested():
                 return True, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
@@ -1347,7 +1350,8 @@ class GatewayStartupMixin:
                 # connect() may return True on a degraded (unconfirmed) receive path; don't stamp "connected".
                 _degraded = adapter.send_path_degraded
                 self._update_platform_runtime_status(
-                    platform.value, platform_state="retrying" if _degraded else "connected", error_code=None,
+                    platform.value, platform_state="retrying" if _degraded else "connected",
+                    error_code=adapter.DEGRADED_STATUS_CODE if _degraded else None,
                     error_message=adapter.DEGRADED_STATUS_MESSAGE if _degraded else None,
                 )
                 logger.info("\u2713 %s connected%s", platform.value, " (degraded)" if _degraded else "")
@@ -1395,7 +1399,7 @@ class GatewayStartupMixin:
     ) -> tuple[bool, int]:
         """Bring up multiplexed secondary-profile adapters. Returns (aborted, connected_count)."""
         from gateway.run import MultiplexConfigError
-        from tools.process_registry import process_registry as _pr
+        from terminal_backends.process_registry import process_registry as _pr
         # The launch profile's durable completions replay here, not at import (#123265); the
         # secondaries' ledgers are replayed by _restore_secondary_completion_ledgers below.
         _pr.restore_completions()
@@ -1586,7 +1590,7 @@ class GatewayStartupMixin:
         # Resume recovered process watchers. Detach the batch atomically (fresh list, not clear(): a
         # concurrent append during the yield must not be lost); yield every 100 to keep the loop live.
         with _log_suppressed(logging.ERROR, "Recovered watcher setup error: %s"):
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             watchers = process_registry.pending_watchers
             process_registry.pending_watchers = []
             for i, watcher in enumerate(watchers):
@@ -1601,7 +1605,8 @@ class GatewayStartupMixin:
     # Long-lived supervised watchers spawned at the end of start(), in order; supervised name = method
     # name minus the leading underscore.
     _PRE_RECONNECT_WATCHERS = (
-        "_session_housekeeping_watcher", "_model_catalog_refresh_watcher", "_session_stall_watcher",
+        "_session_housekeeping_watcher", "_cache_edge_watcher", "_model_catalog_refresh_watcher",
+        "_session_stall_watcher",
         "_kanban_notifier_watcher", "_kanban_dispatcher_watcher",
     )
     _POST_RECONNECT_WATCHERS = (
@@ -1626,6 +1631,8 @@ class GatewayStartupMixin:
             self._spawn_supervised(getattr(self, method), method[1:])
         from gateway.runtime_downgrade_exit import runtime_downgrade_watcher
         self._spawn_supervised(lambda: runtime_downgrade_watcher(self), "runtime_downgrade_watcher")
+        from gateway.dependency_generation_exit import arm_dependency_generation_watcher
+        arm_dependency_generation_watcher(self)  # s6 slots: restart when idle off a superseded dependency generation
         # Scale-to-zero watcher ONLY when opted in, messaging is relay-only/absent, and a wakeUrl exists.
         try:
             if self._scale_to_zero_should_arm():
@@ -1662,7 +1669,10 @@ class GatewayStartupMixin:
                 reporter.goodbye()
             except Exception:
                 logger.debug("status report: goodbye not started", exc_info=True)
-        return await asyncio.to_thread(lever, *args)
+        accepted = await asyncio.to_thread(lever, *args)
+        if reporter is not None and not accepted:
+            reporter.awake()  # staying awake: the receiver hears so now, not after the quiet minute
+        return accepted
 
     @staticmethod
     async def _start_flush_runtime_status() -> None:

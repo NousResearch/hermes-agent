@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none (無効)"
     scope_session: "セッションのオーバーライド"
     scope_global: "グローバル設定"
-    status: "🧠 **推論設定**\n\n**強度:** `{level}`\n**スコープ:** {scope}\n**表示:** {display}\n\n_使い方:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **推論設定**\n\n**強度:** `{level}`\n**スコープ:** {scope}\n**表示:** {display}\n\n_使い方:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "オン ✓"
     display_off: "オフ"
     display_set_on: "🧠 ✓ 推論表示: **オン**\n**{platform}** 上で各応答の前にモデルの思考が表示されます。"
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ このセッションの YOLO モードは **OFF** — 危険なコマンドには承認が必要です。"
     enabled: "⚡ このセッションの YOLO モードは **ON** — すべてのコマンドが自動承認されます。注意して使用してください。"
+    admin_only: "YOLO モードを有効にできるのはゲートウェイ管理者だけです。"
+    shared_refused: "共有チャットやスレッドでは YOLO モードを有効にできません — 他のメンバーにも適用されてしまいます。DM を使ってください。"
   shared:
     fallback_model_suffix: " — 代替モデル、本来は `{primary}`"
     session_db_unavailable: "セッションデータベースが利用できません。"
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ AI モデルサービスに接続できなかったため、このメッセージは処理されませんでした。/login で再度サインインするか、/model で別のモデルを選んでください。失敗が続く場合は、ホストで `hermes doctor` を実行してください。"
     cron_session_read_only: "⚠️ このチャットはスケジュールされたジョブ専用で、そのジョブしか実行しないため、メッセージは実行されませんでした。送信するには新しいチャットを開始してください。"
     workspace_unavailable: "⚠️ このチャットの作業フォルダーが見つかりません（{path}）。そのためメッセージは実行されませんでした。フォルダーを作り直すか、チャットを別のフォルダーへ移動してから（CLI では `/worktree new`、デスクトップアプリでは「Move to project」）、もう一度送信してください。"
+    workspace_recreated: "⚠️ このチャットの worktree が見つからなかったため、Hermes が {path} に新しく作成しました。以前の worktree のコミットされていない変更は含まれていません。"
     launch_credentials_unavailable: "⚠️ このチャットは開始時の API キーをもう使えないため{detail}、このチャットでは何も実行できません。開いているチャットが自動で別のキーに切り替わることはないので、/retry でも同じように失敗します。/new で現在のキーを使う新しいチャットを始めてください。"
   skills:
     disabled: "**{name}** スキルはインストールされていますが無効です。\n有効化するには: `hermes skills config`"
@@ -895,6 +898,8 @@ gateway:
     db_fts_corrupt: "⚠️ セッションデータベースが検索インデックス (FTS5) に限定された破損エラーを報告しました。メッセージテーブルは損傷していません。修復されるまでメッセージが永続化されない可能性があります: `hermes {profile_arg}doctor --fix` を実行し、ゲートウェイを再起動してください。`hermes {profile_arg}doctor` が損傷を確認しない限り、復旧ツールの実行やバックアップからの復元は行わないでください。"
     db_then_restart: "{action} その後 `hermes {profile_arg}gateway restart` を実行してください。"
     db_unavailable: "⚠️ セッションデータベースが利用できません — メッセージが保存されず、/resume が空になる可能性があります。原因: {cause}。{action}"
+  nous_grant:
+    expiring: "⚠️ このゲートウェイの Nous Portal サインインは {when} に期限切れになります（あと約 {days} 日）。期限後は、ここで Nous モデルと Tool Gateway のツールが使えなくなります。更新するには、ダイレクトメッセージで /login を送るか、ホストで `hermes auth add nous --type oauth` を実行してください。"
   cron_store:
     unwritable: "⚠️ cron ストア {store} は {since} から書き込みできません（{error}）。書き込みが可能になるまで、スケジュール済みジョブはスキップされます。対処: {fix}。"
     recovered: "✅ cron ストア {store} は再び書き込み可能になりました。スキップされた実行 {skipped} 件、各ジョブは 1 回だけ追いつき実行されます。"
@@ -2365,7 +2370,7 @@ cli:
   secret:
     bell_sudo: "sudo パスワード"
     sudo_timeout: "⏱ タイムアウト — sudo なしで続行します"
-    sudo_received: "✓ パスワードを受け取りました（セッション中はキャッシュ）"
+    sudo_received: "✓ パスワードを受け取りました（メモリ上に保持し、このセッションではモデルではなく sudo に渡します。コマンドの出力は通常どおりモデルに送られます）"
     sudo_skipped: "⏭ スキップしました"
     bell_unlock: "{name} のロック解除"
     stays_locked: "⏭ {name} はロックされたままです"
@@ -2448,6 +2453,9 @@ cli:
     invalid_count: "(._.) 無効な件数 {value} — /undo または /undo N を使用してください。"
     removes_last_exchange: "履歴から直前のユーザー/アシスタントのやり取りを削除します。"
     removes_last_turns: "履歴から直前の {count} ユーザーターンを削除します。"
+  viewer_turn:
+    continued_on: "── {surface} で続行 ──"
+    continued_elsewhere: "── 別の場所で続行 ──"
   resume:
     tool_calls_one: "[ツール呼び出し {count} 件: {names}]"
     tool_calls_other: "[ツール呼び出し {count} 件: {names}]"
@@ -2704,10 +2712,10 @@ cli:
       full_state_clamped: "10 行に制限"
       effort_line: "推論の労力:  {level}"
       display_line: "推論の表示: {display}（{full}）"
-      usage: "使い方: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "使い方: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ 推論の表示: {headline}（保存済み）"
       display_off_note: "注意: 推論の表示はオフです — 表示するには /reasoning show を実行してください。"
-      valid_levels: "有効なレベル: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "有効なレベル: {levels}"
       valid_display: "表示:         show, hide"
       valid_scope: "範囲:         デフォルトはセッション単位、永続化するには --global"
       effort_set: "✓ 推論の労力を '{effort}' に設定しました {scope}"
@@ -3730,9 +3738,9 @@ tips:
   t181: "Camofox（検出回避 Firefox）はプラグインになりました: hermes plugins install camofox。"
   t182: "browser_exec は複数のブラウザ操作を 1 回の Python 呼び出しで実行します — 移動・抽出・クリックをまとめて。"
   t183: "browser.dialog_policy はページのネイティブダイアログの扱いを決めます: must_respond（エージェントが browser_dialog で応答）、auto_dismiss、auto_accept。"
-  t184: "hermes mcp は Nous 承認済み MCP の対話型ピッカーを開き、キー 1 つでインストールできます。"
-  t185: "hermes mcp catalog はリポジトリに同梱されている Nous 承認済みの MCP サーバーを一覧表示します。"
-  t186: "hermes mcp install <name> はカタログの項目をインストールし、認証情報の入力を求め、有効にするツールを選択させてくれます。"
+  t184: "hermes mcp add <name> --url <url> --auth oauth はリモートの MCP サーバーに接続し、OAuth でサインインします。"
+  t185: "hermes mcp configure <name> はチェックリストを開き、サーバーのどのツールをエージェントに見せるかを選べます。"
+  t186: "hermes mcp test <name> は設定済みの MCP サーバーに接続してツールを一覧表示します。追加後の簡単な確認に使えます。"
   t187: "MCP サーバーは config.yaml で設定します。stdio と HTTP の両方のトランスポートに対応しています。"
   t188: "サーバーごとのツールフィルタリング: tools.include で特定のツールをホワイトリストに、tools.exclude でブラックリストに登録します。"
   t189: "MCP サーバーは実行時にツールセットを自動生成します。hermes tools でプラットフォームごとにオン/オフを切り替えられます。"
@@ -3937,10 +3945,10 @@ tips:
     p10: "リマインダーを設定するか、定期タスクをスケジュールして"
     p11: "/ でコマンドを参照、Ctrl+P でパレットを開けます"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "無料"
-  level_top_tier: "大"
+  basis_line: "1× = {model} の料金"
   resets_in: "{duration}後にリセット"
   resets_soon: "まもなくリセット"
   limit_reached: "{name}の上限に達しました · {resets}"
@@ -3952,12 +3960,10 @@ plan_usage:
   then_credits_large: "大型モデルはクレジットを使用中（従量課金）"
   then_wait: "それまでは無料モデルのみ"
   then_wait_large: "それまで大型モデルは一時停止"
-  large_notice: "大型モデル：1メッセージあたりプランの利用量を多く消費します。"
-  large_notice_credits: "大型モデル：1メッセージあたりクレジットを多く消費します（従量課金）。"
-  large_notice_limit: "大型モデル：{name}の上限に達しました（{resets}）。"
-  large_notice_limit_stops: "大型モデル：{name}の上限に達しました（{resets}）。それまで実行できません。"
-  large_notice_percent: "大型モデル：1メッセージあたりプランの利用量を多く消費します。大型モデルの月間上限：{percent} 使用。"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "プロファイル '{profile}' にはモデルプロバイダーが設定されていません。プロバイダーはプロファイルごとに選択します: `hermes -p {profile} model` を実行するか、{config_path} で model.provider を設定してください。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 取り消したターンで変更されたファイル: {files}。/rollback でチェックポイントを一覧表示し、1 つを復元してください。"

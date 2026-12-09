@@ -123,7 +123,7 @@ The rules that most often send a submission back: the plugin must extend Hermes 
 
 ### PM developer environment
 
-Use the [PM developer workflow](website/docs/reference/package-management.md#developer-workflow) for preparation, activation, everyday commands,
+Use the [PM developer workflow](apps/docs/content/en/reference/package-management.md#developer-workflow) for preparation, activation, everyday commands,
 dependency changes, and test environments. Select your development
 home before setup so experimental code does not migrate production data.
 
@@ -176,7 +176,7 @@ script or tool in this repository, so the commands below also work without
 | `just test-all` | the full Python suite |
 | `just js-install`, `just check-js`, `just test-js` | `pnpm install --frozen-lockfile`, `pnpm -r check`, `pnpm -r test` (after building `@hermes/ink`) |
 | `just desktop`, `just tui` | the desktop and TUI dev servers |
-| `just docs-install`, `just docs-build` | the website's `npm ci` and `build:fast` |
+| `just docs-install`, `just docs-build` | the docs app's `npm ci` and `build` |
 | `just docs-generate`, `just docs-check` | regenerate the skill docs pages; then every docs check CI runs (committed pages match, links, diagrams) |
 | `just lock` | `scripts/relock.sh`: refreshes `uv.lock` after a `pyproject.toml` change, then re-syncs |
 | `just check-repo-guards`, `just check-uv-lock` | the repo-guards history, contributor and supply-chain steps, and the `uv.lock` check, through `scripts/ci/local_step.sh` against the merge base with `origin/main` |
@@ -187,9 +187,21 @@ Recipes that run Python go through `scripts/run-in-hermes-env`, so they work in
 a shell that was never activated. A new developer command is a script under
 `scripts/` plus a recipe that calls it; the recipe holds no logic.
 
+`vitest run` on a workstation takes worker slots from one pool per machine and
+user: one slot per hardware thread, one worker per slot, locked with `flock` in
+`/run/user/<uid>/hermes-worker-slots` (or a per-host directory under
+`~/.cache`, `~/Library/Caches` on macOS). The package `vitest.config.ts` files
+call `scripts/worker_slots.py` through `scripts/vitest-worker-slots.mjs`.
+A run with the pool to itself takes vitest's usual size (one worker fewer than
+the machine has threads); a run that starts while others hold slots takes what
+is free, up to half the pool; a run waits while every slot is taken, and names
+the runs holding them. A run keeps its slots until it exits, so slots freed
+mid-run do not grow it. The pool is skipped in CI (`CI` set), for watch mode,
+and when `VITEST_MAX_WORKERS` or `--maxWorkers` chooses the size.
+
 ### Manual development and test environment
 
-Use the [PM developer workflow](website/docs/reference/package-management.md#developer-workflow) to prepare Python 3.14 (`>=3.14,<3.15`) first.
+Use the [PM developer workflow](apps/docs/content/en/reference/package-management.md#developer-workflow) to prepare Python 3.14 (`>=3.14,<3.15`) first.
 Run these commands from that checkout with its prepared Python. Keep the same
 development `HERMES_HOME`. PM must be able to start before it can build another
 environment. On Windows, initialize the native C++ build environment for your
@@ -226,7 +238,7 @@ For an isolated development instance, select a disposable `HERMES_HOME` before
 starting the source command. Use `hermes setup` to configure it rather
 than copying production credentials into the checkout.
 
-### JavaScript workspaces and website
+### JavaScript workspaces and the docs app
 
 From the repository root, run `pnpm install --frozen-lockfile` (`just js-install`) for the desktop,
 TUI, dashboard, and shared JS workspaces. `pm/lock.json` pins pnpm
@@ -237,12 +249,12 @@ filtered `pnpm install` included: the root `preinstall` script requires the
 root `engines.pnpm` range. pnpm 12 skips the root `preinstall` under
 `--ignore-scripts`, `--lockfile-only` (which writes `pnpm-lock.yaml`) and `pnpm fetch`,
 so another pnpm 12 is not refused there; CI installs every changed lockfile with the
-pinned pnpm under `--frozen-lockfile`. The website is a separate npm project
+pinned pnpm under `--frozen-lockfile`. The docs app is a separate npm project (own lockfile, not a workspace)
 (`just docs-install`, `just docs-build`):
 
 ```bash
-npm ci --prefix website
-npm run build:fast --prefix website
+npm ci --prefix apps/docs
+npm run build --prefix apps/docs
 ```
 
 In the repository root and the JS workspace folders, npm refuses every command that
@@ -288,7 +300,7 @@ subprocess through `scripts/run_tests_parallel.py`. It does not use xdist.
 
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.
-See [Package management](website/docs/reference/package-management.md) for PM commands and runtime ownership.
+See [Package management](apps/docs/content/en/reference/package-management.md) for PM commands and runtime ownership.
 
 ---
 
@@ -298,8 +310,6 @@ See [Package management](website/docs/reference/package-management.md) for PM co
 hermes-agent/
 ├── run_agent.py              # AIAgent facade (~1.5k LOC) — the turn loop lives in agent/conversation_loop.py + agent/turn_*.py
 ├── cli.py                    # HermesCLI class — interactive CLI orchestrator (~4.6k LOC + hermes_cli/cli_*_mixin.py)
-├── model_tools.py            # Tool orchestration (thin layer over tools/registry.py)
-├── toolsets.py               # Tool groupings and presets (hermes-cli, hermes-telegram, etc.)
 ├── persistence/              # Storage contracts; persistence/sqlite/ is the SQLite backend (FTS5 search, session titles)
 ├── persistence_assembly.py   # open_persistence(): the one entry point to a profile's store
 ├── batch_runner.py           # Parallel batch processing for trajectory generation
@@ -365,7 +375,7 @@ hermes-agent/
 ├── skills/                   # Bundled skills (copied to ~/.hermes/skills/ on install)
 ├── optional-skills/          # Official optional skills (discoverable via hub, not activated by default)
 ├── tests/                    # Test suite
-├── website/                  # Documentation site (hermes-agent.nousresearch.com)
+├── apps/docs/                # Documentation site, own install/lockfile (hermes-agent.nousresearch.com)
 │
 ├── cli-config.yaml.example   # Example configuration (copied to ~/.hermes/config.yaml)
 └── AGENTS.md                 # Development guide for AI coding assistants
@@ -408,7 +418,7 @@ User message → AIAgent._run_agent_loop()
 
 ### Key Design Patterns
 
-- **Self-registering tools**: Each tool file calls `registry.register()` at import time. `model_tools.py` triggers discovery by importing all tool modules.
+- **Self-registering tools**: Each tool file calls `registry.register()` at import time. `tools/schemas.py` triggers discovery by importing all tool modules.
 - **Toolset grouping**: Tools are grouped into toolsets (`web`, `terminal`, `file`, `browser`, etc.) that can be enabled/disabled per platform.
 - **Session persistence**: All conversations are stored in SQLite through the storage interface (`persistence/`, opened with `persistence_assembly.open_persistence`) with full-text search and unique session titles. Automatic per-session JSON snapshots have been removed. Existing files are left untouched; use `/save json` or `hermes sessions export` for an explicit export.
 - **Ephemeral injection**: System prompts and prefill messages are injected at API call time, never persisted to the database or logs.
@@ -485,13 +495,13 @@ registry.register(
 
 **List the module and wire it into a toolset (both required):** Add the module
 name to `_TOOL_MODULES` in `tools/registry.py`. `discover_builtin_tools()` imports
-exactly that list when `model_tools` loads, and `just check` fails when a file
+exactly that list when `tools.schemas` loads, and `just check` fails when a file
 with a top-level `registry.register(...)` call is missing from it.
 
-You must still add the tool name to the appropriate list in `toolsets.py`
+You must still add the tool name to the appropriate list in `tools/toolsets.py`
 (for example `_HERMES_CORE_TOOLS` or a dedicated toolset); otherwise the tool
 registers but is never exposed to the agent. If you introduce a new toolset,
-add it in `toolsets.py` and wire it into the relevant platform presets.
+add it in `tools/toolsets.py` and wire it into the relevant platform presets.
 
 See `AGENTS.md` (section **Adding New Tools**) for profile-aware paths and
 plugin vs core guidance.
@@ -955,7 +965,7 @@ Hermes has terminal access. Security matters.
 | Layer | Implementation |
 |-------|---------------|
 | **Sudo password piping** | Uses `shlex.quote()` to prevent shell injection |
-| **Dangerous command detection** | Regex patterns in `tools/approval.py` with user approval flow |
+| **Dangerous command detection** | Regex patterns in `approval/gate.py` with user approval flow |
 | **Cron prompt injection** | Scanner in `tools/cronjob_tools.py` blocks instruction-override patterns |
 | **Write deny list** | Protected paths (`~/.ssh/authorized_keys`, `/etc/shadow`) resolved via `os.path.realpath()` to prevent symlink bypass |
 | **Skills guard** | Security scanner for hub-installed skills (`tools/skills_guard.py`) |

@@ -376,7 +376,7 @@ def _session_owns_pending_process_notification(session: dict) -> bool:
         # After Stop no notification turn can start until the user's next prompt (``_notif_claim_turn``), so a
         # pending notice is no reason to keep the session: the user's prompt resumes it like any other.
         return False
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     from agent.completion_notices.awaiting import awaits_notification
     return awaits_notification(process_registry, _session_process_owners(session))
 
@@ -631,7 +631,7 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
 
 def _notif_defer_event(evt, claim, put=None):
     from agent.subagents.background import defer_completion_delivery
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     if claim:
         defer_completion_delivery(evt['delegation_id'], claim)
     (put or process_registry.completion_queue.put)(evt)
@@ -695,7 +695,7 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     ``_session_owns_notification_event`` (the post-turn safety net), so lineage resolves once."""
     queue = registry.completion_queue
     evt_type, is_delegation = evt.get("type", "completion"), evt.get("type") == "async_delegation"
-    from tools.environments.sandbox_scope import event_visible
+    from terminal_backends.hosted_scope import event_visible
     if not event_visible(evt) or not owned and _notification_event_belongs_elsewhere(sid, session, evt):
         if deferred is not None:
             deferred.append(evt)
@@ -831,7 +831,7 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
     path tools/kanban_tools.py documents for platform="tui" rows (issue #59890).
     """
     from agent.subagents import background as async_delegation
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     from agent.completion_notices.awaiting import release as release_in_flight, take_ready
     from tui_gateway import notification_park
     from agent.completion_notices.rendering import format_process_notification
@@ -911,7 +911,7 @@ def _wire_desktop_sinks() -> None:
     `terminal.close` (drops a tab without killing the process) route to the window owning the process; desktop-only
     tools pass the turn's ``HERMES_UI_SESSION_ID`` as ``sid``. `_emit` is thread-safe."""
     global _desktop_ui_wired
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     def _owner_sid(session) -> str:
         # session may be None (process already finished/pruned) — the tab can still linger and be closed.

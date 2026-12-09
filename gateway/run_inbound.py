@@ -24,7 +24,7 @@ from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
-from gateway.run_inbound_media import rehome_inbound_media
+from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -220,37 +220,41 @@ class GatewayInboundMixin(
         # scale-to-zero: only real user-originated inbound stamps the last-inbound clock;
         # counting internal/system events would keep a genuinely idle gateway awake.
         self._scale_to_zero_note_real_inbound()
-        event = await self._hm_pre_gateway_dispatch_hook(event, source)
-        if event is None:
+        dispatched = await self._hm_pre_gateway_dispatch_hook(event, source)
+        if dispatched is None:
             return None
+        event = dispatched
         source = event.source
 
-        if not self._is_user_authorized_for_source(source):
-            if source.user_id is None:
-                # No user identity (Telegram service messages, channel forwards, anonymous admin
-                # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
-                logger.debug("Ignoring message with no user_id from %s", source.platform.value)
+        # Authorization reads the transport profile's .env/config: prepare it off the loop (#153063).
+        from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        async with prefetched_profile_scopes([self._authorization_home_for_source(source)]):
+            if not self._is_user_authorized_for_source(source):
+                if source.user_id is None:
+                    # No user identity (Telegram service messages, channel forwards, anonymous admin
+                    # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
+                    logger.debug("Ignoring message with no user_id from %s", source.platform.value)
+                    return None
+                # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
+                # answering one mid-cooldown is outbound traffic.
+                pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
+                behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
+                if behavior == "pair":
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
+                    await self._hm_offer_pairing_code(source)
+                elif behavior == "decline":
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
+                    await self._hm_send_unauthorized_decline(source)
+                elif pairable_dm:
+                    await self._hm_report_ignored_dm(source)
+                else:
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
                 return None
-            # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
-            # answering one mid-cooldown is outbound traffic.
-            pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
-            behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
-            if behavior == "pair":
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-                await self._hm_offer_pairing_code(source)
-            elif behavior == "decline":
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-                await self._hm_send_unauthorized_decline(source)
-            elif pairable_dm:
-                await self._hm_report_ignored_dm(source)
-            else:
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-            return None
-        # The busy path charged this event on arrival; a drained follow-up must not pay twice.
-        if not getattr(event, "_bot_loop_admitted", False) and not (
-                self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
-            return None
-        return event, source, False
+            # The busy path charged this event on arrival; a drained follow-up must not pay twice.
+            if not getattr(event, "_bot_loop_admitted", False) and not (
+                    self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
+                return None
+            return event, source, False
 
     def _hm_estop_turn_allowed(self, event: MessageEvent, source: SessionSource) -> bool:
         """Whether a turn may bypass the global emergency stop: pause blocks NEW agent turns, never
@@ -272,10 +276,10 @@ class GatewayInboundMixin(
             # A running session covers steering plus pending clarify / tool approvals it holds.
             if self._is_session_running(_estop_key):
                 return True
-            from tools import slash_confirm as _estop_confirm_mod
+            from approval import slash_confirm as _estop_confirm_mod
             if _estop_confirm_mod.get_pending(_estop_key):
                 return True
-            from tools.approval import has_blocking_approval as _estop_has_approval
+            from approval.gate import has_blocking_approval as _estop_has_approval
             if _estop_has_approval(_estop_key):
                 return True
         return False
@@ -384,7 +388,7 @@ class GatewayInboundMixin(
         Free text answers open-ended/"Other" prompts; "2" answers a multi-choice one. Resolved/retained
         replies return "" so adapters don't double-post — the agent produces the next user-facing message."""
         try:
-            from tools import clarify_gateway as _clarify_mod
+            from approval import clarify_gateway as _clarify_mod
             _pending_clarify = _clarify_mod.get_pending_for_session(_quick_key, include_choice_prompts=True)
         except Exception:
             return None
@@ -481,7 +485,7 @@ class GatewayInboundMixin(
         pop inside ``retire_clarify_card`` runs before its first await, so the agent thread's own
         expiry notice (scheduled once the wait unblocks) finds nothing and stays a no-op.
         """
-        from tools import clarify_gateway as _clarify_mod
+        from approval import clarify_gateway as _clarify_mod
         if not _clarify_mod.resolve_gateway_clarify(pending.clarify_id, _clarify_mod.CANCELLED):
             return False
         _clarify_adapter = self._delivery_adapter_for(source)
@@ -502,7 +506,7 @@ class GatewayInboundMixin(
         here — it is withdrawn exactly the way ``agent.clarify_timeout`` withdraws it, and the
         steer this caller is about to accept then lands on the unblocked turn.
         """
-        from tools import clarify_gateway as _clarify_mod
+        from approval import clarify_gateway as _clarify_mod
         pending = _clarify_mod.get_pending_for_session(session_key, include_choice_prompts=True)
         if pending is None:
             return False
@@ -534,12 +538,12 @@ class GatewayInboundMixin(
         """Resolve a reply (/approve, /always, /cancel + aliases) to a pending slash-confirm prompt;
         None when it falls through — a stale pending confirm does NOT block other commands. A pending
         dangerous-command approval takes precedence: /approve there unblocks the waiting tool thread."""
-        from tools import slash_confirm as _slash_confirm_mod
+        from approval import slash_confirm as _slash_confirm_mod
         _pending_confirm = _slash_confirm_mod.get_pending(_quick_key)
         if not _pending_confirm:
             return None
         with suppress(Exception):
-            from tools.approval import has_blocking_approval
+            from approval.gate import has_blocking_approval
             if has_blocking_approval(_quick_key):
                 return None
         # Accept bang-prefixed replies (`!always`, `!cancel`) verbatim: Slack/Matrix show the `!`
@@ -1603,7 +1607,7 @@ class GatewayInboundMixin(
         cache filename ``<id>_<id>_<original>``. A relay temp file (``relay_media_<random>``)
         carries no name, so it is labelled unknown rather than shown as the random basename.
         The path is translated to the in-container mount under a Docker backend."""
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         basename = os.path.basename(path)
         name = clean_attachment_filename(original_name)
         if not name and basename.startswith(_RELAY_MEDIA_PREFIX):
@@ -1795,23 +1799,21 @@ class GatewayInboundMixin(
         session_key = session_key or self._session_key_for_source(source)
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
         self._consume_pending_native_image_paths(session_key)
-
+        from gateway.session_context_refs import authored_reference_context
+        # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
+        if (attached := await authored_reference_context(self, event, source, session_key)) is None:
+            return None
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
-            message_text = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
+            enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
+            message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        from gateway.session_context_refs import turn_references
-        message_text = await turn_references(self, event, source, session_key, message_text)
-        if message_text is None:
-            return None
-        # After expansion: the quoted reply is someone else's text and stays literal — an
-        # ``@file:`` inside it must never read a local file on the replier's behalf.
-        return self._prepend_inbound_reply_context(event, source, message_text)
+        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

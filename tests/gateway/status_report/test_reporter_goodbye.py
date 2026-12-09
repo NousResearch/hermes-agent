@@ -21,6 +21,7 @@ from tests.gateway.status_report.support import (
     Watcher,
     a_status_source,
     assert_matches_contract,
+    expect_next_report_at_the_interval,
     make_reporter,
     settle,
     told,
@@ -399,3 +400,269 @@ async def test_no_goodbye_from_a_gateway_that_never_became_the_sender(clock):
     await settle()
 
     assert receiver.requests == []
+
+
+async def test_a_gateway_that_knows_it_is_awake_ends_the_quiet_minute_with_a_beat(clock):
+    """Its suspend was not accepted, or its machine has resumed: without a beat the receiver would
+    read the gateway as asleep for the rest of the minute."""
+    receiver = Receiver()
+    reporter = make_reporter(receiver)
+    await reporter.poll()
+    reporter.goodbye()
+    await settle()
+    await reporter.poll()
+    assert receiver.kinds == ["beat", "goodbye"]
+
+    reporter.awake()
+    await reporter.poll()
+
+    assert receiver.kinds == ["beat", "goodbye", "beat"]
+    assert [seen.body["seq"] for seen in receiver.requests] == [1, 2, 3]
+    await expect_next_report_at_the_interval(clock, reporter, receiver)
+
+
+async def test_every_suspend_that_ends_awake_gets_its_own_goodbye_and_beat(clock):
+    receiver = Receiver()
+    reporter = make_reporter(receiver)
+    await reporter.poll()
+
+    for _ in range(2):
+        reporter.goodbye()
+        await settle()
+        reporter.awake()
+        await reporter.poll()
+
+    assert receiver.kinds == ["beat", "goodbye", "beat", "goodbye", "beat"]
+
+
+async def test_knowing_it_is_awake_changes_nothing_unless_a_quiet_minute_is_running(clock):
+    receiver = Receiver()
+    reporter = make_reporter(receiver)
+    reporter.awake()  # not the sender yet
+    await settle()
+    assert receiver.requests == []
+    await reporter.poll()
+
+    reporter.awake()  # the sender, with no goodbye said
+    await expect_next_report_at_the_interval(clock, reporter, receiver)
+
+    reporter.goodbye()
+    await settle()
+    clock.advance(GOODBYE_QUIET_S)
+    await reporter.poll()
+    assert receiver.kinds == ["beat", "beat", "goodbye", "beat"]
+    reporter.awake()  # the quiet minute is over
+    await expect_next_report_at_the_interval(clock, reporter, receiver)
+
+
+@pytest.mark.parametrize(("reply", "wait_s"), [
+    (Reply(503, {"Retry-After": "300"}), 300),
+    (Reply(503, {"Retry-After": "20"}), 20),
+    (Reply(401), RESPONSES["rejected_backoff_s"][0]),
+], ids=["asked to wait past the quiet minute", "asked to wait less than the quiet minute", "rejected"])
+async def test_a_wait_asked_for_in_the_goodbye_reply_outlasts_knowing_the_gateway_is_awake(clock, reply, wait_s):
+    """Only the quiet minute ends early. The receiver's wait is kept to the second, whether it
+    ends before the quiet minute would have or after."""
+    receiver = Receiver()
+    receiver.reply_with(Reply(), reply)
+    reporter = make_reporter(receiver)
+    await reporter.poll()
+    reporter.goodbye()
+    await settle()
+
+    reporter.awake()
+    clock.advance(wait_s - 1)
+    await reporter.poll()
+    assert receiver.kinds == ["beat", "goodbye"]
+    clock.advance(1)
+    await reporter.poll()
+
+    assert receiver.kinds == ["beat", "goodbye", "beat"]
+
+
+async def test_a_wait_asked_for_by_a_beat_answered_after_the_goodbye_outlasts_knowing_the_gateway_is_awake(clock):
+    receiver = Receiver()
+    receiver.reply_with(Reply(), Reply(429, {"Retry-After": "20"}))
+    reporter = _goodbye_while_the_second_beat_is_in_flight(receiver)
+    await reporter.poll()
+    clock.advance(AFTER_INTERVAL_S)
+    await reporter.poll()
+    await settle()
+    assert receiver.kinds == ["beat", "beat", "goodbye"]
+
+    reporter.awake()
+    clock.advance(19)
+    await reporter.poll()
+    assert receiver.kinds == ["beat", "beat", "goodbye"]
+    clock.advance(1)
+    await reporter.poll()
+
+    assert receiver.kinds == ["beat", "beat", "goodbye", "beat"]
+
+
+async def test_a_wall_clock_step_back_does_not_bring_an_old_wait_back(clock):
+    """The end of the receiver's last wait is kept as a wall-clock time. A clock corrected backwards
+    past it must not let that wait hold the beat that ends a later quiet minute."""
+    receiver = Receiver()
+    receiver.reply_with(Reply(429, {"Retry-After": "30"}))
+    reporter = make_reporter(receiver)
+    await reporter.poll()
+    clock.advance(30)
+    await reporter.poll()
+    clock.advance(-86400)
+    await reporter.poll()
+    assert receiver.kinds == ["beat", "beat"]
+    reporter.goodbye()
+    await settle()
+
+    reporter.awake()
+    await reporter.poll()
+
+    assert receiver.kinds == ["beat", "beat", "goodbye", "beat"]
+
+
+class _WaitedOn:
+    """The reporter's set of goodbye tasks, noting when a beat starts waiting on them."""
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Task] = set()
+        self.waited_on = False
+
+    def add(self, task: asyncio.Task) -> None:
+        self._tasks.add(task)
+
+    def discard(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+
+    def __len__(self) -> int:
+        return len(self._tasks)
+
+    def __iter__(self):
+        self.waited_on = True  # asyncio.wait copies the tasks it is given
+        return iter(list(self._tasks))
+
+
+async def test_the_beat_that_ends_the_quiet_minute_follows_the_goodbye_on_the_wire(clock):
+    """A beat that reached the receiver ahead of the goodbye could be refused as too soon after the
+    last beat and the goodbye stored after it: the receiver would then read an awake gateway as
+    asleep. So the beat waits for the goodbye's reply, at most the goodbye's timeout."""
+    receiver, hang, answered_when_sent = Receiver(), threading.Event(), []
+
+    def opener(request, timeout=None):
+        answered_when_sent.append(receiver.answered)
+        return receiver(request, timeout)
+
+    reporter = make_reporter(opener)
+    await reporter.poll()
+    receiver.reply_with(Reply(hang=hang))
+    reporter._goodbyes = goodbyes = _WaitedOn()
+    beat = None
+    try:
+        reporter.goodbye()
+        await async_wait_until(receiver.goodbye_arrived.is_set, timeout=5, what="the goodbye on the wire")
+
+        reporter.awake()
+        beat = asyncio.create_task(reporter.poll())
+        await async_wait_until(lambda: goodbyes.waited_on or beat.done(), timeout=5,
+                               what="the beat waiting for the goodbye's reply")
+        assert not beat.done() and receiver.kinds == ["beat", "goodbye"], "the beat did not wait for the goodbye's reply"
+    finally:
+        hang.set()
+        await settle()
+    await beat
+
+    assert receiver.kinds == ["beat", "goodbye", "beat"]
+    assert answered_when_sent == [0, 1, 2]
+    assert [seen.body["seq"] for seen in receiver.requests] == [1, 2, 3]
+
+
+async def test_a_goodbye_that_hangs_holds_the_beat_back_no_longer_than_its_timeout(clock, monkeypatch):
+    monkeypatch.setattr("gateway.status_report.reporter._GOODBYE_TIMEOUT_S", 0.05)
+    receiver, hang = Receiver(), threading.Event()
+    reporter = make_reporter(receiver)
+    await reporter.poll()
+    receiver.reply_with(Reply(hang=hang))
+    try:
+        reporter.goodbye()
+        await async_wait_until(receiver.goodbye_arrived.is_set, timeout=5, what="the goodbye on the wire")
+
+        reporter.awake()
+        await asyncio.wait_for(reporter.poll(), timeout=2)  # well under the real timeout
+
+        assert receiver.kinds == ["beat", "goodbye", "beat"] and receiver.answered == 2
+    finally:
+        hang.set()
+        await settle()
+
+
+async def test_a_wait_asked_for_in_a_goodbye_reply_that_comes_after_the_gateway_knows_it_is_awake_is_kept(clock):
+    receiver, on_the_wire, release = Receiver(), threading.Event(), threading.Event()
+
+    def opener(request, timeout=None):
+        if receiver.kinds == ["beat"]:  # the goodbye: its reply is held back
+            on_the_wire.set()
+            release.wait(timeout=5)
+        return receiver(request, timeout)
+
+    reporter = make_reporter(opener)
+    await reporter.poll()
+    receiver.reply_with(Reply(503, {"Retry-After": "300"}))
+    reporter.goodbye()
+    await async_wait_until(on_the_wire.is_set, timeout=5, what="the goodbye on the wire")
+
+    reporter.awake()
+    beat = asyncio.create_task(reporter.poll())
+    await asyncio.sleep(0)  # the poll runs up to its wait for the goodbye before the reply is let go
+    release.set()
+    await beat
+    await settle()
+    assert receiver.kinds == ["beat", "goodbye"]
+
+    clock.advance(300)
+    await reporter.poll()
+
+    assert receiver.kinds == ["beat", "goodbye", "beat"]
+
+
+async def test_a_goodbye_not_yet_sent_when_the_gateway_knows_it_is_awake_is_not_sent(clock, monkeypatch):
+    """The suspend can be refused while the goodbye is still confirming the sender lock. Sent after
+    that, it would say the gateway sleeps."""
+    confirming, release, tries = threading.Event(), threading.Event(), []
+
+    def take_the_lock(scope, identity):
+        tries.append(scope)
+        if len(tries) == 2:  # the goodbye's confirmation
+            confirming.set()
+            release.wait(timeout=5)
+        return gateway_status.acquire_scoped_lock(scope, identity)
+
+    monkeypatch.setattr("gateway.status_report.reporter.acquire_scoped_lock", take_the_lock)
+    receiver = Receiver()
+    reporter = make_reporter(receiver)
+    await reporter.poll()
+    reporter.goodbye()
+    await async_wait_until(confirming.is_set, timeout=5, what="the goodbye confirming the lock")
+
+    reporter.awake()
+    release.set()
+    await settle()
+    assert receiver.kinds == ["beat"], "a goodbye went out from a gateway that knows it is awake"
+    await reporter.poll()
+
+    assert receiver.kinds == ["beat", "beat"]
+    assert [seen.body["seq"] for seen in receiver.requests] == [1, 3]
+
+
+async def test_a_beat_that_was_slow_to_answer_is_not_read_as_the_machine_resuming(clock):
+    """The jump is measured across the loop's sleep, not from poll to poll: a beat can wait up to
+    its timeout for the reply, and a goodbye can go out meanwhile."""
+    receiver = Receiver()
+    reporter = _goodbye_while_the_second_beat_is_in_flight(receiver, clock, freeze_s=9)
+
+    async with Watcher(reporter) as watcher:
+        await async_wait_until(lambda: receiver.answered == 1, timeout=5, what="the first beat")
+        clock.advance(AFTER_INTERVAL_S)
+        await async_wait_until(lambda: receiver.answered == 3, timeout=5, what="the slow beat's reply")
+        await watcher.polls_on()
+
+        assert receiver.kinds == ["beat", "beat", "goodbye"]

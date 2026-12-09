@@ -13,6 +13,9 @@ and it is never the fix for an import cycle.
 | `env.py` | truthy values, numeric env vars, proxy env vars |
 | `git.py` | one git command run and returned: output as UTF-8 text, stdin closed; the caller passes argv, environment and timeout |
 | `url_safety.py` | the SSRF guard: which URLs Hermes may fetch, and httpx clients that check again at connect; the stated exception to test 3, since it reads the `security.*` URL policy keys |
+| `spill_safety.py` | files and directories a caller creates for output it saves aside: exclusive create, no symlink followed, owner-only modes unless the caller asks otherwise |
+| `path_safety.py` | a path checked before use: resolves inside a root, holds a literal `..`, holds control characters or line separators |
+| `text.py` | characters that must not reach a terminal or a model: ANSI escapes, control characters, Unicode TAG and bidi controls; `strip_tool_metadata_text` predates test 3 and keeps its name |
 
 ## Before adding anything: three tests, all must pass
 
@@ -50,9 +53,10 @@ first-party module: not at module top, not inside a function, not under `TYPE_CH
 Take the value or a callable as a parameter instead, or keep the helper in the package that owns
 the knowledge.
 
-A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are six:
-two in the config writer's round-trip YAML functions in `files.py`, and four in `url_safety.py`,
-which reads its policy keys from config with the managed scope laid on top.
+A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are eight:
+three in the config writer's round-trip YAML functions in `files.py`, four in `url_safety.py`,
+which reads its policy keys from config with the managed scope laid on top, and one in
+`spill_safety.py`, which creates directories through `hermes_dir_acl`.
 
 "A and B import each other" is not a reason to move code here. Move it to the lower of the two
 packages, or pass the value in.

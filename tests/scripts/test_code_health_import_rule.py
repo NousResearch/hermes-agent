@@ -83,3 +83,21 @@ def test_two_modules_folded_into_one_keep_their_function_level_imports(tmp_path,
         "hermes_agent/compat/moves.py": moves.format('{"tools.first": "tools.merged", "tools.second": "tools.merged"}'),
     }, capsys)
     assert code == 0, out
+
+
+_OUTSIDE = "def stays():\n    import json\n    return json\n\n\ndef leaves():\n    import shlex\n    return shlex\n"
+
+
+@pytest.mark.parametrize("arrives, blocks", [
+    ("def leaves():\n    import shlex\n    return shlex\n", False),
+    ("def leaves():\n    import shlex\n    return shlex.quote('x')\n", False),
+    ("def leaves():\n    import shlex\n    return shlex\n\n\ndef added():\n    import json\n    return json\n", True),
+])
+def test_a_function_moved_into_tools_keeps_its_function_level_import(tmp_path, capsys, arrives, blocks):
+    """The rule covers only tools/, so a function moved in from another folder brings imports the base never
+    counted there; they are the base's, and an import the move adds is new."""
+    repo, _ = _repo(tmp_path)
+    base = _commit(repo, {"mod.py": _OUTSIDE})
+    code, out = _verdict(repo, base, {"mod.py": "def stays():\n    import json\n    return json\n",
+                                      "tools/moved.py": arrives}, capsys)
+    assert code == (1 if blocks else 0), out

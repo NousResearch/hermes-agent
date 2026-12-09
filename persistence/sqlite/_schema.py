@@ -35,9 +35,10 @@ from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 from ._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
-    SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
-    _ephemeral_child_sql, _sql_json_extract, base_index_recognised, base_source_view_is_stale,
-    fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
+    SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
+    SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
+    _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
+    base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
 
 if TYPE_CHECKING:
@@ -758,10 +759,10 @@ def _recover_stale_fts_locked(holder: StoreHolder, cursor: sqlite3.Cursor, *, le
         cursor.executescript(recovery_sql)
     except sqlite3.DatabaseError as exc:
         with contextlib.suppress(sqlite3.Error):
-            holder._conn.rollback()
+            cursor.connection.rollback()
         # Stale indexes must stay detached even on builds whose DDL transaction behavior differs.
         _drop_all_fts_triggers(holder, cursor)
-        holder._conn.commit()
+        cursor.connection.commit()
         logger.error(
             "Automatic rebuild of stale FTS indexes failed (%s); "
             "canonical writes remain enabled with FTS detached.", exc,
@@ -1076,7 +1077,10 @@ def _init_schema(holder: StoreHolder):
     from persistence.sqlite.conversation._store.legacy_refusal import (
         LEGACY_REFUSAL_REPAIR_DONE, advance_legacy_refusal_repair,
     )
-    cursor = holder._conn.cursor()
+    conn = holder._conn
+    if conn is None:
+        raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+    cursor = conn.cursor()
     cursor.executescript(SCHEMA_SQL)
     # Before the table rebuilds below: renaming a table re-parses every trigger, and the retired
     # index's triggers name a tokenizer this process cannot load.
@@ -1098,6 +1102,7 @@ def _init_schema(holder: StoreHolder):
 
     # Indexes referencing reconciler-added columns must be created AFTER _reconcile_columns
     # (in SCHEMA_SQL the executescript would fail on legacy DBs).
+    create_state_meta_value_indexes(cursor)
     # Heal NULL ``active`` rows unconditionally on every startup. On real-world DBs the reconciler-added
     # ``active`` column can lack its NOT NULL DEFAULT 1 (older reconciler builds reconstructed the type
     # without the default — see #51646: PRAGMA shows (17,'active','INTEGER',0,None,0) in the wild), so
@@ -1113,6 +1118,9 @@ def _init_schema(holder: StoreHolder):
     except sqlite3.OperationalError as exc:
         logger.debug("idx_messages_platform_msg_id create skipped: %s", exc)
     _execute_ddl_skipping_settled_triggers(cursor, DEFERRED_INDEX_SQL)  # same ordering constraint (``active``)
+    # A missing list-revision trigger is (re)created here; that DDL moves the schema cookie
+    # session_projection_revision() returns with the revision, so no stamp read before the gap matches.
+    _execute_ddl_skipping_settled_triggers(cursor, SESSIONS_LIST_REVISION_SQL)
 
     # Heal NULL ``active`` rows on every startup: older reconciler builds added ``active``
     # without NOT NULL DEFAULT 1, so ``WHERE active = 1`` loaders hid whole histories. A
@@ -1155,9 +1163,9 @@ def _init_schema(holder: StoreHolder):
     if fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
-    holder._conn.commit()
+    conn.commit()
     # After the commit: the repair takes its own write transaction, and only once per store.
-    advance_legacy_refusal_repair(holder, holder._conn)
+    advance_legacy_refusal_repair(holder, conn)
 
 
 def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
@@ -1186,14 +1194,16 @@ def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> No
 
 
 @contextlib.contextmanager
-def _best_effort_backfill(version: int, swallow: type[Exception] = sqlite3.OperationalError):
-    """Suppress *swallow* from a best-effort backfill, except a SQLite lock error: the chain stamps
-    ``schema_version`` at its end, so a swallowed lock error dropped the backfill for good. Re-raised,
-    it sends the open into ``_connect_and_init_with_lock_patience``'s bounded retry before the stamp."""
+def _best_effort_backfill(version: int, *, stamps: bool, swallow: type[Exception] = sqlite3.OperationalError):
+    """Suppress *swallow* from a best-effort backfill. A SQLite lock error is re-raised only when this
+    open *stamps* ``schema_version``: a swallowed one would drop the backfill for good, so it goes to
+    ``_connect_and_init_with_lock_patience``'s bounded retry before the stamp. Without FTS5 the version
+    never advances and the gate reruns the backfill on the next open, so a lock only defers it; raising
+    there failed the whole open once a sibling writer outlasted the retry budget."""
     try:
         yield
     except swallow as exc:
-        if isinstance(exc, sqlite3.OperationalError) and is_sqlite_lock_error(exc):
+        if stamps and isinstance(exc, sqlite3.OperationalError) and is_sqlite_lock_error(exc):
             raise
         logger.debug("v%d data migration skipped: %s", version, exc)
 
@@ -1211,7 +1221,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     # only for source archaeology; unreachable while SCHEMA_VERSION >= 23.
     if current_version < 16:
         # v16: tag delegate subagent rows so pickers stay clean after parent deletes orphan them.
-        with _best_effort_backfill(16):
+        with _best_effort_backfill(16, stamps=fts5_available):
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
@@ -1233,11 +1243,11 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
         # v18: best-effort gateway metadata backfill from sessions.json.
         # Backfill display_name / origin_json / expiry_finalized from sessions.json so pre-migration
         # gateway sessions are discoverable from state.db without the JSON index. See #9006.
-        with _best_effort_backfill(18, swallow=Exception):
+        with _best_effort_backfill(18, stamps=fts5_available, swallow=Exception):
             _backfill_gateway_metadata_from_sessions_json(holder, cursor)
     if current_version < 20:
         # v20: seed session_model_usage from sessions aggregates (OR IGNORE: newer rows win).
-        with _best_effort_backfill(20):
+        with _best_effort_backfill(20, stamps=fts5_available):
             cursor.execute(_SESSION_MODEL_USAGE_V20_SEED_SQL)
     if current_version < 22:
         _migrate_v22_session_model_usage(holder, cursor)
@@ -1259,7 +1269,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
         # Skip compression continuations of subagent rows: a misrouted child resumed as the chat wrote
         # its continuation as source='subagent' without the marker, and it must stay a continuation.
         # json_valid: one malformed model_config would make json_set raise and drop the whole UPDATE.
-        with _best_effort_backfill(33):
+        with _best_effort_backfill(33, stamps=fts5_available):
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
@@ -1269,6 +1279,40 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 "AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id "
                 "AND p.source = 'subagent' AND p.end_reason = 'compression')"
             )
+    if current_version < 34:
+        # v34: before the route guard read ``created_source``, a handoff onto a markerless subagent row
+        # moved the chat without stamping ``_chat_adopted``, and the guard now evicts that chat as a
+        # capture. A handoff state records that a user asked to hand the row off (only /handoff in the
+        # CLI, TUI or Desktop requests one); the peer stamp and completion re-pin never write it. Every
+        # state counts, not only ``completed``: a later request overwrites that state, and a handoff that
+        # failed after moving the route ends ``failed``. The cost: a request that never moved the route
+        # (timed out pending) adopts an eligible row too, so a capture of that same row stays the chat's.
+        # The states are listed so the scan uses the handoff_state index. Only the handed-off row: its
+        # compression continuation carries no field a markerless worker it spawned lacks, so a tip that
+        # compressed before the upgrade, and any /resume, are not backfilled. A row compression closed
+        # is not adopted while a continuation still exists: recovery would reopen it and clear the
+        # ``end_reason`` that links the two. ``json_valid``: one malformed model_config would make
+        # json_set raise and drop the whole UPDATE.
+        with _best_effort_backfill(34, stamps=fts5_available):
+            cursor.execute(
+                "UPDATE sessions SET model_config = json_set("
+                "COALESCE(model_config, '{}'), '$._chat_adopted', json('true')) "
+                "WHERE handoff_state IN ('pending', 'running', 'completed', 'failed') "
+                "AND created_source = 'subagent' "
+                "AND NOT (COALESCE(end_reason, '') = 'compression' AND EXISTS (SELECT 1 FROM sessions c "
+                f"WHERE c.parent_session_id = sessions.id {_non_continuation_child_sql('c.', 'sessions.id')})) "
+                "AND json_valid(COALESCE(model_config, '{}')) "
+                f"AND COALESCE({_sql_json_extract('model_config', '$._delegate_from')}, '') = '' "
+                f"AND {_sql_json_extract('model_config', '$._chat_adopted')} IS NULL"
+            )
+    if current_version < 35:
+        # v35: a continue stamped the session of whichever owner ran it over the child's marker (#162922).
+        # Once that differed from the session that delegated the child, the row read as its parent's own
+        # continuation: its turns took the parent's lease and the parent's lineage ran into the subagent.
+        with _best_effort_backfill(35, stamps=fts5_available):
+            for session_id, parent_id in _first_segments_not_marked_with_their_parent(cursor):
+                cursor.execute("UPDATE sessions SET model_config = json_set(model_config, '$._delegate_from', ?) "
+                               "WHERE id = ?", (parent_id, session_id))
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True
     if current_version < 30 and fts5_available:
@@ -1669,19 +1713,18 @@ def _enter_fts_fail_open(
         try:
             with holder._lock:
                 holder._raise_if_db_replaced()
-                if holder._conn is None:
-                    holder._reopen_after_close_locked(context="write")
-                holder._conn.execute("BEGIN IMMEDIATE")
+                conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
+                conn.execute("BEGIN IMMEDIATE")
                 try:
-                    holder._conn.execute(
+                    conn.execute(
                         "INSERT INTO state_meta (key, value) VALUES (?, '1') "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (FTS_STALE_KEY,),
                     )
-                    _drop_all_fts_triggers(holder, holder._conn.cursor())
-                    holder._conn.commit()
+                    _drop_all_fts_triggers(holder, conn.cursor())
+                    conn.commit()
                 except BaseException:
-                    holder._conn.rollback()
+                    conn.rollback()
                     raise
             break
         except sqlite3.Error as detach_exc:
@@ -1819,8 +1862,11 @@ def _fts_external_index_empty_with_messages(holder: StoreHolder, conn) -> bool:
 def _fts_table_exists(holder: StoreHolder, name: str) -> bool:
     """True if an FTS5 virtual table is queryable ("no such table" and "vtable
     constructor failed" — missing tokenizer / mid-teardown — both count as not)."""
+    conn = holder._conn
+    if conn is None:
+        return False
     try:
-        holder._conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
+        conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
         return True
     except sqlite3.DatabaseError:
         return False
@@ -1848,14 +1894,17 @@ def _merge_fts_incrementally(holder: StoreHolder, *, max_pages: int, max_command
     _positive_int("max_commands", max_commands)
     executed = 0
     with holder._lock:
+        conn = holder._conn
+        if conn is None:
+            return 0
         for tbl in _present_fts_tables(holder):
             if not holder._fts_usermerge_floor_applied:
-                holder._conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
+                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
             for _ in range(max_commands):
-                before = holder._conn.total_changes
-                holder._conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
+                before = conn.total_changes
+                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
                 executed += 1
-                if holder._conn.total_changes - before < 2:
+                if conn.total_changes - before < 2:
                     break
         holder._fts_usermerge_floor_applied = True
     return executed
@@ -1932,6 +1981,7 @@ def apply_declared_schema(cursor: sqlite3.Cursor, home: Path) -> None:
     _reconcile_columns(cursor, home)
     _execute_ddl_script_transactional(cursor, SCHEMA_SQL)
     _reconcile_columns(cursor, home)
+    create_state_meta_value_indexes(cursor)
 
 
 def reconcile_state_schema(conn: sqlite3.Connection, home: Path) -> None:

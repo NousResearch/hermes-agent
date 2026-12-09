@@ -4,7 +4,8 @@
 ladder can still fall back (stored token, fallback_chain). Swallowing it at DEBUG left the goal
 loop reporting ``judge error: RuntimeError`` while the real cause was an ``invalid_grant`` refresh
 (#42177). This module remembers the latest failure so the ladder's raise and the goal judge can
-name it, and warns ONCE per distinct message so operators see it without debug logging.
+name it, and logs each distinct message once per level: DEBUG when Hermes was never logged into
+Nous, WARNING otherwise.
 """
 
 import contextlib
@@ -14,6 +15,8 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
+from agent.i18n import t
+from hermes_constants import display_hermes_home, get_hermes_home, profile_name_for_home
 from hermes_time import safe_strftime
 
 logger = logging.getLogger(__name__)
@@ -25,7 +28,7 @@ class AuxiliaryClientUnavailable(RuntimeError):
 
 _lock = threading.Lock()
 _last_nous_detail: Optional[str] = None
-_warned_nous_details: set[str] = set()
+_logged_nous_details: set[tuple[str, int]] = set()
 
 
 def _nous_auth_state() -> Optional[dict]:
@@ -204,6 +207,19 @@ class ProviderNotConfiguredError(RuntimeError):
     """
 
 
+def no_provider_message_for_profile() -> Optional[str]:
+    """The no-provider error for a named profile, else ``None`` (the root keeps its own wording).
+
+    Provider selection is per profile by design (logins are shared from the root, the choice of
+    provider is not: #39398), so a bare named profile fails while the root works. The line names
+    the profile and both fixes, pinned with ``-p`` so it never lands on a sticky profile (#88609).
+    """
+    name = profile_name_for_home(get_hermes_home())
+    if not name or name == "default":
+        return None
+    return t("shared.no_provider_for_profile", profile=name, config_path=f"{display_hermes_home()}/config.yaml")
+
+
 def missing_provider_credentials_message(provider_id: str) -> str:
     """The "Provider 'X' is set in config.yaml but …" error for an explicit provider with no credentials.
 
@@ -255,8 +271,9 @@ def _nous_credential_present(exc: BaseException, state: Optional[dict]) -> bool:
 def record_nous_credential_failure(exc: BaseException) -> str:
     """Remember *exc* as the latest Nous credential failure.
 
-    Logged once per distinct message: WARNING when a real credential failed, DEBUG when Hermes was
-    simply never logged into Nous.
+    Logged once per distinct message and level: DEBUG when Hermes was never logged into Nous,
+    WARNING otherwise (including an unreadable auth store). Keying on the level too means an earlier
+    DEBUG for the same text never hides a later WARNING.
     """
     from hermes_cli.auth import format_auth_error
 
@@ -268,13 +285,13 @@ def record_nous_credential_failure(exc: BaseException) -> str:
     if code and str(code) not in message:
         message = f"{message} (code: {code})"
     detail = f"Nous Portal runtime credentials unavailable: {message}"
+    level = logging.WARNING if _nous_credential_present(exc, state) else logging.DEBUG
     global _last_nous_detail
     with _lock:
         _last_nous_detail = detail
-        first_time = detail not in _warned_nous_details
-        _warned_nous_details.add(detail)
+        first_time = (detail, level) not in _logged_nous_details
+        _logged_nous_details.add((detail, level))
     if first_time:
-        level = logging.WARNING if _nous_credential_present(exc, state) else logging.DEBUG
         logger.log(level, "Auxiliary Nous client unavailable: %s", detail)
     return detail
 

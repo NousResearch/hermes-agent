@@ -25,7 +25,7 @@ async def test_startup_process_checkpoint_recovery_runs_off_the_event_loop(tmp_p
     def recover():
         seen.append(threading.get_ident())
         return 0
-    monkeypatch.setattr("tools.process_registry.process_registry.recover_from_checkpoint", recover)
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry.recover_from_checkpoint", recover)
     monkeypatch.setattr("agent.subagents.background.restore_undelivered_completions", lambda queue: None)
     monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", MagicMock)
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)

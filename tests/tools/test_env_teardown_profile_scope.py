@@ -14,10 +14,10 @@ import types
 from pathlib import Path
 
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
-from tools.environments.base import BaseEnvironment
-from tools.environments.modal import ModalEnvironment
-from tools.environments.vercel_sandbox import VercelSandboxEnvironment
-from tools.terminal_tool_lifecycle import _cleanup_env, _evict_environment_for_task, _teardown_env
+from terminal_backends.environment import BaseEnvironment
+from terminal_backends.modal import ModalEnvironment
+from terminal_backends.vercel_sandbox import VercelSandboxEnvironment
+from terminal_backends.lifecycle import _cleanup_env, _evict_environment_for_task, _teardown_env
 
 
 class _RecordingEnv(BaseEnvironment):
@@ -105,7 +105,7 @@ def test_teardown_inside_a_hosted_scope_leaves_the_hosted_scope_bound(tmp_path):
     profiles: the owner bind steps aside rather than raise ScopeSwitchRefused."""
     from agent.runtime_scope import bind_state
     from hermes_scope import current_scope
-    from tools.environments.sandbox_conformance import hosted_scope_for
+    from terminal_backends.conformance import hosted_scope_for
 
     owner = _profile_home(tmp_path)
     env = _in_owner(owner, _RecordingEnv)
@@ -211,7 +211,7 @@ def test_vercel_snapshot_store_lands_in_owning_profile(tmp_path):
 
 def _config_unavailable(monkeypatch):
     from hermes_cli.config_backend import ConfigBackendUnavailable
-    from tools.environments import teardown_scope
+    from terminal_backends import teardown_scope
 
     def unavailable(home, **_kw):
         raise ConfigBackendUnavailable("remote config is unreachable")
@@ -239,7 +239,7 @@ def _skill_sync_manager(owner: Path, launch: Path):
     import io
     import tarfile
 
-    from tools.environments.file_sync import FileSyncManager
+    from terminal_backends.file_sync import FileSyncManager
 
     for home in (owner, launch):
         (home / "skills" / "s").mkdir(parents=True, exist_ok=True)
@@ -283,7 +283,7 @@ def test_a_teardown_that_fell_back_keeps_its_nested_sync_back_in_the_same_profil
     """The config comes back between the teardown's bind and its sync-back's: the sync-back stays
     in the fallback profile, so one teardown never splits its files across two profiles."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
-    from tools.environments import teardown_scope
+    from terminal_backends import teardown_scope
 
     launch = get_hermes_home()
     owner = _profile_home(tmp_path)
@@ -326,7 +326,7 @@ def test_a_launch_profile_env_collected_in_another_profile_binds_the_launch_scop
     """Multiplexed: a launch-profile env collected during another profile's turn goes to an empty
     worker, which must bind the launch scope rather than run with nothing bound."""
     from hermes_scope import current_scope
-    from tools.environments import teardown_scope
+    from terminal_backends import teardown_scope
 
     monkeypatch.setattr(teardown_scope, "is_multiplex_active", lambda: True)
     launch = get_hermes_home()
@@ -379,7 +379,7 @@ def test_handed_off_cleanup_of_a_same_profile_env_keeps_the_collecting_context()
     context it would have seen inline (the profile's secrets and terminal policy)."""
     import contextvars
 
-    from tools.environments import teardown_scope
+    from terminal_backends import teardown_scope
 
     marker = contextvars.ContextVar("marker")
     seen = []

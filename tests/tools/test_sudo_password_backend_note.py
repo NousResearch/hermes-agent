@@ -9,14 +9,15 @@ import sys
 
 import pytest
 
-from tools import terminal_tool, terminal_tool_sudo
-from tools.environments.base import BaseEnvironment
-from tools.environments.docker import DockerEnvironment
-from tools.environments.local import LocalEnvironment
-from tools.environments.ssh import SSHEnvironment
+from tools import terminal_tool
+from terminal_backends import sudo as terminal_tool_sudo
+from terminal_backends.environment import BaseEnvironment
+from terminal_backends.docker import DockerEnvironment
+from terminal_backends.local import LocalEnvironment
+from terminal_backends.ssh import SSHEnvironment
 
 PW = "synthetic-note-pw-3"
-NOTE_LOGGER = "tools.environments.sudo_password_note"
+NOTE_LOGGER = "terminal_backends.sudo_password_note"
 
 
 class _RecordingSandboxEnv(BaseEnvironment):
@@ -91,7 +92,7 @@ def test_plugin_backend_note_uses_its_registered_name(caplog):
     """A plugin backend is named as registered, not after its Python class."""
     import types
 
-    from tools.terminal_tool_backends import _stamp_plugin_env
+    from terminal_backends.backends import _stamp_plugin_env
 
     terminal_tool_sudo._set_cached_sudo_password(PW)
     env = _RecordingSandboxEnv()

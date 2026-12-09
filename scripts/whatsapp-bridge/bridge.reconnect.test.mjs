@@ -16,8 +16,12 @@
 import { strict as assert } from 'node:assert';
 
 import {
+  createCloseBackoff,
   createReconnectScheduler,
   createVersionResolver,
+  createVersionSelector,
+  pairCloseFailure,
+  parseWaVersionOverride,
 } from './bridge_helpers.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -197,6 +201,72 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   );
   assert.deepEqual(await resolveVersion(), [2, 3000, 20]);
   assert.deepEqual(await resolveVersion(), [2, 3000, 20]);
+}
+
+
+// -- pairCloseFailure ------------------------------------------------------
+
+// Pair-only reconnects only on closes a retry can fix; a refused build (405)
+// and every other close fail at once with the status code in the text.
+{
+  for (const code of [408, 428, 503, 515]) assert.equal(pairCloseFailure(code), null);
+  for (const code of [405, 403, 411, 500, undefined]) {
+    const text = pairCloseFailure(code, 'Connection Failure');
+    assert.match(text, new RegExp(`\\(${code ?? 'no status'} Connection Failure\\)`));
+  }
+}
+
+// -- whatsapp.web_version pin ---------------------------------------------
+
+// Unset uses automatic resolution; a pin wins and skips the lookups (it must work while every
+// version host is down); a malformed pin refuses with the fix instead of connecting with a guess.
+{
+  let lookups = 0;
+  let up = true;
+  const fetchers = [async () => {
+    lookups += 1;
+    if (!up) throw new Error('unreachable');
+    return { version: [2, 3000, 5] };
+  }];
+  assert.equal(parseWaVersionOverride(undefined), null);
+  assert.equal(parseWaVersionOverride('  '), null);
+  const automatic = createVersionSelector({ override: parseWaVersionOverride(''), fetchers, fallback: [2, 3000, 1], log: () => {} });
+  assert.deepEqual(await automatic(), { version: [2, 3000, 5], source: 'automatic lookup' });
+  up = false;
+  assert.deepEqual(await automatic(),
+    { version: [2, 3000, 5], source: 'last automatic lookup; version sources unreachable' });
+  assert.equal(lookups, 2);
+  const pinned = createVersionSelector({ override: parseWaVersionOverride(' 2.3000.1023456789 '), fetchers });
+  assert.deepEqual(await pinned(), { version: [2, 3000, 1023456789], source: 'whatsapp.web_version in config.yaml' });
+  assert.equal(lookups, 2);
+  // Cold start with every source down names the bundled build it actually presents.
+  const cold = createVersionSelector({ fetchers, fallback: [2, 3000, 1], log: () => {} });
+  assert.deepEqual(await cold(), { version: [2, 3000, 1], source: 'Baileys built-in default; version sources unreachable' });
+  assert.deepEqual(parseWaVersionOverride('2.3000.4294967295'), [2, 3000, 4294967295]);
+  for (const bad of ['2.3000', '2.3000.x', '2.3000.1.4', 'latest', '٢.٣٠٠٠.١٢٣', '2.3000.4294967296']) {
+    assert.throws(() => parseWaVersionOverride(bad), /whatsapp\.web_version must be three dot-separated numbers.*remove it/);
+  }
+}
+
+// Pair-only keeps reconnecting through a transient upstream close (it can open next try).
+{
+  for (const code of [502, 504]) assert.equal(pairCloseFailure(code), null);
+}
+
+// -- createCloseBackoff ---------------------------------------------------
+
+// Consecutive 405s back off exponentially to the cap and name the remedy from the third on;
+// any other close or an open connection resets the streak.
+{
+  const backoff = createCloseBackoff({ baseMs: 3000, maxMs: 20000, hintAfter: 3 });
+  const delays = [1, 2, 3, 4, 5].map(() => backoff.onClose(405));
+  assert.deepEqual(delays.map(d => d.delayMs), [3000, 6000, 12000, 20000, 20000]);
+  assert.deepEqual(delays.map(d => d.hint), [false, false, true, true, true]);
+  assert.deepEqual(backoff.onClose(428), { delayMs: 3000, refused: 0, hint: false });
+  assert.equal(backoff.onClose(405).delayMs, 3000);
+  backoff.onOpen();
+  assert.equal(backoff.onClose(405).refused, 1);
+  assert.equal(backoff.onClose(515).delayMs, 1000);
 }
 
 console.log('bridge.reconnect.test.mjs: all assertions passed');

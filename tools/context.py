@@ -12,7 +12,7 @@ until someone shows it acts only through the agent's sandbox:
 
 * :func:`hosted_tool_refusal` — a tool runs in a hosted scope only if it is on
   :data:`HOSTED_TOOL_ALLOWLIST`, the tools whose every effect goes through the agent's own sandbox
-  (``tools.environments.sandbox_scope``). Everything else (memory, recall, todo, vision, browser, web,
+  (``terminal_backends.hosted_scope``). Everything else (memory, recall, todo, vision, browser, web,
   MCP, connectors, catalog, delegation, skills, cron, ...) is refused before its handler. The agent
   loop asks once per call, in ``agent.tool_executor._dispatch_authorized_once``: the one function every
   sequential, concurrent and batched call goes through, whatever executes it (inline agent tools,
@@ -61,9 +61,9 @@ import contextvars
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
-from typing import Optional
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
+from typing import Optional, TypedDict
 
 from utils import env_var_enabled
 
@@ -71,7 +71,7 @@ logger = logging.getLogger(__name__)
 
 # --- Interruption ---
 
-# Opt-in debug tracing — pairs with HERMES_DEBUG_INTERRUPT in tools/environments/base.py.
+# Opt-in debug tracing — pairs with HERMES_DEBUG_INTERRUPT in terminal_backends/environment.py.
 _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # The trace has its own logger, so forcing its level leaves the other sections of this file alone.
 _interrupt_trace = logger.getChild("interrupt")
@@ -99,6 +99,8 @@ def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | N
     """Set or clear the interrupt for *thread_id* (default: current thread); ``reason`` is
     an optional user-safe cause. Clearing also drops a pending yield request."""
     tid = thread_id if thread_id is not None else threading.current_thread().ident
+    if tid is None:
+        return
     with _lock:
         (_interrupted_threads.add if active else _interrupted_threads.discard)(tid)
         if active and reason:
@@ -234,7 +236,7 @@ class HostedToolRefused(PermissionError):
 
 
 def _hosted() -> bool:
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     return hosted_scope() is not None
 
 
@@ -291,7 +293,7 @@ def require_host_feature(feature: str, what: str) -> None:
 
 def prompt_callback_accessors():
     """(getter, setter) pairs for every thread-local prompt callback a tool may need mid-dispatch
-    (lazy: terminal_tool imports tools.approval at load, so a top-level import risks a cycle).
+    (lazy: terminal_tool imports approval.gate at load, so a top-level import risks a cycle).
     Add a new per-thread prompt here — a callback missing from this table is silently absent on
     every parallel/timeout worker, so the tool believes nobody can answer."""
     from agent.vault_backends import unlock as vault_unlock
@@ -491,7 +493,7 @@ def _reporter(callback, tool_name: str, tool_call_id: str) -> ProgressReporter:
 
 
 @contextlib.contextmanager
-def bound_tool_progress(callback, tool_name: str, tool_call_id: str) -> Iterator[None]:
+def bound_tool_progress(callback, tool_name: str, tool_call_id: str) -> Generator[None, None, None]:
     """Bind this call's relay for the block (no-op when the agent has no progress callback)."""
     token = _current.set(_reporter(callback, tool_name, tool_call_id or "") if callback else None)
     try:
@@ -515,6 +517,15 @@ def tool_progress_payload(name: Optional[str], message: Optional[str], kwargs: d
 
 # --- Call identity ---
 
+class CallHookKwargs(TypedDict):
+    task_id: str
+    session_id: str
+    tool_call_id: str
+    turn_id: str
+    api_request_id: str
+    conversation_id: str
+
+
 @dataclass(frozen=True)
 class CallIds:
     """Identity fields of one tool call, threaded through hooks and middleware."""
@@ -525,6 +536,13 @@ class CallIds:
     api_request_id: Optional[str] = None
     conversation_id: Optional[str] = None  # compression-stable root (agent.prompt_cache_scope.conversation_id)
 
-    def hook_kwargs(self) -> dict[str, str]:
+    def hook_kwargs(self) -> CallHookKwargs:
         """Same fields with None -> "" (hook/middleware wire contract)."""
-        return {k: v or "" for k, v in asdict(self).items()}
+        return {
+            "task_id": self.task_id or "",
+            "session_id": self.session_id or "",
+            "tool_call_id": self.tool_call_id or "",
+            "turn_id": self.turn_id or "",
+            "api_request_id": self.api_request_id or "",
+            "conversation_id": self.conversation_id or "",
+        }

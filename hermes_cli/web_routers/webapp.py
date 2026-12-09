@@ -195,6 +195,14 @@ def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None
                        issuer=identity.get("issuer", ""), extra=extra)
 
 
+def _relay_portal_token(request: Request, socket: str) -> str | None:
+    """The viewer's Portal sign-in a relay ticket keeps (``passes.actor_of``); None for any other
+    socket, or off a Hermes Cloud machine."""
+    from hermes_cli.cloud_agents.passes import actor_of
+
+    return (actor_of(getattr(request.state, "session", None)) or None) if socket == RELAY_SOCKET else None
+
+
 def _socket_ticket_response(request: Request, identity: dict, socket: str, session_token: str | None,
                             profile_home: str | None = None, plugin: str | None = None,
                             remote_profile: str | None = None,
@@ -202,12 +210,9 @@ def _socket_ticket_response(request: Request, identity: dict, socket: str, sessi
     from hermes_cli.dashboard_auth.ws_tickets import TTL_SECONDS
     from hermes_cli.webapp_sign_in import sign_in_of
 
-    from hermes_cli.cloud_agents.passes import actor_of
-
-    portal_token = actor_of(getattr(request.state, "session", None)) if socket == RELAY_SOCKET else ""
     ticket = mint_socket_ticket(identity, socket, session_token=session_token, sign_in=sign_in_of(request),
                                 profile_home=profile_home, plugin=plugin, remote_profile=remote_profile,
-                                connection_id=connection_id, portal_token=portal_token or None)
+                                connection_id=connection_id, portal_token=_relay_portal_token(request, socket))
     payload: dict[str, object] = {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
     if plugin is not None:
         payload["plugin"] = plugin
@@ -366,7 +371,8 @@ def _batch_ticket_response(request: Request, identity: dict, session_token: str 
 
     sign_in = sign_in_of(request)
     tickets = [{"socket": name, "ticket": mint_socket_ticket(identity, name, session_token=session_token,
-                                                              sign_in=sign_in, **scopes[name]),
+                                                              sign_in=sign_in, portal_token=_relay_portal_token(request, name),
+                                                              **scopes[name]),
                 "ttl_seconds": TTL_SECONDS} for name in names]
     return JSONResponse({"tickets": tickets, "ttl_seconds": TTL_SECONDS}, headers={"Cache-Control": "no-store"})
 

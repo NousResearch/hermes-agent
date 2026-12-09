@@ -180,6 +180,11 @@ const NOTICE_DISPLAY_KINDS = [
   'model_switch',
   'async_delegation_complete',
   'process_complete',
+  // A process/watch wake the gateway re-enters as a role=user turn
+  // (gateway/run_notifications.py::_mark_internal_notification appends the
+  // machine-provenance footer for exactly this reason). No view sent it, so it
+  // must never paint as the user's own bubble.
+  'internal_notification',
   'auto_continue',
   'personality_switch',
   // Hermes closing a failed turn, not the model speaking.

@@ -608,7 +608,7 @@ worktree: true    # 始终创建 worktree（与 hermes -w 相同）
 node_modules/
 ```
 
-## 上下文压缩
+## 上下文压缩 {#context-compression}
 
 Hermes 自动压缩长对话以保持在模型的上下文窗口内。压缩摘要器是一个单独的 LLM 调用 —— 您可以将其指向任何 provider 或端点。
 
@@ -880,7 +880,7 @@ Hermes 中的每个模型槽位 —— 辅助任务、压缩、回退 —— 使
 
 **后台审查有所不同：** 与主会话使用同一模型的审查分支始终继承主会话的推理强度；`auxiliary.background_review.reasoning_effort` 在这条路径上不会生效，即使显式指定了主会话的 provider/model 也一样。推理设置、系统 prompt、完整会话快照和工具定义保持逐字节一致，以复用 prompt 缓存前缀。没有用于同模型审查的独立推理强度开关。详见[同模型审查的推理强度](./features/memory.md#same-model-review-reasoning)。路由到其他模型时的独立问题见 [#94825](https://github.com/NousResearch/hermes-agent/issues/94825)。
 
-### 完整辅助配置参考
+### 完整辅助配置参考 {#full-auxiliary-config-reference}
 
 ```yaml
 auxiliary:

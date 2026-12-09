@@ -279,10 +279,14 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
 
 def record_installed_choice(backend: str | None, args) -> None:
     """Record ``install`` after ``gateway install`` once a service is installed; with
-    ``--start-on-login`` only when login start is actually on (an install left disabled records nothing)."""
+    ``--start-on-login`` only when login start is actually on (an install left disabled records nothing).
+    Nothing is recorded for a system unit run by another account: its home is the one adopted by now."""
     from hermes_cli import gateway as gw
 
     if backend is None or not gw._is_service_installed():
+        return
+    if backend == "systemd" and gw.gateway_service_owner.system_unit_account_if_not_mine(
+            bool(getattr(args, "system", False))):
         return
     if getattr(args, "start_on_login", None) is True:
         system = bool(getattr(args, "system", False)) if backend == "systemd" else None

@@ -35,7 +35,7 @@ def _surfaces() -> str:
     out = io.StringIO()
     with redirect_stdout(out):
         doctor_state._check_profiles(False)
-        gateway._print_duplicate_credential_warnings()
+        gateway._print_duplicate_credential_warnings(False)
     return out.getvalue()
 
 

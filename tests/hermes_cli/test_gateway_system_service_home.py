@@ -1,0 +1,112 @@
+"""A root ``hermes gateway install|status --system`` for another account's unit leaves that account's home alone.
+
+The system verbs adopt the unit's ``HERMES_HOME``; the dispatcher's follow-up steps (setup-choice
+persistence after install, the duplicate-credential diagnostic after status) must not then load or
+save config there as the invoking account.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import hermes_constants
+from hermes_cli import gateway as gw
+from hermes_cli import gateway_service_owner as gso
+
+SERVICE_USER = "hermes-test-svc"
+
+pytestmark = pytest.mark.platforms("linux")  # system units and the pwd account lookup are Linux-only
+
+
+@pytest.fixture
+def service_account(tmp_path, monkeypatch):
+    """A scratch service account whose home has config.yaml and ``backups/config`` -> ``elsewhere/``."""
+    caller_home = tmp_path / "root" / ".hermes"
+    account = tmp_path / "account"
+    target_home = account / ".hermes"
+    elsewhere = tmp_path / "elsewhere"
+    unit_dir = tmp_path / "units"
+    for path in (caller_home, target_home / "backups", elsewhere, unit_dir):
+        path.mkdir(parents=True)
+    (target_home / "config.yaml").write_text("model: {default: x}\nmarker: benign\n", encoding="utf-8")
+    os.symlink(elsewhere, target_home / "backups" / "config")
+    monkeypatch.setenv("HOME", str(caller_home.parent))
+    monkeypatch.setenv("HERMES_HOME", str(caller_home))
+    for name in ("SUDO_USER", "SUDO_UID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(gw, "_system_service_identity",
+                        lambda run_as_user=None: (SERVICE_USER, SERVICE_USER, str(account), os.getuid()))
+    monkeypatch.setattr(gw, "get_systemd_unit_path",
+                        lambda system=False: unit_dir / ("hermes-gateway.service" if system else "user.service"))
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)
+    monkeypatch.setattr(gw, "_run_systemctl", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(gw, "supports_systemd_services", lambda: True)
+    monkeypatch.setattr(gw, "_systemctl_show", lambda *a, **k: {})
+    monkeypatch.setattr(gw, "find_gateway_pids", lambda *a, **k: [])
+    monkeypatch.setattr(gw, "_prepare_service_launcher", lambda **k: None)
+    monkeypatch.setattr(gw, "_wait_for_systemd_service_restart", lambda **k: True)
+    monkeypatch.setattr(gw, "_ensure_system_service_linger", lambda *a, **k: None)
+    monkeypatch.setattr(hermes_constants, "account_default_hermes_home", lambda: caller_home)
+    monkeypatch.setattr(gso, "refuse_service_write", lambda *a, **k: False)
+    monkeypatch.setattr(gso, "refuse_foreign_systemd_unit", lambda *a, **k: None)
+
+    def snapshot():
+        return sorted(str(p.relative_to(account)) for p in account.rglob("*")), sorted(os.listdir(elsewhere))
+
+    return SimpleNamespace(caller_home=caller_home, target_home=target_home, snapshot=snapshot)
+
+
+def _install(start_now: bool) -> None:
+    gw.gateway_command(SimpleNamespace(gateway_command="install", system=True, force=True,
+                                       run_as_user=SERVICE_USER, start_now=start_now))
+
+
+@pytest.mark.parametrize("start_now", [True, False], ids=["install-and-start", "install"])
+def test_system_install_for_another_account_records_nothing_in_its_home(service_account, start_now):
+    before = service_account.snapshot()
+
+    _install(start_now)
+
+    assert service_account.snapshot() == before
+
+
+def test_system_reinstall_for_another_account_records_nothing_in_its_home(service_account, monkeypatch):
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    before = service_account.snapshot()
+
+    _install(False)  # an existing unit: its HERMES_HOME is adopted before regeneration
+
+    assert os.environ["HERMES_HOME"] == str(service_account.target_home)
+    assert service_account.snapshot() == before
+
+
+def test_system_status_for_another_account_skips_the_config_loading_check(service_account, monkeypatch, capsys):
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    before = service_account.snapshot()
+
+    gw.gateway_command(SimpleNamespace(gateway_command="status", system=True))
+
+    assert os.environ["HERMES_HOME"] == str(service_account.target_home)
+    assert service_account.snapshot() == before
+    assert f"run `hermes gateway status` as {SERVICE_USER}" in capsys.readouterr().out
+
+
+def test_status_of_a_unit_run_by_this_account_keeps_the_check(service_account, monkeypatch):
+    _install(False)
+    import pwd
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}", f"User={me}"))
+    calls = []
+    monkeypatch.setattr("hermes_cli.gateway_migrate.duplicate_credential_findings", lambda: calls.append(1) or [])
+
+    gw.gateway_command(SimpleNamespace(gateway_command="status", system=True))
+
+    assert calls == [1]

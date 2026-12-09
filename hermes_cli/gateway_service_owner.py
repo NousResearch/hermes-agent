@@ -132,6 +132,25 @@ def foreign_systemd_unit_home(system: bool) -> str | None:
     return unit_home
 
 
+def system_unit_account_if_not_mine(system: bool) -> str | None:
+    """The system unit's ``User=`` when it is another account than this process's, else None.
+
+    A system verb adopts that unit's ``HERMES_HOME`` (``_sync_hermes_home_from_systemd_unit``) so
+    status/PID reads find the right gateway. A full ``load_config``/``save_config`` there would then
+    have this account (root under ``sudo``) back up the service account's config and build its home
+    skeleton, so callers skip steps that load or save config when this returns an account.
+    """
+    if not system:
+        return None
+    import pwd  # windows-footgun: ok — system units are Linux systemd only
+    from hermes_cli import gateway as gw
+    user = (gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))
+            or gw._systemctl_show(("User",), system=True).get("User", "")).strip()
+    if not user or user == pwd.getpwuid(os.geteuid()).pw_name:  # windows-footgun: ok — see above
+        return None
+    return user
+
+
 def refuse_foreign_systemd_unit(action: str, system: bool) -> None:
     """Exit non-zero instead of operating another install's unit (see ``foreign_systemd_unit_home``)."""
     from hermes_cli import gateway as gw

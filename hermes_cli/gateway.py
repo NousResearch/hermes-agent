@@ -1540,9 +1540,13 @@ def _print_other_profiles_gateway_status() -> None:
         pass
 
 
-def _print_duplicate_credential_warnings() -> None:
+def _print_duplicate_credential_warnings(system: bool) -> None:
     """The migrate preflight's duplicate-credential findings, so ``gateway status`` explains a parked
-    or racing bot (and why the fleet will not fold) with the same words as ``migrate --dry-run``."""
+    or racing bot (and why the fleet will not fold) with the same words as ``migrate --dry-run``.
+    Skipped for another account's system unit: the check loads config in that account's home."""
+    if user := gateway_service_owner.system_unit_account_if_not_mine(system):
+        print(f"\nDuplicate-credential check skipped: run `hermes gateway status` as {user} for it.")
+        return
     with contextlib.suppress(Exception):
         from hermes_cli.gateway_migrate import duplicate_credential_findings
         lines = duplicate_credential_findings()
@@ -5475,7 +5479,7 @@ def _cmd_status(args):
             print("  hermes gateway run      # Run in foreground")
             _print_lines(*_STATUS_STOPPED_HINTS[_status_host_kind()])
 
-    _print_duplicate_credential_warnings()
+    _print_duplicate_credential_warnings(system)
     _print_other_profiles_gateway_status()
     print_standalone_by_config()
 

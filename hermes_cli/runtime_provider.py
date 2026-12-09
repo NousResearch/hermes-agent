@@ -799,6 +799,19 @@ def _prepare_chosen_entry(pool: Any, entry: Any, source_base_url: Optional[str])
     return pool.prepare_runtime_entry(entry, source_base_url=source_base_url)
 
 
+def _admitted_endpoint(entry: Any, endpoint_url: Optional[str], as_called: Any) -> Optional[str]:
+    """The endpoint the chosen row is admitted from: ``endpoint_url``, or the row's own route when the pool
+    matched it to ``endpoint_url`` only as the resolver calls it (``credential_pool_selection._serving``: a
+    MiniMax ``/anthropic`` row for its ``/v1`` sibling). ``_to_openai_base_url`` rewrites only the path, so a
+    derived pair's exact-origin admission is unchanged."""
+    from agent.credential_pool import credential_pool_entry_serves_endpoint
+    from hermes_cli.route_identity import normalize_route_base_url as norm
+    row_url = _pool_entry_base_url(entry)
+    if not endpoint_url or as_called is None or not row_url or credential_pool_entry_serves_endpoint(entry, endpoint_url):
+        return endpoint_url
+    return row_url if norm(as_called(row_url)) == norm(as_called(endpoint_url)) else endpoint_url
+
+
 def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Optional[str] = None,
                     endpoint_url: Optional[str] = None, as_called: Any = None,
                     mode: str = "select", prepare: bool = True,
@@ -834,7 +847,7 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
         if not prepare:
             return PoolKey(pool, entry, api_key)
         from agent.credential_pool_plugin import active_runtime_override
-        entry = _prepare_chosen_entry(pool, entry, endpoint_url or admit_for)
+        entry = _prepare_chosen_entry(pool, entry, _admitted_endpoint(entry, endpoint_url, as_called) or admit_for)
         if entry is None:
             return None
         override = active_runtime_override(entry)

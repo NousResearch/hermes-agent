@@ -1,0 +1,28 @@
+name: hermes-busy-aura
+title: Hermes Busy Aura
+repo: https://github.com/shengqiqwq-spec/hermes-aura-plugins
+sha: 88d69aac29b9fd77d1683b3a13dea4c3318059c1
+subdir: hermes-busy-aura
+description: >-
+  Green light border around the Hermes Desktop window whenever any conversation is running a turn:
+  two short emerald / teal / lime trails chase the window frame and alternate between opposite
+  diagonals, so the working state is readable at a glance without watching the transcript. Reads the
+  busy state from host.state.busyBySession (all sessions) on a 300 ms poll and clears on every
+  message.complete. Window-scoped (position fixed inside the renderer); never covers other
+  applications. Hides itself completely while computer_use is on screen so the computer-use border
+  takes over and only one border is visible. Desktop-only (desktop/plugin.js); no agent tools, hooks
+  or env vars. No network calls, no telemetry, no writes outside the plugin's own storage.
+  Animation touches only background-position and opacity.
+maintainer: shengqiqwq-spec
+tier: community
+category: appearance
+requires_hermes: ">=0.23.0"
+version: "1.0.0"
+docs_url: https://github.com/shengqiqwq-spec/hermes-aura-plugins/blob/88d69aac29b9fd77d1683b3a13dea4c3318059c1/hermes-busy-aura/README.md
+platforms: []
+screenshots: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

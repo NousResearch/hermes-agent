@@ -87,10 +87,12 @@ async def mattermost(tmp_path, monkeypatch):
         events.append(event)
     adapter.handle_message = capture
 
-    async def dm(post_id, user_id, file_sizes):
+    async def dm(post_id, user_id, file_sizes, props=None):
         sizes.update(file_sizes)
         post = {"id": post_id, "user_id": user_id, "channel_id": "dm_chan", "message": "see attached",
                 "file_ids": list(file_sizes)}
+        if props is not None:
+            post["props"] = props
         await adapter._handle_ws_event({"event": "posted", "data": {
             "channel_type": "D", "sender_name": "@someone", "post": json.dumps(post)}})
         return events[-1]
@@ -212,6 +214,20 @@ async def test_user_lookup_requires_matching_bot_account(mattermost, monkeypatch
     assert not authorized(event.source)
     assert event.media_urls == []
     assert hits == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_bot", ["true", True])
+async def test_post_props_do_not_make_a_human_account_a_bot(mattermost, monkeypatch, from_bot):
+    monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
+    dm, hits, user_lookups, _, authorized, _ = mattermost
+    event = await dm("p4", STRANGER, {"doc": 1024}, props={"from_bot": from_bot})
+
+    assert not event.source.is_bot
+    assert not authorized(event.source)
+    assert event.media_urls == []
+    assert hits == []
+    assert user_lookups == [STRANGER]
 
 
 @pytest.mark.asyncio

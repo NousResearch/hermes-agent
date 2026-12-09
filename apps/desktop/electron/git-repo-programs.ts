@@ -157,7 +157,9 @@ function beforeDeadline<T>(scan: Scan, work: Promise<T>): Promise<T> {
 }
 
 // A `git config --get-regexp` probe within the scan's remaining byte budget; null refuses the read.
-// rc 1 is "no such key": a verdict, not a failure.
+// rc 1 is "no such key": a verdict, not a failure. The scan-wide budget debits stdout only: it
+// bounds the config text discovery parses and keeps. stderr is diagnostics that is discarded; each
+// probe's execGit cap (stdout + stderr, at most the remaining budget) bounds it per process.
 async function configOutput(scan: Scan, args: string[]): Promise<string | null> {
   const listed = await scan.probe(args, 2000, MAX_CONFIG_OUTPUT - scan.config.bytes)
 

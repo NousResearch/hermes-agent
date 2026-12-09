@@ -35,8 +35,12 @@ export const enAwareness: AwarenessCopy = {
     savedForDigest: 'Saved for your digest',
     items: (count: number) => (count === 1 ? '1 item' : `${count} items`),
     quietHours: 'Quiet hours',
-    quietFrom: 'From',
-    quietTo: 'To',
+    quietWindow: (from: string, to: string, source: string) => `${from}–${to} (${source})`,
+    quietSource: {
+      activity: 'from when you’re usually active',
+      config: 'as set in your config',
+      default: 'the usual night hours'
+    },
     quietHint: 'Hermes only steps in for important senders',
     quietNow: 'Quiet now',
     dailyCap: 'Most times per day',
@@ -44,6 +48,23 @@ export const enAwareness: AwarenessCopy = {
     digestAt: 'Daily digest',
     nextDigest: (when: string) => `Next ${when}`,
     accounts: 'Watched accounts',
+    sortedBy: (model: string) => `sorted by ${model}`,
+    importantPeople: 'Hermes treats these people as important',
+    importantPeopleEmpty: 'No one yet. Hermes learns this from who you write to and answer.',
+    reasons: {
+      acted: (_sent: number) => 'you acted quickly on Hermes’s alerts about them',
+      always: (_sent: number) => 'you asked Hermes to always let them through',
+      emailed: (_sent: number) => 'you’ve emailed them',
+      emailed_often: (sent: number) => `you’ve emailed them ${sent} times in 90 days`,
+      never: (_sent: number) => 'you asked Hermes not to interrupt you for them',
+      one_on_ones: (_sent: number) => 'you have 1:1s with them',
+      recurring: (_sent: number) => 'you share recurring meetings',
+      reply_hour: (_sent: number) => 'you reply within an hour',
+      reply_hours: (_sent: number) => 'you reply within a few hours',
+      slack: (_sent: number) => 'you answer their Slack messages',
+      starred: (_sent: number) => 'you star their mail'
+    },
+    joinReasons: (first: string, second?: string) => (second ? `${first} and ${second}` : first),
     saved: 'Saved',
     saveFailed: 'Could not save'
   }

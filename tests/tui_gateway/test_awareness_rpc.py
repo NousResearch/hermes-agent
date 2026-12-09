@@ -90,3 +90,24 @@ def test_panel_settings_round_trip_and_a_bad_clock_is_refused(homes):
     assert "awareness" not in _read(launch)
     status = _call("awareness.status")["result"]
     assert status["quiet_start"] == "07:30" and status["max_wakes_per_day"] == 4 and status["digest_at"] == "08:00"
+
+
+def test_status_carries_the_model_the_people_and_how_quiet_hours_were_decided(homes, monkeypatch):
+    """What the Desktop panel shows read-only: the model the last sorting ran on, the people Hermes
+    treats as important (with reason codes it can translate), and where the quiet hours came from."""
+    from awareness import queue
+    from awareness.people import PersonStatus
+
+    _call("awareness.watch.set", account="mcp:mailfeed", on=True)
+    dana = PersonStatus(name="Dana Lee", person_id="dana@acme.example", reason="you reply within an hour",
+                        choice="", reasons=("reply_hour",), sent=14)
+    monkeypatch.setattr("awareness.status.people_status", lambda **_: [dana])
+    with monkeypatch.context() as patch:
+        patch.setenv("HERMES_HOME", str(homes[1]))
+        queue.write_state(queue.STATE_TRIAGE_MODEL, "anthropic/claude-haiku-5.5")
+
+    status = _call("awareness.status")["result"]
+    assert status["triage_model"] == "anthropic/claude-haiku-5.5"
+    assert status["people"] == [{"name": "Dana Lee", "reason": "you reply within an hour",
+                                 "reasons": ["reply_hour"], "sent": 14}]
+    assert status["quiet_source"] in {"activity", "default"} and status["quiet_label"]

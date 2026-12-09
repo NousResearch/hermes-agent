@@ -34,8 +34,12 @@ export const frAwareness: AwarenessCopy = {
     savedForDigest: 'Gardé pour votre résumé',
     items: (count: number) => (count === 1 ? '1 élément' : `${count} éléments`),
     quietHours: 'Heures calmes',
-    quietFrom: 'De',
-    quietTo: 'À',
+    quietWindow: (from: string, to: string, source: string) => `${from}–${to} (${source})`,
+    quietSource: {
+      activity: 'd’après vos heures d’activité habituelles',
+      config: 'tel que défini dans votre configuration',
+      default: 'les heures de nuit habituelles'
+    },
     quietHint: 'Hermes n’intervient que pour les expéditeurs importants',
     quietNow: 'Heures calmes en cours',
     dailyCap: 'Au plus par jour',
@@ -43,6 +47,24 @@ export const frAwareness: AwarenessCopy = {
     digestAt: 'Résumé quotidien',
     nextDigest: (when: string) => `Prochain ${when}`,
     accounts: 'Comptes surveillés',
+    sortedBy: (model: string) => `trié par ${model}`,
+    importantPeople: 'Hermes considère ces personnes comme importantes',
+    importantPeopleEmpty:
+      'Personne pour l’instant. Hermes l’apprend à partir des personnes à qui vous écrivez et répondez.',
+    reasons: {
+      acted: (_sent: number) => 'vous avez vite réagi aux alertes de Hermes à leur sujet',
+      always: (_sent: number) => 'vous avez demandé à Hermes de toujours les laisser passer',
+      emailed: (_sent: number) => 'vous leur avez écrit',
+      emailed_often: (sent: number) => `vous leur avez écrit ${sent} fois en 90 jours`,
+      never: (_sent: number) => 'vous avez demandé à Hermes de ne pas vous déranger pour eux',
+      one_on_ones: (_sent: number) => 'vous avez des tête-à-tête avec eux',
+      recurring: (_sent: number) => 'vous partagez des réunions récurrentes',
+      reply_hour: (_sent: number) => 'vous répondez en moins d’une heure',
+      reply_hours: (_sent: number) => 'vous répondez en quelques heures',
+      slack: (_sent: number) => 'vous répondez à leurs messages Slack',
+      starred: (_sent: number) => 'vous suivez leurs e-mails'
+    },
+    joinReasons: (first: string, second?: string) => (second ? `${first} et ${second}` : first),
     saved: 'Enregistré',
     saveFailed: 'Échec de l’enregistrement'
   }

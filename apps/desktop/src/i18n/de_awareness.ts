@@ -35,8 +35,12 @@ export const deAwareness: AwarenessCopy = {
     savedForDigest: 'Für deine Zusammenfassung aufgehoben',
     items: (count: number) => (count === 1 ? '1 Eintrag' : `${count} Einträge`),
     quietHours: 'Ruhezeiten',
-    quietFrom: 'Von',
-    quietTo: 'Bis',
+    quietWindow: (from: string, to: string, source: string) => `${from}–${to} (${source})`,
+    quietSource: {
+      activity: 'nach deinen üblichen aktiven Zeiten',
+      config: 'wie in deiner Konfiguration festgelegt',
+      default: 'die üblichen Nachtstunden'
+    },
     quietHint: 'Hermes meldet sich nur bei wichtigen Absendern',
     quietNow: 'Gerade Ruhezeit',
     dailyCap: 'Höchstens pro Tag',
@@ -44,6 +48,23 @@ export const deAwareness: AwarenessCopy = {
     digestAt: 'Tägliche Zusammenfassung',
     nextDigest: (when: string) => `Nächste ${when}`,
     accounts: 'Beobachtete Konten',
+    sortedBy: (model: string) => `sortiert von ${model}`,
+    importantPeople: 'Diese Personen sind für Hermes wichtig',
+    importantPeopleEmpty: 'Noch niemand. Hermes lernt das daraus, wem du schreibst und antwortest.',
+    reasons: {
+      acted: (_sent: number) => 'du hast schnell auf Hermes’ Hinweise zu ihnen reagiert',
+      always: (_sent: number) => 'du hast Hermes gebeten, sie immer durchzulassen',
+      emailed: (_sent: number) => 'du hast ihnen gemailt',
+      emailed_often: (sent: number) => `du hast ihnen in 90 Tagen ${sent}-mal gemailt`,
+      never: (_sent: number) => 'du hast Hermes gebeten, dich ihretwegen nicht zu stören',
+      one_on_ones: (_sent: number) => 'du hast 1:1-Termine mit ihnen',
+      recurring: (_sent: number) => 'ihr habt gemeinsame Serientermine',
+      reply_hour: (_sent: number) => 'du antwortest innerhalb einer Stunde',
+      reply_hours: (_sent: number) => 'du antwortest innerhalb weniger Stunden',
+      slack: (_sent: number) => 'du beantwortest ihre Slack-Nachrichten',
+      starred: (_sent: number) => 'du markierst ihre Mails mit Stern'
+    },
+    joinReasons: (first: string, second?: string) => (second ? `${first} und ${second}` : first),
     saved: 'Gespeichert',
     saveFailed: 'Speichern fehlgeschlagen'
   }

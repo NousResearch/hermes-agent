@@ -37,6 +37,10 @@ export interface AwarenessStatusResult {
   in_quiet_hours: boolean
   digest_at: string
   next_digest_at?: string | null
+  quiet_label?: string
+  quiet_source?: string
+  triage_model?: string
+  people?: AwarenessPerson[]
 }
 export interface AwarenessAccountStatus {
   key: string
@@ -56,6 +60,12 @@ export interface AwarenessAccountStatus {
   last_ok_at?: string | null
   paused: boolean
   broken?: string | null
+}
+export interface AwarenessPerson {
+  name: string
+  reason: string
+  reasons?: string[]
+  sent?: number
 }
 /** ``_serialize_usage_model`` — also embedded as ``usage`` in the billing / subscription states, where the fail-open form is a bare ``{available: false}`` (no ``ok``). */
 export interface UsageModel {

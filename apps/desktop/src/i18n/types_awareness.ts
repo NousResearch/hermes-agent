@@ -1,3 +1,16 @@
+export type PersonReason =
+  | 'acted'
+  | 'always'
+  | 'emailed'
+  | 'emailed_often'
+  | 'never'
+  | 'one_on_ones'
+  | 'recurring'
+  | 'reply_hour'
+  | 'reply_hours'
+  | 'slack'
+  | 'starred'
+
 /** Copy for awareness: the per-account "Let Hermes watch this" switch and the Awareness panel. */
 export interface AwarenessCopy {
   watch: {
@@ -34,8 +47,9 @@ export interface AwarenessCopy {
     savedForDigest: string
     items: (count: number) => string
     quietHours: string
-    quietFrom: string
-    quietTo: string
+    /** "11pm–7am (from when you’re usually active)": the window and how Hermes decided it. */
+    quietWindow: (from: string, to: string, source: string) => string
+    quietSource: { activity: string; config: string; default: string }
     quietHint: string
     quietNow: string
     dailyCap: string
@@ -43,6 +57,13 @@ export interface AwarenessCopy {
     digestAt: string
     nextDigest: (when: string) => string
     accounts: string
+    /** Next to today's cost: the model the last sorting call ran on. */
+    sortedBy: (model: string) => string
+    importantPeople: string
+    importantPeopleEmpty: string
+    /** Why a person counts, by awareness.people.REASON_TEXT code; ``sent`` is mails sent in 90 days. */
+    reasons: Record<PersonReason, (sent: number) => string>
+    joinReasons: (first: string, second?: string) => string
     saved: string
     saveFailed: string
   }

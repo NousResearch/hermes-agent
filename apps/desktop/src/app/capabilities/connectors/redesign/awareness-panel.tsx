@@ -15,7 +15,9 @@ import {
   $awareness,
   awarenessFor,
   type AwarenessSettingKey,
+  formatClock,
   formatCostToday,
+  personReason,
   pollAwareness,
   refreshAwareness,
   saveAwarenessSetting,
@@ -69,12 +71,26 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
     ) : null
   }
 
-  const stats: readonly [string, string][] = [
+  const stats: readonly [string, string, string?][] = [
     [copy.steppedIn, copy.steppedInValue(status.wakes_today, status.max_wakes_per_day)],
     [copy.itemsSorted, String(status.triaged_today)],
-    [copy.costToday, formatCostToday(status.cost_today_usd, copy.costUnderCent)],
+    [
+      copy.costToday,
+      formatCostToday(status.cost_today_usd, copy.costUnderCent),
+      status.triage_model ? copy.sortedBy(status.triage_model) : undefined
+    ],
     [copy.savedForDigest, copy.items(status.in_digest)]
   ]
+
+  const quietSource = copy.quietSource[status.quiet_source as keyof typeof copy.quietSource] ?? copy.quietSource.default
+
+  const quietWindow = copy.quietWindow(
+    formatClock(status.quiet_start, locale),
+    formatClock(status.quiet_end, locale),
+    quietSource
+  )
+
+  const people = status.people ?? []
 
   return (
     <PageSection
@@ -106,12 +122,13 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
           <section aria-label={copy.today} className="grid gap-3" data-slot="awareness-today">
             <h3 className={GROUP_TITLE}>{copy.today}</h3>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-slot="awareness-stats">
-              {stats.map(([label, value]) => (
+              {stats.map(([label, value, hint]) => (
                 <div className="grid gap-0.5" key={label}>
                   <dt className={META}>{label}</dt>
                   <dd className="text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)">
                     {value}
                   </dd>
+                  {hint ? <dd className={META}>{hint}</dd> : null}
                 </div>
               ))}
             </dl>
@@ -126,6 +143,27 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
                 </ul>
               </div>
             ) : null}
+
+            <div className="grid gap-1" data-slot="awareness-people">
+              <h4 className={META}>{copy.importantPeople}</h4>
+              {people.length === 0 ? (
+                <p className={META}>{copy.importantPeopleEmpty}</p>
+              ) : (
+                <ul className="grid">
+                  {people.map(person => (
+                    <li
+                      className="flex flex-wrap items-baseline gap-x-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0"
+                      key={person.name}
+                    >
+                      <span className="text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
+                        {person.name}
+                      </span>
+                      <span className={META}>{personReason(person, copy)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </section>
 
           <section
@@ -135,26 +173,13 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
           >
             <h3 className={GROUP_TITLE}>{copy.settings}</h3>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <fieldset className="col-span-2 grid grid-cols-2 gap-x-3 gap-y-1">
-                <legend className={`${META} mb-1`}>{copy.quietHours}</legend>
-                <SettingField
-                  caption={copy.quietFrom}
-                  label={`${copy.quietHours}: ${copy.quietFrom}`}
-                  profile={profile}
-                  setting="awareness.quiet_hours.start"
-                  type="time"
-                  value={status.quiet_start}
-                />
-                <SettingField
-                  caption={copy.quietTo}
-                  label={`${copy.quietHours}: ${copy.quietTo}`}
-                  profile={profile}
-                  setting="awareness.quiet_hours.end"
-                  type="time"
-                  value={status.quiet_end}
-                />
-                <span className={`${META} col-span-2`}>{copy.quietHint}</span>
-              </fieldset>
+              <div className="col-span-2 grid gap-1" data-slot="awareness-quiet-hours">
+                <span className={META}>{copy.quietHours}</span>
+                <span className="text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
+                  {quietWindow}
+                </span>
+                <span className={META}>{copy.quietHint}</span>
+              </div>
               <SettingField
                 caption={copy.dailyCap}
                 hint={copy.dailyCapHint}

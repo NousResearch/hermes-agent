@@ -41,8 +41,12 @@ export const ruAwareness: AwarenessCopy = {
           ? `${count} элемента`
           : `${count} элементов`,
     quietHours: 'Тихие часы',
-    quietFrom: 'С',
-    quietTo: 'До',
+    quietWindow: (from: string, to: string, source: string) => `${from}–${to} (${source})`,
+    quietSource: {
+      activity: 'по времени, когда вы обычно активны',
+      config: 'как задано в вашей конфигурации',
+      default: 'обычные ночные часы'
+    },
     quietHint: 'Hermes вмешивается только ради важных отправителей',
     quietNow: 'Сейчас тихие часы',
     dailyCap: 'Не больше в день',
@@ -50,6 +54,23 @@ export const ruAwareness: AwarenessCopy = {
     digestAt: 'Ежедневная сводка',
     nextDigest: (when: string) => `Следующая ${when}`,
     accounts: 'Отслеживаемые аккаунты',
+    sortedBy: (model: string) => `отсортировано моделью ${model}`,
+    importantPeople: 'Эти люди для Hermes важны',
+    importantPeopleEmpty: 'Пока никого. Hermes узнаёт это по тому, кому вы пишете и отвечаете.',
+    reasons: {
+      acted: (_sent: number) => 'вы быстро реагировали на уведомления Hermes о них',
+      always: (_sent: number) => 'вы попросили Hermes всегда пропускать их',
+      emailed: (_sent: number) => 'вы им писали',
+      emailed_often: (sent: number) => `вы писали им ${sent} раз за 90 дней`,
+      never: (_sent: number) => 'вы попросили Hermes не беспокоить вас из-за них',
+      one_on_ones: (_sent: number) => 'у вас встречи один на один',
+      recurring: (_sent: number) => 'у вас общие регулярные встречи',
+      reply_hour: (_sent: number) => 'вы отвечаете в течение часа',
+      reply_hours: (_sent: number) => 'вы отвечаете в течение нескольких часов',
+      slack: (_sent: number) => 'вы отвечаете на их сообщения в Slack',
+      starred: (_sent: number) => 'вы помечаете их письма звёздочкой'
+    },
+    joinReasons: (first: string, second?: string) => (second ? `${first} и ${second}` : first),
     saved: 'Сохранено',
     saveFailed: 'Не удалось сохранить'
   }

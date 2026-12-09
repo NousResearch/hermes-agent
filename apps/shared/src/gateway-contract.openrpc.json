@@ -6228,6 +6228,37 @@
         "title": "AwarenessAccountStatus",
         "type": "object"
       },
+      "AwarenessPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "sent": {
+            "default": 0,
+            "title": "Sent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "reason"
+        ],
+        "title": "AwarenessPerson",
+        "type": "object"
+      },
       "AwarenessStatusResult": {
         "additionalProperties": false,
         "description": "Counts cover the last 24 hours except the ``*_today`` ones (the profile's local day so far,\nthe day the wake cap applies to).",
@@ -6305,6 +6336,28 @@
             ],
             "default": null,
             "title": "Next Digest At"
+          },
+          "quiet_label": {
+            "default": "",
+            "title": "Quiet Label",
+            "type": "string"
+          },
+          "quiet_source": {
+            "default": "",
+            "title": "Quiet Source",
+            "type": "string"
+          },
+          "triage_model": {
+            "default": "",
+            "title": "Triage Model",
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/AwarenessPerson"
+            },
+            "title": "People",
+            "type": "array"
           }
         },
         "required": [

@@ -1,4 +1,4 @@
-import type { AwarenessAccountStatus, AwarenessStatusResult } from '@hermes/shared'
+import type { AwarenessAccountStatus, AwarenessPerson, AwarenessStatusResult } from '@hermes/shared'
 import { map } from 'nanostores'
 
 import type { ProfileScope } from '@/hermes'
@@ -25,11 +25,7 @@ export interface AwarenessState {
 export type AwarenessWrite = { ok: false; message: string } | { ok: true; warning: null | string }
 
 /** The `awareness.*` settings the panel edits through `config.set`. */
-export type AwarenessSettingKey =
-  | 'awareness.digest_at'
-  | 'awareness.max_wakes_per_day'
-  | 'awareness.quiet_hours.end'
-  | 'awareness.quiet_hours.start'
+export type AwarenessSettingKey = 'awareness.digest_at' | 'awareness.max_wakes_per_day'
 
 const EMPTY: AwarenessState = { error: null, loading: false, pending: [], status: null }
 
@@ -212,3 +208,23 @@ const DOLLARS = new Intl.NumberFormat('en-US', {
 /** Today's cost: two decimals, or `underCent` for a positive amount below one cent. */
 export const formatCostToday = (usd: number, underCent: string): string =>
   usd > 0 && usd < 0.01 ? underCent : DOLLARS.format(usd)
+
+/** ``HH:MM`` as the locale writes a time of day, minutes only when they are not zero ("11pm", "23:00"). */
+export function formatClock(hhmm: string, locale: string): string {
+  const [hours, minutes] = hhmm.split(':').map(Number)
+  const at = new Date(2000, 0, 1, hours, minutes)
+
+  return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: minutes ? '2-digit' : undefined }).format(at)
+}
+
+/** Why Hermes treats ``person`` as important, in the user's language (backend codes, else its English). */
+export function personReason(
+  person: AwarenessPerson,
+  copy: { joinReasons: (first: string, second?: string) => string; reasons: Record<string, (sent: number) => string> }
+): string {
+  const known = (person.reasons ?? []).flatMap(code =>
+    copy.reasons[code] ? [copy.reasons[code](person.sent ?? 0)] : []
+  )
+
+  return known.length > 0 ? copy.joinReasons(known[0], known[1]) : person.reason
+}

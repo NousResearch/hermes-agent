@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
-__all__ = ["AccountOverview", "AwarenessOverview", "awareness_overview"]
+__all__ = ["AccountOverview", "AwarenessOverview", "PersonOverview", "awareness_overview"]
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,14 @@ class AccountOverview:
 
 
 @dataclass(frozen=True)
+class PersonOverview:
+    name: str
+    reason: str  # English, as `hermes awareness status` says it
+    reasons: tuple[str, ...]  # awareness.people.REASON_TEXT codes, for a translated line
+    sent: int
+
+
+@dataclass(frozen=True)
 class AwarenessOverview:
     accounts: tuple[AccountOverview, ...]
     watchable_apps: tuple[str, ...]
@@ -53,6 +61,10 @@ class AwarenessOverview:
     in_quiet_hours: bool
     digest_at: str
     next_digest_at: Optional[str]
+    quiet_label: str = ""  # "11pm-7am (from when you're usually active)"
+    quiet_source: str = ""  # config | activity | default
+    triage_model: str = ""  # the model the last triage call ran on
+    people: tuple[PersonOverview, ...] = ()  # read-only: who Hermes treats as important, and why
 
 
 def _digest_job() -> Optional[dict[str, Any]]:
@@ -107,4 +119,6 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
         waiting=report.waiting, in_digest=report.in_digest,
         quiet_start=f"{settings.quiet_start:%H:%M}", quiet_end=f"{settings.quiet_end:%H:%M}",
         in_quiet_hours=settings.in_quiet_hours(now), digest_at=f"{settings.digest_at:%H:%M}",
-        next_digest_at=digest.get("next_run_at"))
+        next_digest_at=digest.get("next_run_at"), quiet_label=report.quiet_hours, quiet_source=report.quiet_source,
+        triage_model=report.triage_model,
+        people=tuple(PersonOverview(name=p.name, reason=p.reason, reasons=p.reasons, sent=p.sent) for p in report.people))

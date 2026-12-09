@@ -115,31 +115,40 @@ def score(signals: Signals, now: float) -> float:
     return round(points, 3)
 
 
-def _reasons(signals: Signals, feedback: float, choice: str) -> list[str]:
-    """Why, in the user's words, strongest first."""
+# Reason code -> its English text (``{sent}``: mails sent in 90 days). Surfaces with their own
+# translations (the Desktop panel) render the codes; the CLI renders this text.
+REASON_TEXT: dict[str, str] = {
+    "always": "you asked Hermes to always let them through",
+    "never": "you asked Hermes not to interrupt you for them",
+    "reply_hour": "you reply within an hour",
+    "reply_hours": "you reply within a few hours",
+    "one_on_ones": "you have 1:1s with them",
+    "slack": "you answer their Slack messages",
+    "emailed_often": "you've emailed them {sent} times in 90 days",
+    "recurring": "you share recurring meetings",
+    "starred": "you star their mail",
+    "acted": "you acted quickly on Hermes's alerts about them",
+    "emailed": "you've emailed them",
+}
+
+
+def _reason_codes(signals: Signals, feedback: float, choice: str) -> list[str]:
+    """Why, strongest first, as ``REASON_TEXT`` codes."""
     if choice == Choice.always:
-        return ["you asked Hermes to always let them through"]
+        return ["always"]
     if choice == Choice.never:
-        return ["you asked Hermes not to interrupt you for them"]
+        return ["never"]
     median = signals.median_latency
     found = []
     if median is not None and median <= 3600:
-        found.append("you reply within an hour")
+        found.append("reply_hour")
     elif median is not None and median <= 4 * 3600:
-        found.append("you reply within a few hours")
-    if signals.one_on_ones:
-        found.append("you have 1:1s with them")
-    if signals.slack_answered >= 2:
-        found.append("you answer their Slack messages")
-    if signals.sent >= 3:
-        found.append(f"you've emailed them {signals.sent} times in 90 days")
-    if signals.recurring:
-        found.append("you share recurring meetings")
-    if signals.starred:
-        found.append("you star their mail")
-    if feedback > 0:
-        found.append("you acted quickly on Hermes's alerts about them")
-    return found or (["you've emailed them"] if signals.sent else [])
+        found.append("reply_hours")
+    checks = (("one_on_ones", signals.one_on_ones), ("slack", signals.slack_answered >= 2),
+              ("emailed_often", signals.sent >= 3), ("recurring", signals.recurring),
+              ("starred", signals.starred), ("acted", feedback > 0))
+    found += [code for code, hit in checks if hit]
+    return found or (["emailed"] if signals.sent else [])
 
 
 @dataclass(frozen=True)
@@ -160,8 +169,12 @@ class Person:
         return self.name or self.person_id
 
     @property
+    def reason_codes(self) -> tuple[str, ...]:
+        return tuple(_reason_codes(self.signals, self.feedback, self.choice)[:2])
+
+    @property
     def reason(self) -> str:
-        return " and ".join(_reasons(self.signals, self.feedback, self.choice)[:2])
+        return " and ".join(REASON_TEXT[code].format(sent=self.signals.sent) for code in self.reason_codes)
 
 
 def _person(row) -> Person:
@@ -208,11 +221,14 @@ class PersonStatus:
     person_id: str
     reason: str
     choice: str
+    reasons: tuple[str, ...] = ()  # REASON_TEXT codes, for surfaces that translate them
+    sent: int = 0  # mails sent to them in 90 days (the "emailed_often" count)
 
 
 def people_status(*, limit: int = 20) -> list[PersonStatus]:
     """The people Hermes treats as important, with why (read-only, for status surfaces)."""
-    return [PersonStatus(name=p.label, person_id=p.person_id, reason=p.reason, choice=p.choice)
+    return [PersonStatus(name=p.label, person_id=p.person_id, reason=p.reason, choice=p.choice,
+                         reasons=p.reason_codes, sent=p.signals.sent)
             for p in _important(people())[:limit]]
 
 

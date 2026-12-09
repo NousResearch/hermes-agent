@@ -335,6 +335,44 @@ describe('Awareness panel', () => {
     }
   })
 
+  it('says what sorted today, who Hermes treats as important and why, and the quiet hours it learned', async () => {
+    const request = serveAwareness([entry({ key: 'mcp:mailfeed', label: 'mcp:mailfeed', mcp_server: 'mailfeed' })])
+    const answer = request.getMockImplementation()!
+
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) =>
+      method === 'awareness.status'
+        ? {
+            ...((await answer(method, params)) as AwarenessStatusResult),
+            people: [
+              {
+                name: 'Dana Lee',
+                reason: 'you reply within an hour',
+                reasons: ['reply_hour', 'emailed_often'],
+                sent: 14
+              }
+            ],
+            quiet_end: '07:00',
+            quiet_source: 'activity',
+            quiet_start: '23:00',
+            triage_model: 'anthropic/claude-haiku-5.5'
+          }
+        : answer(method, params)
+    )
+
+    renderWith(<AwarenessPanel cards={[MAILFEED]} profile={SCOPE} />)
+
+    const today = await screen.findByRole('region', { name: 'Today' })
+    expect(within(today).getByText('sorted by anthropic/claude-haiku-5.5')).toBeTruthy()
+    expect(within(today).getByText('Hermes treats these people as important')).toBeTruthy()
+    expect(within(today).getByText('Dana Lee')).toBeTruthy()
+    expect(within(today).getByText('you reply within an hour and you’ve emailed them 14 times in 90 days')).toBeTruthy()
+
+    const settings = screen.getByRole('region', { name: 'Settings' })
+    expect(within(settings).getByText('11 PM–7 AM (from when you’re usually active)')).toBeTruthy()
+    // Learned, not set: no field to edit them.
+    expect(within(settings).queryByLabelText(/Quiet hours/)).toBeNull()
+  })
+
   it('says nothing is watched when the list is empty', async () => {
     serveAwareness()
 

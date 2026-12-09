@@ -62,6 +62,15 @@ class AwarenessAccountStatus(Result):
     broken: str | None = None
 
 
+class AwarenessPerson(Result):
+    name: str
+    reason: str
+    # awareness.people.REASON_TEXT codes: always | never | reply_hour | reply_hours | one_on_ones |
+    # slack | emailed_often | recurring | starred | acted | emailed
+    reasons: list[str] = Field(default_factory=list)
+    sent: int = 0
+
+
 class AwarenessStatusResult(Result):
     """Counts cover the last 24 hours except the ``*_today`` ones (the profile's local day so far,
     the day the wake cap applies to)."""
@@ -81,6 +90,11 @@ class AwarenessStatusResult(Result):
     in_quiet_hours: bool
     digest_at: str
     next_digest_at: str | None = None
+    # How the quiet hours in force were decided ("11pm-7am (from when you're usually active)") and from what.
+    quiet_label: str = ""
+    quiet_source: str = ""
+    triage_model: str = ""  # the model the last triage call ran on; "" before the first
+    people: list[AwarenessPerson] = Field(default_factory=list)  # read-only: who Hermes treats as important, and why
 
 
 method(

@@ -35,8 +35,12 @@ export const esAwareness: AwarenessCopy = {
     savedForDigest: 'Guardado para tu resumen',
     items: (count: number) => (count === 1 ? '1 elemento' : `${count} elementos`),
     quietHours: 'Horas de silencio',
-    quietFrom: 'Desde',
-    quietTo: 'Hasta',
+    quietWindow: (from: string, to: string, source: string) => `${from}–${to} (${source})`,
+    quietSource: {
+      activity: 'según cuándo sueles estar activo',
+      config: 'según tu configuración',
+      default: 'el horario nocturno habitual'
+    },
     quietHint: 'Hermes solo interviene por remitentes importantes',
     quietNow: 'En silencio ahora',
     dailyCap: 'Máximo por día',
@@ -44,6 +48,23 @@ export const esAwareness: AwarenessCopy = {
     digestAt: 'Resumen diario',
     nextDigest: (when: string) => `Próximo ${when}`,
     accounts: 'Cuentas vigiladas',
+    sortedBy: (model: string) => `ordenado por ${model}`,
+    importantPeople: 'Hermes considera importantes a estas personas',
+    importantPeopleEmpty: 'Nadie todavía. Hermes lo aprende de a quién escribes y respondes.',
+    reasons: {
+      acted: (_sent: number) => 'actuaste rápido ante los avisos de Hermes sobre ellos',
+      always: (_sent: number) => 'pediste a Hermes que siempre los deje pasar',
+      emailed: (_sent: number) => 'les has escrito',
+      emailed_often: (sent: number) => `les has escrito ${sent} veces en 90 días`,
+      never: (_sent: number) => 'pediste a Hermes que no te interrumpa por ellos',
+      one_on_ones: (_sent: number) => 'tienes reuniones 1:1 con ellos',
+      recurring: (_sent: number) => 'compartís reuniones periódicas',
+      reply_hour: (_sent: number) => 'respondes en menos de una hora',
+      reply_hours: (_sent: number) => 'respondes en pocas horas',
+      slack: (_sent: number) => 'respondes a sus mensajes de Slack',
+      starred: (_sent: number) => 'destacas sus correos'
+    },
+    joinReasons: (first: string, second?: string) => (second ? `${first} y ${second}` : first),
     saved: 'Guardado',
     saveFailed: 'No se pudo guardar'
   }

@@ -1156,12 +1156,13 @@ def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_
     if not no_open and _open_privately(get_hermes_home(), link):
         print("  Opened it in your browser.")
         return
-    if not sys.stdout.isatty():  # logs and pipes never get a live link
+    out = sys.__stdout__  # the stream the link is written to is the one tested for a terminal
+    if out is None or not out.isatty():  # logs and pipes never get a live link
         print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.")
         return
     print(f"  Open it with this one-use link (valid for {WINDOW_TICKET_TTL_SECONDS} seconds; "
-          "run `hermes dashboard` again for a new one):")
-    print(f"  {link}")
+          "run `hermes dashboard` again for a new one):", file=out)
+    print(f"  {link}", file=out)
 
 
 def _route_named_profile_dashboard(

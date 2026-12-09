@@ -8,6 +8,7 @@ as the owner's own user. The browser instead receives the token through the one-
 import io
 import os
 import re
+import sys
 from contextlib import redirect_stdout
 from urllib.parse import parse_qs, urlsplit
 
@@ -107,11 +108,17 @@ class _Terminal(io.StringIO):
         return True
 
 
-def _announced(state, out: io.StringIO) -> str:
+def _announced(state, out: io.StringIO, redirected: io.StringIO | None = None) -> str:
+    """What the startup writes to the process's real stdout *out*. Importing the TUI gateway points
+    ``sys.stdout`` at stderr: *redirected* stands in for that stream and must get no link."""
+    from unittest import mock
+
     from hermes_cli.web_server_lifecycle import _announce_launch_link
 
-    with redirect_stdout(out):
+    redirected = redirected if redirected is not None else io.StringIO()
+    with mock.patch.object(sys, "__stdout__", out), redirect_stdout(redirected):
         _announce_launch_link(state, "127.0.0.1", 9119, False, "")
+    assert "/webapp/launch" not in redirected.getvalue()
     return out.getvalue()
 
 
@@ -128,6 +135,20 @@ def test_a_dashboard_started_without_a_terminal_writes_no_live_link(dashboard):
     assert "/webapp/launch" not in printed and "ticket" not in printed
     assert "hermes dashboard" in printed
     assert dashboard.webapp_window_tickets == {}
+
+
+def test_piped_stdout_gets_no_link_even_when_stderr_is_a_terminal(dashboard):
+    """`hermes dashboard | tee log`: the link would land in the log, and printing it on the terminal
+    stderr instead (where ``sys.stdout`` points once the TUI gateway is imported) is not asked for."""
+    printed = _announced(dashboard, io.StringIO(), redirected=_Terminal())
+    assert "/webapp/launch" not in printed and "hermes dashboard" in printed
+    assert dashboard.webapp_window_tickets == {}
+
+
+def test_a_terminal_stdout_gets_the_link_even_when_stderr_is_piped(dashboard):
+    """`hermes dashboard 2>log`: stdout is the terminal, so the link goes there and never to stderr."""
+    printed = _announced(dashboard, _Terminal(), redirected=io.StringIO())
+    assert len(re.findall(r"http://\S+/webapp/launch#\S+", printed)) == 1, printed
 
 
 def test_the_printed_launch_link_signs_one_tab_in_once(dashboard, monkeypatch):
@@ -210,7 +231,7 @@ def test_a_provisioned_token_of_any_form_survives_the_launch_handoff(dashboard, 
     assert browser["navigated"] == "http://127.0.0.1:9119/" and not browser["status"], browser
 
 
-def test_a_second_hermes_dashboard_without_a_terminal_prints_no_live_link(dashboard, monkeypatch, capsys):
+def test_a_second_hermes_dashboard_without_a_terminal_prints_no_live_link(dashboard, monkeypatch):
     """Reattaching from a pipe or service log writes no live link there: it points at a terminal run.
     (The terminal case runs the real CLI: ``tests/e2e/core/dashboard/test_dashboard_launch_cli.py``.)"""
     import httpx
@@ -222,9 +243,13 @@ def test_a_second_hermes_dashboard_without_a_terminal_prints_no_live_link(dashbo
     client = TestClient(web_server.app, base_url=ORIGIN)
     monkeypatch.setattr(hr, "read_token", lambda role: web_server._SESSION_TOKEN)
     monkeypatch.setattr(httpx, "post", lambda url, headers, **_: client.post(urlsplit(url).path, headers=headers))
+    real_stdout, redirected = io.StringIO(), _Terminal()  # piped; a terminal-looking sys.stdout must not count
+    monkeypatch.setattr(sys, "__stdout__", real_stdout)
+    monkeypatch.setattr(sys, "stdout", redirected)
 
     _open_attached_dashboard(SimpleNamespace(role="serve"), ORIGIN, f"{ORIGIN}/?profile=default", "default",
                              no_open=True)
 
-    printed = capsys.readouterr().out
+    printed = redirected.getvalue() + real_stdout.getvalue()
+    monkeypatch.undo()
     assert "/webapp/launch" not in printed and "hermes dashboard" in printed

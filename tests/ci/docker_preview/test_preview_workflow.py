@@ -53,11 +53,11 @@ GUARDS = {
 
 
 def out(job_name: str, name: str) -> str:
-    return "${{ needs.%s.outputs.%s }}" % (job_name, name)
+    return f"${{{{ needs.{job_name}.outputs.{name} }}}}"
 
 
 def result(job_name: str) -> str:
-    return "${{ needs.%s.result }}" % job_name
+    return f"${{{{ needs.{job_name}.result }}}}"
 
 
 GH_TOKEN = {"GH_TOKEN": "${{ github.token }}"}
@@ -478,9 +478,6 @@ def test_the_prefilter_names_no_status_function():
     # cancel, and a status function of its own would replace success() for any future need.
     condition = str(job("auth").get("if", ""))
     assert condition and not [fn for fn in ("always(", "success(", "failure(", "cancelled(") if fn in condition]
-
-
-PUBLISH_NEEDS = ("auth", "admit", "plan", "build")
 
 
 @pytest.mark.parametrize("auth,plan,build", list(itertools.product(RESULTS, RESULTS, RESULTS)))

@@ -996,6 +996,46 @@ def test_marked_worker_boots_on_committed_generation_when_publication_recovery_f
     assert "hermes pm repair" in stderr_text
 
 
+def test_marked_worker_refuses_boot_when_plugin_publication_left_uncommitted_code(tmp_path, monkeypatch):
+    """#166016 review: when a plugin update swapped its new code in and rollback is blocked by
+    a concurrent metadata edit, boot must refuse rather than load that code against the old
+    committed generation."""
+    import base64
+    from cron import worker_bootstrap
+    import pm.environments
+    import pm.filesystem
+
+    home = tmp_path / "hermes"
+    plugins = home / "profiles" / "locked" / "plugins"
+    (plugins / "example").mkdir(parents=True)
+    (plugins / ".previous-old").mkdir()  # the pre-update tree, moved aside by the swap
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    repo_root = Path(worker_bootstrap.__file__).resolve().parent.parent
+    _commit_generation(repo_root, "g1", with_site_packages=True)
+    metadata = plugins / ".install-metadata.json"
+    metadata.write_bytes(b'{"example": {"revision": "new"}, "other": {}}')  # concurrent edit
+    journal = pm.environments.install_state_dir(repo_root) / "publication.json"
+    journal.write_text(json.dumps({
+        "kind": "plugin", "target": str(plugins / "example"), "backup": str(plugins / ".previous-old"),
+        "metadata": str(metadata), "target_existed": True,
+        "facts_before": pm.filesystem.file_digest(pm.environments.runtime_facts_path(repo_root)),
+        "metadata_before": base64.b64encode(b"{}").decode(),
+        "metadata_after": base64.b64encode(b'{"example": {"revision": "new"}}').decode(),
+    }), encoding="utf-8")
+
+    probe = ("import sys\nfrom pathlib import Path\n"
+             "from pm.environments import activate_dependencies\n"
+             "activate_dependencies(Path(sys.argv[1]))\n"
+             "print('booted', flush=True)\n")
+    env = dict(os.environ, HERMES_HOME=str(home / "profiles" / "other"), PYTHONPATH=str(repo_root))
+    env[worker_bootstrap.WORKER_MARKER] = "1"
+    result = subprocess.run([sys.executable, "-c", probe, str(repo_root)], cwd=repo_root, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode != 0 and "booted" not in result.stdout, result.stderr
+    assert "plugin metadata changed after publication" in result.stderr
+    assert journal.is_file() and (plugins / ".previous-old").is_dir()
+
+
 def test_shared_run_path_hands_gateway_fire_to_external_worker(monkeypatch):
     from cron import scheduler
 

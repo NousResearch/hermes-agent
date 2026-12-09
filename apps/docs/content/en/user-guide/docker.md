@@ -23,7 +23,7 @@ This page covers option 1. The container stores all user data (config, API keys,
 
 The workflow builds and tests amd64 and arm64 images. Stable publication uses
 the tested image archives rather than rebuilding them. Only the full release
-promotion moves `stable` and `latest`; a main push does not advance those tags.
+promotion moves `stable` and `latest`; a main push does not advance those tags, and neither does a pull-request preview (`vX.Y.Z-prN-<sha7>` or `…-desktop`), which is built for maintainers, is not a release and may be deleted.
 
 The image's Python environment follows `pyproject.toml` and `uv.lock` (currently
 Python 3.14). Its curated extras are not the native desktop bundle's

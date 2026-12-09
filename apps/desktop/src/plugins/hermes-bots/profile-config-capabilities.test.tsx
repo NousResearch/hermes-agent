@@ -109,6 +109,7 @@ const localBot: RosterRow = {
 const advancedState: {
   dirtyMcp: boolean
   dirtyModel: boolean
+  dirtyReasoning: boolean
   dirtySkills: boolean
   dirtySoul: boolean
   dirtyToolsets: boolean
@@ -116,12 +117,14 @@ const advancedState: {
   mcp: CapabilityEntry[]
   model: string
   provider: string
+  reasoningEffort: null | string
   skills: CapabilityEntry[]
   soul: string
   toolsets: CapabilityEntry[]
 } = {
   dirtyMcp: false,
   dirtyModel: false,
+  dirtyReasoning: false,
   dirtySkills: false,
   dirtySoul: false,
   dirtyToolsets: false,
@@ -129,6 +132,7 @@ const advancedState: {
   mcp: [{ enabled: false, name: 'remote-mcp' }],
   model: '',
   provider: '',
+  reasoningEffort: null,
   skills: [],
   soul: '',
   toolsets: []

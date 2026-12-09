@@ -88,6 +88,7 @@ import { ModelPicker } from './model-picker'
 import type { CapabilityEntry, ProfileConfigurePayload, ProfileDescribeResponse } from './profile-config'
 import { CapabilitiesView, CheckList } from './profile-config'
 import { deleteBot } from './profile-ops'
+import { ReasoningEffortField } from './reasoning-effort-field'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
@@ -707,6 +708,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [cloneFrom, setCloneFrom] = useState('default')
   const [model, setModel] = useState('')
   const [provider, setProvider] = useState('')
+  // '' = not picked: the new profile runs at the default level.
+  const [reasoningEffort, setReasoningEffort] = useState('')
   const [soul, setSoul] = useState('')
   const [noSkills, setNoSkills] = useState(false)
   const [shareAuth, setShareAuth] = useState(true)
@@ -763,6 +766,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     setCloneFrom('default')
     setModel('')
     setProvider('')
+    setReasoningEffort('')
     setSoul('')
     setNoSkills(false)
     setShareAuth(true)
@@ -941,7 +945,10 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       // Apply capability picks from the Advanced tabs (best-effort; the
       // profile exists either way and Edit Profile can finish the job).
       try {
-        const capPayload = capabilityPayload(caps, dirtyCaps)
+        const capPayload = {
+          ...capabilityPayload(caps, dirtyCaps),
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {})
+        }
 
         if (Object.keys(capPayload).length) {
           await requestForTarget('profiles.configure', { name: slug, ...capPayload })
@@ -1279,6 +1286,12 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                       provider,
                       model
                     }}
+                  />
+                  <ReasoningEffortField
+                    model={model}
+                    onChange={setReasoningEffort}
+                    provider={provider}
+                    value={reasoningEffort}
                   />
                   {labeled(
                     b.editor.soul,

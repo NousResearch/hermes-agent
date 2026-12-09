@@ -380,6 +380,7 @@ def _(rid, params: dict) -> dict:
             "name": name, "description": str(meta.get("description") or ""), "soul": soul,
             "model": {"provider": str(model_cfg.get("provider") or ""),
                       "default": str(model_cfg.get("default") or "")},
+            "reasoning_effort": _describe_reasoning_effort(cfg),
             "skills": installed, "toolsets": toolsets_out,
             "toolsets_pinned": pinned_set is not None, "mcp_servers": mcp_out})
 
@@ -387,8 +388,9 @@ def _(rid, params: dict) -> dict:
 @_profile_handler("profiles.configure", 5064)
 def _(rid, params: dict) -> dict:
     """Editor Save: ``name`` plus any of ``ui_meta`` (+ ``ui_meta_expected_revisions``), ``soul``,
-    ``description``, ``model`` + ``provider`` (+ ``confirm_expensive_model``), ``disabled_skills``,
-    ``enabled_toolsets``, ``enabled_mcp_servers``; sections are independent, ``applied`` reports each."""
+    ``description``, ``model`` + ``provider`` (+ ``confirm_expensive_model``), ``reasoning_effort``,
+    ``disabled_skills``, ``enabled_toolsets``, ``enabled_mcp_servers``; sections are independent,
+    ``applied`` reports each."""
     _name, profile_dir, err = _resolve_profile(rid, params)
     if err is not None:
         return err
@@ -404,6 +406,8 @@ def _(rid, params: dict) -> dict:
         applied["description"] = _best_effort(lambda: write_meta(
             profile_dir, description=params["description"].strip(), description_auto=False))
     confirm_message = _configure_model(profile_dir, params, applied)
+    if isinstance(params.get("reasoning_effort"), str):
+        applied["reasoning_effort"] = _configure_reasoning_effort(profile_dir, params["reasoning_effort"])
     if any(isinstance(params.get(k), list) for k in ("disabled_skills", "enabled_toolsets", "enabled_mcp_servers")):
         _configure_cfg_sections(profile_dir, params, applied)
     # confirm_* is the shape config.set returns, so clients reuse one confirm handler.
@@ -603,6 +607,36 @@ def _configure_model(profile_dir, params, applied):
     if confirm_message is None:
         applied["model"] = _best_effort(lambda: _pin_profile_model(profile_dir, provider, model))
     return confirm_message
+
+
+def _describe_reasoning_effort(cfg) -> str:
+    """The profile's ``agent.reasoning_effort`` as the editor's select reads it: ``""`` = unset (the
+    default level), ``"none"`` = thinking off (YAML ``false`` included), else the level."""
+    from hermes_constants import parse_reasoning_effort
+    raw = (cfg.get("agent") or {}).get("reasoning_effort") if isinstance(cfg.get("agent"), dict) else None
+    parsed = parse_reasoning_effort(raw)
+    if parsed is None:
+        return ""
+    return "none" if parsed.get("enabled") is False else str(parsed.get("effort") or "")
+
+
+def _configure_reasoning_effort(profile_dir, effort: str) -> bool:
+    """Pin ``agent.reasoning_effort`` (the level every session of this profile starts at); ``""``
+    removes the pin so the profile thinks at the default level. An unknown level writes nothing."""
+    from hermes_constants import parse_reasoning_effort
+    level = effort.strip().lower()
+    if level and parse_reasoning_effort(level) is None:
+        return False
+    with _hermes_home_scope(profile_dir):
+        from hermes_cli.config import load_config, save_config
+        cfg = load_config() or {}
+        agent = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
+        if level:
+            agent["reasoning_effort"] = level
+        else:
+            agent.pop("reasoning_effort", None)
+        cfg["agent"] = agent
+        return _best_effort(lambda: save_config(cfg)) and _landed(cfg, ("agent", "reasoning_effort"))
 
 
 def _clean_names(values) -> set:

@@ -107,6 +107,19 @@ describe('materializing the draft profile', () => {
     expect(mocks.skillsView).toEqual([])
   })
 
+  it('applies a picked reasoning level to the profile Create made, and sends none when untouched', async () => {
+    await renderDialog(true)
+
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Reasoning' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'High' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
+
+    await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalledWith('inbox-triage', { kickoff: true }))
+    const configures = mocks.request.mock.calls.filter(([method]) => method === 'profiles.configure')
+    expect(configures.map(([, params]) => params)).toContainEqual({ name: 'inbox-triage', reasoning_effort: 'high' })
+    expect(createCalls()[0][1]).not.toHaveProperty('reasoning_effort')
+  })
+
   it('creates nothing when a name is typed AFTER the Capabilities tab was opened nameless, and Create uses it', async () => {
     await renderDialog(true)
     fireEvent.change(screen.getByPlaceholderText('inbox-triage'), { target: { value: '' } })

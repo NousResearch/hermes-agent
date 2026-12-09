@@ -147,7 +147,7 @@ dependencies = [
   # wrapper over it). Pure Python, and its pins match Pillow/websockets above,
   # so it rides in the main venv and every install, Desktop bundle included,
   # ships it without a separate tool environment.
-  "browser-harness==0.1.13; python_version >= '3.14'",
+  "browser-harness==0.1.15; python_version >= '3.14'",
   # .gitignore-aware file matching for desktop build stamp.
   "pathspec==1.1.1; python_version >= '3.14'",
   "fastapi>=0.104.0,<1; python_version >= '3.14'",
@@ -686,17 +686,18 @@ override-dependencies = [
   # replace that requirement too, not only the vendor's upper bound.
   # Remove this line when alibabacloud-tea-openapi lifts the cap.
   "cryptography==50.0.2",
-  # browser-harness 0.1.13 (core dependency, latest release) pins
-  # pillow==12.3.0 exactly, which holds Pillow below 13.0.0, the first
-  # release fixing GHSA-8g5g-8vmr-9782, GHSA-w889-685w-c8fh and the rest of
-  # the 13.0.0 advisory set. browser-harness only opens, converts, composes
-  # and draws images (Image.open/new/convert, ImageDraw, ImageFont,
-  # ImageOps.contain), none of which changed in 13. Keep this exact version
-  # equal to the direct dependency (uv overrides replace that requirement
-  # too). PM's install-time `uv pip check` accepts the resulting mismatch
-  # because uv.lock records this override (pm/pip_check.py).
-  # Remove this line when browser-harness allows Pillow 13. Plugin workspaces
-  # inherit [tool.uv], so a plugin requiring pillow<13 also gets 13.0.0.
+  # browser-harness pinned pillow==12.3.0 exactly up to 0.1.13, which held
+  # Pillow below 13.0.0, the first release fixing GHSA-8g5g-8vmr-9782,
+  # GHSA-w889-685w-c8fh and the rest of the 13.0.0 advisory set.
+  # browser-harness 0.1.14+ declares pillow==13.0.0, so the direct dependency
+  # now agrees with the pin and the override is belt-and-braces for the main
+  # env. It is still load-bearing for plugin workspaces, which inherit
+  # [tool.uv]: a plugin that requires pillow<13 also gets 13.0.0. Keep the
+  # version equal to the direct dependency (uv overrides replace that
+  # requirement too); PM's `uv pip check` accepts the result because uv.lock
+  # records this override (pm/pip_check.py). 0.1.15 is the newest release that
+  # clears the rolling 3-day exclude-newer quarantine; 0.1.16 (2026-12-07
+  # 04:48Z) carries the same pillow pin and can be adopted once it ages out.
   "Pillow==13.0.0",
   # misaki[en] (pulled by [kittentts]) lists spacy-curated-transformers.
   # The newest release that fits spacy 3.8 (2.x needs thinc 9), 0.3.1, caps

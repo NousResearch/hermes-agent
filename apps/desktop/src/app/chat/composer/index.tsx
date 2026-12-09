@@ -60,7 +60,6 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
-import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
 import { useAtCompletions } from './hooks/use-at-completions'
@@ -69,7 +68,6 @@ import { useComposerBusyInput } from './hooks/use-composer-busy-input'
 import { controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
-import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
 import { useComposerImageRequests } from './hooks/use-composer-image-requests'
 import { useComposerMetrics } from './hooks/use-composer-metrics'
 import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
@@ -435,11 +433,8 @@ export function ChatBar({
 
   const autoSpeak = useStore($autoSpeakReplies)
   const textDirection = useForcedTextDirection()
-  // The turn is parked on the user (clarify / approval / sudo / secret). Esc must
-  // not interrupt it — there's nothing actively running to stop, and stopping
-  // would discard a question the user may want to come back to. The blocking
-  // prompt owns its own dismissal (Skip, Reject, dialog close).
-  const awaitingInput = useStore(scope.$awaitingInput)
+  // Esc never halts the turn, so nothing here consults the parked-input state.
+  // The blocking prompt still owns its own dismissal (Skip, Reject, dialog close).
   const blockingPrompt = useStore(useMemo(() => sessionBlockingPrompt(sessionId ?? null), [sessionId]))
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
   const guidedChat = useSetupChatView()
@@ -1288,14 +1283,7 @@ export function ChatBar({
         return
       }
 
-      // Otherwise Esc interrupts the running turn (Stop-button parity) — unless
-      // the turn is parked waiting on the user, where Esc must not discard the
-      // pending prompt. An explicit halt, so it parks the queue too.
-      if (escapeHaltsTurn(awaitingInput, busy, voiceStatus)) {
-        event.preventDefault()
-        triggerHaptic('cancel')
-        void Promise.resolve(haltRun())
-      }
+      // Otherwise Esc leaves the running turn alone: no halt, no parked queue.
     }
   }
 
@@ -1354,15 +1342,10 @@ export function ChatBar({
     target: scope.target
   })
 
-  // Global Esc-to-cancel when the chat (not the composer input) has focus. A recording
-  // dictation owns Escape first; otherwise this is the Stop-button halt (parks the queue).
-  useComposerEscCancel({
-    awaitingInput,
-    busy,
-    dictating: voiceStatus !== 'idle',
-    onCancel: haltRun,
-    target: scope.target
-  })
+  // Esc never halts the run. It used to mirror the Stop button both with chat
+  // focus and inside the composer, so a stray or habitual Esc killed long turns
+  // and stamped them "Response stopped". Stop is the one stop gesture now; Esc
+  // still closes an open trigger, and a queued-turn edit still cancels back.
 
   // Keep the typed-stop interceptor (see onSubmit above) in sync with the
   // live conversation state. Render-time ref assignment, same pattern as

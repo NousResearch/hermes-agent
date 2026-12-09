@@ -267,7 +267,7 @@ def _transcribe_xai(
     direct_api_key = str(get_env_value("XAI_API_KEY") or "").strip()
     shared_override = str(get_env_value("HERMES_XAI_BASE_URL") or get_env_value("XAI_BASE_URL") or "")
     creds = {"provider": "xai", "api_key": direct_api_key,
-             "base_url": _xai_validate_inference_base_url(shared_override, fallback=XAI_STT_BASE_URL)
+             "base_url": _xai_validate_inference_base_url(shared_override, fallback=XAI_STT_BASE_URL, allow_grok_proxy=False)
              } if direct_api_key else resolve_xai_http_credentials()
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:

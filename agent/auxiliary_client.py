@@ -882,22 +882,18 @@ _OR_HEADERS_BASE = {
 
 def _apply_user_default_headers(headers: dict | None) -> dict | None:
     """Merge user ``model.default_headers`` onto resolved headers (user wins; ``model.extra_headers``
-    alias wins over both). Mirrors ``AIAgent._apply_user_default_headers`` so a custom endpoint behind a
-    WAF rejecting ``User-Agent`` / ``X-Stainless-*`` works for aux calls. SECURITY: never log values."""
+    alias wins over both), case-insensitively so mixed-case overrides replace defaults. SECURITY: never log."""
     try:
         from hermes_cli.config import cfg_get, load_config
         _cfg = load_config()
         user_headers = cfg_get(_cfg, "model", "default_headers")
         alias_headers = cfg_get(_cfg, "model", "extra_headers")
-        if isinstance(alias_headers, dict) and alias_headers:
-            user_headers = {**(user_headers if isinstance(user_headers, dict) else {}), **alias_headers}
     except Exception:
         return headers
-    if not isinstance(user_headers, dict) or not user_headers:
+    if not (isinstance(user_headers, dict) and user_headers) and not (isinstance(alias_headers, dict) and alias_headers):
         return headers
-    merged = dict(headers or {})
-    merged.update({str(k): str(v) for k, v in user_headers.items() if v is not None})
-    return merged or headers
+    from agent.auxiliary_async_rebuild import merge_headers_ci
+    return merge_headers_ci(headers, user_headers, alias_headers) or headers
 
 
 def build_or_headers(or_config: dict | None = None) -> dict:
@@ -4483,7 +4479,7 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     # ``.api_key`` (which stays ""); rebuilding from the snapshot alone ships NO Authorization
     # header. Configured default_headers (a named entry's extra_headers) are likewise carried over,
     # merged last exactly as the SDK merges them on the sync client. See #109595.
-    from agent.auxiliary_async_rebuild import async_api_key, configured_default_headers
+    from agent.auxiliary_async_rebuild import async_api_key, configured_default_headers, merge_headers_ci
     async_kwargs = {"api_key": async_api_key(sync_client), "base_url": sync_base_url}
     if base_url_host_matches(sync_base_url, "openrouter.ai"):
         headers = _apply_user_default_headers(build_or_headers())
@@ -4497,7 +4493,7 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
         except Exception:
             inferred = ""
         headers = _endpoint_default_headers(sync_base_url, inferred, is_vision=is_vision, xai=True)
-    headers = {**(headers or {}), **configured_default_headers(sync_client)}
+    headers = merge_headers_ci(headers, configured_default_headers(sync_client))
     if headers:
         async_kwargs["default_headers"] = headers
     _apply_required_codex_headers(async_kwargs, access_token=sync_client.api_key, base_url=sync_base_url)

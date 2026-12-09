@@ -1130,23 +1130,46 @@ def test_primary_aux_sync_and_async_clients_inject_grok_proxy_headers(tmp_path, 
     )
     assert not captured[-1].get("default_headers")
 
-    # 2. Aux sync + _to_async_client (with config model.default_headers version override).
-    monkeypatch.setattr("agent.auxiliary_client.OpenAI", _StubClient)
-    monkeypatch.setattr("openai.AsyncOpenAI", _StubClient)
+    # 2. Aux sync + _to_async_client (with mixed-case config model.default_headers version override).
+    import httpx
+    from openai import OpenAI
+    from agent.auxiliary_client import _endpoint_default_headers
+    from agent.client_lifecycle import ClientLifecycleMixin
+    from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
+
     monkeypatch.setattr("agent.auxiliary_client._openai_http_client_kwargs", lambda *_a, **_kw: {})
     monkeypatch.setattr(
         "hermes_cli.config.load_config",
-        lambda: {"model": {"default_headers": {"x-grok-client-version": "1.0.99"}}},
+        lambda: {"model": {"default_headers": {"X-Grok-Client-Version": "1.0.99"}}},
     )
 
-    sync_client = _create_openai_client(api_key="tok", base_url="https://cli-chat-proxy.grok.com/v1")
-    assert captured[-1]["default_headers"] == _EXPECTED_GROK_PROXY_HEADERS
+    # Primary header merge: mixed-case user override replaces default with zero duplicates.
+    primary_holder = SimpleNamespace(
+        api_mode="codex_responses",
+        provider="xai-oauth",
+        _client_kwargs={
+            "base_url": "https://cli-chat-proxy.grok.com/v1",
+            "default_headers": factory("tok", "https://cli-chat-proxy.grok.com/v1"),
+        },
+    )
+    ClientLifecycleMixin._apply_user_default_headers(primary_holder)
+    apply_xai_grok_proxy_headers(primary_holder._client_kwargs)
+    assert httpx.Headers(primary_holder._client_kwargs["default_headers"]).get_list("x-grok-client-version") == ["1.0.99"]
 
+    # Real sync OpenAI client -> _to_async_client: both emit a single x-grok-client-version header.
+    sync_headers = _endpoint_default_headers("https://cli-chat-proxy.grok.com/v1", "xai-oauth", xai=True)
+    sync_client = _create_openai_client(
+        api_key="tok", base_url="https://cli-chat-proxy.grok.com/v1", default_headers=sync_headers,
+    )
+    assert isinstance(sync_client, OpenAI)
+    assert httpx.Headers(sync_client._custom_headers).get_list("x-grok-client-version") == ["1.0.99"]
+
+    monkeypatch.setattr("openai.AsyncOpenAI", _StubClient)
     _to_async_client(sync_client, "grok-4.7")
     async_headers = captured[-1]["default_headers"]
     assert async_headers["X-XAI-Token-Auth"] == "xai-grok-cli"
     assert async_headers["x-grok-client-identifier"] == "grok-shell"
-    assert async_headers["x-grok-client-version"] == "1.0.99"
+    assert httpx.Headers(async_headers).get_list("x-grok-client-version") == ["1.0.99"]
 
     # Non-proxy sync client -> async client must NOT leak proxy headers.
     api_sync = _create_openai_client(api_key="tok", base_url="https://api.x.ai/v1")
@@ -1197,3 +1220,35 @@ def test_xai_proxy_adapter_attaches_origin_scoped_grok_headers(tmp_path, monkeyp
     escaped = XAIGrokAdapter().get_credential()
     assert escaped.base_url == "https://api.x.ai/v1"
     assert escaped.extra_headers == ()
+
+    # Configured mixed-case x-grok-client-version in profile config applies to proxy requests,
+    # unrelated headers are NOT forwarded, and an explicit inbound header remains authoritative.
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+    import httpx
+    from hermes_cli.proxy.server import _open_upstream
+
+    monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+    (hermes_home / "config.yaml").write_text(
+        'model:\n  default_headers:\n    X-Grok-Client-Version: "1.0.99"\n    X-Unrelated: "do-not-forward"\n'
+    )
+    overridden = XAIGrokAdapter().get_credential()
+    extra = dict(overridden.extra_headers)
+    assert extra["x-grok-client-version"] == "1.0.99"
+    assert "X-Unrelated" not in extra
+
+    sess = SimpleNamespace(request=AsyncMock())
+    fake_aiohttp = SimpleNamespace(ClientSession=lambda **_kw: sess, ClientTimeout=lambda **_kw: None, ClientError=OSError)
+    with patch("hermes_cli.proxy.server.aiohttp", fake_aiohttp):
+        asyncio.run(_open_upstream(SimpleNamespace(headers={}, method="POST", query_string=""), "/responses", b"{}", overridden))
+        sent = httpx.Headers(sess.request.await_args.kwargs["headers"])
+        assert sent.get_list("x-grok-client-version") == ["1.0.99"]
+        assert "x-unrelated" not in sent
+
+        asyncio.run(_open_upstream(
+            SimpleNamespace(headers={"X-Grok-Client-Version": "2.0.0"}, method="POST", query_string=""),
+            "/responses", b"{}", overridden,
+        ))
+        sent_inbound = httpx.Headers(sess.request.await_args.kwargs["headers"])
+        assert sent_inbound.get_list("x-grok-client-version") == ["2.0.0"]

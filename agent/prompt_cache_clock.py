@@ -272,6 +272,9 @@ def _estimated_end(coverage: dict[str, float], *, base_url: str, retention: Any,
 
     if not coverage:
         return None
+    # A process:// transport can proxy a remote cache. Changing only this gate
+    # can enable cold-prefix pruning with the wrong refresh clock; keep route
+    # classification and expiry semantics paired (see issue #163323).
     if is_local_endpoint(base_url):
         return _managed_unload_end(base_url, max(at, idle_from))
     estimated = max(coverage.values())

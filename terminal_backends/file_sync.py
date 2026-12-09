@@ -149,9 +149,18 @@ def iter_sync_files(container_base: str = "/root/.hermes") -> list[tuple[str, st
     return files
 
 
-def _skill_host_roots() -> list[Path]:
-    """Host skill directories of the profile in effect: the mappings whose upload prunes EXCLUDED_SKILL_DIRS."""
-    return [root for root, _container_root in _skill_dir_roots("")]
+def _skill_relative_path(host_path: str, remote_path: str) -> str | None:
+    """The POSIX path inside its skill root when *host_path* -> *remote_path* is a skill mapping, else
+    None. Judged by where the remote side lives (the skills mount the host root uploads to), not by
+    host ancestry: an external skill root may contain a cache dir that also has its own mapping."""
+    for root, container_root in _skill_dir_roots(""):
+        try:
+            rel = Path(host_path).relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if remote_path.endswith(f"{container_root}/{rel}"):
+            return rel
+    return None
 
 
 def _resolve_host_path_str(host_path: str) -> str:
@@ -527,7 +536,7 @@ class FileSyncManager:
                 # The last component counts too: a regular file named .git is a gitdir pointer.
                 # Only skill trees are pruned on upload; cache and attachment mappings keep every name.
                 if (any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in relative.split("/"))
-                        and any(Path(host).is_relative_to(root) for root in _skill_host_roots())):
+                        and _skill_relative_path(host, remote) is not None):
                     continue
                 return str(Path(host).parent / relative)
         return None

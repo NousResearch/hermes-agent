@@ -1,6 +1,7 @@
 """Tests for FileSyncManager.sync_back() — pull remote changes to host."""
 
 import io
+import json
 import logging
 import os
 import subprocess
@@ -310,6 +311,30 @@ class TestSyncBackNewRemoteFile:
 
         assert (docs / "node_modules" / "pkg.zip").read_bytes() == b"zip"
         assert (docs / ".git").read_bytes() == b"file"
+
+    def test_cache_mapping_inside_an_external_skill_root_keeps_every_name(self, tmp_path, monkeypatch):
+        """An external skill root may contain a cache dir; that tree then has a skill mapping and a
+        cache mapping, and each keeps the rules of the upload it came from."""
+        from terminal_backends.file_sync import iter_sync_files
+
+        home = tmp_path / ".hermes"
+        _skills_dir(tmp_path, monkeypatch)
+        _write_file(home / "config.yaml",
+                    f"skills:\n  project_discovery: false\n  external_dirs: [{json.dumps(str(home))}]\n".encode())
+        docs = home / "cache" / "documents"
+        _write_file(docs / "a.txt", b"a")
+        mapping = iter_sync_files("/root/.hermes")
+        assert {remote for host, remote in mapping if host == str(docs / "a.txt")} == {
+            "/root/.hermes/cache/documents/a.txt", "/root/.hermes/external_skills/0/cache/documents/a.txt"}
+        download_fn = _make_download_fn({
+            "root/.hermes/cache/documents/node_modules/pkg.zip": b"zip",
+            "root/.hermes/external_skills/0/cache/documents/.git": b"gitdir: elsewhere\n",
+        })
+
+        _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn).sync_back(hermes_home=home)
+
+        assert (docs / "node_modules" / "pkg.zip").read_bytes() == b"zip"
+        assert not (docs / ".git").exists()
 
 
 class TestSyncBackConflict:

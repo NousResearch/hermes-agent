@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from typing import Iterable
+from agent import secret_scope
 from hermes_cli.config import cfg_get
 
 logger = logging.getLogger(__name__)
@@ -155,10 +156,10 @@ def resolve_passthrough_value(name: str, fallback: str | None = None) -> str | N
     raises the fail-closed ``UnscopedSecretError``. Outside multiplexing an installed
     scope keeps overlay semantics and an unscoped caller keeps its fallback."""
     from agent.secret_scope import (
-        _is_global_env, current_secret_scope, get_secret, is_multiplex_active)
+        is_global_env, current_secret_scope, get_secret, is_multiplex_active)
     # Global terminal/runtime settings are not profile secrets; ``fallback`` is
     # already the caller's effective value (incl. an explicit per-call override).
-    if _is_global_env(name) and fallback is not None:
+    if is_global_env(name) and fallback is not None:
         return fallback
     multiplex_active = is_multiplex_active()
     if current_secret_scope() is None:
@@ -174,14 +175,13 @@ def scoped_passthrough_additions(present: Iterable[str]) -> dict[str, str]:
     also happens to define — the served profile's own value has no way in (#114209). Reads the
     bound scope alone: never ``os.environ``, never another profile. Empty without a scope, so
     single-profile spawns are byte-identical."""
-    from agent.secret_scope import _is_global_env, current_secret_scope
-    scope = current_secret_scope()
+    scope = secret_scope.current_secret_scope()
     if not scope:
         return {}
     present = set(present)
     additions: dict[str, str] = {}
     for name in get_all_passthrough():
-        if name in present or _is_global_env(name):
+        if name in present or secret_scope.is_global_env(name):
             continue
         value = scope.get(name)
         if value is not None:

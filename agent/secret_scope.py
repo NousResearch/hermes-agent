@@ -557,8 +557,8 @@ def is_process_home(hermes_home: Path) -> bool:
         return False
 
 
+# Old updaters and catalog plugins import this name (tests/compat/old_updater_surface.json).
 _is_global_env = is_global_env
-_is_process_home = is_process_home
 
 
 def refresh_installed_secret_scope(hermes_home: Path) -> bool:

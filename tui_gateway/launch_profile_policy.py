@@ -253,9 +253,9 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     *launch_home* is the launch profile's by another rule (the plugin host's launcher, by the key the
     process remembered for its own path, where a renamed link no longer leads).
     """
-    from agent.secret_scope import _is_global_env, build_profile_secret_scope
+    from agent.secret_scope import is_global_env, build_profile_secret_scope
     from gateway.bridged_env import follow_bridged_env
-    scope = {k: v for k, v in _launch_env().items() if not _is_global_env(k)}
+    scope = {k: v for k, v in _launch_env().items() if not is_global_env(k)}
     # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
     # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
     follow_bridged_env(scope)
@@ -285,8 +285,8 @@ def owner_secret_scope(home: str | Path) -> dict[str, str]:
     per-home binding point (routed gateway turns, cron fires, kanban ticks) builds through here, so
     the launch profile keeps its env-only credentials when a single-profile gateway starts
     multiplexing in place."""
-    from agent.secret_scope import _is_process_home, build_profile_secret_scope
-    if _is_process_home(Path(home)):
+    from agent.secret_scope import is_process_home, build_profile_secret_scope
+    if is_process_home(Path(home)):
         return launch_secret_scope(home)
     return build_profile_secret_scope(Path(home))
 

@@ -37,6 +37,7 @@ def _reset_caches():
     cfg._RAW_CONFIG_CACHE.clear()
     config_effective._EFFECTIVE_CACHE.clear()
     config_effective._LAST_GOOD_USER_RAW.clear()
+    config_effective._RAW_RECOVERED.clear()
     managed_scope.invalidate_managed_cache()
 
 
@@ -269,3 +270,73 @@ def test_a_managed_worker_reads_its_snapshot_as_root_only_when_the_session_runs_
 
     assert _worker_reads(root) == "https://session-snapshot.example.test/cb 0"
     assert _worker_reads(profile) == "refused 0"
+
+
+def test_raw_last_good_prefers_newest_parse_after_effective_and_raw_edits(homes):
+    """Effective load at v1 -> edit to v2 -> raw read -> effective hit -> torn write must recover
+    v2, never the stale v1 from before the edit."""
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    cfg_path.write_text("skills:\n  disabled: [v1]\n", encoding="utf-8")
+    assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v1"]
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v1"]
+
+    cfg_path.write_text("skills:\n  disabled: [v2, v2b]\n", encoding="utf-8")
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v2", "v2b"]
+    assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v2", "v2b"]
+
+    cfg_path.write_text("skills:\n  disabled: [broken\n", encoding="utf-8")
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v2", "v2b"]
+    assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v2", "v2b"]
+
+
+def test_raw_last_good_caches_parse_failure_recovery_until_file_changes(homes, monkeypatch):
+    """Repeated raw-last-good reads of an unchanged broken config.yaml must recover once, not
+    re-parse the broken file and re-glob good backups on every call."""
+    import hermes_cli.config as cfg
+    from hermes_cli import config_backups, config_effective
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    cfg_path.write_text("skills:\n  disabled: [airtable]\n", encoding="utf-8")
+    cfg.load_config()  # creates backups/config/*.good
+
+    # Simulate a fresh process (no in-process last-good caches) with a torn config.yaml.
+    _reset_caches()
+    cfg_path.write_text("skills:\n  disabled: [airtable,\n", encoding="utf-8")
+
+    backup_reads = 0
+    real_load_backup = config_backups.load_newest_good_backup
+
+    def counting_backup(path):
+        nonlocal backup_reads
+        backup_reads += 1
+        return real_load_backup(path)
+
+    monkeypatch.setattr(config_backups, "load_newest_good_backup", counting_backup)
+    for _ in range(10):
+        assert load_user_config_raw_last_good()["skills"]["disabled"] == ["airtable"]
+    assert backup_reads == 1
+
+    # Fixing the file invalidates the recovery slot and serves the new contents.
+    cfg_path.write_text("skills:\n  disabled: [notion]\n", encoding="utf-8")
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["notion"]
+    assert str(cfg_path) not in config_effective._RAW_RECOVERED
+
+
+def test_raw_last_good_warns_defaults_once_when_no_last_good_exists(homes, capsys):
+    """A first-ever corrupt config.yaml with no in-process parse and no backup returns ``{}`` and
+    warns once with default-settings wording."""
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+
+    home, _ = homes
+    (home / "config.yaml").write_text("skills:\n  disabled: [broken\n", encoding="utf-8")
+
+    assert load_user_config_raw_last_good() == {}
+    assert load_user_config_raw_last_good() == {}
+    err = capsys.readouterr().err
+    assert "default settings" in err
+    assert err.count("⚠️  hermes config:") == 1

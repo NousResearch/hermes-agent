@@ -1035,7 +1035,7 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
         # OpenRouter-compatible gateways can expose the encrypted replay token
         # directly in reasoning/reasoning_content. This is a known wire marker,
         # not a general test for readability. Never mutate the source fields.
-        if text and re.match(r"^\\s*rt1\\.0\\.", text):
+        if text and re.match(r"^\s*rt1\.0\.", text):
             return
         if text and text not in parts:
             parts.append(text)

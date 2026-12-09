@@ -166,3 +166,12 @@ def test_corrupt_args_repair_pops_persist_marker_on_stamped_dicts():
     assert stamped_result["content"].endswith("ok")
     assert _DB_PERSISTED_MARKER not in stamped_call
     assert _DB_PERSISTED_MARKER not in stamped_result
+
+
+def test_non_object_json_arguments_replaced_before_any_wire():
+    # Valid JSON that is not an object ("[1, 2]", "42", '"code"') is refused by the executor, but
+    # replayed verbatim it 400s every later request on object-strict endpoints and wedges the session.
+    for raw in ("[1, 2]", "42", '"code"', "null"):
+        messages = [_assistant_message(_tool_call(arguments=raw)), _tool_message(content="error")]
+        assert AIAgent._sanitize_tool_call_arguments(messages) == 1, raw
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == "{}"

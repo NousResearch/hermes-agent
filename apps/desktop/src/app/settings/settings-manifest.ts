@@ -209,6 +209,16 @@ export const SETTINGS_MANIFEST = {
       ],
       copy: t => ({ label: t.interfaceMode.title, description: t.interfaceMode.hint })
     },
+    statusbarInSimple: {
+      subpage: 'window-layout',
+      keywords: ['status bar', 'statusbar', 'bottom bar', 'simple', 'simple mode', 'footer', 'usage', 'context'],
+      copy: t => ({ label: t.interfaceMode.statusbarInSimple.title, description: t.interfaceMode.statusbarInSimple.description })
+    },
+    showTerminal: {
+      subpage: 'window-layout',
+      keywords: ['terminal', 'shell', 'console', 'pty', 'hide terminal', 'remove terminal', 'layout'],
+      copy: t => ({ label: t.interfaceMode.showTerminal.title, description: t.interfaceMode.showTerminal.description })
+    },
     // One id, two rows: classic's session list density, the redesign's Spacing.
     sessionDensity: {
       subpage: 'window-layout',

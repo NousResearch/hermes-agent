@@ -128,9 +128,13 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
       ) : profiles.length === 0 ? (
         <PanelEmpty
           action={
-            <Button onClick={() => setCreateOpen(true)} size="sm">
-              {p.newProfile}
-            </Button>
+            // An isolated backend can list no profiles yet still hold an unfinished delete.
+            <div className="grid justify-items-center gap-3">
+              <UnfinishedDeletesNotice className="max-w-sm text-left" />
+              <Button onClick={() => setCreateOpen(true)} size="sm">
+                {p.newProfile}
+              </Button>
+            </div>
           }
           description={p.createDesc}
           icon="organization"

@@ -291,14 +291,12 @@ def restore_api_session(authority, session_id):
     import json
     store._ensure_loaded()
     entry_json = json.dumps(entry.to_dict())
-    published_rev = None
     while True:
         with store._lock:
             current = store._entries.get(entry.session_key)
             if current is None or current.session_id == target:
                 if current is None:
-                    store._entries[entry.session_key] = entry
-                    published_rev = store._bump_key_revision_locked(entry.session_key)
+                    store._publish_route_locked(entry, entry_json)
                 break
             observed_sid = current.session_id
         # Perform SQLite lineage and replacement checks outside SessionStore._lock, then
@@ -318,11 +316,8 @@ def restore_api_session(authority, session_id):
                 continue  # route changed concurrently; re-verify against new holder
             if not allowed:
                 raise AuthorityRefusal('admission_conflict')
-            store._entries[entry.session_key] = entry
-            published_rev = store._bump_key_revision_locked(entry.session_key)
+            store._publish_route_locked(entry, entry_json)
             break
-    if published_rev is not None:
-        store._fence_key_persistence(entry.session_key, published_rev, entry_json)
     from gateway.session_history_mount import is_history_mount
     live = authority.sessions.get(session_id)
     if live is None:

@@ -198,6 +198,9 @@ async def _target(authority, actor):
     live = authority.sessions[ref.session_id]
     entry = authority.runner.session_store.lookup_by_session_key(live.route)
     if (live.source.platform != Platform.LOCAL and lane is None) or entry is None:
+        logger.warning(
+            "bot-chat admission refused (target resolution): session=%s platform=%s lane=%s entry=%s",
+            ref.session_id, live.source.platform, lane is not None, entry is not None)
         raise AuthorityRefusal('admission_conflict')
     return ref, live, entry
 
@@ -866,6 +869,11 @@ async def _deliver(connection, params):
             ref, live, entry = await _target(authority, actor)
             pinned = params.get('session_id', entry.session_id)
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
+                logger.warning(
+                    "bot-chat admission refused (pin mismatch): pinned=%s entry=%s holder=%s "
+                    "holder_title=%r",
+                    pinned, entry.session_id,
+                    getattr(holder, 'session_id', None), getattr(holder, 'title', None))
                 raise AuthorityRefusal('admission_conflict')
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
                                 notification_category=category)

@@ -30,26 +30,39 @@ import { backendProfileArg } from './profile-id-guard'
 // eslint-disable-next-line no-control-regex -- deliberately reject C0/C1 controls in launcher values
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/
 
-function assertNoControlCharacters(value: string, field: string): void {
-  if (CONTROL_CHARACTERS.test(value)) {
+// A cmd.exe script line cannot carry any control character literally, while
+// POSIX single quotes keep every byte except NUL, so a real directory name with
+// a tab or line break still works there.
+// eslint-disable-next-line no-control-regex -- NUL cannot be written into a /bin/sh script
+const POSIX_UNREPRESENTABLE = /\u0000/
+
+function unrepresentable(platform: NodeJS.Platform): RegExp {
+  return platform === 'win32' ? CONTROL_CHARACTERS : POSIX_UNREPRESENTABLE
+}
+
+function assertNoControlCharacters(value: string, field: string, pattern = CONTROL_CHARACTERS): void {
+  if (pattern.test(value)) {
     throw new Error(`${field} contains control characters`)
   }
 }
 
 /**
  * Whether renderer-supplied Open-in-Terminal values may reach a launcher
- * script: a non-blank session id, and no control characters in it or in the
- * profile / cwd options.
+ * script: a non-blank session id and profile without control characters, and
+ * a cwd the platform's launcher can represent.
  */
 export function isOpenInTerminalRequest(
   sessionId: unknown,
-  opts?: { cwd?: unknown; profile?: unknown }
+  opts?: { cwd?: unknown; profile?: unknown },
+  platform: NodeJS.Platform = process.platform
 ): sessionId is string {
   if (typeof sessionId !== 'string' || !sessionId.trim() || CONTROL_CHARACTERS.test(sessionId)) {
     return false
   }
 
-  return ![opts?.profile, opts?.cwd].some(value => typeof value === 'string' && CONTROL_CHARACTERS.test(value))
+  const invalid = (value: unknown, pattern: RegExp) => typeof value === 'string' && pattern.test(value)
+
+  return !invalid(opts?.profile, CONTROL_CHARACTERS) && !invalid(opts?.cwd, unrepresentable(platform))
 }
 
 /** Argv for resuming a session in the TUI, profile-pinned when we know it. */
@@ -119,13 +132,15 @@ export interface TerminalScriptSpec {
  */
 export function buildTerminalScript({ command, args, cwd, env = {}, platform = process.platform }: TerminalScriptSpec) {
   const entries = Object.entries(env)
+  const pattern = unrepresentable(platform)
 
-  assertNoControlCharacters(command, 'command')
-  assertNoControlCharacters(cwd, 'cwd')
-  args.forEach((arg, index) => assertNoControlCharacters(arg, `args[${index}]`))
+  assertNoControlCharacters(command, 'command', pattern)
+  assertNoControlCharacters(cwd, 'cwd', pattern)
+  args.forEach((arg, index) => assertNoControlCharacters(arg, `args[${index}]`, pattern))
   entries.forEach(([key, value]) => {
+    // The POSIX `export` line writes the key unquoted.
     assertNoControlCharacters(key, 'environment key')
-    assertNoControlCharacters(value, `environment value for ${key}`)
+    assertNoControlCharacters(value, `environment value for ${key}`, pattern)
   })
 
   if (platform === 'win32') {

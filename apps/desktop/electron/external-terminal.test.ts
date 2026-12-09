@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 import { test } from 'vitest'
 
@@ -138,7 +142,41 @@ test('isOpenInTerminalRequest refuses control characters in the session id, prof
   assert.equal(isOpenInTerminalRequest(withLineBreak), false)
   assert.equal(isOpenInTerminalRequest('sess\u0085'), false)
   assert.equal(isOpenInTerminalRequest('sess', { profile: withLineBreak }), false)
-  assert.equal(isOpenInTerminalRequest('sess', { cwd: withLineBreak }), false)
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: withLineBreak }, 'win32'), false)
+})
+
+test.skipIf(process.platform === 'win32')('a POSIX working directory with a tab still opens through /bin/sh', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open-in-terminal-'))
+
+  try {
+    const cwd = path.join(root, 'a\tb')
+    fs.mkdirSync(cwd)
+
+    const script = buildTerminalScript({ args: [], command: 'pwd', cwd, platform: process.platform })
+    const run = spawnSync('/bin/sh', [], { encoding: 'utf8', input: script })
+
+    assert.equal(run.status, 0, run.stderr)
+    assert.equal(run.stdout, `${cwd}\n`)
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true })
+  }
+})
+
+test('the POSIX launcher refuses only NUL in values, which /bin/sh cannot carry', () => {
+  const spec = { args: ['--resume', 'sess'], command: '/usr/bin/hermes', cwd: '/home/b/a\tb', platform: 'linux' as const }
+
+  assert.match(buildTerminalScript(spec), /^cd '\/home\/b\/a\tb' \|\| exit 1$/m)
+  assert.throws(() => buildTerminalScript({ ...spec, cwd: '/home/b/a\u0000b' }), /cwd contains control characters/)
+  assert.throws(() => buildTerminalScript({ ...spec, env: { 'A\nB': 'value' } }), /environment key contains/)
+  assert.throws(() => buildTerminalScript({ ...spec, cwd: 'C:\\a\tb', platform: 'win32' }), /cwd contains control/)
+})
+
+test('isOpenInTerminalRequest accepts a POSIX cwd with a tab but not a Windows one', () => {
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: '/home/b/a\tb' }, 'linux'), true)
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: '/home/b/a\u0000b' }, 'linux'), false)
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: 'C:\\a\tb' }, 'win32'), false)
+  assert.equal(isOpenInTerminalRequest('se\tss', { cwd: '/home/b' }, 'linux'), false)
+  assert.equal(isOpenInTerminalRequest('sess', { profile: 'wo\trk' }, 'linux'), false)
 })
 
 test('terminalScriptExtension matches what the platform binds to a terminal', () => {

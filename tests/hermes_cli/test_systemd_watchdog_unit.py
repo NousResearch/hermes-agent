@@ -104,8 +104,10 @@ def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkey
          "gateway: {systemd_watchdog_seconds: 52}\nplatforms: {discord: {extra: null}}\n", 41),
         # A non-mapping gateway.json under a valid config.yaml: the loader leaves the watchdog off.
         (["abc"], "gateway: {systemd_watchdog_seconds: 52}\n", 0),
+        # Shorthand block of a platform that left core with ``extra: null``: gateway.json alone applies.
+        ({"systemd_watchdog_seconds": 41}, "gateway: {systemd_watchdog_seconds: 52, weixin: {extra: null}}\n", 41),
     ],
-    ids=["malformed-platform-block", "non-mapping-gateway-json"],
+    ids=["malformed-platform-block", "non-mapping-gateway-json", "malformed-left-core-shorthand"],
 )
 def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch, legacy, yaml_text, expected):
     (tmp_path / "gateway.json").write_text(json.dumps(legacy), encoding="utf-8")
@@ -119,3 +121,18 @@ def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch
         assert f"WatchdogSec={expected}s" in unit
     else:
         assert "WatchdogSec" not in unit and "Type=notify" not in unit
+
+
+def test_unit_watchdog_keeps_config_yaml_where_only_the_loaders_env_bridge_fails(tmp_path, monkeypatch):
+    """Documented divergence: a non-mapping top-level ``telegram:`` next to a top-level
+    ``require_mention`` fails only the loader's core env bridge, which this reader never runs (it
+    writes no env), so the unit keeps config.yaml's value while the gateway falls back to gateway.json."""
+    (tmp_path / "gateway.json").write_text(json.dumps({"systemd_watchdog_seconds": 41}), encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(
+        "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\ntelegram: 1\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    unit = gateway_cli.generate_systemd_unit(system=False)
+
+    assert "WatchdogSec=52s" in unit
+    assert load_gateway_config().systemd_watchdog_seconds == 41

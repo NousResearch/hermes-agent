@@ -556,17 +556,24 @@ def read_systemd_watchdog_setting(home: Path) -> Any:
 
     Same fallbacks as the loader: a non-mapping gateway.json leaves the setting off (the loader's
     YAML merge cannot land on it and ``GatewayConfig.from_dict`` drops it), and a config.yaml that
-    ``_yaml_platform_blocks`` cannot merge (a platform block with ``extra: null``) leaves the
-    gateway.json value. A failure only a discovered plugin's YAML hook would raise is not seen here.
+    ``_yaml_platform_blocks`` cannot merge (a platform block with ``extra: null``, including a
+    ``gateway.<name>`` shorthand of a platform that left core) leaves the gateway.json value.
+    Not seen here, because only the loader's side-effecting steps raise them: a failure in a
+    discovered plugin's YAML hook, or in the core env bridge (``bridge_core_env_settings``: a
+    non-mapping top-level ``telegram:`` next to a top-level ``require_mention``); the loader then
+    falls back to gateway.json while this reader keeps config.yaml's value.
     """
+    from hermes_cli.left_core_migration import LEFT_CORE
+
     key = "systemd_watchdog_seconds"
     gw_data = load_legacy_gateway_json(home)
     if not isinstance(gw_data, dict):
         return None
+    moved = frozenset(f.platform for f in LEFT_CORE if f.platform)  # as the loader's shorthand set
 
     def overlay() -> dict:
         layered = copy.deepcopy(gw_data)
-        _yaml_platform_blocks(home, frozenset(), layered)
+        _yaml_platform_blocks(home, moved, layered)
         return layered
 
     data = with_yaml_fallback(home, overlay, lambda: gw_data)

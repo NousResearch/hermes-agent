@@ -41,6 +41,7 @@ __all__ = [
     "windows_detach_flags_without_breakaway",
     "windows_detach_popen_kwargs",
     "windows_hide_flags",
+    "worktree_add_git_env",
 ]
 
 # Flags that neutralize *attribute-scoped* diff drivers on any diff-rendering git command. A
@@ -626,6 +627,18 @@ _MAX_FILTER_KEYS = 256
 _MAX_SUBMODULE_REPOS = 64
 # Stand-in stderr for a git call refused because filter discovery could not be trusted.
 FILTER_DISCOVERY_FAILED = "git filter discovery failed"
+# Discovery output is read as the bytes git stores: config names and include paths may be any bytes,
+# and a UTF-8 locale makes git's ``--get-regexp`` skip a name that is not valid UTF-8.
+_DISCOVERY_DECODE = "surrogateescape"
+_DISCOVERY_LOCALE = {"LC_ALL": "C"}
+
+
+def _round_trips(text: str) -> bool:
+    """Whether *text* (decoded with surrogateescape) reaches a child's env or a path as git's bytes."""
+    try:
+        return os.fsencode(text) == text.encode("utf-8", _DISCOVERY_DECODE)
+    except UnicodeError:
+        return False
 
 
 def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[str] | None:
@@ -635,10 +648,11 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
     # a bare spawn flashes a console. (Not bounded_git_probe: rc 1 = "no filters" is a verdict.)
     # One probe lists the filter keys and the include paths with their origin file: -z --show-origin
     # yields "file:<origin>", "<key>\n<value>" pairs.
+    env = {**env, **_DISCOVERY_LOCALE}
     proc = bounded_probe_run(
         ["git", "-C", str(cwd), "config", "--includes", "--show-origin", "-z", "--get-regexp",
          _DISCOVERY_KEYS_REGEXP],
-        timeout=2, env=env,
+        timeout=2, env=env, errors=_DISCOVERY_DECODE,
     )
     if proc is None or proc.returncode not in (0, 1):
         return None
@@ -651,14 +665,15 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
         if not _INCLUDE_IF_KEY.fullmatch(key):
             names.append(key)
             continue
-        if not origin.startswith("file:"):
+        # ``%(prefix)/`` names git's install prefix, which this walk does not resolve.
+        if not origin.startswith("file:") or value.startswith("%(prefix)/") or not _round_trips(value):
             return None
         origin_path = Path(origin[len("file:"):])
         if not origin_path.is_absolute():
             # git prints repo-local origins relative to the worktree top level, not to *cwd*.
             if toplevel is None:
                 top = bounded_probe_run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-                                        timeout=2, env=env)
+                                        timeout=2, env=env, errors=_DISCOVERY_DECODE)
                 if top is None or top.returncode != 0:
                     return None
                 toplevel = Path(top.stdout.rstrip("\r\n"))  # a checkout path may end in a space
@@ -672,7 +687,7 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
         targets.add(target)
         probe = bounded_probe_run(
             ["git", "config", "--file", str(target), "--name-only", "-z", "--get-regexp", _DISCOVERY_KEYS_REGEXP],
-            timeout=2, env=env,
+            timeout=2, env=env, errors=_DISCOVERY_DECODE,
         )
         if probe is None or probe.returncode not in (0, 1):
             return None
@@ -690,7 +705,8 @@ def _initialized_submodules(cwd: str | os.PathLike[str], env: Mapping[str, str])
     # ``:/`` lists the whole index from any subdirectory; paths stay relative to *cwd*. A non-zero
     # exit (not a repository, unreadable index) is "no submodules": status would die on the same
     # index read. Only a timeout is untrusted.
-    proc = bounded_probe_run(["git", "-C", str(cwd), "ls-files", "--stage", "-z", ":/"], timeout=5, env=env)
+    proc = bounded_probe_run(["git", "-C", str(cwd), "ls-files", "--stage", "-z", ":/"], timeout=5, env=env,
+                             errors=_DISCOVERY_DECODE)
     if proc is None:
         return None
     if proc.returncode != 0:
@@ -749,6 +765,8 @@ def noninteractive_repo_git_env(
         hook = _HOOK_EVENT_KEY.fullmatch(key)
         if not key or key in seen or not (hook or _FILTER_COMMAND_KEY.fullmatch(key)):
             continue
+        if not _round_trips(key):  # the pin could not name it
+            return None
         seen.add(key)
         if hook:
             hooks.append(f"hook.{hook.group(1)}.enabled")
@@ -772,6 +790,41 @@ def noninteractive_repo_git_env(
         env[f"GIT_CONFIG_KEY_{start + offset}"] = key
         env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
     env["GIT_CONFIG_COUNT"] = str(start + len(overrides))
+    return env
+
+
+def worktree_add_git_env(
+    cwd: str | os.PathLike[str],
+    base: Mapping[str, str] | None = None,
+) -> dict[str, str] | None:
+    """:func:`noninteractive_repo_git_env` for an automatic ``git worktree add`` from *cwd*.
+
+    ``worktree add`` copies the current worktree's ``config.worktree`` into the new tree's git dir
+    and checks out under it, so a relative include in that file resolves to a different file than
+    the one discovery read. Refuse (None) when the file names such an include, as for any other
+    untrusted discovery.
+    """
+    env = noninteractive_repo_git_env(cwd, base)
+    if env is None:
+        return None
+    probe_env = {**env, **_DISCOVERY_LOCALE}
+    path = bounded_probe_run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-path",
+                              "config.worktree"], timeout=2, env=probe_env, errors=_DISCOVERY_DECODE)
+    if path is None or path.returncode != 0:
+        return None
+    copied = Path(path.stdout.rstrip("\r\n"))
+    if not copied.exists():
+        return env
+    proc = bounded_probe_run(
+        ["git", "config", "--file", str(copied), "-z", "--get-regexp", r"^include(if\..*)?\.path$"],
+        timeout=2, env=probe_env, errors=_DISCOVERY_DECODE,
+    )
+    if proc is None or proc.returncode not in (0, 1):
+        return None
+    for entry in filter(None, proc.stdout.split("\0")):
+        value = entry.partition("\n")[2]
+        if value.startswith("%(prefix)/") or not os.path.isabs(os.path.expanduser(value)):
+            return None
     return env
 
 

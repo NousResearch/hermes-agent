@@ -87,8 +87,8 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
         base = _run_git(["rev-parse", "HEAD"], cwd=repo_root)
         base_commit = base.stdout.strip() if base.returncode == 0 else ""
         # The checkout runs the repo-named smudge filter; skip isolation when it cannot be neutralized.
-        from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-        add_env = noninteractive_repo_git_env(repo_root)
+        from hermes_cli._subprocess_compat import worktree_add_git_env
+        add_env = worktree_add_git_env(repo_root)
         if add_env is None:
             logger.warning("subagent worktree: filter discovery failed; not creating a worktree")
             return None

@@ -351,10 +351,10 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
 
     Every failed attempt is swept with ``_cleanup_failed_worktree_add`` so the retry is not poisoned.
     """
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
+    from hermes_cli._subprocess_compat import worktree_add_git_env
 
     # The checkout runs repo-named smudge filters too; refuse when they cannot be neutralized.
-    env = noninteractive_repo_git_env(repo_root)
+    env = worktree_add_git_env(repo_root)
     if env is None:
         _cprint("\033[31m✗ Failed to create worktree: could not read the repository's filter config\033[0m")
         return None

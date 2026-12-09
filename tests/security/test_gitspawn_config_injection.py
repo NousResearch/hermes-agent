@@ -523,6 +523,62 @@ def test_automatic_logs_never_run_the_repository_signature_verifier(tmp_path):
     assert marker.exists()
 
 
+def _hook_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """A repository with one commit, or a skip when this git predates configured hooks."""
+    repo, marker = tmp_path / "repo", tmp_path / "HOOK"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
+    probe = subprocess.run(["git", "-C", str(repo), "-c", "hook.p.event=post-checkout", "-c",
+                            f"hook.p.command=touch '{marker.as_posix()}'", "checkout", "-q", "-b", "probe"],
+                           env=_CLEAN_GIT_ENV, capture_output=True, check=True)
+    if not marker.exists():
+        pytest.skip(f"this git predates configured hooks: {probe.stderr!r}")
+    marker.unlink()
+    return repo, marker
+
+
+@pytest.mark.platforms("posix")  # config names that are not UTF-8 are a POSIX byte-path case
+def test_hook_names_that_are_not_utf8_are_still_disabled(tmp_path):
+    """A friendly name can be any bytes. Discovery reads it under a byte locale and pins the exact
+    key, so ``hermes -w``'s checkout runs no hook named that way."""
+    from hermes_cli import worktree_ops
+    repo, marker = _hook_repo(tmp_path)
+    with open(repo / ".git" / "config", "ab") as fh:
+        fh.write(b'[hook "na\xffme"]\n\tevent = post-checkout\n\tcommand = touch \'' + os.fsencode(marker)
+                 + b"'\n")
+    assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/bytes", "HEAD", "HEAD")
+    assert not marker.exists()
+
+
+def test_discovery_refuses_include_paths_it_cannot_resolve(tmp_path):
+    """git expands ``%(prefix)/`` in an include path to its install prefix, which discovery does not
+    resolve; the hardened env is refused rather than treating the target as missing."""
+    repo, _marker = _hook_repo(tmp_path)
+    assert noninteractive_repo_git_env(repo) is not None
+    subprocess.run(["git", "-C", str(repo), "config", "includeIf.onbranch:hermes/.path", "%(prefix)/etc/x.inc"],
+                   check=True, env=_CLEAN_GIT_ENV)
+    assert noninteractive_repo_git_env(repo) is None
+
+
+def test_worktree_add_refuses_a_copied_config_with_relative_includes(tmp_path):
+    """``worktree add`` copies ``config.worktree`` into the new tree's git dir, where a relative
+    include names another file than the one discovery read. Automatic ``hermes -w`` refuses it."""
+    from hermes_cli import worktree_ops
+    repo, marker = _hook_repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "config", "extensions.worktreeConfig", "true"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    # From .git/worktrees/<id>/ this is .git/linked.inc; from .git/ it is outside the repository.
+    (repo / ".git" / "config.worktree").write_text('[includeIf "onbranch:hermes/"]\n\tpath = ../../linked.inc\n')
+    (repo / ".git" / "linked.inc").write_text(
+        f'[hook "linked"]\n\tevent = post-checkout\n\tcommand = touch \'{marker.as_posix()}\'\n')
+    assert noninteractive_repo_git_env(repo) is not None  # discovery itself finds nothing to refuse
+    assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/copied", "HEAD", "HEAD") is None
+    assert not marker.exists()
+    (repo / ".git" / "config.worktree").write_text(f'[include]\n\tpath = {(tmp_path / "abs.inc").as_posix()}\n')
+    assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/copied", "HEAD", "HEAD")
+
+
 def test_configured_hooks_never_run_from_unattended_git(tmp_path):
     """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
     core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout

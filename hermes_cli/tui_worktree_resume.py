@@ -144,13 +144,13 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     entry = recorded_tree_for(cwd)
     if entry is None:
         return None
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
+    from hermes_cli._subprocess_compat import worktree_add_git_env
     from hermes_cli.worktree_ops import _retain_worktree_for_session, _retention_store
 
     repo_root, tree, branch = entry["repo_root"], Path(entry["path"]), entry["branch"]
     if tree.exists():  # a file, or a dir that appeared since: never overwrite it
         return None
-    env = noninteractive_repo_git_env(repo_root)
+    env = worktree_add_git_env(repo_root)
     if env is None:
         return None
     try:

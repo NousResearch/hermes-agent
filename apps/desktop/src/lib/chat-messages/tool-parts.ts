@@ -343,6 +343,12 @@ function completeOpenStreamParts(parts: ChatMessagePart[], completedAt: number):
   return next
 }
 
+/** Provider-supplied in-flight text (which can be incomplete JSON) goes in assistant-ui's native
+ *  tool-call field as-is; ordinary tool payloads derive the text from their parsed args. */
+function toolArgsText(payload: GatewayEventPayload | undefined, args: unknown): string {
+  return typeof payload?.args_text === 'string' ? payload.args_text : JSON.stringify(args)
+}
+
 export function upsertToolPart(
   parts: ChatMessagePart[],
   payload: GatewayEventPayload | undefined,
@@ -372,7 +378,7 @@ export function upsertToolPart(
     toolCallId: id,
     toolName: name,
     args: args as never,
-    argsText: JSON.stringify(args),
+    argsText: toolArgsText(payload, args),
     timestamp: prev?.timestamp ?? occurredAt,
     ...(phase === 'complete' && {
       completedAt: occurredAt,

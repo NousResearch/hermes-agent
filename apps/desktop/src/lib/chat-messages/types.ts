@@ -147,6 +147,8 @@ export type GatewayEventPayload = {
   percent?: number | null
   args?: unknown
   arguments?: unknown
+  /** Raw, possibly incomplete JSON from a streamed tool call. */
+  args_text?: string
   context?: string
   input?: unknown
   labels?: ToolLabel[]

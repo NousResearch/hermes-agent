@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.codex_runtime import _consume_codex_event_stream
+from agent.tool_arguments_stream import ToolArgumentsDeltaStream
 
 
 def _stream_completed_without_done():
@@ -91,6 +92,38 @@ def test_completed_without_done_settles_pending_function_call():
     assert getattr(settled, "name", None) == "get_weather"
     assert getattr(settled, "arguments", None) == '{"city": "SF"}'
     assert final.status == "completed"
+
+
+def test_codex_argument_fragments_are_forwarded_with_offsets_and_final_marker():
+    events = []
+    stream = ToolArgumentsDeltaStream(
+        session_id="session-1", turn_id="turn-1", is_enabled=lambda _name: True,
+        plugin_id_for_tool=lambda _name: "owner-plugin", emit=events.append
+    )
+
+    _consume_codex_event_stream(
+        _stream_completed_without_done(), model="gpt-test", tool_arguments_stream=stream
+    )
+
+    assert [event["fragment"] for event in events] == ['{"city"', ': "SF"}', ""]
+    assert [event["offset"] for event in events] == [0, 7, 14]
+    assert all(event["call_key"] == "index:0" and event["call_index"] == 0 for event in events)
+    assert all(event["call_id"] == "call_1" and event["tool_name"] == "get_weather" for event in events)
+    assert events[-1]["final"] is True and events[-1]["aborted"] is False
+
+
+def test_codex_incomplete_argument_stream_is_marked_aborted():
+    events = []
+    stream = ToolArgumentsDeltaStream(
+        session_id="session-1", turn_id="turn-1", is_enabled=lambda _name: True,
+        plugin_id_for_tool=lambda _name: "owner-plugin", emit=events.append
+    )
+    frames = _stream_completed_without_done()[:-1]
+
+    with pytest.raises(RuntimeError, match="did not emit a terminal response"):
+        _consume_codex_event_stream(frames, model="gpt-test", tool_arguments_stream=stream)
+
+    assert events[-1]["final"] is True and events[-1]["aborted"] is True
 
 
 def test_control_stream_with_done_still_authoritative():

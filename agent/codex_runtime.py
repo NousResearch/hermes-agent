@@ -940,9 +940,12 @@ class _CodexResponseAssembler:
     # are real answer text even when its done event never arrives. Bare output_text deltas carry no such proof.
     saw_answer_item_added = False
 
-    def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
+    def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta,
+                 tool_arguments_stream=None, tool_call_key_prefix=""):
         self.model, self.on_text_delta, self.on_reasoning_delta = model, on_text_delta, on_reasoning_delta
         self.on_commentary_message, self.on_first_delta = on_commentary_message, on_first_delta
+        self.tool_arguments_stream = tool_arguments_stream
+        self.tool_call_key_prefix = str(tool_call_key_prefix or "")
         self.output_items: list[Any] = []
         # output_index / first-observed sequence per output item, in lockstep, so settled pending calls merge
         # back in stream order.
@@ -979,10 +982,19 @@ class _CodexResponseAssembler:
             self.has_tool_calls = True
             if item_id:
                 announced_sequence, announced_index = self.announced_output_order[item_id]
+                output_index = _event_field(event, "output_index", announced_index)
+                call_id = _event_field(item, "call_id")
+                call_key = self.tool_call_key_prefix + (
+                    f"index:{output_index}" if output_index is not None else
+                    f"call:{call_id}" if call_id else f"item:{item_id}")
                 self.pending_function_calls[item_id] = {
                     "item": item, "arguments": str(_event_field(item, "arguments", "") or ""),
-                    "output_index": announced_index, "sequence": announced_sequence,
+                    "output_index": output_index, "sequence": announced_sequence, "tool_call_key": call_key,
                 }
+                if self.tool_arguments_stream is not None:
+                    self.tool_arguments_stream.feed(
+                        call_key=call_key, call_index=output_index if isinstance(output_index, int) else None,
+                        call_id=call_id, tool_name=_event_field(item, "name", ""), fragment="")
 
     def _on_text_delta(self, event: Any, event_type: str) -> None:
         delta_text = _event_field(event, "delta", "")
@@ -1034,7 +1046,16 @@ class _CodexResponseAssembler:
         if pending is None:
             return  # the item itself lands on output_item.done
         if "delta" in event_type:
-            pending["arguments"] += _event_field(event, "delta", "") or ""
+            fragment = _event_field(event, "delta", "") or ""
+            pending["arguments"] += fragment
+            if self.tool_arguments_stream is not None and isinstance(fragment, str) and fragment:
+                item = pending["item"]
+                output_index = pending.get("output_index")
+                self.tool_arguments_stream.feed(
+                    call_key=pending["tool_call_key"],
+                    call_index=output_index if isinstance(output_index, int) else None,
+                    call_id=_event_field(item, "call_id"), tool_name=_event_field(item, "name", ""),
+                    fragment=fragment)
         elif event_type.endswith("function_call_arguments.done"):
             # Authoritative for the accumulated string; an explicit "" (zero-arg call) counts, only a
             # missing field keeps the streamed deltas.
@@ -1087,6 +1108,14 @@ class _CodexResponseAssembler:
                 announced_alias = min((self.pending_function_calls[key] for key in pending_keys),
                                       key=lambda pending: pending["sequence"])
                 announced_sequence, announced_index = announced_alias["sequence"], announced_alias["output_index"]
+                if self.tool_arguments_stream is not None:
+                    for pending_key in pending_keys:
+                        pending = self.pending_function_calls[pending_key]
+                        self.tool_arguments_stream.feed(
+                            call_key=pending["tool_call_key"],
+                            call_index=pending["output_index"] if isinstance(pending["output_index"], int) else None,
+                            call_id=_event_field(done_item, "call_id"),
+                            tool_name=_event_field(done_item, "name", ""), fragment="")
         if announced_sequence is None:
             announced_sequence, self.next_output_sequence = self.next_output_sequence, self.next_output_sequence + 1
         self.output_indexes.append(_event_field(event, "output_index", announced_index))
@@ -1187,7 +1216,8 @@ class _CodexResponseAssembler:
 
 def _consume_codex_event_stream(
     event_iter: Any, *, model: str, on_text_delta=None, on_reasoning_delta=None, on_commentary_message=None,
-    on_first_delta=None, on_event=None, interrupt_check=None,
+    on_first_delta=None, on_event=None, interrupt_check=None, tool_arguments_stream=None,
+    tool_call_key_prefix="",
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
@@ -1200,18 +1230,27 @@ def _consume_codex_event_stream(
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that
     must not become a partial final response."""
     assembler = _CodexResponseAssembler(model=model, on_text_delta=on_text_delta, on_reasoning_delta=on_reasoning_delta,
-                                        on_commentary_message=on_commentary_message, on_first_delta=on_first_delta)
-    for event in event_iter:
-        if on_event is not None:
-            try:
-                on_event(event)
-            except (TimeoutError, InterruptedError):
-                raise  # watchdog / cancellation control flow must propagate
-            except Exception:
-                logger.debug("Codex stream on_event hook raised", exc_info=True)
-        if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
-            break
-    return assembler.result()
+                                        on_commentary_message=on_commentary_message, on_first_delta=on_first_delta,
+                                        tool_arguments_stream=tool_arguments_stream,
+                                        tool_call_key_prefix=tool_call_key_prefix)
+    completed = False
+    try:
+        for event in event_iter:
+            if on_event is not None:
+                try:
+                    on_event(event)
+                except (TimeoutError, InterruptedError):
+                    raise  # watchdog / cancellation control flow must propagate
+                except Exception:
+                    logger.debug("Codex stream on_event hook raised", exc_info=True)
+            if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
+                break
+        response = assembler.result()
+        completed = bool(assembler.saw_response_completed and response.status not in {"incomplete", "failed"})
+        return response
+    finally:
+        if tool_arguments_stream is not None:
+            tool_arguments_stream.finish_all(aborted=not completed)
 
 
 def _sanitize_consumer_codex_request(agent: Any, request: dict[str, Any]) -> dict[str, Any]:
@@ -1452,6 +1491,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 logger.info("Codex physical stream retry at %.3f (attempt=%s/%s, model=%s)",
                     watchdog_state.retry_started_ts, attempt + 1, max_stream_retries + 1, model)
         intercepted_events: list = []
+        from agent.tool_arguments_stream import for_agent
+        tool_arguments_stream = for_agent(agent)
         writer_token["value"] = writer_token["raw_stream"] = event_stream = None
         writer_token["superseded_logged"] = False
         try:
@@ -1473,6 +1514,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     on_reasoning_delta=_live(agent._fire_reasoning_delta), on_commentary_message=on_commentary_message,
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
+                    tool_arguments_stream=tool_arguments_stream,
+                    tool_call_key_prefix=f"attempt:{attempt}:" if attempt else "",
                 )
             except transport_errors as exc:
                 if attempt >= max_stream_retries:

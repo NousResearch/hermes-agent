@@ -1,4 +1,5 @@
 import type { ToolCallMessagePart } from '@assistant-ui/react'
+import type { GatewayEvent } from '@hermes/shared'
 
 import { isPreviewableTarget, toolPreviewOutcome } from '@/components/assistant-ui/tool/fallback-model'
 import { leaveIntroOnLayout } from '@/components/onboarding/first-run/intro'
@@ -15,6 +16,12 @@ import { setupBeatResult } from '@/store/setup-beat'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { isTerminalSubagentCompletion, pruneDelegateFallbackSubagents, upsertSubagent } from '@/store/subagents'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
+import {
+  applyToolArgumentsDelta,
+  clearToolArgumentCall,
+  clearToolArgumentsForSession,
+  toolArgumentsForSession
+} from '@/store/tool-arguments'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
 import { clearSessionToolProgress, clearToolProgress, setToolProgress } from '@/store/tool-progress'
 import { notifyWorkspaceChanged, toolChangedPath, toolMayMutateFiles } from '@/store/workspace-events'
@@ -71,6 +78,35 @@ function appliedLayout(name: string | undefined, result: ToolCallMessagePart['re
   return undefined
 }
 
+/** An ordered JSON argument fragment for a tool that opted in to streaming. */
+export function handleToolArgumentsDeltaEvent({ deps, event, sessionId, occurredAt }: GatewayEventContext): boolean {
+  if (event.type !== 'tool.arguments.delta') {
+    return false
+  }
+
+  if (sessionId && applyToolArgumentsDelta(sessionId, event as unknown as GatewayEvent<'tool.arguments.delta'>)) {
+    const payload = (event as GatewayEvent<'tool.arguments.delta'>).payload
+    const call = payload ? toolArgumentsForSession(sessionId).get()[payload.call_key] : undefined
+
+    // assistant-ui tool-call parts already model their live argument text as
+    // `argsText`. Keep that existing representation in sync when the provider
+    // has supplied the stable call id; the plugin preview remains a separate,
+    // opt-in contribution attached to the same call lifecycle.
+    if (call?.callId) {
+      deps.upsertToolCall(
+        sessionId,
+        { tool_id: call.callId, name: call.toolName, args_text: call.argumentsText },
+        'running',
+        event.type,
+        occurredAt
+      )
+    }
+  }
+
+  // Consume even an unresolvable frame; it must never fall through to unrelated event handlers.
+  return true
+}
+
 /** tool.progress (live MCP progress for a running call): a row annotation, never a transcript
  *  mutation. Retired on tool.complete (which then falls through to handleToolEvent); the dispatcher
  *  also sweeps a session's leftovers when its turn ends (index.ts). */
@@ -116,11 +152,21 @@ function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload'
   return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
 }
 
+/** A completed call's streamed-argument preview is done: drop it by the call's stable id. */
+function clearCompletedToolArguments(sessionId: string, payload: GatewayEventContext['payload']): void {
+  clearToolArgumentCall(sessionId, typeof payload?.tool_id === 'string' ? payload.tool_id : '')
+}
+
 /** A finished turn retires its live tool progress even if a tool.complete went missing. Runs for every
  *  event (the dispatcher's finally), because message.complete is consumed by an earlier handler. */
 export function retireTurnToolProgress(eventType: string, sessionId: string): void {
+  if (eventType === 'message.start') {
+    clearToolArgumentsForSession(sessionId)
+  }
+
   if (eventType === 'message.complete' || eventType === 'error') {
     clearSessionToolProgress(sessionId)
+    clearToolArgumentsForSession(sessionId)
   }
 }
 
@@ -194,6 +240,7 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
   if (event.type === 'tool.complete') {
     if (sessionId) {
       flushQueuedDeltas(sessionId)
+      clearCompletedToolArguments(sessionId, payload)
 
       const state = $sessionStates.get()[sessionId]
 

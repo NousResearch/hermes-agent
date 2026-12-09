@@ -303,7 +303,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, name: str, toolset: str, schema: dict, handler: Callable,
         check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
         description: str = "", emoji: str = "", override: bool = False,
-        default_platforms: tuple[str, ...] | list[str] = (),
+        default_platforms: tuple[str, ...] | list[str] = (), stream_arguments: bool = False,
     ) -> Optional[PluginRegistration]:
         """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
         names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
@@ -313,7 +313,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``override=True``
         replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
         needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise
-        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194)."""
+        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194).
+        ``stream_arguments=True`` opts this tool into sending partial JSON arguments to Desktop's
+        ``tool.arguments.delta`` event; the default keeps argument streaming disabled."""
         if override and not self._tool_override_allowed(name):
             raise _facade().PluginToolOverrideError(
                 f"Plugin {self.manifest.name!r} cannot override built-in tool {name!r}. Set "
@@ -331,6 +333,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
             requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
             override=override, scope=scope, default_platforms=default_platforms,
+            stream_arguments=stream_arguments, owner_plugin_id=self.plugin_id,
         )
         registered = registry.snapshot_registration(name, scope=scope)
         handle = None

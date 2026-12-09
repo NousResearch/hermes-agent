@@ -158,6 +158,7 @@ def _agent_cbs(sid: str) -> dict:
     callbacks = {
         "tool_start_callback": lambda tc_id, name, args: _on_tool_start(sid, tc_id, name, args),
         "tool_complete_callback": lambda tc_id, name, args, result: _on_tool_complete(sid, tc_id, name, args, result),
+        "tool_arguments_delta_callback": lambda payload: _emit("tool.arguments.delta", sid, payload),  # ty: ignore[unresolved-reference]
         "tool_result_metadata_callback": lambda tc_id, name, args, result: _prepare_tool_result_metadata(
             sid, tc_id, name, args, result),
         "tool_progress_callback": lambda event_type, name=None, preview=None, args=None, **kwargs: _on_tool_progress(

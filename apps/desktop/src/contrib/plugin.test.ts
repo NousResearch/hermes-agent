@@ -44,6 +44,38 @@ describe('createPluginContext.onEvent', () => {
     emitGatewayEvent({ type: 'gateway.reconnecting', payload: { attempt: 2 } } as never)
     expect(seen).toEqual(['gateway.reconnecting'])
   })
+
+  it('delivers opted-in tool argument frames only to the owning plugin listener', () => {
+    const ownerContext = createPluginContext('genui-reader')
+    const unrelatedContext = createPluginContext('another-plugin')
+    const ownerSeen: unknown[] = []
+    const unrelatedSeen: unknown[] = []
+    const event = {
+      type: 'tool.arguments.delta' as const,
+      seq: 4,
+      session_id: 'session-1',
+      payload: {
+        plugin_id: 'genui-reader',
+        session_id: 'session-1',
+        turn_id: 'turn-1',
+        call_key: 'index:0:id:call-1',
+        call_index: 0,
+        call_id: 'call-1',
+        tool_name: 'genui_build',
+        fragment: '{"title":',
+        offset: 0,
+        final: false,
+        aborted: false
+      }
+    }
+
+    ownerContext.onEvent('tool.arguments.delta', frame => ownerSeen.push(frame))
+    unrelatedContext.onEvent('*', frame => unrelatedSeen.push(frame))
+    emitGatewayEvent(event)
+
+    expect(ownerSeen).toEqual([event])
+    expect(unrelatedSeen).toEqual([])
+  })
 })
 
 describe('createPluginContext.os', () => {

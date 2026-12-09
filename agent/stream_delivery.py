@@ -494,8 +494,15 @@ class StreamDeliveryMixin:
             self._enqueue_stream_hook("on_stream_delta", label="reasoning on_stream_delta", delta=text, kind="reasoning")
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
-        """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""
+        """Notify the display layer that the model is generating a tool call's arguments (spinner for large payloads)."""
         self._call_quietly(self.tool_gen_callback, tool_name)
+
+    def _fire_tool_arguments_delta(self, payload: dict[str, Any]) -> None:
+        """Forward an opted-in tool's streamed arguments without mixing them into assistant text."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_tool_arguments_delta")
+            return
+        self._call_quietly(getattr(self, "tool_arguments_delta_callback", None), payload)
 
     def _has_stream_consumers(self) -> bool:
         """Return True if any streaming consumer is registered."""

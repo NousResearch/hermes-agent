@@ -391,7 +391,13 @@ export function createPluginContext(
     registerMany: cs => track(registry.registerMany(cs.map(scope))),
     registerSettingsPage: page => track(registry.register(scope(settingsPageContribution(page)))),
     onDispose: fn => void track(fn),
-    onEvent: (type, listener) => track(onGatewayEvent(type, listener)),
+    onEvent: (type, listener) => track(onGatewayEvent(type, event => {
+      if (event.type === 'tool.arguments.delta' &&
+          (event as { payload?: { plugin_id?: unknown } }).payload?.plugin_id !== pluginId) {
+        return
+      }
+      listener(event)
+    })),
     ...createPluginLifetime(track),
     rest: <T>(path: string, opts?: PluginRestOptions) => pluginRest<T>(pluginId, path, opts),
     socket: (path, onMessage) => track(pluginSocket(pluginId, path, onMessage)),

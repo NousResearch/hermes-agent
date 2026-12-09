@@ -49081,6 +49081,85 @@
         "title": "TodoUpdatedPayload",
         "type": "object"
       },
+      "ToolArgumentsDeltaPayload": {
+        "additionalProperties": false,
+        "description": "``agent/tool_arguments_stream.py``: one ordered JSON-argument fragment for an opted-in tool.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "plugin_id": {
+            "title": "Plugin Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "call_key": {
+            "title": "Call Key",
+            "type": "string"
+          },
+          "call_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Call Index"
+          },
+          "call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Call Id"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          },
+          "fragment": {
+            "title": "Fragment",
+            "type": "string"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "final": {
+            "title": "Final",
+            "type": "boolean"
+          },
+          "aborted": {
+            "title": "Aborted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "plugin_id",
+          "turn_id",
+          "call_key",
+          "tool_name",
+          "fragment",
+          "offset",
+          "final",
+          "aborted"
+        ],
+        "title": "ToolArgumentsDeltaPayload",
+        "type": "object"
+      },
       "ToolCompletePayload": {
         "additionalProperties": false,
         "description": "``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools.",
@@ -55487,6 +55566,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/TodoUpdatedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tool.arguments.delta",
+      "summary": "A fragment of a tool's arguments. Only tools explicitly opted in receive this event.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ToolArgumentsDeltaPayload"
           }
         }
       ]

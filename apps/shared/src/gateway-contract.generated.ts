@@ -6460,6 +6460,20 @@ export interface ToolStartPayload {
   preview?: string | null
   labels?: ToolLabel[] | null
 }
+/** ``agent/tool_arguments_stream.py``: one ordered JSON-argument fragment for an opted-in tool. */
+export interface ToolArgumentsDeltaPayload {
+  session_id: string
+  plugin_id: string
+  turn_id: string
+  call_key: string
+  call_index?: number | null
+  call_id?: string | null
+  tool_name: string
+  fragment: string
+  offset: number
+  final: boolean
+  aborted: boolean
+}
 /** ``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools. */
 export interface ToolCompletePayload {
   tool_id: string
@@ -7926,6 +7940,8 @@ export interface BackendGatewayEventMap {
   'tip.show': TipShowPayload
   /** Full todo snapshot after a todo tool ran. */
   'todo.updated': TodoUpdatedPayload
+  /** A fragment of a tool's arguments. Only tools explicitly opted in receive this event. */
+  'tool.arguments.delta': ToolArgumentsDeltaPayload
   /** A tool call finished: parsed result, summary, optional diff / todo snapshot. */
   'tool.complete': ToolCompletePayload
   /** The model is emitting a tool call's arguments. */
@@ -8019,6 +8035,7 @@ export const GATEWAY_EVENT_TYPES = [
   'thinking.delta',
   'tip.show',
   'todo.updated',
+  'tool.arguments.delta',
   'tool.complete',
   'tool.generating',
   'tool.output_risk',

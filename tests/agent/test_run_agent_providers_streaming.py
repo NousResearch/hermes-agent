@@ -465,6 +465,35 @@ class TestStreamingApiCall:
         callback.assert_any_call("lo ")
         callback.assert_any_call("World")
 
+    def test_opted_in_tool_arguments_are_forwarded_without_changing_final_call(self, agent, monkeypatch):
+        from tools import registry as registry_module
+
+        events = []
+        agent.session_id = "session-1"
+        agent._current_turn_id = "turn-1"
+        agent.tool_arguments_delta_callback = events.append
+        monkeypatch.setattr(
+            registry_module.registry,
+            "get_entry",
+            lambda name, scope=None: SimpleNamespace(
+                stream_arguments=name == "show_blocks",
+                owner_plugin_id="board-plugin" if name == "show_blocks" else None,
+            ),
+        )
+        agent.client.chat.completions.create.return_value = iter([
+            _make_chunk(tool_calls=[_make_tc_delta(0, "call-1", "show_blocks", '{"title":')]),
+            _make_chunk(tool_calls=[_make_tc_delta(0, None, None, '"Live"}')]),
+            _make_chunk(finish_reason="tool_calls"),
+        ])
+
+        response = agent._interruptible_streaming_api_call({"messages": []})
+
+        assert [event["fragment"] for event in events] == ['{"title":', '"Live"}', ""]
+        assert [event["offset"] for event in events] == [0, 9, 16]
+        assert all(event["call_key"] == "index:0" and event["call_id"] == "call-1" for event in events)
+        assert events[-1]["final"] is True and events[-1]["aborted"] is False
+        assert response.choices[0].message.tool_calls[0].function.arguments == '{"title":"Live"}'
+
     def test_error_finish_http_status_429_stream_raises_rate_limit(self, agent):
         error_text = _provider_sse_429_text()
         chunks = [

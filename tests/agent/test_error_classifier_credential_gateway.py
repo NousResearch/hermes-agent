@@ -2,7 +2,7 @@
 
 Some setups put a credential-injecting gateway in front of the provider: Hermes holds a
 placeholder key and the gateway adds the real one. When its vault has no credential for the
-call, the gateway answers 401 with the top-level label ``{"error": "credential_not_found"}``.
+call, the gateway answers 401 with a top-level label such as ``{"error": "no_service"}``.
 That used to read as ``auth`` and tell the user to sign in again or run ``hermes setup``, which
 cannot help: the key Hermes holds was never judged.
 """
@@ -25,24 +25,30 @@ GATEWAY_BODY = {
 }
 
 
-def _gateway_error():
-    return _APIError("Error code: 401 - " + str(GATEWAY_BODY), 401, GATEWAY_BODY)
+GATEWAY_LABELS = ["credential_not_found", "no_service", "not_in_session"]
 
 
+def _gateway_error(label="credential_not_found"):
+    body = {**GATEWAY_BODY, "error": label, "request_command": "sometool request something"}
+    return _APIError("Error code: 401 - " + str(body), 401, body)
+
+
+@pytest.mark.parametrize("label", GATEWAY_LABELS)
 @pytest.mark.parametrize("provider", ["anthropic", "openai-api", "openrouter"])
-def test_gateway_missing_credential_is_flagged(provider):
-    error = _gateway_error()
+def test_gateway_missing_credential_is_flagged(provider, label):
+    error = _gateway_error(label)
     assert classify_api_error(error, provider=provider).is_auth is True
     assert credential_gateway_missing(error) is True
 
 
+@pytest.mark.parametrize("label", GATEWAY_LABELS)
 @pytest.mark.parametrize("provider", ["anthropic", "openai-api"])
-def test_copy_points_at_the_vault_and_repeats_nothing_from_the_gateway(provider):
-    error = _gateway_error()
+def test_copy_points_at_the_vault_and_repeats_nothing_from_the_gateway(provider, label):
+    error = _gateway_error(label)
     result = classify_api_error(error, provider=provider)
     copy = nonretryable_copy(result, provider=provider, model="some-model", summary=str(error), api_error=error)
     assert copy == CREDENTIAL_GATEWAY_COPY
-    for wrong in ("hermes auth", "hermes setup", "Sign in again", "API key", "gateway.example", "api.example.com"):
+    for wrong in ("hermes auth", "hermes setup", "Sign in again", "API key", "gateway.example", "api.example.com", "sometool"):
         assert wrong not in copy
 
 
@@ -51,6 +57,8 @@ def test_copy_points_at_the_vault_and_repeats_nothing_from_the_gateway(provider)
     [
         {"error": {"type": "authentication_error", "message": "invalid x-api-key"}},
         {"error": {"code": "credential_not_found", "message": "provider object, not the gateway label"}},
+        {"error": {"code": "no_service", "message": "provider object, not the gateway label"}},
+        {"error": "some other gateway answer"},
         {"type": "error", "error": {"type": "authentication_error", "message": "credential_not_found"}},
     ],
 )

@@ -1159,6 +1159,9 @@ export const esOverrides = {
       composerPopoutTitle: 'Compositor flotante',
       composerPopoutDesc:
         'Permite arrastrar el compositor fuera de su posición fija. Si está desactivado, permanece anclado abajo.',
+      closeSidePanelWithLastTabTitle: 'Cerrar el panel lateral con su última pestaña',
+      closeSidePanelWithLastTabDesc:
+        'Al cerrar la última pestaña del panel lateral, el panel se oculta en vez de quedarse abierto en Overview. El botón del panel sigue abriendo Overview.',
       fileBrowserTitle: 'Explorador de archivos',
       fileBrowserDesc:
         'Muestra el explorador de archivos junto al chat cuando hay un espacio de trabajo abierto. El botón de la barra de título también cambia este ajuste.',

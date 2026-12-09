@@ -902,6 +902,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toursDesc: string
       composerPopoutTitle: string
       composerPopoutDesc: string
+      closeSidePanelWithLastTabTitle: string
+      closeSidePanelWithLastTabDesc: string
       fileBrowserTitle: string
       fileBrowserDesc: string
       vibeHeartsTitle: string

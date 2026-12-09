@@ -254,6 +254,15 @@ export const SETTINGS_MANIFEST = {
       ['file browser', 'files', 'file tree', 'explorer', 'right sidebar', 'panel', 'startup'],
       'fileBrowser'
     ),
+    closeSidePanelWithLastTab: {
+      ...appearanceSetting(
+        'window-layout',
+        ['side panel', 'right sidebar', 'panel', 'overview', 'close', 'last tab', 'tabs', 'hide'],
+        'closeSidePanelWithLastTab'
+      ),
+      // The redesign's side panel is the one that falls back to Overview.
+      available: portal => portal
+    },
     composerPopout: appearanceSetting(
       'window-layout',
       ['composer', 'floating', 'drag', 'popout', 'pop out', 'dock', 'lock', 'peel', 'input'],

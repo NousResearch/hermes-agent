@@ -613,7 +613,7 @@ export function closeFocusedSessionTab(): boolean {
     return false
   }
 
-  closeTreePane(active)
+  withTabCloseObservers(active, () => closeTreePane(active))
 
   return true
 }
@@ -653,7 +653,7 @@ export function closeFocusedToolTab(): boolean {
     return false
   }
 
-  closeToolPane(active)
+  withTabCloseObservers(active, () => closeToolPane(active))
 
   return true
 }
@@ -698,14 +698,39 @@ export function reloadTreePane(paneId: string): void {
   $treePaneEpochs.set({ ...epochs, [paneId]: (epochs[paneId] ?? 0) + 1 })
 }
 
+/** Called before a user closes a tab (its ✕, middle-click, the tab menu, ⌘W);
+ *  the callback it may return runs after the close. Lets a surface react to a
+ *  deliberate close (the redesign's side panel hiding with its last tab)
+ *  without pane-shell importing it. Reactive removals never notify. */
+type TreeTabCloseObserver = (paneId: string) => (() => void) | void
+
+const tabCloseObservers = new Set<TreeTabCloseObserver>()
+
+export function observeTreeTabClose(observer: TreeTabCloseObserver): () => void {
+  tabCloseObservers.add(observer)
+
+  return () => {
+    tabCloseObservers.delete(observer)
+  }
+}
+
+function withTabCloseObservers(paneId: string, close: () => void): void {
+  const after = [...tabCloseObservers].map(observer => observer(paneId))
+
+  close()
+  after.forEach(done => done?.())
+}
+
 /** Close a tab the way its kind expects: a tool panel leaves the strip (and
  *  syncs its toggle), everything else routes through its owning Close. */
 export function closeTabPane(paneId: string) {
-  if (isCollapsePane(paneId)) {
-    closeToolPane(paneId)
-  } else {
-    closeTreePane(paneId)
-  }
+  withTabCloseObservers(paneId, () => {
+    if (isCollapsePane(paneId)) {
+      closeToolPane(paneId)
+    } else {
+      closeTreePane(paneId)
+    }
+  })
 }
 
 export function closeOtherTreeTabs(paneId: string): void {

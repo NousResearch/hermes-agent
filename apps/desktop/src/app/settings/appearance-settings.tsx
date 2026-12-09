@@ -36,6 +36,7 @@ import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enable
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { usePortalShell } from '@/store/shell-variant'
+import { $closeSidePanelWithLastTab, setCloseSidePanelWithLastTab } from '@/store/side-panel-last-tab'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
 import { $textDirection, setTextDirection, TEXT_DIRECTIONS, type TextDirection } from '@/store/text-direction'
 import { $hideThreadTimeline, setHideThreadTimeline } from '@/store/thread-timeline'
@@ -1226,6 +1227,27 @@ function FileBrowserRow() {
   )
 }
 
+function CloseSidePanelWithLastTabRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($closeSidePanelWithLastTab)
+
+  // The redesign's side panel is the one that falls back to Overview.
+  if (!usePortalShell()) {
+    return null
+  }
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.closeSidePanelWithLastTabDesc}
+      id={settingElementId(ids.closeSidePanelWithLastTab)}
+      label={a.closeSidePanelWithLastTabTitle}
+      onChange={setCloseSidePanelWithLastTab}
+    />
+  )
+}
+
 function ComposerPopoutRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1346,6 +1368,7 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
       {show('general') && <ModelPricingRow />}
       {show('window-layout') && <FileBrowserRow />}
       {show('window-layout') && <ComposerPopoutRow />}
+      {show('window-layout') && <CloseSidePanelWithLastTabRow />}
       {show('general') && <ResumeLastSessionSetting />}
       {show('chat-display') && <ReactionsRow />}
       {show('general') && <TipsRow />}
@@ -1413,6 +1436,7 @@ export function AppearanceAdvancedSettings() {
         <BackdropRow />
         <FileBrowserRow />
         <ComposerPopoutRow />
+        <CloseSidePanelWithLastTabRow />
         <ResumeLastSessionSetting />
         {/* Tips and tours: the overview's one "Tips & guided tours" switch, with the tip reset. */}
         <div id={settingElementId(ids.pet)}>

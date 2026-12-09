@@ -88,6 +88,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.completionSoundVariantId',
   'hermes.desktop.hapticsMuted',
   'hermes.desktop.videoPlaybackSpeed',
+  // Side panel: hide it when its last tab closes instead of falling back to Overview.
+  'hermes.desktop.closeSidePanelWithLastTab',
   // Model picker.
   'hermes.desktop.collapsed-providers',
   'hermes.desktop.favorite-models',

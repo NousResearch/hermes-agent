@@ -1096,6 +1096,8 @@
   "settings.appearance.chatFontReset": ["ar"],
   "settings.appearance.chatFontSample": ["ar"],
   "settings.appearance.chatFontTitle": ["ar"],
+  "settings.appearance.closeSidePanelWithLastTabDesc": ["ar","de","fr","ja","ru","zh","zh-hant"],
+  "settings.appearance.closeSidePanelWithLastTabTitle": ["ar","de","fr","ja","ru","zh","zh-hant"],
   "settings.appearance.pet.roamDesc": ["ar"],
   "settings.appearance.pet.roamTitle": ["ar"],
   "settings.appearance.sessionDensityComfortable": ["ar"],

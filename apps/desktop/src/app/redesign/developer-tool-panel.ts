@@ -34,12 +34,14 @@ import {
   markActivePreset,
   moveTreePane,
   noteActiveTreeGroup,
+  observeTreeTabClose,
   persistTree,
   reopenTreePane,
   restoreTreePane,
   revealTreePane,
   setTreePaneHidden,
   setTreeSideCollapsed,
+  shownPanesInGroup,
   treeSideOfPane
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
@@ -56,6 +58,7 @@ import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
+import { closeSidePanelWithLastTabEnabled } from '@/store/side-panel-last-tab'
 import { isRegisteredToolPanelPane, registerToolPanelPreparer, toolOpenState } from '@/store/tool-panel-panes'
 const TOOLS = ['files', 'review', 'terminal']
 const WIDTH_PROPERTY = '--developer-tool-panel-width'
@@ -736,3 +739,91 @@ export function toggleOverviewPane(targetPaneId?: string): boolean {
 }
 
 registerToolPanelPreparer(prepareDeveloperToolPanel)
+
+// «Close the side panel with its last tab» (store/side-panel-last-tab.ts): a tab's Close may take it
+// away a render later (its contribution unregisters when its owner unmounts), so the check keeps
+// watching the tree and the pane registry briefly.
+const LAST_TAB_SETTLE_MS = 1000
+
+/** True when the side panel `zoneId` is on screen with Overview as the only tab it paints. The
+ *  zone's `active` may still name a tool that rests hidden (the strip then shows Overview), so
+ *  this reads what the strip paints, not `isPaneVisible`. */
+function onlyOverviewLeftIn(zoneId: string): boolean {
+  const tree = $layoutTree.get()
+  const zone = tree ? findGroupOfPane(tree, OVERVIEW_PANE_ID) : null
+
+  if (!tree || zone?.id !== zoneId || zone.minimized || isOutsideChatRow(tree, OVERVIEW_PANE_ID)) {
+    return false
+  }
+
+  const side = treeSideOfPane(OVERVIEW_PANE_ID)
+  const shown = shownPanesInGroup(zone)
+
+  return !(side && $collapsedTreeSides.get().has(side)) && shown.length === 1 && shown[0] === OVERVIEW_PANE_ID
+}
+
+/** Hide the side panel once a tab close left it on Overview alone, the way its toggle hides it:
+ *  Overview comes back with the next press of that toggle. */
+function hideSidePanelLeftOnOverview(zoneId: string): boolean {
+  if (!panelDocked() || !onlyOverviewLeftIn(zoneId)) {
+    return false
+  }
+
+  if (!hideDeveloperToolPanel(OVERVIEW_PANE_ID)) {
+    hideTool(OVERVIEW_PANE_ID)
+  }
+
+  return true
+}
+
+// The watch left by the latest tab close; the next close (or the panel hiding) ends it.
+let stopLastTabWatch: (() => void) | null = null
+
+observeTreeTabClose(paneId => {
+  stopLastTabWatch?.()
+
+  if (paneId === OVERVIEW_PANE_ID || !closeSidePanelWithLastTabEnabled() || !panelDocked()) {
+    return
+  }
+
+  const tree = $layoutTree.get()
+  const zone = tree ? findGroupOfPane(tree, paneId) : null
+
+  // Only a tab of the side panel itself (the zone Overview is pinned in), never a zone the user
+  // tiled on their own or a chat's strip.
+  if (!tree || !zone || !zone.panes.includes(OVERVIEW_PANE_ID) || !isSidePanelZone(zone.panes)) {
+    return
+  }
+
+  if (isOutsideChatRow(tree, paneId)) {
+    return
+  }
+
+  const zoneId = zone.id
+
+  return () => {
+    if (hideSidePanelLeftOnOverview(zoneId)) {
+      return
+    }
+
+    const check = () => {
+      if (hideSidePanelLeftOnOverview(zoneId)) {
+        stop()
+      }
+    }
+
+    const stops = [$layoutTree.listen(check), $hiddenTreePanes.listen(check), registry.subscribeArea('panes', check)]
+    const timer = setTimeout(() => stop(), LAST_TAB_SETTLE_MS)
+
+    function stop() {
+      clearTimeout(timer)
+      stops.forEach(unlisten => unlisten())
+
+      if (stopLastTabWatch === stop) {
+        stopLastTabWatch = null
+      }
+    }
+
+    stopLastTabWatch = stop
+  }
+})

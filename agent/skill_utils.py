@@ -1,5 +1,6 @@
 """Lightweight skill metadata utilities shared by prompt_builder and skills_tool.
-Import-light by design: no tool registry, CLI config, or provider resolution."""
+Import-light by design: no tool registry or provider resolution at import time; the config
+readers import hermes_cli's config modules on first use."""
 
 import ast
 import hashlib

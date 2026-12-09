@@ -67,6 +67,33 @@ def test_serve_with_a_provisioned_token_serves_no_token_page(dashboard, monkeypa
     assert web_server._SESSION_TOKEN not in page.text
 
 
+def test_hermes_serve_mounts_none_of_the_browser_handoff_routes(dashboard, monkeypatch):
+    """A headless `hermes serve` start records its own surface: its client holds a provisioned
+    token, so no launch or window handoff exists there for anyone, the token holder included."""
+    from hermes_cli import isolated_scope
+    from tui_gateway import launch_profile_policy
+
+    monkeypatch.setattr(web_server, "_build_uvicorn_server", lambda *a, **k: (object(), object()))
+    monkeypatch.setattr(web_server, "_port_bind_conflict", lambda *a, **k: False)
+    monkeypatch.setattr(web_server, "_run_serve", lambda *a, **k: None)
+    monkeypatch.setattr(isolated_scope, "record_launch_scope", lambda **k: None)
+    monkeypatch.setattr(launch_profile_policy, "activate_multi_profile_hosting_eagerly", lambda: None)
+    monkeypatch.setattr("hermes_cli.nous_auth_keepalive.start_nous_auth_keepalive", lambda: None)
+    monkeypatch.setattr(web_server, "_SSH_OWNER_NONCE", None)
+    monkeypatch.setattr(webapp, "_peer_is_server_user", lambda request: True)
+    for key in ("initial_profile", "loopback_companion"):
+        monkeypatch.setattr(dashboard, key, getattr(dashboard, key, None), raising=False)
+    web_server.start_server(host="127.0.0.1", port=0, open_browser=False, headless=True)
+
+    client = TestClient(web_server.app, base_url=ORIGIN)
+    token = {"X-Hermes-Session-Token": web_server._SESSION_TOKEN}
+    assert client.get("/webapp/launch").status_code == 404
+    assert client.get("/webapp/window").status_code == 404
+    assert client.post("/api/webapp/window-ticket", headers=token).status_code == 404
+    assert _spend(client, webapp.mint_launch_ticket(dashboard)).status_code == 404
+    assert client.get("/api/config", headers=token).status_code == 200  # the API itself still serves
+
+
 def _ticket(link: str) -> str:
     return parse_qs(urlsplit(link).fragment)["ticket"][0]
 

@@ -20,6 +20,7 @@ import logging
 import sys
 import threading
 import types
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 class GatewayPluginRewireMixin:
-    """Subscribe once per plugin manager; re-wire that profile's adapters on every loaded event."""
+    """Subscribe once per plugin manager; re-wire that profile's adapters on every loaded/reloaded event."""
 
     _plugin_rewire_unsubscribe: Optional[dict[str, Callable[[], None]]] = None
 
@@ -46,9 +47,9 @@ class GatewayPluginRewireMixin:
         except RuntimeError:
             loop = None
 
-        def _on_loaded(_names) -> None:
-            # Fires on the discovering thread (tool worker, control-socket executor, or the loop itself):
-            # adapters own PTB/Bolt handler tables, so always hop onto the gateway loop.
+        def _schedule_rewire() -> None:
+            # Fires on the discovering thread (tool worker, control-socket executor, auto-updater, or the
+            # loop itself): adapters own PTB/Bolt handler tables, so always hop onto the gateway loop.
             # Schedule in a fresh Context so a served profile's _profile_runtime_scope on the
             # discovering thread never leaks onto loop callbacks (#164491).
             if loop is None or loop.is_closed():
@@ -57,13 +58,30 @@ class GatewayPluginRewireMixin:
                 self._rewire_plugin_handlers, profile_name, profile_home,
                 context=contextvars.Context(),
             )
+
+        def _on_loaded(_names) -> None:
+            _schedule_rewire()
+            if loop is None or loop.is_closed():
+                return
             # A plugin that registers a platform the profile configures starts its adapter now.
             loop.call_soon_threadsafe(
                 self._schedule_platform_reconcile, profile_name, "plugin-loaded",
                 context=contextvars.Context(),
             )
 
-        subs[scope] = manager.on_plugin_loaded(_on_loaded)
+        def _on_reloaded(_keys) -> None:
+            _schedule_rewire()
+
+        unsub_loaded = manager.on_plugin_loaded(_on_loaded)
+        on_reloaded = getattr(manager, "on_plugins_reloaded", None)
+        unsub_reloaded = on_reloaded(_on_reloaded) if callable(on_reloaded) else None
+
+        def _unsubscribe() -> None:
+            unsub_loaded()
+            if callable(unsub_reloaded):
+                unsub_reloaded()
+
+        subs[scope] = _unsubscribe
 
     def _rewire_plugin_handlers(self, profile_name: Optional[str] = None,
                                 profile_home: Optional[Path] = None) -> int:
@@ -121,34 +139,135 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
         scope = (_profile_runtime_scope(requested, hydrate_secrets=False) if profile_name
                  else contextlib.nullcontext())
         with scope:
-            before_keys = frozenset(k for k, p in list(get_plugin_manager()._plugins.items())
-                                    if not p.error and not p.deferred)
             discover_plugins(force=True)
             manager = get_plugin_manager()
             # A plugin that failed on a dependency this gateway booted without rides along, so the
             # enabling caller asks for the restart that loads it.
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
-            new_plugins = any(k not in before_keys for k, p in list(manager._plugins.items())
-                              if not p.error and not p.deferred)
-            subscribed = str(getattr(manager, "scope_key", "") or id(manager)) in (
-                getattr(runner, "_plugin_rewire_unsubscribe", None) or {}
-            )
         _reconcile_plugin_mcp_servers(runner, requested)
         try:
-            rewired = asyncio.run_coroutine_threadsafe(
-                _finish_reload_rewire(
-                    runner, profile_name, requested if profile_name else None,
-                    rewire=not (new_plugins and subscribed),
-                ),
-                loop,
-            ).result(timeout=5.0)
+            rewired = asyncio.run_coroutine_threadsafe(_count_adapters(runner, profile_name), loop).result(timeout=5.0)
         except Exception:
             rewired = None
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
                 "adapters_rewired": rewired}
 
     return _handler
+
+
+_NATIVE_TABLE_SPECS: tuple[tuple[str, Optional[str]], ...] = (
+    ("handlers", "remove_handler"),       # PTB Application: dict[int, list[BaseHandler]]
+    ("extra_events", "remove_listener"),  # discord.py Bot/Client: dict[str, list[Callable]]
+)
+_NATIVE_LIST_ATTRS: tuple[str, ...] = (
+    "_async_listeners",  # slack_bolt AsyncApp: list[AsyncListener]
+    "event_callbacks",   # matrix-nio AsyncClient: list[EventCallback]
+)
+
+
+def _snapshot_native_handlers(native: Any) -> Optional[tuple[dict[str, dict[Any, set[int]]], dict[str, set[int]]]]:
+    """Capture handler object IDs on known native SDK clients before a plugin factory runs."""
+    if native is None:
+        return None
+    tables = {
+        attr: {g: {id(h) for h in hs} for g, hs in table.items() if isinstance(hs, list)}
+        for attr, _ in _NATIVE_TABLE_SPECS
+        if isinstance(table := getattr(native, attr, None), dict)
+    }
+    lists = {
+        attr: {id(h) for h in items}
+        for attr in _NATIVE_LIST_ATTRS
+        if isinstance(items := getattr(native, attr, None), list)
+    }
+    return (tables, lists) if (tables or lists) else None
+
+
+def _build_native_handler_cleanup(native: Any, before: Any) -> Optional[Callable[[], None]]:
+    """Return a zero-arg cleanup retiring native handlers added since *before*, or None."""
+    if before is None:
+        return None
+    before_tables, before_lists = before
+    added_tables: list[tuple[str, Optional[str], Any, list[Any]]] = []
+    for attr, remover_name in _NATIVE_TABLE_SPECS:
+        if attr not in before_tables or not isinstance(table := getattr(native, attr, None), dict):
+            continue
+        prev_groups = before_tables[attr]
+        for group, hs in table.items():
+            if isinstance(hs, list) and (added := [h for h in hs if id(h) not in prev_groups.get(group, ())]):
+                added_tables.append((attr, remover_name, group, added))
+    added_lists: list[tuple[str, list[Any]]] = []
+    for attr in _NATIVE_LIST_ATTRS:
+        if attr not in before_lists or not isinstance(items := getattr(native, attr, None), list):
+            continue
+        if added := [h for h in items if id(h) not in before_lists[attr]]:
+            added_lists.append((attr, added))
+    if not added_tables and not added_lists:
+        return None
+
+    def _cleanup() -> None:
+        for attr, remover_name, group, handlers in added_tables:
+            table = getattr(native, attr, None)
+            remover = getattr(native, remover_name, None) if remover_name else None
+            for h in handlers:
+                removed = False
+                if callable(remover) and isinstance(table, dict) and group in table:
+                    try:
+                        remover(h, group)
+                        removed = True
+                    except (KeyError, ValueError, TypeError) as exc:
+                        logger.debug("native %s(%r, %r) fell back to table removal: %s",
+                                     remover_name, h, group, exc)
+                if not removed and isinstance(table, dict) and isinstance(hs := table.get(group), list):
+                    hs[:] = [x for x in hs if x is not h]
+                    if not hs:
+                        table.pop(group, None)
+        for attr, handlers in added_lists:
+            if isinstance(items := getattr(native, attr, None), list):
+                drop_ids = {id(h) for h in handlers}
+                items[:] = [x for x in items if id(x) not in drop_ids]
+
+    return _cleanup
+
+
+def _retire_native_handlers(cleanup: Optional[Callable[[], None]], adapter: Any, plugin_name: str) -> None:
+    if cleanup is None:
+        return
+    try:
+        cleanup()
+    except Exception:
+        logger.warning("[%s] Failed retiring prior native handlers for plugin '%s'",
+                       adapter.name, plugin_name, exc_info=True)
+
+
+def wire_platform_handlers(adapter: Any, native: Any, manager: Any, factories: list[tuple]) -> None:
+    """Wire *factories* onto *native* for *adapter*, retiring any previous generation's native
+    handlers before re-wiring a reloaded directory plugin or dropping a removed factory (#166360)."""
+    wired = adapter._plugin_handlers_wired
+    active_keys = {
+        (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
+        for factory, plugin_name in factories
+    }
+    for stale_key in [k for k in wired if k not in active_keys]:
+        _prev_mod, prev_cleanup = wired.pop(stale_key)
+        _retire_native_handlers(prev_cleanup, adapter, stale_key[0])
+    for factory, plugin_name in factories:
+        key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
+        mod = factory_owner_module(factory, manager, plugin_name)
+        if key in wired:
+            prev_mod, prev_cleanup = wired[key]
+            if mod is None or (prev_mod is not None and prev_mod() is mod):
+                continue
+            _retire_native_handlers(prev_cleanup, adapter, plugin_name)
+        before = _snapshot_native_handlers(native)
+        try:
+            factory(native, adapter)
+            logger.info("[%s] Wired native handlers from plugin '%s'", adapter.name, plugin_name)
+        except Exception as exc:
+            logger.error("[%s] Plugin '%s' handler factory raised: %s", adapter.name, plugin_name,
+                         exc, exc_info=True)
+        cleanup = _build_native_handler_cleanup(native, before)
+        wired[key] = (weakref.ref(mod) if mod is not None else None, cleanup)
 
 
 def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Optional[types.ModuleType]:
@@ -215,15 +334,6 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     thread = threading.Thread(target=_reconcile, name="reload-plugins-mcp", daemon=True)
     thread.start()
     thread.join(timeout=_MCP_CONNECT_WAIT_S)
-
-
-async def _finish_reload_rewire(runner: Any, profile_name: Optional[str],
-                                profile_home: Optional[Path], *, rewire: bool) -> int:
-    """Re-wire live adapters when ``on_plugin_loaded`` did not fire (existing plugins reloaded with
-    no newcomer), else return the adapter count after the queued listener callback has run."""
-    if rewire and callable(fn := getattr(runner, "_rewire_plugin_handlers", None)):
-        return int(fn(profile_name, profile_home))
-    return await _count_adapters(runner, profile_name)
 
 
 async def _count_adapters(runner: Any, profile_name: Optional[str]) -> int:

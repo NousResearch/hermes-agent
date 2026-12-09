@@ -1,4 +1,4 @@
-"""Caller token for `hermes proxy` (#126757).
+"""Caller token for `hermes proxy`.
 
 The proxy attaches the operator's real upstream credential to every forwarded
 request, and a loopback port is reachable from every local OS account, so each

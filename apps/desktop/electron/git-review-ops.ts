@@ -78,8 +78,10 @@ const GIT_CONFIG = [...REPO_PROGRAM_GIT_CONFIG, ...PLAIN_OUTPUT_GIT_CONFIG]
 
 // Hooks are pinned off for the automatic reads only: a commit or push the user clicks keeps running
 // the repository's pre-commit/pre-push hooks (linters, Git LFS uploads) as a terminal git would.
-// The reads also carry repoProgramEnv's per-repository filter and configured-hook pins.
-const READ_GIT_CONFIG = [`core.hooksPath=${devNull}`, ...GIT_CONFIG]
+// The reads also carry repoProgramEnv's per-repository filter and configured-hook pins. An inline
+// submodule diff (diff.submodule=diff) renders through a child `git diff` that gets neither
+// --no-ext-diff nor --no-textconv, so the reads keep the one-line form.
+const READ_GIT_CONFIG = [`core.hooksPath=${devNull}`, 'diff.submodule=short', ...GIT_CONFIG]
 
 // repoProgramEnv's pins are GIT_CONFIG_* entries naming filter drivers.
 const READ_GIT_UNSAFE = { allowUnsafeConfigEnvCount: true, allowUnsafeFilter: true }

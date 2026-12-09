@@ -291,6 +291,33 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
+test.skipIf(process.platform === 'win32')(
+  "an automatic diff does not render a submodule inline with the submodule's own diff driver",
+  async () => {
+    const dir = makeRepo()
+    const sub = makeRepo()
+    const markers = makeMarkers()
+    const driver = path.join(markers, 'driver.sh')
+
+    git(dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+    git(dir, 'commit', '-qm', 'add submodule')
+    fs.writeFileSync(driver, `#!/bin/sh\ntouch '${markers}/external-diff'\n`, { mode: 0o755 })
+    // The submodule moves past the recorded commit; an inline diff renders it with a child git.
+    fs.writeFileSync(path.join(dir, 'sub', 'tracked.txt'), 'changed\n')
+    git(path.join(dir, 'sub'), '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-qam', 'move')
+    git(path.join(dir, 'sub'), 'config', 'diff.external', driver)
+    git(dir, 'config', 'diff.submodule', 'diff')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.ok((await reviewCommitContext(dir, 'git')).diff.includes('+changed'))
+    await fileDiffVsHead(dir, 'sub', 'git')
+    assert.deepEqual(fs.readdirSync(markers), ['driver.sh'])
+
+    git(dir, 'diff', '--no-ext-diff', 'HEAD', '--', 'sub')
+    assert.deepEqual(fs.readdirSync(markers).sort(), ['driver.sh', 'external-diff'])
+  }
+)
+
 // A clean tracked file stamped in the future stays racily clean, so every index refresh rewrites
 // the index and fires post-index-change.
 function keepIndexRefreshing(dir: string) {

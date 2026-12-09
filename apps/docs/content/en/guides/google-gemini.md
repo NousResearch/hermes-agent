@@ -124,8 +124,8 @@ Key details for these models:
 - **Rolling monthly reset:** Your monthly allowance refreshes automatically on a rolling monthly window per account rather than at midnight Pacific Time.
 - **When your monthly allowance is reached (`429`):**
   - Hermes pauses all supported Gemini models on your Google Account cleanly without auto-retrying or silently switching providers.
-  - Hermes shows a reset countdown when Google provides reset timing, a link to **[Antigravity](https://antigravity.google/)** (for weekly Google AI Ultra limits), and **`Use a Gemini API key`** ([Google AI Studio](https://aistudio.google.com/apikey)) so you can continue on pay-as-you-go billing.
-  - Because all supported Gemini models share one monthly pool, switching to another Gemini model will also return `429`. Monthly-allowance notices do not show an upgrade link; wait for reset, continue in Antigravity, or switch to a `Gemini API key`. See Google's [end-user guide](https://ai.dev/connect) for full plan-allowance details.
+  - Hermes shows a reset countdown when Google provides reset timing and offers **`Use a Gemini API key`** ([Google AI Studio](https://aistudio.google.com/apikey); Google AI Ultra subscribers can also [claim monthly Gemini API credits in Google AI Studio](https://aistudio.google.com/learn/use-google-ai-plan-credits-in-ai-studio)) so you can continue without interruption.
+  - Because all supported Gemini models share one monthly pool, switching to another Gemini model will also return `429`. Monthly-allowance notices do not show an upgrade link; wait for reset or switch to a `Gemini API key`. See Google's [end-user guide](https://ai.dev/connect) for full plan-allowance details.
 - **Per-minute burst limits:** Short per-minute (RPM) burst limits apply per model family and are separate from your monthly allowance; Hermes backs off and retries them automatically without showing a monthly-allowance pause.
 - **Plan eligibility (`403` / `402`):** If your Google Account does not hold an active Google AI Ultra subscription (or your subscription lapses or downgrades during a 7-day grant), Hermes prompts you with **`Upgrade to Google AI Ultra`** ([https://ai.dev/ultra](https://ai.dev/ultra)) or **`Gemini API key`**.
 
@@ -393,9 +393,8 @@ The gateway reads `config.yaml` and uses the same Gemini provider configuration.
 
 You reached your monthly Google AI Ultra allowance in third-party apps. All supported Gemini models share this pooled monthly allowance, so switching to another Gemini model on your Google AI Ultra plan will also return `429`:
 
-- Continue in **[Antigravity](https://antigravity.google/)** for weekly Google AI Ultra limits,
 - Wait for your rolling monthly allowance to reset, or
-- Switch to a **`Gemini API key`** ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) to continue on pay-as-you-go billing.
+- Switch to a **`Gemini API key`** ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) to continue without interruption (Google AI Ultra subscribers can also [claim monthly Gemini API credits in Google AI Studio](https://aistudio.google.com/learn/use-google-ai-plan-credits-in-ai-studio)).
 
 ### Plan not eligible (`403` / `402`)
 

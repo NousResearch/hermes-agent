@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.ci.desktop_release_roles import stage_step, universal_assembler
+from tests.ci.desktop_release_roles import stage_step, universal_assembler, workflow_jobs
 from tests.ci.test_commit_build_staging import shell_step
 from tests.ci.test_desktop_release_tag_admission import _workflow
 from tests.scripts.test_release_r2 import r2_server
@@ -520,7 +520,7 @@ def _stage_universal_with_the_workflow_step(tmp_path: Path, server, base: str, *
         marker = tmp_path / "scripts/bundles/msix_autoupdate.py"
         marker.parent.mkdir(parents=True)
         marker.write_text("# presence marker for the step's file test\n", encoding="utf-8")
-    jobs = _workflow()["jobs"]
+    jobs = workflow_jobs("desktop-release-win32-bundle.yml")
     staged = shell_step(tmp_path, server, "", "", dict(
         HERMES_BUILD_COMMIT=build_commit, HERMES_PAYLOAD_TAG=tag, HERMES_ARCHIVE_TAG=archive,
         RELEASE_COMMIT=RECEIPT_COMMIT, CLOUDFLARE_R2_PUBLIC_URL=base,

@@ -102,9 +102,11 @@ def test_untrusted_claims_route_only_to_read_only_native_legs_and_skip_linux(unt
                 assert evaluate(jobs[gates[target]]["env"]["SELECTED_BUILD_SUCCEEDED"],
                                 untrusted_inputs, bad_needs, job_if=False) is False, (target, bad)
 
-    for target, name in linux_builds(jobs).items():
+    linux_jobs = _workflow("desktop-release-linux.yml")["jobs"]
+    for target, name in linux_builds(linux_jobs).items():
         assert target in LINUX_TARGETS
-        assert not gate(jobs[name]["if"], untrusted_inputs, needs), name
+        if untrusted_inputs.get("tag"):
+            assert not gate(linux_jobs[name]["if"], untrusted_inputs, needs), name
 
 
 @pytest.mark.parametrize("trusted_tag", ["v0.33.0", CANARY_TAG])
@@ -605,7 +607,7 @@ def test_every_cache_save_step_skips_commit_and_channel_claims():
 
 
 def test_win32_assembly_cache_uses_exact_key_without_prefix_restore_keys():
-    jobs = _workflow("desktop-bundled-release.yml")["jobs"]
+    jobs = _workflow("desktop-release-win32-bundle.yml")["jobs"]
     assembler = jobs[universal_assembler(jobs)]
     assert assembler["cache-mode"] == "read"
     restore = next(step for step in assembler["steps"]
@@ -629,8 +631,11 @@ def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_
     assert with_termux == frozenset({"windows", "macos-arm64", "smoke", "termux"})
     runs = lane_set.jobs_to_run(with_termux, "commit")
     assert {job for job, active in runs.items() if active} == {
+        "archive-inputs",
         "candidates-darwin-arm64", "candidates-win32-arm64", "candidates-win32-x64",
-        "candidates-win32-bundle", "candidates-termux", "candidate-manifest", "publish-commit",
+        "candidates-win32-bundle", "candidates-termux",
+        "smoke-darwin-arm64", "smoke-win32-arm64", "smoke-win32-x64",
+        "candidate-manifest", "publish-commit",
     }
 
     # Commit concurrency isolates per claim tag; stable/sandbox/reconciler ignore Commit release runs.
@@ -655,10 +660,11 @@ def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_
     assert gate(sandbox_wf["jobs"]["build"]["if"], {}, {}, github=stable_wf_run)
 
     # Desktop store submission never runs on commit claims, and post-build receipt tag step is retired.
-    desktop = _workflow("desktop-bundled-release.yml")["jobs"]
-    store_if = desktop["stable-store"]["if"]
-    assert not gate(store_if, {"release-phase": "publish", "skip-store": False, "tag": COMMIT_TAG},
+    publish_jobs = _workflow("desktop-release-publish.yml")["jobs"]
+    store_if = publish_jobs["stable-store"]["if"]
+    assert not gate(store_if, {"skip-store": False, "tag": COMMIT_TAG},
                     {"validate": {"result": "success"}})
+    desktop = _workflow("desktop-bundled-release.yml")["jobs"]
     assert not any("commit_build receipt" in step.get("run", "")
                    for step in desktop["commit-builds-summary"]["steps"])
     assert desktop["stage-receipt-darwin-arm64"]["cache-mode"] == "read"

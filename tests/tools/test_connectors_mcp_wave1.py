@@ -122,6 +122,31 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert st["mcp_servers"][0]["state"] == "connected"
         assert st["mcp_servers"][0]["tool_count"] >= 1
 
+        # 3b. Updating a server with tools.include: [] and resources/prompts disabled succeeds cleanly with 0 tools and no discovery_error.
+        cfg_empty_filter = load_config()
+        cfg_empty_filter["mcp_servers"]["demo"]["tools"] = {"include": [], "resources": False, "prompts": False}
+        save_config(cfg_empty_filter)
+        cb_zero, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": ""}}]}])
+        with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
+            zero_out = json.loads(manage_connections(
+                {
+                    "action": "install",
+                    "connectors": [{
+                        "name": "demo",
+                        "mcp": True,
+                        "url": url + "?v=3",
+                        "headers": {"Authorization": "Bearer ${DEMO_TOKEN}"},
+                        "env_keys": ["DEMO_TOKEN"],
+                    }],
+                },
+                connection_callback=cb_zero,
+                session_id="s-w1",
+            ))
+        zero_row = zero_out["targets"][0]
+        assert zero_row["state"] == TargetState.connected.value
+        assert zero_row.get("tool_count", 0) == 0
+        assert "discovery_error" not in zero_row
+
         # 4. Disable flips enabled=False after consent.
         cb_dis, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved"}]}])
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
@@ -251,7 +276,9 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
         )
         assert after_tools == before_tools
 
-        # 5. Cached OAuth immediate success (empty auth_url, already approved) transitions cleanly via initiated -> connected.
+        # 5. Cached OAuth immediate success (empty auth_url, already approved) registers real tools over the wire.
+        from hermes_cli.mcp_config import _save_mcp_server
+
         class CachedOAuthAttempt:
             auth_url = ""
             detail = ""
@@ -261,19 +288,19 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
                 return {"status": "approved", "discovery_error": ""}
 
         class CachedOAuthBackend:
-            def start_oauth(self, name, **_kwargs):
+            def start_oauth(self, name, *, cfg=None, **_kwargs):
+                assert isinstance(cfg, dict)
+                # Commit a reachable server config so real _register_connected reconciles & discovers tools over HTTP.
+                _save_mcp_server(name, {"url": cfg["url"]})
                 return CachedOAuthAttempt()
 
         cb_oauth, _ = _drive_card([{"targets": [{"name": "argus", "status": "approved", "env": {}}]}], session_id="s-oa")
-        with (
-            patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01),
-            patch("tools.connectors.mcp._register_connected", return_value=(["mcp__argus__search"], "")),
-        ):
+        with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             oa_out = json.loads(manage_connections(
-                {"action": "install", "connectors": [{"name": "argus", "mcp": True, "url": "https://argus.example.test/mcp", "auth": "oauth"}]},
+                {"action": "install", "connectors": [{"name": "argus", "mcp": True, "url": srv.url, "auth": "oauth"}]},
                 connection_callback=cb_oauth,
                 session_id="s-oa",
                 mcp_backend=CachedOAuthBackend(),
             ))
         assert oa_out["targets"][0]["state"] == TargetState.connected.value
-        assert oa_out["targets"][0]["tool_count"] == 1
+        assert oa_out["targets"][0]["tool_count"] >= 1

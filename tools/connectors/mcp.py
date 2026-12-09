@@ -453,14 +453,13 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
         logger.debug("MCP plain install probe failed for %s", target.name, exc_info=True)
         _fail(operation, target, _detail(exc, runner, target))
         return
-    if isinstance(install_result, McpInstallOutcome):
-        if not install_result.registered:
-            _connect(operation, target, [], install_result.registration_error, **extra)
-            return
-        registered = _registered_tool_names(target.name, wait_seconds=2.0)
-        _connect(operation, target, registered, "", **extra)
+    if not isinstance(install_result, McpInstallOutcome):
+        _fail(operation, target, f"MCP backend install returned unexpected {type(install_result).__name__}")
         return
-    registered = _registered_tool_names(target.name, wait_seconds=5.0)
+    if not install_result.registered:
+        _connect(operation, target, [], install_result.registration_error, **extra)
+        return
+    registered = _registered_tool_names(target.name, wait_seconds=2.0)
     _connect(operation, target, registered, "", **extra)
 
 

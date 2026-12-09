@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -156,19 +157,30 @@ def sync_live_mcp_runtime() -> bool:
         return False
 
 
-def _live_server_registration_state(server_name: str, cfg: dict[str, Any]) -> tuple[bool, str]:
-    """Check whether *server_name* finished live registration (even when tool filters yield 0 tools)."""
+def _live_server_registration_state(
+    server_name: str,
+    cfg: dict[str, Any],
+    *,
+    wait_seconds: float = 10.0,
+) -> tuple[bool, str]:
+    """Wait for any in-flight connection of *server_name* and check live registration state
+    (succeeds cleanly even when ``tools.include: []`` intentionally registers 0 tools)."""
     from tools.mcp.manager import get_mcp_status  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-    rows = get_mcp_status(configured={server_name: cfg}, include_runtime=True)
-    row = next((r for r in rows if str(r.get("name") or "") == server_name), None)
-    if row is None:
-        return False, "Live MCP server was not found after saving configuration; retry enable to reload."
-    if row.get("connected") or row.get("status") == "lazy":
-        return True, ""
-    if row.get("error"):
-        return False, str(row["error"])
-    return False, "Live MCP registration did not complete after saving configuration; retry enable to reload."
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        rows = get_mcp_status(configured={server_name: cfg}, include_runtime=True)
+        row = next((r for r in rows if str(r.get("name") or "") == server_name), None)
+        if row is None:
+            return False, "Live MCP server was not found after saving configuration; retry enable to reload."
+        if row.get("connected") or row.get("status") == "lazy":
+            return True, ""
+        if row.get("error") or row.get("status") == "failed":
+            return False, str(row.get("error") or "Live MCP registration failed; retry enable to reload.")
+        if row.get("status") == "connecting" and time.monotonic() < deadline:
+            time.sleep(0.05)
+            continue
+        return False, "Live MCP registration did not complete after saving configuration; retry enable to reload."
 
 
 def probe_and_commit_plain_install(

@@ -2758,3 +2758,13 @@ button.portal-section-title:hover {
 :root[data-renderer-animations-paused] .portal-session-row::after {
   transition: none;
 }
+
+/* Main chats share the available height with Agents and own their virtualizer's scroller. */
+.portal-sidebar [data-slot='main-chat-section'] {
+  flex: 2 1 0%;
+  min-height: 6rem;
+}
+
+.portal-sidebar [data-slot='main-chat-section'] .portal-section-scroll {
+  flex: 1 1 auto;
+}

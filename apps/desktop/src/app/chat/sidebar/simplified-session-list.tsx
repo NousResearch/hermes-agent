@@ -232,6 +232,8 @@ interface SimplifiedSessionListProps {
   /** Per-chat worktree branch tags (HADESK-531); absent unless the project spans 2+ lanes. */
   branchTags?: PortalWorktreeTags
   cap?: SessionListCap
+  /** Main chats list every branch independently in recency order. */
+  flat?: boolean
   searching?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
@@ -978,11 +980,13 @@ export function SimplifiedSessionList({
     keys: []
   })
 
-  const allClusters = groupPortalBranches(sessions, {
-    contextSessions: props.contextSessions,
-    preserveOrder: Boolean(props.showAgent || props.searching),
-    searching: Boolean(props.searching)
-  })
+  const allClusters: PortalBranchCluster[] = props.flat
+    ? sessions.map(parent => ({ parent, branches: [] }))
+    : groupPortalBranches(sessions, {
+        contextSessions: props.contextSessions,
+        preserveOrder: Boolean(props.showAgent || props.searching),
+        searching: Boolean(props.searching)
+      })
 
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first

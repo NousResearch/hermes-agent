@@ -48,6 +48,26 @@ export const $portalAgentsSectionOpen = persistentAtom(
   Codecs.bool
 )
 
+/** Global opt-in presentation choice. Null keeps the ordinary agent hierarchy. */
+export const $portalMainChatOwner = persistentAtom<AgentSidebarOwner | null>(
+  'hermes.desktop.portalSidebar.mainChatOwner.global.v1',
+  null,
+  Codecs.json(value => {
+    if (!value || typeof value !== 'object') {
+      return null
+    }
+
+    const owner = value as Partial<AgentSidebarOwner>
+
+    return typeof owner.connectionId === 'string' &&
+      owner.connectionId.trim() &&
+      typeof owner.profile === 'string' &&
+      owner.profile.trim()
+      ? { connectionId: owner.connectionId.trim(), profile: owner.profile.trim() }
+      : null
+  })
+)
+
 /** Redesign-only Pinned section disclosure, scoped like `$portalAgentsSectionOpen`: classic's
  *  Pinned section keeps its own (session-only) `$sidebarPinsOpen`. */
 export const $portalPinnedSectionOpen = persistentAtom(
@@ -138,6 +158,12 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
 }
 
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
+  const main = $portalMainChatOwner.get()
+
+  if (main && agentSidebarKey(main) === agentSidebarKey(owner)) {
+    $portalMainChatOwner.set(null)
+  }
+
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
   dropPortalAgentAvatar(owner.profile, owner.connectionId)
@@ -149,6 +175,12 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
 
   if (from === to) {
     return
+  }
+
+  const main = $portalMainChatOwner.get()
+
+  if (main && agentSidebarKey(main) === from) {
+    $portalMainChatOwner.set({ ...main, profile })
   }
 
   const hidden = $hiddenSidebarAgents.get()

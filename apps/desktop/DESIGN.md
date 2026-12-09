@@ -1576,6 +1576,15 @@ inset focus rings), the sidebar keeps those values as its own named roles in `to
 (`--portal-sidebar-*`) instead of the page roles. That is deliberate, not drift: change the sidebar there, and never point
 page components at `--portal-sidebar-*`.
 
+The sidebar filter menu offers **Use active agent as main**, off by default. It stores the
+connection ID and backend profile as a global presentation preference. When enabled, Pinned keeps
+its position, followed by an always-open Main chats section in recent-first order, then the
+remaining Agents. Main chats includes project-cached rows without changing project membership,
+uses native row actions and paging, and gives its virtualized list its own scroll container.
+Selecting the checked menu item turns it off; after switching agents, **Turn off main chats**
+restores the ordinary hierarchy. Profile renames migrate the owner; profile or connection deletion
+clears it. Display-name changes do not change ownership.
+
 ### Still to unify
 
 Phase B unified cards (U1: 2% fill, 5% hairline, r4), page rhythm (U2: 32), page tabs (U3), in-card

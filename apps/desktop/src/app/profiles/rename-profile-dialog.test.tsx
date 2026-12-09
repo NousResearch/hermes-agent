@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { renameProfile } from '@/hermes'
-import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $portalMainChatOwner, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
 import {
   $portalNonExplicitShelfSessions,
@@ -25,6 +25,7 @@ import { RenameProfileDialog } from './rename-profile-dialog'
 // rename just moved.
 
 afterEach(() => {
+  $portalMainChatOwner.set(null)
   cleanup()
   vi.clearAllMocks()
   $hiddenSidebarAgents.set([])
@@ -171,6 +172,7 @@ it('treats any scope as another gateway: nothing local retired, migrated or move
 
 it('invalidates and rekeys remote Portal shelf/project state for scope-only callers (fleet profile switcher) and discards pending tree replies (A1)', async () => {
   const remoteScope = { connectionId: 'remote', profile: 'selena' }
+  $portalMainChatOwner.set(remoteScope)
   const shelfRow = {
     cwd: '/repo',
     ended_at: null,
@@ -230,6 +232,7 @@ it('invalidates and rekeys remote Portal shelf/project state for scope-only call
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
   await waitFor(() => expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', remoteScope))
+  expect($portalMainChatOwner.get()).toEqual({ connectionId: 'remote', profile: 'renamed' })
 
   expect(retireLocalProfileGateways).not.toHaveBeenCalled()
   expect(migrateTilesForProfile).not.toHaveBeenCalled()

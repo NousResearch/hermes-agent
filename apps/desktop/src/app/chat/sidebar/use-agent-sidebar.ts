@@ -71,8 +71,13 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
     : row
 }
 
+const NO_EXTRA_SESSIONS: readonly SessionInfo[] = []
+
 /** Session ownership and writes for the normal agent sidebar. */
-export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
+export function useAgentSidebar(
+  props: ComponentProps<typeof ChatSidebar>,
+  extraSessions: readonly SessionInfo[] = NO_EXTRA_SESSIONS
+) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
   // The twin guard and the merged search rows read the ambient owner at render; subscribing
@@ -150,7 +155,10 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [loadingMore, setLoadingMore] = useState(false)
 
   const allCandidates = useMemo(() => {
-    const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
+    const keyFor = (row: SessionInfo) =>
+      extraSessions.length
+        ? sessionOwnerKey(row, sessionPinId(row), owner ?? undefined)
+        : sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
     const liveConnectionIds = connectionsRegistry
       ? new Set(connectionsRegistry.connections.map(connection => connection.id))
@@ -195,9 +203,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return [
       ...new Map(
-        [...noProjectPreviewRows, ...shelfRows, ...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(
-          row => [keyFor(row), row]
-        )
+        [
+          ...extraSessions,
+          ...noProjectPreviewRows,
+          ...shelfRows,
+          ...carriedRows,
+          ...pinned,
+          ...cron,
+          ...messaging,
+          ...sessions
+        ].map(row => [keyFor(row), row])
       ).values()
     ]
       .filter(
@@ -206,6 +221,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
   }, [
     carried,
+    extraSessions,
     connectionsRegistry,
     portalNoProjectPreview,
     portalNonExplicitShelf,
@@ -222,10 +238,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const archivedCandidates = useMemo(
     () =>
-      archivedSessions
+      (extraSessions.length
+        ? [
+            ...new Map(
+              [...extraSessions, ...archivedSessions].map(row => [sessionOwnerKey(row, row.id, owner ?? undefined), row])
+            ).values()
+          ]
+        : archivedSessions)
         .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
         .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
-    [archivedSessions, removed]
+    [archivedSessions, extraSessions, owner, removed]
   )
 
   const trimmedQuery = query.trim()

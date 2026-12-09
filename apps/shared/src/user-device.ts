@@ -133,7 +133,8 @@ export function withAgentUserDeviceMode(
 
 /**
  * The declaration for the connection *connectionId*: the computer, with every agent there whose setting
- * is Off named in `off_profiles` (the backend offers them nothing; the app refuses them on its own too).
+ * is Off named in `off_profiles` (the backend offers them nothing; the app refuses them on its own too),
+ * and the connection itself (`connection_id`): another saved connection to that backend has its own.
  */
 export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
   const machine = agentMachine({ connectionId })
@@ -144,5 +145,5 @@ export function userDeviceDeclaration(state: UserDeviceState, connectionId: null
     return mode === 'off' && owner === machine ? [profile] : []
   })
 
-  return { ...state.descriptor, mode: DEFAULT_USER_DEVICE_MODE, off_profiles: off.sort() }
+  return { ...state.descriptor, connection_id: machine, mode: DEFAULT_USER_DEVICE_MODE, off_profiles: off.sort() }
 }

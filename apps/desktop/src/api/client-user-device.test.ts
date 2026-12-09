@@ -102,7 +102,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
     const socket = await dialWith({ connectionId: 'spark', mode: 'remote' })
 
     await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
-    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, mode: 'ask', off_profiles: [] })
+    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, connection_id: 'spark', mode: 'ask', off_profiles: [] })
   })
 
   it("names that connection's agents turned Off, and no other connection's", async () => {

@@ -104,6 +104,35 @@ def test_failures_are_never_cached(tmp_path, monkeypatch):
     assert require_readable_config_before_write(path)["model"]["default"] == "my-org/custom-model"
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_cached_file_that_turns_unreadable_is_refused(tmp_path):
+    """A cached parse never outlives the file's readability: losing read access changes the
+    signature (ctime), so the next guard re-reads and refuses instead of serving the old parse."""
+    path = tmp_path / "config.yaml"
+    _write_config(path)
+    assert require_readable_config_before_write(path)["model"]["default"] == "my-org/custom-model"
+    path.chmod(0)
+    try:
+        with pytest.raises(RuntimeError, match="cannot be read"):
+            require_readable_config_before_write(path)
+    finally:
+        path.chmod(0o600)
+
+
+def test_a_lenient_read_of_a_non_mapping_root_does_not_open_the_write_guard(tmp_path):
+    """The effective loader caches a non-mapping root as ``{}`` in the shared raw cache; the
+    guard keeps its own cache, so a write after that read is still refused rather than
+    replacing the file with the caller's partial mapping."""
+    from hermes_cli.config_effective import load_user_config_effective
+
+    path = tmp_path / "config.yaml"
+    _write_config(path, "- just\n- a list\n")
+    assert load_user_config_effective(path) == {}
+    with pytest.raises(RuntimeError, match="must start with settings names"):
+        require_readable_config_before_write(path)
+
+
 def test_same_tick_rewrite_cannot_hide_behind_an_identical_signature(tmp_path, monkeypatch):
     """A rewrite inside the racy window can carry an identical stat signature (same size, same
     mtime tick): the cache key's racy content digest is what re-parses it — the stale parse is

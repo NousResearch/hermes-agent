@@ -245,6 +245,8 @@ const KEEP_CODE_LABELS: Readonly<Record<string, string>> = {
   not_a_git_repo: 'it is not a verified git checkout',
   git_worktree: 'it is a linked git worktree',
   worktree_checkout: 'it is a linked git worktree',
+  has_linked_worktrees: 'other linked git worktrees depend on its git metadata',
+  symlinked_checkout: 'it is a symlink pointing to an external checkout',
   source_root_missing: 'the checkout directory is already absent'
 }
 

@@ -19,10 +19,11 @@ import { promisify } from 'node:util'
 import type { App, Dialog } from 'electron'
 
 import {
-  collectStalePayloadCopies,
+  gatewayUnitDirs,
   payloadCopyKey,
   type PayloadCopyPlan,
-  payloadCopyPlan
+  payloadCopyPlan,
+  removeSupersededPayloadCopy
 } from './appimage-payload'
 import { provisionCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
 import type { InstallStamp } from './install-stamp'
@@ -61,7 +62,12 @@ import {
   type SourceMigrationExecutionResult,
   type SourceMigrationGuardResult
 } from './source-migration-guard'
-import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import {
+  bundleStampVersion,
+  isStableBundledDesktop,
+  isStableBundledStamp,
+  readPayloadInstallStamp
+} from './stable-bundle-guard'
 import { relaunchUpdatedAppImage } from './updater/appimage-client'
 
 const execFileAsync = promisify(execFile)
@@ -151,7 +157,8 @@ export async function runBundledSourceMigrationCli(
   }
 
   try {
-    const { stdout } = await execFileAsync(payload.storePython, ['-m', 'hermes_cli.bundle_migration', ...args], {
+    const { stdout } = await execFileAsync(payload.storePython, ['-P', '-m', 'hermes_cli.bundle_migration', ...args], {
+      cwd: payload.root,
       env: childEnv,
       timeout: opts.timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
@@ -316,28 +323,26 @@ function escapeSystemdDoubleQuoted(value: string): string {
     .replace(/\$/g, () => '$$')
 }
 
-function replaceQuotedSystemdSegments(line: string, newPayloadRoot: string, prevTrimmed: string | null): string {
+function replaceQuotedSystemdSegments(line: string, newPayloadRoot: string, prevTrimmed: string): string {
   const newQuoted = escapeSystemdDoubleQuoted(newPayloadRoot)
-  const prevQuoted = prevTrimmed ? escapeSystemdDoubleQuoted(prevTrimmed) : null
+  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
 
   return line.replace(/"((?:\\.|[^"\\])*)"/g, (_full, inner: string) => {
     let updated = inner
 
-    if (prevQuoted && updated.includes(prevQuoted)) {
+    if (updated.includes(prevQuoted)) {
       updated = updated.split(prevQuoted).join(newQuoted)
     }
 
-    if (prevTrimmed && updated.includes(prevTrimmed)) {
+    if (updated.includes(prevTrimmed)) {
       updated = updated.split(prevTrimmed).join(newQuoted)
     }
-
-    updated = updated.replace(/(?:^|(?<=[=:]))(\/[^"\r\n]*?\/hermes\/bundles\/[^/"\r\n]+\/agent-payload)/g, newQuoted)
 
     return `"${updated}"`
   })
 }
 
-function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTrimmed: string | null): string {
+function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTrimmed: string): string {
   const eqIdx = line.indexOf('=')
 
   if (eqIdx <= 0) {
@@ -346,24 +351,12 @@ function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTr
 
   const key = line.slice(0, eqIdx)
   let value = line.slice(eqIdx + 1)
-  let changed = false
 
-  if (prevTrimmed && value.includes(prevTrimmed)) {
-    value = value.split(prevTrimmed).join(newPayloadRoot)
-    changed = true
-  }
-
-  const genericRe = /(?:^|(?<=[=:]))(\/[^"'\r\n]*?\/hermes\/bundles\/[^/"'\r\n]+\/agent-payload)/g
-  const nextVal = value.replace(genericRe, newPayloadRoot)
-
-  if (nextVal !== value) {
-    value = nextVal
-    changed = true
-  }
-
-  if (!changed) {
+  if (!value.includes(prevTrimmed)) {
     return line
   }
+
+  value = value.split(prevTrimmed).join(newPayloadRoot)
 
   // If the replacement path introduces spaces into an unquoted ExecStart/Environment line,
   // quote the affected token so systemd does not split the path on whitespace.
@@ -388,9 +381,24 @@ function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTr
   return `${key}=${value}`
 }
 
+function extractReferencedBundlePayloadRoots(unitText: string): string[] {
+  const roots = new Set<string>()
+  const re = /(?:^|(?<=[=:"']))(\/[^"'\r\n]*?\/hermes\/bundles\/[^/"'\r\n]+\/agent-payload)/gm
+
+  for (const match of unitText.matchAll(re)) {
+    const candidate = match[1]?.replace(/\\"/g, '"').replace(/\\\\/g, '\\').replace(/\/+$/, '')
+
+    if (candidate) {
+      roots.add(candidate)
+    }
+  }
+
+  return [...roots]
+}
+
 /**
- * Rewrite bundle payload paths inside a systemd unit file, safely handling directory paths
- * containing spaces (both quoted and unquoted).
+ * Rewrite bundle payload paths inside a systemd unit file for ONE verified superseded payload
+ * directory, safely handling paths with spaces while never touching unrelated channels (e.g. Canary).
  */
 export function rewriteSystemdBundlePayloadPaths(
   unitText: string,
@@ -400,10 +408,16 @@ export function rewriteSystemdBundlePayloadPaths(
   const normalizedNew = newPayloadRoot.replace(/\/+$/, '')
   const prevTrimmed = previousPayloadDir ? previousPayloadDir.replace(/\/+$/, '') : null
 
+  if (!prevTrimmed || prevTrimmed === normalizedNew) {
+    return unitText
+  }
+
+  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
+
   return unitText
     .split('\n')
     .map(line => {
-      if (!line.includes('/hermes/bundles/') && !(prevTrimmed && line.includes(prevTrimmed))) {
+      if (!line.includes(prevTrimmed) && !line.includes(prevQuoted)) {
         return line
       }
 
@@ -421,8 +435,8 @@ export function rewriteSystemdBundlePayloadPaths(
 }
 
 /**
- * Refresh a user systemd gateway service if one is installed and points at an older
- * unpacked AppImage bundle directory (`<XDG data>/hermes/bundles/<old-key>/...`).
+ * Refresh a user systemd gateway service ONLY if it points at the superseded Stable
+ * unpacked AppImage payload directory (never touching Canary or other channels).
  */
 export async function refreshLinuxBundledGatewayService(
   newPayloadRoot: string,
@@ -452,7 +466,21 @@ export async function refreshLinuxBundledGatewayService(
 
     try {
       const text = await fs.promises.readFile(unitPath, 'utf8')
-      const rewritten = rewriteSystemdBundlePayloadPaths(text, newPayloadRoot, opts.previousPayloadDir)
+      let rewritten = text
+
+      if (opts.previousPayloadDir) {
+        rewritten = rewriteSystemdBundlePayloadPaths(text, newPayloadRoot, opts.previousPayloadDir)
+      } else {
+        for (const candidateRoot of extractReferencedBundlePayloadRoots(text)) {
+          if (path.resolve(candidateRoot) === path.resolve(newPayloadRoot)) {
+            continue
+          }
+
+          if (isStableBundledStamp(readPayloadInstallStamp(candidateRoot))) {
+            rewritten = rewriteSystemdBundlePayloadPaths(rewritten, newPayloadRoot, candidateRoot)
+          }
+        }
+      }
 
       if (rewritten !== text) {
         await fs.promises.writeFile(unitPath, rewritten, 'utf8')
@@ -676,18 +704,44 @@ export interface SecondaryBundleHandoffDeps {
 }
 
 /**
- * Verify that a resolved payload is durable for permanent CLI links, gateway units, and upgrades:
- * when a Linux AppImage FUSE copy plan applies, reject any payload that fell back to the FUSE mount.
+ * True when a Linux payload sits inside an ephemeral AppImage FUSE mount (`/tmp/.mount_*`)
+ * or `--appimage-extract-and-run` directory (`appimage_extracted_*`) that vanishes on exit.
  */
-export function isDurablePayloadForPlan(payloadRoot: string, plan: PayloadCopyPlan | null): boolean {
-  if (!plan) {
+export function isEphemeralLinuxPayloadPath(payloadRoot: string, tmpDir: string = os.tmpdir()): boolean {
+  const normalized = path.posix.resolve(payloadRoot.replace(/\\/g, '/'))
+
+  if (/\/(?:appimage_extracted_|\.(?:mount)_)/.test(normalized)) {
     return true
   }
 
-  const resolvedPayload = path.resolve(payloadRoot)
-  const resolvedStore = path.resolve(plan.root)
+  const resolvedTmp = path.posix.resolve(tmpDir.replace(/\\/g, '/'))
 
-  return resolvedPayload.startsWith(`${resolvedStore}${path.sep}`)
+  return normalized.startsWith(`${resolvedTmp}/`) && /appimage|\.mount_/i.test(normalized.slice(resolvedTmp.length))
+}
+
+/**
+ * Verify that a resolved payload is durable for permanent CLI links, gateway units, and upgrades:
+ * - When a Linux AppImage FUSE copy plan applies, reject any payload that fell back outside `plan.root`.
+ * - On Linux without a FUSE plan (e.g. `--appimage-extract-and-run`), reject ephemeral extract dirs.
+ */
+export function isDurablePayloadForPlan(
+  payloadRoot: string,
+  plan: PayloadCopyPlan | null,
+  platform: NodeJS.Platform = process.platform,
+  tmpDir: string = os.tmpdir()
+): boolean {
+  if (plan) {
+    const resolvedPayload = path.resolve(payloadRoot)
+    const resolvedStore = path.resolve(plan.root)
+
+    return resolvedPayload.startsWith(`${resolvedStore}${path.sep}`)
+  }
+
+  if (platform === 'linux') {
+    return !isEphemeralLinuxPayloadPath(payloadRoot, tmpDir)
+  }
+
+  return true
 }
 
 async function prepareDurableBundledPayload(opts: {
@@ -700,7 +754,7 @@ async function prepareDurableBundledPayload(opts: {
   if (process.platform === 'linux' && opts.plan) {
     const payload = await (opts.resolveRunnable ?? runnableBundledPayload)(opts.log)
 
-    if (!payload || !isDurablePayloadForPlan(payload.root, opts.plan)) {
+    if (!payload || !isDurablePayloadForPlan(payload.root, opts.plan, 'linux')) {
       opts.log('[install] durable payload copy unavailable (fell back to temporary AppImage mount)')
 
       return null
@@ -709,7 +763,19 @@ async function prepareDurableBundledPayload(opts: {
     return payload
   }
 
-  return bundledPayload(opts.resourcesPath, opts.installStamp)
+  const payload = bundledPayload(opts.resourcesPath, opts.installStamp)
+
+  if (!payload) {
+    return null
+  }
+
+  if (!isDurablePayloadForPlan(payload.root, null, process.platform)) {
+    opts.log(`[install] refusing to register services/upgrade from ephemeral payload path: ${payload.root}`)
+
+    return null
+  }
+
+  return payload
 }
 
 function createMacGuardOptions(
@@ -780,11 +846,16 @@ function createLinuxGuardOptions(
     },
     refreshGatewayService: (payloadRoot, previousPayloadDir) =>
       refreshLinuxBundledGatewayService(payloadRoot, { homeDir, previousPayloadDir, log: deps.log }),
-    pruneStalePayloads: async () => {
-      if (plan) {
-        await collectStalePayloadCopies(
-          { plan, binDir: path.join(homeDir, '.local', 'bin'), log: deps.log },
-          false
+    pruneStalePayloads: async (_bundlesRoot, _currentBuildDir, supersededBuildKey) => {
+      if (plan && supersededBuildKey) {
+        await removeSupersededPayloadCopy(
+          {
+            plan,
+            binDir: path.join(homeDir, '.local', 'bin'),
+            serviceUnitDirs: gatewayUnitDirs(process.env, homeDir),
+            log: deps.log
+          },
+          supersededBuildKey
         )
       }
     },
@@ -972,8 +1043,17 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       bundleVersion: bundleStampVersion(deps.installStamp, deps.app.getVersion()),
       bundleCommit: deps.installStamp?.commit ?? null,
       bundleCommitDate: deps.installStamp?.commitDate ?? null,
-      canProvisionCliLinks: () =>
-        process.platform === 'win32' ? true : shouldProvisionBundledCliLinks(inspectPayload.root, deps.log),
+      canProvisionCliLinks: () => {
+        if (process.platform === 'win32') {
+          return true
+        }
+
+        if (process.platform === 'linux' && !linuxPlan && isEphemeralLinuxPayloadPath(inspectPayload.root)) {
+          return false
+        }
+
+        return shouldProvisionBundledCliLinks(inspectPayload.root, deps.log)
+      },
       inspectSource: async ({ hermesHome, runningAppPath: appPath, bundleVersion, bundleCommit, bundleCommitDate }) => {
         const args = buildBundleMigrationCliArgs('inspect', {
           runningAppPath: appPath,

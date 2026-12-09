@@ -4,10 +4,12 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { removeSupersededPayloadCopy } from './appimage-payload'
 import {
   buildBundleMigrationCliArgs,
   filterMacBundlePidsFromPsComm,
   isDurablePayloadForPlan,
+  isEphemeralLinuxPayloadPath,
   refreshLinuxBundledGatewayService,
   rewriteSystemdBundlePayloadPaths,
   shouldAttemptSecondaryBundleHandoff
@@ -149,13 +151,41 @@ describe('refreshLinuxBundledGatewayService', () => {
     fs.writeFileSync(otherUnit, `[Service]\nExecStart=${oldRoot}/bin/something\n`, 'utf8')
 
     const logs: string[] = []
-    await refreshLinuxBundledGatewayService(newRoot, { homeDir, env: {}, log: line => logs.push(line) })
+    await refreshLinuxBundledGatewayService(newRoot, {
+      homeDir,
+      env: {},
+      previousPayloadDir: oldRoot,
+      log: line => logs.push(line)
+    })
 
     const updated = fs.readFileSync(gatewayUnit, 'utf8')
     expect(updated).toContain(`ExecStart=${newRoot}/bin/hermes gateway run`)
     expect(updated).toContain(`HERMES_RUNTIME_DIR=${newRoot}/tools`)
     expect(fs.readFileSync(otherUnit, 'utf8')).toContain(oldRoot)
     expect(logs.some(line => line.includes('updated systemd unit hermes-gateway.service'))).toBe(true)
+  })
+
+  it('never rewrites a Canary gateway unit when upgrading Stable', async () => {
+    const homeDir = makeTempDir()
+    const unitDir = path.join(homeDir, '.config', 'systemd', 'user')
+    fs.mkdirSync(unitDir, { recursive: true })
+
+    const oldStable = path.join(homeDir, '.local', 'share', 'hermes', 'bundles', '0.24.0-stable', 'agent-payload')
+    const canaryRoot = path.join(homeDir, '.local', 'share', 'hermes', 'bundles', '0.25.0-canary', 'agent-payload')
+    const newStable = path.join(homeDir, '.local', 'share', 'hermes', 'bundles', '0.25.0-stable', 'agent-payload')
+
+    const canaryUnit = path.join(unitDir, 'hermes-gateway-canary.service')
+    fs.writeFileSync(canaryUnit, `[Service]\nExecStart=${canaryRoot}/bin/hermes gateway run\n`, 'utf8')
+
+    await refreshLinuxBundledGatewayService(newStable, {
+      homeDir,
+      env: {},
+      previousPayloadDir: oldStable,
+      log: () => undefined
+    })
+
+    expect(fs.readFileSync(canaryUnit, 'utf8')).toContain(canaryRoot)
+    expect(fs.readFileSync(canaryUnit, 'utf8')).not.toContain(newStable)
   })
 
   it('rewrites systemd bundle payload paths containing spaces without truncating the path prefix', () => {
@@ -207,9 +237,75 @@ describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
       key: '0.25.0-abc'
     }
 
-    expect(isDurablePayloadForPlan('/tmp/.mount_Hermes/resources/agent-payload', plan)).toBe(false)
-    expect(isDurablePayloadForPlan('/home/u/.local/share/hermes/bundles/0.25.0-abc/agent-payload', plan)).toBe(true)
-    expect(isDurablePayloadForPlan('/Applications/Hermes.app/Contents/Resources/agent-payload', null)).toBe(true)
+    expect(isDurablePayloadForPlan('/tmp/.mount_Hermes/resources/agent-payload', plan, 'linux')).toBe(false)
+    expect(
+      isDurablePayloadForPlan('/home/u/.local/share/hermes/bundles/0.25.0-abc/agent-payload', plan, 'linux')
+    ).toBe(true)
+    expect(isDurablePayloadForPlan('/Applications/Hermes.app/Contents/Resources/agent-payload', null, 'darwin')).toBe(
+      true
+    )
+
+    // --appimage-extract-and-run runs from ephemeral appimage_extracted_* with plan=null -> MUST be rejected!
+    expect(isEphemeralLinuxPayloadPath('/tmp/appimage_extracted_abcdef/resources/agent-payload', '/tmp')).toBe(true)
+    expect(isDurablePayloadForPlan('/tmp/appimage_extracted_abcdef/resources/agent-payload', null, 'linux', '/tmp')).toBe(
+      false
+    )
+    expect(isDurablePayloadForPlan('/opt/hermes/resources/agent-payload', null, 'linux', '/tmp')).toBe(true)
+  })
+
+  it('removeSupersededPayloadCopy removes only the superseded build and respects serviceUnitDirs', async () => {
+    const homeDir = makeTempDir()
+    const bundlesRoot = path.join(homeDir, 'bundles')
+    const oldStableDir = path.join(bundlesRoot, '0.24.0-stable')
+    const canaryDir = path.join(bundlesRoot, '0.25.0-canary')
+    const newStableDir = path.join(bundlesRoot, '0.25.0-stable')
+    fs.mkdirSync(path.join(oldStableDir, 'agent-payload'), { recursive: true })
+    fs.mkdirSync(path.join(canaryDir, 'agent-payload'), { recursive: true })
+    fs.mkdirSync(path.join(newStableDir, 'agent-payload'), { recursive: true })
+
+    const sysUnitDir = path.join(homeDir, 'system-units')
+    fs.mkdirSync(sysUnitDir, { recursive: true })
+    const unitFile = path.join(sysUnitDir, 'hermes-gateway.service')
+    fs.writeFileSync(unitFile, `[Service]\nExecStart=${oldStableDir}/agent-payload/bin/hermes\n`, 'utf8')
+
+    const plan = {
+      appimage: '/home/u/Apps/Hermes.AppImage',
+      source: '/tmp/.mount_Hermes/resources/agent-payload',
+      root: bundlesRoot,
+      key: '0.25.0-stable'
+    }
+
+    // Stopped system-level gateway unit referencing oldStableDir MUST protect it from removal!
+    const keptBecauseUnit = await removeSupersededPayloadCopy(
+      {
+        plan,
+        binDir: path.join(homeDir, '.local', 'bin'),
+        serviceUnitDirs: [sysUnitDir],
+        livePaths: async () => [],
+        log: () => undefined
+      },
+      '0.24.0-stable'
+    )
+    expect(keptBecauseUnit).toBe(false)
+    expect(fs.existsSync(oldStableDir)).toBe(true)
+    expect(fs.existsSync(canaryDir)).toBe(true)
+
+    // Once no unit references oldStableDir, ONLY oldStableDir is removed; Canary stays untouched!
+    fs.unlinkSync(unitFile)
+    const removedOld = await removeSupersededPayloadCopy(
+      {
+        plan,
+        binDir: path.join(homeDir, '.local', 'bin'),
+        serviceUnitDirs: [sysUnitDir],
+        livePaths: async () => [],
+        log: () => undefined
+      },
+      '0.24.0-stable'
+    )
+    expect(removedOld).toBe(true)
+    expect(fs.existsSync(oldStableDir)).toBe(false)
+    expect(fs.existsSync(canaryDir)).toBe(true)
+    expect(fs.existsSync(newStableDir)).toBe(true)
   })
 
   it('builds consistent inspect and migrate CLI flag lists', () => {

@@ -99,8 +99,8 @@ export interface LinuxAppImageGuardDeps {
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
   replaceAppImageFile?: (runningAppImage: string, previousAppImage: string) => { activeAppImage: string; replaced: boolean }
-  /** Clean up idle superseded payload copies (overrideable in tests). */
-  pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string) => Promise<void>
+  /** Clean up the idle superseded Stable payload copy (overrideable in tests). */
+  pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string, supersededBuildKey: string | null) => Promise<void>
   log: (message: string) => void
 }
 
@@ -248,17 +248,41 @@ export async function detectInstalledLinuxStableBundle(opts: {
     }
   }
 
-  // 2. Otherwise inspect the most recently used completed Stable build that isn't this exact build.
+  // 2. Otherwise inspect the most recently used completed Stable build whose AppImage still exists
+  //    (when a path was recorded). If the running build is already the most recently used build for
+  //    this AppImage path, return it so the caller classifies it as `already-active` instead of
+  //    falling through to an older retained build (e.g. one kept for a stopped system gateway
+  //    service), unless a strictly newer completed build with an existing AppImage is still present.
   for (const build of builds) {
     if (!build.version) {
       continue
     }
 
-    if (opts.runningBuildKey && build.key === opts.runningBuildKey) {
+    if (build.appImagePath && !fs.existsSync(build.appImagePath)) {
       continue
     }
 
-    if (sameResolvedFile(build.appImagePath, opts.runningAppImage)) {
+    if (opts.runningBuildKey && build.key === opts.runningBuildKey) {
+      if (sameResolvedFile(build.appImagePath, opts.runningAppImage)) {
+        const newerInstalled = builds.find(
+          other =>
+            other.key !== build.key &&
+            other.version !== null &&
+            other.appImagePath !== null &&
+            fs.existsSync(other.appImagePath) &&
+            compareBundleVersions(other.version, build.version!) === 1
+        )
+        const chosen = newerInstalled ?? build
+
+        return {
+          version: chosen.version!,
+          buildKey: chosen.key,
+          payloadDir: chosen.payloadDir,
+          appImagePath: chosen.appImagePath,
+          source: 'bundle-store'
+        }
+      }
+
       continue
     }
 
@@ -504,13 +528,7 @@ async function performLinuxUpgrade(
       : { action: 'continue', reason: 'user-declined', suppressCliProvision: true }
   }
 
-  const stopBlocked = await stopLinuxInstalledForUpgrade(deps, existing)
-
-  if (stopBlocked) {
-    return stopBlocked
-  }
-
-  // Verify/stage the new payload copy BEFORE removing or replacing the old AppImage file.
+  // Verify/stage the new durable payload copy BEFORE stopping the running app or mutating files.
   let prepared: { payloadRoot: string; buildDir: string } | null = null
 
   if (deps.prepareNewPayload) {
@@ -519,7 +537,7 @@ async function performLinuxUpgrade(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
 
-      deps.log(`[install] Linux AppImage payload copy failed before replacement: ${message}`)
+      deps.log(`[install] Linux AppImage payload copy failed before stopping installed app: ${message}`)
       prepared = null
     }
 
@@ -550,6 +568,12 @@ async function performLinuxUpgrade(
     }
   }
 
+  const stopBlocked = await stopLinuxInstalledForUpgrade(deps, existing)
+
+  if (stopBlocked) {
+    return stopBlocked
+  }
+
   const { activeAppImage, replacedInPlace } = await swapPreviousAppImage(
     deps,
     runningAppImage,
@@ -567,7 +591,7 @@ async function performLinuxUpgrade(
     await deps.refreshGatewayService?.(prepared.payloadRoot, existing.payloadDir)
 
     if (deps.pruneStalePayloads) {
-      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir)
+      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir, existing.buildKey)
     }
   }
 
@@ -624,10 +648,7 @@ export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Pr
       return { action: 'continue', reason: 'no-existing-bundle' }
     }
 
-    if (
-      (deps.runningBuildKey && existing.buildKey === deps.runningBuildKey) ||
-      sameResolvedFile(existing.appImagePath, runningAppImage)
-    ) {
+    if (deps.runningBuildKey && existing.buildKey === deps.runningBuildKey) {
       return { action: 'continue', reason: 'already-active' }
     }
 
@@ -646,6 +667,10 @@ export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Pr
     }
 
     if (cmp === 0) {
+      if (sameResolvedFile(existing.appImagePath, runningAppImage)) {
+        return { action: 'continue', reason: 'already-active' }
+      }
+
       return await handleLinuxSameVersion(deps, existing, runningVersion)
     }
 

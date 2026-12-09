@@ -469,6 +469,52 @@ export async function collectStalePayloadCopies(
   return doomed
 }
 
+/**
+ * Remove ONE specific superseded payload build directory (never touching unrelated channel builds)
+ * only after confirming no live process and no user/system systemd gateway unit uses it.
+ */
+export async function removeSupersededPayloadCopy(
+  host: Omit<PayloadCopyHost, 'progress' | 'freeBytes' | 'pid'>,
+  supersededKey: string
+): Promise<boolean> {
+  if (!supersededKey || supersededKey === host.plan.key || supersededKey.includes('/') || supersededKey.includes('..')) {
+    return false
+  }
+
+  const dir: string = path.join(host.plan.root, supersededKey)
+
+  let real: string
+
+  try {
+    real = await fs.promises.realpath(dir)
+  } catch {
+    return false
+  }
+
+  const held: string[] = await (host.livePaths ?? procHeldPaths)()
+
+  if (held.some(used => used.startsWith(`${real}${path.sep}`))) {
+    host.log(`[payload] keeping ${dir}: a running process uses it`)
+
+    return false
+  }
+
+  const units: string[] = await gatewayUnits(host.serviceUnitDirs ?? [])
+  const spellings: string[] = [dir, real].flatMap(at => [`${at}${path.sep}`, systemdQuoted(`${at}${path.sep}`)])
+
+  if (units.some(unit => spellings.some(spelling => unit.includes(spelling)))) {
+    host.log(`[payload] keeping ${dir}: a gateway service unit runs from it`)
+
+    return false
+  }
+
+  removeBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir)
+  await fs.promises.rm(dir, { recursive: true, force: true })
+  host.log(`[payload] removed superseded payload copy ${dir}`)
+
+  return true
+}
+
 async function copyBuild(host: PayloadCopyHost, build: string, partial: string): Promise<void> {
   const { root, key, source } = host.plan
   const freeBytes = host.freeBytes ?? statfsFree

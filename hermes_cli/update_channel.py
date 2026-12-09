@@ -51,8 +51,9 @@ CHANNEL_CANARY = "canary"
 _DESKTOP_CANARY_DOWNLOADS_URL = "https://hermes-assets.nousresearch.com/releases/canary/index.html"
 _DESKTOP_STORE_CANARY_DOCS_URL = "https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds"
 _DESKTOP_STABLE_DOWNLOADS_URL = "https://hermesagent.com/"
-_DESKTOP_PACKAGE_MECHANISMS = frozenset(("electron-updater", "app-installer", "microsoft-store"))
-_DESKTOP_PACKAGE_PAYLOADS = frozenset(("bundled", "light"))
+# Tuples (not sets) so malformed non-hashable JSON stamp fields return False instead of TypeError.
+_DESKTOP_PACKAGE_MECHANISMS = ("electron-updater", "app-installer", "microsoft-store")
+_DESKTOP_PACKAGE_PAYLOADS = ("bundled", "light")
 _STEWARD_DESKTOP = "desktop-app"
 
 
@@ -269,7 +270,7 @@ def _is_packaged_desktop(stamp: dict) -> bool:
     if stamp.get("payload") not in _DESKTOP_PACKAGE_PAYLOADS:
         return False
     distribution = stamp.get("distribution")
-    return not isinstance(distribution, str) or not distribution or distribution == _STEWARD_DESKTOP
+    return distribution is None or distribution == "" or distribution == _STEWARD_DESKTOP
 
 
 def _packaged_channel_from_stamp(stamp: dict) -> str | None:
@@ -417,7 +418,12 @@ def set_install_channel(
 
     stamp = _read_stamp(root)
     if _package_channel(stamp) or stamp.get("updateMechanism") == "external":
-        distribution = stamp.get("distribution") or "an external steward"
+        raw_distribution = stamp.get("distribution")
+        distribution = (
+            raw_distribution
+            if isinstance(raw_distribution, str) and raw_distribution
+            else "an external steward"
+        )
         message = f"channels don't apply here; updates are owned by {distribution}"
         hint = _packaged_channel_refusal_hint(stamp)
         raise ValueError(f"{message}\n{hint}" if hint else message)

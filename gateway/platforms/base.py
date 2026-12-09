@@ -23,7 +23,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
-from gateway.run_plugin_rewire import factory_owner_module
+from gateway.run_plugin_rewire import wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
@@ -2156,17 +2156,17 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         release_scoped_lock(self._platform_lock_scope, identity)
         self._platform_lock_identity = None
 
-    # Plugin handler factories wired on the live native client: ``(plugin, qualname) -> weakref(module)``
-    # (``None`` when no module exists), reset on native rebuild; a re-imported directory plugin gets a
-    # fresh module instance and re-wires (#166360). ``None`` = ``connect()`` has not wired yet.
+    # Plugin handler factories wired on the live native client: ``(plugin, qualname) -> (weakref(module), cleanup)``,
+    # reset on native rebuild; a re-imported directory plugin retires its prior native handlers and re-wires (#166360).
+    # ``None`` = ``connect()`` has not wired yet.
     _plugin_handler_native: Any = None
     _plugin_handlers_wired: Optional[dict] = None
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """Invoke plugin-registered native handler factories (``ctx.register_platform_handler``)
         with ``(native, adapter)`` at ``connect()`` and on :meth:`rewire_plugin_handlers`.
-        Keyed by ``(plugin, qualname)`` plus the owning module instance so repeated re-wires stay
-        idempotent while a re-imported directory plugin receives ``native`` again (#166360)."""
+        Keyed by ``(plugin, qualname)`` plus owning module so repeated re-wires stay idempotent
+        while a re-imported directory plugin retires prior native handlers and re-wires (#166360)."""
         try:
             from hermes_cli.plugins import get_plugin_manager
             manager = get_plugin_manager()
@@ -2176,20 +2176,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return
         if self._plugin_handler_native is not native or self._plugin_handlers_wired is None:
             self._plugin_handler_native, self._plugin_handlers_wired = native, {}
-        for factory, plugin_name in factories:
-            key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-            mod = factory_owner_module(factory, manager, plugin_name)
-            if key in self._plugin_handlers_wired:
-                prev = self._plugin_handlers_wired[key]
-                if mod is None or (prev is not None and prev() is mod):
-                    continue
-            try:
-                factory(native, self)
-                logger.info("[%s] Wired native handlers from plugin '%s'", self.name, plugin_name)
-            except Exception as exc:
-                logger.error("[%s] Plugin '%s' handler factory raised: %s", self.name, plugin_name,
-                             exc, exc_info=True)
-            self._plugin_handlers_wired[key] = weakref.ref(mod) if mod is not None else None
+        wire_platform_handlers(self, native, manager, factories)
 
     def rewire_plugin_handlers(self) -> None:
         """Register handlers of plugins loaded AFTER ``connect()`` wired the first batch (#87770);

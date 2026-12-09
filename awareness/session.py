@@ -71,14 +71,21 @@ def session_tip(store: Any) -> str:
 
 
 def ensure_session(store: Any) -> str:
-    """The awareness session's live tip, creating the root row on first use."""
+    """The awareness session's live tip, creating the root row on first use. The lineage is a hidden
+    row, Bot Mode's own working-thread kind: its words reach the user in the Inbox, a Bot Chat or a
+    home channel, so no chat list shows it (every listing leaves hidden rows out, and Desktop parks a
+    hidden row it resolves off the sidebar, so opening or continuing it keeps it there too). A row
+    from before this, or a continuation that did not inherit it, is hidden here each tick."""
     from persistence.conversation.sessions import NewSession
     from persistence.core.identity import SessionId
 
     if store.sessions.get(AWARENESS_SESSION_ID) is None:
         store.sessions.create(NewSession(session_id=SessionId(AWARENESS_SESSION_ID), source=SOURCE))
         store.sessions.set_title(AWARENESS_SESSION_ID, AWARENESS_TITLE)
-    return session_tip(store)
+    tip = session_tip(store)
+    if not all(getattr(store.sessions.get(row_id), "hidden", True) for row_id in store.lineage.lineage(tip) or [tip]):
+        store.sessions.set_hidden(tip, True)
+    return tip
 
 
 def aux_cost(store: Any, session_id: str) -> float:
@@ -173,14 +180,14 @@ def resolve_target(store: Any) -> Target:
 def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[list[str]],
                     disabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]]]:
     """``(enabled, disabled)`` for an agent about to run ``session_id``: ``WAKE_TOOLSETS`` when it is
-    the awareness session (its root, or any continuation, which carries its source), else as given.
+    the awareness session, i.e. its lineage's root is ``awareness`` (the root itself or any
+    continuation), else as given. Keyed on the lineage, never the row's ``source``: a client that binds
+    the row when the user opens it relabels it (the Desktop local-session bind writes ``desktop``).
     The one seam every surface's agent construction passes (agent.agent_init), so opening the
     Awareness item from the Inbox, the TUI or ``hermes -r`` never gets a full-tool turn over it."""
     if not session_id or store is None:
         return enabled, disabled
-    if session_id == AWARENESS_SESSION_ID:
-        return list(WAKE_TOOLSETS), None
-    row = store.sessions.get(session_id)
-    if row is not None and row.source == SOURCE:
+    lineage = store.lineage.lineage(session_id) or [session_id]
+    if lineage[0] == AWARENESS_SESSION_ID:
         return list(WAKE_TOOLSETS), None
     return enabled, disabled

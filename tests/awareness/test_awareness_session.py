@@ -64,20 +64,46 @@ def test_the_filed_awareness_session_is_in_the_inbox_not_in_the_sessions_list(st
     sessions_cmd._cmd_list(Namespace(limit=20, source=None, workspace=None), persistence=store)
     listed = capsys.readouterr().out
     assert "chat-1" in listed and AWARENESS_SESSION_ID not in listed
-    sessions_cmd._cmd_list(Namespace(limit=20, source="awareness", workspace=None), persistence=store)
-    assert AWARENESS_SESSION_ID in capsys.readouterr().out  # asked for by its source, it is there
 
 
-@pytest.mark.parametrize("session", ["root", "continuation"])
+@pytest.mark.parametrize("label", ["awareness", "desktop"])
+def test_the_awareness_session_is_in_no_chat_list_even_when_it_speaks_elsewhere(store, label):
+    """A profile that hears its wakes in a Bot Chat or a home channel never files the session to the
+    Inbox; it is still out of every chat list, before and after a client relabelled the row and
+    compression continued it, and on an install whose rows predate this."""
+    from persistence.conversation.sessions import (
+        END_REASON_COMPRESSION, NewSession, SessionQuery, SessionWindow)
+    from persistence.core.identity import SessionId
+
+    def listed():
+        return [str(e.session.session_id) for e in store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=50))]
+
+    store.sessions.create(NewSession(session_id=SessionId("chat-1"), source="cli"))
+    assert listed() == ["chat-1"]
+
+    store.sessions.set_hidden(AWARENESS_SESSION_ID, False)  # a row from before this
+    store.sessions.end(AWARENESS_SESSION_ID, END_REASON_COMPRESSION)
+    store.sessions.create(NewSession(session_id=SessionId("awareness-2"), source=label,
+                                     parent_session_id=SessionId(AWARENESS_SESSION_ID)))
+    assert ensure_session(store) == "awareness-2"
+    assert listed() == ["chat-1"]
+    assert store.sessions.get("awareness-2").hidden
+
+
+@pytest.mark.parametrize("session", ["root", "continuation", "relabelled continuation"])
 def test_resuming_the_awareness_session_from_any_surface_gets_only_the_wake_tools(store, session):
-    from persistence.conversation.sessions import NewSession
+    """Keyed on the lineage's root, not the row's source: opening the item in Desktop binds the row and
+    relabels it ``desktop``, and a compression of it then continues with that label."""
+    from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
     from persistence.core.identity import SessionId
     from run_agent import AIAgent
 
     session_id = AWARENESS_SESSION_ID
-    if session == "continuation":
+    if session != "root":
         session_id = "awareness-child-1"
-        store.sessions.create(NewSession(session_id=SessionId(session_id), source="awareness",
+        store.sessions.end(AWARENESS_SESSION_ID, END_REASON_COMPRESSION)
+        store.sessions.create(NewSession(session_id=SessionId(session_id),
+                                         source="awareness" if session == "continuation" else "desktop",
                                          parent_session_id=SessionId(AWARENESS_SESSION_ID)))
     agent = AIAgent(model="test/model", api_key="k", base_url="http://127.0.0.1:9/v1", platform="tui",
                     enabled_toolsets=["terminal", "file", "web", "session_search"], quiet_mode=True,

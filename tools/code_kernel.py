@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
+from hermes_cli.plugins_code_paths import resolve_code_paths
 from tools.code_execution_rpc import dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
@@ -1057,7 +1058,10 @@ def execute_in_session_kernel(
 ) -> str:
     """Run one cell in the (owner, mode, python, cwd, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
-    key = (_resolve_owner(task_id) or "", mode, child_python, child_cwd, tuple(sorted(sandbox_tools)))
+    key = (
+        _resolve_owner(task_id) or "", mode, child_python, child_cwd,
+        tuple(sorted(sandbox_tools)), resolve_code_paths(),
+    )
     exec_start = time.monotonic()
     from agent.delegation_context import is_delegated_child_context
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())

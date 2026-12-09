@@ -2169,6 +2169,22 @@ def register(ctx):
 - A resolver that raises is logged and contributes nothing; the command still runs. Keep it fast and local: it runs on every spawn.
 - Values apply on the local terminal backend only. Remote backends (Docker, SSH, Modal and other sandboxes) do not receive them.
 
+### Expose a Python package to `execute_code` cells
+
+A plugin that ships helper modules for `execute_code` cells can make a directory inside its own install directory importable without a separate `pip install`:
+
+```python
+from pathlib import Path
+
+def register(ctx):
+    ctx.register_code_path(Path(__file__).parent / "lib")  # or relative: "lib"
+```
+
+- While the plugin is enabled, Hermes appends the resolved directory to the `execute_code` child `PYTHONPATH` after the Hermes entries (`hermes_tools.py` staging dir, Hermes root) and any inherited `PYTHONPATH`, so plugin packages can never shadow `hermes_tools` or core modules.
+- Paths must be existing directories inside the plugin's own install directory (symlinks are resolved before checking containment). Paths outside the plugin directory, missing paths, and non-directories are refused.
+- Paths are profile-scoped and tied to the plugin's lifecycle: disabling or unloading the plugin removes its paths immediately, and another profile served by the same gateway never sees them.
+- Applies on the local terminal backend only. Remote backends (Docker, SSH, Modal and other sandboxes) do not have access to the host plugin directory.
+
 ### Register CLI commands
 
 Plugins can add their own `hermes <plugin>` subcommand tree:

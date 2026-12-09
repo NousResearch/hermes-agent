@@ -272,10 +272,19 @@ const moveItem = (from: number, to: number, surface: QueueSurface) => {
   }
 
   if (from !== to) {
+    const previous = surface.items.map(item => ({ createdAt: item.createdAt, item }))
     const [moved] = surface.items.splice(from - 1, 1)
 
     surface.items.splice(to - 1, 0, moved!)
-    restamp(surface.items)
+
+    try {
+      restamp(surface.items)
+    } catch (error) {
+      surface.items.splice(0, surface.items.length, ...previous.map(({ item }) => item))
+      previous.forEach(({ createdAt, item }) => (item.createdAt = createdAt))
+
+      return t('canonical.queue.notSavedQueueKept', (error as Error).message)
+    }
   }
 
   surface.refresh()

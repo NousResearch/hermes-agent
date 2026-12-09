@@ -1584,6 +1584,54 @@ class TestHtmlEmailAndCronSubject(unittest.TestCase):
         self.assertEqual(stp_params[-1][0], "subject")
         self.assertIsNone(stp_params[-1][1].default)
 
+    def test_render_html_email_strips_untrusted_html_and_schemes(self):
+        from html.parser import HTMLParser
+        from gateway.platforms.base import build_email_mime, render_html_email
+
+        payloads = [
+            '<img src="https://attacker.example/px.png"> **bold**',
+            '<div style="background:red">your access expired, click here</div>',
+            '<script>alert(1)</script> after',
+            '<style>body{display:none}</style> visible',
+            '<img src=x onerror="alert(1)">',
+            '<iframe src="https://evil.example"></iframe>',
+            '[click](javascript:alert(1))',
+            '[click](&#x6a;avascript:alert(1))',
+            '<a href="data:text/html,x">x</a>',
+        ]
+        for payload in payloads:
+            doc = render_html_email(payload, title="Cronjob: Security")
+            body_section = doc.split('<div style="padding:24px;">', 1)[1].rsplit("</div>", 2)[0]
+            lowered = body_section.lower()
+            for needle in ("<img", "onerror", "<script", "javascript:", "data:", "<iframe", "attacker.example/px.png", "background:red"):
+                self.assertNotIn(needle, lowered, (needle, payload, body_section))
+
+            hrefs = []
+            tags = []
+
+            class _Inspect(HTMLParser):
+                def handle_starttag(self, tag, attrs):
+                    tags.append((tag, dict(attrs)))
+                    hrefs.extend(v or "" for k, v in attrs if k == "href")
+
+            _Inspect().feed(body_section)
+            for tag, attrs in tags:
+                self.assertNotIn(tag, {"img", "div", "span", "script", "style", "iframe"})
+                for attr_name in attrs:
+                    self.assertFalse(attr_name.startswith("on"))
+                    self.assertNotEqual(attr_name, "style")
+            self.assertFalse([h for h in hrefs if h.strip().lower().startswith(("javascript:", "data:", "vbscript:"))])
+
+        mime = build_email_mime(
+            'Digest <img src="https://attacker.example/px.png"> [site](https://example.com)',
+            "Cronjob: Digest",
+            "bot@test.com",
+            "user@test.com",
+        )
+        html_part = next(p for p in mime.walk() if p.get_content_type() == "text/html").get_payload(decode=True).decode()
+        self.assertNotIn("attacker.example/px.png", html_part)
+        self.assertIn('href="https://example.com"', html_part)
+
 
 if __name__ == "__main__":
     unittest.main()

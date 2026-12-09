@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import html
+from html.parser import HTMLParser
 import inspect
 import ipaddress
 import logging
@@ -37,19 +38,116 @@ from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy as _sh
 logger = logging.getLogger(__name__)
 
 
+def _pre_sanitize_email_markdown(text: str) -> str:
+    """Strip unsafe raw HTML constructs before Markdown conversion."""
+    result = re.sub(r"(?is)<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", "", text or "")
+    result = re.sub(r"""(?is)\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", "", result)
+    return re.sub(
+        r"""(?is)\s+(href|src)\s*=\s*("[^"]*(?:javascript|data|vbscript):[^"]*"|'[^']*(?:javascript|data|vbscript):[^']*'|[^\s>]*(?:javascript|data|vbscript):[^\s>]*)""",
+        "",
+        result,
+    )
+
+
+class _EmailHtmlSanitizer(HTMLParser):
+    """Allowlist HTML sanitizer for outbound email bodies."""
+
+    _ALLOWED_TAGS = {
+        "a", "b", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6",
+        "hr", "i", "li", "ol", "p", "pre", "s", "strike", "strong", "table", "tbody", "td", "th",
+        "thead", "tr", "ul",
+    }
+    _VOID_TAGS = {"br", "hr"}
+    _SKIP_TAGS = {"script", "style"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self._parts: list[str] = []
+        self._skip_depth = 0
+
+    @staticmethod
+    def _safe_url(value: str) -> str:
+        decoded = html.unescape(value or "")
+        stripped = re.sub(r"[\x00-\x1f\x7f]+", "", decoded).strip()
+        match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", stripped)
+        scheme = match.group(1).lower() if match else ""
+        if scheme and scheme not in {"http", "https", "mailto"}:
+            return ""
+        return stripped
+
+    def _safe_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
+        safe: list[str] = []
+        for key, value in attrs:
+            attr = str(key or "").lower()
+            raw_value = "" if value is None else str(value)
+            if tag == "a" and attr == "href":
+                href = self._safe_url(raw_value)
+                if href:
+                    safe.append(f' href="{html.escape(href, quote=True)}"')
+            elif tag == "code" and attr == "class" and re.fullmatch(r"language-[A-Za-z0-9_+.-]{1,64}", raw_value):
+                safe.append(f' class="{html.escape(raw_value, quote=True)}"')
+        return "".join(safe)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in self._SKIP_TAGS:
+            self._skip_depth += 1
+        elif not self._skip_depth and tag in self._ALLOWED_TAGS:
+            self._parts.append(f"<{tag}>" if tag in self._VOID_TAGS else f"<{tag}{self._safe_attrs(tag, attrs)}>")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in self._SKIP_TAGS and self._skip_depth:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth or tag not in self._ALLOWED_TAGS or tag in self._VOID_TAGS:
+            return
+        self._parts.append(f"</{tag}>")
+
+    def _emit(self, text: str) -> None:
+        if not self._skip_depth:
+            self._parts.append(text)
+
+    def handle_data(self, data: str) -> None:
+        self._emit(html.escape(data))
+
+    def handle_entityref(self, name: str) -> None:
+        self._emit(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self._emit(f"&#{name};")
+
+    def get_html(self) -> str:
+        return "".join(self._parts)
+
+
+def _sanitize_email_html(raw_html: str) -> str:
+    """Allowlist-sanitize converted HTML for email bodies."""
+    sanitizer = _EmailHtmlSanitizer()
+    try:
+        sanitizer.feed(raw_html or "")
+        sanitizer.close()
+        return sanitizer.get_html()
+    except Exception:
+        return html.escape(raw_html or "")
+
+
 def render_html_email(body: str, title: str = "Hermes Agent") -> str:
     """Render markdown or plain text into a self-contained ~720px HTML email document."""
     safe_title = html.escape(str(title or "Hermes Agent"))
-    text = body or ""
+    raw_text = body or ""
+    text = _pre_sanitize_email_markdown(raw_text)
     try:
         import markdown as _markdown
-        body_html = _markdown.markdown(
-            text, extensions=["tables", "fenced_code", "nl2br", "sane_lists"]
-        )
+        md = _markdown.Markdown(extensions=["tables", "fenced_code", "nl2br", "sane_lists"])
+        if "html_block" in md.preprocessors:
+            md.preprocessors.deregister("html_block")
+        body_html = _sanitize_email_html(md.convert(text))
+        md.reset()
     except ImportError:
         body_html = (
             '<pre style="white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,'
-            f'Menlo,Consolas,monospace;margin:0;">{html.escape(text)}</pre>'
+            f'Menlo,Consolas,monospace;margin:0;">{html.escape(raw_text)}</pre>'
         )
     return f"""<!DOCTYPE html>
 <html lang="en">

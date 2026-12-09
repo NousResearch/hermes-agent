@@ -2129,6 +2129,7 @@ export interface ClientCapabilitiesResult {
   declines_not_shown?: boolean
   canonical_clarify_batch?: boolean
   client_activity?: boolean
+  client_activity_connection?: boolean
   project_sessions_paging?: boolean
   device_bridge?: boolean
 }

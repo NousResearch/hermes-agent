@@ -32,39 +32,43 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-ZH = "website/i18n/zh-Hans/docusaurus-plugin-content-docs/current"
+# The docs moved out of the Docusaurus site into the fumadocs app while this branch was open:
+# website/docs/** -> apps/docs/content/en/**, website/i18n/zh-Hans/.../current/** ->
+# apps/docs/content/zh-Hans/**, and the quickstart/configuration pages became .mdx.
+EN = "apps/docs/content/en"
+ZH = "apps/docs/content/zh-Hans"
 LABEL = "Qwen Plus/Pro"
 
 # rel path -> (strings that must appear, strings that must never appear)
 DOC_SURFACES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "website/docs/integrations/providers.md": (
+    f"{EN}/integrations/providers.md": (
         (f"### {LABEL} (Qwen CLI login)", f"| **{LABEL}** |", "qwen-pro",
          "HERMES_QWEN_SUBSCRIPTION_BASE_URL", "aliases `qwen-plus`"),
         ("Qwen Plus (Qwen CLI login)",),
     ),
-    "website/docs/getting-started/quickstart.md": ((f"| **{LABEL}** |", "qwen-pro"), ()),
-    "website/docs/user-guide/features/fallback-providers.md": (
+    f"{EN}/getting-started/quickstart.mdx": ((f"| **{LABEL}** |", "qwen-pro"), ()),
+    f"{EN}/user-guide/features/fallback-providers.md": (
         (f"| {LABEL} subscription |", "qwen-pro"), ()),
-    "website/docs/reference/cli-commands.md": (("qwen-subscription", "qwen-pro"), ()),
-    "website/docs/reference/environment-variables.md": (
+    f"{EN}/reference/cli-commands.md": (("qwen-subscription", "qwen-pro"), ()),
+    f"{EN}/reference/environment-variables.md": (
         ("HERMES_QWEN_SUBSCRIPTION_BASE_URL", LABEL), ()),
-    "website/docs/developer-guide/provider-runtime.md": (("Qwen Plus/Pro (`qwen-subscription`)",), ()),
-    "website/docs/developer-guide/model-provider-plugin.md": (
+    f"{EN}/developer-guide/provider-runtime.md": (("Qwen Plus/Pro (`qwen-subscription`)",), ()),
+    f"{EN}/developer-guide/model-provider-plugin.md": (
         ("plugins/model-providers/qwen-subscription/",), ()),
     f"{ZH}/integrations/providers.md": (
         (f"### {LABEL}（Qwen CLI 登录）", "`qwen-subscription`", "qwen-pro",
          "HERMES_QWEN_SUBSCRIPTION_BASE_URL"),
         ("暂不支持",),
     ),
-    f"{ZH}/getting-started/quickstart.md": ((f"| **{LABEL}** |",), ()),
+    f"{ZH}/getting-started/quickstart.mdx": ((f"| **{LABEL}** |",), ()),
     f"{ZH}/user-guide/features/fallback-providers.md": ((f"| {LABEL} 订阅 |",), ()),
     f"{ZH}/reference/cli-commands.md": (("qwen-subscription",), ()),
     f"{ZH}/reference/environment-variables.md": (("HERMES_QWEN_SUBSCRIPTION_BASE_URL",), ()),
     f"{ZH}/developer-guide/model-provider-plugin.md": (
         ("plugins/model-providers/qwen-subscription/",), ()),
     f"{ZH}/developer-guide/provider-runtime.md": ((f"- {LABEL}（`qwen-subscription`）",), ()),
-    f"{ZH}/user-guide/configuration.md": (("`qwen-subscription`",), ()),
-    "website/docs/user-guide/configuration.md": (("`qwen-subscription`",), ()),
+    f"{ZH}/user-guide/configuration.mdx": (("`qwen-subscription`",), ()),
+    f"{EN}/user-guide/configuration.mdx": (("`qwen-subscription`",), ()),
 }
 
 # rel path -> strings that must appear. These are the shipped-source copies of the name a user
@@ -129,19 +133,26 @@ def _github_slug(text: str) -> str:
 
 
 def _heading_ids(markdown: str) -> set[str]:
-    """Every anchor a heading in this document answers to: the explicit `{#id}` Docusaurus
-    honours (the zh mirror's convention for translated headings), or the generated slug, with
-    github-slugger's `-1`/`-2` suffixes for repeats."""
+    """Every anchor a heading in this document answers to, by the rule the docs app implements.
+
+    fumadocs' `remarkHeading` (fumadocs-core 16.17.2, `headingIdRegex = /\s*\[#(?<slug>[^]+?)]\s*$/`)
+    takes a trailing `[#id]` on the heading text as a custom anchor, verbatim, and strips it from
+    the rendered title; every other heading is slugged from its text with github-slugger, whose
+    `-1`/`-2` suffixes this mirrors. A custom id is fed to the slugger too, so a later heading
+    cannot reuse it — modelled here by counting it in `seen`.
+    """
     ids: set[str] = set()
     seen: dict[str, int] = {}
     for line in markdown.splitlines():
         if not re.match(r"^#{1,6}\s", line):
             continue
         text = re.sub(r"^#+\s*", "", line).strip()
-        explicit = re.search(r"\{#([^}]+)\}\s*$", text)
+        explicit = re.search(r"\[#([^\]]+)\]\s*$", text)
         if explicit:
-            ids.add(explicit.group(1).strip())
-            text = re.sub(r"\s*\{#[^}]+\}\s*$", "", text)
+            custom = explicit.group(1).strip()
+            ids.add(custom)
+            seen[custom] = seen.get(custom, 0) + 1
+            continue
         slug = _github_slug(text)
         nth = seen.get(slug, 0)
         seen[slug] = nth + 1
@@ -154,13 +165,15 @@ def test_every_intra_page_anchor_in_a_pinned_doc_resolves(rel: str) -> None:
     """A doc link that goes nowhere is a defect the reader finds, not CI.
 
     The zh mirror's Qwen row links to `#qwen-plusproqwen-cli-登录`, and nothing checked that a
-    heading still slugs to that: retyping the anchor (`#qwen-plus-pro-qwen-cli-登录`) left all
-    49 naming pins green. This resolves every intra-page `](#anchor)` in the pinned docs against
-    the headings of the same file — fenced code excluded, since a `#` there is a comment. Writing
-    it surfaced three pre-existing dead links in the zh mirror (`#other-compatible-providers`,
-    `#full-auxiliary-config-reference`, `#context-compression`): the translated headings exist,
-    the English anchors did not, so each heading now carries the explicit `{#id}` the mirror
-    already uses elsewhere (e.g. `WSL2 网络（Windows 用户） {#wsl2-networking-windows-users}`).
+    heading still slugs to that: retyping the anchor (`#qwen-plus-pro-qwen-cli-登录`) left every
+    other naming pin green. This resolves every intra-page `](#anchor)` in the pinned docs against
+    the headings of the same file — fenced code excluded, since a `#` there is a comment, and
+    `apps/docs/scripts/check-source-links.mjs` returns a bare `#fragment` href untouched, so
+    nothing else in the pipeline catches a dead one. Writing it surfaced three pre-existing dead
+    links in the zh mirror (`#other-compatible-providers`, `#full-auxiliary-config-reference`,
+    `#context-compression`): the translated headings exist, the English anchors did not, so each
+    heading now carries the explicit `[#id]` the docs tree already uses everywhere (e.g.
+    `### WSL2 网络（Windows 用户） [#wsl2-networking-windows-users]` in the same file).
     """
     text = (REPO / rel).read_text(encoding="utf-8")
     body = re.sub(r"```.*?```", "", text, flags=re.DOTALL)

@@ -84,9 +84,9 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`GitNexus proxy listening on http://localhost:${PORT}`);
-  console.log(`  Web UI: http://localhost:${PORT}/`);
-  console.log(`  API:    http://localhost:${PORT}/api/repos`);
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`GitNexus proxy listening on http://127.0.0.1:${PORT}`);
+  console.log(`  Web UI: http://127.0.0.1:${PORT}/`);
+  console.log(`  API:    http://127.0.0.1:${PORT}/api/repos`);
   console.log(`  Backend: http://127.0.0.1:${API_PORT}`);
 });

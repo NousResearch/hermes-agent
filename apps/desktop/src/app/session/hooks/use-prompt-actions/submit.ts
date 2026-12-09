@@ -25,6 +25,7 @@ import {
 import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
+import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
@@ -346,6 +347,12 @@ function isPreAdmissionRefusal(error: unknown): boolean {
   const { code, message } = error as { code?: unknown; message?: unknown }
 
   return code === 4094 || (code === 4000 && typeof message === 'string' && /submission_id/.test(message))
+}
+
+function noteAcceptedPromptSubmit(receiptSessionId: string): void {
+  noteDesktopChatSession(receiptSessionId)
+  const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
+  noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
 }
 
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
@@ -752,6 +759,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // The busy flag below lands before the turn's first event: name its
         // backend now, or the sidebar reads this turn as another gateway's.
         recordSessionSubmitScope(sid, destination.source)
+        noteDesktopChatSession(sid)
 
         if (targetStoredSessionId && targetStoredSessionId !== sid) {
           touchSessionActivity(targetStoredSessionId, activity)
@@ -1467,8 +1475,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
-          const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
-          noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
+          noteAcceptedPromptSubmit(receiptSessionId)
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {
             console.warn('[submit-drift-abort]', firstErr.reason, { phase: 'post-resume-retry' })

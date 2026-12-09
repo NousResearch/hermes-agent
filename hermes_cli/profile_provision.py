@@ -458,10 +458,11 @@ def _mirror_voice_sections(path: Path) -> bool:
     if not sections:
         return False
     with profile_config_scope(path), CONFIG_MUTATION_LOCK:
-        profile_raw = read_user_config_raw() or {}
+        profile_raw = read_user_config_raw()
         missing = {k: v for k, v in sections.items() if k not in profile_raw}
         if missing:
-            save_config({**profile_raw, **missing})
+            profile_raw.update(missing)
+            save_config(profile_raw)
     return bool(missing)
 
 
@@ -475,7 +476,7 @@ def inherit_launch_model(path: Path) -> bool:
     from tui_gateway.launch_profile_policy import profile_config_scope
     with CONFIG_MUTATION_LOCK:
         with profile_config_scope(path):
-            cfg = _normalize_root_model_keys(read_user_config_raw() or {})
+            cfg = _normalize_root_model_keys(read_user_config_raw())
         dst_model = cfg.get("model") or {}
         if dst_model.get("provider") and dst_model.get("default"):
             return False

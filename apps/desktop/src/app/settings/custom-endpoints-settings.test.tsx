@@ -15,6 +15,7 @@ const triggerHaptic = vi.fn()
 
 vi.mock('@/store/profile', () => ({
   $activeGatewayProfile: atom('default'),
+  $profileColors: atom({}),
   $profiles: atom([]),
   refreshProfiles: async () => {},
   normalizeProfileKey: (p: string | null) => p || 'default',

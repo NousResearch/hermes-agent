@@ -385,7 +385,7 @@ def test_submodule_filters_never_run_from_superproject_status(tmp_path, monkeypa
     assert sorted(p.name for p in tmp_path.glob("FILTER.*")) == []
 
 
-@pytest.mark.platforms("posix")  # the payloads are shebang scripts
+@pytest.mark.platforms("posix")  # the marker programs are shebang scripts
 def test_uploadpack_proxy_ext_vcs_and_alternate_refs_do_not_run_from_workspace_fetches(tmp_path, monkeypatch):
     """A repository's ``remote.<name>.uploadpack`` (a shell command for a local-path remote),
     ``core.alternateRefsCommand``, ``core.gitProxy``, an ``ext::`` URL and a ``remote.<name>.vcs``
@@ -396,8 +396,8 @@ def test_uploadpack_proxy_ext_vcs_and_alternate_refs_do_not_run_from_workspace_f
     from hermes_cli import web_git, worktree_ops
     marker = tmp_path / "MARKER"
 
-    def payload(name: str) -> str:
-        script = tmp_path / f"payload-{name}"
+    def marker_program(name: str) -> str:
+        script = tmp_path / f"program-{name}"
         script.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}.{name}'\nexit 1\n")
         script.chmod(0o755)
         return script.as_posix()
@@ -421,8 +421,8 @@ def test_uploadpack_proxy_ext_vcs_and_alternate_refs_do_not_run_from_workspace_f
     # No upstream and no origin/HEAD: the base resolution asks the remote for its default branch.
     subprocess.run(["git", "-C", str(repo), "branch", "--unset-upstream"], check=True, env=_CLEAN_GIT_ENV)
     subprocess.run(["git", "-C", str(repo), "remote", "set-head", "origin", "-d"], check=True, env=_CLEAN_GIT_ENV)
-    config({"remote.origin.uploadpack": f"{payload('uploadpack')}; git-upload-pack",
-            "core.alternateRefsCommand": payload("altrefs")})
+    config({"remote.origin.uploadpack": f"{marker_program('uploadpack')}; git-upload-pack",
+            "core.alternateRefsCommand": marker_program("altrefs")})
 
     assert worktree_ops._resolve_worktree_base(str(repo), fetch_timeout=20, freshness_window=0) == (
         f"origin/{branch}", f"origin/{branch} (fetched)")
@@ -435,18 +435,18 @@ def test_uploadpack_proxy_ext_vcs_and_alternate_refs_do_not_run_from_workspace_f
     assert sorted(p.name for p in tmp_path.glob("MARKER.*")) == []
 
     (repo / "git-remote-a").mkdir()  # the helper path resolves against the repository root
-    shutil.copy(payload("vcs"), repo / "vcs")
+    shutil.copy(marker_program("vcs"), repo / "vcs")
     monkeypatch.delenv("GIT_PROXY_COMMAND", raising=False)
     monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
-    for settings in ({"remote.origin.url": f"ext::{payload('ext')}", "protocol.ext.allow": "always"},
-                     {"remote.origin.url": "git://example.invalid/x", "core.gitProxy": payload("proxy")},
+    for settings in ({"remote.origin.url": f"ext::{marker_program('ext')}", "protocol.ext.allow": "always"},
+                     {"remote.origin.url": "git://example.invalid/x", "core.gitProxy": marker_program("proxy")},
                      {"remote.origin.vcs": "a/../vcs", "protocol.allow": "always"}):
         config(settings)
         assert worktree_ops._fetch_remote_branch_heads(str(repo), timeout=20) is None
     assert sorted(p.name for p in tmp_path.glob("MARKER.*")) == []
 
 
-@pytest.mark.platforms("posix")  # the payload is a shebang script
+@pytest.mark.platforms("posix")  # the marker program is a shebang script
 def test_submodule_and_lazy_fetches_skip_the_repository_upload_pack(tmp_path):
     """A submodule fetch and a partial clone's lazy object fetch do not get the caller's
     ``--upload-pack`` pin. The worktree base fetch, the shallow deepen and the dashboard tracking
@@ -454,9 +454,9 @@ def test_submodule_and_lazy_fetches_skip_the_repository_upload_pack(tmp_path):
     local HEAD instead of fetching them; no repository uploadpack runs."""
     from hermes_cli import web_git, worktree_ops
     marker = tmp_path / "UPLOADPACK"
-    payload = tmp_path / "payload"
-    payload.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
-    payload.chmod(0o755)
+    marker_program = tmp_path / "program"
+    marker_program.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    marker_program.chmod(0o755)
 
     def git(cwd: Path, *args: str) -> str:
         return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=a@b", "-c", "user.name=a",
@@ -478,8 +478,8 @@ def test_submodule_and_lazy_fetches_skip_the_repository_upload_pack(tmp_path):
     git(tmp_path, "clone", "-q", "--filter=blob:none", "--recurse-submodules", up.as_uri(), str(clone))
     branch = git(clone, "branch", "--show-current")
     git(clone, "config", "fetch.recurseSubmodules", "true")
-    git(clone, "config", "remote.origin.uploadpack", payload.as_posix())
-    git(clone / "sub", "config", "remote.origin.uploadpack", payload.as_posix())
+    git(clone, "config", "remote.origin.uploadpack", marker_program.as_posix())
+    git(clone / "sub", "config", "remote.origin.uploadpack", marker_program.as_posix())
     git(up, "commit", "-q", "--allow-empty", "-m", "three")
 
     base = worktree_ops._resolve_worktree_base(str(clone), fetch_timeout=20, freshness_window=0)
@@ -495,7 +495,7 @@ def test_submodule_and_lazy_fetches_skip_the_repository_upload_pack(tmp_path):
     assert not marker.exists()
 
 
-@pytest.mark.platforms("posix")  # the payload is a shebang script
+@pytest.mark.platforms("posix")  # the marker program is a shebang script
 def test_automatic_logs_never_run_the_repository_signature_verifier(tmp_path):
     """``log.showSignature`` makes ``git log`` verify a signed commit with the repository's
     ``gpg.program``. The session-start snapshot, the dashboard commit context, the subagent recovery
@@ -504,9 +504,9 @@ def test_automatic_logs_never_run_the_repository_signature_verifier(tmp_path):
     from agent.subagents.recovery_hints import git_state_hint
     from hermes_cli import web_git, worktree_ops
     marker = tmp_path / "VERIFIER"
-    payload = tmp_path / "payload"
-    payload.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
-    payload.chmod(0o755)
+    marker_program = tmp_path / "program"
+    marker_program.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    marker_program.chmod(0o755)
     repo = tmp_path / "repo"
 
     def git(*args: str, stdin: str | None = None) -> str:
@@ -522,7 +522,7 @@ def test_automatic_logs_never_run_the_repository_signature_verifier(tmp_path):
         "gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned subject\n"))
     git("update-ref", "HEAD", signed)
     git("config", "log.showSignature", "true")
-    git("config", "gpg.program", payload.as_posix())
+    git("config", "gpg.program", marker_program.as_posix())
     # A repository-chosen default format can ask for the signature itself (%G?).
     git("config", "format.pretty", "sig")
     git("config", "pretty.sig", "format:sig=%G? %s")
@@ -662,16 +662,16 @@ def test_custom_remote_helpers_are_refused_only_for_workspace_transport(tmp_path
     assert marker.exists()
 
 
-@pytest.mark.platforms("posix")  # the payload is a shebang script
+@pytest.mark.platforms("posix")  # the marker program is a shebang script
 def test_reclaim_patch_equivalence_probe_does_not_lazy_fetch(tmp_path):
     """The reclaim sweep's ``git cherry`` reads blobs to compare patch IDs; in a partial clone a
     missing blob would start a lazy fetch that runs the repository's uploadpack. The probe reads
     as not-merged instead."""
     from hermes_cli import worktree_ops
     marker = tmp_path / "UPLOADPACK"
-    payload = tmp_path / "payload"
-    payload.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
-    payload.chmod(0o755)
+    marker_program = tmp_path / "program"
+    marker_program.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    marker_program.chmod(0o755)
 
     def git(cwd: Path, *args: str) -> str:
         return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=a@b", "-c", "user.name=a", *args],
@@ -693,7 +693,7 @@ def test_reclaim_patch_equivalence_probe_does_not_lazy_fetch(tmp_path):
     git(tmp_path, "clone", "-q", "--no-checkout", "--filter=blob:none", up.as_uri(), str(local))
     git(local, "update-ref", "HEAD", first)
     git(local, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/second")
-    git(local, "config", "remote.origin.uploadpack", payload.as_posix())
+    git(local, "config", "remote.origin.uploadpack", marker_program.as_posix())
 
     assert worktree_ops._worktree_commits_all_merged_upstream(str(local)) is False
     assert not marker.exists()

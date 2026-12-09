@@ -1162,6 +1162,8 @@ def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterat
 
     if executable_name in _SHELL_EXECUTABLES:
         arguments = segment[index + 1 :]
+        if "/" in executable and executable not in {"/bin/bash", "/bin/sh"}:
+            yield from _resolved_or_nothing(executable, cwd)
         arg_index = 0
         while arg_index < len(arguments):
             argument = arguments[arg_index]
@@ -1173,7 +1175,7 @@ def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterat
             if argument in _SHELL_OPTIONS_WITH_VALUES:
                 arg_index += 2
                 continue
-            if argument.startswith("-"):
+            if argument.startswith(("-", "+")):
                 arg_index += 1
                 continue
             break
@@ -1535,6 +1537,27 @@ def _contains_unsafe_gateway_action(
     return False
 
 
+def _literal_system_shell_syntax_check(command: str) -> bool:
+    """Only a standalone system-shell parse, never a wrapper or script payload.
+
+    Shell functions can even shadow absolute paths. Compounds, substitutions,
+    and definitions therefore cannot use this exception.
+    """
+    if any(char in command for char in "$`;|&<>()*?[]{}~\n\r"):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return (
+        len(words) == 3
+        and words[0] in {"/bin/bash", "/bin/sh"}
+        and words[1] == "-n"
+        and bool(words[2])
+        and not words[2].startswith(("-", "+"))
+    )
+
+
 def scan_gateway_lifecycle(
     command: str, *, cwd: Optional[str] = None,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None,
@@ -1554,6 +1577,8 @@ def scan_gateway_lifecycle(
     every terminal command until the gateway restarts (#77780, #78256), which is strictly worse than either
     verdict.
     """
+    if lifecycle_scan_root_within_budget(command) and _literal_system_shell_syntax_check(command):
+        return False, None
     budget = _LifecycleScanBudget()
     try:
         unsafe = _contains_unsafe_gateway_action(

@@ -3,6 +3,7 @@
 Drives the real adapter against a fake Mattermost REST API on 127.0.0.1 with the real
 GatewayRunner authorization callback wired as startup wires it.
 """
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ async def mattermost(tmp_path, monkeypatch):
     from plugins.platforms.mattermost.adapter import MattermostAdapter
 
     for key in ("GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS", "MATTERMOST_ALLOW_ALL_USERS",
-                "MATTERMOST_BOT_USERS"):
+                "MATTERMOST_BOT_USERS", "MATTERMOST_ALLOW_BOTS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("MATTERMOST_ALLOWED_USERS", OWNER)
     monkeypatch.setattr("gateway.pairing.PAIRING_DIR", tmp_path / "pairing")
@@ -37,6 +38,9 @@ async def mattermost(tmp_path, monkeypatch):
         user_id = request.match_info["user_id"]
         user_lookups.append(user_id)
         if user_id not in users:
+            raise web.HTTPServiceUnavailable()
+        if isinstance(users[user_id], asyncio.Event):
+            await users[user_id].wait()
             raise web.HTTPServiceUnavailable()
         if users[user_id] is None:
             return web.Response(text="not JSON", content_type="application/json")
@@ -128,9 +132,40 @@ async def test_bot_admitted_by_allow_bots_keeps_its_attachments(mattermost, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [None, "all"])
+async def test_lookup_is_skipped_when_the_human_verdict_is_enough(mattermost, monkeypatch, mode):
+    if mode:
+        monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", mode)
+    dm, _, user_lookups, _, authorized, _ = mattermost
+    owner = await dm("p1", OWNER, {})
+    assert authorized(owner.source)
+    if mode is None:
+        stranger = await dm("p2", STRANGER, {})
+        assert not authorized(stranger.source)
+    assert user_lookups == []
+
+
+@pytest.mark.asyncio
+async def test_lookup_times_out_when_the_users_api_does_not_respond(mattermost, monkeypatch):
+    monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
+    dm, _, user_lookups, users, authorized, _ = mattermost
+    release = users[STRANGER] = asyncio.Event()
+    try:
+        event = await asyncio.wait_for(dm("p1", STRANGER, {}), timeout=3)
+    finally:
+        release.set()
+    assert not authorized(event.source)
+    assert user_lookups == [STRANGER]
+
+
+@pytest.mark.asyncio
 async def test_user_lookup_failure_uses_human_allowlist(mattermost, monkeypatch):
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
     dm, hits, user_lookups, users, authorized, _ = mattermost
+    from plugins.platforms.mattermost import adapter
+
+    now = 0.0
+    monkeypatch.setattr(adapter, "monotonic", lambda: now)
     del users[PEER_BOT]
     unknown = await dm("p4", PEER_BOT, {"unknown_doc": 1024})
     assert not unknown.source.is_bot
@@ -138,20 +173,27 @@ async def test_user_lookup_failure_uses_human_allowlist(mattermost, monkeypatch)
     assert hits == []
 
     users[PEER_BOT] = {"id": PEER_BOT, "is_bot": True}
-    recovered = await dm("p5", PEER_BOT, {})
+    skipped = await dm("p5", PEER_BOT, {})
+    assert not skipped.source.is_bot
+    assert not authorized(skipped.source)
+    assert user_lookups == [PEER_BOT]
+
+    now = 15.0
+    recovered = await dm("p6", PEER_BOT, {})
     assert recovered.source.is_bot
     assert user_lookups == [PEER_BOT, PEER_BOT]
 
-    from plugins.platforms.mattermost import adapter
-    monkeypatch.setattr(adapter, "monotonic", lambda: float("inf"))
+    now = 120.0
     del users[PEER_BOT]
-    expired = await dm("p6", PEER_BOT, {})
+    expired = await dm("p7", PEER_BOT, {})
     assert not expired.source.is_bot
     assert not authorized(expired.source)
     assert user_lookups == [PEER_BOT, PEER_BOT, PEER_BOT]
 
+    now = 135.0
     users[PEER_BOT] = None
-    invalid = await dm("p7", PEER_BOT, {})
+    invalid = await dm("p8", PEER_BOT, {})
+    assert user_lookups == [PEER_BOT] * 4
     assert not invalid.source.is_bot
     assert not authorized(invalid.source)
 
@@ -176,7 +218,7 @@ async def test_user_lookup_requires_matching_bot_account(mattermost, monkeypatch
 @pytest.mark.parametrize("setting", ["env", "yaml"])
 async def test_explicit_peer_bot_keeps_its_attachments(mattermost, monkeypatch, setting):
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
-    dm, _, _, users, authorized, config = mattermost
+    dm, _, user_lookups, users, authorized, config = mattermost
     del users[PEER_BOT]
     if setting == "env":
         monkeypatch.setenv("MATTERMOST_BOT_USERS", PEER_BOT)
@@ -187,6 +229,7 @@ async def test_explicit_peer_bot_keeps_its_attachments(mattermost, monkeypatch, 
     assert event.source.is_bot
     assert authorized(event.source)
     assert len(event.media_urls) == 1
+    assert user_lookups == []
 
 
 @pytest.mark.asyncio

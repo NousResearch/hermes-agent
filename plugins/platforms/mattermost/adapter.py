@@ -47,6 +47,8 @@ _MATTERMOST_DISABLE_MENTIONS_PROPS = {"disable_mentions": True}
 _RECONNECT_BASE_DELAY, _RECONNECT_MAX_DELAY, _RECONNECT_JITTER = 2.0, 60.0, 0.2  # exponential backoff
 
 _USER_BOT_CACHE_TTL = 60.0  # Mattermost admins can convert accounts in place.
+_USER_BOT_LOOKUP_TIMEOUT = 1.0  # The WebSocket processes inbound events serially.
+_USER_BOT_FAILURE_TTL = 10.0
 _USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
@@ -141,20 +143,18 @@ class MattermostAdapter(BasePlatformAdapter):
         if cached is not None and monotonic() < cached[0]:
             return cached[1]
         try:
-            user = await self._api_get(f"users/{_quote(user_id, safe='')}")
+            async with asyncio.timeout(_USER_BOT_LOOKUP_TIMEOUT):
+                user = await self._api_get(f"users/{_quote(user_id, safe='')}")
         except (TimeoutError, ValueError):
             # The REST helper already handles HTTP and aiohttp client errors.
-            return False
-        if not isinstance(user, dict) or user.get("id") != user_id:
-            return False
-        is_bot = user.get("is_bot", False)  # Mattermost can omit the flag for human accounts.
-        if not isinstance(is_bot, bool):
-            return False
-        # Cache only successful lookups, so transient errors are retried on the next post.
+            user = None
+        is_bot = user.get("is_bot", False) if isinstance(user, dict) and user.get("id") == user_id else None
+        # Remember failures briefly so a bad account response does not delay every subsequent post.
+        ttl = _USER_BOT_CACHE_TTL if isinstance(is_bot, bool) else _USER_BOT_FAILURE_TTL
         if user_id not in self._user_is_bot_cache and len(self._user_is_bot_cache) >= _USER_BOT_CACHE_SIZE:
             self._user_is_bot_cache.pop(next(iter(self._user_is_bot_cache)))
-        self._user_is_bot_cache[user_id] = (monotonic() + _USER_BOT_CACHE_TTL, is_bot)
-        return is_bot
+        self._user_is_bot_cache[user_id] = (monotonic() + ttl, is_bot is True)
+        return is_bot is True
 
     # --- HTTP helpers ---
 
@@ -633,7 +633,11 @@ class MattermostAdapter(BasePlatformAdapter):
             chat_id=channel_id, chat_type=chat_type,
             user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
             thread_id=thread_id, message_id=post_id,
-            is_bot=self._is_configured_bot_user(sender_id) or await self._sender_is_bot(sender_id))
+            is_bot=self._is_configured_bot_user(sender_id))
+        mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
+        if (not source.is_bot and not source.profile_route_rejected and str(mode).strip().lower() in {"all", "mentions"}
+                and self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is not True):
+            source.is_bot = await self._sender_is_bot(sender_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The post still dispatches so the runner applies denial/pairing.
         file_ids = post.get("file_ids") or []

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
 import logging
+from math import isfinite
 import re
 
 from gateway.config import Platform
@@ -309,6 +310,47 @@ def _identities(raws):
         if isinstance(identity, list) and identity:
             parsed.append(identity)
     return parsed
+
+
+def consumed_completion(row, event):
+    """Recheck an admitted, text-only completion immediately before its handler runs.
+
+    The private FIFO descriptor carries every producer identity through batching/reconstruction.
+    Human input has its own principal and row; metadata alone never grants suppression. Keep the
+    whole batch if any result lacks live proof (including after a registry restart).
+    """
+    descriptor = _descriptor(row['payload'])
+    route = event.metadata.get('gateway_session_key')
+    if (not descriptor or not route or row['principal_id'] != 'automation:' + route
+            or descriptor.get('identity') != row['request_id'] or event.internal is not True
+            or event.message_type != MessageType.TEXT
+            or any((event.media_urls, event.media_types, event.prompt_response, event.channel_context,
+                    event.reply_to_text, event.raw_message is not None))
+            or event.text != row['payload']['text']):
+        return False
+    raws = descriptor.get('identities', [descriptor['identity']])
+    if not isinstance(raws, list) or not raws or descriptor['identity'] not in raws:
+        return False
+    identities = _identities(raws)
+    if len(identities) != len(raws):
+        return False
+    from terminal_backends.process_registry import process_registry
+    try:
+        return all(_consumed_process_identity(process_registry, identity, route) for identity in identities)
+    except Exception:
+        logger.warning("Could not recheck consumed process completion; retaining admission", exc_info=True)
+        return False
+
+
+def _consumed_process_identity(registry, identity, route):
+    if (len(identity) != 3 or identity[0] != 'completion'
+            or not isinstance(identity[1], str) or not identity[1]
+            or type(identity[2]) not in (int, float) or not isfinite(identity[2]) or identity[2] <= 0):
+        return False
+    _, process_id, started_at = identity
+    session = registry.get(process_id)
+    return (session is not None and session.id == process_id and session.started_at == started_at
+            and session.session_key == route and session.exited and registry.is_completion_consumed(process_id))
 
 
 def _queued_tick(row, process, route):

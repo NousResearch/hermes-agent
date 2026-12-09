@@ -543,8 +543,16 @@ class GatewayModelCommandsMixin:
                 return await self._commit_model_switch(result, ctx, source=event.source, picker=True)
 
             async def _on_model_selected(_chat_id: str, model_id: str, provider_slug: str) -> str:
+                # A button tap is a later update, outside the opening message's scope.
+                # Keep its captured routed home, or re-enter the standalone launch scope
+                # when multi-profile hosting has enabled the fail-closed secret guard.
                 if profile_home is None:
-                    return await _picker_switch(model_id, provider_slug)
+                    from tui_gateway.launch_profile_policy import (
+                        async_launch_profile_scope_if_multiplexed, launch_body,
+                    )
+                    with launch_body():
+                        async with async_launch_profile_scope_if_multiplexed():
+                            return await _picker_switch(model_id, provider_slug)
                 from gateway.run import _profile_runtime_scope
                 with _profile_runtime_scope(profile_home):
                     return await _picker_switch(model_id, provider_slug)

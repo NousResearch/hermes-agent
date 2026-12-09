@@ -90,6 +90,11 @@ def parse_socket_ticket_batch(raw: bytes, default_socket: str = "") -> list[str]
         raise BatchTicketParseError(400, "Batch ticket body is not JSON") from exc
     if not isinstance(body, dict):
         raise BatchTicketParseError(400, "Batch ticket body must be an object")
+    if not body:
+        # Pre-batch clients (HermesMobile 2.x) post an empty object instead of
+        # omitting the body; treat it exactly like a body-less request so they
+        # keep the single-ticket answer the route has always given them.
+        return None
     count, names = body.get("count"), body.get("sockets")
     if count is not None:
         if names is not None:

@@ -442,10 +442,6 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 
 # Event-triggered tools deferred BY DEFAULT (a catalog stub suffices). Keep the curated
 # list in DEFAULT_CONFIG so config discovery and runtime behavior cannot drift. An explicit
-# ``defer`` list replaces this wholesale ([] = everything eager). ``clarify`` and
-# ``manage_connections`` are deliberately absent: both must be ambient on turn 1 (including
-# fresh OSS installs with 0 connectors, so adding the first MCP server never requires searching
-# for the connection door).
 _DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
 
 

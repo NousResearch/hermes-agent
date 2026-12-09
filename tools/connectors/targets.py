@@ -56,8 +56,6 @@ class HostedTarget:
 
 @dataclass(frozen=True)
 class McpTarget:
-    """A plain user MCP server target parsed at the tool boundary."""
-
     name: str
     url: Optional[str] = None
     command: Optional[str] = None
@@ -69,19 +67,9 @@ class McpTarget:
     auth: Optional[str] = None
 
     def has_install_spec(self) -> bool:
-        return any((
-            self.url is not None,
-            self.command is not None,
-            bool(self.args),
-            self.cwd is not None,
-            bool(self.headers),
-            bool(self.env),
-            bool(self.env_keys),
-            self.auth is not None,
-        ))
+        return any((self.url, self.command, self.args, self.cwd, self.headers, self.env, self.env_keys, self.auth))
 
     def to_server_config(self) -> dict[str, Any]:
-        """Build the normalized ``mcp_servers`` entry dict from this validated install spec."""
         if self.url is not None:
             cfg: dict[str, Any] = {"url": self.url}
             if self.headers:
@@ -104,8 +92,6 @@ class McpTarget:
 
 @dataclass(frozen=True)
 class StatusFilter:
-    """Parsed filters for unified ``manage_connections(action="status")``."""
-
     kind: str = "all"
     state: Optional[str] = None
     query: Optional[str] = None
@@ -145,19 +131,14 @@ def _parse_str_list(raw: Any, field: str) -> tuple[tuple[str, ...], Optional[str
 
 def _parse_mcp_item(item: dict[str, Any], name: str) -> tuple[Optional[McpTarget], Optional[str]]:
     if "alias" in item or "to" in item:
-        return None, "'alias' and 'to' name hosted connector accounts; an MCP target takes neither."
-    url = item.get("url")
-    if url is not None and not isinstance(url, str):
-        return None, "'url' must be a string."
-    command = item.get("command")
-    if command is not None and not isinstance(command, str):
-        return None, "'command' must be a string."
-    cwd = item.get("cwd")
-    if cwd is not None and not isinstance(cwd, str):
-        return None, "'cwd' must be a string."
-    auth = item.get("auth")
-    if auth is not None and not isinstance(auth, str):
-        return None, "'auth' must be a string ('oauth' or 'none')."
+        return None, "'alias' and 'to' apply to hosted connectors only."
+    strs: dict[str, Optional[str]] = {}
+    for field in ("url", "command", "cwd", "auth"):
+        val = item.get(field)
+        if val is not None and not isinstance(val, str):
+            return None, f"'{field}' must be a string."
+        cleaned = val.strip() if isinstance(val, str) else ""
+        strs[field] = (cleaned.lower() if field == "auth" else cleaned) or None
     args, err = _parse_str_list(item.get("args"), "args")
     if err:
         return None, err
@@ -171,17 +152,7 @@ def _parse_mcp_item(item: dict[str, Any], name: str) -> tuple[Optional[McpTarget
     if err:
         return None, err
     env_keys = tuple(dict.fromkeys(k.strip() for k in env_keys_raw if k.strip()))
-    return McpTarget(
-        name=name,
-        url=url.strip() if isinstance(url, str) and url.strip() else None,
-        command=command.strip() if isinstance(command, str) and command.strip() else None,
-        args=args,
-        cwd=cwd.strip() if isinstance(cwd, str) and cwd.strip() else None,
-        headers=headers,
-        env=env,
-        env_keys=env_keys,
-        auth=auth.strip().lower() if isinstance(auth, str) and auth.strip() else None,
-    ), None
+    return McpTarget(name=name, args=args, headers=headers, env=env, env_keys=env_keys, **strs), None
 
 
 def normalize_targets(raw: Any) -> tuple[list[HostedTarget], list[McpTarget], Optional[str]]:

@@ -291,7 +291,6 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     failed = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
     assert failed['error']['code'] == 5034 and failed['error']['data']['reason'] == 'CONNECTOR_REQUEST_FAILED', failed
     connectors.connectors_available = lambda *a, **k: False
-    # Hosted connector targets still fail closed when connectors_available is False (OSS without Portal).
     with _profile_runtime_scope(Path(authority.profile_id)):
         live.close(operation)
         hosted_op = ConnectionOperation([Target('gmail', 'connector', 'connect')], session_key=authority.sessions[sid].route)

@@ -133,8 +133,6 @@ def _retry(authority, ref, operation, request):
 
 
 def _require_connectors(authority, ref, *, require_hosted: bool = True):
-    """The sidecar's ``_session_connector_gate``: ``manage_connections`` in the session's tools,
-    plus hosted connectors enabled when retrying a hosted target."""
     from tools import toolsets
     from tools.connectors import connectors_available
     from tui_gateway import connector_refusals as refusals

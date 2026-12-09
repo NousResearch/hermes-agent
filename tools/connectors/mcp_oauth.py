@@ -117,8 +117,7 @@ def cancel_attempt(flow) -> bool:
 
 
 def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[], None]) -> None:
-    """Cancel any in-flight OAuth attempt for *(hermes_home, server_name)* and run *mutate* under
-    ``_COMMIT_GUARD``, so a late browser callback cannot commit stale config after disable/remove."""
+    # Cancel any in-flight OAuth attempt under _COMMIT_GUARD before mutating config.yaml so a late browser callback cannot resurrect it.
     stale_flow = None
     with _COMMIT_GUARD:
         stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
@@ -135,8 +134,7 @@ def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]]
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
-        # Persist setup secrets (.env 0600) before config.yaml so a concurrent config watcher
-        # never observes an entry whose ${VAR} secret has not landed yet.
+        # Write .env before config.yaml so watchers never see an entry referencing a missing ${VAR}.
         if on_commit is not None:
             on_commit()
         if getattr(flow, "persist_config", True):

@@ -22,7 +22,7 @@ from tools.connectors.mcp_ops import (
     probe_and_commit_plain_install,
     reconcile_and_register_server,
     remove_plain_server,
-    request_messaging_mcp_approval,
+    request_interactive_mcp_approval,
     set_plain_server_enabled,
     validate_env_writable,
 )
@@ -89,12 +89,10 @@ def validate_mcp_names(action: str, names: Sequence[str]) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# the backend: install, enable, disable, remove and OAuth for plain MCP servers
 # ---------------------------------------------------------------------------
 
 
 class _McpBackend:
-    """The real work behind a plain MCP target. One object so a caller can pass another one in."""
 
     def start_oauth(
         self,
@@ -177,7 +175,6 @@ class _Runner:
             self.run(_PREPARE, operation, target)
 
     def _prepare_together(self, operation: ConnectionOperation) -> None:
-        """Start every OAuth flow at once and wait for the URLs once."""
         threads = [threading.Thread(target=contextvars.copy_context().run,
                                     args=(self.run, _PREPARE, operation, target), daemon=True,
                                     name=f"mcp-prepare-{target.name}") for target in operation.targets]
@@ -194,7 +191,6 @@ class _Runner:
             _OBSERVE[self.action](self, operation, target)
 
     def close(self) -> None:
-        """The operation is over. Stop interrupted OAuth attempts; adopt late ones before next turn."""
         if self.op_id is not None:
             _RUNNERS.pop(self.op_id, None)
         operation = getattr(self, "operation", None)
@@ -218,7 +214,6 @@ _LATE_ATTEMPTS: dict[tuple[str, str], dict[str, Any]] = {}
 
 
 def adopt_late_connections(agent: Any) -> list[str]:
-    """Register the servers whose authorization committed after their card had closed."""
     session_key = operation_session_key(getattr(agent, "session_id", None))
     key = (hermes_home_key(), session_key)
     attempts = _LATE_ATTEMPTS.get(key)
@@ -320,7 +315,6 @@ def _register_connected(runner: _Runner, target: Target, name: str, *, reconcile
 
 
 def _registered_tool_names(name: str, wait_seconds: float = 30.0) -> list[str]:
-    """The server's callable names, read from the registry once its registration has finished."""
     from tools.mcp.runtime import get_live_mcp_server_if_idle, reconnect_mcp_server  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.registry import registry
 
@@ -392,7 +386,6 @@ def _begin_oauth_attempt(
     reconcile: bool = False,
     extra: Optional[dict[str, Any]] = None,
 ) -> None:
-    """Always enter ``initiated`` before handling either a browser link or cached-token success."""
     auth_url = getattr(attempt, "auth_url", "") or ""
     if not _move(operation, target, TargetState.initiated, actor, connect_url=auth_url,
                  detail=getattr(attempt, "detail", "")):
@@ -422,7 +415,6 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
         _fail(operation, target, f"missing install plan for '{target.name}'")
         return
     raw_submitted = runner.submitted_env.get(target.name) or {}
-    # Filter blank submitted values once so both plain and OAuth updates honor "leave blank to keep".
     submitted = {k: v for k, v in raw_submitted.items() if isinstance(v, str) and v.strip()}
     missing = [f["name"] for f in plan.required_env if f.get("required") and f["name"] not in submitted]
     if missing:
@@ -528,7 +520,6 @@ def _observe_oauth(runner: _Runner, operation: ConnectionOperation, target: Targ
 
 
 def _nothing(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
-    """No-op hook for phases that wait on explicit user consent or complete synchronously."""
     del runner, operation, target
 
 
@@ -568,7 +559,6 @@ _OBSERVE = {
 
 
 def apply_answer(operation: ConnectionOperation, raw: str) -> None:
-    """Fold the card's ``connection.respond`` payload into the operation."""
     try:
         answer = json.loads(raw)
     except (TypeError, ValueError):
@@ -665,8 +655,6 @@ def _no_card_result(
     session_key: str,
     plans: Mapping[str, McpInstallPlan],
 ) -> str:
-    """Safe no-card execution: Messaging uses native YOLO-immune approval buttons (refusing
-    secret-needing installs); Cron / headless fails closed on mutating actions."""
     if action == "install":
         needing_secrets = [t.name for t in targets if plans[t.name].required_env and any(f.get("required") for f in plans[t.name].required_env)]
         if needing_secrets:
@@ -682,7 +670,7 @@ def _no_card_result(
         if action == "authorize":
             _start_oauth(runner, operation, target)
             continue
-        approved, reason = request_messaging_mcp_approval(action, target.name, target.launch)
+        approved, reason = request_interactive_mcp_approval(action, target.name, target.launch)
         if reason == "headless":
             return tool_error(
                 f"Cannot run MCP '{action}' without an interactive user to approve it "

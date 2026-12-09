@@ -24,6 +24,14 @@ def _rpc(base, headers, method, params):
     return _post_json(base + "/", {"jsonrpc": "2.0", "id": "1", "method": method, "params": params}, headers)
 
 
+def _logs_unwritable(monkeypatch) -> None:
+    """Conversation logs can be read but not created: the log directory refuses new entries."""
+    def refuse(path):
+        raise PermissionError(f"read-only: {path}")
+
+    monkeypatch.setattr(protocol, "mkdir_under_hermes_home", refuse)
+
+
 def _serve(adapter, scenario):
     """Run ``scenario()`` (blocking HTTP calls) against the connected adapter; return its result."""
     async def run():
@@ -164,9 +172,7 @@ def test_send_is_refused_when_its_owner_cannot_be_recorded(monkeypatch):
     _named_peers(monkeypatch)
     dispatched: list = []
     adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
-    logs = get_hermes_home() / "a2a_conversations"
-    logs.mkdir(parents=True, exist_ok=True)
-    (logs / "unwritable.jsonl").symlink_to(logs / "missing-dir" / "target.jsonl")  # reads as absent, writes fail
+    _logs_unwritable(monkeypatch)
 
     def scenario():
         return _rpc(base, _ALICE, "SendMessage", _send_body("hi", ctx="unwritable")["params"])["result"]["task"]["status"]["state"]
@@ -181,9 +187,7 @@ def test_without_named_peers_nothing_is_claimed(monkeypatch):
     monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
     monkeypatch.delenv("A2A_PEER_TOKENS", raising=False)
     adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
-    logs = get_hermes_home() / "a2a_conversations"
-    logs.mkdir(parents=True, exist_ok=True)
-    (logs / "unwritable.jsonl").symlink_to(logs / "missing-dir" / "target.jsonl")
+    _logs_unwritable(monkeypatch)
 
     def scenario():
         return _rpc(base, {}, "SendMessage", _send_body("hi", ctx="unwritable")["params"])["result"]["task"]["status"]["state"]

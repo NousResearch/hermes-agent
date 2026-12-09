@@ -882,3 +882,18 @@ class TestSkillDeclaredAgentState:
         with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
             assert [m["container_path"] for m in get_credential_file_mounts()] == [
                 "/root/.hermes/memories/notes.md"]
+
+    def test_hyphenated_credential_named_like_a_state_dir_still_mounts(self, tmp_path):
+        """Only the SQLite store's ``state.db-*`` sidecars count as state; ``cron-token.json`` is a
+        service credential that merely shares a prefix with ``cron/``."""
+        home = tmp_path / ".hermes"
+        allowed = ["cron-token.json", "skills-api-key.json", "logs-x.json", "memories-key",
+                   "profiles/work/cron-token.json", "profiles/work/skills-api-key.json"]
+        refused = ["state.db-wal", "state.db-shm", "profiles/work/state.db-journal"]
+        for rel in (*allowed, *refused):
+            (home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (home / rel).write_text(rel)
+        with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
+            assert register_credential_files([*allowed, *refused]) == refused
+            assert sorted(m["container_path"] for m in get_credential_file_mounts()) == sorted(
+                f"/root/.hermes/{rel}" for rel in allowed)

@@ -121,16 +121,17 @@ def _read_guard_allows_mount(rel: str, resolved: Path, hermes_home: Path, refusa
 def _is_agent_state(rel_parts: tuple[str, ...]) -> bool:
     """True when the HERMES_HOME-relative *rel_parts* name Hermes' own agent state
     (``SKILL_UNMOUNTABLE_SUBPATHS``, also under ``profiles/<name>/``), matched case-insensitively;
-    ``state.db-wal`` and other ``-`` sidecars count as their store. A spelling that climbs out of
-    the home (``../.hermes/config.yaml``) cannot be judged by name, so it counts as state."""
+    the SQLite sidecars ``state.db-wal``/``-shm``/``-journal`` count as the store, while a credential
+    that merely shares a prefix (``cron-token.json``) does not. A spelling that climbs out of the home
+    (``../.hermes/config.yaml``) cannot be judged by name, so it counts as state."""
     rel = [part.lower() for part in rel_parts]
     if rel[:1] == [os.pardir]:
         return True
     if len(rel) >= 3 and rel[0] == "profiles":
         rel = rel[2:]
     rel_path = "/".join(rel)
-    return any(rel_path == p or rel_path.startswith((p + "/", p + "-"))
-               for p in (s.lower() for s in SKILL_UNMOUNTABLE_SUBPATHS))
+    return rel_path.startswith("state.db-") or any(
+        rel_path == p or rel_path.startswith(p + "/") for p in (s.lower() for s in SKILL_UNMOUNTABLE_SUBPATHS))
 
 
 def register_credential_file(relative_path: str, container_base: str = "/root/.hermes") -> bool:

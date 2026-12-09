@@ -1063,6 +1063,18 @@ def _entry_configured_key(cfg: dict, read_env) -> str:
     return key
 
 
+def _entry_declared_api_mode(cfg: Any) -> str:
+    """The wire a ``providers:`` entry declares (``api_mode:``, else ``transport:``) as an api_mode,
+    or "" when it declares none."""
+    raw = _clean(cfg.get("api_mode") or cfg.get("transport")) if isinstance(cfg, dict) else ""
+    if not raw:
+        return ""
+    from hermes_cli.config_providers import _canonical_api_mode
+    from hermes_cli.providers import TRANSPORT_TO_API_MODE
+    mode = _canonical_api_mode(raw).lower()
+    return TRANSPORT_TO_API_MODE.get(mode, mode)
+
+
 def _ollama_configured_base() -> tuple[dict, str]:
     from hermes_cli.models import _get_provider_config_dict
     cfg = _get_provider_config_dict("ollama")
@@ -1470,6 +1482,10 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         ucfg = st.user_providers.get(entry_name) or {}
         # Key reads go through the per-profile secret scope (multiplexed gateway).
         ukey = _entry_configured_key(ucfg, _scoped_key_env)
+        # The wire the entry declares is its own fact. URL inference cannot see it: a Messages
+        # endpoint on a plain http://host:port URL infers chat_completions, so a resolver that fails
+        # or misses the entry stored a route that POSTs /chat/completions and 404s.
+        declared = _entry_declared_api_mode(ucfg or st.user_providers.get(user_pdef.id))
         try:
             st.resolve_runtime(
                 requested=st.target_provider, explicit_api_key=ukey or None, explicit_base_url=user_pdef.base_url)
@@ -1477,8 +1493,14 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
             # the resolver read from disk belongs to the previous host, so this one is probed keyless.
             moved = not ukey and _saved_entry_on_other_origin(entry_name, user_pdef.base_url)
             st.api_key, st.base_url = "" if moved else st.api_key or ukey, st.base_url or user_pdef.base_url
-        except Exception:
-            st.api_key, st.base_url, st.api_mode = ukey, user_pdef.base_url, ""
+            if declared not in ("", "chat_completions") and st.api_mode in ("", "chat_completions"):
+                logger.warning("/model: providers.%s declares %s but resolved as %s; using the declared wire",
+                               user_pdef.id, declared, st.api_mode or "no api_mode")
+                st.api_mode = declared
+        except Exception as exc:
+            logger.warning("/model: resolving providers.%s failed (%s); switching on its own endpoint%s",
+                           user_pdef.id, exc, f" and declared {declared} wire" if declared else "", exc_info=True)
+            st.api_key, st.base_url, st.api_mode = ukey, user_pdef.base_url, declared
         # The entry's own headers, not the resolver's: it reads the on-disk copy, which an unsaved
         # edit may have moved to a new host (those headers belong to the previous one).
         st.validation_headers = _extra_headers_from_config(ucfg)

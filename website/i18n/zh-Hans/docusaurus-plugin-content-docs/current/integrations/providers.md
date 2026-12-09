@@ -1040,7 +1040,7 @@ ClawRouter 需要在 Base 或 Solana 上有 USDC 充值的钱包用于支付。�
 
 ---
 
-### 其他兼容提供商
+### 其他兼容提供商 {#other-compatible-providers}
 
 任何具有 OpenAI 兼容 API 的服务均可使用。一些常用选项：
 

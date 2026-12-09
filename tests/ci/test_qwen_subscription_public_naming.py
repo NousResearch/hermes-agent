@@ -26,6 +26,7 @@ live values (registry, catalog descriptor, plugin profile, dashboard OAuth card,
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -110,6 +111,65 @@ def test_provider_is_named_on_every_doc_surface(rel: str) -> None:
         assert needle not in text, f"{rel} reintroduced {needle!r}"
 
 
+def _github_slug(text: str) -> str:
+    """github-slugger's rule, faithful enough to fail a mistyped anchor: lower-case, keep
+    letters/digits/`-`/`_`, drop every other punctuation, symbol and control character
+    (full-width `（）` and `/` included, CJK kept), spaces become `-`."""
+    out = []
+    for ch in text.strip().lower():
+        if ch.isspace():
+            out.append("-")
+        elif ch in "-_":
+            out.append(ch)
+        elif unicodedata.category(ch)[0] in ("P", "S", "C"):
+            continue
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _heading_ids(markdown: str) -> set[str]:
+    """Every anchor a heading in this document answers to: the explicit `{#id}` Docusaurus
+    honours (the zh mirror's convention for translated headings), or the generated slug, with
+    github-slugger's `-1`/`-2` suffixes for repeats."""
+    ids: set[str] = set()
+    seen: dict[str, int] = {}
+    for line in markdown.splitlines():
+        if not re.match(r"^#{1,6}\s", line):
+            continue
+        text = re.sub(r"^#+\s*", "", line).strip()
+        explicit = re.search(r"\{#([^}]+)\}\s*$", text)
+        if explicit:
+            ids.add(explicit.group(1).strip())
+            text = re.sub(r"\s*\{#[^}]+\}\s*$", "", text)
+        slug = _github_slug(text)
+        nth = seen.get(slug, 0)
+        seen[slug] = nth + 1
+        ids.add(slug if nth == 0 else f"{slug}-{nth}")
+    return ids
+
+
+@pytest.mark.parametrize("rel", sorted(DOC_SURFACES))
+def test_every_intra_page_anchor_in_a_pinned_doc_resolves(rel: str) -> None:
+    """A doc link that goes nowhere is a defect the reader finds, not CI.
+
+    The zh mirror's Qwen row links to `#qwen-plusproqwen-cli-登录`, and nothing checked that a
+    heading still slugs to that: retyping the anchor (`#qwen-plus-pro-qwen-cli-登录`) left all
+    49 naming pins green. This resolves every intra-page `](#anchor)` in the pinned docs against
+    the headings of the same file — fenced code excluded, since a `#` there is a comment. Writing
+    it surfaced three pre-existing dead links in the zh mirror (`#other-compatible-providers`,
+    `#full-auxiliary-config-reference`, `#context-compression`): the translated headings exist,
+    the English anchors did not, so each heading now carries the explicit `{#id}` the mirror
+    already uses elsewhere (e.g. `WSL2 网络（Windows 用户） {#wsl2-networking-windows-users}`).
+    """
+    text = (REPO / rel).read_text(encoding="utf-8")
+    body = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    ids = _heading_ids(body)
+    dead = [(body[:m.start()].count("\n") + 1, m.group(1))
+            for m in re.finditer(r"\]\(#([^)\s]+)\)", body) if m.group(1) not in ids]
+    assert not dead, f"{rel} has intra-page anchors that resolve to no heading: {dead}"
+
+
 def test_desktop_provider_label_map_and_onboarding_order() -> None:
     """The pill/menu/filter fallback is the raw provider id, so the map entry is load-bearing."""
     labels = (REPO / "apps/desktop/src/lib/model-status-label.ts").read_text(encoding="utf-8")
@@ -162,10 +222,15 @@ def test_cli_labels_name_both_tiers() -> None:
     "plugins/model-providers/qwen-subscription/plugin.yaml",
 ])
 def test_no_bare_plus_label_in_shipped_source(rel: str) -> None:
-    """`Qwen Plus` alone is wrong copy for a Pro subscriber; the pair is Plus/Pro."""
+    """`Qwen Plus` alone is wrong copy for a Pro subscriber; the pair is Plus/Pro.
+
+    The sweep is case-insensitive: a lower-case rename ("qwen plus tier") says the same wrong
+    thing to the same reader, and a case-sensitive pattern let it through. The three sanctioned
+    prose forms stay allowed in any case — `Qwen Plus/Pro`, `Qwen Plus or Pro`, `Qwen Plus 或 Pro`.
+    """
     src = (REPO / rel).read_text(encoding="utf-8")
     hits = [(src[:m.start()].count("\n") + 1, src.splitlines()[src[:m.start()].count("\n")].strip()[:90])
-            for m in re.finditer(r"Qwen Plus(?!(?: ?/ ?)?Pro)(?! or Pro)(?! 或)", src)]
+            for m in re.finditer(r"Qwen Plus(?!(?: ?/ ?)?Pro)(?! or Pro)(?! 或)", src, re.IGNORECASE)]
     assert not hits, f"{rel} has Plus-only copy: {hits}"
 
 

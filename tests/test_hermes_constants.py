@@ -59,6 +59,76 @@ class TestGetDefaultHermesRoot:
 
         assert get_default_hermes_root() == custom_root
 
+    def test_custom_profile_spelled_with_dotdot_returns_custom_root(self, tmp_path, monkeypatch):
+        """<root>/profiles/x/../w is the profile w of <root>, for this process and for another one."""
+        custom_root = tmp_path / "deployment"
+        (custom_root / "profiles" / "x").mkdir(parents=True)
+        (custom_root / "profiles" / "w").mkdir()
+        spelled = f"{custom_root}/profiles/x/../w"
+        monkeypatch.setenv("HERMES_HOME", spelled)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert get_default_hermes_root() == custom_root
+        environ = {"HOME": str(tmp_path / "native-home"), "USERPROFILE": str(tmp_path / "native-home"),
+                   "LOCALAPPDATA": str(tmp_path / "local"), "HERMES_HOME": spelled}
+        assert hermes_constants.hermes_root_for_environment(environ) == custom_root
+
+    @pytest.mark.platforms("linux", "macos")
+    @pytest.mark.require_symlinks
+    def test_dotdot_after_a_symlinked_profile_climbs_the_link_target(self, tmp_path, monkeypatch):
+        """POSIX applies ".." after the symlink before it: profiles/link/../w is <outside>/w, not a profile."""
+        custom_root = tmp_path / "deployment"
+        (custom_root / "profiles").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "inner").mkdir(parents=True)
+        (custom_root / "profiles" / "link").symlink_to(outside / "inner")
+        spelled = f"{custom_root}/profiles/link/../w"
+        monkeypatch.setenv("HERMES_HOME", spelled)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert get_default_hermes_root() == Path(spelled)
+
+    @pytest.mark.require_symlinks
+    def test_symlinked_custom_root_keeps_its_link_spelling(self, tmp_path, monkeypatch):
+        real_root = tmp_path / "real-deployment"
+        (real_root / "profiles" / "w").mkdir(parents=True)
+        link = tmp_path / "link"
+        link.symlink_to(real_root, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(link / "profiles" / "w"))
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert get_default_hermes_root() == link
+
+    def test_dotdot_profile_is_named_for_its_real_leaf(self, tmp_path, monkeypatch):
+        from hermes_cli import profiles
+
+        custom_root = tmp_path / "deployment"
+        for name in ("x", "w"):
+            (custom_root / "profiles" / name).mkdir(parents=True)
+            (custom_root / "profiles" / name / "config.yaml").write_text("")
+        (custom_root / "config.yaml").write_text("")
+        spelled = f"{custom_root}/profiles/x/../w"
+        monkeypatch.setenv("HERMES_HOME", spelled)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert hermes_constants.profile_name_for_home(spelled) == "w"
+        assert profiles.get_active_profile_name() == "w"
+        assert {"x", "w"} <= {info.name for info in profiles.list_profiles()}
+
+    def test_dotdot_home_with_a_nul_byte_is_no_profile(self, tmp_path, monkeypatch):
+        """Applying the ".." must not turn a NUL path (a dashboard query, say) into a ValueError."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "deployment"))
+
+        assert hermes_constants.profile_name_for_home(f"{tmp_path}/x/\0/../y") is None
+
+    @pytest.mark.platforms("linux", "macos")
+    def test_dotdot_environment_home_with_a_nul_byte_stays_its_own_root(self, tmp_path):
+        """resolve() fails on a NUL, so such a HERMES_HOME is its own root, as before ".." was applied."""
+        environ = {"HOME": str(tmp_path / "native-home")}
+        for spelled in (f"{tmp_path}/profiles/x\0/../w", f"{tmp_path}/profiles/x/../w\0"):
+            environ["HERMES_HOME"] = spelled
+            assert hermes_constants.hermes_root_for_environment(environ) == Path(spelled)
+
     @pytest.mark.platforms("windows")
     def test_no_hermes_home_returns_localappdata_root_on_windows(self, tmp_path, monkeypatch):
         """Native Windows falls back to %LOCALAPPDATA%\\hermes, not ~/.hermes."""

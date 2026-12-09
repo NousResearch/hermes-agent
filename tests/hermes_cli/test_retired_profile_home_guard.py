@@ -443,6 +443,7 @@ def test_the_steps_after_a_restore_are_still_guarded(root, tmp_path, monkeypatch
     assert errors and not home.exists()
 
 
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("spelling", ["{p}/live/../worker", "{r}/../{rn}/profiles/worker"])
 def test_a_path_through_dotdot_is_refused(root, spelling):
     """A ``HERMES_HOME`` may carry ``..`` (#122513), so a writer's path to the retired home may too."""

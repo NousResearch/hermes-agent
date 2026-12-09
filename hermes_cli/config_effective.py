@@ -28,7 +28,12 @@ from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import read_config_doc, user_config_ignored
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
-from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
+from hermes_cli.config_read_errors import (
+    RAW_READ_RECOVERING,
+    FailedConfigRead,
+    _warn_config_parse_failure,
+    section_mapping,
+)
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
@@ -180,7 +185,11 @@ def load_user_config_raw_last_good() -> dict[str, Any]:
     once per file signature, so a torn write never reads as "nothing configured". For read-only
     callers that expand values themselves (skill paths expand against the tool HOME, #12260).
     The result may be the shared cached object: never mutate it."""
-    raw = _config.read_raw_config_readonly()
+    token = RAW_READ_RECOVERING.set(True)
+    try:
+        raw = _config.read_raw_config_readonly()
+    finally:
+        RAW_READ_RECOVERING.reset(token)
     if not isinstance(raw, FailedConfigRead):
         return raw
     error = raw.read_error

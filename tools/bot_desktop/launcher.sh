@@ -141,12 +141,16 @@ if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]]; then
 fi
 # The other tiles take their program's own icon when a theme ships it: Adwaita 48 (Debian trixie) also
 # dropped utilities-terminal, system-file-manager and accessories-text-editor, the same blank window.
+# Only the themes GTK resolves from: the active one, then hicolor (an icon found in some third theme
+# would be picked and still draw blank).
 IFS=: read -ra icon_roots <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-dock_icon() {  # the first of its names an icon theme ships, else the last (generic) one
-  local name root
+dock_icon() {  # the first of its names the active theme or hicolor ships, else the last (generic) one
+  local name root theme
   for name in "$@"; do
     for root in "${icon_roots[@]}"; do
-      compgen -G "$root/icons/*/*/apps/$name.*" >/dev/null && { printf '%s' "$name"; return; }
+      for theme in "$ICON_THEME_NAME" hicolor; do
+        compgen -G "$root/icons/$theme/*/apps/$name.*" >/dev/null && { printf '%s' "$name"; return; }
+      done
     done
   done
   printf '%s' "${!#}"
@@ -270,15 +274,19 @@ if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" && -n "${HERMES_BD_BROWSER_EXEC_LINE:-}" 
     -e "s|^Icon=.*|Icon=$(printf '%s' "$browser_icon" | sed 's/[&|\\]/\\&/g')|" "$d"
 fi
 # The other tiles' Icon= follows the installed themes on every start too, so a screen seeded with a
-# dropped theme icon stops showing a blank tile without reseeding the panel.
+# dropped theme icon stops showing a blank tile without reseeding the panel. Only an Icon= this
+# launcher wrote (one of the tile's two names) is replaced: a human's own choice is kept, as the panel's
+# "seeded once, the human may have rearranged it" rule asks.
 for d in "$L"/launcher-*/hermes.desktop; do
   [[ -f "$d" ]] || continue
   case "$(grep -m1 '^Name=' "$d")" in
-    Name=Terminal) icon=$terminal_icon ;;
-    Name=Files) icon=$files_icon ;;
-    "Name=Text Editor") icon=$editor_icon ;;
+    Name=Terminal) icon=$terminal_icon ours="org.xfce.terminal utilities-terminal" ;;
+    Name=Files) icon=$files_icon ours="org.xfce.thunar system-file-manager" ;;
+    "Name=Text Editor") icon=$editor_icon ours="org.xfce.mousepad accessories-text-editor" ;;
     *) continue ;;
   esac
+  current=$(grep -m1 '^Icon=' "$d") current=${current#Icon=}
+  [[ " $ours " == *" $current "* ]] || continue
   sed -i "s|^Icon=.*|Icon=$icon|" "$d"
 done
 

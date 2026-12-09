@@ -95,19 +95,59 @@ def test_browser_launcher_seeded_before_the_marker_still_follows_a_rename(tmp_pa
     assert execs == [f"Exec={chrome} --user-data-dir=/new name/bp"]
 
 
-def test_terminal_tile_shows_the_terminals_own_icon_once_a_theme_ships_it(tmp_path):
-    """A screen seeded with the theme's generic utilities-terminal (gone from Adwaita 48, so a blank tile)
-    shows xfce4-terminal's own icon on its next start, without the panel being reseeded."""
-    cfg = _seed(tmp_path, ["xfce4-terminal"])
-    icons = tmp_path / "share" / "icons" / "hicolor" / "48x48" / "apps"
-    icons.mkdir(parents=True)
-    (icons / "org.xfce.terminal.png").write_bytes(b"png")
-    _seed(tmp_path, ["xfce4-terminal"], data_dirs=str(tmp_path / "share"))
-    terminal = [
+def _tile(cfg: Path, name: str) -> str:
+    tiles = [
         d.read_text(encoding="utf-8-sig") for d in (cfg / "xfce4/panel").glob("launcher-*/hermes.desktop")
-        if "Name=Terminal" in d.read_text(encoding="utf-8-sig")
+        if f"Name={name}\n" in d.read_text(encoding="utf-8-sig")
     ]
-    assert len(terminal) == 1 and "\nIcon=org.xfce.terminal\n" in terminal[0]
+    assert len(tiles) == 1
+    return tiles[0]
+
+
+def _ship_icon(tmp_path: Path, icon: str, theme: str = "hicolor") -> str:
+    icons = tmp_path / "share" / "icons" / theme / "48x48" / "apps"
+    icons.mkdir(parents=True, exist_ok=True)
+    (icons / f"{icon}.png").write_bytes(b"png")
+    return str(tmp_path / "share")
+
+
+_TILES = [
+    ("xfce4-terminal", "Terminal", "org.xfce.terminal", "utilities-terminal"),
+    ("thunar", "Files", "org.xfce.thunar", "system-file-manager"),
+    ("mousepad", "Text Editor", "org.xfce.mousepad", "accessories-text-editor"),
+]
+
+
+@pytest.mark.parametrize(("program", "name", "own", "generic"), _TILES)
+def test_a_tile_shows_its_programs_own_icon_once_a_theme_ships_it(tmp_path, program, name, own, generic):
+    """A screen seeded with the theme's generic icon (gone from Adwaita 48, so a blank tile) shows the
+    program's own icon on its next start, without the panel being reseeded."""
+    cfg = _seed(tmp_path, [program])
+    assert f"\nIcon={generic}\n" in _tile(cfg, name)
+    _seed(tmp_path, [program], data_dirs=_ship_icon(tmp_path, own))
+    assert f"\nIcon={own}\n" in _tile(cfg, name)
+
+
+def test_with_no_icon_theme_every_tile_keeps_its_generic_icon(tmp_path):
+    cfg = _seed(tmp_path, [program for program, *_ in _TILES])
+    for _program, name, _own, generic in _TILES:
+        assert f"\nIcon={generic}\n" in _tile(cfg, name)
+
+
+def test_an_icon_a_human_set_on_a_tile_is_kept(tmp_path):
+    cfg = _seed(tmp_path, ["xfce4-terminal"])
+    desktop = next(d for d in (cfg / "xfce4/panel").glob("launcher-*/hermes.desktop")
+                   if "Name=Terminal\n" in d.read_text(encoding="utf-8-sig"))
+    desktop.write_text(desktop.read_text(encoding="utf-8-sig").replace("Icon=utilities-terminal", "Icon=my-choice"),
+                       encoding="utf-8")
+    _seed(tmp_path, ["xfce4-terminal"], data_dirs=_ship_icon(tmp_path, "org.xfce.terminal"))
+    assert "\nIcon=my-choice\n" in _tile(cfg, "Terminal")
+
+
+def test_an_icon_only_another_theme_ships_is_not_picked(tmp_path):
+    """GTK resolves the active theme and hicolor only: an icon in some third theme would draw blank."""
+    cfg = _seed(tmp_path, ["xfce4-terminal"], data_dirs=_ship_icon(tmp_path, "org.xfce.terminal", theme="SomeOther"))
+    assert "\nIcon=utilities-terminal\n" in _tile(cfg, "Terminal")
 
 
 def test_look_is_seeded_with_wallpaper_and_theme(tmp_path):

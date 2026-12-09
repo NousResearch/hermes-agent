@@ -51,6 +51,18 @@ def local_certificates(ca_dir: Path) -> list[str]:
     return found
 
 
+def _make_dirs(path: Path) -> None:
+    """Create ``path`` and any missing parents as 0755, whatever the umask: Chromium runs as the
+    gateway's user and must be able to read the policy."""
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True)
+        os.chmod(directory, 0o755)
+
+
 def write_policies(ca_dir: Path = LOCAL_CA_DIR, policy_dirs: tuple[Path, ...] = POLICY_DIRS) -> int:
     """Write (or remove) the policy in each of ``policy_dirs``; returns how many certificates it lists."""
     certificates = local_certificates(ca_dir)
@@ -59,7 +71,7 @@ def write_policies(ca_dir: Path = LOCAL_CA_DIR, policy_dirs: tuple[Path, ...] = 
         if not certificates:
             policy.unlink(missing_ok=True)
             continue
-        policy_dir.mkdir(parents=True, exist_ok=True)
+        _make_dirs(policy_dir)
         staged = policy.with_suffix(".tmp")
         staged.write_text(json.dumps({"CACertificates": certificates}), encoding="utf-8")
         os.chmod(staged, 0o644)
@@ -67,8 +79,17 @@ def write_policies(ca_dir: Path = LOCAL_CA_DIR, policy_dirs: tuple[Path, ...] = 
     return len(certificates)
 
 
-if __name__ == "__main__":
-    count = write_policies()
+def main() -> int:
+    """The boot step: one line either way, never a traceback (a non-root start cannot write /etc)."""
+    try:
+        count = write_policies()
+    except OSError as exc:
+        print(f"[stage2] Chromium CA policy not written: {exc}", file=sys.stderr)
+        return 0
     if count:
         print(f"[stage2] Chromium trusts {count} locally added CA certificate(s)")
-    sys.exit(0)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

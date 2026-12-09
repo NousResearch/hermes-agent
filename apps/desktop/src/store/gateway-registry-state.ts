@@ -79,6 +79,8 @@ function createRegistryState(): GatewayRegistryState {
 // entire globalThis branch and prod uses a plain module-local singleton — no
 // globalThis, no Symbol.for. Both realms load the module once, so the container's
 // shape and lifetime are identical either way.
+let productionState: GatewayRegistryState | null = null
+
 export function gatewayState(): GatewayRegistryState {
   if (import.meta.hot) {
     const store = globalThis as unknown as { [STATE_KEY]?: GatewayRegistryState }
@@ -93,7 +95,7 @@ export function gatewayState(): GatewayRegistryState {
     return store[STATE_KEY]
   }
 
-  return createRegistryState()
+  return (productionState ??= createRegistryState())
 }
 
 /** The primary gateway's dial target: HMR-stable, so a hot-reload-adopted gateway reads the current one. */

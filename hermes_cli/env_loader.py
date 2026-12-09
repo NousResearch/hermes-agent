@@ -29,6 +29,7 @@ from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
+from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,6 @@ _PROFILE_MANAGED_ENV_KEYS: frozenset[str] = frozenset({
 def _env_keys_defined_in_dotenv(path: Path) -> set[str]:
     """KEY names assigned in a dotenv file (including empty ``KEY=``), via the same tokenizer that installs
     profile scopes — a key the installer sees is a key the dashboard scrub sees (BOM'd first line included)."""
-    from agent.secret_scope import load_env_file
 
     return set(load_env_file(path))
 
@@ -271,7 +271,6 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         return {}
 
     try:
-        from agent.secret_scope import is_global_env, load_env_file
         from agent.secret_sources.registry import apply_all
 
         local_env = {name: value for name, value in os.environ.items() if is_global_env(name)}
@@ -565,7 +564,6 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
 def profile_dotenv_lookup(home: Path) -> dict[str, str]:
     """Isolated ``${VAR}`` fallback mapping for *home* (peeled launch env vs process-global-only)."""
     home_path = Path(home)
-    from agent.secret_scope import global_env_snapshot, is_process_home
 
     if is_process_home(home_path):
         with _DOTENV_LOCK:
@@ -1127,7 +1125,6 @@ def _revoke_secret_source_writes(home_path: Path, *, keep) -> None:
     if not writes and not claims:
         return
     try:
-        from agent.secret_scope import load_env_file
 
         owned_by_dotenv = set(load_env_file(Path(home_path) / ".env")) | _MANAGED_DOTENV_KEYS
     except Exception:

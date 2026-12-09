@@ -19,6 +19,8 @@ from pathlib import Path
 from gateway.session_busy_controls import authorize
 from gateway.session_tui_reads import context_breakdown
 from persistence.core.errors import AuthorityRefusal
+from agent import secret_scope
+from hermes_cli.profile_env import invalidate_env_file_cache
 
 
 def handlers(connection):
@@ -161,14 +163,13 @@ async def reload_env(connection, ref, params):
         if not _multiplexed(authority):
             from hermes_cli.config import reload_env as reload_process_env
             return reload_process_env()
-        from agent.secret_scope import build_profile_secret_scope, invalidate_env_file_cache
         from hermes_cli.env_loader import hydrate_profile_secret_sources, reset_secret_source_cache
         home = _profile_home(authority)
-        before = build_profile_secret_scope(home)
+        before = secret_scope.build_profile_secret_scope(home)
         invalidate_env_file_cache(home / '.env')
         reset_secret_source_cache(home)
         hydrate_profile_secret_sources(home)
-        after = build_profile_secret_scope(home)
+        after = secret_scope.build_profile_secret_scope(home)
         return sum(before.get(key) != after.get(key) for key in before.keys() | after.keys())
     return {'updated': int(await asyncio.to_thread(reload))}
 

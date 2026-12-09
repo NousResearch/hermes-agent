@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 
 import hermes_constants
-from agent.secret_scope import is_process_home, serves_routed_profile
+from hermes_cli.profile_env import is_process_home
+from agent.secret_scope import serves_routed_profile
 from hermes_cli.env_loader import _process_hermes_home
 from terminal_backends.local import _is_routed_home
 from tools.mcp.models import _server_key
@@ -34,7 +35,7 @@ def _under(home, fn):
 # name -> "does this decision treat *home* as a routed (non-launch) profile?"
 ROUTED = {
     "secret_scope.serves_routed_profile": lambda home: _under(home, serves_routed_profile),
-    "secret_scope.is_process_home": lambda home: not is_process_home(home),
+    "profile_env.is_process_home": lambda home: not is_process_home(home),
     "environments.local._is_routed_home": lambda home: _is_routed_home(home),
     "env_loader._process_hermes_home": lambda home: _process_hermes_home().resolve() != Path(home).resolve(),
     "mcp_tool_scope._server_key": lambda home: _under(home, lambda: _server_key("atlassian")) != "atlassian",

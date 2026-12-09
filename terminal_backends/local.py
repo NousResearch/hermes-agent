@@ -46,6 +46,7 @@ from terminal_backends.environment_session_env import (
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.profile_env import is_global_env, load_env_file
 
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -629,7 +630,7 @@ def _is_routed_home(target_home: str | Path) -> bool:
     Same launch-home identity as ``agent.secret_scope.serves_routed_profile()``: under a host that
     mirrors the served profile into ``HERMES_HOME``, the live env var names the served home and the
     launch residue would never be stripped from that profile's child env. Compares through
-    ``hermes_home_key`` like ``secret_scope.is_process_home`` (one identity seam, one cache, no
+    ``hermes_home_key`` like ``profile_env.is_process_home`` (one identity seam, one cache, no
     per-call ``Path.resolve()``; #145022)."""
     from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     try:
@@ -674,9 +675,9 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     managed_names = {key.upper() for key in managed_dotenv_keys()} | set(deployment_env_names())
     residue_names = {
         key.upper() for key in
-        set(secret_scope.load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
+        set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
         | set(TERMINAL_CONFIG_ENV_MAP.values()) | set(source_supplied_names())
-        if not secret_scope.is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
+        if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]

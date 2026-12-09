@@ -16,6 +16,7 @@ import os
 import pytest
 
 import agent.secret_scope as ss
+from hermes_cli import profile_env
 
 # Comfortably past the coarsest mtime resolution in common use (FAT32 truncates to two seconds).
 _MTIME_STEP_NS = 10_000_000_000
@@ -23,15 +24,15 @@ _MTIME_STEP_NS = 10_000_000_000
 
 @pytest.fixture(autouse=True)
 def _clear_cache():
-    ss.invalidate_env_file_cache()
+    profile_env.invalidate_env_file_cache()
     yield
-    ss.invalidate_env_file_cache()
+    profile_env.invalidate_env_file_cache()
 
 
 def _count_parses(monkeypatch) -> list:
     calls: list = []
-    real = ss._parse_env_text
-    monkeypatch.setattr(ss, "_parse_env_text", lambda t: (calls.append(t), real(t))[1])
+    real = profile_env._parse_env_text
+    monkeypatch.setattr(profile_env, "_parse_env_text", lambda t: (calls.append(t), real(t))[1])
     return calls
 
 
@@ -50,14 +51,14 @@ def test_unchanged_file_is_parsed_once_and_each_caller_gets_its_own_dict(tmp_pat
     calls = _count_parses(monkeypatch)
     monkeypatch.setattr("hermes_cli.env_loader.get_secret_source_values", lambda home: {"EXT": "vault"})
 
-    first = ss.load_env_file(env)
+    first = profile_env.load_env_file(env)
     first["INJECTED"] = "must-not-persist"  # callers mutate what they get back
     for _ in range(5):
-        assert ss.load_env_file(env) == {"A": "1", "B": "2"}
+        assert profile_env.load_env_file(env) == {"A": "1", "B": "2"}
     # The motivating path layers external secrets onto the result; that must not poison the memo.
     scope = ss.build_profile_secret_scope(tmp_path)
     assert scope["EXT"] == "vault"
-    assert ss.load_env_file(env) == {"A": "1", "B": "2"}
+    assert profile_env.load_env_file(env) == {"A": "1", "B": "2"}
 
     assert len(calls) == 1, f"expected one parse, got {len(calls)}"
 
@@ -66,16 +67,16 @@ def test_edits_and_deletion_are_seen(tmp_path, monkeypatch):
     env = tmp_path / ".env"
     env.write_bytes(b"KEY=aaa\n")
     calls = _count_parses(monkeypatch)
-    assert ss.load_env_file(env) == {"KEY": "aaa"}
+    assert profile_env.load_env_file(env) == {"KEY": "aaa"}
 
     _rewrite_same_size(env, "KEY=bbb\n")
-    assert ss.load_env_file(env) == {"KEY": "bbb"}
+    assert profile_env.load_env_file(env) == {"KEY": "bbb"}
     assert len(calls) == 2
 
     env.unlink()
-    assert ss.load_env_file(env) == {}
+    assert profile_env.load_env_file(env) == {}
     env.write_bytes(b"KEY=ccc\n")
-    assert ss.load_env_file(env) == {"KEY": "ccc"}
+    assert profile_env.load_env_file(env) == {"KEY": "ccc"}
     assert len(calls) == 3
 
 
@@ -87,10 +88,10 @@ def test_same_size_rewrite_inside_one_timestamp_tick_is_seen(tmp_path, monkeypat
     env = tmp_path / ".env"
     env.write_bytes(b"TUI_RELOAD_PROBE=one\n")
     calls = _count_parses(monkeypatch)
-    assert ss.load_env_file(env) == {"TUI_RELOAD_PROBE": "one"}
-    assert ss.load_env_file(env) == {"TUI_RELOAD_PROBE": "one"}
+    assert profile_env.load_env_file(env) == {"TUI_RELOAD_PROBE": "one"}
+    assert profile_env.load_env_file(env) == {"TUI_RELOAD_PROBE": "one"}
     assert len(calls) == 1  # unchanged bytes still skip the parse
 
     env.write_bytes(b"TUI_RELOAD_PROBE=two\n")
-    assert ss.load_env_file(env) == {"TUI_RELOAD_PROBE": "two"}
+    assert profile_env.load_env_file(env) == {"TUI_RELOAD_PROBE": "two"}
     assert len(calls) == 2

@@ -29,6 +29,7 @@ from hermes_scope import (
     current_state,
     push_state,
 )
+from hermes_cli.profile_env import is_process_home
 
 __all__ = [
     "bind_profile_scope", "bind_state", "bind_terminal_policy", "bind_turn", "claim_fence", "legacy_switch",
@@ -161,7 +162,6 @@ def _bind_whole_profile(
     its launch semantics (environment over ``.env``, the frozen launch ``TERMINAL_*`` overlay,
     unstamped), so systemd / ``op run`` injection still resolves; any other home gets its own
     ``.env`` and sources only, stamped as routed. A caller's *env_overlay* replaces the default."""
-    from agent.secret_scope import is_process_home
     if is_process_home(Path(scope.agent)):  # the pinned launch identity, not a mirrored HERMES_HOME
         from tui_gateway.launch_profile_policy import launch_secret_scope, launch_terminal_env
         return bind_state(scope, secrets=launch_secret_scope(Path(scope.agent)) if secrets is None else secrets,

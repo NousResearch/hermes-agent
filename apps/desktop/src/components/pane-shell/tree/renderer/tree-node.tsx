@@ -1,3 +1,5 @@
+import { memo } from 'react'
+
 import type { LayoutNode } from '../model'
 
 import { TreeGroup } from './tree-group'
@@ -12,7 +14,7 @@ import { TreeSplit } from './tree-split'
  *  ALONG that axis, so it picks the minimized form (row → vertical rail,
  *  column → horizontal header). `railSide` is which half of that row the
  *  child sits in — the rail's divider stroke faces the content side. */
-export function TreeNode({
+export const TreeNode = memo(function TreeNode({
   node,
   parentAxis,
   railSide,
@@ -43,4 +45,4 @@ export function TreeNode({
       topEdge={topEdge}
     />
   )
-}
+})

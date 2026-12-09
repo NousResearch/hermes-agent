@@ -624,7 +624,12 @@ class TestSetChannel:
             (
                 {"schemaVersion": 2, "payload": "bundled", "updateMechanism": []},
                 "stable",
-                "channels don't apply here; updates are owned by an external steward\n",
+                "channels don't apply here; updates are owned by an external steward",
+            ),
+            (
+                {"schemaVersion": 2, "payload": [], "updateMechanism": "electron-updater"},
+                "stable",
+                "channels don't apply here; updates are owned by an external steward",
             ),
             (
                 {"schemaVersion": 2, "payload": {}, "updateMechanism": "external"},
@@ -639,14 +644,40 @@ class TestSetChannel:
                     "updateMechanism": "external",
                 },
                 "stable",
-                "channels don't apply here; updates are owned by an external steward",
+                "channels don't apply here; updates are owned by ['apt-termux']",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "tag": ["canary.20261208T064730Z-v1.0.0"],
+                },
+                "stable",
+                "channels don't apply here; updates are owned by desktop-app",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "source": ["channel-build"],
+                    "tag": "v1.0.0",
+                },
+                "stable",
+                "channels don't apply here; updates are owned by desktop-app",
             ),
         ],
         ids=[
             "list-payload-external",
             "list-mechanism-bundled",
+            "list-payload-electron-updater",
             "dict-payload-external",
             "list-distribution-bundled",
+            "list-tag-bundled",
+            "list-source-bundled",
         ],
     )
     def test_malformed_unhashable_stamp_fields_never_raise_type_error(
@@ -664,11 +695,7 @@ class TestSetChannel:
         with pytest.raises(ValueError) as exc:
             set_install_channel("canary", root)
 
-        message = str(exc.value)
-        if expected_refusal.endswith("\n"):
-            assert message.startswith(expected_refusal)
-        else:
-            assert message == expected_refusal
+        assert str(exc.value) == expected_refusal
         assert cfg.read_bytes() == before
 
     def test_malformed_list_update_mechanism_does_not_break_default_channel(self, tmp_path):

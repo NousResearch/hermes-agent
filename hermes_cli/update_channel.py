@@ -268,19 +268,22 @@ def _package_channel(stamp: dict) -> bool:
 
 
 def _is_packaged_desktop(stamp: dict) -> bool:
-    """True when *stamp* identifies a packaged Desktop bundle rather than an unrelated steward."""
-    if stamp.get("payload") == "bootstrap":
-        return False
-    if stamp.get("updateMechanism") in _DESKTOP_PACKAGE_MECHANISMS:
-        return True
-    if stamp.get("payload") not in _DESKTOP_PACKAGE_PAYLOADS:
-        return False
+    """True when *stamp* identifies a packaged Desktop bundle rather than an unrelated or malformed steward."""
     distribution = stamp.get("distribution")
-    return distribution is None or distribution == "" or distribution == _STEWARD_DESKTOP
+    if distribution is not None and distribution != "" and distribution != _STEWARD_DESKTOP:
+        return False
+    payload = stamp.get("payload")
+    mechanism = stamp.get("updateMechanism")
+    if mechanism in _DESKTOP_PACKAGE_MECHANISMS:
+        return payload is None or payload in _DESKTOP_PACKAGE_PAYLOADS
+    return mechanism == "external" and payload in _DESKTOP_PACKAGE_PAYLOADS
 
 
 def _packaged_channel_from_stamp(stamp: dict) -> str | None:
-    if stamp.get("source") == "channel-build":
+    source = stamp.get("source")
+    if source is not None and not isinstance(source, str):
+        return None
+    if source == "channel-build":
         request = stamp.get("channelBuild")
         raw = request.get("channel") if isinstance(request, dict) else None
         if not isinstance(raw, str):
@@ -289,7 +292,10 @@ def _packaged_channel_from_stamp(stamp: dict) -> str | None:
             return validate_name(raw)
         except ValueError:
             return None
-    return CHANNEL_CANARY if is_canary_tag(stamp.get("tag")) else CHANNEL_STABLE
+    tag = stamp.get("tag")
+    if tag is not None and not isinstance(tag, str):
+        return None
+    return CHANNEL_CANARY if is_canary_tag(tag) else CHANNEL_STABLE
 
 
 def _channel_build_branding(stamp: dict) -> str:
@@ -454,12 +460,7 @@ def set_install_channel(
 
     stamp = _read_stamp(root)
     if _package_channel(stamp) or stamp.get("updateMechanism") == "external":
-        raw_distribution = stamp.get("distribution")
-        distribution = (
-            raw_distribution
-            if isinstance(raw_distribution, str) and raw_distribution
-            else "an external steward"
-        )
+        distribution = stamp.get("distribution") or "an external steward"
         message = f"channels don't apply here; updates are owned by {distribution}"
         hint = _packaged_channel_refusal_hint(stamp)
         raise ValueError(f"{message}\n{hint}" if hint else message)

@@ -1159,7 +1159,7 @@ class AuthorityConnection:
                         live = self.authority.sessions.get(session_id)
                         if live is not None and subscription in live.subscribers:
                             if set(live.subscribers) == {subscription}:
-                                await self._stop_orphaned_oneshot(SessionRef(self.authority.profile_id, session_id))
+                                await self._stop_orphaned_oneshot(SessionRef(self.authority.profile_id, session_id), subscription)
                             await self.authority.detach(self.actor, subscription, orphaned=True)
                     # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
                     from gateway.session_viewer_close import arm_detached_orphan_close
@@ -1168,13 +1168,28 @@ class AuthorityConnection:
         finally:
             self._release()
 
-    async def _stop_orphaned_oneshot(self, ref):
+    async def _stop_orphaned_oneshot(self, ref, subscription):
         """A one-shot run's only client dropped without a Stop (SIGKILL, crash): it never reattaches,
         so stop the running turn as its Ctrl+C would. Interactive sessions keep running detached."""
-        bindings = authority_persistence(self.authority).bindings
         try:
-            policy = await asyncio.to_thread(lambda: bindings.receipt(ref.session_id).policy)
+            live = self.authority.sessions.get(ref.session_id)
+            source = getattr(live, 'source', None)
+            if getattr(source, 'platform', None) != Platform.LOCAL:
+                return
+            persistence = getattr(self.authority, 'persistence', None)
+            if persistence is None:
+                return
+            try:
+                policy = await asyncio.to_thread(lambda: persistence.bindings.receipt(ref.session_id).policy)
+            except AuthorityRefusal as exc:
+                if exc.reason == 'storage_unavailable':
+                    return
+                raise
             if policy.get('source') != 'oneshot':
+                return
+            # Recheck after awaiting the receipt read: a new viewer may have attached meanwhile.
+            live = self.authority.sessions.get(ref.session_id)
+            if live is None or set(live.subscribers) != {subscription}:
                 return
             handle = self.authority._handle(ref)
             if handle.execution_state == 'running':

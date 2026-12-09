@@ -3,16 +3,16 @@ import './connections.css'
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
+import { capabilityScoped } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent } from '@/components/ui/sheet'
 import type { ProfileScope } from '@/hermes'
-import { useI18n } from '@/i18n'
 import { useRootAttribute } from '@/lib/root-attribute'
-import { formatDate } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $activeGatewayProfile } from '@/store/profile'
 import type { OAuthProvider } from '@/types/hermes'
 
-import { SETTINGS_ROUTE } from '../../../routes'
+import { agentSettingsHref } from '../../../agent-settings/settings-routes'
 import {
   disconnectProviderApp,
   providerAccountLabel,
@@ -33,6 +33,13 @@ import {
   SignInCard
 } from './connection-sheet-parts'
 import { useConnectionsCopy } from './connections-copy'
+
+/** The Models settings of the agent this drawer signed in for, on its machine: never the active one's. */
+function modelSettingsHref(scope: ProfileScope): string {
+  const { connectionId, profile } = capabilityScoped(scope)
+
+  return agentSettingsHref({ connectionId, profile: profile || $activeGatewayProfile.get() || 'default' }, 'model')
+}
 
 export interface ProviderConnectionSheetProps {
   card: ConnectorCardModel
@@ -57,9 +64,7 @@ export function ProviderConnectionSheet({
   provider
 }: ProviderConnectionSheetProps) {
   const copy = useConnectionsCopy()
-  const { locale } = useI18n()
   const navigate = useNavigate()
-  const connectedAt = card.ways.hosted?.connectedAt
   useRootAttribute('data-connection-sheet', true)
   const sheet = useRef<HTMLDivElement | null>(null)
   const connected = card.ways.hosted?.connected === true
@@ -136,16 +141,11 @@ export function ProviderConnectionSheet({
             <div className="grid grid-cols-[minmax(0,1fr)] gap-3" data-sheet-reveal="children">
               {connected ? (
                 <>
-                  <section className={cn(CARD, 'grid gap-2')} data-slot="provider-account">
+                  <section className={cn(CARD, 'grid gap-1')} data-slot="provider-account">
                     <h3 className={CARD_TITLE}>{copy.sheet.account}</h3>
                     <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
                       {providerAccountLabel(provider) ?? copy.provider.account(card.name)}
                     </p>
-                    {connectedAt ? (
-                      <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-                        {copy.sheet.connectedOn(formatDate(new Date(connectedAt), locale))}
-                      </p>
-                    ) : null}
                   </section>
                   <section className={cn(CARD, 'grid gap-3')} data-slot="provider-models">
                     <div>
@@ -154,7 +154,7 @@ export function ProviderConnectionSheet({
                     </div>
                     <Button
                       className="justify-self-start"
-                      onClick={() => void navigate(`${SETTINGS_ROUTE}?tab=config:model`)}
+                      onClick={() => void navigate(modelSettingsHref(profile))}
                       variant="outline"
                     >
                       {copy.provider.chooseMainModel}

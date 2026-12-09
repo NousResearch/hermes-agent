@@ -49,13 +49,14 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true, provider
   const retry = () => {
     void list.refetch()
     void config.refetch()
+    providers.refetch()
   }
 
-  if ((!list.data && list.isError) || (!config.data && config.isError)) {
+  if ((!list.data && list.isError) || (!config.data && config.isError) || providers.failed) {
     return { failed: true, retry }
   }
 
-  if (!config.data || (!list.data && list.failureCount === 0)) {
+  if (!config.data || (!list.data && list.failureCount === 0) || providers.pending) {
     return { failed: false, retry }
   }
 

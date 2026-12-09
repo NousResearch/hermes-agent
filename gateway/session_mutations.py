@@ -403,10 +403,9 @@ def _project_committed(authority, ref, operation, result):
         # per-session counters match cold recovery in this process too.
         from gateway.session import SessionEntry
         store = authority.runner.session_store
-        with store._lock:
-            entry = SessionEntry.from_dict(authority_persistence(authority).bindings.receipt(ref.session_id).entry)
-            entry.origin = authority.sessions[ref.session_id].source
-            store._entries[entry.session_key] = entry
+        entry = SessionEntry.from_dict(authority_persistence(authority).bindings.receipt(ref.session_id).entry)
+        entry.origin = authority.sessions[ref.session_id].source
+        store.publish_external_route(entry)
     if operation == 'delete':
         # Repeat local retirement on an exact retry too: publication may have
         # failed after the transaction committed. Never repeat the event.

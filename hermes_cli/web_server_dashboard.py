@@ -941,12 +941,14 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     removed_entries = resolved_removed_entries()
     active = _category_active_names()
 
-    for name, version, description, source, dir_str, key in _discover_all_plugins():
+    entries = _discover_all_plugins()
+    keys = {entry[5] for entry in entries}
+    for name, version, description, source, dir_str, key in entries:
         # Same verdict as `hermes plugins list` / the TUI hub: name+key aliases for the lists, bundled
         # backends/platforms/providers and the live memory provider count as enabled without a list
         # entry (#73131, #82898).
         runtime_status = _plugin_status(
-            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active)
+            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active, keys=keys)
         if runtime_status == "not enabled":
             runtime_status = "inactive"
 

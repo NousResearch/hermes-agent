@@ -1,17 +1,33 @@
-import { USER_DEVICE_MODES, type UserDeviceMode, type UserDeviceState } from '@hermes/shared'
+import { agentUserDeviceMode, USER_DEVICE_MODES, type UserDeviceMode, type UserDeviceState } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
+import { reachesOtherMachine } from '@/api/client'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { AlertCircle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { $userDevice, loadUserDevice, setUserDeviceMode, userDeviceBridge } from '@/store/user-device'
 
-import { CONTROL_TEXT } from './constants'
-import { ListRow } from './primitives'
-import { SettingsCard, SettingsGroup } from './settings-card'
+import { CONTROL_TEXT } from '../settings/constants'
+import { ListRow } from '../settings/primitives'
+import { SettingsCard, SettingsGroup } from '../settings/settings-card'
+
+import type { AgentRouteOwner } from './data'
+import { agentMachine } from './landing'
+
+/** A registry connection other than This device is another machine; so is a primary configured
+ *  without a registry entry (an env-set remote URL), whose agents are spelled `local` too. */
+function agentOnAnotherMachine(owner: AgentRouteOwner, primary: HermesConnection | null): boolean {
+  if (agentMachine(owner.connectionId) !== 'local') {
+    return true
+  }
+
+  return Boolean(primary && !primary.connectionId && reachesOtherMachine(primary))
+}
 
 const OS_LABEL: Record<UserDeviceState['descriptor']['os'], string> = {
   linux: 'Linux',
@@ -51,14 +67,17 @@ function UserDeviceStatus({ state }: { state: UserDeviceState }) {
 }
 
 /**
- * Settings ▸ Machines ▸ Your computer: whether agents on other machines (remote, SSH, Hermes
- * Cloud) may act on this computer. Electron only — the Webapp has no bridge and renders nothing.
+ * Agent settings ▸ Safety ▸ Your computer: whether THIS agent, running on another machine (remote, SSH,
+ * Hermes Cloud), may act on this computer. Each agent has its own setting; one nobody set is on (Ask
+ * every time). Electron only, and only for an agent on another machine: one on this computer already
+ * acts here, and the Webapp has no bridge.
  */
-export function UserDeviceSection() {
+export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
   const state = useStore($userDevice)
-  const available = Boolean(userDeviceBridge())
+  const primary = useStore($connection)
+  const available = Boolean(userDeviceBridge()) && agentOnAnotherMachine(owner, primary)
 
   useEffect(() => {
     if (available) {
@@ -79,9 +98,9 @@ export function UserDeviceSection() {
           action={
             <Select
               onValueChange={value =>
-                void setUserDeviceMode(value as UserDeviceMode).catch(error => notifyError(error, copy.failed))
+                void setUserDeviceMode(owner, value as UserDeviceMode).catch(error => notifyError(error, copy.failed))
               }
-              value={state.mode}
+              value={agentUserDeviceMode(state, owner)}
             >
               <SelectTrigger
                 aria-label={copy.title}

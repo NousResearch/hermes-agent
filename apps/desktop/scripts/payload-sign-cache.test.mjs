@@ -256,3 +256,68 @@ test('batch cache publishes only after successful signing and timestamping, and 
     expect((await f.cache.prepare([malformed])).files).toEqual([malformed])
   } finally { f.cleanup() }
 })
+
+test('uncached scripts (.ps1) bypass the PE cache but are still verified on publish, while .pyd/.node PEs are cached', async () => {
+  const f = fixture()
+  try {
+    const pyd = path.join(f.root, '_ctypes.pyd')
+    const addon = path.join(f.root, 'conpty.node')
+    const script = path.join(f.root, 'stage-msix-update.ps1')
+    const pydInput = pe(7)
+    const addonInput = pe(8)
+    fs.writeFileSync(pyd, pydInput)
+    fs.writeFileSync(addon, addonInput)
+    fs.writeFileSync(script, 'Write-Output "ok"\n')
+
+    const options = {
+      env: f.env, signtool: f.tool, dlib: f.tool, cache: f.cache,
+      timestampAttempts: 1, timestampRetryDelayMs: 0
+    }
+    const signInputs = new Map([[pyd, pydInput], [addon, addonInput]])
+    const fakeSign = async (_, args) => {
+      if (args[0] !== 'sign') return
+      for (const file of args) {
+        if (signInputs.has(file)) fs.writeFileSync(file, signatureBytes(signInputs.get(file)))
+        else if (file === script) fs.appendFileSync(file, '# SIG # Begin signature block\n')
+      }
+    }
+
+    // Verification failure on an uncached .ps1 script must fail the build.
+    f.verify.mockImplementation(async files => new Set(files.filter(file => file !== script)))
+    await expect(batchSignBinaries([pyd, addon, script], { ...options, exec: fakeSign }))
+      .rejects.toThrow(`Signed payload failed verification: ${script}`)
+
+    // Reset inputs and run a clean cold pass: all three sign + verify, PEs enter cache, script does not.
+    fs.writeFileSync(pyd, pydInput)
+    fs.writeFileSync(addon, addonInput)
+    fs.writeFileSync(script, 'Write-Output "ok"\n')
+    f.verify.mockImplementation(async files => new Set(files))
+    f.verify.mockClear()
+    const cold = await batchSignBinaries([pyd, addon, script], { ...options, exec: fakeSign })
+    expect(cold.signed).toBe(3)
+    expect(f.verify).toHaveBeenLastCalledWith(
+      expect.arrayContaining([pyd, addon, script]),
+      f.env.AZURE_SIGN_PUBLISHER,
+      f.tool
+    )
+
+    // Warm pass: .pyd and .node restore from cache; .ps1 still runs through sign + timestamp + verify.
+    fs.writeFileSync(pyd, pydInput)
+    fs.writeFileSync(addon, addonInput)
+    fs.writeFileSync(script, 'Write-Output "ok"\n')
+    const warmSigned = []
+    const warm = await batchSignBinaries([pyd, addon, script], {
+      ...options,
+      exec: async (_, args) => {
+        if (args[0] === 'sign') {
+          warmSigned.push(...args.slice(args.indexOf('/dmdf') + 2))
+          fs.appendFileSync(script, '# SIG # Begin signature block\n')
+        }
+      }
+    })
+    expect(warm.signed).toBe(1)
+    expect(warmSigned).toEqual([script])
+    expect(fs.readFileSync(pyd)).toEqual(signatureBytes(pydInput))
+    expect(fs.readFileSync(addon)).toEqual(signatureBytes(addonInput))
+  } finally { f.cleanup() }
+})

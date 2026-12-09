@@ -92,7 +92,8 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const config = useHermesConfigRecord(owner)
   const skills = useSkillsQuery(owner)
   const tools = useToolsetsQuery(owner)
-  const connectors = useConnectorsCount(owner)
+  // Its row opens the Connections page, which lists a signed-in ChatGPT: the count includes it too.
+  const connectors = useConnectorsCount(owner, true, true)
   const plugins = usePluginsCount(owner)
   const jobs = useQuery(agentOverviewQueries.routines(owner))
   const messaging = useQuery(agentOverviewQueries.messaging(owner))

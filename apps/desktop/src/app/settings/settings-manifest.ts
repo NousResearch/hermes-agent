@@ -324,6 +324,12 @@ export const SETTINGS_MANIFEST = {
       available: portal => portal,
       copy: (_t, _portal, locale) => advancedRowCopy('readingWidth', locale)
     },
+    sidebarStyle: {
+      subpage: 'window-layout',
+      keywords: ['sidebar', 'cards', 'slim', 'rows', 'compact', 'dense', 'agents', 'cramped', 'layout'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => advancedRowCopy('sidebarStyle', locale)
+    },
     artwork: {
       subpage: 'general',
       keywords: ['artwork', 'art', 'background', 'wallpaper', 'canvas', 'visual', 'paint'],

@@ -296,7 +296,8 @@ function countExpandedProjectRows(
   resolvedMap: Map<string, string | null>,
   projectCounts?: ReadonlyMap<string, number>
 ): number {
-  let rows = projects.length
+  // The caption over the folders takes one row's room, so the chats leave it free.
+  let rows = projects.length > 0 ? projects.length + 1 : 0
 
   for (const project of projects) {
     if (!expandedProjects[project.id]) {
@@ -823,32 +824,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
               return (
                 <div className="portal-agent-sessions">
-                  {!showArchived && (
-                    <PortalAgentProjects
-                      agent={agent}
-                      allAgentSessionIds={allAgentSessionIds}
-                      gatewayOpen={gatewayState === 'open'}
-                      onNewSessionSplit={props.onNewSessionSplit}
-                      owner={owner}
-                      projectCounts={projectCounts}
-                      projectFailed={projectFailed}
-                      projectHasMore={projectHasMore}
-                      projectHydrated={projectHydrated}
-                      projectLoading={projectLoading}
-                      projectLoadingMore={projectLoadingMore}
-                      projects={agentProjects.projects}
-                      renderChats={(projectChats, worktreeTags) => (
-                        <SimplifiedSessionList
-                          {...shared}
-                          branchTags={worktreeTags}
-                          searching={searching}
-                          sessions={projectChats}
-                        />
-                      )}
-                      searching={searching || statusOrArchivedFiltering}
-                      sessionsByProject={sessionsByProject}
-                    />
-                  )}
                   <SimplifiedSessionList
                     {...shared}
                     cap={{
@@ -896,6 +871,32 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     }
                     sessions={looseSessions}
                   />
+                  {!showArchived && (
+                    <PortalAgentProjects
+                      agent={agent}
+                      allAgentSessionIds={allAgentSessionIds}
+                      gatewayOpen={gatewayState === 'open'}
+                      onNewSessionSplit={props.onNewSessionSplit}
+                      owner={owner}
+                      projectCounts={projectCounts}
+                      projectFailed={projectFailed}
+                      projectHasMore={projectHasMore}
+                      projectHydrated={projectHydrated}
+                      projectLoading={projectLoading}
+                      projectLoadingMore={projectLoadingMore}
+                      projects={agentProjects.projects}
+                      renderChats={(projectChats, worktreeTags) => (
+                        <SimplifiedSessionList
+                          {...shared}
+                          branchTags={worktreeTags}
+                          searching={searching}
+                          sessions={projectChats}
+                        />
+                      )}
+                      searching={searching || statusOrArchivedFiltering}
+                      sessionsByProject={sessionsByProject}
+                    />
+                  )}
                 </div>
               )
             }}

@@ -2249,6 +2249,17 @@ button.portal-section-title:hover {
   margin-bottom: 0.25rem;
 }
 
+/* The caption over the folders, which follow the chats: the section captions’ type, on the
+   folder rows’ own inset, so the folders do not read as more chats. */
+.portal-agent-projects-label {
+  padding-block: var(--portal-sidebar-label-top) 0.25rem;
+  padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
+  color: var(--portal-sidebar-label);
+  font-family: var(--portal-sidebar-label-font);
+  font-size: var(--portal-sidebar-label-size);
+  line-height: var(--portal-sidebar-label-line);
+}
+
 .portal-project-import-banner {
   display: flex;
   flex-direction: column;

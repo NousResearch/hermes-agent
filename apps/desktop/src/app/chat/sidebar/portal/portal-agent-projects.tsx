@@ -926,6 +926,11 @@ export function PortalAgentProjects({
           </div>
         </div>
       )}
+      {!searching && ordered.length > 0 && (
+        <div className="portal-agent-projects-label" data-slot="portal-agent-projects-label">
+          {copy.projectsHeading}
+        </div>
+      )}
       {ordered.map((project, index) => {
         const chats = sessionsByProject.get(project.id) ?? []
         const count = projectCounts?.get(project.id) ?? chats.length

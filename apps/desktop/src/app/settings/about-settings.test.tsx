@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
@@ -151,6 +151,23 @@ describe('AboutSettings', (): void => {
     expect(screen.queryByRole('combobox')).toBeNull()
   })
 
+  it('keeps Classic About’s version details beside this device and the backend', (): void => {
+    $desktopVersion.set({
+      ...$desktopVersion.get()!,
+      backendVersion: '1.2.4',
+      clientVersion: '1.2.3+7.gabcdef12',
+      commit: 'abcdef1234567890'
+    })
+    render(<AboutSettings />)
+
+    expect(screen.getByRole('heading', { name: en.updates.appName })).toBeTruthy()
+    expect(screen.getByText(en.updates.versionDetailsVersion)).toBeTruthy()
+    expect(screen.getByText(en.updates.versionDetailsClient)).toBeTruthy()
+    expect(screen.getByText(en.updates.versionDetailsBackend)).toBeTruthy()
+    // The redesign's participant labels never leak into Classic.
+    expect(screen.queryByText(settingsPagesCopy('en').about.app)).toBeNull()
+  })
+
   it('lets a source checkout pick its channel and confirms the move to stable releases', async (): Promise<void> => {
     const about = en.settings.about.channel
     const source = { supported: true, behind: 0, mechanism: 'posix-handoff', channelSelectable: true } as const
@@ -228,6 +245,29 @@ describe('AboutSettings', (): void => {
     expect(checkUpdates).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the backend update track in Classic About when up to date and falls back on older backends', (): void => {
+    $connection.set(connection('remote'))
+    $backendUpdateStatus.set({
+      supported: true,
+      behind: 0,
+      currentVersion: '0.23.6+5',
+      channel: 'stable',
+      sourceVersion: '0.23.6',
+      aheadOfRelease: true
+    })
+    const { rerender } = render(<AboutSettings />)
+
+    expect(screen.getByText('The backend is ahead of the latest release (Stable v0.23.6).')).toBeTruthy()
+
+    $backendUpdateStatus.set({ supported: true, behind: 0, currentVersion: '0.23.6+5', branch: 'main' })
+    rerender(<AboutSettings />)
+    expect(screen.getByText('The backend is running the latest version (main).')).toBeTruthy()
+
+    $backendUpdateStatus.set({ supported: true, behind: 0 })
+    rerender(<AboutSettings />)
+    expect(screen.getByText(en.updates.latestBodyBackend)).toBeTruthy()
+  })
+
   describe('in the redesign', (): void => {
     const pages = settingsPagesCopy('en')
 
@@ -255,6 +295,171 @@ describe('AboutSettings', (): void => {
         expect(checkBackendUpdates).toHaveBeenCalledWith({ force: true })
       })
       expect(checkUpdates).not.toHaveBeenCalled()
+    })
+
+    it('surfaces backend version and track in the redesign Machine row without misreporting target release as installed version', (): void => {
+      $connection.set(connection('remote'))
+      $backendUpdateStatus.set({
+        supported: true,
+        behind: 0,
+        currentVersion: '0.23.6+5.gabcdef12',
+        channel: 'stable',
+        sourceVersion: '0.23.6',
+        aheadOfRelease: true
+      })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(
+        screen.getByText(
+          'v0.23.6+5 · The backend is ahead of the latest release (Stable v0.23.6) · Last checked never'
+        )
+      ).toBeTruthy()
+
+      $backendUpdateStatus.set({
+        supported: true,
+        behind: 0,
+        currentVersion: '0.24.0',
+        channel: 'canary',
+        sourceVersion: '0.24.0',
+        aheadOfRelease: false
+      })
+      rerender(<AboutSettings />)
+      expect(
+        screen.getByText(
+          'v0.24.0 · The backend is running the latest version (Canary v0.24.0) · Last checked never'
+        )
+      ).toBeTruthy()
+
+      $backendUpdateStatus.set({ supported: true, behind: 0 })
+      rerender(<AboutSettings />)
+      expect(screen.getByText('The backend is running the latest version · Last checked never')).toBeTruthy()
+    })
+
+    it('names the desktop app and does not repeat the local agent’s identical release', (): void => {
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        appVersion: '0.22.0',
+        backendVersion: '0.22.0+19.gabcdef12',
+        clientVersion: '0.22.0+19.gabcdef12',
+        commit: 'abcdef1234567890'
+      })
+      render(<AboutSettings />)
+
+      expect(screen.getByText(pages.about.app)).toBeTruthy()
+      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
+      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
+      // One labelled release, not the same number repeated as Version / This device / Connected backend.
+      expect(screen.getAllByText(/^Version 0\.22\.0/)).toHaveLength(1)
+      expect(screen.queryByText('v0.22.0')).toBeNull()
+
+      // Build provenance stays under Advanced without a second copy of the version.
+      const details = screen.getByText(en.updates.versionDetailsCommit).closest('dl')!
+      expect(within(details).queryByText(en.updates.versionDetailsVersion)).toBeNull()
+      expect(within(details).queryByText(en.updates.versionDetailsClient)).toBeNull()
+      expect(within(details).queryByText(en.updates.versionDetailsBackend)).toBeNull()
+    })
+
+    it('names this computer’s Hermes agent when it runs a different build from the app', (): void => {
+      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.25.0' })
+      render(<AboutSettings />)
+
+      expect(screen.getByText(pages.about.app)).toBeTruthy()
+      expect(screen.getByText(pages.about.agentThisComputer)).toBeTruthy()
+      expect(screen.getByText(en.updates.version('0.25.0'))).toBeTruthy()
+      expect(screen.getByText(/^Version 0\.22\.0/)).toBeTruthy()
+      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
+    })
+
+    it('names the connected machine instead of a local agent when the gateway is remote', (): void => {
+      $connection.set(connection('remote'))
+      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.25.0' })
+      $backendUpdateStatus.set({ supported: true, behind: 0, currentVersion: '0.70.0' })
+      render(<AboutSettings />)
+
+      expect(screen.getByText(pages.about.app)).toBeTruthy()
+      expect(screen.getByText(pages.about.connectedMachine)).toBeTruthy()
+      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
+      expect(screen.getByText(/^Version 0\.22\.0/)).toBeTruthy()
+      expect(screen.getByText(/^v0\.70\.0/)).toBeTruthy()
+    })
+
+    it('does not label a Cloud-owned remote backend as this computer', (): void => {
+      $connection.set({
+        ...connection('remote'),
+        baseUrl: 'https://lab.agents.nousresearch.com',
+        remoteKind: 'cloud'
+      })
+      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.70.0' })
+      render(<AboutSettings />)
+
+      expect(screen.getByText(pages.about.app)).toBeTruthy()
+      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
+      expect(screen.queryByText(pages.about.connectedMachine)).toBeNull()
+      expect(screen.queryByText(/^Version 0\.70\.0/)).toBeNull()
+    })
+
+    it('hides the Advanced disclosure when the description would have no build rows', (): void => {
+      const bare: DesktopVersionInfo = {
+        appVersion: '1.2.3',
+        electronVersion: '40',
+        nodeVersion: '26',
+        platform: 'linux',
+        hermesRoot: '/test/hermes'
+      }
+      $desktopVersion.set(bare)
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.queryByText(en.settings.sections.advanced)).toBeNull()
+
+      $desktopVersion.set({ ...bare, commit: 'abcdef1234567890' })
+      rerender(<AboutSettings />)
+      expect(screen.getByText(en.settings.sections.advanced)).toBeTruthy()
+      expect(screen.getByText(en.updates.versionDetailsCommit)).toBeTruthy()
+
+      // A channel row alone also keeps the disclosure.
+      $desktopVersion.set(bare)
+      $updateStatus.set({ supported: true, behind: 0, mechanism: 'posix-handoff', branch: 'main' })
+      rerender(<AboutSettings />)
+      expect(screen.getByText(en.settings.sections.advanced)).toBeTruthy()
+      expect(screen.getByText(en.settings.about.channel.detailsLabel)).toBeTruthy()
+    })
+
+    it('skips the unknown backend sentinel and names the local agent from the client version', (): void => {
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        appVersion: '0.22.0',
+        backendVersion: 'unknown',
+        clientVersion: '0.25.0'
+      })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(pages.about.agentThisComputer)).toBeTruthy()
+      expect(screen.getByText(en.updates.version('0.25.0'))).toBeTruthy()
+      expect(screen.queryByText(en.updates.version('unknown'))).toBeNull()
+
+      // Neither side answered: no row rather than a "Version unknown" row.
+      $desktopVersion.set({ ...$desktopVersion.get()!, clientVersion: 'unknown' })
+      rerender(<AboutSettings />)
+      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
+    })
+
+    it('falls back to the reported backend version when the update check has none', (): void => {
+      $connection.set(connection('remote'))
+      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.25.0+4.gabcdef12' })
+      // The check wins while it names a version…
+      $backendUpdateStatus.set({ supported: true, behind: 0, currentVersion: '0.23.6+5.gabcdef12' })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(/^v0\.23\.6\+5/)).toBeTruthy()
+
+      // …and a failed or older backend check still names the version the install reported.
+      $backendUpdateStatus.set({ supported: true, behind: 0 })
+      rerender(<AboutSettings />)
+      expect(screen.getByText(/^v0\.25\.0\+4/)).toBeTruthy()
+
+      $backendUpdateStatus.set(null)
+      rerender(<AboutSettings />)
+      expect(screen.getByText(/^v0\.25\.0\+4/)).toBeTruthy()
     })
 
     it('offers Update now on the row whose target has one waiting', (): void => {

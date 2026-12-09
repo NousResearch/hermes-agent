@@ -11,6 +11,14 @@
   padding: var(--portal-settings-top) 0 0;
 }
 
+/* A Settings subpage's breadcrumb sits in the header band, so its top gives the 24px band back to
+   it and the H1 stays at the same y as every top-level Settings page's (HADESK-387). */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']:has(> .portal-page-header[data-breadcrumb]) {
+  padding-block-start: var(--portal-page-top-breadcrumb);
+}
+
 /* The column's two flows, its header and its scroller, carry the centring and pad their content to
    the TEXT column, --portal-settings-inset inside the 640: the H1, descriptions, section heads,
    forms and every page's own content start there. Only the card primitives (SettingsCard,
@@ -24,7 +32,13 @@
 }
 
 /* The scroller reserves its scrollbar gutter so overflowing and non-overflowing Settings tabs stay
-   locked to the exact same column width with zero 8px horizontal jump. */
+   locked to the exact same column width with zero 8px horizontal jump. Reserve the matching
+   scrollbar width on the sibling header flow (without making it a scroll container, which would
+   shrink and clip the heading in the flex column) so its right text edge aligns with the cards. */
+:root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] > :not([data-slot='settings-content']) {
+  padding-inline-end: calc(var(--portal-settings-gutter) + var(--portal-settings-inset) + var(--portal-scrollbar-size));
+}
+
 :root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] > [data-slot='settings-content'] > div {
   padding-bottom: var(--portal-page-end-space);
   scrollbar-gutter: stable;

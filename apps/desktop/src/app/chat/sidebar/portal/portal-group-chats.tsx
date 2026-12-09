@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -42,6 +41,7 @@ import { groupChatMemberBots, groupChatNames } from '@/plugins/hermes-bots/group
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { $portalGroupChatsSectionOpen } from '@/store/agent-sidebar-preferences'
+import { confirm } from '@/store/confirm'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
 
@@ -245,27 +245,41 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
   const meta = useStore($botMeta)
   const active = useStore($groupChatWorkspace)
   const open = useStore($portalGroupChatsSectionOpen)
-  const [disband, setDisband] = useState<GroupChatDisbandTarget | null>(null)
   const { names, rooms: visibleGatewayRooms } = matches
 
   if (visibleGatewayRooms.length + names.length === 0) {
     return null
   }
 
-  const disbandName = disband?.kind === 'canonical' ? disband.room.name : disband?.name
-  const disbandMemberCount = disband?.kind === 'canonical' ? disband.room.members.length : disband?.members.length ?? 0
+  // The shell-level confirm() host owns the question: this section lives in the
+  // sidebar, which unmounts at the narrow breakpoint, and a locally-mounted
+  // dialog would vanish mid-resize.
+  const requestDisband = (target: GroupChatDisbandTarget) => {
+    const name = target.kind === 'canonical' ? target.room.name : target.name
+    const memberCount = target.kind === 'canonical' ? target.room.members.length : target.members.length
 
-  const confirmDisband = async () => {
-    if (!disband) {
-      return
-    }
-
-    if (disband.kind === 'canonical') {
-      await disbandGatewayGroupRoom(disband.room, labels.disbanded(disband.room.name), labels)
-    } else {
-      await disbandGroupChat(disband.name, disband.members)
-      host.notify({ kind: 'success', message: labels.disbanded(disband.name) })
-    }
+    void confirm({
+      busyLabel: labels.disbanding,
+      confirmLabel: labels.disband,
+      description: (
+        <span>
+          {labels.disbandDescPrefix}
+          <span className="font-medium text-foreground">{name}</span>
+          {labels.disbandDescSuffix(memberCount)}
+        </span>
+      ),
+      destructive: true,
+      doneLabel: labels.disbandDone,
+      onConfirm: async () => {
+        if (target.kind === 'canonical') {
+          await disbandGatewayGroupRoom(target.room, labels.disbanded(target.room.name), labels)
+        } else {
+          await disbandGroupChat(target.name, target.members)
+          host.notify({ kind: 'success', message: labels.disbanded(target.name) })
+        }
+      },
+      title: labels.disbandTitle
+    })
   }
 
   return (
@@ -287,7 +301,7 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
               />
               <GroupChatRowActions
                 label={t.sidebar.row.sessionActions}
-                onDisband={() => setDisband({ kind: 'canonical', room })}
+                onDisband={() => requestDisband({ kind: 'canonical', room })}
                 onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
               />
             </div>
@@ -302,31 +316,12 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
                 key={name}
                 label={t.sidebar.row.sessionActions}
                 members={members}
-                onDisband={() => setDisband({ kind: 'legacy', members, name })}
+                onDisband={() => requestDisband({ kind: 'legacy', members, name })}
                 onOpen={() => openGroupChat(name, 'name')}
               />
             )
           })}
         </FadeScroll>
-      )}
-      {disband && (
-        <ConfirmDialog
-          busyLabel={labels.disbanding}
-          confirmLabel={labels.disband}
-          description={
-            <span>
-              {labels.disbandDescPrefix}
-              <span className="font-medium text-foreground">{disbandName}</span>
-              {labels.disbandDescSuffix(disbandMemberCount)}
-            </span>
-          }
-          destructive
-          doneLabel={labels.disbandDone}
-          onClose={() => setDisband(null)}
-          onConfirm={confirmDisband}
-          open
-          title={labels.disbandTitle}
-        />
       )}
     </section>
   )

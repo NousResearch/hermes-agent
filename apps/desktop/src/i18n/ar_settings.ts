@@ -1,5 +1,6 @@
 import { arDelegationRouting } from './ar_delegation_routing'
 import { arMemoryLayers } from './ar_memory_layers'
+import { arPersonalities } from './ar_personalities'
 import { arUpdateChannel } from './ar_update_channel'
 import type { TranslationOverrides } from './define-locale'
 
@@ -14,7 +15,13 @@ export const arSettings = {
     noResults: 'لا توجد لغة مطابقة'
   },
   settings: {
+    connections: {
+      updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
+      updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
+      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'
+    },
     memoryLayers: arMemoryLayers,
+    personalities: arPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       keepGoingOnCredits: {
@@ -119,9 +126,12 @@ export const arSettings = {
       apiKeys: 'الأدوات والمفاتيح',
       keysTools: 'الأدوات',
       keysSettings: 'الإعدادات',
+      keysCustom: 'مخصص',
       mcp: 'MCP',
       archivedChats: 'المحادثات المؤرشفة',
       sessions: 'الجلسات',
+      usage: 'الاستخدام',
+      system: 'النظام',
       backup: 'النسخ الاحتياطي والنقل',
       backupOnly: 'النسخ الاحتياطي',
       about: 'حول',
@@ -174,6 +184,15 @@ export const arSettings = {
       optional: '(اختياري)',
       createdOn: date => `أُضيفت ${date}`,
       deleteAction: 'إزالة العنصر المحفوظ',
+      editAction: 'تعديل العنصر المحفوظ',
+      editTitle: 'تعديل العنصر المحفوظ',
+      editDescription: 'لا تُعرض الأسرار المحفوظة مرة أخرى أبداً. اترك حقل السر فارغاً للإبقاء على قيمته المحفوظة.',
+      editConfirm: 'حفظ التغييرات',
+      saving: 'جارٍ الحفظ…',
+      updated: 'تم تحديث العنصر المحفوظ',
+      keepSecretPlaceholder: 'اتركه فارغاً للإبقاء عليه',
+      editUnsupported:
+        'لا يمكن لهذا الإصدار من Hermes تعديل العناصر المحفوظة بعد. حدّث Hermes، أو احذف هذا العنصر ثم أضفه من جديد.',
       otpField: 'مفتاح المصادقة',
       otpPlaceholder: 'سر Base32 أو رابط otpauth://',
       otpHint: '«مفتاح الإعداد» الذي يعرضه الموقع عند تفعيل المصادقة الثنائية. بحفظه يولّد Hermes الرموز بنفسه.',
@@ -212,6 +231,7 @@ export const arSettings = {
       failed: 'فشل',
       kinds: { bundled: 'مضمّنة', disk: 'على القرص', runtime: 'وقت التشغيل' },
       installModal: {
+        runInBackground: 'التشغيل في الخلفية',
         installUncertain:
           'توقف Hermes عن انتظار نتيجة التثبيت، لكن قد يستمر تثبيت المكوّن الإضافي. أغلق هذه النافذة وأعد فحص قائمة المكوّنات الإضافية قبل محاولة التثبيت مرة أخرى.',
         toolsConnected: n => `تم توصيل ${n} من الأدوات`,
@@ -814,12 +834,45 @@ export const arSettings = {
         multiAccount: providers =>
           `قد يسمح تسجيل الدخول عبر ${providers} بأكثر من حساب. كل من يسجّل الدخول يتصرّف باسمك، بالمحادثات والذاكرة والوكيل والطرفية نفسها. امنح كل شخص ملفًا شخصيًا خاصًا به أو نسخة Hermes خاصة به.`,
         multiAccountDocs: 'مالك واحد لكل Hermes'
+      },
+      userDevice: {
+        section: 'حاسوبك',
+        title: 'التنفيذ على هذا الحاسوب',
+        description:
+          'اسمح للوكلاء على أجهزتك الأخرى وفي Hermes Cloud بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. تظل موافقات الأوامر في Hermes سارية.',
+        modes: { off: 'إيقاف', ask: 'السؤال في كل مرة', always: 'السماح دائمًا' },
+        status: (os, shell) => `${os} · ${shell}`,
+        noGitBash:
+          'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
+        computerUseOn: 'التحكم في الحاسوب متاح.',
+        computerUseOff: 'التحكم في الحاسوب غير مثبّت على هذا الحاسوب.',
+        failed: 'تعذر تغيير هذا الإعداد'
       }
     },
     keys: {
       loading: 'جار تحميل مفاتيح API وبيانات الاعتماد...',
       failedLoad: 'فشل تحميل مفاتيح API',
-      empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.'
+      empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.',
+      customTitle: 'مفاتيح مخصصة',
+      customHint:
+        'متغيرات بيئة في ملف .env لا يعرّفها Hermes بنفسه. استخدمها للمهارات أو السكربتات أو خوادم MCP أو أدواتك الخاصة.',
+      addCustomKey: 'إضافة مفتاح مخصص',
+      customKeyName: 'اسم المتغير',
+      customKeyNamePlaceholder: 'مثال: MY_SERVICE_API_KEY',
+      customKeyExists: 'يوجد متغير بهذا الاسم بالفعل.',
+      invalidKeyName: 'استخدم الأحرف والأرقام والشرطات السفلية فقط (يجب أن يبدأ الاسم بحرف أو شرطة سفلية).',
+      add: 'إضافة'
+    },
+    search: {
+      placeholder: 'ابحث في جميع الإعدادات...',
+      pill: 'بحث',
+      menuPlaceholder: 'ابحث في الإعدادات...',
+      menuLabel: 'البحث في الإعدادات',
+      appearancePlaceholder: 'ابحث في المظهر...',
+      advancedPlaceholder: 'ابحث في الإعدادات المتقدمة...',
+      noResults: query => `لا توجد إعدادات مطابقة لـ "${query}"`,
+      searchAll: 'البحث في جميع الإعدادات',
+      agentPrefix: 'الوكيل'
     },
     profileScope: {
       appliesTo: 'ينطبق على',
@@ -860,6 +913,8 @@ export const arSettings = {
       moaAggregator: 'نموذج التجميع',
       moaAggregatorBilled: 'النموذج المنفّذ · تُحتسب عليه تكلفة التشغيل',
       moaReferenceHint: 'يقدّم المشورة مرة واحدة لكل رسالة افتراضياً',
+      moaNotConnected: 'غير متصل',
+      moaOpenProviders: 'فتح المزودين',
       setupProviderFallback: 'الموفّر',
       setUpProvider: name => `إعداد ${name}`,
       staleAuxBefore: (count, names) => `المهام المساعدة (${count}: ${names}) ما زالت تعمل لدى `,
@@ -1028,8 +1083,16 @@ export const arSettings = {
       updateDirFailed: 'تعذر تحديث المجلد الافتراضي',
       clearDirFailed: 'تعذر مسح المجلد الافتراضي'
     },
+    backup: {
+      unavailableHere:
+        'غير متاح لهذا الوكيل: إعداداته محفوظة في تهيئة عن بُعد بدلًا من ملف إعدادات على جهازه، والنسخ الاحتياطي والنقل ينسخان ذلك الملف.'
+    },
     toolsets: {
       browserRealProfile: {
+        unavailable:
+          'غير متاح: لا يحتوي الجهاز الذي يشغّل Hermes على Chrome أو Edge أو Brave أو Chromium كمتصفح افتراضي، فلا يوجد ملف تعريف لنسخه. وكلاء السحابة لا يملكون واحدًا أبدًا.',
+        unavailableNoProfile:
+          'غير متاح بعد: لم يُفتح المتصفح الافتراضي على الجهاز الذي يشغّل Hermes من قبل، لذا لا يوجد ملف تعريف لنسخه. افتحه مرة واحدة لإنشاء ملف تعريف، ثم عُد إلى هنا.',
         reimportSignins: 'إعادة استيراد تسجيلات الدخول',
         signinsImportedTitle: 'تسجيلات الدخول في المتصفح المدمج',
         signinsImported: count =>
@@ -1140,6 +1203,12 @@ export const arSettings = {
     advanced: {
       label: 'متقدم',
       description: 'للمطورين. الطرفية والملفات والفروقات وشريط الحالة والتخطيطات، كما أعددتها.'
+    },
+    actions: {
+      switchToAdvanced: 'التبديل إلى الوضع المتقدم',
+      switchToSimple: 'التبديل إلى الوضع البسيط',
+      currentlySimple: 'الوضع الحالي: بسيط',
+      currentlyAdvanced: 'الوضع الحالي: متقدم'
     }
   }
 } satisfies Pick<

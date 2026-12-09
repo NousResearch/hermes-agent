@@ -136,6 +136,7 @@ export const OVERLAYS: readonly GalleryEntry[] = [
     source: 'components/ui/sheet.tsx',
     use: 'A panel from a window edge for a secondary task.',
     group: 'overlays',
+    covers: ['components/ui/sheet-motion.ts'],
     examples: [
       {
         label: 'side right',

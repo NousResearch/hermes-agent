@@ -28,6 +28,13 @@ export const arCapabilities = {
       ...arPluginPreviewAccess,
       ...arPluginUpdateAll,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',
+      restartRequired: 'يتطلب إعادة التشغيل',
+      restartRequiredTip: 'أعد تشغيل Hermes حتى يبدأ مفعول هذه الإضافة.',
+      restartRequiredToast: (name: string) => `تم تفعيل ${name}. أعد تشغيل Hermes حتى يبدأ مفعولها.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `تحتاج الإضافة ${names} إلى إعادة تشغيل Hermes حتى يبدأ مفعولها.`
+          : `تحتاج ${count} إضافات إلى إعادة تشغيل Hermes حتى يبدأ مفعولها: ${names}.`,
       folderAccess: {
         title: 'الوصول إلى المجلدات',
         hint: (name: string) => `يمكن لـ ${name} قراءة الملفات وتعديلها في هذه المجلدات. يسري الإلغاء فورًا.`,

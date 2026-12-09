@@ -14,6 +14,21 @@
   --portal-motion-type-in-step: 32ms;
   --portal-motion-type-in: 260ms;
   --portal-motion-title-reveal: 650ms;
+  /* The simplified composer (HADESK-378): its 50px row, the dictation strip's 120ms bar cadence
+     and 260ms bar settle, the 3.2s placeholder hold with its 300ms exit, 45ms word stagger and
+     260ms first-word delay, and the Talk to Hermes avatar's breathing (5.5s listening, 2.6s
+     talking). */
+  --portal-motion-dictation-bar: 260ms;
+  --portal-motion-placeholder-exit: 300ms;
+  --portal-motion-placeholder-in: 300ms;
+  --portal-motion-placeholder-stagger: 45ms;
+  --portal-motion-placeholder-delay: 260ms;
+  --portal-motion-breath: 5.5s;
+  --portal-motion-breath-talking: 2.6s;
+  /* The avatar's organic border-radius morph (rest / while it talks) and the artwork's drift. */
+  --portal-motion-morph: 9s;
+  --portal-motion-morph-talking: 6s;
+  --portal-motion-drift: 14s;
   --portal-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --portal-ease-type-in: cubic-bezier(0.2, 0.7, 0.2, 1);
   --portal-ease-type-fade: cubic-bezier(0.3, 0.6, 0.4, 1);

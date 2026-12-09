@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import type { TranslationOverrides } from './define-locale'
 import { zhHantDelegationRouting } from './zh-hant_delegation_routing'
 import { zhHantMemoryLayers } from './zh-hant_memory_layers'
+import { zhHantPersonalities } from './zh-hant_personalities'
 import { zhHantUpdateChannel } from './zh-hant_update_channel'
 
 export const zhHantSettings = {
@@ -17,7 +18,13 @@ export const zhHantSettings = {
   },
 
   settings: {
+    connections: {
+      updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
+      updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',
+      updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同'
+    },
     memoryLayers: zhHantMemoryLayers,
+    personalities: zhHantPersonalities,
     subpages: {
       appearanceTheme: '主題',
       appearanceTypography: '字體與縮放',
@@ -72,6 +79,7 @@ export const zhHantSettings = {
     plugins: {
       openFolder: '開啟桌面外掛資料夾',
       installModal: {
+        runInBackground: '在背景執行',
         installUncertain:
           'Hermes 已停止等待安裝結果，但外掛可能仍在安裝中。請關閉此視窗，重新掃描外掛清單後再嘗試安裝。',
         installFromGit: '從 Git 安裝',
@@ -130,9 +138,12 @@ export const zhHantSettings = {
       keybinds: '鍵盤快捷鍵',
       keysTools: '工具',
       keysSettings: '設定',
+      keysCustom: '自訂',
       mcp: 'MCP',
-      archivedChats: '已封存聊天',
+      archivedChats: '已封存對話',
       sessions: '工作階段',
+      usage: '用量',
+      system: '系統',
       backup: '備份與移轉',
       backupOnly: '備份',
       about: '關於',
@@ -184,6 +195,14 @@ export const zhHantSettings = {
       optional: '（選填）',
       createdOn: date => `新增於 ${date}`,
       deleteAction: '移除已儲存項目',
+      editAction: '編輯已儲存項目',
+      editTitle: '編輯已儲存項目',
+      editDescription: '已儲存的密鑰不會再次顯示。將密鑰欄位留空即可保留已儲存的值。',
+      editConfirm: '儲存變更',
+      saving: '正在儲存…',
+      updated: '已更新儲存項目',
+      keepSecretPlaceholder: '留空則保持不變',
+      editUnsupported: '此版本的 Hermes 尚無法編輯已儲存項目。請更新 Hermes，或刪除此項目後重新新增。',
       otpField: '驗證器金鑰',
       otpPlaceholder: 'Base32 金鑰或 otpauth:// 連結',
       otpHint: '啟用兩步驟驗證時網站顯示的「設定金鑰」。儲存後 Hermes 會自動產生驗證碼。',
@@ -1077,16 +1096,45 @@ export const zhHantSettings = {
         multiAccount: providers =>
           `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
         multiAccountDocs: '每個 Hermes 只有一個擁有者'
+      },
+      userDevice: {
+        section: '你的電腦',
+        title: '在此電腦上執行',
+        description:
+          '允許你其他機器上和 Hermes Cloud 中的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。Hermes 的命令核准仍然適用。',
+        modes: { off: '關閉', ask: '每次詢問', always: '一律允許' },
+        status: (os, shell) => `${os} · ${shell}`,
+        noGitBash:
+          '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
+        computerUseOn: '電腦操控可用。',
+        computerUseOff: '此電腦未安裝電腦操控。',
+        failed: '無法變更此設定'
       }
     },
     keys: {
       loading: '正在載入 API 金鑰和憑證...',
       failedLoad: 'API 金鑰載入失敗',
-      empty: '此類別尚未有任何設定。'
+      empty: '此類別尚未有任何設定。',
+      customTitle: '自訂金鑰',
+      customHint:
+        '.env 中、Hermes 本身未定義的環境變數。可用於技能、指令碼、MCP 伺服器或你自己的工具。',
+      addCustomKey: '新增自訂金鑰',
+      customKeyName: '變數名稱',
+      customKeyNamePlaceholder: '例如 MY_SERVICE_API_KEY',
+      customKeyExists: '已存在同名的變數。',
+      invalidKeyName: '僅能使用字母、數字和底線（必須以字母或底線開頭）。',
+      add: '新增'
     },
     search: {
       placeholder: '搜尋所有設定...',
-      pill: '搜尋'
+      pill: '搜尋',
+      menuPlaceholder: '搜尋設定...',
+      menuLabel: '搜尋設定',
+      appearancePlaceholder: '搜尋外觀...',
+      advancedPlaceholder: '搜尋進階設定...',
+      noResults: query => `沒有符合「${query}」的設定。`,
+      searchAll: '搜尋所有設定',
+      agentPrefix: '代理程式'
     },
     profileScope: {
       appliesTo: '套用至',
@@ -1175,6 +1223,8 @@ export const zhHantSettings = {
       moaAggregator: '聚合模型',
       moaAggregatorBilled: '執行模型 · 整個運行在此計費',
       moaReferenceHint: '默認每輪僅建議一次',
+      moaNotConnected: '未連接',
+      moaOpenProviders: '開啟提供方',
       tasks: {
         vision: { label: '視覺', hint: '圖片分析' },
         compression: { label: '壓縮', hint: '上下文壓縮' },
@@ -1372,9 +1422,9 @@ export const zhHantSettings = {
         invoices: '發票',
         plan: '方案',
         paymentAndCredits: '支付與額度',
-        usage: '用量'
+        usage: '方案限制'
       },
-      usage: { title: '用量' },
+      usage: { title: '方案限制' },
       buyCredits: {
         customAmount: '自訂儲值金額',
         title: '立即購買額度',
@@ -1623,6 +1673,10 @@ export const zhHantSettings = {
       updateDirFailed: '無法更新預設目錄',
       clearDirFailed: '無法清除預設目錄'
     },
+    backup: {
+      unavailableHere:
+        '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
+    },
     toolsets: {
       loadingConfig: '正在載入設定',
       savedTitle: '憑證已儲存',
@@ -1697,6 +1751,10 @@ export const zhHantSettings = {
         needsSetupConfirmAction: '仍然選擇'
       },
       browserRealProfile: {
+        unavailable:
+          '無法使用：執行 Hermes 的機器沒有將 Chrome、Edge、Brave 或 Chromium 設為預設瀏覽器，因此沒有可複製的設定檔。雲端代理永遠不會有。',
+        unavailableNoProfile:
+          '尚無法使用：執行 Hermes 的機器上的預設瀏覽器從未開啟過，因此沒有可複製的設定檔。請先開啟一次以建立設定檔，再回來。',
         label: '使用我的真實瀏覽器設定檔',
         description:
           '將預設瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，代理使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新工作階段。',

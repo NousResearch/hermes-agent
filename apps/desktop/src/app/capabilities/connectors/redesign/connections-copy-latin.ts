@@ -3,11 +3,10 @@ import type { ConnectionsCopy } from './connections-copy'
 export const fr: ConnectionsCopy = {
   badges: { destructive: 'Destructif', off: 'Désactivé', read: 'Lecture', write: 'Écriture' },
   bulk: {
-    discard: 'Annuler',
-    save: 'Enregistrer',
     someOn: 'Certains activés',
     turnAllOff: 'Tout désactiver',
-    turnAllOn: 'Tout activer'
+    turnAllOn: 'Tout activer',
+    undo: 'Annuler'
   },
   card: {
     add: 'Ajouter',
@@ -123,6 +122,7 @@ export const fr: ConnectionsCopy = {
     connected: 'Connectées',
     other: 'Autres applis',
     seeAll: count => `Voir les ${count}`,
+    shownAbove: 'Déjà affichées plus haut',
     suggested: 'Suggestions pour vous'
   },
   sheet: {
@@ -197,7 +197,9 @@ export const fr: ConnectionsCopy = {
     connected: name => `${name} est connectée.`,
     disconnected: name => `${name} est déconnectée.`,
     removed: name => `${name} a été supprimé.`,
-    renamed: name => `Renommé en ${name}.`
+    renamed: name => `Renommé en ${name}.`,
+    toolsOff: count => `${count} outil${count === 1 ? '' : 's'} désactivé${count === 1 ? '' : 's'}.`,
+    toolsOn: count => `${count} outil${count === 1 ? '' : 's'} activé${count === 1 ? '' : 's'}.`
   },
   toolFilters: {
     all: 'Tout',
@@ -213,7 +215,6 @@ export const fr: ConnectionsCopy = {
   tools: {
     allAreas: 'Tous les domaines',
     areaChipLabel: 'Domaine',
-    back: 'Retour aux connexions',
     emptyBody: 'Cette appli n’a partagé aucun outil.',
     emptyTitle: 'Aucun outil pour l’instant',
     errorBody: 'La liste d’outils n’a pas pu être lue. Réessayez.',
@@ -227,7 +228,7 @@ export const fr: ConnectionsCopy = {
     off: 'Désactivé',
     on: 'Activé',
     pageSummary: (on, total, app) =>
-      `${on} outils sur ${total} activés. Les modifications sont enregistrées ensemble et s’appliquent à chaque agent qui utilise ${app}.`,
+      `${on} outils sur ${total} activés. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
     pageTitle: app => `Outils ${app}`,
     permissionChipLabel: 'Autorisation',
     searchAppTools: app => `Rechercher dans les outils ${app}`,
@@ -237,7 +238,6 @@ export const fr: ConnectionsCopy = {
     summary: (on, total) => `${on} sur ${total} activés`,
     title: 'Tous les outils',
     toolNamePrefix: 'Nom de l’outil :',
-    unsavedChanges: count => `${count} modification${count === 1 ? '' : 's'} non enregistrée${count === 1 ? '' : 's'}`,
     whatItDoes: 'Ce qu’il fait',
     whatItDoesHint: 'Choisissez-en un ou plusieurs. « Tout » efface les autres choix.'
   }
@@ -247,11 +247,10 @@ export const fr: ConnectionsCopy = {
 export const de: ConnectionsCopy = {
   badges: { destructive: 'Destruktiv', off: 'Aus', read: 'Lesen', write: 'Schreiben' },
   bulk: {
-    discard: 'Verwerfen',
-    save: 'Speichern',
     someOn: 'Einige an',
     turnAllOff: 'Alle ausschalten',
-    turnAllOn: 'Alle einschalten'
+    turnAllOn: 'Alle einschalten',
+    undo: 'Rückgängig'
   },
   card: {
     add: 'Hinzufügen',
@@ -367,6 +366,7 @@ export const de: ConnectionsCopy = {
     connected: 'Verbunden',
     other: 'Weitere Apps',
     seeAll: count => `Alle ${count} ansehen`,
+    shownAbove: 'Bereits oben aufgeführt',
     suggested: 'Für dich vorgeschlagen'
   },
   sheet: {
@@ -443,7 +443,9 @@ export const de: ConnectionsCopy = {
     connected: name => `${name} ist verbunden.`,
     disconnected: name => `${name} ist getrennt.`,
     removed: name => `${name} wurde entfernt.`,
-    renamed: name => `Umbenannt in ${name}.`
+    renamed: name => `Umbenannt in ${name}.`,
+    toolsOff: count => `${count} Werkzeug${count === 1 ? '' : 'e'} deaktiviert.`,
+    toolsOn: count => `${count} Werkzeug${count === 1 ? '' : 'e'} aktiviert.`
   },
   toolFilters: {
     all: 'Alle',
@@ -459,7 +461,6 @@ export const de: ConnectionsCopy = {
   tools: {
     allAreas: 'Alle Bereiche',
     areaChipLabel: 'Bereich',
-    back: 'Zurück zu den Verbindungen',
     emptyBody: 'Diese App hat keine Werkzeuge freigegeben.',
     emptyTitle: 'Noch keine Werkzeuge',
     errorBody: 'Die Werkzeugliste konnte nicht gelesen werden. Versuche es erneut.',
@@ -473,7 +474,7 @@ export const de: ConnectionsCopy = {
     off: 'Aus',
     on: 'An',
     pageSummary: (on, total, app) =>
-      `${on} von ${total} Werkzeugen an. Änderungen werden zusammen gespeichert und gelten für jeden Agenten, der ${app} nutzt.`,
+      `${on} von ${total} Werkzeugen an. Änderungen gelten für jeden Agenten, der ${app} nutzt.`,
     pageTitle: app => `${app}-Werkzeuge`,
     permissionChipLabel: 'Berechtigung',
     searchAppTools: app => `${app}-Werkzeuge durchsuchen`,
@@ -483,7 +484,6 @@ export const de: ConnectionsCopy = {
     summary: (on, total) => `${on} von ${total} an`,
     title: 'Alle Werkzeuge',
     toolNamePrefix: 'Werkzeugname:',
-    unsavedChanges: count => `${count} nicht gespeicherte Änderung${count === 1 ? '' : 'en'}`,
     whatItDoes: 'Was es tut',
     whatItDoesHint: 'Wähle eines oder mehrere. „Alle“ löscht andere Auswahl.'
   }
@@ -493,11 +493,10 @@ export const de: ConnectionsCopy = {
 export const es: ConnectionsCopy = {
   badges: { destructive: 'Destructiva', off: 'Desactivada', read: 'Lectura', write: 'Escritura' },
   bulk: {
-    discard: 'Descartar',
-    save: 'Guardar',
     someOn: 'Algunas activas',
     turnAllOff: 'Desactivar todo',
-    turnAllOn: 'Activar todo'
+    turnAllOn: 'Activar todo',
+    undo: 'Deshacer'
   },
   card: {
     add: 'Añadir',
@@ -613,6 +612,7 @@ export const es: ConnectionsCopy = {
     connected: 'Conectadas',
     other: 'Otras apps',
     seeAll: count => `Ver las ${count}`,
+    shownAbove: 'Ya aparecen más arriba',
     suggested: 'Sugerencias para ti'
   },
   sheet: {
@@ -689,7 +689,9 @@ export const es: ConnectionsCopy = {
     connected: name => `${name} está conectada.`,
     disconnected: name => `${name} está desconectada.`,
     removed: name => `Se quitó ${name}.`,
-    renamed: name => `Renombrado a ${name}.`
+    renamed: name => `Renombrado a ${name}.`,
+    toolsOff: count => `${count} herramienta${count === 1 ? '' : 's'} desactivada${count === 1 ? '' : 's'}.`,
+    toolsOn: count => `${count} herramienta${count === 1 ? '' : 's'} activada${count === 1 ? '' : 's'}.`
   },
   toolFilters: {
     all: 'Todas',
@@ -705,7 +707,6 @@ export const es: ConnectionsCopy = {
   tools: {
     allAreas: 'Todas las áreas',
     areaChipLabel: 'Área',
-    back: 'Volver a conexiones',
     emptyBody: 'Esta app no ha compartido ninguna herramienta.',
     emptyTitle: 'Aún no hay herramientas',
     errorBody: 'No se pudo leer la lista de herramientas. Vuelve a intentarlo.',
@@ -719,7 +720,7 @@ export const es: ConnectionsCopy = {
     off: 'Desactivada',
     on: 'Activada',
     pageSummary: (on, total, app) =>
-      `${on} de ${total} herramientas activas. Los cambios se guardan juntos y se aplican a cada agente que use ${app}.`,
+      `${on} de ${total} herramientas activas. Los cambios se aplican a cada agente que use ${app}.`,
     pageTitle: app => `Herramientas de ${app}`,
     permissionChipLabel: 'Permiso',
     searchAppTools: app => `Buscar en las herramientas de ${app}`,
@@ -729,7 +730,6 @@ export const es: ConnectionsCopy = {
     summary: (on, total) => `${on} de ${total} activas`,
     title: 'Todas las herramientas',
     toolNamePrefix: 'Nombre de la herramienta:',
-    unsavedChanges: count => `${count} cambio${count === 1 ? '' : 's'} sin guardar`,
     whatItDoes: 'Qué hace',
     whatItDoesHint: 'Elige una o varias. «Todas» borra las demás opciones.'
   }

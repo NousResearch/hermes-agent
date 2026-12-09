@@ -38,6 +38,7 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.delegation_context import is_delegated_child_context
 from tools.registry import tool_error
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -51,7 +52,7 @@ from terminal_backends.config import (
 )
 from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
-    _record_unavailable_reason, terminal_backend_unavailable_reason,
+    _record_unavailable_reason, bound_env_type, task_env_type, terminal_backend_unavailable_reason,
 )
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
 from tools.tool_backend_helpers import coerce_modal_mode, managed_nous_tools_enabled
@@ -136,8 +137,12 @@ def _container_profile() -> str:
     return session or home_profile_name()
 
 
+from approval.context import get_current_session_key
+from gateway.session_context import get_session_env
+from utils import is_truthy_value
 from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
+    check_preconfirmed_command_guards as _check_preconfirmed_guards,
 )
 
 
@@ -266,6 +271,40 @@ _session_cwd_lock = threading.Lock()
 # site registers an explicit alias.
 _container_aliases: dict[str, str] = {}
 _container_alias_lock = threading.Lock()
+
+
+def session_cwd_key(task_id: Optional[str]) -> str:
+    """The key the CALLING session's cwd record lives under, for a tool call carrying *task_id*.
+
+    The session key bound to the turn when there is one: a gateway chat's key outlives the
+    turn's ``task_id`` (the session id, which rotates), and the gateway saves and restores the
+    record under it. Else the ``task_id`` (one-shot runs, sessions whose key is their task id).
+    A task bound to the user's computer (``device``) is keyed by its own task id, always.
+    A delegated child inherits its parent's session key (approvals, completion routing) but its
+    directory is its own, and siblings share that key, so its record stays under its task id.
+    So does a cron run's: one the model starts from a chat carries that chat's key (its
+    approvals), not its directory.
+
+    Only a tool's own lookup goes through here (:func:`tool_session_cwd`, the terminal's record):
+    the accessors below act on exactly the key they are given, so code that names another
+    session's record (a session move, a workspace unbind, a parent seeding its child) cannot
+    reach the caller's.
+    """
+    if task_id and bound_env_type(resolve_task_overrides(task_id)):
+        # A task bound to another machine (``device``: the user's computer) keeps its own record: the
+        # session key is the agent machine's, and a ``cd`` there must never move this machine's cwd.
+        return task_id
+    session_key = get_current_session_key(default="")
+    if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
+        return task_id or session_key
+    return session_key or task_id or ""
+
+
+def tool_session_cwd(task_id: Optional[str]) -> Optional[str]:
+    """Recorded cwd of the session making a tool call, or None: where its terminal's last ``cd``
+    left it. Every tool that resolves a directory for the calling session reads it here, so a
+    script and a relative file path follow the terminal."""
+    return get_session_cwd(session_cwd_key(task_id))
 
 
 def record_session_cwd(session_key: Optional[str], cwd: Optional[str]) -> None:
@@ -1180,7 +1219,7 @@ class _ApprovalVerdict:
     """Outcome of the pre-exec guard pass.
 
     ``note`` is the audit note attached to the result. ``approved_run`` is True
-    when the user explicitly approved (or pre-confirmed via ``force``); it drives
+    when a human approved it or its caller vetted it via ``force``; it drives
     the clean-interrupt-slate clear before ``env.execute`` so an approved command
     can't be SIGINT-killed by a bit that landed during the approval-wait.
     """
@@ -1189,12 +1228,17 @@ class _ApprovalVerdict:
 
 
 def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *, force: bool) -> _ApprovalVerdict:
-    """Run the command guards; ``force`` skips them entirely.
+    """Run the command guards; ``force`` skips the approval layers but not the floor
+    (``check_preconfirmed_command_guards``).
     Raises :class:`_Rejected` when the command may not run (denied, or pending
     gateway approval)."""
+    has_host_access = _docker_has_host_access(config)
     if force:
-        return _ApprovalVerdict(approved_run=True)
-    approval = _check_all_guards(command, env_type, has_host_access=_docker_has_host_access(config))
+        approval = _check_preconfirmed_guards(command, env_type, has_host_access=has_host_access)
+        if approval["approved"]:
+            return _ApprovalVerdict(approved_run=True)
+    else:
+        approval = _check_all_guards(command, env_type, has_host_access=has_host_access)
     if not approval["approved"]:
         if approval.get("status") == "pending_approval":  # gateway ask mode
             raise _Rejected(_error_json(
@@ -1270,7 +1314,11 @@ def _plan_execution(
         ))
 
     config = _get_env_config()
-    env_type = "local" if _host_local else config["env_type"]
+    # Per-task overrides (RL/benchmark envs, ACP workspace cwd, a device task's bound backend) win
+    # over the global env-var config; ``resolve_task_overrides`` reads the raw task id first, then
+    # the collapsed container id.
+    overrides = resolve_task_overrides(task_id)
+    env_type = "local" if _host_local else task_env_type(config, overrides)
 
     # Fail closed under a refusal scope: the routed profile's terminal
     # policy could not be resolved, so running with the launch process's
@@ -1287,10 +1335,6 @@ def _plan_execution(
         # the configured Docker/SSH backend; keep their env cache separate.
         effective_task_id = f"host-local-{effective_task_id}"
 
-    # Per-task overrides (RL/benchmark envs, ACP workspace cwd) win over
-    # the global env-var config; ``resolve_task_overrides`` reads the raw
-    # task id first, then the collapsed container id.
-    overrides = resolve_task_overrides(task_id)
     image = _select_image(env_type, overrides, config)
 
     cwd = coerce_ssh_remote_cwd(
@@ -1585,8 +1629,9 @@ def terminal_tool(
 ) -> str:
     """Execute *command* in the configured terminal environment; returns a JSON string.
 
-    ``force`` (internal, not in the model schema) skips the dangerous-command
-    check after the user confirmed. ``workdir`` is per-command and never
+    ``force`` (internal, not in the model schema) marks a command its caller already
+    vetted: it skips the approval layers, never the floor.
+    ``workdir`` is per-command and never
     recorded as the session cwd. ``pty`` applies to the local backend only.
     ``notify_on_complete`` and ``watch_patterns`` are mutually exclusive
     background-only flags: on conflict watch_patterns is dropped. watch_patterns
@@ -1621,19 +1666,10 @@ def terminal_tool(
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
             env_type, cwd, effective_task_id = plan.env_type, plan.cwd, plan.effective_task_id
 
-            # Session key for cwd records: the contextvar doesn't cross tool-worker
-            # threads, so fall back to the raw task_id (the top-level agent's
-            # session_key) as a stable anchor.
-            from approval.gate import get_current_session_key
-
+            # The turn's session key (approvals, process ownership), else the raw task_id where
+            # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
-            # A delegated child inherits its parent's session key (approvals, completion routing),
-            # but its cwd is its own: seed_workspace records it under the child's task id, and
-            # sibling children share the parent's key, so reading cwd by that key runs one child
-            # in another's directory (its isolation worktree).
-            from agent.delegation_context import is_delegated_child_context
-
-            cwd_key = (task_id or session_key) if is_delegated_child_context() else session_key
+            cwd_key = session_cwd_key(task_id)
 
             # The supervised-gateway identity probe ends in a kernel process query
             # (psutil create_time) that has wedged for the better part of an hour on
@@ -1667,7 +1703,7 @@ def terminal_tool(
                     status="error",
                 ))
             # Pre-exec security checks (floors + dangerous command detection);
-            # force=True means the user already confirmed.
+            # force: the caller already vetted the command; the floor still runs.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)

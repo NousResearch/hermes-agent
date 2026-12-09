@@ -1,16 +1,16 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useState } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { type ReactNode, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { PageSearchShell } from '../../page-search-shell'
+import { PageSearchShell, PageStickySecondaryTrailing } from '../../page-search-shell'
 
 import { CatalogBrowser } from './catalog-browser'
-import { type CatalogKind, parseCatalog } from './catalog-data'
+import { type CatalogEntry, type CatalogKind, parseCatalog } from './catalog-data'
 import { $catalogCardView } from './store'
 
 beforeEach(() => {
@@ -25,33 +25,37 @@ afterEach(() => {
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false, portal = false) {
-  const entries = parseCatalog(
-    kind,
-    ['alpha', 'beta'].map(name => ({
-      name,
-      identifier: `official/${name}`,
-      installIdentifier: `official/${name}`,
-      source: 'official',
-      tier: 'official',
-      category: name === 'alpha' ? 'memory' : 'voice',
-      description: `${name} workflow`,
-      tags: [`${name}-tag`],
-      repo: `https://github.com/example/${name}`,
-      sourceUrl: `https://github.com/example/${name}`,
-      docsUrl: `https://example.com/${name}`
-    }))
-  )
+function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: CatalogEntry[], headerActions?: ReactNode) {
+  const entries =
+    rows ??
+    parseCatalog(
+      kind,
+      ['alpha', 'beta'].map(name => ({
+        name,
+        identifier: `official/${name}`,
+        installIdentifier: `official/${name}`,
+        source: 'official',
+        tier: 'official',
+        category: name === 'alpha' ? 'memory' : 'voice',
+        description: `${name} workflow`,
+        tags: [`${name}-tag`],
+        repo: `https://github.com/example/${name}`,
+        sourceUrl: `https://github.com/example/${name}`,
+        docsUrl: `https://example.com/${name}`
+      }))
+    )
 
   queryClient.setQueryData(['public-catalog', kind], entries)
   const onInstall = vi.fn()
 
   function Harness() {
     const [query, setQuery] = useState('')
+    const [drilldown, setDrilldown] = useState(false)
 
     return (
       <QueryClientProvider client={queryClient}>
         <PageSearchShell
+          hideHeader={drilldown}
           onSearchChange={portal ? undefined : setQuery}
           pageTitle={portal ? 'Plugins & skills' : undefined}
           searchHidden={portal}
@@ -61,8 +65,11 @@ function setup(kind: CatalogKind, agentLayout = false, portal = false) {
         >
           <CatalogBrowser
             agentLayout={agentLayout}
+            drilldownActive={drilldown}
+            headerActions={headerActions}
             isInstalled={entry => entry.name === 'beta'}
             kind={kind}
+            onDrilldownChange={setDrilldown}
             onInstall={onInstall}
             onQueryChange={setQuery}
             query={query}
@@ -174,6 +181,79 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
     expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
     expect(within(row).queryByRole('button', { name: /view$/ })).toBeNull()
   })
+
+  it('stands Sort directly beside Filters and keeps the ··· menu last on the right', () => {
+    $shellChoice.set(true)
+    const { container } = setup(
+      kind,
+      false,
+      true,
+      undefined,
+      <>
+        <button type="button">Install from Git</button>
+        <PageStickySecondaryTrailing>
+          <button aria-label="Show more" type="button">
+            ···
+          </button>
+        </PageStickySecondaryTrailing>
+      </>
+    )
+
+    const tools = container.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    const filterTrigger = within(tools).getByRole('button', { name: 'Filters' }).parentElement!
+    const sort = within(tools).getByRole('button', { name: 'Sort by' })
+
+    // Sort shares the filter row, immediately after the Filters trigger.
+    expect(filterTrigger.nextElementSibling?.contains(sort)).toBe(true)
+
+    // The overflow menu portals into the trailing slot, after the page's own action (the scope).
+    const trailing = tools.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary-trailing"]')!
+    expect(trailing.contains(within(tools).getByRole('button', { name: 'Show more' }))).toBe(true)
+    expect(tools.querySelector('.portal-page-sticky-controls-secondary')?.lastElementChild).toBe(trailing)
+  })
+
+  it('defaults to Relevance while searching and keeps name matches first under an explicit order', async () => {
+    $shellChoice.set(true)
+    const rows = parseCatalog(
+      kind,
+      [
+        { name: 'alpha', description: 'A kanban mention in prose.' },
+        { name: 'zulu-kanban', description: 'Boards.' },
+        { name: 'kanban-lanes', description: 'Lanes.' }
+      ].map(row => ({
+        ...row,
+        category: 'memory',
+        identifier: `official/${row.name}`,
+        installIdentifier: `official/${row.name}`,
+        source: 'official',
+        stars: 5,
+        tier: 'official'
+      }))
+    )
+    const { container } = setup(kind, false, true, rows)
+    const tools = container.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    const cardNames = () =>
+      screen.getAllByRole('article').map(article => article.querySelector('.catalog-card-title')?.textContent)
+
+    fireEvent.change(within(tools).getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+      target: { value: 'kanban' }
+    })
+
+    // Relevance puts the name matches above the prose mention, even though A–Z would not.
+    await waitFor(() => expect(cardNames()).toEqual(['kanban-lanes', 'zulu-kanban', 'alpha']))
+    fireEvent.pointerDown(within(tools).getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+    expect((await screen.findByRole('menuitemradio', { name: 'Relevance' })).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Name' }))
+    // Name sorts inside each tier: the prose-only `alpha` stays below both name matches.
+    await waitFor(() => expect(cardNames()).toEqual(['kanban-lanes', 'zulu-kanban', 'alpha']))
+
+    // Clearing the search returns the control to the kind's browse default and restores its order.
+    fireEvent.change(within(tools).getByRole<HTMLInputElement>('textbox', { name: /^Search / }), { target: { value: '' } })
+    await waitFor(() => expect(screen.queryByRole('menuitemradio', { name: 'Relevance' })).toBeNull())
+    fireEvent.pointerDown(within(tools).getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+    const fallback = kind === 'plugins' ? 'Most starred' : 'Featured'
+    expect((await screen.findByRole('menuitemradio', { name: fallback })).getAttribute('aria-checked')).toBe('true')
+  })
 })
 
 it('shares the saved layout choice when moving between Skills and Plugins', () => {
@@ -186,6 +266,255 @@ it('shares the saved layout choice when moving between Skills and Plugins', () =
   expect(container.querySelector('[data-catalog-list="plugins"]')).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Card view' }))
   expect($catalogCardView.get()).toBe(true)
+})
+
+const community = (rows: [name: string, category: string][]) =>
+  parseCatalog(
+    'skills',
+    rows.map(([name, category]) => ({
+      name,
+      identifier: `community/${name}`,
+      source: 'community',
+      category,
+      description: `${name} workflow`,
+      tags: []
+    }))
+  )
+
+const memoryShelf = () => community(Array.from({ length: 13 }, (_, index) => [`memory-${index}`, 'memory'] as [string, string]))
+const mixedShelves = () => [
+  ...memoryShelf(),
+  ...community(Array.from({ length: 3 }, (_, index) => [`tool-${index}`, 'tools'] as [string, string])),
+  ...community(Array.from({ length: 3 }, (_, index) => [`web-${index}`, 'web'] as [string, string]))
+]
+
+const ecommerceShelf = () => [
+  ...community(Array.from({ length: 14 }, (_, index) => [`shop-${index}`, 'ecommerce'] as [string, string])),
+  ...community(Array.from({ length: 7 }, (_, index) => [`commerce-${index}`, 'e-commerce'] as [string, string])),
+  ...community(Array.from({ length: 2 }, (_, index) => [`tool-${index}`, 'tools'] as [string, string]))
+]
+
+const labeledCommunity = (rows: [name: string, category: string, categoryLabel: string][]) =>
+  parseCatalog(
+    'skills',
+    rows.map(([name, category, categoryLabel]) => ({
+      name,
+      identifier: `community/${name}`,
+      source: 'community',
+      category,
+      categoryLabel,
+      description: `${name} workflow`,
+      tags: []
+    }))
+  )
+
+const aiAgentsShelf = () => [
+  ...labeledCommunity(
+    Array.from(
+      { length: 14 },
+      (_, index) => [`auto-${index}`, 'autonomous-ai-agents', 'AI Agents'] as [string, string, string]
+    )
+  ),
+  ...labeledCommunity(
+    Array.from({ length: 7 }, (_, index) => [`agent-${index}`, 'ai-agents', 'ai-agents'] as [string, string, string])
+  ),
+  ...community(Array.from({ length: 2 }, (_, index) => [`tool-${index}`, 'tools'] as [string, string]))
+]
+
+const breadcrumb = () => screen.queryByRole('navigation', { name: 'Hermes Market' })
+
+async function drillIntoMemory() {
+  fireEvent.click(screen.getByRole('button', { name: 'See all' }))
+
+  const trail = breadcrumb()!
+
+  expect(within(trail).getByRole('button', { name: 'Hermes Market' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Memory', level: 1 })).toBeTruthy()
+  // The shell gives up its own title for the category page (no duplicate Hermes Market header).
+  expect(screen.queryByRole('heading', { name: 'Plugins & skills' })).toBeNull()
+  await waitFor(() => expect(screen.getAllByRole('article').length).toBeGreaterThan(0))
+
+  return trail
+}
+
+// The issue's whole path: a shelf overflows into "See all", the category's own page opens, and Back
+// puts the caller under the same shelf at the same offset instead of at a filtered top.
+it('drills a shelf into its category and Back restores the exact scroll offset', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, memoryShelf())
+
+  const page = container.querySelector<HTMLElement>('.page-scroll')!
+  page.scrollTop = 640
+  const trail = await drillIntoMemory()
+
+  // The category page opens at its own head, so its trail is visible; the old offset is kept for it.
+  expect(page.scrollTop).toBe(0)
+  expect(container.querySelector('.catalog-grid')).not.toBeNull()
+  expect(container.querySelector('.masonry')).toBeNull()
+  expect(screen.getAllByRole('article')).toHaveLength(13)
+
+  fireEvent.click(within(trail).getByRole('button', { name: 'Hermes Market' }))
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'See all' })).toBeTruthy())
+  expect(breadcrumb()).toBeNull()
+  await waitFor(() => expect(page.scrollTop).toBe(640))
+})
+
+it('Back restores the query, the rank and the scroll offset after searching and sorting inside', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, memoryShelf())
+
+  const page = container.querySelector<HTMLElement>('.page-scroll')!
+  page.scrollTop = 500
+  const trail = await drillIntoMemory()
+
+  fireEvent.change(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+    target: { value: 'memory-10' }
+  })
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Name' }))
+  await waitFor(() => expect(screen.queryByRole('menuitemradio', { name: 'Name' })).toBeNull())
+
+  fireEvent.click(within(trail).getByRole('button', { name: 'Hermes Market' }))
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'See all' })).toBeTruthy())
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }).value).toBe('')
+  // The discovery packs 12 of the 13 into its shelf and keeps the last behind See all.
+  expect(screen.getAllByRole('article')).toHaveLength(12)
+  await waitFor(() => expect(page.scrollTop).toBe(500))
+
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+  expect((await screen.findByRole('menuitemradio', { name: 'Featured' })).getAttribute('aria-checked')).toBe('true')
+})
+
+it('keeps the category trail and Back when the category page has no results', async () => {
+  $shellChoice.set(true)
+  setup('skills', false, true, memoryShelf())
+  const trail = await drillIntoMemory()
+
+  fireEvent.change(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+    target: { value: 'nothing-matches-this' }
+  })
+  await waitFor(() => expect(screen.getByText('No matches')).toBeTruthy())
+
+  expect(breadcrumb()).toBe(trail)
+  fireEvent.click(within(trail).getByRole('button', { name: 'Hermes Market' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'See all' })).toBeTruthy())
+})
+
+it('leaves the drill-down through a filter chip without a ghost trail', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, memoryShelf())
+  await drillIntoMemory()
+
+  const chip = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name: 'Memory' })
+
+  expect(chip().getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(chip())
+  await waitFor(() => expect(breadcrumb()).toBeNull())
+
+  // Selecting the same category again is now a plain filter, not the closed drill-down.
+  fireEvent.click(chip())
+  expect(breadcrumb()).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Memory', level: 1 })).toBeNull()
+})
+
+it('keeps the whole feed in the hidden discovery while drilled', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, mixedShelves())
+  await drillIntoMemory()
+
+  const hidden = container.querySelector<HTMLElement>('[hidden] .catalog-discovery')!
+  const visible = container.querySelector<HTMLElement>('.catalog-grid')!
+
+  // The frozen shelves still hold the other category, so the memoized grouping is not rebuilt
+  // against the narrowed rows and Back lands on the same discovery.
+  expect(hidden.textContent).toContain('tool-0')
+  expect(within(visible).queryByText('tool-0')).toBeNull()
+})
+
+it('keeps both shelves when Back leaves a multi-category drill-down', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, mixedShelves())
+
+  const chip = (name: string) =>
+    within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name })
+  fireEvent.click(chip('Memory'))
+  fireEvent.click(chip('Tools'))
+
+  const page = container.querySelector<HTMLElement>('.page-scroll')!
+  page.scrollTop = 420
+  const trail = await drillIntoMemory()
+
+  fireEvent.click(within(trail).getByRole('button', { name: 'Hermes Market' }))
+
+  await waitFor(() => expect(chip('Memory').getAttribute('aria-pressed')).toBe('true'))
+  expect(chip('Tools').getAttribute('aria-pressed')).toBe('true')
+  await waitFor(() => expect(page.scrollTop).toBe(420))
+})
+
+it('treats a merged category as one flat view', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, ecommerceShelf())
+  const filters = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!)
+
+  fireEvent.click(filters().getByRole('button', { name: 'E-commerce' }))
+
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
+  expect(container.querySelector('.catalog-filtered-results')).not.toBeNull()
+  expect(container.querySelector('[data-catalog-section]')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
+})
+
+it('drills every folded key of a merged category and clears them in one click', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, ecommerceShelf())
+  const filters = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!)
+
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'See all' }).length).toBeGreaterThan(0))
+  fireEvent.click(screen.getAllByRole('button', { name: 'See all' })[0])
+
+  const trail = breadcrumb()!
+  expect(within(trail).getByRole('button', { name: 'Hermes Market' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'E-commerce', level: 1 })).toBeTruthy()
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
+  expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
+
+  fireEvent.click(filters().getByRole('button', { name: 'E-commerce' }))
+  await waitFor(() => expect(breadcrumb()).toBeNull())
+})
+
+it('drills a label-aliased merged category as one canonical category', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, aiAgentsShelf())
+  const filters = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!)
+
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'See all' }).length).toBeGreaterThan(0))
+  fireEvent.click(screen.getAllByRole('button', { name: 'See all' })[0])
+
+  const trail = breadcrumb()!
+  expect(within(trail).getByRole('button', { name: 'Hermes Market' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'AI Agents', level: 1 })).toBeTruthy()
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
+  expect(container.querySelector('.catalog-filtered-results [data-catalog-section]')).toBeNull()
+  expect(filters().getByRole('button', { name: 'AI Agents' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
+})
+
+it('returns focus to the visible drilled card, never the hidden shelf copy', async () => {
+  $shellChoice.set(true)
+  setup('skills', false, true, memoryShelf())
+  await drillIntoMemory()
+
+  const trigger = screen.getByRole('button', { name: 'memory-0' })
+  fireEvent.click(trigger)
+  const dialog = screen.getByRole('dialog', { name: 'memory-0' })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await waitFor(() => expect(trigger.ownerDocument.activeElement).toBe(trigger))
 })
 
 it.each(['skills', 'plugins'] as const)('supports compact agent facet filtering and clearing for %s', async kind => {
@@ -203,4 +532,88 @@ it.each(['skills', 'plugins'] as const)('supports compact agent facet filtering 
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(screen.getByRole('button', { name: 'beta' })).toBeTruthy()
   }
+})
+
+const openSortMenu = () =>
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+
+// An explicit sort must leave the discovery shelves: their packBento re-sorts rows by stars, which
+// would ignore the order the user just picked.
+it('leaves the discovery shelves for a flat sorted grid on an explicit sort', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, mixedShelves())
+
+  expect(container.querySelector('.catalog-discovery')).not.toBeNull()
+
+  openSortMenu()
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Name' }))
+
+  await waitFor(() => expect(container.querySelector('.catalog-discovery')).toBeNull())
+  expect(container.querySelector('.catalog-grid')).not.toBeNull()
+  expect(screen.getAllByRole('article')[0]?.querySelector('.catalog-card-title')?.textContent).toBe('memory-0')
+})
+
+// Back must put the sort choice (`auto`) back, not the concrete order it resolved to, or a search
+// after Back stops defaulting to Relevance.
+it('keeps the automatic sort across a category drill-down Back', async () => {
+  $shellChoice.set(true)
+  setup('skills', false, true, memoryShelf())
+  const trail = await drillIntoMemory()
+
+  fireEvent.click(within(trail).getByRole('button', { name: 'Hermes Market' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'See all' })).toBeTruthy())
+
+  fireEvent.change(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+    target: { value: 'memory-1' }
+  })
+  openSortMenu()
+  expect((await screen.findByRole('menuitemradio', { name: 'Relevance' })).getAttribute('aria-checked')).toBe('true')
+})
+
+// Clearing a search resets the sort quietly; whitespace typed into an empty box is not a clear, and
+// the Classic selection/detail must survive either way.
+it('keeps a Classic selection when clearing the search resets the sort', async () => {
+  setup('skills')
+
+  const search = screen.getByRole<HTMLInputElement>('textbox', { name: 'Search catalog' })
+  fireEvent.change(search, { target: { value: 'alpha' } })
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+
+  fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+  expect(screen.getByRole('dialog', { name: 'alpha' })).toBeTruthy()
+
+  // Clearing the search must reset the sort quietly: the open detail survives.
+  await act(async () => {
+    fireEvent.change(search, { target: { value: '' } })
+  })
+
+  expect(search.value).toBe('')
+  expect(screen.getByRole('dialog', { name: 'alpha' })).toBeTruthy()
+})
+
+it('never wipes an explicit browse sort for whitespace in an empty search box', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, mixedShelves())
+
+  openSortMenu()
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Name' }))
+  await waitFor(() => expect(container.querySelector('.catalog-discovery')).toBeNull())
+
+  fireEvent.change(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }), { target: { value: ' ' } })
+
+  openSortMenu()
+  expect((await screen.findByRole('menuitemradio', { name: 'Name' })).getAttribute('aria-checked')).toBe('true')
+  expect(container.querySelector('.catalog-discovery')).toBeNull()
+})
+
+// A local-only plugin feed has no stars; the resolved `stars` order is then not offered, so the menu
+// falls back to the first order it can show (Name) instead of rendering with nothing checked.
+it('checks the first available sort when a plugin feed has no stars', async () => {
+  $shellChoice.set(true)
+  setup('plugins', false, true)
+
+  openSortMenu()
+
+  expect(screen.queryByRole('menuitemradio', { name: 'Most starred' })).toBeNull()
+  expect((await screen.findByRole('menuitemradio', { name: 'Name' })).getAttribute('aria-checked')).toBe('true')
 })

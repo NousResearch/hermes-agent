@@ -23,7 +23,7 @@ from typing import Any, Optional
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.binary_extensions import has_binary_extension
+from tools.binary_extensions import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.file_operations import (
     ShellFileOperations, normalize_read_pagination, normalize_search_pagination)
@@ -33,6 +33,7 @@ from tools.file_operations_common import (
 from tools import file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
+from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
@@ -270,13 +271,13 @@ def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     from terminal_backends.config import _is_container_backend, coerce_ssh_remote_cwd
     from tools.terminal_tool import (
         _create_configured_env, _get_env_config, _is_mounted_host_cwd, _is_unusable_container_cwd,
-        _resolve_task_host_cwd, _select_image, get_session_cwd, resolve_task_overrides)
+        _resolve_task_host_cwd, _select_image, resolve_task_overrides, tool_session_cwd)
 
     config = _get_env_config()
-    env_type = config["env_type"]
     overrides = resolve_task_overrides(raw_task_id)
+    env_type = task_env_type(config, overrides)
     try:
-        recorded_cwd = get_session_cwd(raw_task_id)
+        recorded_cwd = tool_session_cwd(raw_task_id)
     except Exception:
         recorded_cwd = None
     cwd = coerce_ssh_remote_cwd(overrides.get("cwd") or recorded_cwd or config["cwd"], env_type)
@@ -325,12 +326,15 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     raw_task_id = task_id or "default"
     task_id = _resolve_container_task_id(raw_task_id)
 
-    # Fast path: cached AND the environment is still alive (cleanup thread may have killed it).
+    # Fast path: cached AND built on the environment still registered for the key. The cleanup
+    # thread may have killed it, and an eviction (degraded backend, sandbox image switch) drops it
+    # without touching this cache, so a fresh env under the same key must not inherit the dead one.
     with _file_ops_lock:
         cached = _file_ops_cache.get(task_id)
     if cached is not None:
         with _env_lock:
-            if task_id in _active_environments:
+            live = _active_environments.get(task_id)
+            if live is not None and live is cached.env:
                 _last_activity[task_id] = time.time()
                 return cached
             # Env was cleaned up: rescue its cwd into the session record FILL-ONLY
@@ -521,8 +525,11 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # The whole document was shown, so a text-authorable format (.ipynb)
         # may later be overwritten by write_file; the binary-container guard
-        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline.
-        _mark_full_write_baseline(str(_resolved), task_id)
+        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline. A SQLite
+        # database gets none: hashing it closes a descriptor, which drops this
+        # process's own locks on a database it has open (#162877).
+        if not is_sqlite_database(str(_resolved)):
+            _mark_full_write_baseline(str(_resolved), task_id)
         _update_read_timestamp(str(_resolved), task_id)
         file_state.record_read(task_id, str(_resolved))
     return json.dumps(result_dict, ensure_ascii=False)

@@ -218,7 +218,7 @@ async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: boo
     return payload
 
 
-@router.post("/api/mcp/servers/{name}/auth")
+@router.post("/api/mcp/servers/{name:path}/auth")
 async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = None):
     """Start MCP OAuth and hand the authorization URL to the dashboard browser."""
     from hermes_cli.mcp_config import _get_mcp_servers
@@ -245,6 +245,11 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     if name not in servers:
         raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
     plugin = plugins.get(name)
+    if plugin is None:
+        from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+
+        if user_config_ignored():
+            raise HTTPException(status_code=400, detail=str(ConfigIgnoredError()))
     cfg = dict(servers[name])
     if not cfg.get("url"):
         raise HTTPException(status_code=400, detail="stdio servers authenticate via env keys, not OAuth")
@@ -276,11 +281,24 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     return flow.snapshot()
 
 
+def _lookup_mcp_oauth_flow(flow_id: str, profile: Optional[str]):
+    """Return ``flow_id`` only when it belongs to the caller's resolved profile scope. No ``profile``
+    is the request's own home (as on the start route), so the comparison always runs."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    flow = _mcp_oauth_flows.get(flow_id)
+    if flow is None:
+        return None
+    with _profile_secret_scope(profile):
+        expected_home = hermes_home_key(get_hermes_home())
+    return flow if hermes_home_key(flow.hermes_home) == expected_home else None
+
+
 @router.get("/api/mcp/oauth/flows/{flow_id}")
-async def mcp_oauth_flow_status(flow_id: str, request: Request):
+async def mcp_oauth_flow_status(flow_id: str, request: Request, profile: Optional[str] = None):
     _require_token(request)
     _gc_mcp_oauth_flows()
-    flow = _mcp_oauth_flows.get(flow_id)
+    flow = await asyncio.to_thread(_lookup_mcp_oauth_flow, flow_id, profile)
     if flow is None:
         raise HTTPException(status_code=404, detail="OAuth flow not found or expired")
     snapshot = flow.snapshot()
@@ -289,14 +307,14 @@ async def mcp_oauth_flow_status(flow_id: str, request: Request):
 
 
 @router.delete("/api/mcp/oauth/flows/{flow_id}")
-async def cancel_mcp_oauth_flow(flow_id: str, request: Request):
+async def cancel_mcp_oauth_flow(flow_id: str, request: Request, profile: Optional[str] = None):
     """Cancel an in-flight flow. mark_error unblocks the worker so it frees the
     per-server "already in progress" slot — otherwise a renderer that stops
     polling leaves the flow squatting until the 300s callback timeout and every
     retry 409s. Idempotent: a settled flow is left as-is."""
     _require_token(request)
-    flow = _mcp_oauth_flows.get(flow_id)
-    if flow is None:  # expired/GC'd is the goal state of a cancel — not an error
+    flow = await asyncio.to_thread(_lookup_mcp_oauth_flow, flow_id, profile)
+    if flow is None:  # expired/GC'd or outside this profile — not an error, and never cancel another profile's flow
         return {"ok": True, "status": "expired"}
     flow.mark_error("Cancelled by user", cancelled=True)
     return {"ok": True, "status": flow.snapshot()["status"]}

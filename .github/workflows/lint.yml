@@ -5,10 +5,11 @@ name: Lint (ruff + ty)
 # whether or not the others failed (`!cancelled()`), so one red check never hides another:
 #   1. Windows footguns and sibling static guards (blocking, `python`). They run first, on the
 #      setup-pm interpreter, before the pinned-tool install below re-points `python`.
-#   2. Blocking ``ruff check .`` (`python`) — enforces the rules selected in ``ruff.toml``.
+#   2. Blocking ``ruff check --config ruff.toml .`` (`python`) — enforces the rules selected in ``ruff.toml``.
 #   3. Blocking code-health ratchet (``scripts/code_health``) for Python and TypeScript (PRs).
-#   4. Advisory ruff + ty diff vs the target branch (PRs, `python`). Writes a Markdown summary
-#      to the run page and never fails the job.
+#   4. Blocking ty new-error gate + ruff/ty diff summary vs the target branch (PRs, `python`).
+#      Fails on new production ty errors while grandfathering pre-existing diagnostics; warnings,
+#      `import-not-found` (ci-tools has no project deps) and `tests/` remain advisory in the summary.
 # ``just check`` (``python scripts/check``) runs every blocking check here locally with the same
 # pinned tools; each guard step below runs one of them by name, from the one list in scripts/check.
 #
@@ -106,10 +107,10 @@ jobs:
       # bare ``open()`` / ``read_text()`` / ``write_text()`` calls that default to the locale
       # encoding on Windows). No --exit-zero, no || true: the exit code fails the job, which
       # fails the required-check gate.
-      - name: ruff check  .
+      - name: ruff check --config ruff.toml .
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.python }}
         run: |
-          ruff check .
+          ruff check --config ruff.toml .
 
       # ── Blocking code-health ratchet (pull requests, Python and TypeScript) ───────────────
 
@@ -144,12 +145,11 @@ jobs:
           path: ${{ runner.temp }}/lint-baseline
           key: ${{ steps.main-baseline-key.outputs.key }}
 
-      # ── Advisory ruff + ty diff (pull requests, python lane) ──────────────────────────────
+      # ── Blocking ty new-error gate + ruff/ty diff (pull requests, python lane) ────────────
 
       - name: Determine base ref and baseline cache key
         id: base
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.event_name == 'pull_request' && inputs.python }}
-        continue-on-error: true
         run: |
           BASE_SHA=$(git rev-parse HEAD^1 2>/dev/null || git merge-base "origin/${{ github.base_ref }}" HEAD)
           echo "ref=HEAD^1" >> "$GITHUB_OUTPUT"
@@ -166,12 +166,14 @@ jobs:
           key: ${{ steps.base.outputs.key }}
 
       # Reports live under $RUNNER_TEMP, not the checkout: the clean-worktree step at the end of
-      # the job fails on untracked files. On cache hit, diffs full HEAD against cached main JSON
-      # with zero base scan; on cache miss, diffs only the touched files, the base side checked
-      # out in a temporary worktree so it resolves imports and configs from the base tree.
-      - name: Run ruff + ty diff and generate summary
+      # the job fails on untracked files. Both CI and local `scripts/check --only ty` pin the same
+      # isolated stdlib + first-party analysis environment (`--python` empty venv, no third-party
+      # site-packages), so `import-not-found` stays advisory and results cannot drift across local
+      # `.venv`s or base/head trees; `tests/` stays advisory so test doubles do not block PRs.
+      # On cache hit, diffs full HEAD against cached main JSON with zero base scan; on cache miss,
+      # scans full base and head trees for ty while keeping ruff scoped to changed `.py` files.
+      - name: Run ruff + ty diff gate
         if: ${{ !cancelled() && steps.base.outcome == 'success' }}
-        continue-on-error: true
         env:
           HEAD_REF: ${{ github.head_ref || github.ref_name }}
         run: |
@@ -182,7 +184,8 @@ jobs:
             --base-ref "${{ steps.base.outputs.ref }}" \
             --head-ref "$HEAD_REF" \
             --baseline-dir "$RUNNER_TEMP/lint-baseline" \
-            --out-dir "$R"
+            --out-dir "$R" \
+            --ty-gate
           rc=$?
           set -e
           if [ -f "$R/summary.md" ]; then

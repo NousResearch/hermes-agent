@@ -46,6 +46,7 @@ from agent.context_compressor_tail import (
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
+from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -60,7 +61,7 @@ from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.patch_parser import patch_shape
 from tools.results import strip_archive_list
-from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
+from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
@@ -885,7 +886,7 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     collected: list[str] = []
     used = 0
     for msg in reversed(turns):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
         content = _typed_user_text(_content_text_for_contains(msg.get("content")))
         if _synthetic_user_row(content):
@@ -3039,7 +3040,7 @@ class ContextCompressor(
             # Non-string/multimodal-envelope shapes can't be hashed by text.
             if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
                 continue
-            h = hashlib.md5(content.encode("utf-8", errors="replace")).hexdigest()[:12]
+            h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
             if h in content_hashes:
                 result[i] = {**msg, "content": "[Duplicate tool output — same content as a more recent call]"}
                 pruned += 1
@@ -3441,7 +3442,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         self.summary_model = ""  # empty = use main model
         self._clear_compression_failure_cooldown()  # no cooldown — retry immediately
 
-    def _call_summary_llm(self, messages: list[dict[str, str]], prompt_started_at: float) -> str:
+    def _call_summary_llm(self, messages: list[dict[str, str]], prompt_started_at: float, data_use: frozenset[str] = frozenset()) -> str:
         """Issue the single aux summary call; return validated content text.
         ``messages`` is the ``[system, user]`` pair from ``_build_summary_prompt``.
         Raises RuntimeError for empty content or a length-truncated (PARTIAL) summary so the failure
@@ -3454,9 +3455,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 "model": self.model, "provider": self.provider, "base_url": self.base_url, "api_key": self.api_key,
                 "api_mode": self.api_mode,
             },
-            "messages": list(messages), "route_info": _aux_route,
-            # NO max_tokens: Anthropic/NIM wires forward it and a hard cap truncates summaries
-            # (thinking models burn it on reasoning). Timeout comes from call_llm config.
+            "messages": list(messages), "route_info": _aux_route, "data_use": data_use,
+            # NO max_tokens: a forwarded hard cap truncates summaries (thinking models burn it). Timeout: call_llm config.
         }
         # Pinned route (stall fallback) replaces task routing so the retry leaves the stalled backend.
         self._apply_summary_route(call_kwargs, _pinned_summary_call_kwargs())
@@ -3581,7 +3581,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         try:
-            content = self._call_summary_llm(messages, prompt_started_at)
+            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content
@@ -3818,7 +3818,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             _transient_cooldown = _next_timeout_cooldown(self, "_consecutive_truncation_failures")
         else:
             _transient_cooldown = 30 if (kind.json_decode or kind.streaming_closed or kind.empty_content) else 60
-        err_text = _short_error_text(e)
+        err_text = ("data_policy_denied: " if verdict.reason is FailoverReason.data_policy_denied else "") + _short_error_text(e)
         self._record_compression_failure_cooldown(_transient_cooldown, err_text)
         self._last_summary_error = err_text
         # Terminal network/empty-content failure after any fallback: flag so compress() ABORTS
@@ -5077,24 +5077,24 @@ Write only the summary body. Do not include any preamble or prefix."""
         summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )
+        summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
         if not merge_into_tail:
-            # End marker stops weak models treating the quoted summary as fresh input (#11475) or
-            # regurgitating it (#33256).
+            # End marker stops weak models treating the quoted summary as fresh input (#11475) or regurgitating it (#33256).
             compressed.append({
                 "role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
                 COMPRESSED_SUMMARY_METADATA_KEY: True,
                 COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
             })
-        # Default carrier is tail[0]: an exempt row absorbs the summary invisibly. The forced repair
-        # path needs a non-empty role=user row, so it targets the template-visible row.
+            stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
+        # Default carrier is tail[0]: an exempt row absorbs the summary invisibly; the forced repair path needs a non-empty role=user row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0
         for tail_idx, msg in enumerate(tail_messages):
-            # Tag carried-forward tail rows so archive_and_compact treats their originals as
-            # superseded duplicates (#86366).
+            # Tag carried-forward tail rows so archive_and_compact treats their originals as superseded duplicates (#86366).
             if isinstance(msg, dict):
                 msg[_COMPACTION_TAIL_MARKER] = True
             if merge_into_tail and tail_idx == merge_target_idx:
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
+                stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized])))
             compressed.append(msg)
         return compressed
 

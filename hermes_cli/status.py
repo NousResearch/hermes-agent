@@ -226,6 +226,7 @@ def _render_gateway(ctx):
         if not snapshot.running and named_profile_served_by_running_multiplexer():
             _kv_flag("Status:", True, "running (via the default-profile multiplexer)", "stopped")
             _kv("Manage with:", "hermes gateway status   # from the default profile")
+            _render_web_row(ctx)
             return
         _kv_flag("Status:", snapshot.running, "running", "stopped")
         _kv("Manager:", snapshot.manager)
@@ -241,11 +242,20 @@ def _render_gateway(ctx):
             _kv("Service:", "installed but not managing the current running gateway")
         elif snapshot.service_installed and not snapshot.service_running:
             _kv("Service:", "installed but stopped")
+        _render_web_row(ctx)
     except Exception:
         platform = "linux" if sys.platform.startswith("linux") else sys.platform
         status_text, manager = _GATEWAY_FALLBACK.get(platform, ("N/A", "(not supported on this platform)"))
         _kv("Status:", color(status_text, Colors.DIM))
         _kv("Manager:", manager)
+
+
+def _render_web_row(ctx) -> None:
+    """``Web:`` row on who owns this home's sessions, only where there is something to say (a Webapp, a
+    standalone serve/dashboard, ``dashboard.sessions: legacy``); never on Hermes Cloud. Read-only."""
+    from hermes_cli import serve_cutover
+    if line := serve_cutover.status_line(serve_cutover.collect(thorough=False)):
+        _kv("Web:", line)
 
 
 def _load_json(path: Path, encoding: str = "utf-8"):
@@ -403,6 +413,7 @@ def _render_summary(ctx):
         _kv_flag("Gateway:", running, text, text)
     except Exception:
         _kv("Gateway:", "unknown")
+    _render_web_row(ctx)
     _summary_row("Platforms:", _connected_platform_labels, "none configured")
     _kv("Jobs:", _cron_summary())
     _banner(("  Run 'hermes status --full' for every section",), Colors.DIM)

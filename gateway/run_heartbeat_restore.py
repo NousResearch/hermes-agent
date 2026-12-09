@@ -27,7 +27,7 @@ async def restore_heartbeat_watches(runner) -> None:
     Run all storage work off-loop so a cold profile DB cannot block adapters.
     """
     from gateway.run import _profile_runtime_scope
-    from gateway.run_idle_gates import profile_has_active_heartbeat
+    from gateway.run_idle_gates import profile_active_heartbeat_ids
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_constants import get_hermes_home
 
@@ -38,9 +38,15 @@ async def restore_heartbeat_watches(runner) -> None:
         # The poller may have been spawned by a named profile's /heartbeat command.
         # Anchor even default origins to the gateway home, not inherited context.
         home = getattr(store, "_routing_home", None) or get_hermes_home()
-        # Cheap gate: with no heartbeat persisted in any served profile there is nothing to
-        # restore — skip the per-origin profile-scope re-parse over every routed session.
-        if not any(profile_has_active_heartbeat(h) for h in _watched_homes(runner, home)):
+        active_ids: set[str] | None = set()
+        for profile_home in _watched_homes(runner, home):
+            profile_ids = profile_active_heartbeat_ids(profile_home)
+            if profile_ids is None:
+                # An unreadable profile is not an empty one; retry with the existing sweep.
+                active_ids = None
+                break
+            active_ids.update(profile_ids)
+        if active_ids is not None and not active_ids:
             return restored
         with _profile_runtime_scope(home):
             # Enter each profile's scope once per scan, not once per routed session: a scope entry
@@ -50,6 +56,9 @@ async def restore_heartbeat_watches(runner) -> None:
             by_scope: dict = {}
             for entry in store.list_sessions():
                 if entry.origin is None or not entry.session_id or entry.suspended:
+                    continue
+                # This is only a filter. Confirm the heartbeat in the resolved profile below.
+                if active_ids is not None and entry.session_id not in active_ids:
                     continue
                 try:
                     source = runner._restored_source(entry)

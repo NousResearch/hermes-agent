@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
@@ -126,17 +127,32 @@ def load_heartbeat(session_id: str) -> Optional[HeartbeatState]:
     return None if state is None or state.status == "cleared" else state
 
 
-def store_has_active_heartbeat(db: Any) -> bool:
-    """True when *db* holds an ACTIVE ``heartbeat:*`` row — or one that cannot be parsed (unknown, so
-    the caller keeps its full sweep). ``clear``/``pause`` keep their rows (status ``cleared``/``paused``),
-    so key existence alone is not "active". Read errors propagate: "unavailable" is the caller's call."""
+def _iter_active_heartbeat_ids(db: Any) -> Iterator[str | None]:
+    """Yield active session IDs, or None for a row whose state or key is unknown."""
     for entry in db.state_meta.list_prefix(_META_PREFIX):
         try:
-            if HeartbeatState.from_json(entry.value).status == "active":
-                return True
-        except Exception:
-            return True
-    return False
+            if HeartbeatState.from_json(entry.value).status != "active":
+                continue
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            yield None
+        else:
+            # Some stores match the prefix case-insensitively; point reads use the exact key.
+            yield (entry.key[len(_META_PREFIX):] or None) if entry.key.startswith(_META_PREFIX) else None
+
+
+def store_has_active_heartbeat(db: Any) -> bool:
+    """True for an active or unreadable row; a store read error propagates."""
+    return any(True for _ in _iter_active_heartbeat_ids(db))
+
+
+def store_active_heartbeat_ids(db: Any) -> set[str] | None:
+    """Return the active IDs; None means the prefix scan could not prove completeness."""
+    active_ids: set[str] = set()
+    for session_id in _iter_active_heartbeat_ids(db):
+        if session_id is None:
+            return None
+        active_ids.add(session_id)
+    return active_ids
 
 
 def save_heartbeat(session_id: str, state: HeartbeatState) -> None:

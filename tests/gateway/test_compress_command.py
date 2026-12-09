@@ -654,3 +654,27 @@ async def test_run_manual_compression_skips_session_store_activity_bump_for_back
 
     runner.session_store.update_session.assert_called_once()
     assert runner.session_store.update_session.call_args.kwargs.get("touch_activity", True) is expect_touch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["cache_expiry", "idle", None])
+async def test_codex_app_server_dispatch_forwards_compaction_trigger(trigger):
+    """#166359: the Codex app-server branch must forward ``trigger`` so background compaction
+    stays off durable recency, while manual /compress (no trigger) keeps its semantics."""
+    from agent.conversation_compression_manual import CompressRequest
+
+    history = _make_history()
+    runner = _make_runner(history)
+    entry = runner.session_store.get_or_create_session.return_value
+    agent = MagicMock()
+    agent.context_compressor.compression_count = 0
+    agent._compress_context.side_effect = lambda *a, **kw: setattr(agent.context_compressor, "compression_count", 1)
+    runner._resolve_session_agent_runtime = lambda **kw: ("test-model", {"api_mode": "codex_app_server"})
+    runner._cached_agent_for = lambda *a, **kw: agent
+
+    await runner._run_manual_compression(_make_source(), entry, history, CompressRequest(), trigger=trigger)
+
+    agent._compress_context.assert_called_once()
+    assert agent._compress_context.call_args.kwargs["trigger"] == trigger
+    assert agent._compress_context.call_args.kwargs["force"] is True
+

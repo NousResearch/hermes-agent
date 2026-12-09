@@ -6,7 +6,7 @@ For occasional contributors and PR authors. Full developer docs: https://hermesa
 
 ```
 hermes-agent/
-├── run_agent.py          # AIAgent — core conversation loop
+├── run_agent.py          # AIAgent: core conversation loop
 ├── cli.py                # Interactive CLI (HermesCLI)
 ├── persistence/          # Session storage contracts; persistence/sqlite/ is the SQLite store
 ├── persistence_assembly.py # open_persistence(): opens a profile's store
@@ -24,7 +24,7 @@ hermes-agent/
 └── apps/docs/           # Docs site (content/en/ holds the developer guide)
 ```
 
-Config: `~/.hermes/config.yaml` (settings), `~/.hermes/.env` (API keys) — both under `$HERMES_HOME` when it is set.
+Config: `~/.hermes/config.yaml` (settings), `~/.hermes/.env` (API keys), both under `$HERMES_HOME` when it is set.
 
 ### Adding a Tool
 
@@ -57,12 +57,12 @@ registry.register(
 **2. Add `"tools.your_tool"` to `_TOOL_MODULES` in `tools/registry.py`.**
 `just check` fails when a tool file is missing from it.
 
-**3. Wire it into a toolset in `tools/toolsets.py`** — add the name to
+**3. Wire it into a toolset in `tools/toolsets.py`**: add the name to
 `_HERMES_CORE_TOOLS` (every platform) or to a specific toolset.
 
 All handlers must return JSON strings. Use `get_hermes_home()` for paths,
 never hardcode `~/.hermes`. For custom/local-only tools, write a plugin in
-`~/.hermes/plugins/` instead of editing core — see the developer docs.
+`~/.hermes/plugins/` instead of editing core: see the developer docs.
 
 ### Adding a Slash Command
 
@@ -97,7 +97,7 @@ scripts/run_tests.sh tests/tools/test_x.py    # one file
 scripts/run_tests.sh -v --tb=long             # pass-through pytest flags
 ```
 
-- Tests auto-redirect `HERMES_HOME` to temp dirs — never touch real `~/.hermes/`.
+- Tests auto-redirect `HERMES_HOME` to temp dirs: never touch real `~/.hermes/`.
 - Prepare Python through the PM developer workflow before building a test environment.
 - Run `python -m pm.build_env --source . --out .venv --group dev --group test`.
   The output must not exist. Stop its processes and intentionally remove only
@@ -119,7 +119,7 @@ Factual host/backend guidance (OS, `$HOME`, cwd, terminal backend, shell)
 is emitted by `agent/prompt_builder.py::build_environment_hints()`. The key
 invariant for prompt authors: with a **remote** terminal backend
 (`docker, modal, daytona, ssh, managed_modal`, plus plugin backends declaring `is_remote`), host info is
-suppressed and *every* file tool runs inside the backend container — the
+suppressed and *every* file tool runs inside the backend container: the
 prompt must never describe the host the agent can't touch.
 
 ### Commit Conventions
@@ -134,8 +134,8 @@ Types: `fix:`, `feat:`, `refactor:`, `docs:`, `chore:`
 
 ### Key Rules
 
-- **Never break prompt caching** — don't change context, tools, or system prompt mid-conversation
-- **Message role alternation** — never two assistant or two user messages in a row
+- **Never break prompt caching**: don't change context, tools, or system prompt mid-conversation
+- **Message role alternation**: never two assistant or two user messages in a row
 - Use `get_hermes_home()` from `hermes_constants` for all paths (profile-safe)
 - Config values go in `config.yaml`, secrets go in `.env`
 - New tools need a `check_fn` so they only appear when requirements are met

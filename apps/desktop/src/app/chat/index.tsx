@@ -212,8 +212,11 @@ export function ChatRuntimeBoundary({
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
 
+  // A remote Bot can stay open under a local primary. If the foreground hint
+  // misses, use only an unambiguous stored-session owner, never another host's guess.
   const ownerRoute = storedId
-    ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
+    ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined) ??
+      getSessionOwnerHint(storedId)
     : undefined
 
   const ownerConnection = ownerRoute?.connectionId

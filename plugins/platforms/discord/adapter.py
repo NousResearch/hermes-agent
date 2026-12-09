@@ -6646,7 +6646,9 @@ def _define_discord_view_classes() -> None:
             except Exception as exc:
                 logger.error("Discord clarify resolve_gateway_clarify failed (id=%s): %s", self.clarify_id, exc)
                 resolved = False
-            await self._finish(interaction, discord.Color.green() if resolved else discord.Color.greyple(),
+            # View classes are only defined when discord.py imported successfully.
+            _color = getattr(discord, "Color")
+            await self._finish(interaction, _color.green() if resolved else _color.greyple(),
                 t("platform.discord.prompt.answered_by", user=display_name, choice=choice) if resolved
                 else t("platform.discord.prompt.expired_footer"), log_edit_failure=True)
 

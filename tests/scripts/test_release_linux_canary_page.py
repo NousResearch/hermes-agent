@@ -41,6 +41,7 @@ def _render_canary_page(
             f"{prefix}HermesBundled-{fv}-linux-arm64.AppImage",
         ])
     page = downloads_page.render_page(tag, downloads_page.parse_assets(names), base_url)
+    page = page.replace("<!-- hermes-linux-rows -->\n", "").replace("<!-- hermes-linux-rows -->", "")
     if with_marker and not include_linux:
         page = page.replace("</tbody>\n</table>", "<!-- hermes-linux-rows -->\n</tbody>\n</table>", 1)
     return page
@@ -63,6 +64,7 @@ def test_insert_linux_rows_supports_marker_and_tbody_fallback_and_is_idempotent(
     arm64_key = f"releases/tag/{tag}/HermesBundled-{fv}-linux-arm64.AppImage"
 
     initial = _render_canary_page(tag, base_url, include_linux=False, with_marker=with_marker)
+    assert initial.count("<!-- hermes-linux-rows -->") == (1 if with_marker else 0)
     expected = _render_canary_page(tag, base_url, include_linux=True)
 
     updated = downloads_page.insert_linux_rows_into_channel_page(

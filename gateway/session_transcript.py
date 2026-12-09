@@ -107,10 +107,15 @@ class SessionTranscriptMixin:
     # no longer a transient blip and needs operator attention.
     _TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD = 3
 
-    def _compression_tip_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
+    def _compression_tip_for_session_id(
+        self, session_id: Optional[str], *, session_key: Optional[str] = None,
+    ) -> Optional[str]:
         """Latest compression continuation for *session_id* (heals a mapping left pointing at a
         compressed parent by a restart or failed send)."""
-        store = self._persistence_for_session_id(session_id) if session_id else None
+        store = (
+            self._persistence_for_key(session_key)
+            if session_key else self._persistence_for_session_id(session_id)
+        ) if session_id else None
         if store is None:
             return session_id
         try:

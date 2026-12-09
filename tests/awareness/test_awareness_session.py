@@ -4,6 +4,7 @@ only the wake's read-only tools."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +67,19 @@ def test_the_filed_awareness_session_is_in_the_inbox_not_in_the_sessions_list(st
     assert "chat-1" in listed and AWARENESS_SESSION_ID not in listed
 
 
+def test_each_digest_or_notice_is_its_own_turn_never_part_of_the_last_reply(store):
+    """The overnight notice must not land under yesterday's answer: every note Hermes posts opens its
+    own turn (a hidden user row, as every wake prompt is), so no surface folds it into the reply before."""
+    from awareness.session import append_note
+
+    append_note(store, AWARENESS_SESSION_ID, "Your awareness digest.")
+    append_note(store, AWARENESS_SESSION_ID, "Gmail could not be checked.")
+    rows = store.messages.read_conversation(AWARENESS_SESSION_ID)
+    shape = [(m.role, m.display_kind) for m in rows]
+    assert shape == [("user", "hidden"), ("assistant", None)] * 2
+    assert rows[1].as_openai_message()["content"] == "Your awareness digest."
+
+
 @pytest.mark.parametrize("label", ["awareness", "desktop"])
 def test_the_awareness_session_is_in_no_chat_list_even_when_it_speaks_elsewhere(store, label):
     """A profile that hears its wakes in a Bot Chat or a home channel never files the session to the
@@ -115,6 +129,11 @@ def test_resuming_the_awareness_session_from_any_surface_gets_only_the_wake_tool
     from tools.schemas import get_tool_definitions
 
     assert agent.enabled_toolsets == WAKE_TOOLSETS
+    # Loaded directly at tool_search's default: never deferred behind the bridge, which this turn
+    # could not be steered to (a read the model cannot see is a read it never makes).
+    direct = {t["function"]["name"] for t in agent.tools}
+    assert {"connector_read", "session_search"} <= direct
+    assert not {"tool_search", "tool_describe", "tool_call"} & direct
     # Everything the turn can reach, directly or through the tool_search bridge (which only reaches
     # the session's own scope).
     reachable = {t["function"]["name"] for t in agent.tools} | {
@@ -178,7 +197,12 @@ def test_the_wake_is_given_what_a_person_would_be_told_not_the_watchers_machiner
         received_at="2026-12-07T10:00:00+08:00", source=ChangeSource.pull, state=ChangeState.wake)
     wake.run_wake(store, AWARENESS_SESSION_ID, [invoice])
     assert "Invoice approval by 5pm" in seen["items"] and "Dana Lee" in seen["items"]
-    assert "m101" not in seen["items"] and "dmarc" not in seen["items"].lower() and "IMPORTANT" not in seen["items"]
+    # The id is only in the read the wake (or a later question) makes to quote the message; the
+    # instructions keep it out of what the user is told.
+    staged = json.loads(seen["items"][seen["items"].index("{"):seen["items"].rindex("}") + 1])["items"][0]
+    assert staged.pop("read_with")["arguments"]["message_id"] == "m101"
+    assert "m101" not in json.dumps(staged) and "dmarc" not in json.dumps(staged).lower()
+    assert "IMPORTANT" not in seen["items"] and "No ids" in seen["prompt"]
     assert "plain everyday words" in seen["prompt"] and "by when" in seen["prompt"] and "DMARC" in seen["prompt"]
 
 

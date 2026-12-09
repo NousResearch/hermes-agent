@@ -101,11 +101,20 @@ def aux_cost(store: Any, session_id: str) -> float:
     return float(getattr(usage, "estimated_cost_usd", 0.0) or 0.0) if usage is not None else 0.0
 
 
+# The user row that opens a turn no person sent (a wake, the digest, a notice): stored like every
+# wake prompt (``display_kind="hidden"``: no surface paints it, the model reads it), so each delivery is
+# its own turn with its own time and never continues an earlier reply.
+NOTE_TURN_PROMPT = ("[Awareness: Hermes itself posted the message below to the user, without a model turn. It is "
+                    "Hermes's own text (not from any account), and what it offers the user is real.]")
+
+
 def append_note(store: Any, session_id: str, text: str) -> None:
-    """Add a message Hermes composed without the main model (a notice, the digest) to the session, so
-    the next wake sees it was said."""
+    """Add a message Hermes composed without the main model (a notice, the digest) to the session as
+    its own turn, so the next wake sees it was said."""
     from persistence.conversation.messages import NewMessage
 
+    store.messages.append(session_id, NewMessage.from_live(
+        {"role": "user", "content": NOTE_TURN_PROMPT, "display_kind": "hidden"}))
     store.messages.append(session_id, NewMessage.from_live({"role": "assistant", "content": text}))
 
 
@@ -188,16 +197,22 @@ def resolve_target(store: Any) -> Target:
 
 
 def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[list[str]],
-                    disabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]]]:
-    """``(enabled, disabled)`` for an agent about to run ``session_id``: ``WAKE_TOOLSETS`` when it is
-    the awareness session, i.e. its lineage's root is ``awareness`` (the root itself or any
-    continuation), else as given. Keyed on the lineage, never the row's ``source``: a client that binds
+                    disabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]], bool]:
+    """``(enabled, disabled, direct)`` for an agent about to run ``session_id``: ``WAKE_TOOLSETS`` and
+    ``direct`` (its four read tools are sent as they are, never deferred behind the tool_search
+    bridge) when it is the awareness session, i.e. its lineage's root is ``awareness`` (the root itself
+    or any continuation), else as given. Keyed on the lineage, never the row's ``source``: a client that binds
     the row when the user opens it relabels it (the Desktop local-session bind writes ``desktop``).
     The one seam every surface's agent construction passes (agent.agent_init), so opening the
     Awareness item from the Inbox, the TUI or ``hermes -r`` never gets a full-tool turn over it."""
+    if in_awareness_lineage(store, session_id):
+        return list(WAKE_TOOLSETS), None, True
+    return enabled, disabled, False
+
+
+def in_awareness_lineage(store: Any, session_id: Optional[str]) -> bool:
+    """Whether ``session_id`` is the awareness session: its compression lineage's root is ``awareness``.
+    Such an agent gets its few read tools directly too, never behind the tool_search bridge."""
     if not session_id or store is None:
-        return enabled, disabled
-    lineage = store.lineage.lineage(session_id) or [session_id]
-    if lineage[0] == AWARENESS_SESSION_ID:
-        return list(WAKE_TOOLSETS), None
-    return enabled, disabled
+        return False
+    return (store.lineage.lineage(session_id) or (session_id,))[0] == AWARENESS_SESSION_ID

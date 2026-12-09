@@ -71,6 +71,9 @@ class WatcherDefinition:
     # read (a timestamp) instead of a page number that deletions shift.
     search_query: str = ""
     before_modifier: bool = False
+    # When the item happened (epoch ms, epoch seconds or ISO 8601): on the first tick only items
+    # newer than ``CATCH_UP`` are queued (``awareness.filters.caught_up``).
+    item_time: tuple[Path, ...] = ()
 
 
 _GMAIL_ID = (("id",), ("messageId",), ("message_id",))
@@ -103,6 +106,7 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
                                                           "format": "metadata"}),
         detail_unless="subject",
         trusted_authserv=("mx.google.com",),
+        item_time=(("internalDate",), ("messageTimestamp",), ("date",)),
         item_id=(_GMAIL_ID,),
         summary=_GMAIL_SUMMARY,
     ),
@@ -115,6 +119,7 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         next_page=("nextPageToken",), page_arg="pageToken",
         cursor_from=CursorFrom.tick_start,
         window_days=14,
+        item_time=(("updated",),),
         # One row per revision: a later edit of the same event is a new change.
         item_id=((("id",),), (("updated",),)),
         summary={
@@ -133,6 +138,7 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         items=("messages", "matches", "*"),
         page_arg="page", page_counter=("messages", "paging"), item_stamp=("ts",), newest_first=True,
         cursor_from=CursorFrom.max_item, cursor_path=("ts",),
+        item_time=(("ts",),),
         item_id=((("channel", "id"),), (("ts",),)),
         summary={
             "from": (("username",), ("user",)),

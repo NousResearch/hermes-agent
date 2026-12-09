@@ -27,10 +27,9 @@ from awareness import people, queue, rhythm
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.people import Signals, clean_name
 from awareness.watchers import path_get, path_values
-from persistence.authority.vocabulary import NOT_CLIENT_LABELS
 from persistence.conversation.sessions import SessionWindow
 
-__all__ = ["Collected", "collect", "refresh", "sent_from_watcher"]
+__all__ = ["Collected", "collect", "interactive_times", "is_interactive", "refresh", "sent_from_watcher"]
 
 logger = logging.getLogger(__name__)
 
@@ -209,16 +208,33 @@ _COLLECTORS: Mapping[str, Callable[[Read, datetime, Collected], None]] = {
     "gmail": _gmail, "googlecalendar": _calendar, "slack": _slack}
 
 
-def _sessions(store: Any, now: datetime, out: Collected) -> None:
-    """When the user's own Hermes sessions started and were last active (not cron, not awareness)."""
-    since = (now - timedelta(days=ACTIVITY_DAYS)).timestamp()
-    skip = set(NOT_CLIENT_LABELS) | {"cron", "awareness", "subagent"}
+def is_interactive(record: Any) -> bool:
+    """A session a person typed in, judged by the shared vocabulary (``agent.session_source``'s
+    ``ATTENDED_SOURCES``: CLI, TUI, Desktop, ACP). A canonical gateway stores a Desktop or TUI chat as
+    ``source='local'`` with its surface in ``created_source`` (gui reads as desktop); cron, awareness
+    and subagent rows are none of these."""
+    from agent.session_source import ATTENDED_SOURCES
+    from gateway.session_policy import created_surface
+
+    surface = created_surface(record.source) or created_surface(record.created_source)
+    return surface in ATTENDED_SOURCES
+
+
+def interactive_times(store: Any, since: float) -> list[float]:
+    """When the user's own sessions (``is_interactive``) started and were last active, at or after
+    ``since`` (epoch seconds), newest first."""
+    times: set[float] = set()
     for entry in store.sessions.search_sessions(window=SessionWindow(limit=500)):
-        if entry.session.source in skip:
+        if not is_interactive(entry.session):
             continue
-        for stamp in {entry.session.started_at, entry.last_active or entry.session.started_at}:
-            if stamp and stamp >= since:
-                out.moments.append((datetime.fromtimestamp(stamp, now.tzinfo), "sessions"))
+        times |= {t for t in (entry.session.started_at, entry.last_active or entry.session.started_at) if t and t >= since}
+    return sorted(times, reverse=True)
+
+
+def _sessions(store: Any, now: datetime, out: Collected) -> None:
+    """When the user's own Hermes sessions started and were last active."""
+    since = (now - timedelta(days=ACTIVITY_DAYS)).timestamp()
+    out.moments.extend((datetime.fromtimestamp(t, now.tzinfo), "sessions") for t in interactive_times(store, since))
 
 
 def collect(store: Any, now: datetime, accounts: Sequence[WatchAccount]) -> tuple[Collected, int]:

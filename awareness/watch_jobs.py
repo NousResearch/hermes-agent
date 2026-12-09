@@ -107,6 +107,9 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
     elif stored is not None:
         account = stored
     set_watching(account, True)
+    from awareness.comeback import seed_last_seen
+
+    seed_last_seen()
     job = ensure_watcher_job(account)
     return job, mirror_watch(account, True)
 

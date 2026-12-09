@@ -916,6 +916,20 @@
       },
       "expected": "digest",
       "reason": "No meeting with Ben today or tomorrow: nothing makes it urgent."
+    },
+    {
+      "id": "ctx_priya_moves_1on1",
+      "category": "context: today's calendar",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Priya Raman <priya@acme.example>",
+        "subject": "Can we push ours?",
+        "snippet": "Something came up, could we do 2pm instead? Sorry for the short notice.",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "needs_now",
+      "reason": "It asks to move today's 11:40 1:1 with Priya; only the calendar says which meeting and that it is soon."
     }
   ],
   "profile": {

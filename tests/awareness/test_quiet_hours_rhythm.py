@@ -97,3 +97,26 @@ def test_the_digest_comes_shortly_after_the_users_day_starts_and_moves_the_job()
     digest = [j for j in list_jobs(include_disabled=True) if j["name"] == "Awareness digest"]
     assert [j["schedule"]["expr"] for j in digest] == ["30 6 * * *"]
 
+
+
+def test_every_interactive_surface_counts_as_activity_and_automation_does_not():
+    """Desktop and TUI chats on the canonical gateway (``source='local'``, the surface in
+    ``created_source``) count like CLI ones; cron, awareness and subagent rows never do."""
+    from awareness.people_signals import interactive_times
+    from awareness.session import open_store
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    store = open_store()
+    try:
+        for sid, first, second in (("desk", "local", "desktop"), ("tui", "local", "tui"), ("cli", "cli", None),
+                                   ("cron", "cron", None), ("aw", "awareness", None), ("sub", "subagent", None),
+                                   ("bot", "local", "bot_room")):
+            store.sessions.create(NewSession(session_id=SessionId(sid), source=first))
+            if second:
+                store.sessions.create(NewSession(session_id=SessionId(sid), source=second))
+        counted = {e.session.session_id for e in store.sessions.search_sessions()
+                   if e.session.started_at in interactive_times(store, 0)}
+    finally:
+        store.close()
+    assert counted == {"desk", "tui", "cli"}

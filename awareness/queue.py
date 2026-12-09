@@ -62,6 +62,7 @@ class Held(str, Enum):
     triage_unavailable = "triage_unavailable"
     triage_limit = "triage_limit"  # past awareness.max_triage_calls_per_tick / _per_day: never sorted
     muted = "muted"  # the user said "Don't interrupt me for <name>"
+    unanswered = "unanswered"  # triage answered the batch but not this item: not sorted, never a guess
 
 
 @dataclass(frozen=True)
@@ -222,6 +223,8 @@ def _transaction() -> Iterator[sqlite3.Connection]:
 
 
 # awareness_state keys.
+# An awareness_events kind: automated mail the free filter dropped before triage (``items`` of them).
+EVENT_SORTED_IN_CODE = "sorted_in_code"
 STATE_LAST_SEEN = "user_last_seen"  # when the user last sent Hermes a message (the come-back note)
 STATE_LAST_DIGEST = "last_digest_text"  # the last daily digest, reused by the come-back note
 STATE_TRIAGE_MODEL = "triage_model"  # the model the last triage call ran on (`hermes awareness status`)

@@ -74,7 +74,7 @@ A tick reads the app's change feed with the same read-only gate as
 
 | App | Change feed |
 |---|---|
-| Gmail | First tick: the profile's `historyId` and the 10 newest inbox messages. Then `GMAIL_LIST_HISTORY` since the stored `historyId`, and the metadata of each new message. |
+| Gmail | First tick: the profile's `historyId` and the 10 newest inbox messages, of which only the last 2 hours are queued. Then `GMAIL_LIST_HISTORY` since the stored `historyId`, and the metadata of each new message. |
 | Google Calendar | `GOOGLECALENDAR_EVENTS_LIST` for the next 14 days, updated since the last tick. |
 | Slack | `SLACK_SEARCH_MESSAGES` for `to:me` (direct messages and mentions), newer than the last seen message. |
 
@@ -86,13 +86,22 @@ Gmail).
 
 Before anything is queued a free rule per app drops what is never news:
 
-- **Gmail:** messages labelled `SPAM`, `TRASH`, `SENT`, `DRAFT`, `CATEGORY_PROMOTIONS` or
-  `CATEGORY_SOCIAL`.
+- **Gmail:** messages labelled `SPAM`, `TRASH`, `SENT` or `DRAFT`, and clear machine mail: a
+  `List-Unsubscribe` header, `Precedence: bulk` (or `list`, `junk`), a no-reply sender (`noreply@`,
+  `no-reply@`, `notifications@`, ...), or one of Gmail's other tabs (`CATEGORY_PROMOTIONS`,
+  `CATEGORY_UPDATES`, `CATEGORY_SOCIAL`, `CATEGORY_FORUMS`). A personal reply in a thread
+  (`In-Reply-To` or `References`, no list header, not a no-reply sender) is kept even from a tab.
+  Machine mail dropped this way never reaches triage and counts among the items sorted.
 - **Google Calendar:** events outside the next 14 days, and events you organize or created yourself.
 - **Slack:** anything that is not a direct message or a mention of you.
 
 What Hermes writes on your behalf it writes as your account, so these same rules keep its own sends,
 drafts and events out of the queue.
+
+**Turning watching on is a baseline.** The first tick records the account's position at its newest
+existing item (Gmail's `historyId`, the newest Slack message, the tick time for Calendar) and queues
+only what happened in the last 2 hours of what is already there, so a mailbox full of old mail is
+never news. Everything after that position is new, whatever its date.
 
 ## The change queue
 
@@ -143,7 +152,9 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    urgent mail still reaches you about one window (plus a tick) after Hermes saw it.
 3. **Quiet hours.** During quiet hours `needs_now` items keep waiting until the hours end, unless
    the sender is one of the [people who matter](#people-who-matter) to you. Quiet hours are learned
-   from when you are usually active: the times of your own Hermes conversations, the mail you send
+   from when you are usually active: the times of your own Hermes conversations (every surface you
+   type in: the CLI, the TUI, the Desktop app and ACP editors; never scheduled jobs, the awareness
+   session or subagents), the mail you send
    and your Slack messages, in your profile's timezone. The longest stretch of the day you are
    (nearly) never active becomes quiet hours, 5 to 12 hours long and ending when your day starts.
    Until Hermes has seen enough of your activity they are 22:00 to 07:00. There is nothing to set:
@@ -160,7 +171,8 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    you declined. It runs your main model with read-only tools (`session_search`; `connector_read`,
    which reads your connected accounts through the same read-only path as `hermes connectors call`
    and refuses anything that sends or changes; plus your memory as in every session). Only this
-   session has `connector_read`. It cannot send, post, reply, write files or create jobs. It either tells you in
+   session has `connector_read`. These few tools are always sent directly, never deferred behind
+   `tool_search`, so a reply in the Inbox item can read a mail with no extra step. It cannot send, post, reply, write files or create jobs. It either tells you in
    a few lines or stays silent. A job it would suggest is written as a `PROPOSE JOB:` line and listed
    in the digest for you to create yourself; it is never saved for you.
 
@@ -208,10 +220,16 @@ it out of the chat list and keeps it read-only.
 Shortly after your day usually starts (30 minutes after the hour your quiet hours end, learned like
 them; 08:00 until Hermes has seen enough of your activity) the Awareness digest job writes one message with one
 auxiliary-model call: **Needs you** (items the daily cap held back), **Can wait**, and **Could not
-check** (broken watchers, and items triage could not sort), plus suggested jobs. If the auxiliary
+check** (broken watchers, and items triage could not sort: an item the triage answer left out is
+"not sorted", never folded into another item), plus suggested jobs. If the auxiliary
 model fails, the same facts are listed without it. Nothing to report means no message.
+A digest line names its sender without an address. The exception is a mail whose sender failed
+verification: it is shown by its raw address marked "unverified sender", never under a name, and when
+it claims one of the people who matter (their address, their name or their organisation's domain) the
+line adds "looks like it's pretending to be Dana Lee: don't act on it". A wake names senders the same way.
 **Coming back.** The first message you send Hermes after more than 8 hours away, or after quiet
-hours ended, starts the reply with a short "While you were away" summary when something is waiting
+hours ended (counted from your last session's activity when watching was turned on, or from the
+start of quiet hours if you had none, so the first morning works too), starts the reply with a short "While you were away" summary when something is waiting
 for you: the daily digest's text if one went out while you were away (no extra model call), a plain
 list when no digest has gone out yet or the day's `max_triage_calls_per_day` is spent, otherwise one
 auxiliary call (counted against that limit, at most 10 seconds, then the plain list). Subjects and

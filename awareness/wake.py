@@ -40,9 +40,13 @@ replies are what they asked for or declined. Then do ONE of:
 - Tell the user what needs them (no repeats of what you already said), in plain everyday words. For
   each item, one short line: the sender's name and the subject, what they want and by when, then one
   suggested next step. Most urgent first. No ids or thread/message numbers, no email headers or
-  addresses, no authentication terms (DMARC, SPF, DKIM, "verified sender").
+  addresses, no authentication terms (DMARC, SPF, DKIM, "verified sender"); except: name a sender
+  exactly as "from" gives it, and repeat an item's "warning" word for word.
+  When an item is about an event in "about_you" (its calendar), name the event and its time
+  ("Priya wants to move today's 15:00 1:1").
 - Reply exactly [SILENT] if none of it is worth interrupting them for after all.
-You may check a detail with connector_read (reads only). You cannot send, post, reply or change
+An item holds only a snippet: to say what a message says exactly, now or when the user asks later,
+read it with connector_read using the item's "read_with" (reads only). You cannot send, post, reply or change
 anything in any account. To suggest a scheduled job, add a
 line "PROPOSE JOB: <what, when>"; it is shown to the user in the digest, never created by you."""
 
@@ -61,10 +65,42 @@ class WakeResult:
 _MACHINE_FIELDS = frozenset({"dmarc_pass", "thread", "labels", "user_id"})
 
 
+def _read_with(item: QueuedChange) -> dict[str, Any]:
+    """The connector_read call that fetches ``item`` in full (its watcher's detail read, body
+    included), so "what did it say exactly?" reads the message rather than quoting the snippet."""
+    from awareness.consent import WatchAccount
+    from awareness.watchers import DEFINITIONS
+
+    definition = DEFINITIONS.get(item.app)
+    if definition is None or definition.detail is None:
+        return {}
+    account = WatchAccount.parse(item.account)
+    arguments = {k: item.item_id if v == "{id}" else v for k, v in definition.detail.args.items()}
+    if "format" in arguments:
+        arguments["format"] = "full"  # the watcher reads headers only; the user asked for the words
+    return {"read_with": {"app": account.mcp_server or account.app, "tool": definition.detail.tool,
+                          "arguments": arguments, **({"mcp": True} if account.mcp_server else {}),
+                          **({"account": account.account} if account.account else {})}}
+
+
 def _items_json(items: Sequence[QueuedChange]) -> str:
-    labels = account_labels()
-    return json.dumps([{"account": labels.get(i.account, i.account), "kind": i.kind, "why": i.reason,
-                        **{k: v for k, v in i.summary.items() if k not in _MACHINE_FIELDS}} for i in items],
+    """What the wake reads: the same "about you" block triage got (``triage.about_user``: local time,
+    the people who matter, today's and tomorrow's calendar), so it can connect a mail to the meeting it
+    is about, and the flagged items, each sender as the user is shown it (``awareness.senders``)."""
+    from awareness.people import people
+    from awareness.senders import show_sender
+    from awareness.triage import about_user
+    from hermes_time import now as hermes_now
+
+    labels, known = account_labels(), people()
+    rows = []
+    for i in items:
+        shown = show_sender(i, known)
+        rows.append({"account": labels.get(i.account, i.account), "kind": i.kind, "why": i.reason,
+                     **{k: v for k, v in i.summary.items() if k not in _MACHINE_FIELDS},
+                     **({"from": shown.text} if "from" in i.summary else {}),
+                     **({"warning": shown.warning} if shown.warning else {}), **_read_with(i)})
+    return json.dumps({"about_you": json.loads(about_user(hermes_now())), "items": rows},
                       ensure_ascii=False, indent=1)
 
 

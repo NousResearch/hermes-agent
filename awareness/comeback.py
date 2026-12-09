@@ -30,7 +30,7 @@ from awareness.settings import AwarenessSettings, awareness_settings
 from awareness.turns import in_awareness_session, own_turn
 from hermes_time import now as _hermes_now
 
-__all__ = ["AWAY_AFTER", "away_note", "was_away"]
+__all__ = ["AWAY_AFTER", "away_note", "seed_last_seen", "was_away"]
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,33 @@ def _last_quiet_end(settings: AwarenessSettings, now: datetime) -> Optional[date
         return None
     end = now.replace(hour=settings.quiet_end.hour, minute=settings.quiet_end.minute, second=0, microsecond=0)
     return end if end <= now else end - timedelta(days=1)
+
+
+def _last_quiet_start(settings: AwarenessSettings, now: datetime) -> datetime:
+    if settings.quiet_start == settings.quiet_end:
+        return now - AWAY_AFTER
+    start = now.replace(hour=settings.quiet_start.hour, minute=settings.quiet_start.minute, second=0, microsecond=0)
+    return start if start <= now else start - timedelta(days=1)
+
+
+def seed_last_seen(*, now: Optional[datetime] = None) -> None:
+    """When watching is turned on and the user was never seen yet: their last message is the most
+    recent activity of their own sessions (``people_signals.interactive_times``), else the latest start
+    of quiet hours (learned or the fallback). Without it the first morning after turning watching on
+    has nothing to compare with and greets no one."""
+    from awareness.people_signals import interactive_times
+    from awareness.session import open_store
+
+    if queue.read_state(queue.STATE_LAST_SEEN) is not None:
+        return
+    now = now or _hermes_now()
+    store = open_store()
+    try:
+        seen = next(iter(t for t in interactive_times(store, 0) if t <= now.timestamp()), None)
+    finally:
+        store.close()
+    previous = datetime.fromtimestamp(seen, now.tzinfo) if seen else _last_quiet_start(awareness_settings(), now)
+    queue.write_state(queue.STATE_LAST_SEEN, previous.isoformat())
 
 
 def was_away(previous: datetime, now: datetime, settings: AwarenessSettings) -> bool:

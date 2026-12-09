@@ -215,3 +215,20 @@ def test_a_digest_that_handled_every_item_still_greets_the_returning_user(waitin
     assert "Dana: invoice due Friday." in note
     assert "composed while they were away" in _outside_block(note) and "waiting for the digest (" not in note
     assert waiting == []  # no aux call: the digest is reused
+
+
+@pytest.mark.parametrize("history", ["a desktop chat last evening", "no sessions at all"])
+def test_the_first_morning_after_turning_watching_on_is_greeted(waiting, monkeypatch, history):
+    """Watching turned on in the evening: last-seen is seeded (the user's last session activity, else
+    the start of quiet hours), so the first message the next morning gets the summary."""
+    from awareness import comeback
+
+    evening = hermes_now().replace(hour=21, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    seen = [evening.timestamp()] if history != "no sessions at all" else []
+    monkeypatch.setattr("awareness.people_signals.interactive_times", lambda store, since: seen)
+    comeback.seed_last_seen(now=evening + timedelta(minutes=5))
+    seeded = queue.read_state(queue.STATE_LAST_SEEN)[0]
+    assert seeded == (evening.isoformat() if history != "no sessions at all"
+                      else (evening + timedelta(hours=1) - timedelta(days=1)).isoformat())  # the last 22:00 start
+    morning = evening.replace(hour=7, minute=30) + timedelta(days=1)
+    assert "While you were away" in away_note(_person(), now=morning)

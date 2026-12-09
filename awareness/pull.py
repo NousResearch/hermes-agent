@@ -16,9 +16,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Mapping, Optional
 
 from awareness.consent import WatchAccount
-from awareness.filters import FILTERS, TickContext
+from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, caught_up
 from awareness.people_signals import sent_from_watcher
-from awareness.queue import (Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
+from awareness.queue import (EVENT_SORTED_IN_CODE, Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
                              record_event, resume_key, write_state)
 from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
@@ -230,6 +230,10 @@ def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[st
             text = _dmarc_pass_domains(definition, text)
         if text:
             summary[name] = text[:200]
+    if definition.trusted_authserv and isinstance(path_get(item, ("payload", "headers")), list):
+        # The headers were read, so the sender was checked: no pass is a failed check (an empty
+        # dmarc_pass), which awareness.senders shows as an unverified sender. Unread headers record none.
+        summary.setdefault("dmarc_pass", "")
     return summary
 
 
@@ -390,10 +394,17 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     complete = listing.complete and handled == len(listing.items)
     rule = FILTERS[definition.app]
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor)
+    # The first tick of a new watch is a baseline: its cursor is the watermark at the newest existing
+    # item, and of what already exists only the last CATCH_UP is new; older mail never wakes anyone.
+    catch_up_since = started - CATCH_UP if cursor is None and backlog is None else None
     changes: dict[str, Change] = {}
+    automated = 0
     for item in items:
         item_id = item_key(definition, item)
+        if catch_up_since is not None and not caught_up(item, definition.item_time, catch_up_since):
+            continue
         kind = rule(item, ctx) if item_id else None
+        automated += bool(item_id and not kind and definition.app == "gmail" and automated_mail(item))
         if item_id and kind:
             changes[item_id] = Change(app=definition.app, item_id=item_id, kind=kind,
                                       summary=summarize(definition, item))
@@ -423,6 +434,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     elif backlog is not None:
         delete_state(resume_key(account.key))
     record_event("tick", account=account.key, items=len(items), filtered=len(items) - len(changes))
+    if automated:  # clear machine mail sorted without a model call: counts among the items sorted
+        record_event(EVENT_SORTED_IN_CODE, account=account.key, items=automated)
     prune(tick_start)
     logger.info("Watcher %s: %d seen, %d new, %d filtered, cursor %s%s", account.key, len(items), queued,
                 len(items) - len(changes), new_cursor, f", resumes at page {resume.page}" if resume else "")

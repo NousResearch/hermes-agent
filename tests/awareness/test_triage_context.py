@@ -78,3 +78,22 @@ def test_the_block_stays_under_its_budget(monkeypatch):
     text = sent[0][1]["content"].split("```\n", 1)[1].split("\n```", 1)[0]
     assert len(text) <= ABOUT_MAX_CHARS and _about(sent[0][1])["people_who_matter"]
     assert len(people.people_status()) == 20
+
+
+def test_the_wake_gets_the_same_about_you_block_so_it_can_name_the_meeting(monkeypatch):
+    """"Priya wants to move today's 15:00 1:1": the wake reads the calendar triage read."""
+    from awareness import wake
+    from awareness.triage import about_user
+    from hermes_time import now as hermes_now
+
+    soon = hermes_now().replace(second=0, microsecond=0) + timedelta(hours=1)
+    queue.write_state(queue.STATE_AGENDA, json.dumps([{"start": soon.isoformat(), "title": "1:1 with Priya"}]))
+    item = QueuedChange(account="gmail", app="gmail", item_id="m1", kind="email",
+                        summary={"from": "Priya <priya@acme.example>", "subject": "Can we push ours?",
+                                 "dmarc_pass": "acme.example"},
+                        received_at=hermes_now().isoformat(), source=ChangeSource.pull, state=ChangeState.wake,
+                        verdict=queue.Verdict.needs_now, reason="")
+    staged = json.loads(wake._items_json([item]))
+    assert staged["about_you"] == json.loads(about_user(hermes_now()))
+    assert any("1:1 with Priya" in e for day in staged["about_you"]["calendar"].values() for e in day)
+    assert staged["items"][0]["subject"] == "Can we push ours?"

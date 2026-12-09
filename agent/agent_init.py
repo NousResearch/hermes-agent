@@ -993,8 +993,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
         disabled_toolsets, getattr(agent, "platform", None), oneshot=agent_is_oneshot(agent))  # pin restore reads both
     agent.disabled_toolsets = disabled_toolsets  # so the tool_search bridge and delegate children drop them too
     agent._tool_snapshot_selection = tool_selection_key(enabled_toolsets, disabled_toolsets)  # tools[] freeze gate
-    agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
-        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
+    agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+        quiet_mode=agent.quiet_mode, skip_tool_search_assembly=getattr(agent, "tools_direct", False)) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
     # expose kanban_show interactively, and children/cron runs inherit the env var, without
@@ -2063,8 +2063,8 @@ def init_agent(
         prefill_messages = []
         fallback_model = {}
     _install_safe_stdio()
-    # The awareness session (third-party text in its history) runs read-only from every surface that resumes it.
-    enabled_toolsets, disabled_toolsets = scoped_toolsets(persistence if persistence is not None else stand_in_interface(session_db), session_id, enabled_toolsets, disabled_toolsets)
+    # The awareness session (third-party text in its history) runs read-only, its few tools direct, from every surface.
+    enabled_toolsets, disabled_toolsets, tools_direct = scoped_toolsets(persistence if persistence is not None else stand_in_interface(session_db), session_id, enabled_toolsets, disabled_toolsets)
 
     _params = locals()
     for _name in _PASSTHROUGH_PARAMS:

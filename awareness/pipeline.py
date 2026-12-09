@@ -158,9 +158,12 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
             queue.write_state(queue.STATE_TRIAGE_MODEL, result.model)
         changes = []
         for index, item in enumerate(batch):
-            if result.ok:
-                verdict, reason = result.verdict(index)
+            if result.ok and index in result.verdicts:
+                verdict, reason = result.verdicts[index]
                 changes.append(StateChange(item.account, item.item_id, _STATE_FOR[verdict], verdict, reason))
+            elif result.ok:
+                changes.append(StateChange(item.account, item.item_id, ChangeState.digest, Verdict.digest,
+                                           "", Held.unanswered))
             else:
                 changes.append(StateChange(item.account, item.item_id, ChangeState.digest, Verdict.digest,
                                            "Triage was unavailable.", Held.triage_unavailable))

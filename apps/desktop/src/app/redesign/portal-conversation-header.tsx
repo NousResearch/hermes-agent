@@ -467,7 +467,7 @@ function PortalViewMenu() {
         <DropdownMenuLabel className="normal-case tracking-normal">{t.keybinds.categories.view}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => right.toggle()}>
           <Codicon name="layout-sidebar-right" />
-          <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
+          <span className="flex-1">{t.rightSidebar.aria}</span>
           {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
         </DropdownMenuItem>
         {(!compact || hud) && <DropdownMenuSeparator />}

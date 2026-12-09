@@ -260,6 +260,8 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
     const viewTrigger = screen.getByRole('button', { name: en.keybinds.categories.view })
     fireEvent.pointerDown(viewTrigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
     expect(screen.queryByRole('menuitem', { name: en.titlebar.layoutEditor })).toBeNull()
+    // Right-panel item carries the canonical, capitalized panel name.
+    expect(screen.getByRole('menuitem', { name: en.rightSidebar.aria })).toBeTruthy()
 
     // Crossing back to medium restores trailing sidebar button and removes leading compact Menu.
     act(() => $widthClass.set('medium'))

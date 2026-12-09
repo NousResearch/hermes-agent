@@ -9061,8 +9061,6 @@ async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
     pickLocalPort,
     waitForHermes: (baseUrl, token) => waitForHermes(baseUrl, token, lease.signal, 'token'),
     probeReuseProof: sshProbeReuseProof,
-    // The serve's token is the one this spawn provisioned: no backend page publishes it.
-    adoptServedToken: async (_baseUrl, spawnToken) => spawnToken,
     rememberLog: sshRememberLog,
     devServer: DEV_SERVER,
     signal: lease.signal

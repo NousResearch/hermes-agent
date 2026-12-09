@@ -16,11 +16,11 @@
  *   - clean up a stale dashboard only when it is provably ours.
  *
  * No `import 'electron'` so it's unit-testable with `node --test`. main.ts wires
- * the real SshConnection, fetch, the token adoption step, and waitForHermes in.
+ * the real SshConnection, fetch, and waitForHermes in.
  *
  * The minted session token (handed over in a 0600 token file) is the SPAWN
  * credential, and it is the one the backend uses: no backend page publishes its
- * token, so main.ts adopts the spawn token itself and its fingerprint is what
+ * token, so the connection keeps the spawn token and its fingerprint is what
  * lands in the lockfile.
  */
 
@@ -1480,23 +1480,16 @@ async function openForward(deps, remotePort, attempts = 3) {
 
 /**
  * Establish (or reuse) a remote dashboard and a tunnel to it. `deps` injects the
- * opened SshConnection, forward/pickLocalPort/waitForHermes, a token-gated
- * probeReuseProof, and adoptServedToken. Returns the connection descriptor
+ * opened SshConnection, forward/pickLocalPort/waitForHermes, and a token-gated
+ * probeReuseProof. Returns the connection descriptor
  * { baseUrl, token, tokenFingerprint, remotePort, localPort, pid, reused, platform }.
  */
-async function adoptOwnedServedToken(adoptServedToken, baseUrl, expectedToken, ssh, pid, label) {
-  const token = await adoptServedToken(baseUrl, expectedToken, {
-    childAlive: () => true,
-    label
-  })
-
+async function assertDashboardAlive(ssh, pid, label) {
   if (!(await remotePidAlive(ssh, pid))) {
-    const error: any = new Error(`${label} exited while its served token was being resolved.`)
-    error.kind = token === expectedToken ? 'spawn-failed' : 'foreign-backend'
+    const error: any = new Error(`${label} exited before it could be used.`)
+    error.kind = 'spawn-failed'
     throw error
   }
-
-  return token
 }
 
 async function waitForRemoteSpawnCompletion(ssh, ownershipId, timeoutMs) {
@@ -1547,7 +1540,6 @@ async function connect(deps) {
     pickLocalPort,
     waitForHermes,
     probeReuseProof,
-    adoptServedToken,
     rememberLog = () => {},
     readyTimeoutMs = resolveReadyTimeoutMs(),
     devServer = '',
@@ -1648,14 +1640,8 @@ async function connect(deps) {
           await assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath)
           await cleanupStale(ssh, ownershipId, lock)
         } else if (reuseClassification === 'authenticated-ok') {
-          const token = await adoptOwnedServedToken(
-            adoptServedToken,
-            baseUrl,
-            reuseToken,
-            ssh,
-            lock.pid,
-            'reused remote dashboard'
-          )
+          await assertDashboardAlive(ssh, lock.pid, 'reused remote dashboard')
+          const token = reuseToken
 
           assertBootstrapNotSuperseded(signal)
           log(`reusing remote dashboard pid=${lock.pid} port=${lock.port}`)
@@ -1775,7 +1761,8 @@ async function connect(deps) {
     await waitForHermes(baseUrl, spawnToken)
     assertBootstrapNotSuperseded(signal)
 
-    const token = await adoptOwnedServedToken(adoptServedToken, baseUrl, spawnToken, ssh, pid, 'remote dashboard')
+    await assertDashboardAlive(ssh, pid, 'remote dashboard')
+    const token = spawnToken
 
     assertBootstrapNotSuperseded(signal)
     const tokenFingerprint = fingerprintToken(token)
@@ -1830,7 +1817,6 @@ async function connect(deps) {
 }
 
 export {
-  adoptOwnedServedToken,
   assertRemoteInstallUpdateClear,
   buildSpawnCommand,
   classifySshReuseProof,

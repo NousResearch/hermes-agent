@@ -35,6 +35,9 @@ _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
 _GC_INTERVAL_SECONDS = 3600.0
 _HEALTH_WINDOW = 6
+# Shared by the stuck-dispatcher warning and the "waiting for a slot" INFO line
+# so the two throttles cannot drift apart.
+_HEALTH_LOG_INTERVAL_SECONDS = 300.0
 
 
 class GatewayKanbanWatchersMixin:
@@ -354,7 +357,7 @@ class GatewayKanbanWatchersMixin:
                     # on an idle board holds nothing back, and saying "ready
                     # tasks stay queued" there would be misleading.
                     slot_wait_ticks += 1
-                    if now - last_slot_log_at >= 300:
+                    if now - last_slot_log_at >= _HEALTH_LOG_INTERVAL_SECONDS:
                         # Name the cap that is full, so the line says which
                         # limit was hit rather than just "a cap".
                         caps = sorted({
@@ -376,7 +379,10 @@ class GatewayKanbanWatchersMixin:
                     # fresh count and is not throttled by the old one.
                     slot_wait_ticks = 0
                     last_slot_log_at = 0
-                if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
+                if (
+                    bad_ticks >= _HEALTH_WINDOW
+                    and now - last_warn_at >= _HEALTH_LOG_INTERVAL_SECONDS
+                ):
                     held = _kbd.describe_suppression(res for _slug, res in (results or []))
                     logger.warning(
                         "kanban dispatcher stuck: ready queue non-empty for "

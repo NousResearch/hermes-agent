@@ -174,6 +174,24 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
     return ", ".join(parts)
 
 
+# Fault flags on ``DispatchResult`` that disqualify a tick from being reported
+# as a pure "waiting for a free slot". Kept as data (not an inline boolean
+# chain) so that adding a new fault field to ``DispatchResult`` makes the
+# omission visible right here instead of being silently absorbed into the wait
+# bucket. Every flag named here must exist on ``DispatchResult``.
+_REAL_FAULT_FLAGS = (
+    "respawn_guarded",
+    "rate_limited",
+    "skipped_locked",
+    "skipped_unassigned",
+    "crashed",
+    "auto_blocked",
+    "stale",
+    "timed_out",
+    "reconciled_orphans",
+)
+
+
 def is_slot_wait_only(results: Iterable[Optional[DispatchResult]]) -> bool:
     """True iff this tick held ready work back ONLY because a cap is full.
 
@@ -209,17 +227,7 @@ def is_slot_wait_only(results: Iterable[Optional[DispatchResult]]) -> bool:
         # Real-fault flags are checked BEFORE the slot_wait branch: a result
         # that carries both a real fault and a slot_wait is a fault, never a
         # pure slot wait.
-        if (
-            res.respawn_guarded
-            or res.rate_limited
-            or res.skipped_locked
-            or res.skipped_unassigned
-            or res.crashed
-            or res.auto_blocked
-            or res.stale
-            or res.timed_out
-            or res.reconciled_orphans
-        ):
+        if any(getattr(res, flag) for flag in _REAL_FAULT_FLAGS):
             return False
         if res.slot_wait:
             slot_waits.append(res.slot_wait)
@@ -2139,6 +2147,7 @@ def _tick_spawn_budget(
             # Cap full is NOT a fault: the ready tasks stay queued and are
             # picked up on a later tick. Record why so health telemetry can
             # tell "waiting for a slot" from "dispatcher stuck".
+            # "running" here counts THIS board only (max_spawn is per board).
             result.slot_wait = f"max_spawn:{max_spawn}/running:{running_count}"
             _kb._log.debug(
                 "kanban dispatch: concurrency slot full (max_spawn=%s, running=%s); "
@@ -2151,6 +2160,8 @@ def _tick_spawn_budget(
     if max_in_progress is not None:
         total_running = running_count + count_running_tasks_other_boards(board)
         if total_running >= max_in_progress:
+            # "running" here counts the WHOLE HOST (this board plus every other
+            # board), unlike the max_spawn line above which counts one board.
             result.slot_wait = f"max_in_progress:{max_in_progress}/running:{total_running}"
             _kb._log.debug(
                 "kanban dispatch: concurrency slot full (max_in_progress=%s, running=%s); "

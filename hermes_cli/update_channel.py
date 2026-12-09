@@ -55,6 +55,12 @@ _DESKTOP_STABLE_DOWNLOADS_URL = "https://hermesagent.com/"
 _DESKTOP_PACKAGE_MECHANISMS = ("electron-updater", "app-installer", "microsoft-store")
 _DESKTOP_PACKAGE_PAYLOADS = ("bundled", "light")
 _STEWARD_DESKTOP = "desktop-app"
+# Native identity fields that collide with regular Stable (apps/desktop/product-identity.cjs).
+_STABLE_DESKTOP_IDENTITY_MARKERS = (
+    ("appId", "com.nousresearch.hermes-bundled"),
+    ("msixAppIdWithOrg", "NousResearch.HermesBundled"),
+    ("cliName", "hermes"),
+)
 
 
 # A canary tag: the build kind as a prefix, then a full UTC build timestamp, then the exact stable
@@ -286,6 +292,22 @@ def _packaged_channel_from_stamp(stamp: dict) -> str | None:
     return CHANNEL_CANARY if is_canary_tag(stamp.get("tag")) else CHANNEL_STABLE
 
 
+def _channel_build_branding(stamp: dict) -> str:
+    """Classify a custom channel-build stamp's app identity as 'stable', 'separate', or 'unknown'."""
+    request = stamp.get("channelBuild")
+    identity = request.get("identity") if isinstance(request, dict) else None
+    if not isinstance(identity, dict):
+        return "unknown"
+    if any(identity.get(key) == value for key, value in _STABLE_DESKTOP_IDENTITY_MARKERS):
+        return "stable"
+    if all(
+        isinstance(identity.get(key), str) and identity.get(key)
+        for key, _ in _STABLE_DESKTOP_IDENTITY_MARKERS
+    ):
+        return "separate"
+    return "unknown"
+
+
 def _packaged_channel_refusal_hint(stamp: dict) -> str | None:
     """Return side-by-side Desktop channel guidance for recognized packaged Desktop installs."""
     if not _is_packaged_desktop(stamp):
@@ -315,9 +337,23 @@ def _packaged_channel_refusal_hint(stamp: dict) -> str | None:
             "To also use Stable releases, install Hermes Agent side by side from:\n"
             f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
         )
+    branding = _channel_build_branding(stamp)
+    if branding == "separate":
+        return (
+            f"This package is built for the {packaged_channel} channel as a separate side-by-side app.\n"
+            "To also use Stable releases, install Hermes Agent side by side from:\n"
+            f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
+        )
+    if branding == "stable":
+        return (
+            f"This package is built for the {packaged_channel} channel and shares the Stable "
+            "Hermes Agent app identity.\n"
+            "To switch to regular Stable releases, install Hermes Agent from:\n"
+            f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
+        )
     return (
-        f"This package is built for the {packaged_channel} channel as a separate side-by-side app.\n"
-        "To also use Stable releases, install Hermes Agent side by side from:\n"
+        f"This package is built for the {packaged_channel} channel.\n"
+        "To use regular Stable releases, install Hermes Agent from:\n"
         f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
     )
 

@@ -47,6 +47,7 @@ DEFAULT = {
     "npm_lock": True,
     "bootstrap": True,
     "desktop_updater": True,
+    "windows_arm64": True,
     "rust": True,
     "remote_backends": True,
     "catalog": True,
@@ -55,7 +56,7 @@ DEFAULT = {
 SLOW_LANES = {"docker", "nix", "e2e", "e2e_upgrade", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False) -> dict[str, bool]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -82,6 +83,7 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "npm_lock": npm_lock,
         "bootstrap": bootstrap,
         "desktop_updater": desktop_updater,
+        "windows_arm64": windows_arm64,
         "rust": rust,
         "remote_backends": remote_backends,
         "catalog": catalog,
@@ -94,6 +96,12 @@ CASES = {
     "shared JS builder → frontend + both update suites": (
         ["scripts/build/web.mjs"],
         _lanes(python=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True, docker=True),
+    ),
+    # The desktop build imports it and its JS tests judge every pattern RegExp compiles.
+    "shared build data → frontend + both update suites": (
+        ["scripts/build/transient-failures.json"],
+        _lanes(python=True, python_prod=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True,
+               docker=True),
     ),
     # The image builds the Webapp through this recipe; Desktop sources do not route to docker.
     "webapp build recipe → docker": (
@@ -116,9 +124,9 @@ CASES = {
     # install, so they start those slow lanes on the PR itself.
     "dep manifest → python": (
         ["pyproject.toml"],
-        _lanes(python=True, scan=True, deps=True, uv_lock=True, desktop_updater=True, docker=True, nix=True, e2e_upgrade=True),
+        _lanes(python=True, scan=True, deps=True, uv_lock=True, desktop_updater=True, windows_arm64=True, docker=True, nix=True, e2e_upgrade=True),
     ),
-    "uv.lock → python": (["uv.lock"], _lanes(python=True, uv_lock=True, docker=True, nix=True, e2e_upgrade=True)),
+    "uv.lock → python": (["uv.lock"], _lanes(python=True, uv_lock=True, windows_arm64=True, docker=True, nix=True, e2e_upgrade=True)),
     "ts package → frontend": (["apps/desktop/src/app.tsx"], _lanes(frontend=True)),
     "ui-tui → frontend": (["ui-tui/src/entry.ts"], _lanes(frontend=True)),
     # Lockfile bump shifts every TS package's tree, but not the Python suite.
@@ -201,9 +209,14 @@ CASES = {
     # Prose cannot change the closure or the binary.
     "docs-only → no nix": (["README.md"], _lanes()),
     # install.ps1 and its PowerShell suites are exercised by platforms("windows")
-    # pytest files, so they must turn on python (which gates tests-os).
-    "install.ps1 → python + e2e_upgrade": (["scripts/install.ps1"], _lanes(python=True, e2e_upgrade=True)),
-    "installer suite → python": (["scripts/tests/test-install-ps1-longpath.ps1"], _lanes(python=True)),
+    # pytest files, so they must turn on python (which gates tests-os). It picks
+    # native ARM64 Python, which only the Windows ARM64 slices exercise.
+    "install.ps1 → python + windows_arm64 + e2e_upgrade": (["scripts/install.ps1"], _lanes(python=True, windows_arm64=True, e2e_upgrade=True)),
+    "installer suite → python + windows_arm64": (["scripts/tests/test-install-ps1-longpath.ps1"], _lanes(python=True, windows_arm64=True)),
+    "installer pytest → windows_arm64": (
+        ["tests/scripts/install/test_install_ps1_managed_python_provenance.py"],
+        _lanes(python=True, python_prod=False, scan=True, windows_arm64=True),
+    ),
     # The Windows desktop-update hand-off is a PowerShell integration surface:
     # its tests spawn the real script and poll its loopback server. They run
     # when the script, the Electron side that launches it, or their own test
@@ -212,13 +225,13 @@ CASES = {
     # the install + update journey, so it starts e2e_upgrade as well.
     "windows.ps1 → desktop_updater": (
         ["scripts/desktop-update/windows.ps1"],
-        _lanes(python=True, desktop_updater=True, e2e_upgrade=True, e2e_desktop_update=True),
+        _lanes(python=True, desktop_updater=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
     # The shipped updater page is exercised by the desktop Electron suite;
     # a page-only change must run that suite as well as the server tests.
     "updater ui.html → frontend + desktop_updater": (
         ["scripts/desktop-update/ui.html"],
-        _lanes(python=True, frontend=True, desktop_updater=True, e2e_upgrade=True, e2e_desktop_update=True),
+        _lanes(python=True, frontend=True, desktop_updater=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
     # tests-js/desktop-build-cache-inputs.test.mjs checks the key owner against the Node graph.
     "desktop cache key owner → python + frontend": (
@@ -294,44 +307,48 @@ CASES = {
         ["scripts/run_tests_fork_child.py"],
         _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
+    "bytecode precompile step → same lanes as the runner": (
+        ["scripts/run_tests/precompile.py"],
+        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
+    ),
     # Supply-chain lanes
     ".pth file → scan": (["evil.pth"], _lanes(python=True, scan=True)),
     "setup.py → scan": (["setup.py"], _lanes(python=True, scan=True, docker=True, nix=True, e2e_upgrade=True)),
     # Files CODEOWNERS owns carry no lane of their own: they only route as code.
-    "mcp catalog manifest → python only": (
-        ["optional-mcps/foo/manifest.yaml"],
-        _lanes(python=True),
-    ),
-    "mcp_catalog.py → python + scan": (
-        ["hermes_cli/mcp_catalog.py"],
-        _lanes(python=True, scan=True),
-    ),
-    "eslint config → frontend": (
-        ["apps/desktop/eslint.config.mjs"],
+    "oxlint config → frontend": (
+        ["apps/desktop/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "shared eslint config → python": (
-        ["eslint.config.shared.mjs"],
-        _lanes(python=True),
-    ),
-    "ui-tui eslint config → frontend": (
-        ["ui-tui/eslint.config.mjs"],
+    "desktop oxlint plugin → frontend": (
+        ["apps/desktop/oxlint-plugins/desktop-rules.mjs"],
         _lanes(frontend=True),
     ),
-    "web eslint config → frontend": (
-        ["web/eslint.config.js"],
+    "shared oxlint config → frontend": (
+        ["oxlint.config.shared.mts"],
         _lanes(frontend=True),
     ),
-    "shared package eslint config → frontend": (
-        ["apps/shared/eslint.config.mjs"],
+    "oxlint diff-warning wrapper → python + frontend": (
+        ["scripts/ci/oxlint-check.mjs"],
+        _lanes(python=True, frontend=True),
+    ),
+    "ui-tui oxlint config → frontend": (
+        ["ui-tui/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "bootstrap-installer eslint config → frontend + bootstrap": (
-        ["apps/bootstrap-installer/eslint.config.mjs"],
+    "web oxlint config → frontend": (
+        ["web/oxlint.config.ts"],
+        _lanes(frontend=True),
+    ),
+    "shared package oxlint config → frontend": (
+        ["apps/shared/oxlint.config.ts"],
+        _lanes(frontend=True),
+    ),
+    "bootstrap-installer oxlint config → frontend + bootstrap": (
+        ["apps/bootstrap-installer/oxlint.config.ts"],
         _lanes(frontend=True, bootstrap=True),
     ),
-    "prettier config → python": (
-        [".prettierrc"],
+    "oxfmt config → python": (
+        [".oxfmtrc.json"],
         _lanes(python=True),
     ),
     "workflow yml → fail-open all": (
@@ -395,7 +412,13 @@ CASES = {
         ["hermes_cli/update_cmd_git.py"],
         _lanes(python=True, scan=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
-    "PM → e2e_upgrade + docker": (["pm/environments.py"], _lanes(python=True, scan=True, e2e_upgrade=True, docker=True)),
+    "PM → e2e_upgrade + docker": (["pm/environments.py"], _lanes(python=True, scan=True, windows_arm64=True, e2e_upgrade=True, docker=True)),
+    "hermes_platform → windows_arm64": (["hermes_platform/host/facts.py"], _lanes(python=True, scan=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True)),
+    "setup-hermes.ps1 → windows_arm64": (["setup-hermes.ps1"], _lanes(python=True, windows_arm64=True)),
+    "main_desktop.py → windows_arm64": (["hermes_cli/main_desktop.py"], _lanes(python=True, scan=True, desktop_updater=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True)),
+    "windows_ssh_runtime.py → windows_arm64": (["hermes_cli/windows_ssh_runtime.py"], _lanes(python=True, scan=True, windows_arm64=True)),
+    "windows build deps → windows_arm64": (["scripts/windows-build-deps.ps1"], _lanes(python=True, windows_arm64=True)),
+    "windows deps entrypoint → windows_arm64": (["scripts/build/windows-deps.ps1"], _lanes(python=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True, docker=True)),
     # The update pipeline lives beyond the update_* family too: the entry
     # point, launch-time recovery, the gateway restart/pause surface.
     # main.py is also `hermes desktop --build-only`, the update's Desktop rebuild.
@@ -502,7 +525,8 @@ def test_every_slow_lane_path_matches_a_tracked_file():
         pytest.skip("not a git checkout")
     files = [_mod.original_path(f) for f in tracked.stdout.splitlines()]
     tables = {**_mod._E2E_LANES, "docker": _mod._DOCKER_PATHS, "nix": _mod._NIX_LANE_PATHS,
-              "remote_backends": _mod._REMOTE_BACKEND_PATHS}
+              "remote_backends": _mod._REMOTE_BACKEND_PATHS,
+              "windows_arm64": _mod._WINDOWS_ARM64_PATHS}
     dead = {
         (lane, prefix)
         for lane, prefixes in tables.items()

@@ -23,7 +23,7 @@ import {
   useValue
 } from '@hermes/plugin-sdk'
 
-import { avatarColor, botAppearance, BotFace } from './avatar'
+import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { $botMeta, botRosterKey, useRoster } from './data'
 import { useBots } from './i18n'
 import { displayName } from './labels'
@@ -161,7 +161,7 @@ export function DeliveryRow({ now, row, sender, roster }: DeliveryRowProps) {
 
   return (
     <li className="flex min-w-0 items-center gap-2 py-0.5" data-delivery-state={row.state}>
-      <BotFace
+      <BotBadge
         color={avatarColor(look.color, name)}
         image={look.image ?? null}
         name={name}

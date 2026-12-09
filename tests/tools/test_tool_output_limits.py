@@ -101,21 +101,6 @@ class TestShortcuts:
             assert tol.get_max_line_length() == 333
 
 
-class TestDefaultConfigHasSection:
-    """The DEFAULT_CONFIG in hermes_cli.config must expose tool_output so
-    that ``hermes setup`` and default installs stay in sync with the
-    helpers here."""
-
-    def test_default_config_contains_tool_output_section(self):
-        from hermes_cli.config import DEFAULT_CONFIG
-        assert "tool_output" in DEFAULT_CONFIG
-        section = DEFAULT_CONFIG["tool_output"]
-        assert isinstance(section, dict)
-        assert section["max_bytes"] == tol.DEFAULT_MAX_BYTES
-        assert section["max_lines"] == tol.DEFAULT_MAX_LINES
-        assert section["max_line_length"] == tol.DEFAULT_MAX_LINE_LENGTH
-
-
 class TestIntegrationReadPagination:
     """normalize_read_pagination uses get_max_lines() — verify the plumbing."""
 

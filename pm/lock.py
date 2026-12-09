@@ -155,7 +155,9 @@ def termux_docker_digest() -> str:
     """
     from pm.paths import lockfile_path
 
-    return Lockfile(lockfile_path()).version("termux-docker")
+    version = Lockfile(lockfile_path()).version("termux-docker")
+    assert version is not None
+    return version
 
 
 class Facts:

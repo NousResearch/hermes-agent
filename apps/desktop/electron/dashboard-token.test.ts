@@ -39,7 +39,7 @@ test('dashboardIndexUrl preserves dashboard path prefixes', () => {
 })
 
 test('resolveServedDashboardToken uses the served token and logs when it differs', async () => {
-  const logs = []
+  const logs: string[] = []
 
   const token = await resolveServedDashboardToken('http://127.0.0.1:9120', 'spawn-token', {
     fetchText: async url => {
@@ -119,7 +119,7 @@ test('adoptServedDashboardToken refuses a foreign token when our child is dead',
 })
 
 test('adoptServedDashboardToken falls back to the spawn token when the fetch fails', async () => {
-  const logs = []
+  const logs: string[] = []
 
   const token = await adoptServedDashboardToken('http://127.0.0.1:9120', 'spawn-token', {
     childAlive: () => true,

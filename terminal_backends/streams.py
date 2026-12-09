@@ -213,9 +213,11 @@ class PortForward:
 
         threading.Thread(target=to_remote, daemon=True).start()
         reply = b""
+        stdout = proc.stdout
         try:
-            while True:
-                data = proc.stdout.read1(65536) if hasattr(proc.stdout, "read1") else proc.stdout.read(65536)
+            while stdout is not None:
+                read1 = getattr(stdout, "read1", None)
+                data = read1(65536) if callable(read1) else stdout.read(65536)
                 if not data:
                     break
                 reply = reply or data

@@ -373,9 +373,8 @@ method("shared_metrics.desktop_feature_use", params=SharedMetricsDesktopFeatureU
 
 
 class SharedMetricsDesktopFrictionParams(ProfileParams):
-    """``kind`` notice_dismissed|error_toast|renderer_crash|backend_disconnect|slow_frame; ``detail`` a
-    closed code-defined word for that kind (notice id, error category, crash reason, drop reason, frame
-    duration bucket), never message text."""
+    """A Desktop friction kind and its code-defined detail (e.g. limit_card_shown / free_plan_limit).
+    Both are checked against the shared metrics vocabulary; never send message text."""
 
     kind: str
     detail: str
@@ -422,7 +421,7 @@ class SharedMetricsDesktopModeDay(Params):
 
 class SharedMetricsDesktopActionDay(Params):
     action: str
-    via: Literal["click", "menu", "palette", "shortcut"]
+    via: Literal["click", "menu", "palette", "shortcut", "state"]
     count: int
 
 
@@ -464,6 +463,48 @@ class SharedMetricsDesktopLongFramesParams(ProfileParams):
 method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFramesParams,
        result=SharedMetricsDesktopDailyResult,
        doc="Record one finished Desktop day's long-frame histogram (uncapped); recorded=false keeps it for a retry.")
+
+
+_ConnectionKind = Literal["cloud", "local", "remote", "ssh"]
+
+
+class SharedMetricsDesktopConnectionInventory(Params):
+    """Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."""
+
+    saved_ssh: int = 0
+    saved_remote: int = 0
+    saved_cloud: int = 0
+    distinct_backends: int = 0
+    primary_kind: Literal["cloud", "local", "remote", "ssh", "unknown"] = "unknown"
+    launch_mode: Literal["last_used", "primary", "unknown"] = "unknown"
+    token_auth: int = 0
+    oauth_auth: int = 0
+    cloud_synced: int = 0
+    cloud_manual: int = 0
+    access_headers: int = 0
+
+
+class SharedMetricsDesktopConnectionSwitch(Params):
+    kind: _ConnectionKind
+    trigger: Literal["launch", "switch"]
+    outcome: Literal["failed_activate", "failed_dial", "failed_sign_in", "ok", "timed_out"]
+    count: int
+
+
+class SharedMetricsDesktopConnectionsParams(ProfileParams):
+    """One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD)
+    only latches a resend and is never recorded; the backend buckets every count."""
+
+    day: str
+    inventory: SharedMetricsDesktopConnectionInventory = Field(default_factory=SharedMetricsDesktopConnectionInventory)
+    used_kinds: list[_ConnectionKind] = Field(default_factory=list)
+    used_count: int = 0
+    switches: list[SharedMetricsDesktopConnectionSwitch] = Field(default_factory=list)
+
+
+method("shared_metrics.desktop_connections", params=SharedMetricsDesktopConnectionsParams,
+       result=SharedMetricsDesktopDailyResult,
+       doc="Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it.")
 # ---- end v5 desktop ----
 
 
@@ -499,8 +540,13 @@ class ModelCapabilities(Result):
     ultrafast: bool = False
     # This account's Codex catalog lists ``daybreak_blue`` for the model (``agent/codex_service_tiers.py``).
     daybreak: bool = False
+    # A ``-900k`` variant's budget on this account's Codex catalog (``codex_service_tiers.extended_context_window``).
+    context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
+    # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
+    # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
+    reasoning_efforts: list[str] | None = None
 
 
 class ProviderLimit(Result):

@@ -112,7 +112,8 @@ _install_plugin_debug_handler()
 # The function that fires each name is listed in website/docs/developer-guide/plugins/index.md
 # ("Where each hook fires"); add a row there when you add a hook.
 VALID_HOOKS: set[str] = {
-    "pre_tool_call", "post_tool_call", "transform_terminal_output", "transform_tool_result",
+    # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
+    "pre_tool_call", "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result",
     # transform_llm_output: return a replacement string (first non-None wins) or None.
     "transform_llm_output", "pre_llm_call", "post_llm_call",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
@@ -240,6 +241,10 @@ class LoadedPlugin:
     load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
+    # Declared requirements this process cannot import, as the turn-start notice last read them
+    # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
+    missing_dependencies: Optional[tuple[str, ...]] = None
+    dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
 
 
 def _resolve_hook_callback_timeout() -> float:
@@ -307,6 +312,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # (matcher, callback, plugin_name), platform handler factories (lowercase platform -> list).
         self._plugins: dict[str, LoadedPlugin] = {}
         self._hooks: dict[str, list[Callable]] = {}
+        self._hook_owners: dict[tuple[str, int], str] = {}
         # Fallback hooks registered by a memory provider before general discovery.
         self._memory_hook_registrations: dict[tuple[str, str], list[PluginRegistration]] = {}
         self._middleware: dict[str, list[Callable]] = {}
@@ -752,7 +758,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def list_plugin_skills(self, plugin_name: str) -> list[str]:
         """Return sorted bare names of all skills registered by *plugin_name*."""
         prefix = f"{plugin_name}:"
-        return sorted(e["bare_name"] for qn, e in self._plugin_skills.items() if qn.startswith(prefix))
+        return sorted(e["bare_name"] for qn, e in list(self._plugin_skills.items()) if qn.startswith(prefix))
 
     def list_plugin_skill_metadata(self) -> list[dict[str, Any]]:
         """Return progressive-disclosure metadata for registered plugin skills."""
@@ -772,10 +778,20 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
 
     def get_portable_mcp_servers(self) -> dict[str, dict[str, Any]]:
         """Return a defensive copy of enabled portable MCP server configs."""
-        return {name: dict(config) for name, config in self._portable_mcp_servers.items()}
+        return {name: dict(config) for name, config in list(self._portable_mcp_servers.items())}
 
     def get_portable_mcp_server_plugins(self) -> dict[str, str]:
         return dict(self._portable_mcp_server_plugins)
+
+    def get_portable_mcp_server_descriptions(self) -> dict[str, str]:
+        """Map each portable MCP server name to its owning plugin manifest description."""
+        out: dict[str, str] = {}
+        for server_name, plugin_key in list(self._portable_mcp_server_plugins.items()):
+            loaded = self._plugins.get(plugin_key)
+            desc = (getattr(getattr(loaded, "manifest", None), "description", "") or "").strip()
+            if desc:
+                out[server_name] = desc
+        return out
 
     def remove_plugin_skill(self, qualified_name: str) -> None:
         """Remove a stale registry entry (silently ignores missing keys)."""
@@ -828,7 +844,7 @@ def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
     """
     if manager is None:
         return
-    for loaded in getattr(manager, "_plugins", {}).values():  # tolerates test-double managers
+    for loaded in list(getattr(manager, "_plugins", {}).values()):  # tolerates test-double managers
         module_name = getattr(getattr(loaded, "module", None), "__name__", None)
         if not module_name or not module_name.startswith(f"{_NS_PARENT}."):
             continue
@@ -1526,7 +1542,7 @@ def get_plugin_toolset_default_platforms() -> dict[str, frozenset[str]]:
     from tools.registry import registry
     scoped: dict[str, set[str]] = {}
     everywhere: set[str] = set()
-    for tool_name in manager._plugin_tool_names:
+    for tool_name in list(manager._plugin_tool_names):
         if (entry := registry.get_entry(tool_name)) is None:
             continue
         if platforms := entry.default_platforms:
@@ -1549,7 +1565,7 @@ def get_plugin_toolsets() -> list[tuple]:
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
-    for tool_name in manager._plugin_tool_names:
+    for tool_name in list(manager._plugin_tool_names):
         entry = registry.get_entry(tool_name)
         # A toolset that tools/toolsets.py declares stays a core toolset when a plugin adds a tool to it,
         # the rule tools.toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
@@ -1557,7 +1573,7 @@ def get_plugin_toolsets() -> list[tuple]:
         if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)
     toolset_plugin: dict[str, LoadedPlugin] = {}
-    for loaded in manager._plugins.values():
+    for loaded in list(manager._plugins.values()):
         for tool_name in loaded.tools_registered:
             entry = registry.get_entry(tool_name)
             if entry and entry.toolset in toolset_tools:

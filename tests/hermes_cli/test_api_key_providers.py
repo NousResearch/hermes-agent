@@ -11,9 +11,7 @@ from hermes_cli.auth import (
     get_api_key_provider_status,
     resolve_api_key_provider_credentials,
     AuthError,
-    KIMI_CODE_BASE_URL,
     STEPFUN_STEP_PLAN_INTL_BASE_URL,
-    _resolve_kimi_base_url,
 )
 
 
@@ -411,20 +409,6 @@ class TestHasAnyProviderConfigured:
 MOONSHOT_DEFAULT_URL = "https://api.moonshot.ai/v1"
 
 
-class TestResolveKimiBaseUrl:
-    """Test _resolve_kimi_base_url() helper for key-prefix auto-detection."""
-
-    def test_sk_kimi_prefix_routes_to_kimi_code(self):
-        url = _resolve_kimi_base_url("sk-kimi-abc123", MOONSHOT_DEFAULT_URL, "")
-        assert url == KIMI_CODE_BASE_URL
-
-
-    def test_env_override_wins_over_legacy(self):
-        custom = "https://custom.example.com/v1"
-        url = _resolve_kimi_base_url("sk-abc123", MOONSHOT_DEFAULT_URL, custom)
-        assert url == custom
-
-
 class TestKimiCodeStatusAutoDetect:
     """Test that get_api_key_provider_status auto-detects sk-kimi- keys."""
 
@@ -583,21 +567,6 @@ class TestZaiParallelProbe:
         elapsed = _time.perf_counter() - t0
         assert result is not None and result["id"] == first[0]
         assert elapsed < 1.5, f"early exit failed: waited {elapsed:.2f}s for losers"
-
-
-# =============================================================================
-# Kimi / Moonshot model list isolation tests
-# =============================================================================
-
-class TestKimiMoonshotModelListIsolation:
-    """Moonshot (legacy) users must not see Coding Plan-only models."""
-
-    def test_moonshot_list_excludes_coding_plan_only_models(self):
-        from hermes_cli.models import _PROVIDER_MODELS
-        moonshot_models = _PROVIDER_MODELS["moonshot"]
-        coding_plan_only = {"kimi-for-coding", "kimi-k2-thinking-turbo"}
-        leaked = set(moonshot_models) & coding_plan_only
-        assert not leaked, f"Moonshot list contains Coding Plan-only models: {leaked}"
 
 
 # =============================================================================

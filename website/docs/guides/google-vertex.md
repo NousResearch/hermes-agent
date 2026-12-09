@@ -6,7 +6,7 @@ description: "Use Hermes Agent with Gemini on Google Cloud Vertex AI — OAuth2 
 
 # Google Vertex AI
 
-Hermes Agent supports **Gemini models on Google Cloud Vertex AI** through Vertex's OpenAI-compatible endpoint. Unlike the [Google AI Studio provider](./google-gemini.md) (which uses a static API key against `generativelanguage.googleapis.com`), Vertex gives you **enterprise-grade rate limits and GCP billing/credits**, and is the right choice when you want Gemini usage to draw on your Google Cloud account rather than an AI Studio key.
+Hermes Agent supports **Gemini models on Google Cloud Vertex AI** through Vertex's OpenAI-compatible endpoint. Unlike [Hermes Agent with Gemini](./google-gemini.md) (which connects via your Google AI Ultra plan or a Gemini API key against `generativelanguage.googleapis.com`), Vertex gives you **enterprise-grade rate limits and GCP billing/credits**, and is the right choice when you want Gemini usage to draw on your Google Cloud account.
 
 :::info Vertex authenticates with OAuth2, not an API key
 Vertex has **no static API key** for the standard endpoint. Every request needs a short-lived **OAuth2 access token** (≈1 hour TTL) minted from either a service-account JSON or Application Default Credentials (ADC). Hermes mints and **auto-refreshes** these tokens for you — you never paste a token by hand. This is why pasting a temporary token into a custom provider's `api_key` field does not work: it expires mid-session.
@@ -97,9 +97,12 @@ Vertex requires the `google/` vendor prefix on model IDs. The `hermes model` pic
 | Gemini 3.1 Pro Preview | `google/gemini-3.1-pro-preview` |
 | Gemini 3 Pro Preview | `google/gemini-3-pro-preview` |
 | Gemini 3 Flash Preview | `google/gemini-3-flash-preview` |
+| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite` |
 | Gemini 3.1 Flash Lite Preview | `google/gemini-3.1-flash-lite-preview` |
-| Gemini 2.5 Pro | `google/gemini-2.5-pro` |
-| Gemini 2.5 Flash | `google/gemini-2.5-flash` |
+
+:::warning Gemini 2.5 Deprecation (December 1)
+Google is deprecating `gemini-2.5-pro` and `gemini-2.5-flash` on **December 1**. Migrate existing Vertex configs from `google/gemini-2.5-pro` to `google/gemini-3.8-flash` and from `google/gemini-2.5-flash` to `google/gemini-3.5-flash-lite`.
+:::
 
 :::note `global` region for Gemini 3.x
 The Gemini 3.x preview models and the Gemini 4 models are served through the `global` endpoint. Regional endpoints (`us-central1`, etc.) may 404 them. Leave `region: global` unless you have a specific reason to pin a region.
@@ -146,7 +149,7 @@ The service account (or your ADC identity) needs the `roles/aiplatform.user` rol
 
 ## Related
 
-- [Google Gemini (AI Studio)](./google-gemini.md) — static-API-key Gemini without GCP
+- [Hermes Agent with Gemini](./google-gemini.md) — Google AI Ultra plan or Gemini API key without GCP
 - [AWS Bedrock](./aws-bedrock.md) — another native cloud-provider integration
 - [AI Providers](../integrations/providers.md)
 - [Configuration](../user-guide/configuration.md)

@@ -10,7 +10,7 @@ import time
 from typing import Any, Mapping
 
 from persistence.conversation.messages import NewMessage
-from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE, STEER_DISPLAY_KIND
 
 from ..conversation import _turn_policy as policy
 from ..conversation.transcript_store import _Transcript, insert_rows
@@ -23,6 +23,8 @@ def _reanchor(messages: list[Any], user_message: Any) -> int:
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
         if not (isinstance(msg, dict) and msg.get("role") == "user"):
+            continue
+        if msg.get("display_kind") == STEER_DISPLAY_KIND:
             continue
         if msg.get("content") == user_message:
             return i

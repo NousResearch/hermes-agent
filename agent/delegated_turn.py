@@ -151,12 +151,3 @@ def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str,
                 from agent.delegated_mcp_scope import revoke_lease
 
                 revoke_lease(lease.token)
-
-
-def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
-    """Backwards-compatible wrapper dispatching to the registered ``codex_app_server`` runtime."""
-    import agent.conversation_loop as cl
-    from agent.delegated_runtime import get_delegated_runtime
-
-    spec = get_delegated_runtime("codex_app_server")
-    return cl._delegated_runtime_turn(agent, s, spec) if spec is not None else None

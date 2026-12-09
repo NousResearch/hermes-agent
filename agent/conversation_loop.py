@@ -1641,7 +1641,6 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
 
 
 from agent.delegated_turn import (
-    _codex_app_server_turn,
     _delegated_epilogue,
     _delegated_runtime_turn,
     _notify_stdio_lease_clear,

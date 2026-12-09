@@ -494,7 +494,7 @@ class CLITuiRuntimeMixin:
             erase_when_done=True,
             **extra_kw,
         )
-        # Plugin tab title / status segment (``gateway_chat_chrome``): animated on the app's own loop.
+        # Plugin terminal chrome (``gateway_chat_chrome``) runs on the app's own loop.
         app.pre_run_callables.append(lambda: self._terminal_chrome().start(app.output, app))
         return app
 
@@ -571,7 +571,7 @@ class CLITuiRuntimeMixin:
         else:
             self._program_resume.keep()
         self._pet_stop_anim()
-        with suppress(Exception):  # the terminal's own title back before anything else prints
+        with suppress(Exception):  # restore the title before anything else prints
             self._terminal_chrome().restore()
         # Without this line the terminal sits silent through the whole cleanup window.
         with suppress(Exception):

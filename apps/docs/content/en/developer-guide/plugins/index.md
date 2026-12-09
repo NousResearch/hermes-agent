@@ -2446,11 +2446,10 @@ its params, and never expose through it more than the plugin's own data and acti
 
 ### Show status in the user's terminal tab and status bar
 
-The classic `hermes chat` runs no plugin code (the plugin lives in the gateway), so a plugin draws in
-the user's terminal by pushing a `terminal` session event. The classic CLI animates the tab title and
-adds a segment to its status bar (the `plugins` field of `display.status_bar.fields`), styled with the
-user's own skin. The TUI, Desktop and the transport client (`--safe-mode`, stream-json) do not
-render it yet.
+Plugins run in the gateway, not in `hermes chat`, so a plugin shows status in the user's terminal by
+sending a `terminal` session event. The classic CLI animates the tab title and adds a segment to its
+status bar (the `plugins` field of `display.status_bar.fields`), styled by the user's skin. The TUI,
+Desktop and the transport client (`--safe-mode`, stream-json) do not render it yet.
 
 ```python
 def register(ctx):
@@ -2474,24 +2473,24 @@ def register(ctx):
                       lambda session_id="", **kw: session_id and ctx.emit_to_session(session_id, "terminal", {"clear": True}))
 ```
 
-- Every field is optional. The latest event from a plugin replaces its previous one, and the client
-  keeps it while it stays attached. A new `hermes` process, or one that may have missed events (it left
-  the session, reconnected or hit a replay gap), starts blank until your next event, so emit again on
-  each state change rather than relying on an earlier one. Send one event per state change and let the client animate; never one per
-  frame.
-- `frames`: at most 16, each at most 8 characters (zero-width joiners are kept, so joined emoji
-  work). `interval_ms` (a whole number of milliseconds): 0 or a single frame is static;
-  otherwise 100 ms to 60 s, and each plugin animates on its own clock. `label` and `status`: at most 60
-  characters. `tone`: `strong`, `good`, `warn` or
-  `dim`, drawn with the skin's `status-bar-<tone>` style. Keep `status` short: the bar is
-  shared and trimmed to the terminal width. `{"clear": true}` removes the
-  plugin's chrome. When none is left or the chat ends, the title goes back to the terminal's own on
-  Windows; other terminals cannot report their title, so there it is cleared and the shell's next
-  prompt usually sets it again.
-- The text is untrusted: the client reads at most 512 characters of each string, strips escape
-  sequences and folds every other non-printable character to a space. Frames apply between turns too (a `/summon`-style command can change them
-  while idle). Only an interactive terminal renders them; `-q`, `-z` and JSON modes ignore them. With several plugins, the most recently updated one owns the title and every
-  plugin's `status` shows in the bar.
+- Send one event per state change and let the client animate; never one per frame. Every field is
+  optional, and each event replaces the plugin's previous one.
+- The client keeps the latest event while it stays attached. A new `hermes` process, or one that may
+  have missed events (it left the session, reconnected or hit a replay gap), shows nothing until the
+  plugin's next event.
+- `frames`: up to 16, each up to 8 characters; zero-width joiners are kept, so joined emoji work.
+- `interval_ms`: whole milliseconds per frame, 100 to 60,000; 0 or a single frame is static. Each
+  plugin animates on its own clock.
+- `label`, `status`: up to 60 characters. Keep `status` short: the bar is shared and trimmed to the
+  terminal width.
+- `tone`: `strong`, `good`, `warn` or `dim`, drawn with the skin's `status-bar-<tone>` style.
+- `{"clear": true}` removes the plugin's chrome. When no chrome is left, or the chat ends, the title
+  is restored on Windows; other terminals cannot report their title, so it is cleared there.
+- With several plugins, the most recently updated one owns the title and every `status` shows in the
+  bar. Events also apply between turns, for example after a plugin slash command.
+- Payload text is untrusted: the client reads at most 512 characters of each string, strips escape
+  sequences and replaces other non-printable characters with spaces. Only an interactive terminal
+  renders chrome; `-q`, `-z` and JSON modes ignore it.
 
 ### Follow the user's self-learning cadence (`review_signals`)
 

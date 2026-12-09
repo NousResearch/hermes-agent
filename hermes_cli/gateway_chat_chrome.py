@@ -1,12 +1,10 @@
-"""Plugin-supplied terminal chrome for attached chats: an animated tab title and a status-bar segment.
+"""Plugin terminal chrome for attached chats: an animated tab title and a status-bar segment.
 
-The classic CLI runs no plugin code (plugins live in the gateway), so a plugin that wants to show
-something in the user's terminal pushes ``plugin.<plugin_id>.terminal`` to the session's viewers with
-``ctx.emit_to_session(session_id, "terminal", payload)``. Every payload field is optional; the latest
-event from a plugin replaces its previous one. ``SessionState`` keeps the latest of each while this
-viewer stays subscribed, so an agent rebuilt for the session starts from it. A viewer that may have
-missed frames (it left the session, hit a replay gap or lost the socket) drops it, and a new CLI
-process starts blank: each shows nothing until the plugin's next event.
+Plugins run in the gateway, not the CLI, so a plugin sends
+``ctx.emit_to_session(session_id, "terminal", payload)``, which reaches the CLI as
+``plugin.<plugin_id>.terminal``. Each event replaces that plugin's previous one; every field is
+optional. Chrome that may be stale (the session was left, a replay gap, a lost socket) is dropped
+and shows again on the plugin's next event.
 
     frames       list[str]  title prefixes shown in turn (at most 16, each at most 8 characters)
     interval_ms  int        time per frame; 0 or a single frame is static (100 ms to 60 s)
@@ -15,14 +13,11 @@ process starts blank: each shows nothing until the plugin's next event.
     tone         str        status-bar style: strong | good | warn | dim (the skin's ``status_bar_*``)
     clear        bool       drop this plugin's chrome
 
-The payload is untrusted plugin text: each string is cut to a bounded length, escape sequences are
-removed and every other non-printable character (bar the zero-width joiner inside a frame, which emoji
-sequences need) folds to a space before anything reaches the terminal.
-Each plugin animates on its own clock. Events may arrive on any thread; the title is written only from
-the prompt_toolkit application's own event loop (an OSC title sequence through ``app.output``, like
-every other write the app makes). When the chat ends the title is restored on Windows, where the
-console can report it; elsewhere it is cleared, since terminals do not report their title. Consumer:
-the classic CLI (``GatewayAgent`` + ``CLIStatusBarMixin``).
+Payload text is untrusted: strings are length-capped, escape sequences are removed and other
+non-printable characters become spaces (frames keep the zero-width joiner, which emoji need).
+Each plugin animates on its own clock. Events may arrive on any thread; the title is written only
+from the prompt_toolkit loop, through ``app.output``. On exit the title is restored on Windows and
+cleared elsewhere, where terminals cannot report it.
 """
 from __future__ import annotations
 
@@ -48,7 +43,7 @@ _PREFIX = "plugin."
 _PLUGIN_ID_RE = re.compile(r"[a-z0-9_-]{1,64}")
 MAX_FRAMES, MAX_FRAME_CHARS, MAX_TEXT_CHARS = 16, 8, 60
 MIN_INTERVAL_MS, MAX_INTERVAL_MS = 100, 60_000
-MAX_RAW_CHARS = 512  # how much of each untrusted string is read, before escapes are stripped
+MAX_RAW_CHARS = 512  # read limit per string, applied before escapes are stripped
 TONES = frozenset({"strong", "good", "warn", "dim"})
 
 
@@ -60,7 +55,7 @@ def plugin_of(kind) -> str | None:
     return plugin_id if _PLUGIN_ID_RE.fullmatch(plugin_id) else None
 
 
-_ZWJ = "\u200d"  # joins emoji sequences (👩‍💻) in frames; a frame of joiners alone counts as empty
+_ZWJ = "\u200d"  # zero-width joiner, kept in frames for emoji sequences
 
 
 def _clean(text, limit: int, *, keep_edges: bool = False) -> str:
@@ -81,7 +76,7 @@ def sanitize(payload) -> dict | None:
                for f in (raw_frames if isinstance(raw_frames, list) else [])[:MAX_FRAMES])
     frames = [f for f in cleaned if f.replace(_ZWJ, "").strip()]
     interval = payload.get("interval_ms")
-    if isinstance(interval, float):  # JSON may carry 220 as 220.0; a fraction of a millisecond is dropped
+    if isinstance(interval, float):  # JSON may encode 220 as 220.0
         interval = int(interval) if math.isfinite(interval) else 0
     elif not isinstance(interval, int) or isinstance(interval, bool):
         interval = 0
@@ -94,7 +89,7 @@ def sanitize(payload) -> dict | None:
 
 
 def _console_title() -> str | None:
-    """The console's current title on Windows (prompt_toolkit can set but not read it), else None."""
+    """The console title on Windows (prompt_toolkit cannot read it), else None."""
     if os.name != "nt":
         return None
     with suppress(Exception):
@@ -106,12 +101,12 @@ def _console_title() -> str | None:
 
 
 class TerminalChrome:
-    """Each plugin's latest chrome; once started on an application's loop, it animates the title."""
+    """Each plugin's latest chrome; animates the title once started on the app's loop."""
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
         self._lock = threading.Lock()
-        self._entries: dict[str, dict] = {}  # insertion order = update order; the newest owns the title
+        self._entries: dict[str, dict] = {}  # most recently updated last; it owns the title
         self._loop: asyncio.AbstractEventLoop | None = None
         self._changed: asyncio.Event | None = None
         self._task = None
@@ -131,7 +126,7 @@ class TerminalChrome:
         self._wake()
 
     def reset(self) -> None:
-        """Forget every plugin's chrome (the view moved to another session)."""
+        """Forget every plugin's chrome."""
         with self._lock:
             self._entries.clear()
         self._wake()
@@ -139,7 +134,7 @@ class TerminalChrome:
     def _wake(self) -> None:
         loop, changed = self._loop, self._changed
         if loop is not None and changed is not None:
-            with suppress(RuntimeError):  # the loop already closed: nothing left to wake
+            with suppress(RuntimeError):  # loop already closed
                 loop.call_soon_threadsafe(changed.set)
 
     @staticmethod
@@ -177,7 +172,7 @@ class TerminalChrome:
 
     # -- rendering (the application's loop) ----------------------------------------------------
     def start(self, output, app=None) -> None:
-        """Render through ``output`` from the running loop; ``app`` is invalidated for each frame."""
+        """Start rendering through ``output`` on the running loop, repainting ``app`` each frame."""
         if self._task is not None:
             return
         self._output, self._app = output, app
@@ -187,7 +182,7 @@ class TerminalChrome:
         self._task = asyncio.ensure_future(self._run(changed))
 
     async def stop(self) -> None:
-        """Stop animating and restore the title (from the loop that started it)."""
+        """Stop animating and restore the title. Call from the loop that started it."""
         if self._task is not None:
             self._task.cancel()
             with suppress(asyncio.CancelledError):
@@ -196,8 +191,7 @@ class TerminalChrome:
         self.restore()
 
     def restore(self) -> None:
-        """Hand the title back if chrome ever replaced it: the original on Windows, cleared elsewhere.
-        Safe once the loop is gone."""
+        """Restore the title if chrome changed it. Safe after the loop has closed."""
         self._loop = None
         if self._title_set:
             self._write_title(self._original_title)
@@ -205,7 +199,7 @@ class TerminalChrome:
 
     def _write_title(self, title: str | None) -> None:
         output = self._output
-        if output is None:  # never started: chrome never drew a title, so none to write or restore
+        if output is None:  # never started, so no title was written
             return
         try:
             if title is None:
@@ -213,7 +207,7 @@ class TerminalChrome:
             else:
                 output.set_title(title)
             output.flush()
-        except Exception:  # health: allow BLE001 -- a terminal that refuses a title must never break the chat
+        except Exception:  # health: allow BLE001 -- a failed title write must not break the chat
             logger.debug("terminal title write failed", exc_info=True)
 
     def _invalidate(self) -> None:
@@ -221,7 +215,7 @@ class TerminalChrome:
         if app is not None and getattr(app, "is_running", False):
             try:
                 app.invalidate()
-            except Exception:  # health: allow BLE001 -- a repaint request must never break the chat
+            except Exception:  # health: allow BLE001 -- a failed repaint must not break the chat
                 logger.debug("status bar repaint failed", exc_info=True)
 
     def _paint(self, last: str | None) -> str | None:
@@ -238,7 +232,7 @@ class TerminalChrome:
     async def _run(self, changed: asyncio.Event) -> None:
         last = None
         while True:
-            changed.clear()  # before reading state: an update from here on wakes the next pass
+            changed.clear()  # before reading state, so a later update triggers another pass
             last = self._paint(last)
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(changed.wait(), self.next_change())

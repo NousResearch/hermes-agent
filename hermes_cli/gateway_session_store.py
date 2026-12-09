@@ -345,7 +345,7 @@ class GatewaySessionStore:
         subscription = state.subscription_id if state is not None else None
         if state is not None:
             state.subscription_id = None
-            state.forget_chrome()  # its frames stop here: a later /resume must not replay a frozen animation
+            state.forget_chrome()  # so a later /resume does not replay stale chrome
         return subscription
 
     def snapshot_cache_warm_until(self, session_id):
@@ -399,7 +399,7 @@ class GatewaySessionStore:
                 self.call("session.detach", session_id=session_id, subscription_id=subscription, **params)
             except GatewayClientError as exc:
                 logger.debug("session.detach failed: %s", exc)
-            state.forget_chrome()  # a frame that landed between the leave and the detach
+            state.forget_chrome()  # a frame may have arrived before the detach
         if self.current is snapshot:
             self.current = None
 

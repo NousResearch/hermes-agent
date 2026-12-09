@@ -152,8 +152,7 @@ def _status_bar():
 
 
 def test_session_state_feeds_chrome_listeners_on_every_frame_even_between_turns():
-    """The connection's reader applies each frame to its session state; a turn's queue pump only runs
-    during a turn, so chrome rides the state listeners (like usage) to change while idle too."""
+    """Chrome is delivered through the session state's listeners, so it updates while idle too."""
     connection, seen = _Connection(), []
     agent = _agent(connection, seen=seen)
     state = connection.state("s1")
@@ -178,8 +177,7 @@ def test_a_viewer_attaching_later_starts_from_each_plugins_latest_chrome():
 
 
 def test_a_rebuilt_agent_takes_over_without_a_frozen_tab_or_a_second_listener():
-    """The CLI retires its agent (model or reasoning switch) and builds the next one on the next turn;
-    the tab must keep following the session in between, and the successor replaces the old listener."""
+    """A retired agent keeps the tab updated until its successor is built, then hands over."""
     connection, bar = _Connection(), _status_bar()
     state = connection.state("s1")
     first = _agent(connection, callback=bar._on_terminal_chrome)
@@ -313,7 +311,7 @@ def test_joined_emoji_frames_stay_joined_and_text_stays_clean():
 
 
 def test_a_replay_gap_drops_chrome_that_may_be_stale():
-    """A "clear" may sit in the frames the gap lost: the animation must not spin on until the next event."""
+    """A replay gap may have lost a "clear", so the chrome is dropped rather than left animating."""
     connection, seen = _Connection(), []
     _agent(connection, seen=seen)
     state = connection.state("s1")

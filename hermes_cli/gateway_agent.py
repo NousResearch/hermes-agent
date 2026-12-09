@@ -163,8 +163,7 @@ class GatewayAgent:
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
-        # ``callback(plugin_id, payload)`` for ``plugin.<id>.terminal`` chrome; ``(None, None)`` = forget it
-        # all (session left, or frames missed).
+        # ``callback(plugin_id, payload)`` for plugin terminal chrome; ``(None, None)`` drops all of it.
         self._terminal_chrome_callback = None
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.
@@ -444,7 +443,7 @@ class GatewayAgent:
             state.request_listeners.append(self._on_request_withdrawn)
         if self._terminal_chrome not in state.chrome_listeners:
             state.chrome_listeners.append(self._terminal_chrome)
-        self._show_chrome(reset=True)  # this session's chrome replaces the old one's
+        self._show_chrome(reset=True)  # replace the previous session's chrome
         self._apply_info(state.info)
         self._adopt_attach_usage(state)
         self._sync_show_reasoning()
@@ -1033,16 +1032,15 @@ class GatewayAgent:
 
     @terminal_chrome_callback.setter
     def terminal_chrome_callback(self, callback):
-        """Set by the CLI after construction. This agent takes over from any it replaced (a retired
-        agent keeps delivering until then, so the tab stays live between a retire and the rebuild) and
-        starts from the session's current chrome."""
+        """Set by the CLI. Takes over delivery from any agent this one replaced (which keeps the tab
+        live until now) and shows the session's current chrome."""
         self._terminal_chrome_callback = callback
         if callback is not None:
             self._drop_chrome_listeners(lambda agent: agent is not self and agent.terminal_chrome_callback == callback)
         self._show_chrome(reset=False)
 
     def _show_chrome(self, *, reset):
-        """Hand the CLI this session's latest chrome, after dropping what it shows (``reset``)."""
+        """Deliver the session's current chrome, first clearing what is shown when ``reset``."""
         if self.terminal_chrome_callback is None or not self.session_id:
             return
         if reset:
@@ -1051,7 +1049,7 @@ class GatewayAgent:
             self._deliver_chrome(plugin_id, payload)
 
     def _drop_chrome_listeners(self, drop):
-        """Remove the chrome listener of every agent on this connection that ``drop(agent)`` picks."""
+        """Remove the chrome listener of each agent on this connection for which ``drop(agent)`` is true."""
         states = getattr(getattr(self, "connection", None), "states", None) or {}
         for state in list(states.values()):
             for listener in list(state.chrome_listeners):
@@ -1061,8 +1059,7 @@ class GatewayAgent:
                         state.chrome_listeners.remove(listener)
 
     def _terminal_chrome(self, session_id, plugin_id, payload):
-        """``SessionState.chrome_listeners`` (loop thread). A frame from a session this agent has left
-        (in flight while ``session_id`` moved) is dropped."""
+        """``SessionState.chrome_listeners`` entry (loop thread); ignores sessions this agent has left."""
         if session_id == self.session_id:
             self._deliver_chrome(plugin_id, payload)
 
@@ -1071,7 +1068,7 @@ class GatewayAgent:
         if callback is not None:
             try:
                 callback(plugin_id, payload)
-            except Exception:  # health: allow BLE001 -- decoration must never fail the turn it decorates
+            except Exception:  # health: allow BLE001 -- chrome must not fail a turn
                 logger.debug("terminal chrome callback failed", exc_info=True)
 
     # event handlers (agent thread) ------------------------------------------------------------

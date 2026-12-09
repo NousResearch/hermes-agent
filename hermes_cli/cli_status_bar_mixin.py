@@ -1067,7 +1067,7 @@ class CLIStatusBarMixin:
         return result
 
     def _terminal_chrome(self):
-        """This CLI's plugin terminal chrome (tab title + status segments, ``gateway_chat_chrome``)."""
+        """This CLI's plugin terminal chrome (``gateway_chat_chrome``)."""
         chrome = self.__dict__.get("_terminal_chrome_state")
         if chrome is None:
             from hermes_cli.gateway_chat_chrome import TerminalChrome
@@ -1075,7 +1075,7 @@ class CLIStatusBarMixin:
         return chrome
 
     def _on_terminal_chrome(self, plugin_id, payload):
-        """``GatewayAgent.terminal_chrome_callback`` (agent thread): ``(None, None)`` = forget it all (the session changed, or frames were missed)."""
+        """``GatewayAgent.terminal_chrome_callback``; ``(None, None)`` clears all chrome."""
         chrome = self._terminal_chrome()
         if plugin_id is None:
             chrome.reset()
@@ -1083,8 +1083,7 @@ class CLIStatusBarMixin:
             chrome.update(plugin_id, payload)
 
     def _plugin_status_segments(self, field_set, *, styled: bool) -> list:
-        """The ``plugins`` field: each plugin's chrome segment, styled by its tone with the skin's
-        ``status-bar-<tone>`` class."""
+        """The ``plugins`` field: one segment per plugin, styled ``status-bar-<tone>``."""
         if field_set is not None and "plugins" not in field_set:
             return []
         return [[((f"class:status-bar-{tone}" if tone else _SB) if styled else "", text)]

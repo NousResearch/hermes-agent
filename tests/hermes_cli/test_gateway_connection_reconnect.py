@@ -117,8 +117,7 @@ def test_the_next_call_after_a_restart_reconnects_and_resubscribes(gateway, conn
 
 
 def test_a_lost_socket_drops_plugin_chrome_without_waiting_for_the_next_call(gateway, conn):
-    """Frames sent while the socket is down are gone, and nothing redials an idle CLI: the tab must not
-    keep animating "working" on a dead gateway."""
+    """Nothing redials an idle CLI, so chrome is dropped as soon as the socket is lost."""
     state, heard = conn.state(SID), []
     state.chrome_listeners.append(lambda *args: heard.append(args))
     state.apply_event("plugin.p.terminal", {"frames": ["working", "working."], "interval_ms": 200})
@@ -129,7 +128,7 @@ def test_a_lost_socket_drops_plugin_chrome_without_waiting_for_the_next_call(gat
 
 
 def test_leaving_a_session_drops_its_chrome_so_a_later_resume_starts_blank(gateway, conn, store):
-    """After /new the session's frames stop reaching this viewer, so its last chrome may be stale."""
+    """A left session's chrome may be stale, so /resume must not replay it."""
     state, heard = conn.state(SID), []
     state.chrome_listeners.append(lambda *args: heard.append(args))
     state.apply_event("plugin.p.terminal", {"frames": ["working", "working."], "interval_ms": 200})

@@ -126,10 +126,9 @@ class SessionState:
         # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
         # modal answering that very request (another viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
-        # Each plugin's latest ``plugin.<id>.terminal`` payload, sanitized (tab title / status chrome,
-        # ``gateway_chat_chrome``), newest last, for an agent that takes over this session later; and the
-        # listeners called (loop thread) with ``(session_id, plugin_id, payload)`` for each such frame,
-        # idle ones too. ``(session_id, None, None)`` means: forget it all (frames were missed).
+        # Each plugin's latest sanitized ``plugin.<id>.terminal`` payload (``gateway_chat_chrome``), so an
+        # agent that takes over the session starts from it. Listeners get ``(session_id, plugin_id,
+        # payload)`` on the loop thread; ``(session_id, None, None)`` means drop all chrome.
         self.chrome: dict = {}
         self.chrome_listeners: list = []
         # A gateway-admitted notification turn the idle CLI queued a header for (gateway_tools_notify).
@@ -224,9 +223,9 @@ class SessionState:
                 listener(payload)
         elif kind == "session.replay_gap":
             self.gaps += 1
-            self.forget_chrome()  # a "clear" may be in the hole: a stale animation must not spin on
+            self.forget_chrome()  # a missed "clear" would leave a stale animation
         elif (plugin_id := plugin_of(kind)) is not None:
-            entry = sanitize(payload)  # None clears; a malformed payload is never kept to fail again
+            entry = sanitize(payload)  # None clears
             self.chrome.pop(plugin_id, None)
             if entry is not None:
                 self.chrome[plugin_id] = entry
@@ -234,7 +233,7 @@ class SessionState:
                 listener(self.session_id, plugin_id, entry)
 
     def forget_chrome(self):
-        """Drop every plugin's chrome and tell the listeners: frames were missed, so it may be stale."""
+        """Drop every plugin's chrome, which may be stale, and tell the listeners."""
         self.chrome.clear()
         for listener in list(self.chrome_listeners):
             listener(self.session_id, None, None)
@@ -386,7 +385,7 @@ class GatewayConnection:
         finally:
             self.client = None
             self._live = None
-            for state in list(self.states.values()):  # frames from here on are lost: no tab spins on a dead socket
+            for state in list(self.states.values()):  # no further frames arrive on a lost socket
                 state.forget_chrome()
 
     def _put_loss(self, error):

@@ -131,7 +131,7 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    of today's and tomorrow's calendar events. An item is marked as coming from one of those people
    only when its sender is verified (below), never because a name matches. If the auxiliary model is unavailable or its
    answer is not the expected JSON, every item of the batch goes to the digest: a failure never wakes
-   the agent. Like every [auxiliary task](../configuration.md#auxiliary-models), `auxiliary.awareness`
+   the agent. Like every [auxiliary task](../configuration.mdx#auxiliary-models), `auxiliary.awareness`
    is `auto` (your main model) unless you pin one; `hermes awareness status` names the model the last
    triage ran on.
    Triage spend is capped too: at most `awareness.max_triage_calls_per_tick` calls (default 2) per

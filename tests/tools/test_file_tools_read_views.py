@@ -5,6 +5,8 @@ cell can use without parsing (``text`` without the ``N|`` gutter, match dicts, n
 import json
 import os
 
+import pytest
+
 from tools.calls import handle_function_call
 from tools.code_execution_rpc import _default_dispatch
 from tools.file_operations_common import DIR_LISTING_MAX_ENTRIES
@@ -34,7 +36,8 @@ def test_negative_offset_reads_the_last_n_lines_with_their_real_numbers(tmp_path
     assert _model("tail", "read_file", path=str(log), offset=-900)["content"].startswith("1|line 1\n")
 
 
-def test_a_tail_follows_a_log_that_rotates_between_the_count_and_the_read(tmp_path, monkeypatch):
+@pytest.mark.parametrize("numbered", [True, False])
+def test_a_tail_follows_a_log_that_rotates_between_the_count_and_the_read(tmp_path, monkeypatch, numbered):
     reset_file_dedup("rotate")
     log = tmp_path / "app.log"
     log.write_text("one\ntwo\nthree\n", encoding="utf-8")
@@ -42,14 +45,15 @@ def test_a_tail_follows_a_log_that_rotates_between_the_count_and_the_read(tmp_pa
     real_read = ShellFileOperations.read_file
     calls = []
 
-    def rotating_read(self, path, offset=1, limit=2000):
+    def rotating_read(self, path, offset=1, limit=2000, **kwargs):
         calls.append(offset)
         if len(calls) == 2:  # right after the count probe, the log is rotated to one line
             log.write_text("new\n", encoding="utf-8")
-        return real_read(self, path, offset, limit)
+        return real_read(self, path, offset, limit, **kwargs)
 
     monkeypatch.setattr(ShellFileOperations, "read_file", rotating_read)
-    assert _model("rotate", "read_file", path=str(log), offset=-1)["content"] == "1|new"
+    result = _model("rotate", "read_file", path=str(log), offset=-1, add_line_numbers=numbered)
+    assert result["content"] == ("1|new" if numbered else "new")
 
     # A log that changes again during the one retry is reported, never served as a stale tail.
     reset_file_dedup("grow")
@@ -104,6 +108,15 @@ def test_a_directory_path_returns_a_listing_with_types_and_sizes(tmp_path, monke
     assert kept and all(row.split()[-1].startswith("f") for row in kept)  # whole rows only
     assert f"Showing {len(kept)} of {DIR_LISTING_MAX_ENTRIES + 7} entries" in budgeted["hint"]
     assert len(_cell("ls", "read_file", path=str(big))["entries"]) == DIR_LISTING_MAX_ENTRIES  # a cell is not budgeted
+
+
+def test_unnumbered_cell_read_preserves_literal_numeric_gutters(tmp_path):
+    src = tmp_path / "example.txt"
+    src.write_text("123|literal content\nplain text\n", encoding="utf-8")
+
+    result = _cell("unnumbered-cell", "read_file", path=str(src), add_line_numbers=False)
+
+    assert result["content"] == result["text"] == "123|literal content\nplain text"
 
 
 def test_cell_reads_and_searches_come_back_ready_to_use(tmp_path, monkeypatch):

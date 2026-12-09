@@ -354,10 +354,12 @@ def tail_start(total_lines: int, lines: int | None, offset: int) -> int:
     return offset if lines is None else max(1, (total_lines or 0) - lines + 1)
 
 
-def cell_read_fields(content: str, programmatic: bool) -> dict[str, str]:
-    """Extra fields for a cell's read: ``text``, the page without its ``N|`` gutter, so code can
-    parse or rewrite it without stripping prefixes. The model's own reads get none."""
-    return {"text": _GUTTER.sub("", content or "")} if programmatic else {}
+def cell_read_fields(content: str, programmatic: bool, *, add_line_numbers: bool = True) -> dict[str, str]:
+    """Give cells the page with any display line numbers removed."""
+    if not programmatic:
+        return {}
+    text = content or ""
+    return {"text": _GUTTER.sub("", text) if add_line_numbers else text}
 
 
 def _dir_entry(entry: os.DirEntry) -> dict | None:
@@ -419,7 +421,7 @@ def tail_offset(file_ops, path: str, lines: int | None, offset: int) -> int:
     return offset if lines is None else tail_start(file_ops.read_file(path, 1, 1).total_lines, lines, offset)
 
 
-def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int, result):
+def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int, result, **format_kwargs):
     """``(offset, result)`` for a tail read whose file changed between the count and the read
     (rotated or appended): the page's own ``total_lines`` names the right start, re-read once there,
     so a nonempty log never comes back as an empty or stale tail."""
@@ -428,7 +430,7 @@ def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int,
     settled = tail_start(result.total_lines, lines, offset)
     if settled == offset:
         return offset, result
-    retry = file_ops.read_file(path, settled, limit)
+    retry = file_ops.read_file(path, settled, limit, **format_kwargs)
     # A second change during the retry is reported, never returned as a stale tail.
     if not retry.error and not retry.is_binary and tail_start(retry.total_lines, lines, settled) != settled:
         raise ValueError("File changed during tail read; retry with the same negative offset.")

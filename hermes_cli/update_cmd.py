@@ -6,7 +6,7 @@ main -> update_cmd -> update_cmd_*; ``_m()`` resolves ``hermes_cli.main`` at cal
 """
 
 import logging
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import os
 import shlex
 import shutil
@@ -22,6 +22,7 @@ from hermes_cli._subprocess_compat import no_prompt_git_kwargs as _no_prompt_git
 from hermes_cli.config import get_hermes_home
 from hermes_cli import update_handoff as _update_handoff
 from hermes_cli.update_cmd_common import _best_effort, _record_stop
+from hermes_cli.main_dashboard import _fetch_progress
 # Captured BEFORE a checkout swap: parent transport/lifecycle never imports new code.
 from hermes_cli.update_completion import run_completion
 from hermes_cli.update_channel import adopt_retired_channel
@@ -226,6 +227,7 @@ def _record_update_step(step: str, ok: bool, detail: str = "") -> None:
 # otherwise leaves `hermes update` on "Fetching updates..." forever (#93759, #95777). Five
 # minutes is generous for a scoped single-branch fetch and still ends in a real error.
 NETWORK_GIT_TIMEOUT_SECONDS = 300
+_FETCH_PROGRESS_INTERVAL_SECONDS = 15
 
 
 def _record_update_skip(step: str, reason: str) -> None:
@@ -262,7 +264,7 @@ def _record_snapshot_stage(args, snapshot_id) -> None:
 
 
 
-def _git_run(git_cmd, args, cwd=None, *, check=False, network=False):
+def _git_run(git_cmd, args, cwd=None, *, check=False, network=False, report_fetch_progress=False):
     """Run git capturing utf-8 text (default cwd: checkout); ``network=True`` disables the
     terminal prompt so an HTTP 401 fails fast instead of hanging, and bounds the wait.
 
@@ -277,11 +279,13 @@ def _git_run(git_cmd, args, cwd=None, *, check=False, network=False):
 
     # The one custody policy (R2): local mutators keep the update's checkout lock fd, network
     # git runs without it and dies with us, no git forks a detached gc/maintenance child.
+    progress = _fetch_progress(_FETCH_PROGRESS_INTERVAL_SECONDS) if report_fetch_progress else nullcontext()
     try:
-        return run_git(
-            git_cmd, args, cwd=_m().PROJECT_ROOT if cwd is None else cwd, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", check=check,
-            **spawn_kwargs)
+        with progress:
+            return run_git(
+                git_cmd, args, cwd=_m().PROJECT_ROOT if cwd is None else cwd, capture_output=True,
+                text=True, encoding="utf-8", errors="replace", check=check,
+                **spawn_kwargs)
     except subprocess.TimeoutExpired as exc:
         # subprocess.run already killed the child; the checkout stays consistent because
         # fetch writes to tmp_pack_* and only renames on success. Report as a failed run
@@ -1918,7 +1922,8 @@ def _cmd_update_impl(args, gateway_mode: bool):
         else:
             print("→ Fetching updates...")
             fetch_result = fetch_with_partial_clone_recovery(
-                lambda gc, a: _git_run(gc, a, network=True), git_cmd, fetch_args, _m().PROJECT_ROOT)
+                lambda gc, a: _git_run(gc, a, network=True, report_fetch_progress=True),
+                git_cmd, fetch_args, _m().PROJECT_ROOT)
         if fetch_result.returncode != 0:
             if is_partial_clone_pack_objects_crash(fetch_result.stderr or ""):
                 print("✗ git still crashed after marking this checkout's packs. See 'Fetch fails with"

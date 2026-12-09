@@ -14,6 +14,7 @@ import time
 
 from pathlib import Path
 from typing import NoReturn
+from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.cli_output import line_input
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli._startup_fast import project_root_str
@@ -596,6 +597,132 @@ class _UpdateOutputStream:
 
     def __getattr__(self, name):
         return getattr(self._original, name)
+
+
+_FETCH_NOTIFIER = """\
+import os, sys, threading, time
+interval = float(sys.argv[1])
+started = time.monotonic()
+
+def append_fd(fd):
+    import ctypes, msvcrt
+    from ctypes import wintypes
+    # The inherited handle lost its CRT append mode. Reopen the same object for
+    # append only. Do this in the log writer so neither Git nor the screen waits.
+    kernel = ctypes.WinDLL("kernel32")
+    reopen = kernel.ReOpenFile
+    reopen.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+    reopen.restype = wintypes.HANDLE
+    append, share_read_write_delete = 0x4, 0x7
+    handle = reopen(msvcrt.get_osfhandle(fd), append, share_read_write_delete, 0)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        return None
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY | os.O_NOINHERIT)
+    except OSError:
+        close = kernel.CloseHandle
+        close.argtypes = (wintypes.HANDLE,)
+        close.restype = wintypes.BOOL
+        close(handle)
+        return None
+
+def report(fd):
+    if fd == 2 and sys.platform == "win32":
+        try:
+            fd = append_fd(fd)
+        except OSError:
+            return
+        if fd is None:
+            return
+    while True:
+        time.sleep(interval)
+        elapsed = int(time.monotonic() - started)
+        try:
+            os.write(fd, f"  Still fetching updates ({elapsed}s elapsed)...\\n".encode("ascii"))
+        except OSError:
+            return
+
+try:
+    for fd in sys.argv[2:]:
+        threading.Thread(target=report, args=(int(fd),), daemon=True).start()
+    os.read(0, 1)
+finally:
+    os._exit(0)
+"""
+
+
+def _progress_fd(stream) -> int:
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        return stream.fileno()
+    return subprocess.DEVNULL
+
+
+def _notifier_creationflags(screen_fd: int) -> int:
+    if sys.platform != "win32":
+        return 0
+    if screen_fd >= 0:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        # The CRT reports NUL as a tty too. Only a console handle needs a console child.
+        get_console_mode = ctypes.WinDLL("kernel32").GetConsoleMode
+        get_console_mode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        get_console_mode.restype = wintypes.BOOL
+        with contextlib.suppress(OSError):
+            if get_console_mode(msvcrt.get_osfhandle(screen_fd), ctypes.byref(wintypes.DWORD())):
+                return 0
+    return windows_hide_flags()
+
+
+@contextlib.contextmanager
+def _fetch_progress(interval: float):
+    """Best-effort notices that cannot block Git's custody wait or own its descriptors."""
+    from io import RawIOBase
+
+    stream = sys.stdout
+    screen, log = stream, None
+    if isinstance(stream, _UpdateOutputStream):
+        screen, log = (None if stream._original_broken else stream._original), stream._log
+    # Raw writes would overtake the opening line on buffered stdout. Don't flush a
+    # possibly blocked sink here. Keep those notices in the line-buffered update log.
+    if not getattr(screen, "line_buffering", False) and not (
+        getattr(screen, "write_through", False) and isinstance(getattr(screen, "buffer", None), RawIOBase)
+    ):
+        screen = None
+    screen_fd = _progress_fd(screen)
+    log_fd = _progress_fd(log)
+    sinks = [str(fd) for fd, dest in ((1, screen_fd), (2, log_fd)) if dest >= 0]
+    python = sys.executable
+    if sys.platform == "win32" and sys.prefix != sys.base_prefix:
+        # A venv redirector would give Popen ownership of the shim, not the writer.
+        # This child is stdlib-only. If the real interpreter is unavailable, skip.
+        python = getattr(sys, "_base_executable", None)
+        if python == sys.executable:
+            python = None
+    # A blocked sink can only stall its own writer in this child, not the updater or the other
+    # sink. The parent's unwritten stdin pipe also stops the notifier on owner death, even while
+    # a writer is wedged. Never borrow Python stream locks or change shared descriptor flags.
+    notifier = None
+    if sinks and python:
+        with contextlib.suppress(OSError, ValueError):
+            notifier = subprocess.Popen(
+                [python, "-I", "-S", "-c", _FETCH_NOTIFIER, str(interval), *sinks],
+                stdin=subprocess.PIPE, stdout=screen_fd, stderr=log_fd,
+                creationflags=_notifier_creationflags(screen_fd),
+            )
+    if notifier is None:
+        yield  # Progress is optional; a failed notifier must not prevent the fetch.
+        return
+    try:
+        yield
+    finally:
+        assert notifier.stdin is not None  # Created with stdin=PIPE, and never written to.
+        notifier.stdin.close()
+        with contextlib.suppress(OSError):  # EOF may already have stopped it.
+            notifier.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            notifier.wait(timeout=1)
 
 
 def _install_hangup_protection(gateway_mode: bool = False):

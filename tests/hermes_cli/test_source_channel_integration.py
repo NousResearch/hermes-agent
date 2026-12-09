@@ -3,12 +3,16 @@ import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
+import shlex
 import subprocess
+import sys
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli import main, source_releases, update_cmd
+from hermes_cli.main_dashboard import _UpdateOutputStream
 from hermes_cli.subcommands.update import build_update_parser
 from hermes_cli.update_channel import channel_record, set_install_channel
 from hermes_cli.config import require_readable_config_before_write
@@ -481,6 +485,94 @@ def test_source_branch_record_has_no_bundle_and_explicit_branch_is_separate(sour
     assert git(source.root, "rev-parse", "HEAD") == source.commits[2]
     assert "channel_retirement" not in completed[0]
     assert saved(source)["channel"] == "unavailable-preview"
+
+
+@pytest.mark.parametrize("remote_times_out", [False, True], ids=["eventual-success", "timeout"])
+def test_apply_reports_progress_while_git_remote_is_quiet(source, monkeypatch, remote_times_out):
+    """The update itself must speak while Git has nothing to forward (#162755)."""
+    from hermes_cli.update_lock import UpdateLock
+
+    (source.origin / "content.txt").write_text("arrived after clone", encoding="utf-8")
+    git(source.origin, "commit", "-am", "arrived after clone")
+    target = git(source.origin, "rev-parse", "HEAD")
+    armed, ready, release, cancel = (
+        source.home / f"fetch-{state}" for state in ("armed", "ready", "release", "cancel")
+    )
+    screen_path, log_path = source.home / "screen", source.home / "update.log"
+    transport = source.home / "quiet-transport.py"
+    transport.write_text(
+        "import pathlib, subprocess, sys, threading\n"
+        "armed, ready, release, cancel, screen, log = map(pathlib.Path, sys.argv[1:7])\n"
+        "def notices(path):\n"
+        "    return path.read_text(encoding='utf-8-sig').count('Still fetching updates')\n"
+        "if armed.exists() and not ready.exists():\n"
+        "    started_with = [notices(path) for path in (screen, log)]\n"
+        "    ready.write_text(' '.join(map(str, started_with)), encoding='utf-8')\n"
+        "    for _ in range(300):\n"
+        "        if cancel.exists():\n"
+        "            raise SystemExit(1)\n"
+        "        if sys.argv[7] == 'success' and all(\n"
+        "            notices(path) >= before + 2 for path, before in zip((screen, log), started_with)\n"
+        "        ):\n"
+        "            release.touch()\n"
+        "            break\n"
+        "        threading.Event().wait(0.02)\n"
+        "raise SystemExit(subprocess.call(['git', 'upload-pack', *sys.argv[8:]]))\n",
+        encoding="utf-8",
+    )
+    git(source.root, "remote", "set-url", "origin", source.origin.as_uri())
+    git(source.root, "config", "remote.origin.uploadpack", shlex.join([
+        sys.executable, "-I", "-S", str(transport), str(armed), str(ready), str(release), str(cancel),
+        str(screen_path), str(log_path), "timeout" if remote_times_out else "success",
+    ]))
+    # Allow the same regression to reach the real fetch on unpatched source.
+    monkeypatch.setattr(update_cmd, "_FETCH_PROGRESS_INTERVAL_SECONDS", 0.2, raising=False)
+    if remote_times_out:
+        monkeypatch.setattr(update_cmd, "NETWORK_GIT_TIMEOUT_SECONDS", 2)
+    fetch_started = None
+
+    def observe(*args, **kwargs):
+        nonlocal fetch_started
+        print(*args, **kwargs)
+        if not args or not isinstance(args[0], str):
+            return
+        if args[0] == "→ Fetching updates...":
+            fetch_started = monotonic()
+            armed.touch()
+
+
+    monkeypatch.setattr(update_cmd, "print", observe, raising=False)
+    monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: None)
+    args = source.parser.parse_args(["update", "--branch", "main"])
+    with (
+        screen_path.open("a", encoding="utf-8", buffering=1) as screen,
+        log_path.open("a", encoding="utf-8", buffering=1) as log,
+        monkeypatch.context() as m,
+        UpdateLock(install_root=source.root) as lock,
+    ):
+        m.setattr(sys, "stdout", _UpdateOutputStream(screen, log))
+        assert lock.acquired
+        try:
+            if remote_times_out:
+                with pytest.raises(SystemExit) as exit_info:
+                    update_cmd._cmd_update_impl(args, False)
+                assert exit_info.value.code == 1
+            else:
+                update_cmd._cmd_update_impl(args, False)
+        finally:
+            cancel.touch()  # A transport child Linux did not kill must not start upload-pack afterward.
+    output = screen_path.read_text(encoding="utf-8-sig")
+    terminal_start, log_start = map(int, ready.read_text(encoding="utf-8-sig").split())
+    assert output.count("Still fetching updates") >= terminal_start + 2, output
+    assert output.index("→ Fetching updates...") < output.index("Still fetching updates")
+    assert log_path.read_text(encoding="utf-8-sig").count("Still fetching updates") >= log_start + 2
+    if remote_times_out:
+        assert "git fetch timed out after 2s" in output
+        assert fetch_started is not None and monotonic() - fetch_started < 6
+        assert git(source.root, "rev-parse", "HEAD") == source.commits[0]
+    else:
+        assert release.exists()
+        assert git(source.root, "rev-parse", "HEAD") == target
 
 
 def test_changed_checkout_cannot_repin_selected_channel_during_apply(source, monkeypatch):

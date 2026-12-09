@@ -21,7 +21,8 @@ it. Every ``device.*`` request goes to the declaring transport ALONE and only it
 
 Routes are keyed by ``(profile id, session id)``: one process serves many profiles. The setting is
 per agent: a declaration's ``off_profiles`` names the profiles it is Off for, and for their sessions the
-declaration counts as Off (the Desktop still refuses every request for them on its own).
+declaration counts as Off (the Desktop still refuses every request for them on its own). Every request
+names the session's profile (``profile``), which is the agent the app judges.
 """
 from __future__ import annotations
 
@@ -69,7 +70,9 @@ class SessionDeviceRoute:
             raise DeviceRequestError(0, "the user turned off Execution on this computer")
         if live is None or not self.connected():
             raise DeviceRequestError(0, "the Hermes Desktop app is not connected")
-        result, error = ask_transport(live.event_stream, self.session_id, method, dict(params),
+        # The owning profile rides every request: the app judges that agent's setting, never the one on screen.
+        owned = {**params, "profile": _profile_label(self.authority.profile_id)}
+        result, error = ask_transport(live.event_stream, self.session_id, method, owned,
                                       target=self.transport, cancelled=cancelled, timeout=timeout)
         if error is not None:
             code = error.get("code")
@@ -104,8 +107,9 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
             elif off or not (mine or (same and route.withdrawn)):
                 continue
             elif same:
+                # Its grants stay: the app revoked only the changed agent's, and a revoked one is refused
+                # (4403) and asked for again (terminal_backends/device.py).
                 route.redeclare(device, transport)
-                route.grants.drop()  # the app forgets its grants when the setting changes
             else:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 

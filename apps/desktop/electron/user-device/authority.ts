@@ -71,6 +71,10 @@ const refuse = (message: string) => ({ code: DEVICE_REFUSED, message, ok: false 
 const notThis = () => ({ code: DEVICE_NOT_THIS, message: 'This window is a different device.', ok: false }) as const
 const TURNED_OFF = 'Execution on this computer is turned off for this agent.'
 
+/** The key of requests from *agent*'s machine that did not name their agent. */
+const unknownOwnerKey = (agent: UserDeviceAgent) =>
+  userDeviceAgentKey({ connectionId: agent.connectionId, profile: null })
+
 export class UserDeviceAuthority {
   private grants = new Map<string, Grant>()
   private running = new Map<string, Running>()
@@ -90,25 +94,39 @@ export class UserDeviceAuthority {
     return agentUserDeviceMode({ agents: this.agentModes }, agent)
   }
 
-  /** A mode change revokes that agent's grants; Off also stops what it is running. */
+  /**
+   * A mode change revokes that agent's grants (and those of requests from that machine whose owner is
+   * unknown, judged by its strictest setting); Off also stops what they are running.
+   */
   setMode(agent: UserDeviceAgent, mode: UserDeviceMode) {
     if (mode === this.modeFor(agent)) {
       return
     }
 
-    const key = userDeviceAgentKey(agent)
-
     this.agentModes = withAgentUserDeviceMode(this.agentModes, agent, mode)
+    this.revoke(new Set([userDeviceAgentKey(agent), unknownOwnerKey(agent)]), mode === 'off')
+  }
 
+  /**
+   * *agents* is the new saved table: agents that left it (deleted, renamed, their connection removed or
+   * pointed at another machine) lose their grants and running commands, so a newcomer under the same name
+   * starts on the default.
+   */
+  replaceAgents(agents: Record<string, UserDeviceMode>, gone: Iterable<string>) {
+    this.agentModes = { ...agents }
+    this.revoke(new Set(gone), true)
+  }
+
+  private revoke(keys: Set<string>, stop: boolean) {
     for (const [grant, entry] of this.grants) {
-      if (entry.agent === key) {
+      if (keys.has(entry.agent)) {
         this.grants.delete(grant)
       }
     }
 
-    if (mode === 'off') {
+    if (stop) {
       for (const entry of this.running.values()) {
-        if (entry.agent === key) {
+        if (keys.has(entry.agent)) {
           entry.exec.cancel()
         }
       }
@@ -235,13 +253,13 @@ export class UserDeviceAuthority {
     }
   }
 
-  cancel(params: DeviceCancelRequestParams): UserDeviceAnswer<DeviceCancelResult> {
+  cancel(params: DeviceCancelRequestParams, agent: UserDeviceAgent): UserDeviceAnswer<DeviceCancelResult> {
     if (this.foreign(params.device_id)) {
       return notThis()
     }
 
     const entry = this.running.get(params.exec_id)
-    const owned = entry?.sessionId === params.session_id
+    const owned = entry?.sessionId === params.session_id && entry.agent === userDeviceAgentKey(agent)
 
     if (owned) {
       entry.exec.cancel()
@@ -250,13 +268,15 @@ export class UserDeviceAuthority {
     return { ok: true, result: { cancelled: owned } }
   }
 
-  release(params: DeviceReleaseRequestParams): UserDeviceAnswer<DeviceReleaseResult> {
+  release(params: DeviceReleaseRequestParams, agent: UserDeviceAgent): UserDeviceAnswer<DeviceReleaseResult> {
     if (this.foreign(params.device_id)) {
       return notThis()
     }
 
     const entry = this.grants.get(params.grant)
-    const released = Boolean(entry && entry.sessionId === params.session_id)
+    const released = Boolean(
+      entry && entry.sessionId === params.session_id && entry.agent === userDeviceAgentKey(agent)
+    )
 
     if (released) {
       this.grants.delete(params.grant)

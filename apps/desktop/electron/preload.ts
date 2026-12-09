@@ -607,11 +607,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   userDevice: {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
     setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
+    forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
     authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
     grant: (agent, sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', agent, sessionId, scope),
     exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
-    cancel: params => ipcRenderer.invoke('hermes:user-device:cancel', params),
-    release: params => ipcRenderer.invoke('hermes:user-device:release', params),
+    cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
+    release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),
     onChanged: callback => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:user-device:changed', listener)

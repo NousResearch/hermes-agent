@@ -6128,6 +6128,7 @@ export interface ThemeValues {
 export interface DeviceAuthorizeRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   tool: string
   summary: string
   detail?: string | null
@@ -6145,6 +6146,7 @@ export interface DeviceAuthorizeResult {
 export interface DeviceExecRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   exec_id: string
   grant: string
   command: string
@@ -6161,6 +6163,7 @@ export interface DeviceExecResult {
 export interface DeviceCancelRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   exec_id: string
 }
 export interface DeviceCancelResult {
@@ -6169,6 +6172,7 @@ export interface DeviceCancelResult {
 export interface DeviceReleaseRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   grant: string
 }
 export interface DeviceReleaseResult {

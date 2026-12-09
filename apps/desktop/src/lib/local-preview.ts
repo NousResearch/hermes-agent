@@ -1,70 +1,770 @@
-import { isDesktopFsRemoteMode, readDesktopFileText } from '@/lib/desktop-fs'
+import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
+import DOMPurify from 'dompurify'
+
+import {
+  type DesktopFsSessionScope,
+  isDesktopFsRemoteMode,
+  readDesktopFileDataUrl,
+  readDesktopFileText
+} from '@/lib/desktop-fs'
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
+import { classifyLocalPreviewFile, fileBasename } from '@/lib/preview-file-target'
 import type { PreviewTarget } from '@/store/preview'
 
-const HTML_EXTENSIONS = new Set(['.htm', '.html'])
-const IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'])
+// Mirrors `_FS_DATA_URL_MAX_BYTES` in the backend filesystem endpoint.
+const REMOTE_HTML_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
+const REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES = Math.ceil(REMOTE_HTML_PREVIEW_MAX_BYTES / 3) * 4
 
-const LANGUAGE_BY_EXT: Record<string, string> = {
-  '.c': 'c',
-  '.conf': 'ini',
-  '.cpp': 'cpp',
-  '.css': 'css',
-  '.csv': 'csv',
-  '.go': 'go',
-  '.graphql': 'graphql',
-  '.h': 'c',
-  '.hpp': 'cpp',
-  '.html': 'html',
-  '.java': 'java',
-  '.js': 'javascript',
-  '.json': 'json',
-  '.jsx': 'jsx',
-  '.log': 'text',
-  '.lua': 'lua',
-  '.md': 'markdown',
-  '.mjs': 'javascript',
-  '.py': 'python',
-  '.rb': 'ruby',
-  '.rs': 'rust',
-  '.sh': 'shell',
-  '.sql': 'sql',
-  '.svg': 'xml',
-  '.toml': 'toml',
-  '.ts': 'typescript',
-  '.tsx': 'tsx',
-  '.txt': 'text',
-  '.xml': 'xml',
-  '.yaml': 'yaml',
-  '.yml': 'yaml',
-  '.zsh': 'shell'
+const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
+const STYLE_MARKUP_PROBE = /<[/\w!]/
+const CSS_IDENT_CHAR = /[A-Za-z0-9_-]/
+const CSS_HEX_CHAR = /[0-9a-fA-F]/
+const CSS_WS_CHAR = /[ \t\n\r\f]/
+const CSS_RANGE_OPERAND_END = /[A-Za-z0-9_%)]/
+const CSS_RANGE_FN_TOKEN = /^[A-Za-z_-][A-Za-z0-9_-]*\(/
+const CSS_RANGE_VALUE_TOKEN =
+  /^[+-]?(?:(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?(?:[A-Za-z%][A-Za-z0-9_-]*)?|[A-Za-z_-][A-Za-z0-9_-]*)/i
+const CSS_RATIO_NUMBER_TOKEN = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i
+const FORBIDDEN_STYLE_ANCESTORS = new Set([
+  'iframe',
+  'noembed',
+  'noframes',
+  'noscript',
+  'plaintext',
+  'script',
+  'template',
+  'textarea',
+  'title',
+  'xmp'
+])
+
+const remoteHtmlPurifiers = new WeakMap<object, ReturnType<typeof DOMPurify>>()
+
+function scanCssString(css: string, start: number): { end: number; text: string } {
+  const quote = css[start]
+  const len = css.length
+  let out = quote
+  let i = start + 1
+
+  while (i < len) {
+    const ch = css[i]
+
+    if (ch === '\\' && i + 1 < len) {
+      const next = css[i + 1]
+
+      if (next === '<') {
+        out += '\\3c '
+        i += 2
+        continue
+      }
+
+      if (next === '\r' && css[i + 2] === '\n') {
+        out += '\\\r\n'
+        i += 3
+        continue
+      }
+
+      out += css.slice(i, i + 2)
+      i += 2
+      continue
+    }
+
+    if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+      out += ch
+      i += 1
+      break
+    }
+
+    out += ch === '<' ? '\\3c ' : ch
+    i += 1
+  }
+
+  return { end: i, text: out }
 }
 
-function basename(value: string) {
-  return value.split(/[\\/]/).filter(Boolean).pop() || value
+function consumeBadCssUrl(css: string, start: number, from: number): { end: number; text: string } {
+  const len = css.length
+  let i = from
+
+  while (i < len) {
+    const ch = css[i]
+
+    if (ch === '\\' && i + 1 < len) {
+      i += 2
+      continue
+    }
+
+    i += 1
+
+    if (ch === ')') {
+      break
+    }
+  }
+
+  return { end: i, text: css.slice(start, i) }
 }
 
-function extension(value: string) {
-  const clean = value.split(/[?#]/, 1)[0] || value
-  const idx = clean.lastIndexOf('.')
+function isInvalidUnquotedUrlChar(ch: string): boolean {
+  const code = ch.charCodeAt(0)
 
-  return idx >= 0 ? clean.slice(idx).toLowerCase() : ''
+  return ch === '"' || ch === "'" || ch === '(' || code <= 0x1f || code === 0x7f
 }
 
+function scanCssEscape(css: string, start: number): { end: number; text: string } | null {
+  const next = css[start + 1]
+
+  if (next === undefined || next === '\n' || next === '\r' || next === '\f') {
+    return null
+  }
+
+  if (!CSS_HEX_CHAR.test(next)) {
+    return { end: start + 2, text: next === '<' ? '\\3c ' : css.slice(start, start + 2) }
+  }
+
+  let end = start + 2
+  const hexLimit = Math.min(css.length, start + 7)
+
+  while (end < hexLimit && CSS_HEX_CHAR.test(css[end])) {
+    end += 1
+  }
+
+  if (css[end] === '\r' && css[end + 1] === '\n') {
+    end += 2
+  } else if (end < css.length && CSS_WS_CHAR.test(css[end])) {
+    end += 1
+  }
+
+  return { end, text: css.slice(start, end) }
+}
+
+function finishUnquotedCssUrl(css: string, start: number, out: string, from: number): { end: number; text: string } {
+  const len = css.length
+  let i = from
+
+  while (i < len && CSS_WS_CHAR.test(css[i])) {
+    i += 1
+  }
+
+  if (i < len && css[i] === ')') {
+    return { end: i + 1, text: `${out}${css.slice(from, i + 1)}` }
+  }
+
+  return consumeBadCssUrl(css, start, i)
+}
+
+function scanUnquotedCssUrl(css: string, start: number): { end: number; text: string } | null {
+  const len = css.length
+  let i = start + 4
+
+  while (i < len && CSS_WS_CHAR.test(css[i])) {
+    i += 1
+  }
+
+  if (i >= len || css[i] === '"' || css[i] === "'") {
+    return null
+  }
+
+  let out = css.slice(start, i)
+
+  while (i < len) {
+    const ch = css[i]
+
+    if (ch === ')') {
+      return { end: i + 1, text: `${out})` }
+    }
+
+    if (CSS_WS_CHAR.test(ch)) {
+      return finishUnquotedCssUrl(css, start, out, i)
+    }
+
+    if (isInvalidUnquotedUrlChar(ch)) {
+      return consumeBadCssUrl(css, start, i)
+    }
+
+    if (ch === '\\') {
+      const escaped = scanCssEscape(css, i)
+
+      if (!escaped) {
+        return consumeBadCssUrl(css, start, i)
+      }
+
+      out += escaped.text
+      i = escaped.end
+      continue
+    }
+
+    out += ch === '<' ? '\\3c ' : ch
+    i += 1
+  }
+
+  return consumeBadCssUrl(css, start, i)
+}
+
+function hasRangeOperandBefore(output: string): boolean {
+  let i = output.length
+
+  while (i > 0) {
+    if (CSS_WS_CHAR.test(output[i - 1])) {
+      i -= 1
+      continue
+    }
+
+    if (i >= 4 && output[i - 2] === '*' && output[i - 1] === '/') {
+      const open = output.lastIndexOf('/*', i - 4)
+
+      if (open !== -1) {
+        i = open
+        continue
+      }
+    }
+
+    return CSS_RANGE_OPERAND_END.test(output[i - 1])
+  }
+
+  return false
+}
+
+function matchRangeAtRuleEnd(css: string, index: number): number | null {
+  if (css[index] !== '@' || (index > 0 && CSS_IDENT_CHAR.test(css[index - 1]))) {
+    return null
+  }
+
+  for (const keyword of ['@media', '@container', '@import']) {
+    const end = index + keyword.length
+
+    if (css.slice(index, end).toLowerCase() !== keyword) {
+      continue
+    }
+
+    const next = css[end]
+
+    if (next !== undefined && (CSS_WS_CHAR.test(next) || next === '(' || next === '/' || next === '"' || next === "'")) {
+      return end
+    }
+  }
+
+  return null
+}
+
+function isRangeComparisonRightStart(css: string, ltIndex: number): boolean {
+  const next = css[ltIndex + 1]
+
+  if (next === undefined) {
+    return false
+  }
+
+  return /\w/.test(next) || (next === '/' && css[ltIndex + 2] === '*')
+}
+
+function skipCssWsAndComments(css: string, from: number): number | null {
+  const len = css.length
+  let i = from
+
+  while (i < len) {
+    if (CSS_WS_CHAR.test(css[i])) {
+      i += 1
+      continue
+    }
+
+    if (css[i] === '/' && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2)
+
+      if (close === -1) {
+        return null
+      }
+
+      i = close + 2
+      continue
+    }
+
+    break
+  }
+
+  return i
+}
+
+function consumeRangeFunctionCallEnd(css: string, from: number): number | null {
+  const match = CSS_RANGE_FN_TOKEN.exec(css.slice(from))
+
+  if (!match) {
+    return null
+  }
+
+  let i = from + match[0].length
+  let depth = 1
+
+  while (i < css.length && depth > 0) {
+    const ch = css[i]
+
+    if (ch === '/' && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2)
+
+      if (close === -1) {
+        return null
+      }
+
+      i = close + 2
+      continue
+    }
+
+    if (ch === '<' || ch === '>') {
+      return null
+    }
+
+    if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth -= 1
+    }
+
+    i += 1
+  }
+
+  return depth === 0 ? i : null
+}
+
+function consumeRangeRatioDenominatorEnd(css: string, from: number): number | null {
+  const afterSlash = skipCssWsAndComments(css, from)
+
+  if (afterSlash === null) {
+    return null
+  }
+
+  const fnEnd = consumeRangeFunctionCallEnd(css, afterSlash)
+
+  if (fnEnd !== null) {
+    return fnEnd
+  }
+
+  const denom = CSS_RATIO_NUMBER_TOKEN.exec(css.slice(afterSlash))
+
+  return denom ? afterSlash + denom[0].length : null
+}
+
+function consumeRangeOperandEnd(css: string, from: number): number | null {
+  const fnEnd = consumeRangeFunctionCallEnd(css, from)
+  let end: number
+  let allowsRatio: boolean
+
+  if (fnEnd !== null) {
+    end = fnEnd
+    allowsRatio = true
+  } else {
+    const token = CSS_RANGE_VALUE_TOKEN.exec(css.slice(from))
+
+    if (!token) {
+      return null
+    }
+
+    end = from + token[0].length
+    allowsRatio = CSS_RATIO_NUMBER_TOKEN.exec(token[0])?.[0] === token[0]
+  }
+
+  if (allowsRatio) {
+    const afterToken = skipCssWsAndComments(css, end)
+
+    if (afterToken !== null && css[afterToken] === '/') {
+      const denomEnd = consumeRangeRatioDenominatorEnd(css, afterToken + 1)
+
+      if (denomEnd !== null) {
+        end = denomEnd
+      }
+    }
+  }
+
+  return end
+}
+
+function hasValidRangeRightOperand(css: string, ltIndex: number): boolean {
+  if (!isRangeComparisonRightStart(css, ltIndex)) {
+    return false
+  }
+
+  const operandStart = skipCssWsAndComments(css, ltIndex + 1)
+
+  if (operandStart === null) {
+    return false
+  }
+
+  const operandEnd = consumeRangeOperandEnd(css, operandStart)
+
+  if (operandEnd === null) {
+    return false
+  }
+
+  const afterOperand = skipCssWsAndComments(css, operandEnd)
+
+  if (afterOperand === null) {
+    return false
+  }
+
+  const boundary = css[afterOperand]
+
+  return boundary === ')' || (boundary === '<' && !css.startsWith('<!--', afterOperand))
+}
+
+function scanCssComment(css: string, start: number): { end: number; text: string } {
+  const end = css.indexOf('*/', start + 2)
+  const commentEnd = end === -1 ? css.length : end + 2
+  const comment = css.slice(start, commentEnd)
+
+  return { end: commentEnd, text: STYLE_MARKUP_PROBE.test(comment) ? '/**/' : comment }
+}
+
+function isUnquotedUrlStart(css: string, index: number): boolean {
+  const ch = css[index]
+
+  if (ch !== 'u' && ch !== 'U') {
+    return false
+  }
+
+  return css.slice(index, index + 4).toLowerCase() === 'url(' && (index === 0 || !CSS_IDENT_CHAR.test(css[index - 1]))
+}
+
+function scanSpecialCssToken(css: string, index: number): { end: number; text: string } | null {
+  const ch = css[index]
+
+  if (ch === '/' && css[index + 1] === '*') {
+    return scanCssComment(css, index)
+  }
+
+  if (ch === '"' || ch === "'") {
+    return scanCssString(css, index)
+  }
+
+  if (ch === '\\' && index + 1 < css.length) {
+    return { end: index + 2, text: css[index + 1] === '<' ? '\\3c ' : css.slice(index, index + 2) }
+  }
+
+  if (isUnquotedUrlStart(css, index)) {
+    return scanUnquotedCssUrl(css, index)
+  }
+
+  if (ch === '<' && css.startsWith('<!--', index)) {
+    return { end: index + 4, text: '/**/' }
+  }
+
+  return null
+}
+
+function neutralizeStyleMarkupTokens(css: string): string {
+  if (!STYLE_MARKUP_PROBE.test(css)) {
+    return css
+  }
+
+  const len = css.length
+  const parenIsRange: boolean[] = []
+  let out = ''
+  let i = 0
+  let inRangeAtRule = false
+  let atRuleParenIndex = -1
+
+  while (i < len) {
+    const token = scanSpecialCssToken(css, i)
+
+    if (token) {
+      out += token.text
+      i = token.end
+      continue
+    }
+
+    const atRuleEnd = matchRangeAtRuleEnd(css, i)
+
+    if (atRuleEnd !== null) {
+      inRangeAtRule = true
+      atRuleParenIndex = atRuleEnd
+      out += css.slice(i, atRuleEnd)
+      i = atRuleEnd
+      continue
+    }
+
+    const ch = css[i]
+
+    if (ch === '{' || ch === ';') {
+      inRangeAtRule = false
+      atRuleParenIndex = -1
+      parenIsRange.length = 0
+    } else if (ch === '(') {
+      parenIsRange.push(inRangeAtRule && (i === atRuleParenIndex || i === 0 || !CSS_IDENT_CHAR.test(css[i - 1])))
+    } else if (ch === ')') {
+      parenIsRange.pop()
+    } else if (
+      ch === '<' &&
+      inRangeAtRule &&
+      parenIsRange[parenIsRange.length - 1] === true &&
+      hasRangeOperandBefore(out) &&
+      hasValidRangeRightOperand(css, i)
+    ) {
+      out += '< '
+      i += 1
+      continue
+    }
+
+    out += ch
+    i += 1
+  }
+
+  return out
+}
+
+interface StyleDomGetters {
+  getLocalName: (element: Element) => string
+  getNamespaceURI: (element: Element) => string | null
+  getNodeType: (node: Node) => number
+  getParentNode: (node: Node) => ParentNode | null
+}
+
+function createStyleDomGetters(win: Window & typeof globalThis): StyleDomGetters | null {
+  const parentNodeGetter = Object.getOwnPropertyDescriptor(win.Node.prototype, 'parentNode')?.get
+  const nodeTypeGetter = Object.getOwnPropertyDescriptor(win.Node.prototype, 'nodeType')?.get
+  const namespaceURIGetter = Object.getOwnPropertyDescriptor(win.Element.prototype, 'namespaceURI')?.get
+  const localNameGetter = Object.getOwnPropertyDescriptor(win.Element.prototype, 'localName')?.get
+
+  if (!parentNodeGetter || !nodeTypeGetter || !namespaceURIGetter || !localNameGetter) {
+    return null
+  }
+
+  return {
+    getLocalName: element => localNameGetter.call(element) as string,
+    getNamespaceURI: element => namespaceURIGetter.call(element) as string | null,
+    getNodeType: node => nodeTypeGetter.call(node) as number,
+    getParentNode: node => parentNodeGetter.call(node) as ParentNode | null
+  }
+}
+
+function hasForbiddenStyleAncestor(node: Node, getters: StyleDomGetters): boolean {
+  for (let parent = getters.getParentNode(node); parent; parent = getters.getParentNode(parent)) {
+    if (getters.getNodeType(parent) !== 1) {
+      continue
+    }
+
+    const element = parent as Element
+
+    if (
+      getters.getNamespaceURI(element) !== HTML_NAMESPACE ||
+      FORBIDDEN_STYLE_ANCESTORS.has(getters.getLocalName(element))
+    ) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function hasOnlyTextChildren(element: Element, getters: StyleDomGetters): boolean {
+  if (element.firstElementChild !== null) {
+    return false
+  }
+
+  for (const child of Array.from(element.childNodes)) {
+    if (getters.getNodeType(child) !== 3) {
+      return false
+    }
+  }
+
+  return true
+}
+
+// DOMPurify drops any <style> whose text matches /<[/\w!]/ under default SAFE_FOR_XML;
+// neutralize valid CSS tokens in HTML <style> blocks before its check so stylesheets survive.
+function getRemoteHtmlPurifier(): ReturnType<typeof DOMPurify> {
+  const existing = remoteHtmlPurifiers.get(window)
+
+  if (existing) {
+    return existing
+  }
+
+  const purifier = DOMPurify(window)
+  const getters = createStyleDomGetters(window)
+
+  if (getters) {
+    purifier.addHook('uponSanitizeElement', (currentNode, hookEvent) => {
+      if (
+        hookEvent.tagName !== 'style' ||
+        getters.getNodeType(currentNode) !== 1 ||
+        getters.getNamespaceURI(currentNode as Element) !== HTML_NAMESPACE
+      ) {
+        return
+      }
+
+      const element = currentNode as Element
+
+      if (!hasOnlyTextChildren(element, getters) || hasForbiddenStyleAncestor(element, getters)) {
+        return
+      }
+
+      const raw = element.textContent
+
+      if (typeof raw !== 'string') {
+        return
+      }
+
+      const rewritten = neutralizeStyleMarkupTokens(raw)
+
+      if (rewritten !== raw) {
+        if (element.childNodes.length === 1 && element.firstChild && getters.getNodeType(element.firstChild) === 3) {
+          ;(element.firstChild as Text).data = rewritten
+        } else {
+          element.textContent = rewritten
+        }
+      }
+    })
+  }
+
+  remoteHtmlPurifiers.set(window, purifier)
+
+  return purifier
+}
+
+// Collapses `.`/`..` so a note's `../other.md` lands on the sibling, not on a
+// path the fs bridge rejects. Never climbs above the root of `base`.
 function joinPath(base: string, rel: string) {
   if (!base) {
     return rel
   }
 
-  return `${base.replace(/\/+$/, '')}/${rel.replace(/^\.?\//, '')}`
+  const normalizedBase = base.replace(/\\/g, '/')
+  const root = normalizedBase.match(/^(?:\/\/|(?:[A-Za-z]:)?\/)/)?.[0] ?? ''
+  const parts = normalizedBase.slice(root.length).split('/').filter(Boolean)
+
+  for (const part of rel.replace(/\\/g, '/').split('/')) {
+    if (!part || part === '.') {
+      continue
+    }
+
+    if (part === '..') {
+      parts.pop()
+
+      continue
+    }
+
+    parts.push(part)
+  }
+
+  return `${root}${parts.join('/')}`
 }
 
-function pathToFileUrl(path: string) {
-  const encoded = path
-    .split('/')
-    .map(part => encodeURIComponent(part))
-    .join('/')
+/** Loopback hosts — "this machine". The one address family an agent's dev
+ *  server lives on, and the one whose meaning changes with WHICH machine loads
+ *  it (a remote gateway's `localhost` is not ours). */
+const LOOPBACK_HOST_RE = /^(localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|::1)$/
 
-  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
+export function isLoopbackPreviewUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return false
+    }
+
+    return LOOPBACK_HOST_RE.test(
+      url.hostname
+        .toLowerCase()
+        .replace(/^\[|\]$/g, '')
+        .replace(/\.$/, '')
+    )
+  } catch {
+    return false
+  }
+}
+
+export function validatedRemoteHtmlDataUrl(value: string): string | null {
+  const prefix = 'data:text/html;base64,'
+
+  if (!value.startsWith(prefix)) {
+    return null
+  }
+
+  const payload = value.slice(prefix.length)
+
+  if (payload.length > REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES || payload.length % 4 !== 0) {
+    return null
+  }
+
+  try {
+    const decoded = atob(payload)
+
+    return decoded.length <= REMOTE_HTML_PREVIEW_MAX_BYTES && btoa(decoded) === payload ? value : null
+  } catch {
+    return null
+  }
+}
+
+export function remoteHtmlPreviewDocument(dataUrl: string): string | null {
+  const validated = validatedRemoteHtmlDataUrl(dataUrl)
+
+  if (!validated) {
+    return null
+  }
+
+  const csp = `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline'`
+
+  const html = new TextDecoder().decode(
+    Uint8Array.from(atob(validated.slice(validated.indexOf(',') + 1)), char => char.charCodeAt(0))
+  )
+
+  const document = new DOMParser().parseFromString(
+    getRemoteHtmlPurifier().sanitize(html, {
+      WHOLE_DOCUMENT: true,
+      FORBID_TAGS: ['script', 'template', 'iframe', 'frame', 'object', 'embed'],
+      FORBID_ATTR: ['href', 'xlink:href', 'action', 'formaction', 'target']
+    }),
+    'text/html'
+  )
+
+  document.querySelectorAll('meta[http-equiv]').forEach(element => {
+    if (element.getAttribute('http-equiv')?.toLowerCase() === 'refresh') {
+      element.remove()
+    }
+  })
+  document.querySelectorAll('*').forEach(element => {
+    for (const attribute of Array.from(element.attributes)) {
+      if (attribute.localName === 'href' || attribute.localName === 'ping') {
+        element.removeAttributeNode(attribute)
+      }
+    }
+  })
+  const policy = document.createElement('meta')
+  policy.httpEquiv = 'Content-Security-Policy'
+  policy.content = csp
+  document.head.prepend(policy)
+
+  return `<!doctype html>${document.documentElement.outerHTML}`
+}
+
+export async function openPreviewTargetInBrowser(target: PreviewTarget): Promise<void> {
+  const bridge = window.hermesDesktop
+
+  if (!bridge?.openPreviewInBrowser) {
+    throw new Error('Desktop preview browser bridge is unavailable')
+  }
+
+  const dataUrl = target.dataUrl && validatedRemoteHtmlDataUrl(target.dataUrl)
+
+  if (!dataUrl) {
+    if (target.transient) {
+      throw new Error('Remote HTML preview could not be loaded')
+    }
+
+    await bridge.openPreviewInBrowser(target.url)
+
+    return
+  }
+
+  if (!bridge.saveImageBuffer) {
+    throw new Error('Desktop preview buffer bridge is unavailable')
+  }
+
+  // saveImageBuffer refuses zero bytes, so an empty remote document is staged as a blank page.
+  const decoded = atob(dataUrl.slice(dataUrl.indexOf(',') + 1)) || '<!doctype html>'
+  const bytes = Uint8Array.from(decoded, char => char.charCodeAt(0))
+  const filePath = await bridge.saveImageBuffer(bytes, '.html')
+
+  if (!filePath) {
+    throw new Error('Could not stage remote HTML preview')
+  }
+
+  await bridge.openPreviewInBrowser(pathToFileUrl(filePath))
 }
 
 export function localPreviewTarget(rawTarget: string, cwd?: string | null): PreviewTarget | null {
@@ -75,46 +775,66 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   }
 
   if (/^https?:\/\//i.test(raw)) {
-    return { kind: 'url', label: basename(raw), source: raw, url: raw }
+    return { kind: 'url', label: fileBasename(raw), source: raw, url: raw }
   }
 
   let path = raw
 
   if (/^file:\/\//i.test(raw)) {
-    try {
-      path = decodeURIComponent(new URL(raw).pathname)
-    } catch {
-      path = raw.replace(/^file:\/\//i, '')
-    }
-  } else if (!raw.startsWith('/') && cwd) {
+    // A URL that does not parse, or encodes a separator, keeps its text undecoded.
+    path = fileUrlToNativePath(raw) ?? raw.replace(/^file:\/\//i, '')
+  } else if (!raw.startsWith('/') && !isWindowsAbsolutePath(raw) && cwd) {
     path = joinPath(cwd, raw)
   }
 
-  const ext = extension(path)
-  const isHtml = HTML_EXTENSIONS.has(ext)
-  const isImage = IMAGE_EXTENSIONS.has(ext)
+  const classified = classifyLocalPreviewFile(path)
 
   return {
     kind: 'file',
-    label: basename(path),
-    language: LANGUAGE_BY_EXT[ext] || 'text',
+    label: classified.label,
+    language: classified.language,
     path,
     // Renderer fallback can't stat/sniff without reading; assume text unless
-    // image/html extension says otherwise. LocalFilePreview still guards
+    // image/html/pdf extension says otherwise. LocalFilePreview still guards
     // binary/large files when readFileText/readFileDataUrl returns metadata.
-    previewKind: isHtml ? 'html' : isImage ? 'image' : 'text',
+    previewKind: classified.previewKind,
     source: raw,
     url: pathToFileUrl(path)
   }
 }
 
-async function enrichPreviewTarget(target: PreviewTarget | null): Promise<PreviewTarget | null> {
-  if (!isDesktopFsRemoteMode() || !target || target.kind !== 'file' || target.previewKind === 'image') {
+export async function prepareRemoteHtmlTarget(
+  target: PreviewTarget,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget> {
+  try {
+    const dataUrl = validatedRemoteHtmlDataUrl(await readDesktopFileDataUrl(target.path || target.source, scope))
+
+    return dataUrl
+      ? { ...target, dataUrl, renderMode: undefined, transient: undefined }
+      : { ...target, dataUrl: undefined, renderMode: 'source', transient: true }
+  } catch {
+    return { ...target, dataUrl: undefined, renderMode: 'source', transient: true }
+  }
+}
+
+async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
+  if (
+    !isDesktopFsRemoteMode() ||
+    !target ||
+    target.kind !== 'file' ||
+    target.previewKind === 'image' ||
+    target.previewKind === 'pdf'
+  ) {
     return target
   }
 
+  if (target.previewKind === 'html') {
+    return prepareRemoteHtmlTarget(target, scope)
+  }
+
   try {
-    const result = await readDesktopFileText(target.path || target.source)
+    const result = await readDesktopFileText(target.path || target.source, scope)
 
     return {
       ...target,
@@ -131,18 +851,39 @@ async function enrichPreviewTarget(target: PreviewTarget | null): Promise<Previe
 
 export async function normalizeOrLocalPreviewTarget(
   rawTarget: string,
-  cwd?: string | null
+  cwd?: string | null,
+  scope?: DesktopFsSessionScope
 ): Promise<PreviewTarget | null> {
   try {
     const normalized = await window.hermesDesktop?.normalizePreviewTarget?.(rawTarget, cwd || undefined)
 
     if (normalized) {
-      return enrichPreviewTarget(normalized)
+      // Directories and dead links arrive as typed non-previewable results
+      // (#101683). Locally they must not fall through to the renderer's blind
+      // classification below, which would fabricate a text tab for a path
+      // that cannot be previewed. A remote backend's paths are not on this
+      // machine, so remote mode keeps the fabricated fallback the gateway
+      // read resolves later.
+      if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
+        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+      }
+
+      return enrichPreviewTarget(normalized, scope)
+    }
+
+    // The main process resolved the target against the real filesystem and
+    // found nothing openable (`null`); an absent bridge yields `undefined` from
+    // the optional call above instead. In local mode the main process's answer
+    // is authoritative — the fallback below can only fabricate a broken
+    // preview tab (#101683). Remote-backend paths, and a dev server without
+    // the bridge, keep it.
+    if (!isDesktopFsRemoteMode() && normalized === null) {
+      return null
     }
   } catch {
     // Running Electron may still have the old HTML-only preview IPC. Fall
     // through to renderer-side local classification so text/images still open.
   }
 
-  return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd))
+  return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
 }

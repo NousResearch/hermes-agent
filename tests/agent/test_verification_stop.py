@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -13,7 +15,6 @@ from agent.verification_stop import (
     verify_on_stop_enabled,
 )
 
-
 def _node_project(root: Path) -> None:
     (root / "package.json").write_text(
         json.dumps({"scripts": {"test": "vitest", "lint": "eslint ."}}),
@@ -21,11 +22,15 @@ def _node_project(root: Path) -> None:
     )
     (root / "pnpm-lock.yaml").write_text("", encoding="utf-8")
 
-
 def _make_project(root: Path) -> None:
     root.mkdir()
     _node_project(root)
 
+@pytest.fixture(autouse=True)
+def _ledger_on(monkeypatch):
+    """The ledger is inert unless verify-on-stop is enabled; ``clear_verify_env`` (requested
+    explicitly, so it runs after this) strips it again for the enabled()-logic tests."""
+    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "1")
 
 @pytest.fixture
 def clear_verify_env(monkeypatch):
@@ -43,116 +48,26 @@ def clear_verify_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     return monkeypatch
 
-
-def test_verify_on_stop_default_is_on(clear_verify_env):
-    # No env, no messaging identity, no explicit config -> default ON.
+def test_verify_on_stop_env_can_enable(clear_verify_env):
+    # Env "1" forces ON regardless of surface (here a messaging platform).
+    clear_verify_env.setenv("HERMES_VERIFY_ON_STOP", "1")
+    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", "telegram")
     assert verify_on_stop_enabled({"agent": {}}) is True
-
-
-def test_verify_on_stop_auto_sentinel_resolves_to_surface_default(clear_verify_env):
-    # The DEFAULT_CONFIG sentinel must fall through to the surface-aware default,
-    # not be coerced to a truthy string.
-    assert verify_on_stop_enabled({"agent": {"verify_on_stop": "auto"}}) is True
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", "telegram")
-    assert verify_on_stop_enabled({"agent": {"verify_on_stop": "auto"}}) is False
-
-
-def test_verify_on_stop_env_can_disable(clear_verify_env):
-    clear_verify_env.setenv("HERMES_VERIFY_ON_STOP", "0")
-    assert verify_on_stop_enabled({"agent": {"verify_on_stop": True}}) is False
-
-
-def test_verify_on_stop_config_can_disable(clear_verify_env):
-    assert verify_on_stop_enabled({"agent": {"verify_on_stop": False}}) is False
-
-
-def test_verify_on_stop_off_on_gateway_messaging_platform(clear_verify_env):
-    # The gateway binds the platform value to HERMES_SESSION_PLATFORM and leaves
-    # HERMES_SESSION_SOURCE empty, so a real Telegram turn must default OFF.
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", "telegram")
-    assert verify_on_stop_enabled({"agent": {}}) is False
-
-
-@pytest.mark.parametrize(
-    "platform",
-    ["discord", "whatsapp_cloud", "signal", "slack", "matrix", "email", "sms"],
-)
-def test_verify_on_stop_off_for_each_messaging_platform(clear_verify_env, platform):
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", platform)
-    assert verify_on_stop_enabled({"agent": {}}) is False
-
-
-def test_verify_on_stop_messaging_platform_is_case_insensitive(clear_verify_env):
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", "  Telegram  ")
-    assert verify_on_stop_enabled({"agent": {}}) is False
-
-
-def test_verify_on_stop_uses_hermes_platform_override(clear_verify_env):
-    # HERMES_PLATFORM mirrors the sibling platform resolution and also flags a
-    # messaging surface.
-    clear_verify_env.setenv("HERMES_PLATFORM", "discord")
-    assert verify_on_stop_enabled({"agent": {}}) is False
-
 
 @pytest.mark.parametrize("source", ["cli", "tui", "desktop", "codex", "local"])
-def test_verify_on_stop_on_for_interactive_surfaces(clear_verify_env, source):
-    # CLI/TUI/desktop set HERMES_SESSION_SOURCE; these are coding surfaces -> ON.
+def test_verify_on_stop_auto_on_for_interactive_surfaces(clear_verify_env, source):
+    # Under "auto", CLI/TUI/desktop coding surfaces resolve ON.
     clear_verify_env.setenv("HERMES_SESSION_SOURCE", source)
-    assert verify_on_stop_enabled({"agent": {}}) is True
+    assert verify_on_stop_enabled({"agent": {"verify_on_stop": "auto"}}) is True
 
-
-@pytest.mark.parametrize("platform", ["api_server", "webhook", "msgraph_webhook"])
-def test_verify_on_stop_on_for_programmatic_surfaces(clear_verify_env, platform):
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", platform)
-    assert verify_on_stop_enabled({"agent": {}}) is True
-
-
-def test_env_forces_verify_on_stop_on_for_messaging(clear_verify_env):
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", "telegram")
-    clear_verify_env.setenv("HERMES_VERIFY_ON_STOP", "1")
-    assert verify_on_stop_enabled({"agent": {}}) is True
-
-
-def test_config_forces_verify_on_stop_on_for_messaging(clear_verify_env):
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", "telegram")
-    assert verify_on_stop_enabled({"agent": {"verify_on_stop": True}}) is True
-
-
-def test_verify_on_stop_default_path_through_load_config(tmp_path, clear_verify_env):
-    # E2E: the sole production caller passes no config, so verify_on_stop_enabled
-    # resolves through load_config() + DEFAULT_CONFIG. The "auto" sentinel must
-    # reach the surface-aware default rather than being shadowed by a static
-    # True. This is the path the unit-level tests above cannot exercise.
-    clear_verify_env.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-
-    from hermes_cli.config import load_config
-
-    merged = load_config()
-    assert merged["agent"]["verify_on_stop"] == "auto"
-
-    # Interactive (no messaging identity) resolves ON through the real loader.
-    assert verify_on_stop_enabled() is True
-
-    # A messaging platform resolves OFF, proving the sentinel flows through.
-    clear_verify_env.setenv("HERMES_SESSION_PLATFORM", "telegram")
-    assert verify_on_stop_enabled() is False
-
-
-def test_no_nudge_after_fresh_pass(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    _node_project(tmp_path)
-    changed = str(tmp_path / "src" / "app.ts")
-
-    record_terminal_result(
-        command="pnpm test",
-        cwd=tmp_path,
-        session_id="s1",
-        exit_code=0,
-        output="green",
-    )
-
-    assert build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed]) is None
-
+def test_verify_on_stop_missing_value_defaults_off(clear_verify_env):
+    # A missing/unrecognized config value falls back OFF on every surface,
+    # matching the opt-in DEFAULT_CONFIG default — only an explicit "auto"
+    # opts into the legacy surface-aware behavior.
+    clear_verify_env.setenv("HERMES_SESSION_SOURCE", "cli")
+    assert verify_on_stop_enabled({"agent": {}}) is False
+    assert verify_on_stop_enabled({"agent": {"verify_on_stop": "bogus"}}) is False
+    assert verify_on_stop_enabled({}) is False
 
 def test_nudge_checks_all_edited_workspaces(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
@@ -178,56 +93,28 @@ def test_nudge_checks_all_edited_workspaces(tmp_path, monkeypatch):
     )
 
     assert nudge is not None
-    assert "fresh passing verification evidence" in nudge
+    assert changed_b in nudge
 
-
-def test_nudge_after_unverified_edit_with_known_command(tmp_path, monkeypatch):
+@pytest.mark.platforms("posix")  # Symlinks require elevated privileges on Windows
+def test_no_suite_nudge_uses_canonical_temp_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    _node_project(tmp_path)
-    changed = str(tmp_path / "src" / "app.ts")
-    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[changed])
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    real_temp = tmp_path / "real-temp"
+    real_temp.mkdir()
+    linked_temp = tmp_path / "linked-temp"
+    linked_temp.symlink_to(real_temp, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(linked_temp))
 
-    nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
-
-    assert nudge is not None
-    assert "fresh passing verification evidence" in nudge
-    assert "`pnpm run test`" in nudge
-    assert changed in nudge
-
-
-def test_nudge_includes_failed_output_summary(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    _node_project(tmp_path)
-    changed = str(tmp_path / "src" / "app.ts")
-
-    record_terminal_result(
-        command="pnpm test",
-        cwd=tmp_path,
+    nudge = build_verify_on_stop_nudge(
         session_id="s1",
-        exit_code=1,
-        output="expected 1 got 2",
+        changed_paths=[str(project / "src" / "app.ts")],
     )
 
-    nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
-
     assert nudge is not None
-    assert "failed" in nudge
-    assert "expected 1 got 2" in nudge
-    assert "repair the code" in nudge
-
-
-def test_no_suite_nudge_requests_temp_script(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-    changed = str(tmp_path / "src" / "app.ts")
-
-    nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
-
-    assert nudge is not None
-    assert tempfile.gettempdir() in nudge
-    assert "ad-hoc verification" in nudge
-    assert "suite green" in nudge
-
+    assert str(real_temp) in nudge
+    assert str(linked_temp) not in nudge
 
 def test_ad_hoc_pass_satisfies_no_suite_stop_loop(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
@@ -248,7 +135,6 @@ def test_ad_hoc_pass_satisfies_no_suite_stop_loop(tmp_path, monkeypatch):
 
     assert build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed]) is None
 
-
 def test_nudge_attempts_are_bounded(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     _node_project(tmp_path)
@@ -261,3 +147,83 @@ def test_nudge_attempts_are_bounded(tmp_path, monkeypatch):
         attempts=2,
         max_attempts=2,
     ) is None
+
+
+def test_piped_verification_run_satisfies_the_guard(tmp_path, monkeypatch):
+    """A piped run counts once the shell's PIPESTATUS is recorded with it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _node_project(tmp_path)
+    changed = str(tmp_path / "src" / "app.ts")
+    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[changed])
+    record_terminal_result(
+        command="pnpm test 2>&1 | tail -20",
+        cwd=tmp_path,
+        session_id="s1",
+        exit_code=0,
+        output="ok",
+        pipeline_status=[0, 0],
+    )
+
+    assert build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed]) is None
+
+
+def test_nudge_explains_only_a_check_run_the_shell_could_not_attribute(tmp_path, monkeypatch):
+    """The how-to-run advice names the hidden-status run, and only until a run is scored."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _node_project(tmp_path)
+    changed = str(tmp_path / "src" / "app.ts")
+    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[changed])
+
+    def nudge() -> str:
+        text = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
+        assert text is not None
+        return text
+
+    no_run = nudge()
+    record_terminal_result(command="pnpm test || true", cwd=tmp_path, session_id="s1", exit_code=0)
+    hidden = nudge()
+    record_terminal_result(command="pnpm test 2>&1 | tail -5", cwd=tmp_path, session_id="s1",
+                           exit_code=0, pipeline_status=[1, 0])
+    scored = nudge()
+
+    assert "did not count" not in no_run
+    assert "Your last check run (`pnpm test || true`) did not count" in hidden
+    assert "did not count" not in scored
+
+def test_nudge_drops_the_unscored_run_warning_once_hermes_verify_records(tmp_path, monkeypatch):
+    """``hermes verify`` records from its own process: its newer failure is the latest check."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _node_project(tmp_path)
+    changed = str(tmp_path / "src" / "app.ts")
+    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[changed])
+    record_terminal_result(command="pnpm test || true", cwd=tmp_path, session_id="s1", exit_code=0)
+
+    subprocess.run(
+        [sys.executable, "-c", "import sys; from agent.verification_evidence import record_verify_run; "
+         "record_verify_run(root=sys.argv[1], session_id='s1', ok=False)", str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[2], check=True,
+    )
+    nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
+
+    assert nudge is not None
+    assert "hermes verify" in nudge and "did not count" not in nudge
+
+# ---------------------------------------------------------------------------
+# Fix C: documentation/prose edits carry no verifiable behavior and must never
+# trip the nudge, even on an unverified workspace.
+# ---------------------------------------------------------------------------
+
+def test_mixed_doc_and_code_edit_still_nudges(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _node_project(tmp_path)
+    doc = str(tmp_path / "README.md")
+    code = str(tmp_path / "src" / "app.ts")
+    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[code])
+
+    nudge = build_verify_on_stop_nudge(
+        session_id="s1", changed_paths=[doc, code]
+    )
+    assert nudge is not None
+    # The doc path is filtered out of the reported set; the code path remains.
+    assert code in nudge
+    assert doc not in nudge

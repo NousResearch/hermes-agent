@@ -1,4 +1,4 @@
-import { useStore } from '@nanostores/react'
+import { REASONING_EFFORTS, type ReasoningEffort } from '@hermes/shared'
 
 import {
   DropdownMenuItem,
@@ -12,19 +12,23 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
-import { setModelPreset } from '@/store/model-presets'
-import { notifyError } from '@/store/notifications'
-import { $activeSessionId, setCurrentFastMode, setCurrentReasoningEffort } from '@/store/session'
+import { contextBudgetLabel } from '@/lib/context-variant'
+import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from '@/lib/reasoning-effort'
 
-// Hermes' real reasoning levels (see VALID_REASONING_EFFORTS); `none` is owned
+// Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
 // by the Thinking toggle, not the radio.
-const EFFORT_OPTIONS = [
-  { value: 'minimal', labelKey: 'minimal' },
-  { value: 'low', labelKey: 'low' },
-  { value: 'medium', labelKey: 'medium' },
-  { value: 'high', labelKey: 'high' },
-  { value: 'xhigh', labelKey: 'max' }
-] as const
+
+/** The radio's levels: only the model's declared ones when it declares any
+ *  (#164122: a template that rejects `medium` never offers it), else all. */
+export function declaredEffortChoices(levels?: readonly string[] | null): readonly ReasoningEffort[] {
+  return levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
+}
+
+/** The radio row to mark: a level the model does not offer (the unset `medium` default on a
+ *  low/high model) marks the level the route sends for it, so the radio agrees with "Med→Low". */
+export function checkedEffortChoice(effort: string, wire: string | undefined, choices: readonly string[]): string {
+  return !choices.includes(effort) && wire && choices.includes(wire) ? wire : effort
+}
 
 /** How "fast" is achieved for a given model — two different mechanisms:
  *  - `param`: the Anthropic/OpenAI `speed=fast` request parameter.
@@ -32,8 +36,42 @@ const EFFORT_OPTIONS = [
  */
 export type FastControl =
   | { kind: 'none' }
-  | { kind: 'param'; on: boolean }
+  | { kind: 'param'; on: boolean; canEnable?: boolean }
   | { kind: 'variant'; baseId: string; fastId: string; on: boolean }
+
+/** OpenAI Daybreak: one profile-wide switch the owning surface writes (`agent.daybreak`). */
+export interface DaybreakControl {
+  on: boolean
+  set: (on: boolean) => void
+}
+
+/** Codex's large-context opt-in: a `…-900k` sibling id, swapped like a `variant` fast
+ *  model. `tokens` is this account's real budget for it when the backend knows it. */
+export interface ContextControl {
+  baseId: string
+  contextId: string
+  on: boolean
+  tokens?: number | null
+}
+
+/** The family's large-context toggle, or undefined when it has no `…-900k` sibling.
+ *  `activeId` is the session's model when this family is the active one. */
+export function resolveContextControl(
+  family: { contextId?: string | null; id: string },
+  activeId: null | string,
+  capabilities?: Record<string, { context_window?: number | null }> | null
+): ContextControl | undefined {
+  if (!family.contextId) {
+    return undefined
+  }
+
+  return {
+    baseId: family.id,
+    contextId: family.contextId,
+    on: activeId === family.contextId,
+    tokens: capabilities?.[family.contextId]?.context_window
+  }
+}
 
 /** Resolve the fast mechanism for a model: prefer the speed=fast parameter
  *  when the backend supports it, else fall back to a `…-fast` sibling model. */
@@ -65,84 +103,101 @@ export function resolveFastControl(
   // param on (carried over from a previous model), expose the toggle so it can
   // be turned off rather than stranded.
   if (currentFastMode) {
-    return { kind: 'param', on: true }
+    return { kind: 'param', on: true, canEnable: false }
   }
 
   return { kind: 'none' }
 }
 
 interface ModelEditSubmenuProps {
+  /** Whether this model can turn thinking off. False on reasoning-mandatory
+   *  routes, whose upstream rejects a disable — the toggle is hidden rather
+   *  than offered as a control that silently does nothing. */
+  canDisableReasoning?: boolean
+  /** Present only on models whose provider lists a `…-900k` large-context sibling. */
+  contextControl?: ContextControl
+  /** Present only on models this account's Codex catalog lists for Daybreak. */
+  daybreak?: DaybreakControl
+  /** The profile's configured default effort — what an unset row inherits.
+   *  Passed in (not read from a store) so this submenu stays pure. */
+  defaultEffort: string
   /** This row's effective reasoning effort (live for the active model, else its
    *  preset) — the submenu shows and edits from this, never the raw session. */
   effort: string
+  /** Gateway-reported level the route actually sends for `effort` (active row
+   *  only; '' = unknown). A clamped pick is spelled out on its radio row. */
+  effortWire?: string
+  /** The levels this model declares it accepts (`capabilities.reasoning_efforts`,
+   *  the same list the request builder clamps to). Absent/empty = the full ladder. */
+  effortLevels?: readonly string[] | null
   /** How fast mode is offered for this model (param toggle vs. variant swap). */
   fastControl: FastControl
+  serviceTier?: string
+  ultrafastSupported?: boolean
   /** Whether this row's model is the active one. */
   isActive: boolean
-  /** This row's model id — edits persist as its global preset. */
+  /** This row's model id. */
   model: string
   /** Switch to a specific model id (used to swap base ⇄ -fast variant). */
-  onSelectModel: (model: string) => Promise<boolean> | void
-  /** This row's provider slug — edits persist as its global preset. */
+  onSelectModel: (model: string) => Promise<boolean | void> | void
+  /** Report an option change. This submenu is PURE: it never writes to a
+   *  session, a preset store, or the gateway itself — the owning surface's
+   *  controller decides what an edit means. That's what lets the same submenu
+   *  drive a live chat session and a detached per-task override. */
+  onSetOptions: (patch: { effort?: string; fast?: boolean; serviceTier?: string }) => void
+  /** This row's provider slug. */
   provider: string
   /** Whether this model supports reasoning effort. */
   reasoning: boolean
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 }
 
-export function ModelEditSubmenu({
+export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
+  // The panel mounts one of these per model row; only the hovered row's
+  // submenu is ever open. Keep this wrapper hook-free and render the body as
+  // a CHILD of SubContent so Radix's Presence gate leaves it unrendered until
+  // the sub actually opens — eagerly running the body's hooks/JSX for every
+  // row made opening the menu itself lag on large catalogs.
+  return (
+    <DropdownMenuSubContent className="w-52 p-0" data-model-picker-surface="true" sideOffset={4}>
+      <ModelOptionsContent {...props} />
+    </DropdownMenuSubContent>
+  )
+}
+
+/** The options rows themselves, container-free: the catalog mounts them in a
+ *  per-row submenu, the composer's reasoning pill in its own top-level menu. */
+export function ModelOptionsContent({
+  canDisableReasoning,
+  contextControl,
+  daybreak,
+  defaultEffort,
   effort,
+  effortLevels,
+  effortWire,
   fastControl,
+  serviceTier,
+  ultrafastSupported = false,
   isActive,
-  model,
   onSelectModel,
-  provider,
-  reasoning,
-  requestGateway
+  onSetOptions,
+  reasoning
 }: ModelEditSubmenuProps) {
   const { t } = useI18n()
   const copy = t.shell.modelOptions
-  const activeSessionId = useStore($activeSessionId)
 
-  const effortValue = normalizeEffort(effort)
-  const thinkingOn = isThinkingEnabled(effort)
+  const effortValue = resolveReasoningEffort(effort, defaultEffort)
+  const clamp = reasoningEffortClamp(effortValue, effortWire)
+  const thinkingOn = isThinkingEnabled(effort, defaultEffort)
+  const showThinkingToggle = reasoning && canDisableReasoning !== false
+  const effortChoices = declaredEffortChoices(effortLevels)
+  const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 
-  // Editing always records the model's global preset; the active model also gets
-  // it pushed onto the live session. Non-active edits stay preset-only — they do
-  // not switch you to that model.
-  const patchReasoning = async (next: string) => {
-    setModelPreset(provider, model, { effort: next })
-
-    if (!isActive) {
-      return
-    }
-
-    setCurrentReasoningEffort(next)
-
-    // Preset-only without a session: `isActive` holds for the global/default
-    // row pre-session, and the gateway's `config.set` falls back to global
-    // config when none matches — so don't reach it (preset + optimistic store
-    // are the whole effect). Same guard in applyModelPreset / toggleFast.
-    if (!activeSessionId) {
-      return
-    }
-
-    try {
-      await requestGateway('config.set', { key: 'reasoning', session_id: activeSessionId, value: next })
-    } catch (err) {
-      setCurrentReasoningEffort(effort)
-      setModelPreset(provider, model, { effort })
-      notifyError(err, copy.updateFailed)
-    }
-  }
-
-  const toggleFast = (enabled: boolean) => {
+  const setFast = (enabled: boolean) => {
     if (fastControl.kind === 'variant') {
-      // Fast is a separate model id. Record the choice on the base model's
-      // preset (selectFamily picks the `-fast` sibling later when set), and
-      // only swap models now if this is the active row — inactive edits must
-      // stay preset-only, same as the param path below.
-      setModelPreset(provider, fastControl.baseId, { fast: enabled })
+      // Fast is a separate model id. Report the choice so the controller can
+      // record it against the base model, and only swap models now if this is
+      // the active row — inactive edits stay preference-only.
+      onSetOptions({ fast: enabled })
 
       if (isActive) {
         void onSelectModel(enabled ? fastControl.fastId : fastControl.baseId)
@@ -152,97 +207,113 @@ export function ModelEditSubmenu({
     }
 
     if (fastControl.kind === 'param') {
-      setModelPreset(provider, model, { fast: enabled })
-
-      if (!isActive) {
-        return
-      }
-
-      setCurrentFastMode(enabled)
-
-      // Preset-only without a session (see patchReasoning).
-      if (!activeSessionId) {
-        return
-      }
-      void (async () => {
-        try {
-          await requestGateway('config.set', {
-            key: 'fast',
-            session_id: activeSessionId,
-            value: enabled ? 'fast' : 'normal'
-          })
-        } catch (err) {
-          setCurrentFastMode(!enabled)
-          setModelPreset(provider, model, { fast: !enabled })
-          notifyError(err, copy.fastFailed)
-        }
-      })()
+      onSetOptions({ fast: enabled })
     }
   }
 
   const hasFast = fastControl.kind !== 'none'
-  const fastOn = fastControl.kind === 'none' ? false : fastControl.on
+  const unsupportedSpeed = fastControl.kind === 'param' && fastControl.canEnable === false
+  const ultrafastOn = ultrafastSupported && serviceTier === 'ultrafast'
 
-  return (
-    <DropdownMenuSubContent className="w-52 p-0" sideOffset={4}>
-      {!hasFast && !reasoning ? (
-        <div className="px-2.5 py-3 text-xs text-(--ui-text-tertiary)">{copy.noOptions}</div>
-      ) : (
+  const fastOn =
+    fastControl.kind === 'none'
+      ? false
+      : fastControl.kind === 'variant'
+        ? fastControl.on
+        : fastControl.on && serviceTier !== 'ultrafast'
+
+  return !hasFast && !ultrafastSupported && !daybreak && !contextControl && !reasoning ? (
+    <div className="px-2.5 py-3 text-xs text-(--ui-text-tertiary)">{copy.noOptions}</div>
+  ) : (
+    <>
+      <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+        {copy.options}
+      </DropdownMenuLabel>
+      {showThinkingToggle ? (
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+          {copy.thinking}
+          <Switch
+            checked={thinkingOn}
+            className="ml-auto"
+            onCheckedChange={checked => onSetOptions({ effort: checked ? effortValue || defaultEffort : 'none' })}
+            size="xs"
+          />
+        </DropdownMenuItem>
+      ) : null}
+      {unsupportedSpeed ? (
+        <DropdownMenuItem
+          className={dropdownMenuRow}
+          onSelect={event => {
+            event.preventDefault()
+            onSetOptions({ serviceTier: 'normal' })
+          }}
+        >
+          {copy.useStandardSpeed}
+        </DropdownMenuItem>
+      ) : hasFast ? (
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+          {copy.fast}
+          <Switch aria-label={copy.fast} checked={fastOn} className="ml-auto" onCheckedChange={setFast} size="xs" />
+        </DropdownMenuItem>
+      ) : null}
+      {ultrafastSupported ? (
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+          {copy.ultrafast}
+          <Switch
+            aria-label={copy.ultrafast}
+            checked={ultrafastOn}
+            className="ml-auto"
+            onCheckedChange={checked => onSetOptions({ serviceTier: checked ? 'ultrafast' : 'normal' })}
+            size="xs"
+          />
+        </DropdownMenuItem>
+      ) : null}
+      {daybreak ? (
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+          {copy.daybreak}
+          <Switch
+            aria-label={copy.daybreak}
+            checked={daybreak.on}
+            className="ml-auto"
+            onCheckedChange={daybreak.set}
+            size="xs"
+          />
+        </DropdownMenuItem>
+      ) : null}
+      {contextControl ? (
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+          {copy.extendedContext(contextBudgetLabel(contextControl.tokens))}
+          <Switch
+            aria-label={copy.extendedContext(contextBudgetLabel(contextControl.tokens))}
+            checked={contextControl.on}
+            className="ml-auto"
+            // A different model id, so the swap goes through the same session-scoped
+            // select a `…-fast` variant uses; on an inactive row it picks that variant.
+            onCheckedChange={checked => void onSelectModel(checked ? contextControl.contextId : contextControl.baseId)}
+            size="xs"
+          />
+        </DropdownMenuItem>
+      ) : null}
+      {reasoning ? (
         <>
-          <DropdownMenuLabel className={dropdownMenuSectionLabel}>{copy.options}</DropdownMenuLabel>
-          {reasoning ? (
-            <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
-              {copy.thinking}
-              <Switch
-                checked={thinkingOn}
-                className="ml-auto"
-                onCheckedChange={checked => void patchReasoning(checked ? effortValue || 'medium' : 'none')}
-                size="xs"
-              />
-            </DropdownMenuItem>
-          ) : null}
-          {hasFast ? (
-            <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
-              {copy.fast}
-              <Switch checked={fastOn} className="ml-auto" onCheckedChange={toggleFast} size="xs" />
-            </DropdownMenuItem>
-          ) : null}
-          {reasoning ? (
-            <>
-              <DropdownMenuSeparator className="mx-0" />
-              <DropdownMenuLabel className={dropdownMenuSectionLabel}>{copy.effort}</DropdownMenuLabel>
-              <DropdownMenuRadioGroup onValueChange={value => void patchReasoning(value)} value={effortValue}>
-                {EFFORT_OPTIONS.map(option => (
-                  <DropdownMenuRadioItem
-                    className={dropdownMenuRow}
-                    key={option.value}
-                    onSelect={event => event.preventDefault()}
-                    value={option.value}
-                  >
-                    {copy[option.labelKey]}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </>
-          ) : null}
+          <DropdownMenuSeparator className="mx-0" />
+          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+            {copy.effort}
+          </DropdownMenuLabel>
+          <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={checkedEffort}>
+            {effortChoices.map(value => (
+              <DropdownMenuRadioItem
+                className={dropdownMenuRow}
+                key={value}
+                onSelect={event => event.preventDefault()}
+                value={value}
+              >
+                {clamp?.effort === value ? `${copy[value]} (${copy.sendsOnRoute(copy[clamp.wire])})` : copy[value]}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
         </>
-      )}
-    </DropdownMenuSubContent>
+      ) : null}
+    </>
   )
-}
-
-function isThinkingEnabled(effort: string): boolean {
-  // Empty = Hermes default (medium) = on; only an explicit "none" is off.
-  return (effort || 'medium').trim().toLowerCase() !== 'none'
-}
-
-function normalizeEffort(effort: string): string {
-  const value = (effort || 'medium').trim().toLowerCase()
-
-  // Thinking off → no effort selected in the radio group.
-  if (value === 'none') {
-    return ''
-  }
-
-  return EFFORT_OPTIONS.some(option => option.value === value) ? value : 'medium'
 }

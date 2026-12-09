@@ -1,22 +1,35 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
-import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
-import { writeClipboardText } from '@/components/ui/copy-button'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { ErrorIcon, ErrorState } from '@/components/ui/error-state'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  preventCloseButtonAutoFocus
+} from '@/components/ui/dialog'
+import { ErrorState } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
-import type { DesktopUpdateCommit, DesktopUpdateStage, DesktopUpdateStatus } from '@/global'
+import { Progress } from '@/components/ui/progress'
+import type {
+  DesktopUpdateStage,
+  DesktopUpdateStatus,
+  DesktopVersionInfo,
+  UpdaterMechanismClient
+} from '@/global'
 import { useI18n } from '@/i18n'
-import { buildCommitChangelog, type CommitGroup } from '@/lib/commit-changelog'
-import { AlertCircle, Check, CheckCircle2, Copy, Terminal } from '@/lib/icons'
-import { resolveUpdateCopy, type UpdateTarget } from '@/lib/update-copy'
+import { writeClipboardText } from '@/lib/clipboard'
+import { AlertCircle, Check, Copy, Terminal } from '@/lib/icons'
+import type { UpdateTarget } from '@/lib/update-copy'
 import { cn } from '@/lib/utils'
+import { $backendUpdateWait, refreshBackendUpdatePreflight } from '@/store/backend-update-wait'
+import { usePortalShell } from '@/store/shell-variant'
 import {
   $backendUpdateApply,
   $backendUpdateChecking,
   $backendUpdateStatus,
+  $desktopVersion,
   $updateApply,
   $updateChecking,
   $updateOverlayOpen,
@@ -24,15 +37,175 @@ import {
   $updateStatus,
   applyBackendUpdate,
   applyUpdates,
+  cancelBackendUpdate,
   checkBackendUpdates,
   checkUpdates,
+  dismissDiscontinuedNotice,
+  forceBackendUpdate,
   resetUpdateApplyState,
   setUpdateOverlayOpen,
   type UpdateApplyState
 } from '@/store/updates'
 
-function totalItems(groups: readonly CommitGroup[]) {
-  return groups.reduce((sum, g) => sum + g.items.length, 0)
+import { BackendUpdateWaitingView } from './backend-update-wait-panel'
+import { DiscontinuedNotice } from './retirement-view'
+import { UpdateErrorReport } from './update-error-report'
+import { UpdatesOverlayIdleView } from './updates-overlay-idle'
+import { PortalUpdateApplying, updatesDialogClass } from './updates-portal-views'
+
+function overlayPhase(apply: UpdateApplyState): 'idle' | 'applying' | 'manual' | 'guiSkew' | 'error' {
+  if (apply.stage === 'manual' || apply.stage === 'guiSkew') {
+    return apply.stage
+  }
+
+  if (apply.applying || apply.stage === 'restart') {
+    return 'applying'
+  }
+
+  return apply.stage === 'error' ? 'error' : 'idle'
+}
+
+function canResetApplyOnClose(next: boolean, phase: string, stage: DesktopUpdateStage): boolean {
+  if (next || phase === 'applying') {
+    return false
+  }
+
+  return stage === 'error' || stage === 'restart' || stage === 'manual' || stage === 'guiSkew'
+}
+
+function OverlayApplyingPhase({
+  apply,
+  backendWait,
+  isBackend,
+  onCancelWait,
+  onClose,
+  onForceInstall,
+  statusMechanism
+}: {
+  apply: UpdateApplyState
+  backendWait: ReturnType<typeof $backendUpdateWait.get>
+  isBackend: boolean
+  onCancelWait: () => void
+  onClose: () => void
+  onForceInstall: () => void
+  statusMechanism?: UpdaterMechanismClient
+}) {
+  if (isBackend && backendWait.waitingForIdle) {
+    return (
+      <BackendUpdateWaitingView
+        onCancel={onCancelWait}
+        onContinueInBackground={onClose}
+        onForce={onForceInstall}
+        wait={backendWait}
+      />
+    )
+  }
+
+  return <ApplyingView apply={apply} isBackend={isBackend} statusMechanism={statusMechanism} />
+}
+
+interface OverlayBodyProps {
+  apply: UpdateApplyState
+  backendWait: ReturnType<typeof $backendUpdateWait.get>
+  behind: number
+  checking: boolean
+  desktopVersion: DesktopVersionInfo | null
+  isBackend: boolean
+  onCancelWait: () => void
+  onCheck: () => void
+  onClose: () => void
+  onForceInstall: () => void
+  onInstall: () => void
+  phase: ReturnType<typeof overlayPhase>
+  status: DesktopUpdateStatus | null
+  target: UpdateTarget
+  updateAvailable: boolean
+}
+
+function OverlayBody({
+  apply,
+  backendWait,
+  behind,
+  checking,
+  desktopVersion,
+  isBackend,
+  onCancelWait,
+  onCheck,
+  onClose,
+  onForceInstall,
+  onInstall,
+  phase,
+  status,
+  target,
+  updateAvailable
+}: OverlayBodyProps) {
+  if (phase === 'applying') {
+    return (
+      <OverlayApplyingPhase
+        apply={apply}
+        backendWait={backendWait}
+        isBackend={isBackend}
+        onCancelWait={onCancelWait}
+        onClose={onClose}
+        onForceInstall={onForceInstall}
+        statusMechanism={status?.mechanism}
+      />
+    )
+  }
+
+  if (phase === 'manual') {
+    return <ManualView command={apply.command ?? null} isBackend={isBackend} message={apply.message} onDone={onClose} />
+  }
+
+  if (phase === 'guiSkew') {
+    return <GuiSkewView message={apply.message} onDone={onClose} />
+  }
+
+  if (phase === 'error') {
+    return (
+      <ErrorView
+        // One report per failure: switching target remounts the box.
+        key={target}
+        log={apply.log.map(entry => entry.message)}
+        message={apply.message}
+        onDismiss={onClose}
+        onRetry={onInstall}
+      />
+    )
+  }
+
+  if (!isBackend && status?.retirement?.state === 'discontinued') {
+    return (
+      <DiscontinuedNotice
+        onDismiss={() => {
+          dismissDiscontinuedNotice(status.retirement!)
+          onClose()
+        }}
+        retirement={status.retirement}
+      />
+    )
+  }
+
+  if (!isBackend && status?.retirement) {
+    return null
+  }
+
+  return (
+    <UpdatesOverlayIdleView
+      backendWait={backendWait}
+      behind={behind}
+      checking={checking}
+      commits={status?.commits ?? []}
+      onForceInstall={isBackend ? onForceInstall : undefined}
+      onInstall={onInstall}
+      onLater={onClose}
+      onRetryCheck={onCheck}
+      status={status}
+      target={target}
+      updateAvailable={updateAvailable}
+      version={desktopVersion}
+    />
+  )
 }
 
 export function UpdatesOverlay() {
@@ -45,6 +218,8 @@ export function UpdatesOverlay() {
   const backendStatus = useStore($backendUpdateStatus)
   const backendChecking = useStore($backendUpdateChecking)
   const backendApply = useStore($backendUpdateApply)
+  const backendWait = useStore($backendUpdateWait)
+  const desktopVersion = useStore($desktopVersion)
 
   const isBackend = target === 'backend'
   const status = isBackend ? backendStatus : clientStatus
@@ -60,205 +235,103 @@ export function UpdatesOverlay() {
   }, [check, checking, open, status])
 
   const behind = status?.behind ?? 0
+  const updateAvailable = status?.updateAvailable || behind > 0
 
-  const phase: 'idle' | 'applying' | 'manual' | 'guiSkew' | 'error' =
-    apply.stage === 'manual'
-      ? 'manual'
-      : apply.stage === 'guiSkew'
-        ? 'guiSkew'
-        : apply.applying || apply.stage === 'restart'
-          ? 'applying'
-          : apply.stage === 'error'
-            ? 'error'
-            : 'idle'
+  const phase = overlayPhase(apply)
+  const portal = usePortalShell()
+
+  useEffect(() => {
+    if (open && isBackend && phase === 'idle' && !$backendUpdateWait.get().preflightLoading) {
+      void refreshBackendUpdatePreflight()
+    }
+  }, [isBackend, open, phase])
+
+  const canCloseApplying = isBackend
+  const dialogClassName = updatesDialogClass(portal, phase, status, updateAvailable, isBackend)
 
   const handleClose = (next: boolean) => {
-    if (phase === 'applying') {
+    if (phase === 'applying' && !canCloseApplying) {
       return
     }
 
     setUpdateOverlayOpen(next)
 
-    if (
-      !next &&
-      (apply.stage === 'error' || apply.stage === 'restart' || apply.stage === 'manual' || apply.stage === 'guiSkew')
-    ) {
-      resetUpdateApplyState()
+    if (canResetApplyOnClose(next, phase, apply.stage)) {
+      resetUpdateApplyState(target)
     }
   }
 
   const handleInstall = () => {
+    if (isBackend) {
+      void applyBackendUpdate({
+        owner: backendWait.preflightOwner ?? undefined,
+        ownerMode: backendWait.preflightOwnerMode
+      })
+
+      return
+    }
+
     void install()
+  }
+
+  const handleForceInstall = () => {
+    void forceBackendUpdate()
+  }
+
+  const handleCancelWait = () => {
+    void cancelBackendUpdate()
   }
 
   return (
     <Dialog onOpenChange={handleClose} open={open}>
+      {/* This dialog has no inputs, so Radix's default autofocus would land on
+          the close button and trigger its tooltip immediately on open. */}
       <DialogContent
-        className="max-w-sm overflow-hidden border-border/70 p-0 gap-0"
-        showCloseButton={phase !== 'applying'}
+        // The error box grows (output, inline report notice), and so does a
+        // failed check's message: let the body scroll there so short windows
+        // still reach Upload and the end of the error.
+        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && !status?.error && 'overflow-hidden')}
+        className={dialogClassName}
+        onOpenAutoFocus={preventCloseButtonAutoFocus}
+        showCloseButton={phase !== 'applying' || canCloseApplying}
       >
-        {phase === 'applying' && <ApplyingView apply={apply} isBackend={isBackend} />}
-
-        {phase === 'manual' && (
-          <ManualView command={apply.command ?? null} message={apply.message} onDone={() => handleClose(false)} />
-        )}
-
-        {phase === 'guiSkew' && <GuiSkewView message={apply.message} onDone={() => handleClose(false)} />}
-
-        {phase === 'error' && (
-          <ErrorView message={apply.message} onDismiss={() => handleClose(false)} onRetry={handleInstall} />
-        )}
-
-        {phase === 'idle' && (
-          <IdleView
-            behind={behind}
-            checking={checking}
-            commits={status?.commits ?? []}
-            onInstall={handleInstall}
-            onLater={() => handleClose(false)}
-            onRetryCheck={() => void check()}
-            status={status}
-            target={target}
-          />
-        )}
+        <OverlayBody
+          apply={apply}
+          backendWait={backendWait}
+          behind={behind}
+          checking={checking}
+          desktopVersion={desktopVersion}
+          isBackend={isBackend}
+          onCancelWait={handleCancelWait}
+          onCheck={() => void check()}
+          onClose={() => handleClose(false)}
+          onForceInstall={handleForceInstall}
+          onInstall={handleInstall}
+          phase={phase}
+          status={status}
+          target={target}
+          updateAvailable={updateAvailable}
+        />
       </DialogContent>
     </Dialog>
   )
 }
 
-function IdleView({
-  behind,
-  checking,
-  commits,
-  onInstall,
-  onLater,
-  onRetryCheck,
-  status,
-  target
+function ManualView({
+  command,
+  isBackend,
+  message,
+  onDone
 }: {
-  behind: number
-  checking: boolean
-  commits: readonly DesktopUpdateCommit[]
-  onInstall: () => void
-  onLater: () => void
-  onRetryCheck: () => void
-  status: DesktopUpdateStatus | null
-  target: UpdateTarget
+  command: string | null
+  isBackend: boolean
+  message?: string
+  onDone: () => void
 }) {
   const { t } = useI18n()
   const u = t.updates
-
-  if (!status && checking) {
-    return (
-      <CenteredStatus
-        icon={<Loader className="size-12" label={u.checking} type="lemniscate-bloom" />}
-        title={u.checking}
-      />
-    )
-  }
-
-  if (!status) {
-    return (
-      <CenteredStatus
-        action={
-          <Button onClick={onRetryCheck} size="sm">
-            {u.tryAgain}
-          </Button>
-        }
-        icon={<ErrorIcon />}
-        title={u.checkFailedTitle}
-      />
-    )
-  }
-
-  if (!status.supported) {
-    return (
-      <CenteredStatus
-        body={status.message ?? u.unsupportedMessage}
-        icon={<AlertCircle className="size-6 text-muted-foreground" />}
-        title={u.notAvailableTitle}
-      />
-    )
-  }
-
-  if (status.error) {
-    return (
-      <CenteredStatus
-        action={
-          <Button disabled={checking} onClick={onRetryCheck} size="sm">
-            {u.tryAgain}
-          </Button>
-        }
-        body={u.connectionRetry}
-        icon={<ErrorIcon />}
-        title={u.checkFailedTitle}
-      />
-    )
-  }
-
-  if (behind === 0) {
-    return (
-      <CenteredStatus
-        body={target === 'backend' ? u.latestBodyBackend : u.latestBody}
-        icon={<CheckCircle2 className="size-7 text-emerald-600 dark:text-emerald-400" />}
-        title={u.allSetTitle}
-      />
-    )
-  }
-
-  const groups = buildCommitChangelog(commits)
-  const shownItems = totalItems(groups)
-  const remaining = Math.max(0, behind - shownItems)
-
-  // Name what's being updated. In remote mode the overlay acts on the connected
-  // backend, not the local client — say so. When there are no commit rows to
-  // show (e.g. pip/non-git backend), degrade to honest "no release notes" copy
-  // instead of generic filler.
-  const { title, body } = resolveUpdateCopy({ target, shownItems, copy: u })
-
-  return (
-    <div className="grid gap-5 px-6 pb-6 pt-7 pr-8">
-      <div className="flex flex-col items-center gap-3 text-center">
-        <BrandMark className="size-16" />
-
-        <DialogTitle className="text-center text-xl">{title}</DialogTitle>
-        <DialogDescription className="text-center text-sm">{body}</DialogDescription>
-      </div>
-
-      <div className="grid gap-3 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">
-        {groups.map(group => (
-          <div key={group.id}>
-            <p className="text-[0.625rem] font-semibold uppercase tracking-wide text-muted-foreground">{group.label}</p>
-            <ul className="mt-1.5 grid gap-1.5 text-xs text-foreground">
-              {group.items.map(item => (
-                <li className="flex items-start gap-2" key={item}>
-                  <span aria-hidden className="mt-1.5 inline-block size-1 shrink-0 rounded-full bg-primary" />
-                  <span className="leading-snug">{item}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid gap-2">
-        <Button className="font-semibold" onClick={onInstall} size="lg">
-          {u.updateNow}
-        </Button>
-        <Button className="font-medium" onClick={onLater} type="button" variant="text">
-          {u.maybeLater}
-        </Button>
-      </div>
-
-      {remaining > 0 && <p className="text-center text-xs text-muted-foreground">{u.moreChanges(remaining)}</p>}
-    </div>
-  )
-}
-
-function ManualView({ command, message, onDone }: { command: string | null; message?: string; onDone: () => void }) {
-  const { t } = useI18n()
-  const u = t.updates
   const [copied, setCopied] = useState(false)
+  const guidance: string | undefined = message && message !== command ? message : undefined
 
   const handleCopy = () => {
     if (!command) {
@@ -279,7 +352,9 @@ function ManualView({ command, message, onDone }: { command: string | null; mess
         <div className="flex flex-col items-center gap-3 text-center">
           <Terminal className="size-8 text-primary" />
 
-          <DialogTitle className="text-center text-xl">{u.manualTitle}</DialogTitle>
+          <DialogTitle className="text-center text-xl">
+            {isBackend ? u.manualUnavailableTitle : u.manualTitle}
+          </DialogTitle>
           <DialogDescription className="text-center text-sm">{message || u.manualPickedUp}</DialogDescription>
         </div>
 
@@ -296,34 +371,39 @@ function ManualView({ command, message, onDone }: { command: string | null; mess
         <Terminal className="size-8 text-primary" />
 
         <DialogTitle className="text-center text-xl">{u.manualTitle}</DialogTitle>
-        <DialogDescription className="text-center text-sm">{u.manualBody}</DialogDescription>
+        <DialogDescription className="text-center text-sm">
+          {guidance ?? (isBackend ? u.manualBodyBackend : u.manualBody)}
+        </DialogDescription>
       </div>
 
       <button
-        className="group flex w-full items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/30 px-4 py-3 text-left transition-colors hover:border-border hover:bg-muted/50"
+        className={cn(
+          'group flex w-full items-center justify-between gap-3 rounded-md border px-4 py-3 text-left transition-colors',
+          copied ? 'border-primary/50' : 'border-(--stroke-nous) hover:border-(--ui-stroke-secondary)'
+        )}
         onClick={handleCopy}
         type="button"
       >
-        <code className="select-all font-mono text-sm text-foreground">
-          <span className="text-muted-foreground">$ </span>
+        <code className="min-w-0 flex-1 truncate select-all font-mono text-sm text-foreground">
+          <span className="select-none text-muted-foreground">$ </span>
           {command}
         </code>
-        <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-          {copied ? (
-            <>
-              <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-              {u.copied}
-            </>
-          ) : (
-            <>
-              <Copy className="size-3.5" />
-              {u.copy}
-            </>
+        <span
+          className={cn(
+            'flex shrink-0 items-center gap-1 text-xs font-medium transition-colors',
+            copied ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'
           )}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          {copied ? u.copied : u.copy}
         </span>
       </button>
 
-      <p className="text-center text-xs text-muted-foreground">{u.manualPickedUp}</p>
+      {!guidance && (
+        <p className="text-center text-xs text-muted-foreground">
+          {isBackend ? u.manualPickedUpBackend : u.manualPickedUp}
+        </p>
+      )}
 
       <Button className="font-semibold" onClick={onDone} size="lg" variant="secondary">
         {u.done}
@@ -343,7 +423,7 @@ function GuiSkewView({ message, onDone }: { message?: string; onDone: () => void
   return (
     <div className="grid gap-5 px-6 pb-6 pt-7 pr-8">
       <div className="flex flex-col items-center gap-3 text-center">
-        <AlertCircle className="size-8 text-amber-500" />
+        <AlertCircle className="size-8 text-ds-warning" />
 
         <DialogTitle className="text-center text-xl">{u.guiSkewTitle}</DialogTitle>
         <DialogDescription className="max-w-prose text-center text-sm leading-5 text-muted-foreground">
@@ -358,11 +438,23 @@ function GuiSkewView({ message, onDone }: { message?: string; onDone: () => void
   )
 }
 
-function ApplyingView({ apply, isBackend }: { apply: UpdateApplyState; isBackend: boolean }) {
+function ApplyingView({
+  apply,
+  isBackend,
+  statusMechanism
+}: {
+  apply: UpdateApplyState
+  isBackend: boolean
+  statusMechanism?: UpdaterMechanismClient
+}) {
   const { t } = useI18n()
   const u = t.updates
+  const portal = usePortalShell()
   const label = u.stages[apply.stage as DesktopUpdateStage] ?? u.stages.idle
-  const body = isBackend ? u.applyingBodyBackend : u.applyingBody
+  const isWindowsPackage = statusMechanism === 'app-installer' || statusMechanism === 'microsoft-store'
+
+  const body = isWindowsPackage ? u.applyingBodyAppInstaller : isBackend ? u.applyingBodyBackend : u.applyingBody
+
   const currentMessage = apply.message.trim()
   const recentLog = apply.log.slice(-4)
 
@@ -370,6 +462,10 @@ function ApplyingView({ apply, isBackend }: { apply: UpdateApplyState; isBackend
     typeof apply.percent === 'number' && Number.isFinite(apply.percent)
       ? Math.max(2, Math.min(100, Math.round(apply.percent)))
       : null
+
+  if (portal) {
+    return <PortalUpdateApplying apply={apply} body={body} closeNote={u.applyingClose} label={u.stages.update} />
+  }
 
   return (
     <div className="grid gap-5 px-6 pb-6 pt-7">
@@ -384,15 +480,12 @@ function ApplyingView({ apply, isBackend }: { apply: UpdateApplyState; isBackend
         ) : null}
       </div>
 
-      <div className="h-2 overflow-hidden rounded-full bg-muted">
-        <div
-          className={cn(
-            'h-full rounded-full bg-primary transition-[width] duration-300 ease-out',
-            percent === null && 'w-1/3 animate-pulse'
-          )}
-          style={percent !== null ? { width: `${percent}%` } : undefined}
-        />
-      </div>
+      <Progress
+        aria-label={label}
+        indeterminate={percent === null}
+        size="lg"
+        value={percent === null ? 0 : percent / 100}
+      />
 
       {recentLog.length > 1 ? (
         <div className="max-h-24 overflow-hidden rounded-md border border-border/70 bg-muted/35 px-3 py-2 text-left font-mono text-[11px] leading-4 text-muted-foreground">
@@ -409,7 +502,17 @@ function ApplyingView({ apply, isBackend }: { apply: UpdateApplyState; isBackend
   )
 }
 
-function ErrorView({ message, onDismiss, onRetry }: { message: string; onDismiss: () => void; onRetry: () => void }) {
+function ErrorView({
+  log,
+  message,
+  onDismiss,
+  onRetry
+}: {
+  log: readonly string[]
+  message: string
+  onDismiss: () => void
+  onRetry: () => void
+}) {
   const { t } = useI18n()
   const u = t.updates
 
@@ -429,31 +532,7 @@ function ErrorView({ message, onDismiss, onRetry }: { message: string; onDismiss
       <Button onClick={onDismiss} variant="text">
         {u.notNow}
       </Button>
+      <UpdateErrorReport log={log} message={message || u.errorBody} />
     </ErrorState>
-  )
-}
-
-function CenteredStatus({
-  action,
-  body,
-  icon,
-  title
-}: {
-  action?: React.ReactNode
-  body?: string
-  icon: React.ReactNode
-  title: string
-}) {
-  return (
-    <div className="grid gap-4 px-6 pb-6 pt-8 pr-8">
-      <div className="flex flex-col items-center gap-3 text-center">
-        {icon}
-
-        <DialogTitle className="text-center text-lg">{title}</DialogTitle>
-        {body && <DialogDescription className="text-center text-sm">{body}</DialogDescription>}
-      </div>
-
-      {action && <div className="flex justify-center">{action}</div>}
-    </div>
   )
 }

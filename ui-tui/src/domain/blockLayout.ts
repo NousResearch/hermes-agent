@@ -17,7 +17,7 @@ import { sectionMode } from './details.js'
  *   slash  — slash-command echoes (owns its margin)
  *   intro  — banner / panels (rendered out-of-band, never gapped here)
  */
-export type BlockGroup = 'diff' | 'intro' | 'model' | 'note' | 'slash' | 'trail' | 'user'
+export type BlockGroup = 'diff' | 'event' | 'intro' | 'model' | 'note' | 'slash' | 'trail' | 'user'
 
 export const messageGroup = (msg: Pick<Msg, 'kind' | 'role'>): BlockGroup => {
   switch (msg.kind) {
@@ -29,8 +29,14 @@ export const messageGroup = (msg: Pick<Msg, 'kind' | 'role'>): BlockGroup => {
     case 'slash':
       return 'slash'
 
+    case 'event':
+      return 'event'
+
     case 'diff':
       return 'diff'
+
+    // A tool's image sits in the trail it came from, without a gap.
+    case 'image':
 
     case 'trail':
       return 'trail'
@@ -51,12 +57,12 @@ export const messageGroup = (msg: Pick<Msg, 'kind' | 'role'>): BlockGroup => {
 // slash, the top+bottom margins for diff) or that are painted out-of-band
 // (intro). The grouping primitive only spaces the model working area —
 // model prose, reasoning/tool trails, and notes/errors.
-const SELF_SPACED: ReadonlySet<BlockGroup> = new Set(['diff', 'intro', 'slash', 'user'])
+const SELF_SPACED: ReadonlySet<BlockGroup> = new Set(['diff', 'event', 'intro', 'slash', 'user'])
 
 // Groups that already paint a trailing blank line beneath themselves
 // (marginBottom in MessageLine), so the block that follows must not add its
 // own leading gap or the single boundary would become a double gap.
-const PAINTS_TRAILING_GAP: ReadonlySet<BlockGroup> = new Set(['diff', 'user'])
+const PAINTS_TRAILING_GAP: ReadonlySet<BlockGroup> = new Set(['diff', 'event', 'user'])
 
 /**
  * Whether `cur` renders one blank line above it, given the block rendered
@@ -100,7 +106,7 @@ const trailAllHidden = (ctx: DetailsCtx): boolean =>
  * Whether a settled transcript block paints anything. A trail renders nothing
  * when it has no reasoning/tools/todos to show (e.g. the finalDetails segment
  * that carries only a token tally) or when every section it does have is hidden
- * (`/details hidden`); every other block draws at least one row. A block that
+ * (`/verbose details hidden`); every other block draws at least one row. A block that
  * renders nothing is *transparent* to grouping: the block below it draws its
  * boundary against the nearest visible block instead (see prevRenderedMsg), so
  * a hidden or content-less trail never leaves a floating blank line, doubles

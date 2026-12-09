@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
-import { Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
+import { iconSize, Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { stopVoicePlayback } from '@/lib/voice-playback'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -165,6 +165,9 @@ function PlaybackWaveform({ audioElement }: { audioElement: HTMLAudioElement | n
 
 export function VoiceActivity({ state }: { state: VoiceActivityState }) {
   const { t } = useI18n()
+  // Subscribe the meter only: the recorder publishes level at the audio rate,
+  // and re-rendering the whole composer for it was measurable voice-mode CPU.
+  const level = useStore(state.levelStore)
 
   if (state.status === 'idle') {
     return null
@@ -188,17 +191,19 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
           recording ? 'bg-primary/15 text-primary' : 'bg-primary/10 text-primary'
         )}
       >
-        {recording ? <Mic size={12} /> : <Loader2 className="animate-spin" size={12} />}
+        {recording ? <Mic className={iconSize.xs} /> : <Loader2 className={cn('animate-spin', iconSize.xs)} />}
       </div>
 
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="truncate font-medium text-foreground/85">{title}</span>
-        <span className="font-mono text-[0.6875rem] text-muted-foreground/85">
+        <span className="truncate font-medium text-foreground/85" title={state.partial || undefined}>
+          {state.partial || title}
+        </span>
+        <span aria-hidden="true" className="font-mono text-[0.6875rem] text-muted-foreground/85">
           {formatElapsed(state.elapsedSeconds)}
         </span>
       </div>
 
-      <VoiceLevelBars active={recording} level={state.level} />
+      <VoiceLevelBars active={recording} level={level} />
     </div>
   )
 }
@@ -229,7 +234,7 @@ export function VoicePlaybackActivity() {
       role="status"
     >
       <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-        {preparing ? <Loader2 className="animate-spin" size={12} /> : <Volume2 size={12} />}
+        {preparing ? <Loader2 className={cn('animate-spin', iconSize.xs)} /> : <Volume2 className={iconSize.xs} />}
       </div>
 
       <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -244,7 +249,7 @@ export function VoicePlaybackActivity() {
         type="button"
         variant="ghost"
       >
-        <VolumeX size={12} />
+        <VolumeX className={iconSize.xs} />
         Stop
       </Button>
     </div>

@@ -1,5 +1,8 @@
-import type { HermesGitWorktree } from '@/global'
+import type { HermesGitBranch, HermesGitWorktree } from '@/global'
 import type { ProjectInfo, SessionInfo } from '@/hermes'
+import { normalize } from '@/lib/text'
+
+import { rankSessions } from '../order'
 
 // Session grouping is now computed authoritatively on the backend
 // (`tui_gateway/project_tree.py`, exposed via `projects.tree` /
@@ -25,11 +28,19 @@ export interface SidebarSessionGroup {
   // worktrees (`<repo>/.worktrees/t_*`) into one row, so a heavy board doesn't
   // spray hundreds of throwaway branch lanes across the sidebar.
   isKanban?: boolean
-  loadingMore?: boolean
+  // False ONLY for the non-git heuristic lane of a plain folder (backend
+  // `_place_by_heuristic`): it renders like a main lane but `git switch` on it
+  // dies with "fatal: not a git repository", so branch-targeted actions must
+  // skip it (#61362). Absent (undefined) on lanes from older backends — treat
+  // missing as git, matching the historical behavior.
+  isGit?: boolean
   mode?: 'profile' | 'source' | 'workspace'
-  onLoadMore?: () => void
   sourceId?: string
-  totalCount?: number
+  // Exact owner for gateway/profile sidebar sections; absent for workspace lanes.
+  connectionId?: null | string
+  profile?: string
+  /** Exact total sessions in this lane across all pages (emitted in paged responses). */
+  sessionCount?: number
 }
 
 /** A repo node: holds its branch/worktree lanes (`repo -> lane -> sessions`). */
@@ -52,14 +63,40 @@ export interface SidebarProjectTree {
   // A git repo root promoted automatically (not a user-created projects.db row).
   // Deletable = dismissable.
   isAuto?: boolean
-  // The synthetic "No project" bucket for cwd-less sessions.
+  // The synthetic bucket (labeled "Home") holding every session no project
+  // claimed. It has no folder, so no repo/worktree structure — its one lane
+  // exists only to carry the rows.
   isNoProject?: boolean
+  // Set only on a project that exists on another gateway (`withGatewayProjectRows`), with the
+  // profile there that a new session in it starts on.
+  connectionId?: string
+  profile?: string
   repos: SidebarWorkspaceTree[]
   sessionCount: number
+  // Tokens and spend over the same sessions `sessionCount` counts, summed by
+  // the backend — the tree only carries a preview of the rows themselves.
+  totalTokens?: number
+  totalCostUsd?: number
   // Max activity timestamp across the project's sessions (overview sort key).
   lastActive?: number
   // Up to N most-recent sessions for the overview preview (set by `projects.tree`).
   previewSessions?: SessionInfo[]
+  // Every session id the backend assigned to this project — the authoritative
+  // owner set the live overlay keys on (complete, unlike `previewSessions`).
+  sessionIds?: string[]
+  /** True iff older sessions remain on the backend after the loaded page(s). */
+  hasMore?: boolean
+  /** Opaque cursor pointing after the last session of the latest loaded page. */
+  nextCursor?: null | string
+  /** Project-wide `(last_active, id)` tail of the latest loaded page, captured before shelf/filter/live overlays. */
+  pageTail?: ProjectPageTail | null
+  /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
+  shelfSessions?: SessionInfo[]
+}
+
+export interface ProjectPageTail {
+  id: string
+  ts: number
 }
 
 /** Path split into segments, ignoring trailing slashes and mixed separators. */
@@ -71,6 +108,33 @@ const segments = (path: string): string[] =>
 
 /** A path with trailing separators stripped, for stable equality checks. */
 const normalizePath = (path: null | string | undefined): string => (path ?? '').replace(/[/\\]+$/, '')
+
+// Windows spellings: drive-letter (`C:\…`), UNC (`\\srv`, `//srv`), or any
+// backslash-rooted path (`\wsl.localhost\…`). A single leading `/` stays POSIX.
+// Mirrors the backend `_is_windows_path` so the live overlay places rows into
+// the same project the backend tree would.
+const isWindowsPath = (path: string): boolean =>
+  /^[A-Za-z]:[/\\]/.test(path) || path.startsWith('\\') || path.startsWith('//')
+
+/**
+ * Segments for identity comparison: Windows paths fold case (and separators, via
+ * {@link segments}) so `C:\Work` and `c:/work` are one lane; POSIX stays
+ * case-sensitive. Comparison-only — emitted ids/labels keep their spelling.
+ *
+ * Segments are NFC-normalized before comparing: the same on-disk folder can
+ * reach us as NFC (typed paths, backend cwd) or NFD (macOS file pickers,
+ * HFS+/APFS round-trips), and case folding does not unify the two forms — an
+ * accented project folder would otherwise render empty (#65014). Mirrors
+ * `_comparison_segments` in `tui_gateway/project_tree.py`.
+ */
+const comparisonSegments = (path: string): string[] => {
+  const segs = segments(path).map(seg => seg.normalize('NFC'))
+
+  return isWindowsPath(path) ? segs.map(seg => seg.toLowerCase()) : segs
+}
+
+/** Canonical per-host comparison key (separator/case/trailing-slash agnostic). */
+const pathKey = (path: null | string | undefined): string => comparisonSegments(path ?? '').join('/')
 
 /** Last path segment. */
 export const baseName = (path: string): string | undefined => segments(path).pop()
@@ -87,6 +151,44 @@ export function kanbanWorktreeDir(path: string): null | string {
 
 /** Label for a main-checkout lane whose session recorded no branch. */
 export const DEFAULT_BRANCH_LABEL = 'main'
+
+/**
+ * The branch "+" on a lane should `git switch` to before opening a session, or
+ * null to open on whatever the checkout is on now. A main-checkout lane label
+ * is a display value: a row with no recorded `git_branch` falls back to
+ * DEFAULT_BRANCH_LABEL (backend and live overlay alike). `git switch main` then
+ * dies with "invalid reference: main" on a `master` repo (#108694). Only a
+ * label that git lists as a branch (local, or a remote-tracking ref
+ * `git switch` can DWIM) counts as a switch target.
+ */
+export function laneSwitchTarget(
+  group: Pick<SidebarSessionGroup, 'isGit' | 'isMain' | 'label' | 'path'>,
+  branches: readonly Pick<HermesGitBranch, 'isRemote' | 'name'>[]
+): null | string {
+  const label = group.label.trim()
+
+  if (!group.isMain || group.isGit === false || !group.path || !label) {
+    return null
+  }
+
+  const known = branches.some(branch =>
+    branch.isRemote ? branch.name.slice(branch.name.indexOf('/') + 1) === label : branch.name === label
+  )
+
+  return known ? label : null
+}
+
+/** Id of the Home bucket (must match the backend tree's `NO_PROJECT_ID`). */
+export const NO_PROJECT_ID = '__no_project__'
+
+/**
+ * A session with nowhere to be placed: no cwd and no recorded repo root. These
+ * are the rows the Home bucket owns on sight — a row WITH a cwd that the
+ * backend couldn't place (junk root, deleted workspace) needs the backend's
+ * probes, so Home takes it only once the snapshot's owner map files it there.
+ */
+export const isDetachedSession = (session: SessionInfo): boolean =>
+  !(session.cwd || '').trim() && !(session.git_repo_root || '').trim()
 
 /** The one definition of a main-checkout lane id (must match the backend tree). */
 export const branchLaneId = (repoRoot: string, branch?: string): string =>
@@ -191,7 +293,7 @@ export function mergeRepoWorktreeGroups(
       return branchForPath !== group.label ? { ...group, label: branchForPath } : group
     }
 
-    const livePath = livePathByBranch.get(group.label.trim().toLowerCase())
+    const livePath = livePathByBranch.get(normalize(group.label))
 
     if (livePath && normalizePath(livePath) !== normalizePath(group.path)) {
       return { ...group, id: livePath, path: livePath }
@@ -314,10 +416,12 @@ export function mergeRepoWorktreeGroups(
 // needs the backend common-root probe, so those rows are left for the next
 // tree refresh; the common case (a new main-checkout session) overlays here.
 
+const NO_OWNERS: ReadonlyMap<string, string> = new Map()
+
 /** True when `target` equals `folder` or is nested under it (segment-wise). */
 function isPathUnder(folder: string, target: string): boolean {
-  const f = segments(folder)
-  const t = segments(target)
+  const f = comparisonSegments(folder)
+  const t = comparisonSegments(target)
 
   if (!f.length || f.length > t.length) {
     return false
@@ -335,20 +439,57 @@ function isPathUnder(folder: string, target: string): boolean {
  * the overview at once instead of waiting for the next backend refresh. Returns
  * null only for sessions we genuinely can't place from the row alone: cwd-less,
  * kanban-task worktrees (they fold into the kanban bucket), or a worktree that
- * lives OUTSIDE the repo root (a sibling dir whose project can't be derived).
+ * lives OUTSIDE the repo root (a sibling dir) AND under no explicit project
+ * folder. An explicit-project folder match always places the row — even when
+ * the row's cwd sits outside its recorded repo root (a mid-session relocation,
+ * or a sibling worktree of a project repo), the folder match is authoritative;
+ * only the repo-root AUTO-project fallback needs cwd-under-root confidence.
+ * When the backend tree already claims the row (`owners`, see
+ * {@link projectOwnerBySessionId}), that owner wins over the cwd walk so a
+ * sibling worktree under an umbrella folder files with its repo project.
  */
-export function liveSessionProjectId(session: SessionInfo, explicitProjects: ProjectInfo[]): null | string {
-  const cwd = (session.cwd || '').trim()
+function explicitProjectIdForSession(session: SessionInfo, explicitProjects: ProjectInfo[]): null | string | undefined {
+  const explicitId = session.project_id
 
-  if (!cwd || kanbanWorktreeDir(cwd)) {
+  if (explicitId === '') {
     return null
   }
 
-  // No persisted repo root yet (brand-new session) → the cwd is the root.
-  const repoRoot = (session.git_repo_root || '').trim() || cwd
-  const underRepo = cwd === repoRoot || cwd.startsWith(`${repoRoot}/`) || cwd.startsWith(`${repoRoot}\\`)
+  if (typeof explicitId !== 'string' || !explicitId.trim()) {
+    return undefined
+  }
 
-  if (!underRepo) {
+  return explicitProjects.find(project => !project.archived && project.id === explicitId)?.id
+}
+
+export function liveSessionProjectId(
+  session: SessionInfo,
+  explicitProjects: ProjectInfo[],
+  owners: ReadonlyMap<string, string> = NO_OWNERS
+): null | string {
+  const owner = owners.get(session.id)
+
+  if (owner && owner !== NO_PROJECT_ID) {
+    return owner
+  }
+
+  // Explicit project assignment (DB `sessions.project_id`) stays authoritative even
+  // when a session lives outside the loaded first 25 (`owners` only holds loaded/shelf ids).
+  const explicitMatch = explicitProjectIdForSession(session, explicitProjects)
+
+  if (explicitMatch !== undefined) {
+    return explicitMatch
+  }
+
+  const cwd = (session.cwd || '').trim()
+  // A session may carry only a git_repo_root and no cwd — older/imported rows,
+  // or ones captured before cwd tracking. The backend still groups those by repo
+  // root, so anchor on it here too; otherwise the sidebar files the row under a
+  // project but the color derivation drops it (the "grouped but grey" bug).
+  const repoRoot = (session.git_repo_root || '').trim() || cwd
+  const anchor = cwd || repoRoot
+
+  if (!anchor || kanbanWorktreeDir(anchor)) {
     return null
   }
 
@@ -360,7 +501,7 @@ export function liveSessionProjectId(session: SessionInfo, explicitProjects: Pro
       continue
     }
 
-    for (const folder of project.folders) {
+    for (const folder of project.folders ?? []) {
       if (isPathUnder(folder.path, cwd) || isPathUnder(folder.path, repoRoot)) {
         const len = segments(folder.path).length
 
@@ -372,27 +513,204 @@ export function liveSessionProjectId(session: SessionInfo, explicitProjects: Pro
     }
   }
 
-  return projectId || repoRoot
+  if (projectId) {
+    return projectId
+  }
+
+  // AUTO-project fallback (the repo root itself): with a cwd present it must
+  // sit under the repo root (a sibling worktree outside the root can't be
+  // placed from the row alone); a root-only session skips this — the root IS
+  // the anchor.
+  if (cwd && !isPathUnder(repoRoot, cwd)) {
+    return null
+  }
+
+  return repoRoot
 }
 
-const upsertSession = (rows: SessionInfo[], session: SessionInfo): SessionInfo[] =>
-  [session, ...rows.filter(row => row.id !== session.id)].sort((a, b) => b.started_at - a.started_at)
+/** The lane a row files under: Home when the backend filed it there or it is
+ *  detached (cwd-less), else its live project. */
+export function sessionBucketId(
+  session: SessionInfo,
+  explicitProjects: ProjectInfo[],
+  owners: ReadonlyMap<string, string> = NO_OWNERS
+): null | string {
+  if (ownerOf(owners, session) === NO_PROJECT_ID) {
+    return NO_PROJECT_ID
+  }
+
+  return liveSessionProjectId(session, explicitProjects, owners) ?? (isDetachedSession(session) ? NO_PROJECT_ID : null)
+}
 
 /**
- * The lane a live session belongs to WITHIN a known repo root, by path — the
- * entered project already knows its repo roots, so we don't need the session's
- * (often-unset, on a fresh row) git_repo_root. Mirrors the backend's lane ids:
+ * The ONE row-level project-filter rule the flat list and the project lanes
+ * narrow by. Detached (cwd-less) rows belong to the Home bucket
+ * (`NO_PROJECT_ID`, like the overview preview overlay) — filing them under
+ * `''` meant filtering to Home hid Home's own rows.
+ */
+export function sessionMatchesProjectFilter(
+  session: SessionInfo,
+  filter: readonly string[],
+  explicitProjects: ProjectInfo[],
+  owners: ReadonlyMap<string, string> = NO_OWNERS
+): boolean {
+  if (!filter.length) {
+    return true
+  }
+
+  const id = sessionBucketId(session, explicitProjects, owners)
+
+  return id !== null && filter.includes(id)
+}
+
+/**
+ * The color a session inherits from its owning project — the explicit project
+ * whose folder is the longest prefix of the session's cwd/repo-root, when that
+ * project carries a user-set color. Auto-promoted repo projects have no color
+ * unless the user set one, so a session only tints when it belongs to a colored
+ * project (inheritance is opt-in by coloring the project). Reuses
+ * {@link liveSessionProjectId} so the color follows the SAME membership the
+ * sidebar groups by; returns null for rootless / kanban / out-of-tree rows and
+ * for sessions under an uncolored (or auto) project.
+ */
+export function sessionProjectColor(
+  session: SessionInfo,
+  projects: ProjectInfo[],
+  owners: ReadonlyMap<string, string> = NO_OWNERS
+): null | string {
+  const projectId = liveSessionProjectId(session, projects, owners)
+
+  if (!projectId) {
+    return null
+  }
+
+  return projects.find(project => project.id === projectId)?.color ?? null
+}
+
+/**
+ * Membership in a project-tree snapshot is backend-resolved: in particular,
+ * the git probe can identify a sibling worktree even while its persisted row
+ * has not yet been backfilled with `git_repo_root`. Keep that answer when the
+ * live cache refreshes the same row instead of re-inferring ownership from its
+ * cwd (which can make an umbrella project claim it as well).
+ */
+export function projectOwnerBySessionId(projects: SidebarProjectTree[]): ReadonlyMap<string, string> {
+  const owners = new Map<string, string>()
+
+  for (const project of projects) {
+    const ids = [
+      ...(project.sessionIds ?? []),
+      // Older backends only carry the rows themselves.
+      ...(project.previewSessions ?? []).map(session => session.id),
+      ...(project.shelfSessions ?? []).map(session => session.id),
+      ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions.map(session => session.id)))
+    ]
+
+    for (const id of ids) {
+      owners.set(id, project.id)
+    }
+  }
+
+  return owners
+}
+
+/**
+ * Every id a row has answered to. Compression rotates a chat's live id (root ->
+ * tip), so the snapshot and the live cache can each hold a different segment
+ * of one conversation; the projected row carries its lineage root and chain.
+ */
+/**
+ * The gateway profile a row belongs to. Session ids are unique only within one profile's database,
+ * so rows of two owners are never the same conversation, even under one durable id. The default
+ * treats every row as one owner (a single gateway's tree).
+ */
+export type SessionOwnerKey = (session: SessionInfo) => string
+
+const ONE_OWNER: SessionOwnerKey = () => ''
+
+const lineageIds = (session: SessionInfo): string[] => [
+  session.id,
+  ...(session._lineage_root_id ? [session._lineage_root_id] : []),
+  ...(session._lineage_ids ?? [])
+]
+
+const conversationIds = (session: SessionInfo, ownerKey: SessionOwnerKey = ONE_OWNER): string[] => {
+  const owner = ownerKey(session)
+
+  return lineageIds(session).map(id => `${owner}\0${id}`)
+}
+
+/** A predicate matching any row that is the same conversation as `session`. */
+function sameConversationAs(session: SessionInfo, ownerKey?: SessionOwnerKey): (row: SessionInfo) => boolean {
+  const ids = new Set(conversationIds(session, ownerKey))
+
+  return row => conversationIds(row, ownerKey).some(id => ids.has(id))
+}
+
+/** The snapshot's owner for a live row, found by any id its conversation has had. */
+function ownerOf(owners: ReadonlyMap<string, string>, session: SessionInfo): string | undefined {
+  for (const id of lineageIds(session)) {
+    const owner = owners.get(id)
+
+    if (owner) {
+      return owner
+    }
+  }
+
+  return undefined
+}
+
+/** Rows minus any that repeat an earlier row's conversation (first wins). */
+function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
+  const seen = new Set<string>()
+
+  return rows.filter(row => {
+    const ids = conversationIds(row, ownerKey)
+
+    if (ids.some(id => seen.has(id))) {
+      return false
+    }
+
+    ids.forEach(id => seen.add(id))
+
+    return true
+  })
+}
+
+const upsertSession = (rows: SessionInfo[], session: SessionInfo, ownerKey?: SessionOwnerKey): SessionInfo[] => {
+  const isSame = sameConversationAs(session, ownerKey)
+
+  return [session, ...rows.filter(row => !isSame(row))].sort((a, b) => sessionRecency(b) - sessionRecency(a))
+}
+
+/** A live row's placement path, with an exact repo-root fallback when cwd is absent. */
+function livePathForRepo(repoRoot: string, session: SessionInfo): string {
+  const cwd = (session.cwd || '').trim()
+
+  if (cwd) {
+    return cwd
+  }
+
+  const persistedRoot = (session.git_repo_root || '').trim()
+
+  return persistedRoot && pathKey(persistedRoot) === pathKey(repoRoot) ? persistedRoot : ''
+}
+
+/**
+ * The lane a live session belongs to WITHIN a known repo root, by path. A fresh
+ * row normally uses cwd; older/imported rows can carry only git_repo_root, which
+ * still identifies the main checkout exactly. Mirrors the backend's lane ids:
  * main checkout -> branch lane, `.worktrees/t_<hex>` -> kanban, any other
  * `.worktrees/<slug>` -> that worktree's own lane.
  */
 function liveLaneForRepo(repoRoot: string, session: SessionInfo): null | SidebarSessionGroup {
-  const cwd = (session.cwd || '').trim()
+  const sessionPath = livePathForRepo(repoRoot, session)
 
-  if (!cwd || !isPathUnder(repoRoot, cwd)) {
+  if (!sessionPath || !isPathUnder(repoRoot, sessionPath)) {
     return null
   }
 
-  const wt = cwd.match(/^(.*[/\\]\.worktrees)[/\\]([^/\\]+)/)
+  const wt = sessionPath.match(/^(.*[/\\]\.worktrees)[/\\]([^/\\]+)/)
 
   if (wt) {
     const [worktreeRoot, worktreesDir, slug] = [wt[0], wt[1], wt[2]]
@@ -417,13 +735,127 @@ const NO_REMOVED: ReadonlySet<string> = new Set()
  * on top (Apollo-style), reconciled away on the next snapshot refresh. Returns
  * the same repo ref when nothing changes (memo-stable).
  */
+export function computeProjectPageTail(
+  project: Pick<SidebarProjectTree, 'previewSessions' | 'repos'>
+): ProjectPageTail | null {
+  let tail: ProjectPageTail | null = null
+  let foundLaneRow = false
+
+  const consider = (session: SessionInfo) => {
+    const ts = sessionRecency(session)
+    const id = session.id || ''
+
+    if (!tail || ts < tail.ts || (ts === tail.ts && id < tail.id)) {
+      tail = { id, ts }
+    }
+  }
+
+  for (const repo of project.repos) {
+    for (const group of repo.groups) {
+      for (const session of group.sessions) {
+        foundLaneRow = true
+        consider(session)
+      }
+    }
+  }
+
+  // Overview nodes before drill-in completes have empty lanes and carry page 1 in `previewSessions`.
+  if (!foundLaneRow) {
+    for (const session of project.previewSessions ?? []) {
+      consider(session)
+    }
+  }
+
+  return tail
+}
+
+function isOlderThanPageTail(session: SessionInfo, tail: ProjectPageTail | null): boolean {
+  if (!tail) {
+    return false
+  }
+
+  const ts = sessionRecency(session)
+
+  return ts < tail.ts || (ts === tail.ts && (session.id || '') < tail.id)
+}
+
+function nextUnloadedCount(
+  existedInRepo: boolean,
+  unloaded: number,
+  session: SessionInfo,
+  pageTail: ProjectPageTail | null,
+  knownSnapshotIds?: ReadonlySet<string>
+): number {
+  if (existedInRepo || unloaded <= 0) {
+    return unloaded
+  }
+
+  return Boolean(knownSnapshotIds?.has(session.id)) || isOlderThanPageTail(session, pageTail) ? unloaded - 1 : unloaded
+}
+
+function isBehindPagedTail(
+  session: SessionInfo,
+  hasMore: boolean | undefined,
+  pageTail: ProjectPageTail | null,
+  lanes: readonly SidebarSessionGroup[],
+  isSame: (candidate: SessionInfo) => boolean
+): boolean {
+  if (!hasMore || !pageTail || session.is_active || !isOlderThanPageTail(session, pageTail)) {
+    return false
+  }
+
+  return !lanes.some(group => group.sessions.some(isSame))
+}
+
+function evictFromOtherLanes(
+  lanes: readonly SidebarSessionGroup[],
+  target: SidebarSessionGroup,
+  isSame: (candidate: SessionInfo) => boolean
+): boolean {
+  let evicted = false
+
+  for (const group of lanes) {
+    if (group === target) {
+      continue
+    }
+
+    const idx = group.sessions.findIndex(isSame)
+
+    if (idx >= 0) {
+      evicted = true
+      group.sessions = [...group.sessions.slice(0, idx), ...group.sessions.slice(idx + 1)]
+    }
+  }
+
+  return evicted
+}
+
+function resolveRepoPageTail(
+  repo: SidebarWorkspaceTree,
+  options: { hasMore?: boolean; pageTail?: ProjectPageTail | null }
+): ProjectPageTail | null {
+  if (options.pageTail !== undefined) {
+    return options.pageTail
+  }
+
+  return options.hasMore ? computeProjectPageTail({ repos: [repo] }) : null
+}
+
 export function overlayRepoLanes(
   repo: SidebarWorkspaceTree,
   live: SessionInfo[],
-  removed: ReadonlySet<string> = NO_REMOVED
+  removed: ReadonlySet<string> = NO_REMOVED,
+  options: { hasMore?: boolean; knownSnapshotIds?: ReadonlySet<string>; pageTail?: ProjectPageTail | null } = {}
 ): SidebarWorkspaceTree {
-  const repoRoot = normalizePath(repo.path)
+  const repoRootKey = pathKey(repo.path)
   let changed = false
+  const prevLoaded = repo.groups.reduce((n, g) => n + g.sessions.length, 0)
+  let unloaded = Math.max(0, repo.sessionCount - prevLoaded)
+  const pageTail = resolveRepoPageTail(repo, options)
+  // Lanes that arrived with no rows are not eviction casualties — they're real
+  // structure (a `git worktree list` lane, or one whose sessions are pinned
+  // away). The prune below is only allowed to drop lanes IT emptied.
+  const emptyOnInput = new Set(repo.groups.filter(g => !g.sessions.length).map(g => g.id))
 
   // Snapshot lanes minus anything the user just deleted/archived.
   const lanes = repo.groups.map(g => {
@@ -439,9 +871,15 @@ export function overlayRepoLanes(
   })
 
   for (const session of live) {
-    const cwd = (session.cwd || '').trim()
+    const sessionPath = livePathForRepo(repo.path ?? '', session)
 
-    if (removed.has(session.id) || !cwd) {
+    if (removed.has(session.id) || !sessionPath) {
+      continue
+    }
+
+    const isSame = sameConversationAs(session)
+
+    if (isBehindPagedTail(session, options.hasMore, pageTail, lanes, isSame)) {
       continue
     }
 
@@ -456,7 +894,7 @@ export function overlayRepoLanes(
     for (const g of lanes) {
       const lanePath = normalizePath(g.path)
 
-      if (!lanePath || lanePath === repoRoot || !isPathUnder(lanePath, cwd)) {
+      if (!lanePath || pathKey(lanePath) === repoRootKey || !isPathUnder(lanePath, sessionPath)) {
         continue
       }
 
@@ -479,20 +917,43 @@ export function overlayRepoLanes(
         continue
       }
 
-      const placedPath = normalizePath(placed.path)
+      const placedKey = pathKey(placed.path)
 
       lane =
         lanes.find(g => g.id === placed.id) ??
         (placed.isMain
           ? lanes.find(g => g.isMain && g.label.toLowerCase() === placed.label.toLowerCase())
           : undefined) ??
-        (!placed.isMain && placedPath ? lanes.find(g => normalizePath(g.path) === placedPath) : undefined)
+        // Non-git backend heuristic (`project_tree._place_by_heuristic`): one
+        // isMain lane keyed by the folder path itself (id === path, label =
+        // basename) — not `::branch::<name>`. Live placement always emits
+        // `::branch::main` / label "main", so id+label miss and used to FORK a
+        // phantom second main lane with the same sessions. Prefer the existing
+        // path-keyed main lane when present.
+        (placed.isMain && placedKey
+          ? lanes.find(
+              g =>
+                g.isMain && pathKey(g.path) === placedKey && !g.id.includes('::branch::') && !g.id.includes('::kanban')
+            )
+          : undefined) ??
+        (!placed.isMain && placedKey ? lanes.find(g => pathKey(g.path) === placedKey) : undefined)
 
       if (!lane) {
         lane = { ...placed, sessions: [] }
         lanes.push(lane)
       }
     }
+
+    // Evict the session from any OTHER lane the backend snapshot may have
+    // placed it in (e.g. a turn that moved the session's cwd from main to a
+    // new worktree — the overlay places it into the worktree lane, but without
+    // this eviction the stale main-lane entry persists and the session appears
+    // under both groups until the next backend tree refresh).
+    const evicted = evictFromOtherLanes(lanes, lane, isSame)
+    const existedInRepo = lane.sessions.some(isSame) || evicted
+    changed ||= evicted
+
+    unloaded = nextUnloadedCount(existedInRepo, unloaded, session, pageTail, options.knownSnapshotIds)
 
     lane.sessions = upsertSession(lane.sessions, session)
     changed = true
@@ -504,21 +965,240 @@ export function overlayRepoLanes(
 
   // Drop lanes emptied by eviction (the server only emits non-empty lanes; the
   // git-worktree enhancer re-adds any still-real worktree as an empty lane).
-  const groups = sortWorktreeGroups(lanes.filter(g => g.sessions.length > 0))
+  const groups = sortWorktreeGroups(lanes.filter(g => g.sessions.length > 0 || emptyOnInput.has(g.id)))
 
-  return { ...repo, groups, sessionCount: groups.reduce((n, g) => n + g.sessions.length, 0) }
+  return { ...repo, groups, sessionCount: groups.reduce((n, g) => n + g.sessions.length, 0) + unloaded }
+}
+
+/**
+ * Home's overlay: a plain upsert into its single lane of the live sessions
+ * that are detached or that the owner map already files in Home — a brand-new
+ * project-less chat shows the instant it's created, and a chat the backend put
+ * in Home despite its cwd (the bare home dir, a deleted workspace) shows even
+ * though the unhydrated tree carries only its id (#139909). A chat the owner
+ * map gives to a named project stays out, even while its live copy is briefly
+ * detached (else it lists in both places).
+ */
+function overlayHomeLane(
+  project: SidebarProjectTree,
+  live: SessionInfo[],
+  removed: ReadonlySet<string>,
+  owners: ReadonlyMap<string, string>,
+  ownerKey?: SessionOwnerKey
+): SidebarProjectTree {
+  const ownedElsewhere = (session: SessionInfo): boolean => {
+    const owner = ownerOf(owners, session)
+
+    return Boolean(owner) && owner !== NO_PROJECT_ID
+  }
+
+  const belongs = (session: SessionInfo): boolean => !removed.has(session.id) && !ownedElsewhere(session)
+  const lane = project.repos[0]?.groups[0]
+  const prevLoaded = lane?.sessions.length ?? 0
+  let unloaded = Math.max(0, project.sessionCount - prevLoaded)
+  const pageTail =
+    project.pageTail !== undefined ? project.pageTail : project.hasMore ? computeProjectPageTail(project) : null
+
+  const homed = (session: SessionInfo): boolean =>
+    isDetachedSession(session) || ownerOf(owners, session) === NO_PROJECT_ID
+
+  const kept = (lane?.sessions ?? []).filter(belongs)
+  const arrivals = live.filter(session => {
+    if (!homed(session) || !belongs(session)) {
+      return false
+    }
+
+    if (
+      project.hasMore &&
+      pageTail &&
+      !session.is_active &&
+      isOlderThanPageTail(session, pageTail) &&
+      !kept.some(sameConversationAs(session, ownerKey))
+    ) {
+      return false
+    }
+
+    return true
+  })
+
+  if (!arrivals.length && kept.length === (lane?.sessions.length ?? 0)) {
+    return project
+  }
+
+  const knownSnapshotIds = new Set(project.sessionIds ?? [])
+
+  for (const session of arrivals) {
+    const existed = kept.some(sameConversationAs(session, ownerKey))
+
+    if (
+      !existed &&
+      unloaded > 0 &&
+      (knownSnapshotIds.has(session.id) ||
+        ownerOf(owners, session) === NO_PROJECT_ID ||
+        isOlderThanPageTail(session, pageTail))
+    ) {
+      unloaded -= 1
+    }
+  }
+
+  const sessions = arrivals.reduce((rows, session) => upsertSession(rows, session, ownerKey), kept)
+  const totalCount = sessions.length + unloaded
+  const nextLane = {
+    id: NO_PROJECT_ID,
+    label: project.label,
+    path: null,
+    ...(lane?.sessionCount !== undefined ? { sessionCount: totalCount } : {}),
+    sessions
+  }
+
+  return {
+    ...project,
+    ...(pageTail !== null ? { pageTail } : {}),
+    repos: [{ id: NO_PROJECT_ID, label: project.label, path: null, groups: [nextLane], sessionCount: totalCount }],
+    sessionCount: totalCount
+  }
+}
+
+/**
+ * Drop matching sessions from every lane (and the overview preview) of a
+ * project subtree, recounting as lanes shrink. Used to keep pinned sessions out
+ * of the project lists: a pin belongs to the Pinned section, not to both. The
+ * predicate — rather than an id set — lets the caller match a pin on its
+ * durable lineage-root id as well as the live one.
+ *
+ * Lanes SURVIVE being emptied. A worktree is structure (it exists on disk, you
+ * can still start work in it); pinning its last chat must not delete the branch
+ * from the tree — same reason the `git worktree list` enhancer injects lanes
+ * that never had a session. Only the rows move. Memo-stable: returns the same
+ * ref when nothing matched.
+ */
+export function excludeProjectSessions(
+  project: SidebarProjectTree,
+  isExcluded: (session: SessionInfo) => boolean
+): SidebarProjectTree {
+  let changed = false
+  const excludedLaneIds = new Set<string>()
+  const prevTotalLoaded = project.repos.reduce(
+    (sum, repo) => sum + repo.groups.reduce((n, group) => n + group.sessions.length, 0),
+    0
+  )
+
+  const repos = project.repos.map(repo => {
+    let repoChanged = false
+    const prevRepoLoaded = repo.groups.reduce((n, group) => n + group.sessions.length, 0)
+    const repoUnloaded = Math.max(0, repo.sessionCount - prevRepoLoaded)
+
+    const groups = repo.groups.map(group => {
+      const sessions = group.sessions.filter(session => {
+        if (isExcluded(session)) {
+          excludedLaneIds.add(session.id)
+          return false
+        }
+
+        return true
+      })
+
+      if (sessions.length === group.sessions.length) {
+        return group
+      }
+
+      repoChanged = true
+      const removedHere = group.sessions.length - sessions.length
+
+      return {
+        ...group,
+        ...(group.sessionCount !== undefined
+          ? { sessionCount: Math.max(sessions.length, group.sessionCount - removedHere) }
+          : {}),
+        sessions
+      }
+    })
+
+    if (!repoChanged) {
+      return repo
+    }
+
+    changed = true
+
+    return { ...repo, groups, sessionCount: groups.reduce((n, group) => n + group.sessions.length, 0) + repoUnloaded }
+  })
+
+  const previewSessions = project.previewSessions?.filter(session => !isExcluded(session))
+  const shelfSessions = project.shelfSessions?.filter(session => !isExcluded(session))
+  const excludedExtraIds = new Set<string>()
+
+  for (const session of project.shelfSessions ?? []) {
+    if (isExcluded(session) && !excludedLaneIds.has(session.id)) {
+      excludedExtraIds.add(session.id)
+    }
+  }
+
+  if (prevTotalLoaded === 0) {
+    for (const session of project.previewSessions ?? []) {
+      if (isExcluded(session) && !excludedLaneIds.has(session.id)) {
+        excludedExtraIds.add(session.id)
+      }
+    }
+  }
+
+  changed ||= previewSessions?.length !== project.previewSessions?.length
+  changed ||= shelfSessions?.length !== project.shelfSessions?.length
+
+  if (!changed) {
+    return project
+  }
+
+  const pageTail =
+    project.pageTail !== undefined ? project.pageTail : project.hasMore ? computeProjectPageTail(project) : undefined
+  const nextSessionCount =
+    prevTotalLoaded > 0
+      ? Math.max(0, repos.reduce((n, repo) => n + repo.sessionCount, 0) - excludedExtraIds.size)
+      : Math.max(0, project.sessionCount - excludedExtraIds.size)
+
+  return {
+    ...project,
+    ...(pageTail !== undefined ? { pageTail } : {}),
+    previewSessions,
+    repos,
+    sessionCount: nextSessionCount,
+    ...(project.shelfSessions !== undefined ? { shelfSessions } : {})
+  }
 }
 
 /** Project-level overlay: {@link overlayRepoLanes} across every repo subtree. */
 export function overlayLiveLanes(
   project: SidebarProjectTree,
   live: SessionInfo[],
-  removed: ReadonlySet<string> = NO_REMOVED
+  removed: ReadonlySet<string> = NO_REMOVED,
+  authoritativeOwners: ReadonlyMap<string, string> = NO_OWNERS,
+  ownerKey?: SessionOwnerKey
 ): SidebarProjectTree {
+  const shelfActive = (project.shelfSessions ?? []).filter(
+    session => session.is_active && !removed.has(session.id)
+  )
+  const combinedLive = shelfActive.length ? uniqueConversations([...live, ...shelfActive], ownerKey) : live
+
+  if (project.isNoProject) {
+    return overlayHomeLane(project, combinedLive, removed, authoritativeOwners, ownerKey)
+  }
+
   let changed = false
 
+  const projectLive = combinedLive.filter(session => {
+    const owner = ownerOf(authoritativeOwners, session)
+
+    return !owner || owner === project.id
+  })
+
+  const knownSnapshotIds = new Set(project.sessionIds ?? [])
+  const pageTail =
+    project.pageTail !== undefined ? project.pageTail : project.hasMore ? computeProjectPageTail(project) : null
   const repos = project.repos.map(repo => {
-    const next = overlayRepoLanes(repo, live, removed)
+    const next = overlayRepoLanes(repo, projectLive, removed, {
+      hasMore: project.hasMore,
+      knownSnapshotIds,
+      pageTail
+    })
 
     changed ||= next !== repo
 
@@ -529,25 +1209,62 @@ export function overlayLiveLanes(
     return project
   }
 
-  return { ...project, repos, sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0) }
+  return {
+    ...project,
+    ...(pageTail !== null ? { pageTail } : {}),
+    repos,
+    sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0)
+  }
 }
 
-/** Merge live sessions into per-project overview previews, keyed by project path. */
+/**
+ * Keep the project drill-in consistent with the overview while its separate
+ * full-tree request is stale or still loading. The live cache remains the
+ * freshest copy when both sources contain a row; overview previews only fill
+ * sessions that are missing from that cache.
+ */
+export function reconcileEnteredProjectSessions(
+  live: SessionInfo[],
+  previewSessions: SessionInfo[] | undefined,
+  ownerKey?: SessionOwnerKey
+): SessionInfo[] {
+  if (!previewSessions?.length) {
+    return live
+  }
+
+  const liveIds = new Set(live.flatMap(session => conversationIds(session, ownerKey)))
+
+  const missingPreviews = previewSessions.filter(
+    session => !conversationIds(session, ownerKey).some(id => liveIds.has(id))
+  )
+
+  return missingPreviews.length ? [...live, ...missingPreviews] : live
+}
+
+interface PreviewOverlayOptions {
+  ownerKey?: SessionOwnerKey
+  removed?: ReadonlySet<string>
+  /** The active sort key as an id order; recency when empty. */
+  rankIds?: string[]
+}
+
+/** Merge live sessions into per-project overview previews, keyed by project id. */
 export function overlayLivePreviews(
   projects: SidebarProjectTree[],
   live: SessionInfo[],
   explicitProjects: ProjectInfo[],
   limit: number,
-  removed: ReadonlySet<string> = new Set()
+  { ownerKey, removed = NO_REMOVED, rankIds }: PreviewOverlayOptions = {}
 ): Record<string, SessionInfo[]> {
   const byProject = new Map<string, SessionInfo[]>()
+  const authoritativeOwners = projectOwnerBySessionId(projects)
 
   for (const session of live) {
     if (removed.has(session.id)) {
       continue
     }
 
-    const projectId = liveSessionProjectId(session, explicitProjects)
+    const projectId = ownerOf(authoritativeOwners, session) ?? sessionBucketId(session, explicitProjects)
 
     if (!projectId) {
       continue
@@ -561,28 +1278,188 @@ export function overlayLivePreviews(
   const out: Record<string, SessionInfo[]> = {}
 
   for (const node of projects) {
-    if (!node.path) {
-      continue
-    }
-
     const liveRows = byProject.get(node.id) ?? []
     const base = (node.previewSessions ?? []).filter(session => !removed.has(session.id))
+    const runningShelf = (node.shelfSessions ?? []).filter(session => session.is_active && !removed.has(session.id))
 
-    if (!liveRows.length && !base.length) {
+    if (!liveRows.length && !base.length && !runningShelf.length) {
       continue
     }
 
-    // Live rows take precedence (fresher title/activity/working state).
-    const map = new Map<string, SessionInfo>()
+    // Live rows take precedence (fresher title/activity/working state), and a
+    // compressed chat's live tip stands in for the snapshot's older segment.
+    const pool = uniqueConversations([...liveRows, ...runningShelf, ...base], ownerKey).sort(
+      (a, b) => sessionRecency(b) - sessionRecency(a)
+    )
 
-    for (const session of [...liveRows, ...base]) {
-      if (!map.has(session.id)) {
-        map.set(session.id, session)
-      }
-    }
-
-    out[node.path] = [...map.values()].sort((a, b) => sessionRecency(b) - sessionRecency(a)).slice(0, limit)
+    out[node.id] = rankSessions(pool, rankIds).slice(0, limit)
   }
 
   return out
+}
+
+function mergeSessionListsUnique(primary: SessionInfo[], secondary: SessionInfo[]): SessionInfo[] {
+  const seen = new Set<string>()
+  const merged: SessionInfo[] = []
+
+  for (const row of [...primary, ...secondary]) {
+    if (!seen.has(row.id)) {
+      seen.add(row.id)
+      merged.push(row)
+    }
+  }
+
+  return merged.sort((a, b) => sessionRecency(b) - sessionRecency(a))
+}
+
+function mergeProjectRepos(
+  primaryRepos: SidebarWorkspaceTree[],
+  secondaryRepos: SidebarWorkspaceTree[]
+): SidebarWorkspaceTree[] {
+  const byId = new Map<string, SidebarWorkspaceTree>()
+  const order: string[] = []
+  const claimedIds = new Set<string>()
+
+  for (const repo of primaryRepos) {
+    const groups = repo.groups.map(group => {
+      const unique: SessionInfo[] = []
+
+      for (const session of group.sessions) {
+        if (!session.id || !claimedIds.has(session.id)) {
+          if (session.id) {
+            claimedIds.add(session.id)
+          }
+
+          unique.push(session)
+        }
+      }
+
+      return { ...group, sessions: unique }
+    })
+
+    byId.set(repo.id, { ...repo, groups })
+    order.push(repo.id)
+  }
+
+  for (const repo of secondaryRepos) {
+    const filteredGroups = repo.groups.map(group => {
+      const sessions: SessionInfo[] = []
+
+      for (const session of group.sessions) {
+        if (!session.id || !claimedIds.has(session.id)) {
+          if (session.id) {
+            claimedIds.add(session.id)
+          }
+
+          sessions.push(session)
+        }
+      }
+
+      return { ...group, sessions }
+    })
+
+    const existing = byId.get(repo.id)
+
+    if (!existing) {
+      byId.set(repo.id, { ...repo, groups: filteredGroups })
+      order.push(repo.id)
+      continue
+    }
+
+    const groupMap = new Map(existing.groups.map(group => [group.id, group]))
+
+    for (const group of filteredGroups) {
+      const target = groupMap.get(group.id)
+
+      if (!target) {
+        if (group.sessions.length > 0) {
+          existing.groups.push(group)
+          groupMap.set(group.id, group)
+        }
+      } else {
+        target.sessions = mergeSessionListsUnique(target.sessions, group.sessions)
+        if (target.sessionCount === undefined && group.sessionCount !== undefined) {
+          target.sessionCount = group.sessionCount
+        }
+      }
+    }
+  }
+
+  return order.map(id => byId.get(id)!).filter(Boolean)
+}
+
+/** Append a cursor-fetched older page onto an already-loaded paged project tree without duplicates. */
+export function mergePagedProjectTreePage(
+  existing: SidebarProjectTree,
+  nextPage: SidebarProjectTree
+): SidebarProjectTree {
+  const repos = mergeProjectRepos(existing.repos, nextPage.repos)
+  const sessionIds = Array.from(new Set([...(existing.sessionIds ?? []), ...(nextPage.sessionIds ?? [])]))
+  const hasMore = nextPage.hasMore ?? false
+
+  return {
+    ...existing,
+    hasMore,
+    lastActive: Math.max(existing.lastActive ?? 0, nextPage.lastActive ?? 0),
+    nextCursor: nextPage.nextCursor ?? null,
+    pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
+    repos,
+    sessionCount: Math.max(existing.sessionCount, nextPage.sessionCount),
+    sessionIds,
+    totalCostUsd: nextPage.totalCostUsd ?? existing.totalCostUsd,
+    totalTokens: nextPage.totalTokens ?? existing.totalTokens
+  }
+}
+
+function repoSessionIds(repos: readonly SidebarWorkspaceTree[]): Set<string> {
+  const ids = new Set<string>()
+
+  for (const repo of repos) {
+    for (const group of repo.groups) {
+      for (const session of group.sessions) {
+        if (session.id) {
+          ids.add(session.id)
+        }
+      }
+    }
+  }
+
+  return ids
+}
+
+/** Prepend a fresh page-1 snapshot onto a project tree that already loaded older pages, keeping the
+ *  loaded tail and tail cursor intact so a new chat arrival never collapses the user's scroll depth.
+ *  Resets cleanly to `freshHead` when the project shrank (possible external deletion on an older page)
+ *  or when `freshHead` has zero overlap with previously loaded rows while `freshHead.hasMore` is true
+ *  (a >=page-size burst where preserving the old tail cursor would permanently skip the gap). */
+export function mergePagedProjectHead(
+  existing: SidebarProjectTree,
+  freshHead: SidebarProjectTree
+): SidebarProjectTree {
+  const freshIds = repoSessionIds(freshHead.repos)
+  const existingIds = repoSessionIds(existing.repos)
+  const hadLoadedTail = existingIds.size > freshIds.size
+  const overlapsExisting = Array.from(freshIds).some(id => existingIds.has(id))
+  const contiguous = !freshHead.hasMore || overlapsExisting
+  const unexpectedShrink = freshHead.sessionCount < existing.sessionCount
+
+  if (!hadLoadedTail || !contiguous || unexpectedShrink) {
+    return freshHead
+  }
+
+  const repos = mergeProjectRepos(freshHead.repos, existing.repos)
+  const mergedLoadedCount = repoSessionIds(repos).size
+  const keptOlderTail = mergedLoadedCount > freshIds.size
+  const sessionIds = Array.from(new Set([...(freshHead.sessionIds ?? []), ...(existing.sessionIds ?? [])]))
+
+  const hasMore = keptOlderTail ? (existing.hasMore ?? false) : freshHead.hasMore
+
+  return {
+    ...freshHead,
+    hasMore,
+    nextCursor: keptOlderTail ? (existing.nextCursor ?? null) : (freshHead.nextCursor ?? null),
+    pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
+    repos,
+    sessionIds
+  }
 }

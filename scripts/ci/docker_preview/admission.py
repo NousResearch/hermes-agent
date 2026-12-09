@@ -1,25 +1,239 @@
-"""One active preview per pull request (stub: signatures only, no behaviour yet)."""
+"""One active preview per pull request: may this admitted ``/preview`` run proceed?
+
+The ``admit`` job runs right after ``auth`` in a job-level concurrency group per PR, so the
+decisions of one PR are made one at a time. Its own conclusion is the admission marker other runs
+look for: ``success`` only for "proceed"; "busy" and "unavailable" exit 1.
+
+A run B is the active admitted run of PR N, seen from this run S, when all of: (a) B is not S;
+(b) B is unfinished; (c) B's event is ``issue_comment`` — runs of PR-modified copies of the
+workflow (other events) can carry any title and job names, ``issue_comment`` always runs the
+default-branch file; (d) B's title is ``RUN_NAME_FORMAT`` for N; (e) B is on attempt 1; (f) B's
+attempt-1 jobs hold exactly one ``ADMIT_JOB_FORMAT`` job for N, completed with ``success``;
+(g) a re-read of B immediately before deciding still shows (b) and (e).
+
+Before trusting the list, the check requires it to show S itself, titled for N on attempt 1 with
+its own admit job in progress (a self-check on every request). Anything it cannot establish —
+an HTTP error, a malformed answer, a bound exceeded, the deadline passed — is "unavailable",
+never "proceed". Only ``GET`` requests are made, through the injected ``Fetch``.
+"""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any, Literal
 
+from scripts.ci.docker_preview.comments import (
+    REPOSITORY,
+    RERUN_MESSAGE,
+    append_to,
+    parse_id,
+    parse_pr,
+    refuse,
+    run_url,
+)
 from scripts.ci.docker_preview.github import Fetch
 
-RUN_NAME_FORMAT = ""
-ADMIT_JOB_FORMAT = ""
+RUN_NAME_FORMAT = "Docker preview PR #{pr}"
+ADMIT_JOB_FORMAT = "Admit PR #{pr}"
+WORKFLOW_FILE = "docker-preview.yml"
+# Every unfinished status the run list can be filtered by, in the order they are read.
+UNFINISHED = ("in_progress", "queued", "waiting", "pending", "requested")
+PER_PAGE = 100
+MAX_PAGES = 3
+MAX_LISTED = 300  # unfinished runs per status
+MAX_CANDIDATES = 100
+MAX_JOBS = 100
+DEADLINE_SECONDS = 120.0
+
+_API = f"/repos/{REPOSITORY}/actions"
+_LIST = f"{_API}/workflows/{WORKFLOW_FILE}/runs?event=issue_comment&status={{status}}&per_page={PER_PAGE}&page={{page}}"
+_JOBS = f"{_API}/runs/{{run_id}}/attempts/1/jobs?per_page={MAX_JOBS}"
+_RUN = f"{_API}/runs/{{run_id}}"
 
 
 @dataclass(frozen=True)
 class Decision:
-    kind: str
+    kind: Literal["proceed", "busy", "unavailable"]
     active_run_id: int | None = None
     detail: str = ""
 
 
-def decide(*, pr: int, run_id: int, fetch: Fetch, clock: Callable[[], float]) -> Decision:
+class _Unavailable(Exception):
+    """The check could not be made; the message is for maintainers (never a PR comment)."""
+
+
+@dataclass(frozen=True)
+class _Run:
+    id: int
+    status: str
+    event: str
+    display_title: str
+    run_attempt: int
+
+
+@dataclass(frozen=True)
+class _Job:
+    name: str
+    status: str
+    conclusion: Any
+
+
+class _Api:
+    """GETs under one deadline for the whole check; anything but HTTP 200 is unavailable."""
+
+    def __init__(self, fetch: Fetch, clock: Callable[[], float]):
+        self._fetch = fetch
+        self._clock = clock
+        self._deadline = clock() + DEADLINE_SECONDS
+
+    def get(self, path: str) -> Any:
+        if self._clock() > self._deadline:
+            raise _Unavailable(f"deadline of {DEADLINE_SECONDS:.0f} s passed before GET {path}")
+        status, data = self._fetch("GET", path, None)
+        if status != 200:
+            raise _Unavailable(f"GET {path}: HTTP {status}")
+        return data
+
+
+def _count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _positive(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _run(item: Any, where: str) -> _Run:
+    if not isinstance(item, dict):
+        raise _Unavailable(f"{where}: a run is not an object")
+    if not _positive(item.get("id")) or not _positive(item.get("run_attempt")):
+        raise _Unavailable(f"{where}: a run has no valid id or run_attempt")
+    if not all(isinstance(item.get(key), str) for key in ("status", "event", "display_title")):
+        raise _Unavailable(f"{where}: a run has no valid status, event or display_title")
+    return _Run(item["id"], item["status"], item["event"], item["display_title"], item["run_attempt"])
+
+
+def _unfinished_runs(api: _Api) -> dict[int, _Run]:
+    """Every unfinished ``issue_comment`` run of this workflow, by id; the first listing wins."""
+    runs: dict[int, _Run] = {}
+    for status in UNFINISHED:
+        for page in range(1, MAX_PAGES + 1):
+            path = _LIST.format(status=status, page=page)
+            data = api.get(path)
+            if not isinstance(data, dict) or not _count(data.get("total_count")) \
+                    or not isinstance(data.get("workflow_runs"), list):
+                raise _Unavailable(f"GET {path}: not a run list")
+            if data["total_count"] > MAX_LISTED:
+                raise _Unavailable(f"more than {MAX_LISTED} runs are {status}")
+            batch = [_run(item, path) for item in data["workflow_runs"]]
+            for run in batch:
+                runs.setdefault(run.id, run)
+            if len(batch) < PER_PAGE:
+                break
+    return runs
+
+
+def _admit_job(api: _Api, run_id: int, pr: int) -> _Job | None:
+    """The one admit job of PR ``pr`` among run ``run_id``'s attempt-1 jobs, or None."""
+    path = _JOBS.format(run_id=run_id)
+    data = api.get(path)
+    if not isinstance(data, dict) or not _count(data.get("total_count")) or not isinstance(data.get("jobs"), list):
+        raise _Unavailable(f"GET {path}: not a job list")
+    if data["total_count"] > MAX_JOBS:
+        raise _Unavailable(f"run {run_id} has more than {MAX_JOBS} jobs")
+    jobs = []
+    for item in data["jobs"]:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("status"), str):
+            raise _Unavailable(f"GET {path}: a job has no valid name or status")
+        jobs.append(_Job(item["name"], item["status"], item.get("conclusion")))
+    name = ADMIT_JOB_FORMAT.format(pr=pr)
+    admits = [job for job in jobs if job.name == name]
+    if len(admits) > 1:
+        raise _Unavailable(f"run {run_id} has {len(admits)} admit jobs")
+    return admits[0] if admits else None
+
+
+def _self_check(api: _Api, own: _Run | None, pr: int) -> None:
+    """The list must show this run as GitHub should: proof it is current and that the run
+    title and job names arrive evaluated. Otherwise nothing it says can be trusted."""
+    if own is None:
+        raise _Unavailable("self-check: the run list does not show this run")
+    if own.display_title != RUN_NAME_FORMAT.format(pr=pr) or own.run_attempt != 1:
+        raise _Unavailable("self-check: this run is listed with another title or attempt")
+    job = _admit_job(api, own.id, pr)
+    if job is None or job.status != "in_progress":
+        raise _Unavailable("self-check: this run's admit job is not listed as in progress")
+
+
+def _candidate(run: _Run, pr: int, run_id: int) -> bool:
+    return (run.id != run_id  # (a)
+            and run.status in UNFINISHED  # (b)
+            and run.event == "issue_comment"  # (c)
+            and run.display_title == RUN_NAME_FORMAT.format(pr=pr)  # (d)
+            and run.run_attempt == 1)  # (e)
+
+
+def _admitted(api: _Api, run_id: int, pr: int) -> bool:
+    job = _admit_job(api, run_id, pr)  # (f)
+    if job is None or job.status != "completed":
+        return False
+    if not isinstance(job.conclusion, str):
+        raise _Unavailable(f"run {run_id}: its admit job completed without a conclusion")
+    return job.conclusion == "success"
+
+
+def _still_active(api: _Api, run_id: int) -> bool:
+    path = _RUN.format(run_id=run_id)
+    latest = _run(api.get(path), path)  # (g)
+    return latest.status in UNFINISHED and latest.run_attempt == 1
+
+
+def _decide(api: _Api, pr: int, run_id: int) -> Decision:
+    runs = _unfinished_runs(api)
+    _self_check(api, runs.get(run_id), pr)
+    candidates = sorted((run for run in runs.values() if _candidate(run, pr, run_id)), key=lambda run: run.id)
+    if len(candidates) > MAX_CANDIDATES:
+        raise _Unavailable(f"more than {MAX_CANDIDATES} unfinished runs of this PR")
+    for run in candidates:
+        if _admitted(api, run.id, pr) and _still_active(api, run.id):
+            return Decision("busy", run.id, f"run {run.id} is the active preview of PR #{pr}")
     return Decision("proceed")
 
 
+def decide(*, pr: int, run_id: int, fetch: Fetch, clock: Callable[[], float]) -> Decision:
+    try:
+        return _decide(_Api(fetch, clock), pr, run_id)
+    except _Unavailable as error:
+        return Decision("unavailable", None, str(error))
+    except Exception as error:  # a transport failure or anything unforeseen: never proceed on doubt
+        return Decision("unavailable", None, f"the check failed: {type(error).__name__}")
+
+
 def main(env: Mapping[str, str], fetch: Fetch, clock: Callable[[], float]) -> int:
-    return 0
+    """The ``admit`` step: outputs ``decision`` (and ``active-run-id`` when busy); exit 0 only
+    for "proceed"."""
+    title = "Preview admission refused"
+    if env.get("GITHUB_RUN_ATTEMPT") != "1":
+        return refuse(RERUN_MESSAGE, title)
+    if env.get("GITHUB_REPOSITORY") != REPOSITORY:
+        return refuse(f"GITHUB_REPOSITORY is not {REPOSITORY}", title)
+    pr = parse_pr(env.get("PR"))
+    run_id = parse_id(env.get("GITHUB_RUN_ID"))
+    if pr is None or run_id is None:
+        return refuse("PR or GITHUB_RUN_ID is not valid", title)
+    if not env.get("GH_TOKEN"):
+        return refuse("GH_TOKEN is empty", title)
+    decision = decide(pr=pr, run_id=run_id, fetch=fetch, clock=clock)
+    if decision.kind == "proceed":
+        append_to(env, "GITHUB_OUTPUT", "decision=proceed\n")
+        return 0
+    if decision.kind == "busy":
+        append_to(env, "GITHUB_OUTPUT", f"decision=busy\nactive-run-id={decision.active_run_id}\n")
+        print(f"::notice title=Preview ignored::another preview run for PR #{pr} is in progress: "
+              f"{run_url(int(decision.active_run_id or 0))}")
+        return 1
+    append_to(env, "GITHUB_OUTPUT", "decision=unavailable\n")
+    line = f"::error title=Preview not started::{decision.detail}"
+    print(line)
+    append_to(env, "GITHUB_STEP_SUMMARY", line + "\n")
+    return 1

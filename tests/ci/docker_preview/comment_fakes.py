@@ -53,7 +53,7 @@ class Canned:
 
     @property
     def paths(self) -> list[str]:
-        return [path for _, path in self.calls]
+        return [call[1] for call in self.calls]
 
 
 def env_files(tmp_path: Path) -> dict:
@@ -92,8 +92,8 @@ def base_env(tmp_path: Path, **overrides) -> dict:
 # ── admission ────────────────────────────────────────────────────────────────
 
 
-def run(run_id: int, *, status: str = "in_progress", event: str = "issue_comment", title: str | None = None,
-        attempt=1, **overrides) -> dict:
+def run(run_id, *, status="in_progress", event="issue_comment", title: str | None = None, attempt=1,
+        **overrides) -> dict:
     """A workflow run object as the run list and ``GET /actions/runs/{id}`` return it."""
     data = {"id": run_id, "name": "Docker preview image", "status": status, "conclusion": None, "event": event,
             "display_title": f"Docker preview PR #{PR}" if title is None else title, "run_attempt": attempt}

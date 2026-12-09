@@ -23,7 +23,6 @@ from hermes_cli.dotenv_parser import (
     load_dotenv_dict,
     parse_dotenv_bindings_text,
     parse_dotenv_file as _parse_dotenv_file,
-    parse_dotenv_text,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
 from hermes_constants import hermes_home_key, is_launch_only_env_key

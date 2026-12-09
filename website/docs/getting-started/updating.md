@@ -148,28 +148,71 @@ time. The sizes below are approximate and change between releases:
   image. Either is followed by the new build's payload copy under `$XDG_DATA_HOME/hermes/bundles/`
   on its first FUSE-mounted launch.
 
-Stable and canary desktop bundles are separate applications. Installing canary
-does not replace stable, including on Windows with MSIX. Each application keeps
-its own desktop state and updates within the channel baked into its build;
-changing channels means installing the other application, not changing a setting.
-The canary icon has a yellow background (dark yellow in dark mode), and its CLI
-command is `hermes-canary`.
+#### One-off commit bundles
 
-One-off commit bundles are separate from both release channels and from other
-commit bundles. Their red icons show the short build SHA, also used in the
-`hermes-<short-sha>` CLI command. They do not check for or install updates,
-including through `hermes update` or `hermes update --check`. They explain:
+One-off commit bundles are separate from both release channels (`Hermes Agent`
+and `Hermes Agent Canary`) and from other commit bundles, though they share the
+same Hermes home (`~/.hermes/`, or `%LOCALAPPDATA%\hermes\` on Windows — back up
+shared data before testing one). Their red icons show the short build SHA, also
+used in the `hermes-<short-sha>` CLI command. They do not check for or install
+updates, including through `hermes update` or `hermes update --check`. They
+explain:
 
 > This build doesn't get updates. Ask the developer who gave it to you for a new build.
 
-Separate applications still share Hermes agents, configuration, and sessions
-under the same Hermes home. Running different builds against one agent is not
-schema isolation: newer builds can change stored data that an older build cannot
-read. Back up shared data before testing. The desktop and standalone CLI warn
-when another live installation uses the same agent; this is advisory, not a
-lock. Desktop post-update notices are scoped to the application, so launching
-canary cannot consume stable's pending notice. The `hermes://` URL scheme remains
-shared; the application that most recently registered it handles links.
+### Canary (nightly builds) {#canary-nightly-builds}
+
+**Canary** is the side-by-side nightly preview channel for bundled Desktop
+installs (`Hermes Agent Canary`, yellow icon — dark yellow in dark mode — and
+the `hermes-canary` CLI). It has a separate OS application identity from Stable
+(`Hermes Agent`), so installing Canary never replaces Stable (including on
+Windows with MSIX) and does not switch Stable's update feed. Each application
+keeps its own desktop state and updates within the channel baked into its
+build; changing channels means installing the other application, not changing a
+setting.
+
+Download Canary builds from the
+[Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html)
+(or install directly on Windows with
+[`canary.appinstaller`](https://hermes-assets.nousresearch.com/releases/win32/canary/canary.appinstaller)):
+
+- **macOS (Apple Silicon `arm64`, macOS 13 Ventura or later):** download the
+  Canary DMG from the
+  [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html)
+  and copy `Hermes Agent Canary.app` to Applications. In-app updates follow
+  `canary-mac.yml`.
+- **Windows (Windows 11 22H2 / `10.0.22621.0` or later, x64 or ARM64):**
+  install via
+  [`canary.appinstaller`](https://hermes-assets.nousresearch.com/releases/win32/canary/canary.appinstaller)
+  (universal x64/ARM64 Windows App Installer with automatic updates), or
+  download the per-architecture `.msixbundle` from the
+  [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html)
+  if you need a resumable browser download on a slow or unstable connection.
+  **Microsoft Store users:** Microsoft Store manages updates for Stable
+  exclusively; Canary is a separate out-of-Store download that runs alongside
+  your Store Stable install.
+- **Linux (AppImage, `x86_64` or `arm64`):** choose your AppImage from the
+  [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html)
+  **when it is listed** (diagnostic Linux builds publish only when both
+  architectures pass smoke). In-app updates follow `canary-linux{,-arm64}.yml`.
+
+Canary publishes nightly preview builds when a cut passes publication — not
+every commit, and individual nights can be skipped if a build fails.
+
+:::caution Shared user data — back up `~/.hermes/` before trying Canary
+Stable and Canary are separate apps, **not** isolated data directories. Both
+share `~/.hermes/` (`%LOCALAPPDATA%\hermes\` on Windows, or `HERMES_HOME` when
+set), including your agents, configuration, and sessions. Newer Canary builds
+can migrate stored state in ways older Stable builds cannot read: **reopening
+Stable restores the older app, not older data**. Back up `~/.hermes/` (for
+example with `hermes backup`) before trying Canary.
+:::
+
+The desktop app and standalone CLI warn when another live installation uses the
+same agent; this is advisory, not a lock. Desktop post-update notices are
+scoped to the application, so launching Canary cannot consume Stable's pending
+notice. The `hermes://` URL scheme remains shared; the application that most
+recently registered it handles links.
 
 :::tip
 `hermes update` automatically detects new configuration options and prompts you to add them. If you skipped that prompt, you can manually run `hermes config check` to see missing options, then `hermes config migrate` to interactively add them.

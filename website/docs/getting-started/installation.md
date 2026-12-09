@@ -21,12 +21,14 @@ platform-gated features are supported), see **[Platform Support](./platform-supp
 ## Quick Install
 ### Desktop packages on macOS, Windows, and Linux
 
-Download the macOS or Windows package from the
-[Hermes website](https://hermesagent.com/). Linux AppImages are
-built on canary and opt-in `--with linux` stable releases, but no download page
-lists them yet. Until one does, install Hermes on Linux with
-[`install.sh`](#linux--macos--wsl2), or build an AppImage yourself with
-`scripts/build-bundle.sh` (see the
+Download the stable macOS or Windows package from the
+[Hermes website](https://hermesagent.com/). Linux AppImages are built on
+diagnostic Canary runs (listed on the
+[Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html)
+when both architectures pass smoke) and on opt-in `--with linux` stable
+releases; unless a stable AppImage is listed for your release, install stable
+Hermes on Linux with [`install.sh`](#linux--macos--wsl2), or build an AppImage
+yourself with `scripts/build-bundle.sh` (see the
 [desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md)).
 A local build is a one-off commit build: its CLI command is
 `hermes-<short-sha>`, and it does not update itself.
@@ -50,8 +52,8 @@ A local build is a one-off commit build: its CLI command is
   (`~/.local/share/hermes/bundles/` when `XDG_DATA_HOME` is unset), so CLI
   symlinks (`~/.local/bin/`) and the background gateway remain usable after the
   AppImage exits. An extracted AppImage makes no copy and runs the payload in
-  place (see the note below). A daily canary updates the Linux in-app updater
-  feeds only when both AppImages pass its install smoke. A stable release cut
+  place (see the note below). Canary builds update the Linux in-app updater
+  feeds only when both AppImages pass their install smoke. A stable release cut
   with `--with linux` moves them only after it publishes, and only when the
   stable sequencer's reconcile finds the receipt recording that both passed;
   otherwise the stable feeds stay where they were.
@@ -61,6 +63,14 @@ interfaces. First launch does not build that base runtime. Provider access and
 optional integrations can still require network access. See
 [Bundled desktop updates](./updating.md#bundled-desktop-updates) for package
 sizes and expected download versus local install/swap times.
+
+**Canary (nightly preview builds):** Want early preview builds alongside your
+stable install? Download `Hermes Agent Canary` (`hermes-canary`) from the
+[Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html).
+Canary installs side-by-side as a separate application without replacing Stable,
+though both share `~/.hermes/` (`%LOCALAPPDATA%\hermes\` on Windows) — see
+[Canary (nightly builds)](./updating.md#canary-nightly-builds) for per-platform
+install links, update feeds, and backup guidance before trying it.
 
 A `Hermes-Setup` bootstrap installer is different: it downloads a source
 installation and builds the desktop app. See [Hermes Desktop](../user-guide/desktop.md).

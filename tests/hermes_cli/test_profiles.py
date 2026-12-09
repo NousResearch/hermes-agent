@@ -1,4 +1,3 @@
-successfully downloaded text file (SHA: 91f39d55205fc9d28335ffe24bd2576dd1e0a472)
 """Comprehensive tests for hermes_cli.profiles module.
 
 Tests cover: validation, directory resolution, CRUD operations, active profile

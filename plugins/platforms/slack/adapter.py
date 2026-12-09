@@ -2840,6 +2840,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """User IDs whose Web-API posts count as human (``extra.api_human_users`` /
         ``SLACK_API_HUMAN_USERS``): ``xoxp-`` posts carry ``app_id`` and no ``client_msg_id`` so
         look like bots. Users only — an app-id allowlist would admit the app's own posts.
+        ``"*"`` admits any person; bot-user posts still fall to the ``users.info`` probe.
 
         A message posted with a *user* token (``xoxp-``) is authored by a real person, but Slack still
         stamps it with the posting ``app_id`` and it carries no ``client_msg_id`` — exactly the #35777
@@ -2866,11 +2867,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return True
         # App-originated events may lack bot_id/subtype but carry app_id and no client_msg_id
         # (humans have one) → bot-authored unless the user is in _slack_api_human_users
-        # (classic bot posts have no ``user`` so never match).
+        # (or it holds "*", any real ``user``). Classic bot posts have no ``user`` so never match;
+        # bot users without markers are still caught by _drop_bot_sender's users.info probe.
         # Real human-authored messages normally carry client_msg_id, so treat the combination as
         # app/bot-authored (#35777).
         if event.get("app_id") and not event.get("client_msg_id"):
-            return event.get("user") not in self._slack_api_human_users()
+            user = event.get("user")
+            allow = self._slack_api_human_users()
+            return not (user and ("*" in allow or user in allow))
         return False
 
     def _resolve_thread_ts(

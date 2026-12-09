@@ -10,7 +10,6 @@ runs the Linux owner check on the connection.
 from __future__ import annotations
 
 import os
-import pty
 import re
 import subprocess
 import sys
@@ -20,7 +19,7 @@ import pytest
 
 from . import _helpers as H
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX pty and peer check")
+pytestmark = pytest.mark.platforms("linux")
 
 _INSTRUCTION = "Run `hermes dashboard` in a terminal"
 
@@ -44,6 +43,8 @@ def _second_dashboard(dash: H.Dashboard, *, terminal: bool) -> str:
                               capture_output=True, text=True, timeout=120, check=False)
         assert done.returncode == 0, done.stdout + done.stderr
         return done.stdout
+    import pty  # POSIX-only (termios): imported where the Linux-only suite needs it
+
     leader, follower = pty.openpty()
     try:
         proc = subprocess.Popen(argv, cwd=str(dash.sb.home), env=env, stdin=subprocess.DEVNULL,

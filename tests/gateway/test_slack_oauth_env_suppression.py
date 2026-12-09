@@ -128,7 +128,7 @@ async def _run_connect(
         patch.object(_slack_mod, "_resolve_slack_proxy_url", return_value=None),
         patch.object(_slack_mod, "get_secret", return_value="xapp-fake"),
         patch("hermes_constants.get_hermes_home", return_value=tmp_path),
-        patch("hermes_cli.commands.slack_native_slashes", return_value=[]),
+        patch("hermes_cli.commands_platforms.slack_native_slashes", return_value=[]),
         patch("hermes_cli.plugins.get_plugin_manager", return_value=plugin_manager),
         patch.object(adapter, "_acquire_platform_lock", return_value=True),
         patch.object(adapter, "_stop_socket_mode_handler", new=AsyncMock()),

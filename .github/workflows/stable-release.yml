@@ -462,7 +462,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.transitions-win32.outputs.windows) }}
-    uses: ./.github/workflows/install-e2e-windows-run.yml
+    uses: ./.github/workflows/install-e2e-windows-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
       install-method: packaged-app
@@ -481,7 +481,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.transitions-darwin-arm64.outputs.macos) }}
-    uses: ./.github/workflows/install-e2e-macos-run.yml
+    uses: ./.github/workflows/install-e2e-macos-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
       install-method: packaged-app

@@ -12,7 +12,7 @@ import hermes_yaml
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "install-e2e-macos-run.yml"
+WORKFLOW = ROOT / ".github" / "workflows" / "install-e2e-macos-bundled.yml"
 
 
 def _bundled_job() -> dict:

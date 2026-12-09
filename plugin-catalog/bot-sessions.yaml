@@ -1,0 +1,38 @@
+name: bot-sessions
+title: Bot Sessions
+repo: https://github.com/xwm111/hermes-bot-sessions
+sha: 49fdb105b10e2c2b7e152862c317e505cf24bfcb
+description: >-
+  Per-bot session pane for Hermes Desktop. Docks under the conversation and lists
+  every session of the focused bot — canonical Bot Chat pinned first, cron rounds,
+  side chats, DM deliveries, and archived/reset generations — with per-row context
+  waterline badges (≈tokens · % of the 524,288-token window) and a one-click
+  export+archive action that saves an overflowed Bot Chat to Markdown and retires
+  it so the next click mints a fresh canonical chat. Click any row to open it in a
+  tab. Disclosure: the plugin itself stays inside the Desktop SDK (session.list via
+  requestProfile, openSession, notify, and its own data folder through ctx.files);
+  optional companion scripts (scripts/, meant to run from the user's own cron as
+  --no-agent watchdogs) read profile state.db files read-only except one
+  rowcount-verified archive UPDATE, and shell out to the local hermes CLI
+  (sessions export / sessions archive). No external services, credentials,
+  telemetry, core overrides, or self-updater.
+maintainer: xwm111
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "1.0.0"
+docs_url: https://github.com/xwm111/hermes-bot-sessions#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/xwm111/hermes-bot-sessions/49fdb105b10e2c2b7e152862c317e505cf24bfcb/docs/bot-sessions-pane.png
+known_issues:
+  - Requires Hermes Desktop with Bot Mode; the pane is app-level.
+  - Waterline figures are estimates (content chars ÷ 2.1 calibration), not provider-side counts; compressed history still counts toward the transcript total.
+  - Inventory/waterline/job files refresh on the companion scripts' schedule (minutes), not instantly; without the companion scripts the 📦 action queues jobs nobody consumes.
+  - Export/archive assume the local multiplexed gateway serves all profiles.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

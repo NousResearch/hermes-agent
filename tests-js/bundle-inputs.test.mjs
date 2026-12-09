@@ -344,3 +344,229 @@ test('falls back to sequential GET when high-offset range requests fail and abor
   expect(await readdir(outFail)).toEqual([])
 })
 
+test('falls back immediately to sequential GET on cold Cloudflare cache fill without high-offset ranges', async () => {
+  const payloadOld = Buffer.alloc(30_000, 0x33)
+  const payloadNew = Buffer.alloc(30_000, 0x44)
+  const highRanges = []
+  let fullGets = 0
+  const server = createServer((req, res) => {
+    if (req.url === '/manifest.json') {
+      res.end(JSON.stringify(manifest))
+      return
+    }
+    const payload = req.url === '/miss.msixbundle' ? payloadOld : payloadNew
+    const range = req.headers.range
+    if (range) {
+      if (!range.startsWith('bytes=0-')) highRanges.push(`${req.url}:${range}`)
+      const end = 8191
+      const headers = {
+        'content-range': `bytes 0-${end}/${payload.length}`,
+        'content-length': String(end + 1),
+      }
+      if (req.url === '/miss.msixbundle') {
+        headers['cf-cache-status'] = 'MISS'
+      } else {
+        headers['cf-cache-status'] = 'HIT'
+        headers.age = '0'
+      }
+      res.writeHead(206, headers)
+      res.end(payload.subarray(0, end + 1))
+      return
+    }
+    fullGets += 1
+    res.writeHead(200, { 'content-length': String(payload.length) })
+    res.end(payload)
+  })
+  const manifest = fixture('windows')
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  cleanup.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-cdn-fill-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const base = `http://127.0.0.1:${server.address().port}`
+  manifest.old.artifact = { url: `${base}/miss.msixbundle`, sha256: createHash('sha256').update(payloadOld).digest('hex') }
+  manifest.new.artifact = { url: `${base}/age0.msixbundle`, sha256: createHash('sha256').update(payloadNew).digest('hex') }
+
+  const filename = await stageBundleInputs({
+    manifestUrl: `${base}/manifest.json`,
+    platform: 'windows',
+    arch: 'x64',
+    out: path.join(directory, 'out'),
+    chunkBytes: 8192,
+    concurrency: 2,
+  })
+  const staged = JSON.parse(await readFile(filename, 'utf8'))
+  expect((await readFile(staged.old.artifact.path)).equals(payloadOld)).toBe(true)
+  expect((await readFile(staged.new.artifact.path)).equals(payloadNew)).toBe(true)
+  expect(highRanges).toEqual([])
+  expect(fullGets).toBe(2)
+})
+
+test('switches to sequential GET when every range probe fails with 503 or malformed 206', async () => {
+  const payloadOld = Buffer.alloc(30_000, 0x71)
+  const payloadNew = Buffer.alloc(30_000, 0x72)
+  let fullGets = 0
+  const server = createServer((req, res) => {
+    if (req.url === '/manifest.json') {
+      res.end(JSON.stringify(manifest))
+      return
+    }
+    const payload = req.url === '/probe-503.msixbundle' ? payloadOld : payloadNew
+    if (req.headers.range) {
+      if (req.url === '/probe-503.msixbundle') {
+        res.writeHead(503)
+        res.end('no range')
+        return
+      }
+      // Malformed 206 with missing Content-Range must be discarded and recovered via plain GET.
+      res.writeHead(206, { 'content-length': '8192' })
+      res.end(payload.subarray(0, 8192))
+      return
+    }
+    fullGets += 1
+    res.writeHead(200, { 'content-length': String(payload.length) })
+    res.end(payload)
+  })
+  const manifest = fixture('windows')
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  cleanup.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-probe-fallback-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const base = `http://127.0.0.1:${server.address().port}`
+  manifest.old.artifact = { url: `${base}/probe-503.msixbundle`, sha256: createHash('sha256').update(payloadOld).digest('hex') }
+  manifest.new.artifact = { url: `${base}/malformed-206.msixbundle`, sha256: createHash('sha256').update(payloadNew).digest('hex') }
+
+  const filename = await stageBundleInputs({
+    manifestUrl: `${base}/manifest.json`,
+    platform: 'windows',
+    arch: 'x64',
+    out: path.join(directory, 'out'),
+    chunkBytes: 8192,
+    concurrency: 2,
+  })
+  const staged = JSON.parse(await readFile(filename, 'utf8'))
+  expect((await readFile(staged.old.artifact.path)).equals(payloadOld)).toBe(true)
+  expect((await readFile(staged.new.artifact.path)).equals(payloadNew)).toBe(true)
+  expect(fullGets).toBe(2)
+})
+
+test('rejects HTTPS-to-HTTP redirect downgrades and does not mask high-offset TLS errors with a full GET', async () => {
+  const payload = Buffer.alloc(30_000, 0x88)
+  const sha = createHash('sha256').update(payload).digest('hex')
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-sec-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+
+  // 1. HTTPS -> HTTP redirect downgrade must be rejected without following the Location.
+  const followed = []
+  const redirectFetch = async (url, init) => {
+    followed.push({ url, redirect: init?.redirect })
+    return new Response(null, {
+      status: 302,
+      headers: { location: 'http://cdn.example.com/pkg.msixbundle' },
+    })
+  }
+  await expect(downloadArtifact(
+    { url: 'https://cdn.example.com/pkg.msixbundle', sha256: sha },
+    path.join(directory, 'downgrade.msixbundle'),
+    { chunkBytes: 8192, concurrency: 2, fetchImpl: redirectFetch },
+  )).rejects.toThrow(/downgraded HTTPS/)
+  expect(followed).toEqual([{ url: 'https://cdn.example.com/pkg.msixbundle', redirect: 'manual' }])
+
+  // 2. High-offset TLS/SSL verification & handshake failures must fail immediately with zero full GET fallback.
+  for (const code of ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'INVALID_PURPOSE', 'ERR_SSL_WRONG_VERSION_NUMBER']) {
+    let fullGetCount = 0
+    const tlsFetch = async (_url, init) => {
+      const range = init?.headers?.Range
+      if (!range) {
+        fullGetCount += 1
+        return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
+      }
+      if (range.startsWith('bytes=0-')) {
+        return new Response(payload.subarray(0, 8192), {
+          status: 206,
+          headers: { 'content-range': `bytes 0-8191/${payload.length}`, 'content-length': '8192' },
+        })
+      }
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error(`tls error ${code}`), { code }),
+      })
+    }
+    await expect(downloadArtifact(
+      { url: 'https://cdn.example.com/pkg.msixbundle', sha256: sha },
+      path.join(directory, `tls-${code}.msixbundle`),
+      { chunkBytes: 8192, concurrency: 2, fetchImpl: tlsFetch },
+    )).rejects.toThrow(/fetch failed/)
+    expect(fullGetCount).toBe(0)
+  }
+
+  // 3. Programmatic URL object targeting non-loopback HTTP manifest is rejected before any fetch.
+  let manifestFetches = 0
+  await expect(stageBundleInputs({
+    manifestUrl: new URL('http://cdn.example.com/manifest.json'),
+    platform: 'windows',
+    arch: 'x64',
+    out: path.join(directory, 'bad-manifest'),
+    fetchImpl: async () => { manifestFetches += 1; return new Response('{}') },
+  })).rejects.toThrow(/artifact\.url/)
+  expect(manifestFetches).toBe(0)
+
+  // 4. Whole-object 206 whose body resets mid-stream falls back to sequential plain GET.
+  let plainGets = 0
+  const resetWhole206Fetch = async (_url, init) => {
+    if (init?.headers?.Range) {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(payload.subarray(0, 1024))
+          controller.error(new TypeError('terminated'))
+        },
+      })
+      return new Response(stream, {
+        status: 206,
+        headers: {
+          'content-range': `bytes 0-${payload.length - 1}/${payload.length}`,
+          'content-length': String(payload.length),
+        },
+      })
+    }
+    plainGets += 1
+    return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
+  }
+  const whole206Out = path.join(directory, 'whole206-fallback.msixbundle')
+  await downloadArtifact(
+    { url: 'https://cdn.example.com/pkg.msixbundle', sha256: sha },
+    whole206Out,
+    { chunkBytes: 65536, concurrency: 2, fetchImpl: resetWhole206Fetch },
+  )
+  expect((await readFile(whole206Out)).equals(payload)).toBe(true)
+  expect(plainGets).toBe(1)
+
+  // 5. Body-stream TypeError('terminated') wrapping a TLS record error must NOT fall back to full GET.
+  let bodyTlsPlainGets = 0
+  const bodyTlsFetch = async (_url, init) => {
+    if (!init?.headers?.Range) {
+      bodyTlsPlainGets += 1
+      return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
+    }
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(payload.subarray(0, 1024))
+        controller.error(new TypeError('terminated', {
+          cause: Object.assign(new Error('bad record mac'), { code: 'ERR_SSL_SSLV3_ALERT_BAD_RECORD_MAC' }),
+        }))
+      },
+    })
+    return new Response(stream, {
+      status: 206,
+      headers: {
+        'content-range': `bytes 0-8191/${payload.length}`,
+        'content-length': '8192',
+      },
+    })
+  }
+  await expect(downloadArtifact(
+    { url: 'https://cdn.example.com/pkg.msixbundle', sha256: sha },
+    path.join(directory, 'body-tls.msixbundle'),
+    { chunkBytes: 8192, concurrency: 2, fetchImpl: bodyTlsFetch },
+  )).rejects.toThrow(/terminated/)
+  expect(bodyTlsPlainGets).toBe(0)
+})
+

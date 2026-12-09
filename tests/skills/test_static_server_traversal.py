@@ -13,10 +13,13 @@ import re
 import shutil
 import socket
 import subprocess
-import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+
+from tests.waiting import wait_until
 
 REPO = Path(__file__).resolve().parents[2]
 GITNEXUS = REPO / "optional-skills/research/gitnexus-explorer"
@@ -38,18 +41,28 @@ def _free_port() -> int:
     return port
 
 
-def _start(argv: list[str], cwd: Path) -> subprocess.Popen:
-    proc = subprocess.Popen(
-        ["node", *argv], cwd=str(cwd),
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    deadline = time.time() + 20
-    while time.time() < deadline:
-        line = proc.stdout.readline() if proc.stdout else ""
-        if "http" in line:
-            return proc
-    proc.terminate()
-    raise AssertionError("server did not report listening")
+@contextmanager
+def _serving(argv: list[str], cwd: Path, port: int) -> Iterator[None]:
+    """Run a server for the block; the wait for its port sits inside the cleanup."""
+    log = cwd / "server.log"
+    with log.open("w", encoding="utf-8") as out:
+        proc = subprocess.Popen(["node", *argv], cwd=str(cwd), stdout=out, stderr=subprocess.STDOUT)
+    try:
+        wait_until(lambda: _listening(proc, port, log), timeout=20, what=f"server listening on {port}")
+        yield
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def _listening(proc: subprocess.Popen, port: int, log: Path) -> bool:
+    if proc.poll() is not None:
+        raise AssertionError(f"server exited {proc.returncode}: {log.read_text(encoding='utf-8')}")
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    except OSError:
+        return False
+    return True
 
 
 def _raw_get(port: int, target: str) -> str:
@@ -95,8 +108,7 @@ def test_gitnexus_proxy_serves_only_files_inside_dist(tmp_path, proxy):
     (tmp_path / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
 
     port = _free_port()
-    proc = _start([str(proxy(tmp_path)), str(root), str(port)], tmp_path)
-    try:
+    with _serving([str(proxy(tmp_path)), str(root), str(port)], tmp_path, port):
         escapes = {
             target: _raw_get(port, target)
             for target in ("/../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt", "/a/../../secret.txt")
@@ -107,9 +119,6 @@ def test_gitnexus_proxy_serves_only_files_inside_dist(tmp_path, proxy):
         style = _raw_get(port, "/style.css?v=1")
         spaced = _raw_get(port, "/a%20b.css")
         spa_route = _raw_get(port, "/repos/graph")
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
 
     for target, response in escapes.items():
         assert "TOPSECRET" not in response, (target, response)
@@ -134,15 +143,11 @@ def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
     (sibling / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
 
     port = _free_port()
-    proc = _start([str(SERVE), "--root", str(root), "--port", str(port)], tmp_path)
-    try:
+    with _serving([str(SERVE), "--root", str(root), "--port", str(port)], tmp_path, port):
         traversal = _raw_get(port, "/../app-secret/secret.txt")
         malformed = _raw_get(port, "/%E0%A4%A")
         root_index = _raw_get(port, "/")
         style = _raw_get(port, "/style.css")
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
 
     assert "TOPSECRET" not in traversal, traversal
     assert _status(traversal) == 403, traversal

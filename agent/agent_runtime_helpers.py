@@ -1020,28 +1020,103 @@ _INLINE_REASONING_PATTERNS = tuple(
 
 
 def extract_reasoning(agent, assistant_message) -> Optional[str]:
-    """Reasoning text from ``reasoning`` / ``reasoning_content`` / ``reasoning_details``
-    (OpenRouter unified), else inline thinking blocks in the content; None when absent."""
+    """Extract human-readable reasoning without exposing provider replay payloads.
+
+    Providers use reasoning_details for both display text and opaque replay
+    carriers. Those carriers must remain on the original message for API replay,
+    but only recognized prose fields belong in the user-facing Thought display.
+    """
     from session_rules.turns import flatten_message_text
 
     parts: list[str] = []
 
     def _add(text) -> None:
         text = flatten_message_text(text, sep="")
-        # OpenRouter-compatible gateways can expose encrypted reasoning replay tokens
-        # (for example, rt1.0.*) through the plain reasoning fields. They are transport
-        # state, not readable thoughts. Keep the original message fields untouched for
-        # provider replay; only exclude these values from the user-facing display.
-        if text and re.match(r"^\s*rt1\.0\.", text):
+        # OpenRouter-compatible gateways can expose the encrypted replay token
+        # directly in reasoning/reasoning_content. This is a known wire marker,
+        # not a general test for readability. Never mutate the source fields.
+        if text and re.match(r"^\\s*rt1\\.0\\.", text):
             return
         if text and text not in parts:
             parts.append(text)
+
+    def _push(value) -> None:
+        if isinstance(value, str):
+            _add(value.strip())
+
+    def _walk_nested(node) -> None:
+        """Collect nested reasoning prose, never signatures or carrier projections."""
+        if isinstance(node, list):
+            for item in node:
+                _walk_nested(item)
+            return
+        if not isinstance(node, dict):
+            return
+
+        kind = node.get("type")
+        if kind == "reasoning.summary":
+            _push(node.get("summary"))
+        elif kind == "reasoning.text":
+            _push(node.get("text"))
+        elif isinstance(node.get("thinking"), str):
+            _push(node.get("thinking"))
+
+        for key, value in node.items():
+            if key in {"signature", "projection", "data", "type"}:
+                continue
+            if isinstance(value, (dict, list)):
+                _walk_nested(value)
+
     _add(getattr(assistant_message, "reasoning", None))
     _add(getattr(assistant_message, "reasoning_content", None))
-    # reasoning_details: [{"type": "reasoning.summary", "summary": "...", ...}, ...]
-    for detail in getattr(assistant_message, "reasoning_details", None) or []:
-        if isinstance(detail, dict):
-            _add(detail.get('summary') or detail.get('thinking') or detail.get('content') or detail.get('text'))
+
+    details = getattr(assistant_message, "reasoning_details", None)
+    if isinstance(details, str):
+        trimmed = details.strip()
+        if trimmed.startswith(("[", "{")):
+            # Persisted API envelopes may be JSON-serialized. A malformed
+            # structured envelope is not display text and must not be dumped.
+            try:
+                details = json.loads(trimmed)
+            except (TypeError, ValueError):
+                details = None
+        else:
+            # Some history rows store plain reasoning text in this column.
+            _add(trimmed)
+            details = None
+
+    if isinstance(details, (list, dict)):
+        blocks = details if isinstance(details, list) else [details]
+        for detail in blocks:
+            if isinstance(detail, str):
+                _push(detail)
+                continue
+            if not isinstance(detail, dict):
+                continue
+
+            kind = detail.get("type")
+            # These entries are replay-only. In particular, never display
+            # redacted_thinking.data, signatures, or native carrier projections.
+            if isinstance(kind, str) and (
+                kind == "redacted_thinking"
+                or kind == "reasoning.encrypted"
+                or kind.endswith(".native_assistant")
+                or kind.endswith(".encrypted")
+            ):
+                _walk_nested(detail)
+                continue
+
+            value = next(
+                (
+                    detail.get(key)
+                    for key in ("summary", "thinking", "content", "text")
+                    if isinstance(detail.get(key), str) and detail.get(key).strip()
+                ),
+                None,
+            )
+            _push(value)
+            _walk_nested(detail)
+
     # Fall back to reasoning embedded in content only when no structured field was found.
     content = getattr(assistant_message, "content", None)
     if not parts and isinstance(content, list):
@@ -1050,16 +1125,12 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
         # Refs #21944.
         for block in content:
             if isinstance(block, dict) and block.get("type") == "thinking":
-                # Non-strict OpenAI-compatible backends (Mistral via custom provider)
-                # deliver the thinking value as a JSON array, not a string (#106006);
-                # flatten first so .strip() never sees a list.
                 _add(flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip())
     if not parts and isinstance(content, str) and content:
         for pattern in _INLINE_REASONING_PATTERNS:
             for block in pattern.findall(content):
                 _add(block.strip())
     return "\n\n".join(parts) if parts else None
-
 
 def _api_error_debug_info(error: Exception) -> dict[str, Any]:
     info: dict[str, Any] = {"type": type(error).__name__, "message": str(error)}

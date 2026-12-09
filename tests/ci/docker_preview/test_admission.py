@@ -301,6 +301,35 @@ def test_malformed_run_object(tmp_path, capsys, bad_run):
     assert_unavailable(code, outputs, env, capsys)
 
 
+MAX_JSON_INT = 2**53 - 1
+
+
+@pytest.mark.parametrize("by_status", [
+    pytest.param({"in_progress": [run(RUN_ID), run(MAX_JSON_INT + 1, title="Docker preview PR #77")]},
+                 id="listed-2^53"),
+    pytest.param({"in_progress": [run(RUN_ID)], "queued": [run(2**64, status="queued", title="Docker preview PR #77")]},
+                 id="listed-2^64"),
+])
+def test_listed_run_id_above_the_json_safe_range(tmp_path, capsys, by_status):
+    fetch = world(by_status)
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+
+
+def test_reread_run_id_above_the_json_safe_range(tmp_path, capsys):
+    fetch = active_world(reread=run(MAX_JSON_INT + 1))
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+    assert fetch.paths == [*SELF_ONLY, jobs_path(OTHER), run_path(OTHER)]
+
+
+def test_largest_json_safe_run_id_is_reported(tmp_path):
+    fetch = world({"in_progress": [run(RUN_ID), run(MAX_JSON_INT)]}, jobs={MAX_JSON_INT: [admit()]},
+                  rereads={MAX_JSON_INT: run(MAX_JSON_INT)})
+    code, outputs, _ = run_admit(tmp_path, fetch)
+    assert (code, outputs) == (1, {"decision": "busy", "active-run-id": str(MAX_JSON_INT)})
+
+
 @pytest.mark.parametrize("answer", [
     pytest.param((500, None), id="500"),
     pytest.param(OSError("reset"), id="exception"),

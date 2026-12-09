@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from scripts.ci.docker_preview.comments import (
+    MAX_JSON_INT,
     REPOSITORY,
     RERUN_MESSAGE,
     append_to,
@@ -148,6 +149,8 @@ def _run(item: Any, where: str) -> _Run:
         raise _Unavailable(f"{where}: a run is not an object")
     if not _positive(item.get("id")) or not _positive(item.get("run_attempt")):
         raise _Unavailable(f"{where}: a run has no valid id or run_attempt")
+    if item["id"] > MAX_JSON_INT:  # the bound every run id output or link must keep
+        raise _Unavailable(f"{where}: a run id is above 2^53 - 1")
     if not all(isinstance(item.get(key), str) for key in ("status", "event", "display_title")):
         raise _Unavailable(f"{where}: a run has no valid status, event or display_title")
     return _Run(item["id"], item["status"], item["event"], item["display_title"], item["run_attempt"])

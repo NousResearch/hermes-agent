@@ -192,6 +192,16 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
   )
 }
 
+function CloudMachinePill({ origin }: { origin: CloudConnectionOrigin }) {
+  const copy = useCloudMachinesCopy()
+
+  return origin.machine.missing ? (
+    <Pill tone="warn">{copy.missing}</Pill>
+  ) : (
+    <Pill tone={STATUS_TONE[machineStatusKind(origin.machine)]}>{machineStatusLabel(origin.machine, copy)}</Pill>
+  )
+}
+
 /** Reachability as the shared status grammar: online green, pending amber, unreachable the soft red
  *  that makes a machine Hermes cannot reach stand out. */
 const REACHABILITY_TONE: Record<ConnectionStatus, ConnectionTone> = {

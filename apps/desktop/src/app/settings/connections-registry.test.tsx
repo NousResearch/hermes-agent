@@ -608,8 +608,9 @@ describe('ConnectionsRegistrySection in the redesign', () => {
     fireEvent.keyDown(localMenu, { key: 'Escape' })
 
     // The list card carries no footer action bar: the header's "+ Add machine" opens the editor.
-    expect(screen.queryByRole('button', { name: en.settings.connections.addConnection })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.addMachine }))
+    const addButton = screen.getByRole('button', { name: en.settings.connections.addConnection })
+    expect(addButton.closest('.global-settings-add-row')).toBeNull()
+    fireEvent.click(addButton)
     expect(await screen.findByRole('button', { name: en.settings.connections.save })).toBeTruthy()
   })
 
@@ -644,8 +645,7 @@ describe('saved connection status in the redesign', () => {
     screen
       .getByText(label)
       .closest('[data-slot="settings-row"]')
-      ?.querySelector('[data-slot="connection-status"]') ?? null
-
+      ?.querySelector<HTMLElement>('[data-slot="connection-status"]') ?? null
   const statusTextFor = (label: string) => statusIn(label)?.textContent ?? null
 
   afterEach(() => {

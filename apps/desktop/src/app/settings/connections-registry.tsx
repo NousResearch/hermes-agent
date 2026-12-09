@@ -876,7 +876,7 @@ export function ConnectionsRegistrySection({
           variant="secondary"
         >
           <Plus className="size-4" />
-          {s.addMachine}
+          {s.addConnection}
         </Button>
       </SettingsPageHeaderActions>
       <SettingsGroup description={pages.gateway.savedDesc} title={pages.gateway.saved}>

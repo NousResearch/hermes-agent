@@ -589,7 +589,7 @@ describe('Hermes Cloud in Saved connections', () => {
     install(snap([]))
     renderRegistry()
 
-    fireEvent.click(await screen.findByText('Add machine'))
+    fireEvent.click(await screen.findByText('Add connection'))
     fireEvent.click(await screen.findByRole('button', { name: 'Hermes Cloud' }))
 
     expect(screen.queryByText(/^Extra .* headers$/)).toBeNull()

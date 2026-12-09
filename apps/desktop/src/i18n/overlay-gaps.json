@@ -1379,7 +1379,6 @@
   "settings.config.voiceShortcutHintDesc": ["de","es","fr"],
   "settings.config.voiceShortcutHintTitle": ["de","es","fr"],
   "settings.connections.addConnection": ["ar","ja","zh-hant"],
-  "settings.connections.addMachine": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.connections.cancel": ["ar","ja","zh-hant"],
   "settings.connections.cloudAddHint": ["ar","ja","zh-hant"],
   "settings.connections.currentPill": ["ar","ja","zh-hant"],

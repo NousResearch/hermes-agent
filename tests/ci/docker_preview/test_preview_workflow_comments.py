@@ -266,7 +266,15 @@ def test_finish_edits_nothing_without_an_ack_comment(ack, comment_id):
 def test_plan_runs_only_after_admission():
     for auth, admit in itertools.product(RESULTS, RESULTS):
         expected = auth == "success" and admit == "success"
-        assert runs(spec_of("plan"), {"auth": auth, "admit": admit}) is expected
+        outputs = {"admit": {"decision": "proceed"}}
+        assert runs(spec_of("plan"), {"auth": auth, "admit": admit}, outputs=outputs) is expected
+
+
+@pytest.mark.parametrize("decision", ["busy", "unavailable", ""])
+def test_nothing_is_built_or_published_behind_an_admission_that_did_not_say_proceed(decision):
+    outputs = {"admit": {"decision": decision}}
+    assert runs(spec_of("plan"), {"auth": "success", "admit": "success"}, outputs=outputs) is False
+    assert simulate(decision=decision) == {"auth", "admit", "report"}
 
 
 @pytest.mark.parametrize("attempt,variants,expected", [

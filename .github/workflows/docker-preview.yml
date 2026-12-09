@@ -187,9 +187,11 @@ jobs:
         run: python3 -m scripts.ci.docker_preview notify
 
   # Base release, versions and tags of the head, read from git objects as data (nothing of
-  # the PR is checked out), and which variants the registry does not hold yet.
+  # the PR is checked out), and which variants the registry does not hold yet. Only behind a
+  # "proceed": an admit that succeeded without deciding it must not lead to a build.
   plan:
     needs: [auth, admit]
+    if: needs.admit.outputs.decision == 'proceed'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

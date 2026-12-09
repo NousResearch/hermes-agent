@@ -274,6 +274,14 @@ def test_the_fallback_app_token_action_is_never_used():
     assert not [path for path, text in strings(workflow()) if "get-app-token" in text]
 
 
+def test_no_value_is_set_for_the_whole_workflow_or_a_whole_job():
+    # Such an env reaches every step of a job, including those of build, which builds PR code.
+    # Each step gets exactly its own values instead.
+    assert "env" not in workflow()
+    assert jobs()
+    assert [name for name, spec in jobs().items() if "env" in spec] == []
+
+
 # --- checkouts and fetches ------------------------------------------------------------------
 
 def checkouts() -> list[tuple[str, dict]]:
@@ -294,6 +302,15 @@ def test_build_fetches_by_commit_with_no_credential_in_its_env():
     assert step_ids("build")[:1] == ["fetch"]
     assert step("build", "fetch").get("env") == {
         "WORKFLOW_SHA": "${{ github.workflow_sha }}", "HEAD_SHA": out("auth", "head-sha")}
+
+
+def test_build_prepares_the_context_with_the_trusted_tools():
+    # `python3 -m` imports scripts.ci.docker_preview from its working directory, and the PR's
+    # own copy sits in $RUNNER_TEMP/src: from anywhere but the trusted checkout it would run
+    # PR code on the runner, outside BuildKit.
+    prepare = step("build", "prepare")
+    assert prepare.get("run") == "python3 -m scripts.ci.docker_preview prepare-context"
+    assert prepare.get("working-directory") == "${{ runner.temp }}/trusted"
 
 
 FAKE_GIT = r"""#!/usr/bin/env bash

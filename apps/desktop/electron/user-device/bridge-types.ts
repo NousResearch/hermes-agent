@@ -9,6 +9,7 @@ import type {
   DeviceGrantScope,
   DeviceReleaseRequestParams,
   DeviceReleaseResult,
+  UserDeviceAgent,
   UserDeviceAnswer,
   UserDeviceAuthorizeAnswer,
   UserDeviceMode,
@@ -17,11 +18,17 @@ import type {
 
 export interface UserDeviceBridge {
   state: () => Promise<UserDeviceState>
-  setMode: (mode: UserDeviceMode) => Promise<UserDeviceState>
-  authorize: (params: DeviceAuthorizeRequestParams) => Promise<UserDeviceAuthorizeAnswer>
+  /** One agent's setting (each agent has its own; one nobody set is Ask every time). */
+  setMode: (agent: UserDeviceAgent, mode: UserDeviceMode) => Promise<UserDeviceState>
+  /** Judged for the agent the request came from. */
+  authorize: (params: DeviceAuthorizeRequestParams, agent: UserDeviceAgent) => Promise<UserDeviceAuthorizeAnswer>
   /** After the consent card's Allow: main mints the grant. */
-  grant: (sessionId: string, scope: DeviceGrantScope) => Promise<UserDeviceAnswer<DeviceAuthorizeResult>>
-  exec: (params: DeviceExecRequestParams) => Promise<UserDeviceAnswer<DeviceExecResult>>
+  grant: (
+    agent: UserDeviceAgent,
+    sessionId: string,
+    scope: DeviceGrantScope
+  ) => Promise<UserDeviceAnswer<DeviceAuthorizeResult>>
+  exec: (params: DeviceExecRequestParams, agent: UserDeviceAgent) => Promise<UserDeviceAnswer<DeviceExecResult>>
   cancel: (params: DeviceCancelRequestParams) => Promise<UserDeviceAnswer<DeviceCancelResult>>
   release: (params: DeviceReleaseRequestParams) => Promise<UserDeviceAnswer<DeviceReleaseResult>>
   onChanged: (callback: (state: UserDeviceState) => void) => () => void

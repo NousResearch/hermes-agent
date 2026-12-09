@@ -2118,6 +2118,7 @@ export interface UserDeviceDescriptor {
   temp_dir: string
   computer_use?: boolean
   app_version?: string
+  off_profiles?: string[]
 }
 /** The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
 export interface UserDeviceOff {
@@ -2132,6 +2133,7 @@ export interface ClientCapabilitiesResult {
   client_activity_connection?: boolean
   project_sessions_paging?: boolean
   device_bridge?: boolean
+  device_bridge_profiles?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]

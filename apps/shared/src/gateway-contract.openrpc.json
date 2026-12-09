@@ -12978,6 +12978,11 @@
             "default": false,
             "title": "Device Bridge",
             "type": "boolean"
+          },
+          "device_bridge_profiles": {
+            "default": false,
+            "title": "Device Bridge Profiles",
+            "type": "boolean"
           }
         },
         "required": [
@@ -50747,6 +50752,16 @@
             "maxLength": 64,
             "title": "App Version",
             "type": "string"
+          },
+          "off_profiles": {
+            "default": [],
+            "items": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxItems": 512,
+            "title": "Off Profiles",
+            "type": "array"
           }
         },
         "required": [

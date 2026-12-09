@@ -1,13 +1,19 @@
-// The hermes:user-device:* IPC surface: Settings reads/sets the mode, the
-// renderer relays the four `device.*` server requests and, after the consent
-// card, asks for a grant. Main owns the authority (see authority.ts); a mode
-// change is broadcast so every window re-declares on its remote connections.
+// The hermes:user-device:* IPC surface: an agent's settings page reads/sets
+// that agent's mode, the renderer relays the four `device.*` server requests
+// (with the agent each came from) and, after the consent card, asks for a
+// grant. Main owns the authority (see authority.ts); a mode change is broadcast
+// so every window re-declares on its remote connections.
 import fs from 'node:fs'
 import path from 'node:path'
 
 import { app, BrowserWindow, ipcMain } from 'electron'
 
-import { isUserDeviceMode, type UserDeviceMode, type UserDeviceState } from '../../../shared/src/user-device'
+import {
+  isUserDeviceMode,
+  type UserDeviceAgent,
+  type UserDeviceState,
+  withAgentUserDeviceMode
+} from '../../../shared/src/user-device'
 import { applyWindowsMsysBashEnvDefaults } from '../windows-msys-bash-env'
 
 import { UserDeviceAuthority } from './authority'
@@ -100,26 +106,30 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       isWindows,
       spawnCwd: currentFacts().descriptor.home
     }),
-    mode: settings.mode,
+    agents: settings.agents,
     run: runDeviceExec,
     shell: () => currentFacts().shellExecutable
   })
 
-  const state = (): UserDeviceState => ({ descriptor: currentFacts().descriptor, mode: authority.mode })
+  const state = (): UserDeviceState => ({ agents: authority.agents, descriptor: currentFacts().descriptor })
 
   ipcMain.handle('hermes:user-device:state', () => state())
 
-  ipcMain.handle('hermes:user-device:set-mode', (_event, mode: unknown) => {
-    if (!isUserDeviceMode(mode)) {
+  ipcMain.handle('hermes:user-device:set-mode', (_event, rawAgent: unknown, mode: unknown) => {
+    const target = agent(rawAgent)
+
+    if (!isUserDeviceMode(mode) || !target) {
       return state()
     }
 
-    if (mode !== authority.mode) {
+    if (mode !== authority.modeFor(target)) {
+      const agents = withAgentUserDeviceMode(authority.agents, target, mode)
+
       // Saved first: a failed save rejects with the mode unchanged here too, as the renderer shows it.
-      writeUserDeviceSettings(settingsFile, { ...settings, mode })
-      settings.mode = mode
-      authority.setMode(mode as UserDeviceMode)
-      rememberLog(`[user-device] execution on this computer: ${mode}`)
+      writeUserDeviceSettings(settingsFile, { ...settings, agents })
+      settings.agents = agents
+      authority.setMode(target, mode)
+      rememberLog(`[user-device] execution on this computer for one agent: ${mode}`)
 
       for (const win of BrowserWindow.getAllWindows()) {
         win.webContents.send(USER_DEVICE_CHANGED_CHANNEL, state())
@@ -129,15 +139,32 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     return state()
   })
 
-  ipcMain.handle('hermes:user-device:authorize', (_event, params) => authority.authorize(params))
-  ipcMain.handle('hermes:user-device:grant', (_event, sessionId: unknown, scope: unknown) =>
-    authority.grant(String(sessionId || ''), scope === 'session' ? 'session' : 'once')
+  // A request with no agent is judged as the default agent of this machine, never as "any agent".
+  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown) =>
+    authority.authorize(params, agent(rawAgent) ?? {})
   )
-  ipcMain.handle('hermes:user-device:exec', (_event, params) => authority.exec(params))
+  ipcMain.handle('hermes:user-device:grant', (_event, rawAgent: unknown, sessionId: unknown, scope: unknown) =>
+    authority.grant(agent(rawAgent) ?? {}, String(sessionId || ''), scope === 'session' ? 'session' : 'once')
+  )
+  ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
+    authority.exec(params, agent(rawAgent) ?? {})
+  )
   ipcMain.handle('hermes:user-device:cancel', (_event, params) => authority.cancel(params))
   ipcMain.handle('hermes:user-device:release', (_event, params) => authority.release(params))
 
   return { dispose: () => authority.cancelAll() }
+}
+
+/** The `{connectionId, profile}` an IPC call names, or null when it is not one. */
+function agent(raw: unknown): null | UserDeviceAgent {
+  if (!raw || typeof raw !== 'object') {
+    return null
+  }
+
+  const { connectionId, profile } = raw as Record<string, unknown>
+  const text = (value: unknown) => (typeof value === 'string' ? value : null)
+
+  return { connectionId: text(connectionId), profile: text(profile) }
 }
 
 /** Where PM installs tools for this user: `<hermes home>/tools`, plus `%LOCALAPPDATA%\hermes\tools` on Windows. */

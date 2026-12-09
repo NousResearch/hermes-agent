@@ -83,9 +83,10 @@ describe('hermes:user-device:set-mode', () => {
     version: ''
   })
 
-  it('a save that fails leaves the mode where the renderer shows it', async () => {
+  it('a save that fails leaves the mode where the renderer shows it; an older Off reads as on', async () => {
     electron.userData = dir
-    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'ask' }))
+    // An older build saved a machine-wide `mode` (Off by default): the setting is per agent and on now.
+    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'off' }))
 
     const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
     const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
@@ -95,9 +96,11 @@ describe('hermes:user-device:set-mode', () => {
     fs.rmSync(path.join(dir, USER_DEVICE_SETTINGS_FILE))
     fs.mkdirSync(path.join(dir, USER_DEVICE_SETTINGS_FILE))
 
-    expect(() => call('set-mode', 'always')).toThrow()
-    expect(call('state')).toMatchObject({ mode: 'ask' })
-    expect(call('authorize', authorize)).toEqual({ ok: true, result: { ask: true } })
+    const agent = { connectionId: 'spark', profile: 'coder' }
+
+    expect(() => call('set-mode', agent, 'always')).toThrow()
+    expect(call('state')).toMatchObject({ agents: {} })
+    expect(call('authorize', authorize, agent)).toEqual({ ok: true, result: { ask: true } })
 
     api.dispose()
   })

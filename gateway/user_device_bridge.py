@@ -19,13 +19,16 @@ key to the route for the turn's length (:func:`bind_turn`), which is how ``tools
 it. Every ``device.*`` request goes to the declaring transport ALONE and only it may settle it
 (``gateway.session_server_requests.ask_transport``): a Webapp viewer of the same chat never sees one.
 
-Routes are keyed by ``(profile id, session id)``: one process serves many profiles.
+Routes are keyed by ``(profile id, session id)``: one process serves many profiles. The setting is
+per agent: a declaration's ``off_profiles`` names the profiles it is Off for, and for their sessions the
+declaration counts as Off (the Desktop still refuses every request for them on its own).
 """
 from __future__ import annotations
 
 import threading
 from typing import Any, Callable, Mapping, Optional
 
+from gateway.session_controls import _profile_label
 from gateway.session_server_requests import ask_transport
 from tools.user_device.descriptor import device_fingerprint
 from tools.user_device.binding import bind_turn_route, unbind_turn_route
@@ -90,10 +93,10 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     sticky device is this connection to the new declaration (``None``: the setting went Off, the
     route is withdrawn)."""
     transport.user_device = dict(device) if device else None
-    off = not device or _is_off(device)
     device_id = device.get("device_id") if device else None
     with _lock:
         for key, route in list(_routes.items()):
+            off = not device or _is_off(device, route.authority)
             mine = route.transport is transport
             same = device_id is not None and route.descriptor.get("device_id") == device_id
             if off and (mine or same):
@@ -107,9 +110,10 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
-def _is_off(device: Mapping[str, Any]) -> bool:
-    """A declaration of the setting Off (``mode: "off"``): it withdraws, never grants."""
-    return device.get("mode") == "off"
+def _is_off(device: Mapping[str, Any], authority) -> bool:
+    """The declaration is Off for *authority*'s agent (``mode: "off"``, or its profile is in
+    ``off_profiles``): it withdraws, never grants."""
+    return device.get("mode") == "off" or _profile_label(authority.profile_id) in (device.get("off_profiles") or ())
 
 
 def note_connection(authority, session_id, transport, *, route_type: type[SessionDeviceRoute] = SessionDeviceRoute) -> None:
@@ -123,13 +127,13 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
     with _lock:
         route = _routes.get(key)
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
-            if _is_off(device):  # reconnected with the setting Off: the chat keeps the device, withdrawn
+            if _is_off(device, authority):  # reconnected with the setting Off: the chat keeps the device, withdrawn
                 route.transport = transport
                 route.withdraw()
             else:
                 route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return
-        if _is_off(device):
+        if _is_off(device, authority):
             return  # a chat that never had this device does not get it while the setting is Off
         _routes[key] = route_type(authority, str(session_id), device, transport)
 
@@ -145,7 +149,7 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
     transports = stream.fanout.transports() if stream is not None else []
     for transport in reversed(transports):
         declared = getattr(transport, "user_device", None)
-        if isinstance(declared, Mapping) and not _is_off(declared):
+        if isinstance(declared, Mapping) and not _is_off(declared, authority):
             note_connection(authority, session_id, transport)
             with _lock:
                 return _routes.get(_key(authority, session_id))

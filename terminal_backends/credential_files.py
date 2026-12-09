@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from hermes_cli.config import cfg_get
+from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
 from hermes_constants import get_hermes_dir, get_hermes_home
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
@@ -117,6 +118,18 @@ def _read_guard_allows_mount(rel: str, resolved: Path, hermes_home: Path, refusa
     return True
 
 
+def _is_agent_state(resolved: Path, hermes_home: Path) -> bool:
+    """True when *resolved* (the path the upload reads, symlinks followed) is Hermes' own agent state
+    (``SKILL_UNMOUNTABLE_SUBPATHS``, also under ``profiles/<name>/``), matched case-insensitively;
+    ``state.db-wal`` and other ``-`` sidecars count as their store."""
+    rel = [part.lower() for part in resolved.relative_to(hermes_home.resolve()).parts]
+    if len(rel) >= 3 and rel[0] == "profiles":
+        rel = rel[2:]
+    rel_path = "/".join(rel)
+    return any(rel_path == p or rel_path.startswith((p + "/", p + "-"))
+               for p in (s.lower() for s in SKILL_UNMOUNTABLE_SUBPATHS))
+
+
 def register_credential_file(relative_path: str, container_base: str = "/root/.hermes") -> bool:
     """Register a HERMES_HOME-relative credential file for mounting; True if it exists and was registered.
 
@@ -135,6 +148,9 @@ def register_credential_file(relative_path: str, container_base: str = "/root/.h
         logger.debug("credential_files: skipping %s (not found)", resolved)
         return False
     if not _read_guard_allows_mount(relative_path, resolved, get_hermes_home(), _SKILL_REFUSALS):
+        return False
+    if _is_agent_state(resolved, get_hermes_home()):
+        logger.warning("credential_files: refused %r — Hermes agent state is not a skill credential file", relative_path)
         return False
 
     container_path = f"{container_base.rstrip('/')}/{relative_path}"

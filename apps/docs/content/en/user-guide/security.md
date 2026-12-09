@@ -788,6 +788,8 @@ When loaded, Hermes checks if these files exist in the active agent's `HERMES_HO
 - **Modal**: Mounted at sandbox creation + synced before each command (handles mid-session OAuth setup)
 - **Local**: No action needed (files already accessible)
 
+A skill can declare service credentials only: Hermes refuses its own state (`config.yaml`, `state.db`, `SOUL.md`, `sessions/`, `memories/`, `logs/`, `skills/`, `cron/`) and the master credential stores, and reports a refused entry as a missing credential file. The `terminal.credential_files` list below is operator config and is not limited this way.
+
 You can also list credential files manually in `config.yaml`:
 
 ```yaml

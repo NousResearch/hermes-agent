@@ -598,7 +598,8 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
     if _read_mtime_drifted(filepath, task_id):
         return (
             f"{filepath} was modified since you last read it (external edit or "
-            "concurrent agent). Re-read the file before writing.")
+            "concurrent agent). Re-read the file before writing. No approval was "
+            "requested for this write, which is refused for staleness, not consent.")
     from terminal_backends.hosted_scope import hosted_scope
     if not resolved or hosted_scope() is not None or _has_full_write_baseline(resolved, task_id):
         # A hosted agent's path names its sandbox, where no host baseline can exist (as for any
@@ -613,13 +614,15 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
     if _is_own_blind_patch(resolved, task_id):
         return (
             "Your patch changed this file without a full view of its current content. Read the current file "
-            "in full before a whole-file overwrite, or continue with targeted patches.")
+            "in full before a whole-file overwrite, or continue with targeted patches. No approval was "
+            "requested for this write, which is refused for staleness, not consent.")
     return (
         f"{resolved} exists but this task has not seen its full current content "
         "(never read, patched without a prior full read, or only a redacted/partial view). Read the "
         "file — every page of it, if it needs offset/limit — or use patch for a "
         "targeted edit; a stale conversation copy must not overwrite the current "
-        "disk content.")
+        "disk content. This runs before any approval request, so no approval was "
+        "consumed and none is pending.")
 
 
 def _stale_write_refusal(filepath: str, reason: str, resolved: str | None = None) -> dict:

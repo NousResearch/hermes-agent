@@ -22,6 +22,28 @@ from approval.human_wait import activity_heartbeat, human_wait_window
 
 logger = logging.getLogger("approval.gate")
 
+# Last approval timeout per session, so a later /approve can say why nothing is
+# pending instead of implying the user mistyped. The timeout is a real outcome the
+# requester never sees: the card is withdrawn and the agent reports a refusal.
+_last_timeout: dict[str, tuple[float, int]] = {}
+_LAST_TIMEOUT_WINDOW_S = 1800
+
+
+def last_timeout_info(session_key: str) -> dict | None:
+    """``{"seconds_ago", "timeout_s"}`` for the last expired approval, else ``None``.
+
+    Forgotten after half an hour, and dropped as soon as a later approval in the
+    same session is answered, so the note cannot describe an old request.
+    """
+    rec = _last_timeout.get(session_key)
+    if not rec:
+        return None
+    elapsed = time.monotonic() - rec[0]
+    if elapsed > _LAST_TIMEOUT_WINDOW_S:
+        _last_timeout.pop(session_key, None)
+        return None
+    return {"seconds_ago": max(int(elapsed), 0), "timeout_s": rec[1]}
+
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
@@ -88,7 +110,8 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
     per-thread interrupt-cause channel (``get_interrupt_reason()``, a trusted fixed
     category), never inferred from message text, so the caller can report a
     withdrawn prompt without inventing a user refusal."""
-    deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
+    limit_s = max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
+    deadline = time.monotonic() + limit_s
     heartbeat = activity_heartbeat("waiting for user approval")
     with human_wait_window(session_key):
         while True:
@@ -100,8 +123,10 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
                 return "interrupted"
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                _last_timeout[session_key] = (time.monotonic(), int(limit_s))
                 return "timeout"
             if event.wait(timeout=min(1.0, remaining)):
+                _last_timeout.pop(session_key, None)
                 return "set"
             heartbeat()
 

@@ -96,6 +96,7 @@ gateway:
     active_ago: " · {seconds}초 전 활동"
   approve:
     no_pending: "승인 대기 중인 명령이 없습니다."
+    expired_recent: "No approval is pending: the last request expired {seconds_ago}s ago after waiting {timeout_s}s, so nothing ran. Ask the agent to retry, then answer within {timeout_s}s."
     once_singular: "✅ 명령이 승인되었습니다. 에이전트가 재개됩니다..."
     once_plural: "✅ 명령이 승인되었습니다 ({count}개). 에이전트가 재개됩니다..."
     session_singular: "✅ 명령이 승인되었습니다 (이 세션 동안 패턴 승인됨). 에이전트가 재개됩니다..."

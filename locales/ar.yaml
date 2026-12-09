@@ -96,6 +96,7 @@ gateway:
     active_ago: " · كان نشطًا قبل {seconds} ث"
   approve:
     no_pending: "لا يوجد أمر معلّق للموافقة عليه."
+    expired_recent: "No approval is pending: the last request expired {seconds_ago}s ago after waiting {timeout_s}s, so nothing ran. Ask the agent to retry, then answer within {timeout_s}s."
     once_singular: "✅ تمت الموافقة على الأمر. الوكيل يستأنف..."
     once_plural: "✅ تمت الموافقة على الأوامر ({count} أوامر). الوكيل يستأنف..."
     session_singular: "✅ تمت الموافقة على الأمر (النمط مُوافق عليه لهذه الجلسة). الوكيل يستأنف..."

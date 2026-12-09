@@ -1329,6 +1329,12 @@ class GatewaySlashCommandsMixin(
         if _approval_state is not None and _approval_state.persistent.approvals is not None:
             _approval_state.persistent.approvals = None
             return session_key, t(stale_key), []
+        # Nothing queued: if something expired recently, say when. "No pending command"
+        # on its own reads as the user's mistake when the card simply timed out.
+        from approval.gateway_wait import last_timeout_info
+        expired = last_timeout_info(session_key)
+        if expired:
+            return session_key, t("gateway.approve.expired_recent", **expired), []
         return session_key, t(none_key), []
 
     async def _handle_approve_command(self, event: MessageEvent) -> Optional[str]:

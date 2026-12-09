@@ -395,6 +395,8 @@ export const ruOverrides = {
     noResults: 'Языки не найдены'
   },
   settings: {
+    memoryLayers: ruMemoryLayers,
+    personalities: ruPersonalities,
     nativeRemoval: {
       nix: 'Удалите hermes-agent из конфигурации flake или профиля Nix и повторите сборку.',
       external: 'Удалите Hermes через тот же менеджер пакетов, которым вы его установили.',
@@ -405,8 +407,6 @@ export const ruOverrides = {
       appImage: (path: string) => `Удалите файл AppImage по пути ${path}.`,
       directory: (path: string) => `Удалите папку приложения по пути ${path}.`
     },
-    memoryLayers: ruMemoryLayers,
-    personalities: ruPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       keepGoingOnCredits: {

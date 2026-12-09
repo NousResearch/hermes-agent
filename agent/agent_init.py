@@ -23,7 +23,8 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
-from agent.agent_init_fallback import bind_init_fallback_runtime, _init_fallback_chain, walk_init_fallback_chain
+from agent.agent_init_fallback import (
+    bind_init_fallback_runtime, _init_fallback_chain, raise_init_provider_unresolved, walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
@@ -746,6 +747,23 @@ def _explicit_client_kwargs(agent, api_key, base_url, _provider_timeout) -> dict
     return client_kwargs
 
 
+def _init_fallback_client_kwargs(agent, pick) -> Optional[dict[str, Any]]:
+    """OpenAI-client kwargs for the rung ``walk_init_fallback_chain`` put the agent on; ``None`` when
+    its client is already bound (a MoA facade, or the native client of an Anthropic-wire rung)."""
+    if pick.bound:
+        return None
+    _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)  # the rung's, not the primary's
+    if getattr(agent, "api_mode", None) != "anthropic_messages":
+        return _client_kwargs_from_routed(pick.client, _provider_timeout)
+    # The rung speaks the Anthropic wire (#141486, #150445): build the native client, as the
+    # per-turn fallback does, on the rung's endpoint (route identity and snapshot follow it).
+    agent.base_url = str(pick.client.base_url)
+    _key_provider = vars(pick.client).get("_api_key_provider")
+    _init_anthropic_client(agent, _key_provider if callable(_key_provider) else pick.client.api_key,
+                           agent.base_url, _provider_timeout)
+    return None
+
+
 def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[dict[str, Any]]:
     """OpenAI-client kwargs via the centralized provider router (no explicit creds).
 
@@ -768,68 +786,10 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     # An exhausted single-entry pool (typically ``openrouter`` under free-tier daily quotas) must still
     # reach the chain instead of dying at init with a misleading "No LLM provider configured" error. See
     # #17929.
-    _explicit = (agent.provider or "").strip().lower()
     _pick = walk_init_fallback_chain(agent, fallback_model)
-    if _pick.bound:
-        return None
-    if _pick.client is not None:
-        _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)  # the rung's, not the primary's
-        if getattr(agent, "api_mode", None) != "anthropic_messages":
-            return _client_kwargs_from_routed(_pick.client, _provider_timeout)
-        # The rung speaks the Anthropic wire (#141486, #150445): build the native client, as the
-        # per-turn fallback does, on the rung's endpoint (route identity and snapshot follow it).
-        agent.base_url = str(_pick.client.base_url)
-        _key_provider = vars(_pick.client).get("_api_key_provider")
-        _init_anthropic_client(agent, _key_provider if callable(_key_provider) else _pick.client.api_key,
-                               agent.base_url, _provider_timeout)
-        return None
-    _refused_entries = _pick.refused
-    # A burned credential pool (#119533) is otherwise indistinguishable from missing config,
-    # so name it even when no fallback entries are configured.
-    _pool_exhausted = False
-    _pool = None
-    if _explicit and _explicit != "auto":
-        with suppress(Exception):
-            from agent.credential_pool import load_pool
-            _pool = load_pool(_explicit)
-            _pool_exhausted = _pool.has_credentials() and not _pool.has_available(model=agent.model)
-    if _refused_entries or _pool_exhausted:
-        # Neutral wording: the explicit-provider branch below raises the provider-specific
-        # missing-credentials message, not the generic "No LLM provider configured" one.
-        logger.warning(
-            "Init-time provider resolution failed: primary %r unresolvable (%s); fallback entries refused: %s",
-            agent.provider,
-            "credential pool exhausted" if _pool_exhausted else "no usable credentials",
-            "; ".join(f"{_p} ({_r})" for _p, _r in _refused_entries) or "none configured",
-        )
-    # A fully-exhausted pool is a billing/quota failure, NOT a config problem: name it for EVERY
-    # explicit provider. ``openrouter`` / ``custom`` have no provider-specific missing-credentials
-    # branch, so a burned override pool there fell through to the generic "No LLM provider
-    # configured" setup message even though the config default was fine (#94785). Prefer a billing
-    # verdict (402 / classifier "billing") and fall back to the existing cooldown wording (which
-    # names the 429 reset time, #56810); raise before the missing-credentials branch so a genuine
-    # 402 is never described as a missing key or a transient rate limit.
-    if _pool_exhausted:
-        from agent.auxiliary_unavailable import (
-            ProviderCredentialsExhaustedError,
-            pool_billing_message,
-            pool_cooldown_message,
-        )
-        _exhausted_message = (
-            pool_billing_message(_explicit, model=agent.model, pool=_pool)
-            or pool_cooldown_message(_explicit)
-        )
-        if _exhausted_message:
-            raise ProviderCredentialsExhaustedError(_exhausted_message, provider=_explicit)
-    if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
-        # Explicit non-OpenRouter provider with no creds and no usable fallback: fail fast.
-        from agent.auxiliary_unavailable import ProviderNotConfiguredError, missing_provider_credentials_message
-        raise ProviderNotConfiguredError(missing_provider_credentials_message(_explicit))
-    from agent.auxiliary_unavailable import ProviderNotConfiguredError, no_provider_message_for_profile
-    raise ProviderNotConfiguredError(no_provider_message_for_profile() or (
-        "No LLM provider configured. Run `hermes model` to "
-        "select a provider, or run `hermes setup` for first-time "
-        "configuration."))
+    if _pick.bound or _pick.client is not None:
+        return _init_fallback_client_kwargs(agent, _pick)
+    raise_init_provider_unresolved(agent, _pick.refused)
 
 
 def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
@@ -873,6 +833,23 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
             if not agent.quiet_mode and agent._anthropic_client is None:
                 print(f"🤖 AI Agent initialized with MoA preset: {agent.model}")
             return
+    try:
+        _construct_openai_client(agent, client_kwargs, base_url)
+    except Exception as e:
+        # A primary that resolves but cannot build its client (a process plugin whose SDK is gone)
+        # is as unusable as one without credentials: walk the same chain before failing (#157305).
+        _pick = walk_init_fallback_chain(agent, fallback_model)
+        if not (_pick.bound or _pick.client is not None):
+            raise
+        logger.warning("Primary client failed to initialize (%s); falling back to %s via %s",
+                       e, agent.model, agent.provider, exc_info=True)
+        client_kwargs = _init_fallback_client_kwargs(agent, _pick)
+        if client_kwargs is not None:  # None: a MoA facade or an Anthropic-wire client, already bound
+            _construct_openai_client(agent, client_kwargs, None)
+
+
+def _construct_openai_client(agent, client_kwargs, base_url):
+    """Apply route/Bedrock/header policy to ``client_kwargs`` and build the shared OpenAI client."""
     from hermes_cli.providers import is_actual_route
     if is_actual_route(agent.provider, client_kwargs.get("base_url", "")):
         agent.api_mode = "chat_completions"
@@ -899,7 +876,7 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
             _print_key_banner(client_kwargs.get("api_key", "none"), "API key",
                               warn_missing=warning_notifications_enabled(agent.platform))
     except Exception as e:
-        raise RuntimeError(f"Failed to initialize OpenAI client: {e}")
+        raise RuntimeError(f"Failed to initialize OpenAI client: {e}") from e
 
 
 def _build_client(agent, api_key, base_url, fallback_model):

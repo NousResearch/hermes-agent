@@ -1,13 +1,16 @@
 import './routines.css'
 
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isCronAuthError } from '@/store/cron'
+import { reconnectGateway } from '@/store/gateway-reconnect'
+import { notifyError } from '@/store/notifications'
 
 import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
@@ -118,6 +121,7 @@ interface RoutinesStageProps {
 function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
+  const [retrying, setRetrying] = useState(false)
 
   const newRoutine = (
     <Button onClick={onCreate}>
@@ -125,6 +129,26 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
       {t.cron.newCron}
     </Button>
   )
+
+  const retryLoad = async (authFailed: boolean) => {
+    if (retrying) {
+      return
+    }
+
+    setRetrying(true)
+
+    try {
+      if (authFailed) {
+        await reconnectGateway()
+      }
+
+      await source.refresh()
+    } catch (error) {
+      notifyError(error, t.cron.failedLoad)
+    } finally {
+      setRetrying(false)
+    }
+  }
 
   if (shown) {
     return (
@@ -139,6 +163,25 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
   }
 
   if (!source.loading && source.jobs.length === 0) {
+    if (source.error) {
+      const authFailed = isCronAuthError(source.error)
+
+      return (
+        <div className="routines-detail">
+          <PageHeader title={t.cron.title} />
+          <EmptyState
+            action={
+              <Button disabled={retrying} onClick={() => void retryLoad(authFailed)}>
+                {authFailed ? t.prompts.reconnect : t.common.retry}
+              </Button>
+            }
+            description={authFailed ? t.boot.failure.remoteDescription : undefined}
+            title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
+          />
+        </div>
+      )
+    }
+
     return (
       <div className="routines-detail">
         <PageHeader title={t.cron.title} />

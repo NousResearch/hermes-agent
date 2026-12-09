@@ -343,7 +343,7 @@ def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Option
         python_deps=python_deps, assume_deps_consent=assume_deps_consent,
         allow_removed=allow_removed, before_swap=before_swap, app_title=entry.title or None,
         catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha},
-        inspected_sha=inspected_sha, **({"capability_consent": capability_consent} if capability_consent is not None else {}))
+        inspected_sha=inspected_sha, capability_consent=capability_consent)
     return target, manifest, installed_name
 
 

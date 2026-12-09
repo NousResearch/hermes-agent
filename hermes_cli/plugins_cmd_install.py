@@ -1004,13 +1004,12 @@ def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assu
         return on_disk
 
     def _install() -> tuple:
-        consent_args = {"capability_consent": capability_consent} if capability_consent is not None else {}
         if entry is not None:
             return catalog.install_catalog_entry(entry, force=force, ref=ref, allow_removed=False,
                                                  assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha,
-                                                 scan_notes=scan_notes, **consent_args)
+                                                 scan_notes=scan_notes, capability_consent=capability_consent)
         return _pc()._install_plugin_core(identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
-                                          inspected_sha=inspected_sha, **consent_args)
+                                          inspected_sha=inspected_sha, capability_consent=capability_consent)
 
     step(InstallPhase.downloading)
     try:

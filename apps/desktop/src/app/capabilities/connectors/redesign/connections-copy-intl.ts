@@ -122,7 +122,8 @@ export const ja: ConnectionsCopy = {
   provider: {
     account: name => `${name} アカウント`,
     chooseMainModel: 'メインモデルを選ぶ',
-    disconnectBody: name => `${name} のモデルがこのエージェントのモデルピッカーから外れます。いつでも再接続できます。`,
+    descriptions: { chatgpt: 'ChatGPT Plus または Pro プランのモデルを使えます' },
+    disconnectBody: name => `このマシンでこのエージェントに保存された ${name} アカウントをすべてサインアウトし、そのモデルはモデルピッカーから外れます。このエージェントの ${name} ログインを共有するエージェントも使えなくなります。いつでも再接続できます。`,
     models: 'モデル',
     modelsBody: name => `${name} のモデルはモデルピッカーにあります。チャットごとに選ぶか、メインモデルに設定できます。`
   },
@@ -385,7 +386,8 @@ export const zh: ConnectionsCopy = {
   provider: {
     account: name => `${name} 账号`,
     chooseMainModel: '选择主模型',
-    disconnectBody: name => `${name} 模型将从此智能体的模型选择器中移除。你可以随时重新连接。`,
+    descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
+    disconnectBody: name => `这会在此机器上登出此智能体保存的所有 ${name} 账户，其模型将从模型选择器中移除。共享此智能体 ${name} 登录的其他智能体也会失去它。你可以随时重新连接。`,
     models: '模型',
     modelsBody: name => `${name} 模型已在模型选择器中。可为任意对话选择，或设为主模型。`
   },
@@ -646,7 +648,8 @@ export const zhHant: ConnectionsCopy = {
   provider: {
     account: name => `${name} 帳號`,
     chooseMainModel: '選擇主要模型',
-    disconnectBody: name => `${name} 模型將從此代理的模型選擇器中移除。你可以隨時重新連線。`,
+    descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
+    disconnectBody: name => `這會在此機器上登出此代理儲存的所有 ${name} 帳戶，其模型將從模型選擇器中移除。共用此代理 ${name} 登入的其他代理也會失去它。你可以隨時重新連線。`,
     models: '模型',
     modelsBody: name => `${name} 模型已在模型選擇器中。可為任何對話選擇，或設為主要模型。`
   },
@@ -926,7 +929,8 @@ export const ru: ConnectionsCopy = {
   provider: {
     account: name => `Аккаунт ${name}`,
     chooseMainModel: 'Выбрать основную модель',
-    disconnectBody: name => `Модели ${name} пропадут из выбора модели этого агента. Подключиться снова можно в любой момент.`,
+    descriptions: { chatgpt: 'Модели из вашего плана ChatGPT Plus или Pro' },
+    disconnectBody: name => `Это выполнит выход из всех аккаунтов ${name}, сохранённых для этого агента на этой машине, и их модели пропадут из выбора модели. Агенты, которые используют вход ${name} этого агента, тоже его потеряют. Подключиться снова можно в любой момент.`,
     models: 'Модели',
     modelsBody: name => `Модели ${name} есть в выборе модели. Выберите одну для любого чата или сделайте основной.`
   },
@@ -1189,7 +1193,8 @@ export const ar: ConnectionsCopy = {
   provider: {
     account: name => `حساب ${name}`,
     chooseMainModel: 'اختيار النموذج الرئيسي',
-    disconnectBody: name => `ستُزال نماذج ${name} من منتقي النماذج لدى هذا الوكيل. يمكنك الاتصال مجددًا في أي وقت.`,
+    descriptions: { chatgpt: 'استخدم النماذج المتاحة في خطة ChatGPT Plus أو Pro لديك' },
+    disconnectBody: name => `سيؤدي هذا إلى تسجيل الخروج من كل حسابات ${name} المحفوظة لهذا الوكيل على هذا الجهاز، وستُزال نماذجها من منتقي النماذج. الوكلاء الذين يشاركون تسجيل دخول ${name} لهذا الوكيل سيفقدونه أيضًا. يمكنك الاتصال مجددًا في أي وقت.`,
     models: 'النماذج',
     modelsBody: name => `نماذج ${name} متاحة في منتقي النماذج. اختر واحدًا لأي محادثة أو اجعله نموذجك الرئيسي.`
   },

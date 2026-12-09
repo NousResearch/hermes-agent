@@ -88,6 +88,8 @@ export interface ConnectionsCopy {
   provider: {
     account: (name: string) => string
     chooseMainModel: string
+    /** A provider app's one-line row description, by Connections slug. */
+    descriptions: Readonly<Record<string, string>>
     disconnectBody: (name: string) => string
     models: string
     modelsBody: (name: string) => string
@@ -317,7 +319,9 @@ export const en: ConnectionsCopy = {
   provider: {
     account: name => `${name} account`,
     chooseMainModel: 'Choose main model',
-    disconnectBody: name => `${name} models leave this agent's model picker. You can connect again anytime.`,
+    descriptions: { chatgpt: 'Use the models in your ChatGPT Plus or Pro plan' },
+    disconnectBody: name =>
+      `This signs out every ${name} account saved for this agent on this machine, and its models leave the model picker. Agents that share this agent's ${name} login lose it too. You can connect again anytime.`,
     models: 'Models',
     modelsBody: name => `${name} models are in the model picker. Pick one for any chat, or make one your main model.`
   },

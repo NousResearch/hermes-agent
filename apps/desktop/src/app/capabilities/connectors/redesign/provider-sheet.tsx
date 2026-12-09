@@ -42,12 +42,16 @@ function modelSettingsHref(scope: ProfileScope): string {
 }
 
 export interface ProviderConnectionSheetProps {
+  /** False while the page's agent is still resolving: sign-in and sign-out wait for the real owner. */
+  agentControls?: boolean
   card: ConnectorCardModel
   onClose: () => void
   onExitComplete?: () => void
   open?: boolean
   profile: ProfileScope
   provider: OAuthProvider | undefined
+  /** The last login read failed: what the drawer shows is unconfirmed, so it offers no Disconnect. */
+  stale?: boolean
 }
 
 /**
@@ -56,12 +60,14 @@ export interface ProviderConnectionSheetProps {
  * Providers page's own sign-in and sign-out for that provider.
  */
 export function ProviderConnectionSheet({
+  agentControls = true,
   card,
   onClose,
   onExitComplete,
   open = true,
   profile,
-  provider
+  provider,
+  stale = false
 }: ProviderConnectionSheetProps) {
   const copy = useConnectionsCopy()
   const navigate = useNavigate()
@@ -102,8 +108,9 @@ export function ProviderConnectionSheet({
   }
 
   // An inherited, CLI-owned or env-key login is not this page's to clear: the menu keeps only Reconnect.
-  const canDisconnect = providerCanDisconnect(provider)
-  const menu = connected ? (
+  // Until the page's agent resolves there is no owner to act for: no menu at all.
+  const canDisconnect = !stale && providerCanDisconnect(provider)
+  const menu = connected && agentControls ? (
     <HeaderMenu
       canReconnect
       disabled={busy}
@@ -162,7 +169,13 @@ export function ProviderConnectionSheet({
                   </section>
                 </>
               ) : (
-                <SignInCard appName={card.name} busy={busy} cta={copy.card.connect} noSignIn={false} onConnect={signIn} />
+                <SignInCard
+                  appName={card.name}
+                  busy={busy || !agentControls}
+                  cta={copy.card.connect}
+                  noSignIn={false}
+                  onConnect={signIn}
+                />
               )}
             </div>
           </div>

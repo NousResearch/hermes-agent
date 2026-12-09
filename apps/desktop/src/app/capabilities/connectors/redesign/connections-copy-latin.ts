@@ -122,7 +122,8 @@ export const fr: ConnectionsCopy = {
   provider: {
     account: name => `Compte ${name}`,
     chooseMainModel: 'Choisir le modèle principal',
-    disconnectBody: name => `Les modèles ${name} quittent le sélecteur de modèle de cet agent. Vous pouvez vous reconnecter à tout moment.`,
+    descriptions: { chatgpt: 'Utilisez les modèles de votre forfait ChatGPT Plus ou Pro' },
+    disconnectBody: name => `Cela déconnecte tous les comptes ${name} enregistrés pour cet agent sur cette machine, et leurs modèles quittent le sélecteur de modèle. Les agents qui partagent la connexion ${name} de cet agent la perdent aussi. Vous pouvez vous reconnecter à tout moment.`,
     models: 'Modèles',
     modelsBody: name => `Les modèles ${name} sont dans le sélecteur de modèle. Choisissez-en un pour n’importe quel chat, ou faites-en votre modèle principal.`
   },
@@ -383,7 +384,8 @@ export const de: ConnectionsCopy = {
   provider: {
     account: name => `${name}-Konto`,
     chooseMainModel: 'Hauptmodell wählen',
-    disconnectBody: name => `${name}-Modelle verschwinden aus der Modellauswahl dieses Agenten. Du kannst dich jederzeit wieder verbinden.`,
+    descriptions: { chatgpt: 'Nutze die Modelle deines ChatGPT-Plus- oder -Pro-Plans' },
+    disconnectBody: name => `Das meldet alle ${name}-Konten ab, die für diesen Agenten auf diesem Rechner gespeichert sind, und ihre Modelle verschwinden aus der Modellauswahl. Agenten, die die ${name}-Anmeldung dieses Agenten mitnutzen, verlieren sie ebenfalls. Du kannst dich jederzeit wieder verbinden.`,
     models: 'Modelle',
     modelsBody: name => `${name}-Modelle stehen in der Modellauswahl. Wähle eines für jeden Chat oder mach es zu deinem Hauptmodell.`
   },
@@ -646,7 +648,8 @@ export const es: ConnectionsCopy = {
   provider: {
     account: name => `Cuenta de ${name}`,
     chooseMainModel: 'Elegir modelo principal',
-    disconnectBody: name => `Los modelos de ${name} salen del selector de modelos de este agente. Puedes volver a conectarte cuando quieras.`,
+    descriptions: { chatgpt: 'Usa los modelos de tu plan ChatGPT Plus o Pro' },
+    disconnectBody: name => `Esto cierra la sesión de todas las cuentas de ${name} guardadas para este agente en esta máquina, y sus modelos salen del selector de modelos. Los agentes que comparten el inicio de sesión de ${name} de este agente también lo pierden. Puedes volver a conectarte cuando quieras.`,
     models: 'Modelos',
     modelsBody: name => `Los modelos de ${name} están en el selector de modelos. Elige uno para cualquier chat o conviértelo en tu modelo principal.`
   },

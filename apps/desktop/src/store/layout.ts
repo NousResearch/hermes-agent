@@ -300,8 +300,6 @@ const ROW_META: readonly SidebarRowMeta[] = ['cost', 'pr', 'preview', 'profile',
 const STATUS_FILTERS: readonly SessionStatusBucket[] = ['needs-input', 'working', 'unread', 'draft', 'idle']
 const PR_FILTERS: readonly PullRequestBucket[] = ['open', 'draft', 'merged', 'closed', 'none']
 export const SIDEBAR_SORT_KEYS: readonly SidebarSortKey[] = ['updated', 'created', 'status', 'tokens', 'cost']
-/** What the Pinned section can be ordered by: the same keys, plus `manual` —
- *  Pinned's own hand-dragged pin order, which is what it ships with. */
 /** What the Pinned section can be ordered by: the sort keys the filter menu
  *  offers, plus `name` (the rows' displayed titles, alphabetically) and
  *  `manual` — Pinned's own hand-dragged pin order, which is what it ships with. */

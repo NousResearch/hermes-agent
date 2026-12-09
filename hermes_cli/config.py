@@ -2244,13 +2244,11 @@ def save_config(
         config = _strip_managed_keys_for_save(config)
 
         ensure_hermes_home()
-        # Explicit paths come from the fail-closed raw read before normalisation so _strip_default_values
-        # keeps user-set defaults even when a cached read swallows transient stat/open errors (#113301).
+        # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
         from hermes_cli.config_backend import keeping_read_base
         _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
         from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
         config = rebase_for_save(config, _raw_for_paths, merge_existing)
-
         normalized = current_normalized = _canonicalize_config(config)
         canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
         if _raw_for_paths:
@@ -2263,6 +2261,8 @@ def save_config(
 
         _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
         note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+        from hermes_cli.config_backups import backup_before_shrink
+        backup_before_shrink(config_path, canonical_raw, normalized)
         normalized = EmptyConfigRead.carry(source_config, normalized)
         atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
         _mark_empty_read_saved(source_config)

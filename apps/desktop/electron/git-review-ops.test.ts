@@ -96,7 +96,7 @@ test('review diffs stay plain unified text whatever the repo sets for color and 
 })
 
 test.skipIf(process.platform === 'win32')(
-  "the rail's status and the review reads run none of the repo's own programs",
+  "the rail's status and the review reads run no fsmonitor, hooks-directory hook, external diff or textconv",
   async () => {
     const dir = makeRepo()
     const markers = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-markers-'))
@@ -134,6 +134,218 @@ test.skipIf(process.platform === 'win32')(
     assert.ok(fs.readdirSync(markers).includes('fsmonitor'))
   }
 )
+
+function makeMarkers() {
+  const markers = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-markers-'))
+
+  tempDirs.push(markers)
+
+  return markers
+}
+
+const git = (dir: string, ...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+
+// Every automatic read the rail and the review pane make on an open project.
+async function runAutomaticReads(dir: string, file = 'tracked.txt') {
+  assert.ok(await repoStatus(dir, 'git'))
+  assert.ok((await reviewList(dir, 'uncommitted', null, 'git')).files.length > 0)
+  assert.ok((await reviewDiff(dir, file, 'uncommitted', null, false, 'git')).includes('+changed'))
+  assert.ok((await fileDiffVsHead(dir, file, 'git')).includes('+changed'))
+  assert.ok((await reviewCommitContext(dir, 'git')).diff.includes('+changed'))
+}
+
+test.skipIf(process.platform === 'win32')(
+  "the automatic reads run none of the repository's clean filters, also under a mixed-case driver name",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    git(dir, 'config', 'filter.Mark.clean', `touch '${markers}/clean'; cat`)
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=Mark\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    // The repo is armed: a plain git runs its filter.
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "the automatic reads run none of the repository's configured hooks",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    fs.writeFileSync(path.join(dir, 'clean.txt'), 'clean\n')
+    git(dir, 'add', 'clean.txt')
+    git(dir, 'commit', '-qm', 'clean')
+    git(dir, 'config', 'hook.mark.event', 'post-index-change')
+    git(dir, 'config', 'hook.mark.command', `touch '${markers}/hook'`)
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+    // An unchanged file stamped in the future stays racily clean, so every index refresh rewrites
+    // the index and fires post-index-change.
+    const future = new Date(Date.now() + 86_400_000)
+
+    fs.utimesSync(path.join(dir, 'clean.txt'), future, future)
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['hook'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read is refused when a configured hook name is not valid UTF-8',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const config = path.join(dir, '.git', 'config')
+
+    // A name the pin could not spell back to git exactly: refused rather than left running.
+    fs.appendFileSync(
+      config,
+      Buffer.concat([
+        Buffer.from('[hook "'),
+        Buffer.from([0xff]),
+        Buffer.from(`"]\n\tevent = post-index-change\n\tcommand = touch '${markers}/hook'\n`)
+      ])
+    )
+    // Racily clean forever: every index refresh rewrites the index and fires post-index-change.
+    const future = new Date(Date.now() + 86_400_000)
+
+    fs.utimesSync(path.join(dir, 'tracked.txt'), future, future)
+
+    assert.equal(await repoStatus(dir, 'git'), null)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['hook'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "an automatic diff does not fetch a partial clone's missing objects through the repository's transport",
+  async () => {
+    const origin = makeRepo()
+    const markers = makeMarkers()
+    const clone = path.join(markers, 'clone')
+    const uploadPack = path.join(markers, 'upload-pack.sh')
+
+    fs.writeFileSync(path.join(origin, 'tracked.txt'), 'second\n')
+    git(origin, 'commit', '-qam', 'second')
+    git(origin, 'config', 'uploadpack.allowFilter', 'true')
+    git(markers, 'clone', '-q', '--filter=blob:none', `file://${origin}`, clone)
+    fs.writeFileSync(uploadPack, `#!/bin/sh\ntouch '${markers}/fetched'\nexec git-upload-pack "$@"\n`, { mode: 0o755 })
+    git(clone, 'config', 'remote.origin.uploadpack', uploadPack)
+
+    // The first commit's blob was never fetched.
+    assert.equal(await reviewDiff(clone, 'tracked.txt', 'lastTurn', 'HEAD~1', false, 'git'), '')
+    assert.deepEqual(fs.readdirSync(markers).sort(), ['clone', 'upload-pack.sh'])
+
+    git(clone, 'diff', 'HEAD~1', '--', 'tracked.txt')
+    assert.ok(fs.readdirSync(markers).includes('fetched'))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "the automatic reads also pin a checked-out submodule's own clean filters",
+  async () => {
+    const dir = makeRepo()
+    const sub = makeRepo()
+    const markers = makeMarkers()
+
+    git(dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+    git(dir, 'commit', '-qm', 'add submodule')
+    git(path.join(dir, 'sub'), 'config', 'filter.sub.clean', `touch '${markers}/submodule'; cat`)
+    fs.writeFileSync(path.join(dir, '.git', 'modules', 'sub', 'info', 'attributes'), '* filter=sub\n')
+    fs.writeFileSync(path.join(dir, 'sub', 'tracked.txt'), 'changed\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['submodule'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read is skipped when the repository config cannot be fully discovered',
+  async () => {
+    const dir = makeRepo()
+
+    // Every conditional include target is read directly, whatever its condition: the spawned git
+    // may evaluate it differently (a branch switched in between). A directory cannot be read.
+    git(dir, 'config', 'includeIf.onbranch:later.path', os.tmpdir())
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.equal(await repoStatus(dir, 'git'), null)
+    assert.deepEqual(await reviewList(dir, 'uncommitted', null, 'git'), { files: [], base: null })
+    assert.equal(await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, 'git'), '')
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "the commit-message context does not verify signatures with the repository's gpg.program",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const verifier = path.join(markers, 'verifier.sh')
+
+    fs.writeFileSync(verifier, `#!/bin/sh\ntouch '${markers}/verified'\nexit 1\n`, { mode: 0o755 })
+
+    const signed = [
+      `tree ${git(dir, 'rev-parse', 'HEAD^{tree}').trim()}`,
+      `parent ${git(dir, 'rev-parse', 'HEAD').trim()}`,
+      'author Hermes Test <hermes-test@example.com> 1700000000 +0000',
+      'committer Hermes Test <hermes-test@example.com> 1700000000 +0000',
+      'gpgsig -----BEGIN PGP SIGNATURE-----',
+      ' ',
+      ' iQEzBAABCAAdFiEE',
+      ' -----END PGP SIGNATURE-----',
+      '',
+      'signed subject',
+      ''
+    ].join('\n')
+
+    const sha = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+      cwd: dir,
+      encoding: 'utf8',
+      input: signed
+    }).trim()
+
+    git(dir, 'update-ref', 'HEAD', sha)
+    git(dir, 'config', 'log.showSignature', 'true')
+    git(dir, 'config', 'gpg.program', verifier)
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.ok((await reviewCommitContext(dir, 'git')).recent.includes('signed subject'))
+    assert.deepEqual(fs.readdirSync(markers), ['verifier.sh'])
+
+    git(dir, 'log', '-n', '1', '--pretty=format:%s')
+    assert.ok(fs.readdirSync(markers).includes('verified'))
+  }
+)
+
+test.skipIf(process.platform === 'win32')("a commit the user clicks still runs the repository's pre-commit hook", async () => {
+  const dir = makeRepo()
+  const markers = makeMarkers()
+
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\ntouch '${markers}/pre-commit'\n`, {
+    mode: 0o755
+  })
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+  await reviewCommit(dir, 'from the review pane', false, 'git')
+
+  assert.deepEqual(fs.readdirSync(markers), ['pre-commit'])
+  assert.equal(git(dir, 'log', '-n', '1', '--pretty=format:%s'), 'from the review pane')
+})
 
 test('gitFor accepts an internally resolved git binary path containing spaces', () => {
   assert.doesNotThrow(() => gitFor(process.cwd(), 'C:\\Program Files\\Git\\cmd\\git.exe'))

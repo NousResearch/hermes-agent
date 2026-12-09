@@ -12,6 +12,7 @@ import path from 'node:path'
 import { isGitEnvKey } from '@simple-git/argv-parser'
 import { simpleGit } from 'simple-git'
 
+import { repoProgramEnv } from './git-repo-programs'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
 
@@ -49,7 +50,7 @@ const SIMPLE_GIT_ALLOWED_ENV_UNSAFE = { allowUnsafeAskPass: true, allowUnsafeSsh
 export const PLAIN_OUTPUT_GIT_CONFIG = ['color.ui=false', 'color.diff=false', 'diff.suppressBlankEmpty=false']
 
 // The rail runs `status`/`diff` on whatever project is open, unprompted: a repo's own config must not
-// make that run its fsmonitor, hooks, pager or editor. The program pins of
+// make that run its fsmonitor, pager or editor. The program pins of
 // hermes_cli/_subprocess_compat.py::_GIT_CONFIG_OVERRIDES; its prompt pins (credential.helper,
 // core.askPass, core.sshCommand) stay out because a push here authenticates through the user's helper.
 // External diff and textconv programs are refused per diff by NO_DRIVER_DIFF_FLAGS, as `harden_git_argv`
@@ -57,7 +58,6 @@ export const PLAIN_OUTPUT_GIT_CONFIG = ['color.ui=false', 'color.diff=false', 'd
 export const REPO_PROGRAM_GIT_CONFIG = [
   'core.fsmonitor=false',
   'core.untrackedCache=false',
-  `core.hooksPath=${devNull}`,
   'core.pager=cat',
   'core.editor=true',
   'sequence.editor=true',
@@ -76,7 +76,15 @@ const REPO_PROGRAM_GIT_CONFIG_UNSAFE = {
 
 const GIT_CONFIG = [...REPO_PROGRAM_GIT_CONFIG, ...PLAIN_OUTPUT_GIT_CONFIG]
 
-const plainGitArgs = (args: string[]) => [...GIT_CONFIG.flatMap(entry => ['-c', entry]), ...args]
+// Hooks are pinned off for the automatic reads only: a commit or push the user clicks keeps running
+// the repository's pre-commit/pre-push hooks (linters, Git LFS uploads) as a terminal git would.
+// The reads also carry repoProgramEnv's per-repository filter and configured-hook pins.
+const READ_GIT_CONFIG = [`core.hooksPath=${devNull}`, ...GIT_CONFIG]
+
+// repoProgramEnv's pins are GIT_CONFIG_* entries naming filter drivers.
+const READ_GIT_UNSAFE = { allowUnsafeConfigEnvCount: true, allowUnsafeFilter: true }
+
+const readGitArgs = (args: string[]) => [...READ_GIT_CONFIG.flatMap(entry => ['-c', entry]), ...args]
 
 const ALLOWED_ENV_KEYS = new Set(SIMPLE_GIT_ALLOWED_ENV.map(key => key.toLowerCase()))
 
@@ -138,7 +146,27 @@ function requireGit(gitBin: string | null | undefined): string | undefined {
   return gitBin
 }
 
+// User-clicked git (stage, commit, push, revert) and inert ref lookups; the repository's hooks run.
 function gitFor(cwd, gitBin) {
+  return simpleGitFor(cwd, gitBin, GIT_CONFIG)
+}
+
+// Git for an automatic read (status, diff, log of whatever project is open), with the repository's
+// filter drivers, configured hooks and hooks directory pinned off. Null when the repository's program
+// names cannot be discovered: the caller treats that like a folder git cannot read.
+async function readGitFor(cwd, gitBin) {
+  const env = await repoProgramEnv(cwd, gitBin || 'git', simpleGitHostEnv(process.env, gitBin || 'git'), READ_GIT_CONFIG)
+
+  if (!env) {
+    return null
+  }
+
+  const pinned = Object.keys(env).filter(isGuardedGitEnvKey)
+
+  return { env, git: simpleGitFor(cwd, gitBin, READ_GIT_CONFIG, { env, pinned }) }
+}
+
+function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.ProcessEnv; pinned: string[] }) {
   // `gitBin` is resolved inside the Electron main process from known install
   // locations or PATH — never renderer/user input, and the Windows tuple below is
   // built there too: `gitBin` is the resolved install/path and the python host is
@@ -159,18 +187,23 @@ function gitFor(cwd, gitBin) {
   const unsafeBinary = Boolean(gitBin) || Array.isArray(binary)
 
   const git = simpleGit({
-    allowEnvironment: SIMPLE_GIT_ALLOWED_ENV,
+    allowEnvironment: [...SIMPLE_GIT_ALLOWED_ENV, ...(read?.pinned ?? [])],
     baseDir: cwd,
     binary,
-    config: GIT_CONFIG,
+    config,
     maxConcurrentProcesses: 4,
     trimmed: false,
     unsafe: {
       ...SIMPLE_GIT_ALLOWED_ENV_UNSAFE,
       ...REPO_PROGRAM_GIT_CONFIG_UNSAFE,
+      ...(read ? READ_GIT_UNSAFE : {}),
       ...(unsafeBinary ? { allowUnsafeCustomBinary: true } : {})
     }
   })
+
+  if (read) {
+    return git.env(read.env)
+  }
 
   return Array.isArray(binary) ? git.env(simpleGitHostEnv(process.env, gitBin || 'git')) : git
 }
@@ -360,7 +393,13 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     return { files: [], base: null }
   }
 
-  const git = gitFor(cwd, gitBin)
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return { files: [], base: null }
+  }
+
+  const { git } = read
 
   try {
     if (scope === 'branch' || scope === 'lastTurn') {
@@ -457,7 +496,13 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
     return ''
   }
 
-  const git = gitFor(cwd, gitBin)
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return ''
+  }
+
+  const { env, git } = read
   const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   if (scope === 'branch') {
@@ -483,8 +528,9 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   // Untracked file: no worktree diff exists, so synthesize an all-add diff via
   // --no-index (exits non-zero by design when files differ, so go around
   // simple-git's reject-on-nonzero with a raw execFile).
-  return execGit(gitBin || 'git', plainGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
+  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
     cwd,
+    env,
     timeoutMs: 30_000
   }).then(
     result => result.stdout,
@@ -509,7 +555,13 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
     return ''
   }
 
-  const git = gitFor(cwd, gitBin)
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return ''
+  }
+
+  const { env, git } = read
   const head = await git.diff([...NO_DRIVER_DIFF_FLAGS, 'HEAD', '--', filePath]).catch(() => '')
 
   if (head.trim()) {
@@ -524,8 +576,9 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
     return ''
   }
 
-  return execGit(gitBin || 'git', plainGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
+  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
     cwd,
+    env,
     timeoutMs: 30_000
   }).then(
     result => result.stdout,
@@ -632,7 +685,13 @@ async function reviewCommitContext(repoPath, gitBin) {
     return { diff: '', recent: '' }
   }
 
-  const git = gitFor(cwd, gitBin)
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return { diff: '', recent: '' }
+  }
+
+  const { git } = read
   const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   let status
@@ -664,7 +723,8 @@ async function reviewCommitContext(repoPath, gitBin) {
     diff = diff ? `${diff}${note}` : note
   }
 
-  const recent = await git.raw(['log', '-n', '10', '--pretty=format:%s']).catch(() => '')
+  // log.showSignature would verify each signed commit with the repository's gpg.program.
+  const recent = await git.raw(['log', '--no-show-signature', '-n', '10', '--pretty=format:%s']).catch(() => '')
 
   return { diff: diff || '', recent: String(recent || '').trim() }
 }
@@ -885,8 +945,12 @@ async function repoStatus(repoPath, gitBin) {
   let git
 
   try {
-    git = gitFor(cwd, gitBin)
+    git = (await readGitFor(cwd, gitBin))?.git
   } catch {
+    return null
+  }
+
+  if (!git) {
     return null
   }
 

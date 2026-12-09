@@ -797,8 +797,12 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
     with _lock:
         known_blocked = _norm_exe_path(executable) in _app_control_blocked
     if allow_fallback and known_blocked:
-        # _resolve_executable found no unblocked candidate; another spawn would only raise the policy prompt again.
-        return None, _app_control_error_message(executable, "earlier in this process; not retried")
+        # Recorded by an earlier launch, maybe another key's after _resolve_executable ran for this one: take the next
+        # unblocked candidate, and never spawn a blocked binary again (each spawn raises another policy prompt).
+        fallback = _next_app_control_fallback(executable)
+        if fallback is None:
+            return None, _app_control_error_message(executable, "earlier in this process; not retried")
+        executable = fallback
     is_system_fallback = (
         allow_fallback
         and _norm_exe_path(executable) in {_norm_exe_path(c) for c in windows_system_chromium_candidates()}

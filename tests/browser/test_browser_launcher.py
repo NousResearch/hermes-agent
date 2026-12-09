@@ -731,3 +731,42 @@ def test_app_control_block_of_every_candidate_is_not_respawned(tmp_path, monkeyp
     assert second is None and err is not None
     assert "Application Control" in err and "browser.executable_path" in err
     assert spawned == [str(blocked_exe), str(edge)]
+
+
+@pytest.mark.platforms("posix")
+def test_app_control_block_recorded_by_a_concurrent_launch_still_falls_back(tmp_path, monkeypatch):
+    """Another key's launch can record PM's Chromium as blocked after this launch resolved it: this launch
+    then goes straight to the unblocked signed browser instead of failing or respawning the blocked one."""
+    from hermes_cli import browser_runtime
+
+    blocked_exe = tmp_path / "pm-chrome.exe"
+    blocked_exe.write_bytes(b"unsigned")
+    edge = tmp_path / "msedge.exe"
+    edge.write_bytes(b"signed")
+    monkeypatch.setattr(browser_runtime, "chromium_executable", lambda *, allow_override=True: str(blocked_exe))
+    monkeypatch.setattr(browser_runtime, "windows_system_chromium_candidates", lambda: [str(edge)])
+    monkeypatch.setattr(launcher, "_app_control_blocked", set())
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: True)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+    resolve = launcher._resolve_executable
+
+    def resolve_then_concurrent_block():
+        resolved = resolve()
+        launcher._app_control_blocked.add(launcher._norm_exe_path(str(blocked_exe)))  # the other key's block
+        return resolved
+
+    monkeypatch.setattr(launcher, "_resolve_executable", resolve_then_concurrent_block)
+    monkeypatch.setattr(launcher, "chromium_ready", lambda: (True, ""))  # one resolve, then the race
+    spawned: list[list[str]] = []
+
+    def spawn_probe(argv, env, udd):
+        spawned.append(list(argv))
+        raise OSError("probe: spawn recorded, not started")
+
+    monkeypatch.setattr(launcher, "_spawn", spawn_probe)
+    browser, err = launcher.launch_chromium("sac-concurrent", env=dict(os.environ), timeout=10)
+
+    assert browser is None and err is not None and "probe" in err
+    assert [argv[0] for argv in spawned] == [str(edge)]
+    assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(spawned[0])

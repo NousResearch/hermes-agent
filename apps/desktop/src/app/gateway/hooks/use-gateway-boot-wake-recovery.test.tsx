@@ -962,6 +962,41 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(sessionCalls).toBe(1)
   })
 
+  it.each(['queued', 'revalidating'] as const)('keeps a %s auth retry off the newly selected socket', async stage => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    const select = async (id: string, profile: string) => {
+      const selected = ensureGatewayForAgent(id, profile)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await selected).toBe(true)
+    }
+    const primary = FakeWebSocket.instances[0]
+    const held = deferred<{ ok: boolean; rebuilt: boolean }>()
+    await act(async () => {
+      if (stage === 'revalidating') {
+        await select(secondaryConn.connectionId, secondaryConn.profile)
+      }
+
+      desktop.revalidateConnection.mockReturnValueOnce(held.promise)
+      const first = reconnectGateway(stage === 'queued' ? undefined : { forceRevalidate: true })
+      await vi.advanceTimersByTimeAsync(0)
+      const queued = stage === 'queued' ? reconnectGateway({ forceRevalidate: true }) : first
+      // Switch machines while the first recovery is still waiting on revalidation.
+      await (stage === 'queued'
+        ? select(secondaryConn.connectionId, secondaryConn.profile)
+        : select(primaryConn.connectionId, primaryConn.profile))
+      const foreground = stage === 'queued' ? FakeWebSocket.instances.at(-1)! : primary
+      expect(foreground.readyState).toBe(FakeWebSocket.OPEN)
+      held.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(10)
+      await Promise.all([first, queued])
+      expect(foreground.readyState).toBe(FakeWebSocket.OPEN)
+    })
+  })
+
   it('joins an in-flight reconnect instead of resolving while revalidation is still pending', async () => {
     const desktop = fakeDesktop()
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop

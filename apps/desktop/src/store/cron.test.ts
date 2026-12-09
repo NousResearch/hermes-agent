@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   $cronJobs,
-  $cronJobsFailedError,
   $cronJobsFailedScope,
+  $cronJobsLoadFailure,
   $cronJobsSnapshotScope,
   beginCronJobsRequest,
   commitCronJobsRequest,
@@ -76,18 +76,34 @@ describe('cron jobs first-load outcome', () => {
     setCronJobs([])
 
     expect($cronJobsFailedScope.get()).toBe('')
-    expect($cronJobsFailedError.get()).toBeNull()
+    expect($cronJobsLoadFailure.get()).toBeNull()
     expect($cronJobsSnapshotScope.get()).toBe('')
+  })
+
+  it('keeps a scope\'s known failure while a later request for it is in flight, until a list lands', () => {
+    const unauthorized = new Error('401: Unauthorized')
+
+    failCronJobsRequest(beginCronJobsRequest('work'), unauthorized)
+    const poll = beginCronJobsRequest('work')
+
+    expect($cronJobsLoadFailure.get()).toEqual({ error: unauthorized, scope: 'work' })
+
+    commitCronJobsRequest(poll, [])
+    expect($cronJobsLoadFailure.get()).toBeNull()
+
+    failCronJobsRequest(beginCronJobsRequest('work'), unauthorized)
+    beginCronJobsRequest('home')
+    expect($cronJobsLoadFailure.get()).toBeNull()
   })
 
   it('tracks the failing error and classifies 401/403 auth rejections without matching ports or 5xx', () => {
     const unauthorized = new Error('401: {"detail":"Unauthorized"}')
 
     failCronJobsRequest(beginCronJobsRequest('\u0000all'), unauthorized)
-    expect($cronJobsFailedError.get()).toBe(unauthorized)
+    expect($cronJobsLoadFailure.get()).toEqual({ error: unauthorized, scope: '\u0000all' })
 
     commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [])
-    expect($cronJobsFailedError.get()).toBeNull()
+    expect($cronJobsLoadFailure.get()).toBeNull()
 
     expect(isCronAuthError(unauthorized)).toBe(true)
     expect(isCronAuthError(new Error("Error invoking remote method 'hermes:api': Error: 401: {\"detail\":\"Unauthorized\"}"))).toBe(true)

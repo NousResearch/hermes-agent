@@ -1,7 +1,7 @@
 import './overview-pane.css'
 
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
@@ -9,13 +9,14 @@ import { useChatItems } from '@/app/chat/items/use-chat-items'
 import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
-import { mutateAndRefreshCronJobs, recoverCronAuth, refreshCronJobs } from '@/app/cron/cron-actions'
+import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
 import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
 import { useAgentRoutinesState } from '@/app/routines/routines-by-agent'
 import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
+import { useRoutinesLoadRetry } from '@/app/routines/use-routines-load-retry'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
@@ -362,51 +363,17 @@ function OverviewRoutinesSection({
 }: OverviewRoutinesSectionProps) {
   const { t } = useI18n()
   const ownerKey = `${normalizeRoutineConnectionId(connectionId) ?? ''}\u0000${profile ?? ''}`
-  const ownerKeyRef = useRef(ownerKey)
-  ownerKeyRef.current = ownerKey
-  const [retrying, setRetrying] = useState<{ mode: 'auth' | 'generic'; ownerKey: string } | null>(null)
-  const retryingHere = retrying?.ownerKey === ownerKey ? retrying.mode : null
+
+  const { retry, retrying: retryingHere } = useRoutinesLoadRetry(ownerKey, async () => {
+    const { refreshError, stale } = await refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+
+    if (!stale && refreshError) {
+      throw refreshError
+    }
+  })
+
   const showFailure = failed || (retryingHere !== null && routines.length === 0)
   const showAuthFailure = failed ? authFailed : retryingHere === 'auth'
-
-  useEffect(() => () => { ownerKeyRef.current = '' }, [])
-
-  const retry = async () => {
-    if (retryingHere !== null) {
-      return
-    }
-
-    const attemptOwner = ownerKey
-    const auth = authFailed
-    setRetrying({ mode: auth ? 'auth' : 'generic', ownerKey: attemptOwner })
-
-    try {
-      if (auth) {
-        const ready = await recoverCronAuth()
-
-        if (!ready || ownerKeyRef.current !== attemptOwner) {
-          return
-        }
-      }
-
-      if (ownerKeyRef.current !== attemptOwner) {
-        return
-      }
-
-      const listProfile = sidebarProfileForScope($sessionListProfileScope.get())
-      const { refreshError, stale } = await refreshCronJobs(listProfile)
-
-      if (ownerKeyRef.current === attemptOwner && !stale && refreshError) {
-        notifyError(refreshError, t.cron.failedLoad)
-      }
-    } catch (error) {
-      if (ownerKeyRef.current === attemptOwner) {
-        notifyError(error, t.cron.failedLoad)
-      }
-    } finally {
-      setRetrying(current => (current?.ownerKey === attemptOwner ? null : current))
-    }
-  }
 
   return (
     <section className="portal-overview-section" data-section="routines">
@@ -432,7 +399,7 @@ function OverviewRoutinesSection({
             <button
               className="portal-overview-new-routine"
               disabled={retryingHere !== null}
-              onClick={() => void retry()}
+              onClick={() => void retry(authFailed)}
               type="button"
             >
               {showAuthFailure ? t.prompts.reconnect : t.common.retry}

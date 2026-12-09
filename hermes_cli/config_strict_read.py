@@ -23,8 +23,9 @@ from hermes_cli.config_read_errors import (
 # parse. Published as ONE tuple replaced wholesale (same contract as ``config._RAW_CONFIG_CACHE``),
 # so the lock-free hit path sees a complete entry; the writers' atomic replace produces a fresh
 # inode + mtime and the cache key carries the racy content digest, so no explicit invalidation
-# hook is needed (``save_config`` pops alongside ``_RAW_CONFIG_CACHE``).
-_STRICT_READ_CACHE: dict[str, tuple[int, ...]] = {}
+# hook is needed (``save_config`` pops alongside ``_RAW_CONFIG_CACHE``). Not shared with that cache:
+# the effective loader stores ``{}`` there for a non-mapping root, which this guard must refuse.
+_STRICT_READ_CACHE: dict[str, tuple[Any, ...]] = {}
 
 
 def _strict_read_cache_hit(path_key: str, cache_key: tuple[Any, ...]) -> Optional[dict[str, Any]]:

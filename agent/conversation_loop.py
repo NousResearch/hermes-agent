@@ -1655,13 +1655,6 @@ def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str,
     return None
 
 
-def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
-    """Backwards-compatible wrapper dispatching to the registered ``codex_app_server`` runtime."""
-    from agent.delegated_runtime import get_delegated_runtime
-    spec = get_delegated_runtime("codex_app_server")
-    return _delegated_runtime_turn(agent, s, spec) if spec is not None else None
-
-
 def _run_conversation_turn(
     agent,
     user_message: Any,

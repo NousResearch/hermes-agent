@@ -302,10 +302,15 @@ CREDENTIAL_GATEWAY_COPY = (
 )
 
 
+# The labels such a gateway uses for "nothing to add to this call": its vault has nothing for
+# the host, or has it and this agent's session does not include it.
+_CREDENTIAL_GATEWAY_LABELS = frozenset({"credential_not_found", "no_service", "not_in_session"})
+
+
 def credential_gateway_missing(api_error: Any) -> bool:
     """True when a credential gateway in front of the provider said it holds no credential for
     the call. Such a gateway (Hermes holds a placeholder, the gateway adds the real credential)
-    answers with the top-level label ``{"error": "credential_not_found"}``; a model provider puts
+    answers with a top-level label such as ``{"error": "no_service"}``; a model provider puts
     an object there, never a bare string. The key Hermes holds was never judged, so neither a new
     key nor a re-login can fix it."""
     if api_error is None:
@@ -313,7 +318,10 @@ def credential_gateway_missing(api_error: Any) -> bool:
     from agent.error_classifier import _extract_error_body
 
     body = _extract_error_body(api_error)
-    return isinstance(body, dict) and body.get("error") == "credential_not_found"
+    if not isinstance(body, dict):
+        return False
+    label = body.get("error")
+    return isinstance(label, str) and label in _CREDENTIAL_GATEWAY_LABELS
 
 
 _AUTH_COPY: dict[str, str] = {

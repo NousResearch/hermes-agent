@@ -62,10 +62,12 @@ class TestThinkingOffIsSentExplicitly:
     @pytest.mark.parametrize("model", ["anthropic/claude-fable-5", "claude-opus-5-5", "anthropic/claude-opus-5.5",
                                        "claude-mythos-5-1", "anthropic/claude-mythos-5.1",
                                        "claude-fable-5-2"])
-    def test_mandatory_thinking_models_keep_the_omission(self, model: str) -> None:
-        """Fable, Mythos and Opus 5.5 answer a disable with HTTP 400, so don't send one."""
+    def test_mandatory_thinking_models_get_the_lowest_effort(self, model: str) -> None:
+        """Fable, Mythos and Opus 5.5 answer a disable with HTTP 400; effort is their only control,
+        so "off" is the lowest effort rather than the API default (medium)."""
         kwargs = _kwargs(model, {"enabled": False})
-        assert "thinking" not in kwargs
+        assert (kwargs.get("thinking") or {}).get("type") != "disabled"
+        assert kwargs["output_config"] == {"effort": "low"}
 
     @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"])
     def test_between_tools_is_the_off_switch_where_disabled_400s(self, model: str) -> None:
@@ -118,7 +120,8 @@ class TestEnablePathIsUnchanged:
         """Haiku 5.5 is an adaptive-thinking model (Anthropic/Bedrock model tables); a blanket 'haiku'
         skip sent it no thinking at all."""
         kwargs = _kwargs("anthropic/claude-haiku-5.5", {"enabled": True, "effort": "high"})
-        assert kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
+        assert kwargs["thinking"]["type"] == "adaptive"
+        assert kwargs["thinking"]["display"] == "summarized"
 
     def test_no_reasoning_config_sends_no_thinking_field(self) -> None:
         assert "thinking" not in _kwargs("anthropic/claude-opus-5", None)

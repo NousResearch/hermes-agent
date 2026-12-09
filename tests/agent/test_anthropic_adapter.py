@@ -1342,6 +1342,35 @@ class TestToolChoice:
         assert kwargs["tool_choice"] == {"type": "tool", "name": "search"}
 
 
+class TestOpus55Thinking:
+    _MESSAGES = [{"role": "user", "content": "Hi"}]
+
+    def test_thinking_off_maps_to_low_effort_on_a_mandatory_thinking_model(self):
+        kwargs = build_anthropic_kwargs(
+            model="claude-opus-5-5", messages=self._MESSAGES, tools=None, max_tokens=4096,
+            reasoning_config={"enabled": False}, base_url="https://api.anthropic.com",
+        )
+        assert kwargs["output_config"] == {"effort": "low"}
+        assert kwargs["thinking"].get("type") != "disabled"
+
+    def test_native_route_drops_thinking_blocks_that_fail_the_prefix_check(self):
+        kwargs = build_anthropic_kwargs(
+            model="claude-opus-5-5", messages=self._MESSAGES, tools=None, max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "high"},
+        )
+        assert kwargs["thinking"]["type"] == "adaptive"
+        assert kwargs["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
+        assert "thinking-binding-controls-2026-08-01" in kwargs["extra_headers"]["anthropic-beta"]
+
+    def test_third_party_route_gets_no_binding_control(self):
+        kwargs = build_anthropic_kwargs(
+            model="claude-opus-5-5", messages=self._MESSAGES, tools=None, max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "high"}, base_url="https://openrouter.ai/api",
+        )
+        assert "block_binding" not in kwargs["thinking"]
+        assert "thinking-binding-controls" not in (kwargs.get("extra_headers") or {}).get("anthropic-beta", "")
+
+
 # ---------------------------------------------------------------------------
 # max_tokens resolver — openclaw/openclaw#66664 port
 # ---------------------------------------------------------------------------

@@ -106,6 +106,15 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claud
 # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
+# Families whose thinking blocks are bound to the conversation (preserved thinking): a history
+# edit (compaction keeping a verbatim tail after a spliced summary) fails the prefix check.
+_CONVERSATION_BOUND_THINKING_CLAUDE_SUBSTRINGS = (
+    "claude-opus-5-5", "claude-opus-5.5", "claude-sonnet-5-5", "claude-sonnet-5.5",
+    "claude-fable-5-1", "claude-fable-5.1", "claude-fable-5-2", "claude-fable-5.2",
+    "claude-mythos-5-1", "claude-mythos-5.1", "claude-mythos-5-2", "claude-mythos-5.2",
+    "claude-haiku-5-5", "claude-haiku-5.5",
+)
+_THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 
 
 def _is_claude_model(model: str | None) -> bool:
@@ -697,10 +706,12 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
     so "summarized" is requested to keep the activity feed populated."""
     if reasoning_config.get("enabled") is False:
         # Adaptive models think by DEFAULT, so omitting the parameter is not a disable — the user
-        # silently keeps paying. Mandatory-thinking models 400 on the disable, so they keep the
-        # omission: a silently-ignored disable beats a dead turn.
+        # silently keeps paying. Mandatory-thinking models 400 on the disable; effort is their only
+        # control, so "off" maps to the least thinking they allow.
         if _model_matches(model, _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS):
             return {"thinking": {"type": "between_tools"}}
+        if _model_matches(model, _MANDATORY_THINKING_CLAUDE_SUBSTRINGS):
+            return {"output_config": {"effort": "low"}}
         return {"thinking": {"type": "disabled"}} if _accepts_thinking_disable(model) else {}
     if _is_pre_thinking_haiku(model):
         return {}
@@ -782,13 +793,25 @@ def build_anthropic_kwargs(
     if _forbids_sampling_params(model):
         for key in ("temperature", "top_p", "top_k"):
             kwargs.pop(key, None)
+    request_betas: list[str] = []
+    native = not _is_third_party_anthropic_endpoint(base_url)
+    thinking = kwargs.get("thinking")
+    if (native and _model_matches(model, _CONVERSATION_BOUND_THINKING_CLAUDE_SUBSTRINGS)
+            and (thinking is None or thinking.get("type") == "adaptive")):
+        # Compaction keeps a verbatim tail after a spliced summary: drop the replayed blocks that
+        # fail the prefix check instead of risking a 400 or stale reasoning.
+        kwargs["thinking"] = {**(thinking or {"type": "adaptive"}),
+                              "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+        request_betas.append(_THINKING_BINDING_BETA)
     # Fast mode: native Anthropic only — third-party providers reject the unknown beta/param and
-    # Anthropic scopes it to the Claude API (not Bedrock/Vertex/Foundry). Per-request extra_headers
-    # OVERRIDE the client-level anthropic-beta header, so rebuild the full beta list.
-    if fast_mode and not _is_third_party_anthropic_endpoint(base_url) and _supports_fast_mode(model):
+    # Anthropic scopes it to the Claude API (not Bedrock/Vertex/Foundry).
+    if fast_mode and native and _supports_fast_mode(model):
         kwargs.setdefault("extra_body", {})["speed"] = "fast"
+        request_betas.append(_FAST_MODE_BETA)
+    # Per-request extra_headers OVERRIDE the client-level anthropic-beta header: rebuild the full list.
+    if request_betas:
         betas = _common_betas_for_base_url(base_url, drop_context_1m_beta=drop_context_1m_beta)
-        kwargs["extra_headers"] = _beta_header(betas + (_OAUTH_ONLY_BETAS if is_oauth else []) + [_FAST_MODE_BETA])
+        kwargs["extra_headers"] = _beta_header(betas + (_OAUTH_ONLY_BETAS if is_oauth else []) + request_betas)
     return kwargs
 
 

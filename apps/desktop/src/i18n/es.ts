@@ -3827,6 +3827,7 @@ export const esOverrides = {
     runAgain: 'Ejecutar de nuevo',
     deliveryLabels: {
       local: 'Este escritorio',
+      inbox: 'Bandeja de entrada',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

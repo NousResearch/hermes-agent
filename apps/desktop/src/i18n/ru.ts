@@ -2665,6 +2665,7 @@ export const ruOverrides = {
     },
     deliveryLabels: {
       local: 'Это приложение',
+      inbox: 'Входящие',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

@@ -361,17 +361,18 @@ branch protection.
 | `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers or newly sets `default: true` without an approval from teknium1 or unsupportedpastels, success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
 | `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
-| `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview` builds the PR head and publishes it to the preview registry, with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
+| `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview` builds the PR head and publishes it to Docker Hub (`nousresearch/hermes-agent`, `-pr<N>-` tags), with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
 
 ---
 
 ## Preview images (`/preview`)
 
 `docker-preview.yml` builds the image of a pull request's head the way a release builds
-`Dockerfile`, and publishes it to the preview registry `hermesagentpreviews.azurecr.io`,
-repository `hermes-agent`, as `v<base>-pr<N>-<sha7>` (slim) and `v<base>-pr<N>-<sha7>-desktop`,
-`linux/amd64` only. `<base>` is the newest release reachable from the PR's merge-base with
-`main`. Releases are untouched: they stay on Docker Hub through `docker.yml`.
+`Dockerfile`, and publishes it to Docker Hub, `docker.io/nousresearch/hermes-agent` (the release
+repository), as `v<base>-pr<N>-<sha7>` (slim) and `v<base>-pr<N>-<sha7>-desktop`, `linux/amd64`
+only. `<base>` is the newest release reachable from the PR's merge-base with `main`. These tags
+never move `latest`, `stable` or any release tag; release tooling refuses their shape. Preview
+tags stay until someone deletes them; no job here deletes anything.
 
 ### Using it
 
@@ -384,7 +385,8 @@ from others get no reply and start nothing. Re-running a run is refused and post
 again. The run summary and the `preview-result` artifact carry the same refs and digests.
 
 The run builds the head it read when it started (the commit in the reply); a push after that
-stops the publish, and a new head gets new tags. A tag is written once and never overwritten. A
+stops the publish, and a new head gets new tags. This workflow never overwrites a tag it finds
+(see L11 for the remaining race). A
 run that waits long (for example for a runner) keeps the PR busy until it ends: cancel a stuck run
 to free the PR.
 
@@ -392,12 +394,12 @@ to free the PR.
 
 | Job | Holds | Does |
 |---|---|---|
-| `auth` | environment `preview-auth`, `contents: read`, `pull-requests: read` | Checks the exact `/preview` of a newly created comment by a user (not a bot) on attempt 1, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and reads the PR's head SHA. |
+| `auth` | environment `trusted-automation` (the repository's GitHub App, token limited to `members: read`), `contents: read`, `pull-requests: read` | Checks the exact `/preview` of a newly created comment by a user (not a bot) on attempt 1, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and reads the PR's head SHA. |
 | `admit` | `actions: read` | Decides whether another admitted run of the PR is still unfinished (ignored) or whether it cannot tell (could not start). One decision per PR at a time (group `docker-preview-admit-pr-<N>`, never cancelled); its own success is what the next decision looks for. |
 | `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored" or "could not start" reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
 | `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
 | `build` | nothing | Builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
-| `publish` | environment `preview-publish`, `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head and copies only to an absent tag (`skopeo copy --preserve-digests`, digest verified), or confirms that an existing tag holds this exact image. |
+| `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head and copies only this run's preview tag, only while it is absent (read again right before the copy; `skopeo copy --preserve-digests`, digest verified), or confirms that an existing tag holds this exact image. |
 | `report` | `contents: read` | Job summary and the `preview-result` artifact; red unless both images are published. |
 
 Security notes:
@@ -411,46 +413,57 @@ Security notes:
   `issue_comment` runs are read-only on main's caches by default anyway.
 - GitHub counts the members of child teams as team members
   ([team membership](https://docs.github.com/en/rest/teams/members?apiVersion=2022-11-28#get-team-membership-for-a-user)), so members of child teams of all-of-nous are admitted.
-- Write-once rests on `preview-publish` holding the only write credential, usable from `main`
-  only. An Azure admin with another credential is outside that guarantee. After Azure deletes a
-  tag, a new `/preview` of the same head may publish it again.
+- Releases and previews share one Docker Hub credential (`DOCKERHUB_USERNAME` and
+  `DOCKERHUB_TOKEN` in `container-publish`). It can write, and depending on its token scope (not
+  readable without admin access) delete, tags in every repository that account can push: at
+  least `nousresearch/hermes-agent` (including `latest`, `stable` and `vX.Y.Z`) and
+  `nousresearch/hermes-sandbox` (`sandbox-image.yml`). The protections are code: only trusted
+  code from `github.workflow_sha` runs in `publish`; the destination is a constant; the tag is
+  re-rendered from trusted inputs; a destination guard refuses any write that is not this run's
+  PR, head and variant; only validated archives are copied. The destination guard stops a bug
+  from writing anything but this run's preview tag; it is not a defence against a flaw in the
+  archive parsers (`validate`, `skopeo`), which read the build's untrusted output in the job
+  that holds the credential.
+- Any active `all-of-nous` member's `/preview` can start a job holding that credential, by
+  design.
+- The App key in `trusted-automation` (`APP_PRIVATE_KEY`) carries every permission the App has,
+  whatever the token request asks for. `auth` runs no PR code and passes the key only to the
+  pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
+  read to every other workflow's token from that App (`catalog-core-imports.yml`,
+  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `skills-index.yml`,
+  `skills-index-freshness.yml`); the org owner should know this before accepting it.
+- Each `auth` and `publish` run records a deployment in `trusted-automation` and
+  `container-publish` next to the release deployments; nothing reads them.
+- Required reviewers added later to `container-publish` or `trusted-automation` would hold every
+  `/preview` run. Rotating `DOCKERHUB_TOKEN` or `APP_PRIVATE_KEY` affects releases and previews
+  alike.
 - Inherited, by design: anyone in all-of-nous can build any open PR; anyone who can push `v*`
   tags moves the base release that later previews report. The run log, summary and artifact are
   public and show the requester's login.
 
 ### Maintainer setup (the workflow configures none of it)
 
-1. **Team**: `NousResearch/all-of-nous` exists; nothing to do. Only its `active` members'
-   `/preview` comments build anything.
-2. **Membership App**: an org owner creates a GitHub App owned by NousResearch with exactly one
-   permission, Organization → Members: Read-only (no repository permissions, no webhooks),
-   installs it on NousResearch (selected repository hermes-agent is enough) and generates a
-   private key. Use a dedicated App: the key in the environment carries every permission its App
-   has, whatever the token request asks for.
-3. **Environment `preview-auth`**: Settings → Environments → New; deployment branches and tags
-   "Selected" → `main` only; no required reviewers, no wait timer. Variable
-   `PREVIEW_AUTH_APP_CLIENT_ID` (the App's client ID), secret `PREVIEW_AUTH_APP_PRIVATE_KEY`.
-   Without them `auth` fails and nothing is built.
-4. **ACR token**: an Azure admin creates a repository-scoped token on `hermesagentpreviews` whose
-   scope map has `content/read` and `content/write` on repository `hermes-agent` only (no
-   `content/delete`, no `metadata/*`). Confirm anonymous pull is enabled on the registry: `plan`
-   and `publish` read it anonymously, and without it every publish ends `error`.
-5. **Environment `preview-publish`**: the same branch rule, no required reviewers; secrets
-   `ACR_USERNAME` (the token name) and `ACR_PASSWORD`.
-6. **Blacksmith**: confirm `blacksmith-8vcpu-ubuntu-2404` capacity for this repository.
-7. **Retention**: Azure admins own the 30-day `acr purge` task on
-   `hermesagentpreviews/hermes-agent`; no job here deletes anything. Tags must stay unlocked, or
-   the purge skips them.
+1. **App permission**: an org owner adds Organization permissions → Members: Read-only to the
+   repository's GitHub App (the one whose client id is `APP_CLIENT_ID` in `trusted-automation`,
+   key `APP_PRIVATE_KEY`) and accepts the updated permissions for the NousResearch installation.
+   This is the step that switches `/preview` on: until then every request fails closed in `auth`
+   and nothing is built. Adding the permission also gives every other workflow's token from that
+   App members read.
+
+Nothing else to configure: `trusted-automation` and `container-publish`, with `APP_CLIENT_ID`,
+`APP_PRIVATE_KEY`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, already exist, and so does team
+`all-of-nous`.
 
 ### After merge
 
 `issue_comment` runs only the default branch's workflow file, so none of this can run before the
 merge:
 
-- The first `/preview` starts (no `startup_failure`), `auth` gets `preview-auth`, the "started"
-  comment appears and is edited at the end.
+- The first `/preview` starts (no `startup_failure`), `auth` gets `trusted-automation` and
+  `publish` gets `container-publish`, neither waits, and the "started" comment appears and is
+  edited at the end.
 - `/preview` by a member on a small PR and on a fork PR: both tags published, and the
-  `preview-result.json` digests equal an anonymous manifest HEAD.
+  `preview-result.json` digests equal an anonymous manifest HEAD on `registry-1.docker.io`.
 - A non-member's `/preview`, `/Preview`, `/preview please`, an edited comment: no reply, no build.
 - "Re-run all jobs", "Re-run failed jobs" and re-running one job: refused, nothing posted or
   edited.
@@ -488,6 +501,18 @@ merge:
 - L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that
   job's runtime token, which can upload artifacts to the same run. `publish` validates them before
   any credential is present. The token has no cache access (`cache-mode: none`).
+- L11: Docker Hub has no conditional push. `publish` reads the tag again right before
+  `skopeo copy`, but the copy writes the manifest only after uploading the layers (minutes for
+  desktop). A writer of the same tag inside that window would be overwritten by this run or
+  overwrite it (the HEAD after the copy then serves another digest and the variant ends
+  `error`). Another run of the same PR cannot be that writer: `admit` admits one run per PR and
+  the `publish` group `docker-preview-publish-pr-<N>` runs one `publish` of a PR at a time. A
+  preview of another PR cannot: its tag holds its own PR number, and the destination guard ties
+  every write to this run. The release pipeline cannot: its tag checks refuse the preview shape.
+  Anyone else holding the Docker Hub token and pushing that exact tag is outside this guarantee.
+- L12: Checking an already-published tag reads its manifest and config anonymously; those reads
+  count toward Docker Hub's anonymous pull limit per runner IP, so a second `/preview` of a
+  published head can end `error` instead of `existing`. It never overwrites.
 
 ---
 

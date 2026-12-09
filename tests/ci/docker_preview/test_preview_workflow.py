@@ -693,10 +693,9 @@ def preview_section() -> str:
 
 
 @pytest.mark.parametrize("needle", [
-    "`/preview`", "`preview-auth`", "`preview-publish`", "`PREVIEW_AUTH_APP_CLIENT_ID`",
-    "`PREVIEW_AUTH_APP_PRIVATE_KEY`", "`ACR_USERNAME`", "`ACR_PASSWORD`", "Members: Read-only",
-    "`content/read`", "`content/write`", "`all-of-nous`", "hermesagentpreviews.azurecr.io",
-    "`blacksmith-8vcpu-ubuntu-2404`", "`acr purge`",
+    "`/preview`", "`trusted-automation`", "`container-publish`", "`APP_CLIENT_ID`", "`APP_PRIVATE_KEY`",
+    "`DOCKERHUB_USERNAME`", "`DOCKERHUB_TOKEN`", "Members: Read-only", "`all-of-nous`",
+    "`blacksmith-8vcpu-ubuntu-2404`",
 ])
 def test_the_setup_section_names_each_thing_a_maintainer_configures(needle):
     assert needle in preview_section()
@@ -711,7 +710,8 @@ SETUP_SENTENCES = [
     "Re-running a run is refused and posts nothing; comment again.",
     "cancel a stuck run to free the PR",
     "members of child teams of all-of-nous are admitted",
-    "Azure admins own the 30-day `acr purge`",
+    "Preview tags stay until someone deletes them",
+    "This is the step that switches `/preview` on",
     "No job of this workflow can restore or save Actions caches (`cache-mode: none`); `issue_comment` runs are"
     " read-only on main's caches by default anyway.",
     # Limitations.
@@ -739,3 +739,11 @@ def test_the_setup_section_states_how_it_behaves_and_where_github_limits_it(sent
 @pytest.mark.parametrize("word", ["approval", "label", "portal"])
 def test_the_setup_section_has_no_retired_or_unrelated_instructions(word):
     assert word not in preview_section().lower()
+
+
+@pytest.mark.parametrize("retired", [
+    r"azurecr", r"hermesagentpreviews", r"acr purge", r"\bACR_", r"PREVIEW_AUTH_", r"(?<![\w-])preview-auth(?![\w-])",
+    r"(?<![\w-])preview-publish(?![\w-])",
+])
+def test_the_setup_section_names_no_retired_registry_environment_or_secret(retired):
+    assert re.findall(retired, preview_section(), re.IGNORECASE) == []

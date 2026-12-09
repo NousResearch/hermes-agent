@@ -1344,7 +1344,7 @@ def test_candidate_manifest_needs_every_call_and_stages_the_archive_manifest(
     assert emitted["manifest-sha256"] == hashlib.sha256(stored).hexdigest()
 
     # A candidate or smoke call that did not succeed leaves no accepted manifest in the archive.
-    for key in ("smoke-darwin-arm64", "candidates-darwin-arm64"):
+    for key in ("smoke-darwin-arm64", "smoke-win32-arm64", "smoke-win32-x64", "candidates-darwin-arm64"):
         failed = dict(env)
         failed["RELEASE_NEEDS"] = json.dumps({**_calls(), key: {"result": "failure"}})
         r2_server.store.pop(f"releases/tag/{ATTEMPT}/release-candidates.json", None)

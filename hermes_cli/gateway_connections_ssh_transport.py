@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import socket
 import stat
 import subprocess
@@ -230,6 +231,34 @@ def login_shell_quote(value: str) -> str:
     return "'" + re.sub(r"['\\]", lambda m: "'\\''" if m.group(0) == "'" else "'\\\\'", str(value)) + "'"
 
 
+EXEC_OUT_BEGIN = "__HERMES_SSH_OUT_BEGIN__"
+EXEC_OUT_END = "__HERMES_SSH_OUT_END__"
+
+
+def posix_exec_command(script: str) -> str:
+    """The one line sshd hands the login shell for a POSIX ``script``, with its stdout framed.
+
+    Whatever the login shell prints while starting (an ``echo`` in ``config.fish``, ``.zshenv``,
+    ``.tcshrc``) lands outside the frame, so ``unframe_exec_output`` returns only the script's
+    stdout. tcsh/csh refuse a newline inside quotes, so the script travels with ``\\`` and newline
+    escaped and ``printf %b`` restores it byte for byte inside ``sh``.
+    """
+    framed = (f"printf '%s\\n' {EXEC_OUT_BEGIN}\n(\n{script}\n)\n__hrc=$?\n"
+              f"printf '\\n%s\\n' {EXEC_OUT_END}\nexit $__hrc")
+    encoded = framed.replace("\\", "\\\\").replace("\n", "\\n")
+    return "sh -c " + login_shell_quote('eval "$(printf %b ' + shlex.quote(encoded) + ')"')
+
+
+def unframe_exec_output(stdout: str) -> str:
+    """The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is."""
+    start = stdout.find(f"{EXEC_OUT_BEGIN}\n")
+    body = start + len(EXEC_OUT_BEGIN) + 1
+    end = stdout.rfind(f"\n{EXEC_OUT_END}\n")
+    if start < 0 or end < body:
+        return stdout
+    return stdout[body:end]
+
+
 def with_remote_timeout(remote_command: str, timeout_s: int = REMOTE_PROBE_TIMEOUT_S) -> str:
     """Wrap ONE remote command in a POSIX-sh watchdog (no GNU ``timeout``: macOS lacks it).
 
@@ -419,24 +448,28 @@ class SshConnection:
         except _SshTimeout:
             return  # transport failure: leave uncached, send this payload raw
         if probe.code != 255:
-            self._posix_remote = probe.code == 0 and probe.stdout.strip() in ("Linux", "Darwin")
+            # The answer is the last line: anything the login shell printed while starting precedes it.
+            lines = probe.stdout.strip().splitlines()
+            self._posix_remote = probe.code == 0 and bool(lines) and lines[-1].strip() in ("Linux", "Darwin")
 
     def exec(self, remote_command: str, *, timeout_s: float | None = None, stdin_data: str | None = None) -> str:
         """Run one remote command over the master; stdout, or a classified SshReachError.
 
         sshd hands the command to the user's LOGIN shell; payloads are POSIX sh (fish rejects
-        ``help="$(…)"``), so Linux/Darwin remotes get them wrapped in ``sh -c``."""
+        ``help="$(…)"``, tcsh a quoted newline), so Linux/Darwin remotes get them as
+        ``posix_exec_command`` and only the payload's own stdout comes back."""
         budget = timeout_s if timeout_s is not None else self._exec_timeout_s
         if self._posix_remote is None:
             self._probe_posix(budget)
-        command = f"sh -c {login_shell_quote(remote_command)}" if self._posix_remote else remote_command
+        posix = bool(self._posix_remote)
+        command = posix_exec_command(remote_command) if posix else remote_command
         try:
             result = self._run(build_exec_args(self.endpoint, command, self._connect_timeout_s), budget, stdin_data)
         except _SshTimeout as exc:
             raise self._fail(exc) from None
         if not result.ok:
             raise self._fail(result)
-        return result.stdout
+        return unframe_exec_output(result.stdout) if posix else result.stdout
 
     def forward(self, local_port: int, remote_port: int, remote_host: str = "127.0.0.1") -> None:
         spec = forward_spec(local_port, remote_port, remote_host)

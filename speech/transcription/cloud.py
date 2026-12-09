@@ -406,6 +406,7 @@ def _direct_openai_credentials(cfg_api_key: str, cfg_base_url: str) -> Optional[
     """Direct-credential ladder: config key > keyless local base_url (placeholder key so the SDK
     constructs a client) > env key; None if none apply."""
     from tools.tool_backend_helpers import resolve_openai_audio_api_key
+    cfg_base_url = (cfg_base_url or "").strip()  # whitespace-only -> default OPENAI_BASE_URL
     if cfg_api_key:
         return cfg_api_key, (cfg_base_url or OPENAI_BASE_URL)
     # A local OpenAI-compatible server needs no key — send a placeholder so the SDK doesn't refuse to

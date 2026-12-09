@@ -1514,9 +1514,11 @@ class TestOpenAIBaseUrlWithEnvKey:
         [
             ({"base_url": "https://api.venice.ai/api/v1"}, "sk-env", "https://api.venice.ai/api/v1"),
             ({}, "sk-env", "https://sentinel.openai.invalid/v1"),
+            ({"base_url": "   "}, "sk-env", "https://sentinel.openai.invalid/v1"),
             ({"api_key": "sk-cfg", "base_url": "https://api.venice.ai/api/v1"}, "sk-cfg", "https://api.venice.ai/api/v1"),
         ],
-        ids=["env-key-honors-custom-base-url", "env-key-defaults-to-openai-base-url", "config-key-precedence"],
+        ids=["env-key-honors-custom-base-url", "env-key-defaults-to-openai-base-url",
+             "env-key-whitespace-base-url-defaults", "config-key-precedence"],
     )
     def test_resolve_openai_audio_client_config_base_url(
         self, monkeypatch, openai_cfg, expected_key, expected_base

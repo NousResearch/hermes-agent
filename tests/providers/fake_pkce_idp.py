@@ -36,8 +36,12 @@ class FakeIdP:
                 code = secrets.token_urlsafe(16)
                 idp.codes[code] = q["code_challenge"][0]
                 state = idp.override_state if idp.override_state is not None else q["state"][0]
+                if idp.registered_redirect is not None and q.get("redirect_uri", [idp.registered_redirect]) != [
+                        idp.registered_redirect]:  # hh.ru: a redirect_uri must match the app's own address
+                    self.send_response(400); self.end_headers(); return
+                target = idp.registered_redirect if idp.registered_redirect is not None else q["redirect_uri"][0]
                 self.send_response(302)
-                self.send_header("Location", f"{q['redirect_uri'][0]}?{urlencode({'code': code, 'state': state})}")
+                self.send_header("Location", f"{target}?{urlencode({'code': code, 'state': state})}")
                 self.end_headers()
 
             def do_POST(self):
@@ -50,6 +54,9 @@ class FakeIdP:
                     return self._json(*idp.token_answer)
                 grant = form.get("grant_type")
                 if grant == "authorization_code":
+                    if idp.registered_redirect is not None and form.get("redirect_uri", idp.registered_redirect) != (
+                            idp.registered_redirect):
+                        return self._json(400, {"error": "invalid_grant"})
                     challenge = idp.codes.pop(form.get("code", ""), None)
                     digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
                     if challenge is None or base64.urlsafe_b64encode(digest).decode().rstrip("=") != challenge:
@@ -80,6 +87,8 @@ class FakeIdP:
         self.override_state: str | None = None
         self.granted_scope: str | None = None  # ``scope`` echoed in token responses (None = omitted)
         self.token_answer: tuple[int, dict] | None = None  # (status, JSON) answered to every token POST instead
+        # The app's registered redirect URI (hh.ru): used when the client sends none; any other one is refused.
+        self.registered_redirect: str | None = None
         self.server = HTTPServer((host, port), Handler)
         self.base = f"http://{host}:{self.server.server_address[1]}"
         self._thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)

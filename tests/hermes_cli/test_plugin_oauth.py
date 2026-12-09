@@ -386,6 +386,7 @@ def test_missing_client_env_fails_before_any_request(idp, api, monkeypatch):
     {"scope_separator": ","},
     {"redirect_port": 8650},
     {"redirect_host": "localhost"},
+    {"send_redirect_uri": False},
 ])
 def test_entry_changed_since_sign_in_is_not_used(idp, api, change):
     allowed, _ = api
@@ -428,7 +429,8 @@ def test_exact_redirect_and_comma_scopes_reach_the_idp_and_old_grants_keep_worki
     comma_token = dataclasses.replace(old, scopes=("urn:example:read,write",))  # one RFC 6749 token, default dialect
     plugin_oauth._require_granted_scopes(comma_token, {"scope": "urn:example:read,write"}, "x")
     legacy = {k: v for k, v in dataclasses.asdict(old).items()
-              if k not in ("scope_separator", "redirect_port", "redirect_path", "redirect_host")}
+              if k not in ("scope_separator", "redirect_port", "redirect_path", "redirect_host",
+                           "send_redirect_uri")}
     assert old.fingerprint == hashlib.sha256(
         json.dumps(legacy, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -444,6 +446,71 @@ def test_localhost_redirect_host_signs_in_through_the_loopback_listener(idp, api
     assert idp.token_requests[-1]["redirect_uri"] == redirect
     allowed, _ = api
     assert plugin.call("google", allowed.url).status == 200
+
+
+def test_registered_redirect_signs_in_without_sending_a_redirect_uri(idp, api, monkeypatch):
+    """An IdP that refuses a loopback redirect URI and falls back to the address registered with the app when
+    none is sent (hh.ru): ``send_redirect_uri: false`` leaves ``redirect_uri`` out of the authorize URL and the
+    code exchange, and the user pastes the URL the browser landed on, an https address that is not the
+    listener."""
+    import ssl as _ssl
+    import urllib.request
+    from urllib.error import HTTPError
+    from urllib.parse import parse_qs, urlparse
+
+    registered = "https://app.example.org/oauth"
+    idp.registered_redirect = registered
+    trust = _ssl.create_default_context(cafile=str(idp.ca_pem))
+
+    class _Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = urllib.request.build_opener(_Stay, urllib.request.HTTPSHandler(context=trust))
+
+    def landed() -> str:  # the browser follows the IdP's 302 to the registered address
+        try:
+            opener.open(idp.opened[-1], timeout=10)
+        except HTTPError as exc:
+            return exc.headers["Location"]
+        raise AssertionError("the IdP did not redirect")
+
+    class _Terminal:  # the user pastes the address bar into `hermes auth add`
+        active = True
+
+        def __init__(self):
+            self.pasted = False
+
+        def poll(self):
+            if self.pasted:
+                return None
+            self.pasted = True
+            return pkce.parse_oauth_callback_url(landed())
+
+    monkeypatch.setattr(pkce.webbrowser, "open", lambda url: idp.opened.append(url) or True)
+    monkeypatch.setattr(pkce, "_stdin_supports_poll", lambda: True)
+    monkeypatch.setattr(pkce, "_TerminalPaste", _Terminal)
+    plugin = _signed_in(idp, send_redirect_uri=False)
+
+    assert "redirect_uri" not in parse_qs(urlparse(idp.opened[-1]).query)
+    exchange = idp.token_requests[-1]
+    assert exchange["grant_type"] == "authorization_code" and exchange["code_verifier"]
+    assert "redirect_uri" not in exchange
+    allowed, _ = api
+    assert plugin.call("google", allowed.url).status == 200
+
+
+def test_registered_redirect_entry_is_validated_and_needs_a_paste(idp, monkeypatch):
+    assert any("send_redirect_uri" in p for p in plugin_oauth._entry_problems(
+        {**_entry(idp), "send_redirect_uri": "no"}, "oauth[0]"))
+    assert not plugin_oauth._entry_problems({**_entry(idp), "send_redirect_uri": False}, "oauth[0]")
+    cfg = pkce.OAuthPKCEConfig("cid", f"{idp.base}/authorize", f"{idp.base}/token", ("s",),
+                               send_redirect_uri=False, timeout_seconds=5)
+    monkeypatch.setattr(pkce, "_stdin_supports_poll", lambda: False)
+    started = time.monotonic()
+    with pytest.raises(AuthError) as caught:  # nothing could ever reach the loopback listener: refuse at once
+        pkce.login("example", cfg, open_browser=False)
+    assert caught.value.code == "oauth_paste_unavailable" and time.monotonic() - started < 3
 
 
 def test_partial_consent_saves_nothing_and_names_what_is_missing(idp):

@@ -51,6 +51,8 @@ class OAuthClient:
     redirect_port: int = 0  # 0 = OS-assigned; pinned for an IdP that allowlists an exact redirect URI
     redirect_path: str = "/callback"
     redirect_host: str = "127.0.0.1"  # "localhost" for an IdP that refuses IP-address redirect URIs
+    # False for an IdP that uses the redirect URI registered with the app when none is sent (hh.ru)
+    send_redirect_uri: bool = True
 
     @property
     def fingerprint(self) -> str:
@@ -60,7 +62,8 @@ class OAuthClient:
         return hashlib.sha256(json.dumps(fields, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-_DEFAULTED = {"scope_separator": " ", "redirect_port": 0, "redirect_path": "/callback", "redirect_host": "127.0.0.1"}
+_DEFAULTED = {"scope_separator": " ", "redirect_port": 0, "redirect_path": "/callback", "redirect_host": "127.0.0.1",
+              "send_redirect_uri": True}
 # fullmatch; no "//" and no "." / ".." segment, since clients and the server rewrite those and the callback would 404
 _REDIRECT_PATH_RE = re.compile(r"(?!.*//)(?!(?:.*/)?\.\.?(?:/|$))/[A-Za-z0-9._~/-]*")
 
@@ -129,6 +132,8 @@ def _entry_problems(entry: dict, where: str) -> list[str]:
         problems.append(f"{where}.redirect_path: must be a URL path starting with / (letters, digits, ._~-/; no // or . / .. segments)")
     if entry.get("redirect_host", "127.0.0.1") not in ("127.0.0.1", "localhost"):
         problems.append(f"{where}.redirect_host: must be 127.0.0.1 or localhost")
+    if not isinstance(entry.get("send_redirect_uri", True), bool):
+        problems.append(f"{where}.send_redirect_uri: must be true or false")
     return problems
 
 
@@ -139,7 +144,8 @@ def _client(entry: dict) -> OAuthClient:
         client_secret_env=entry.get("client_secret_env") or "",
         authorize_params=tuple(sorted((entry.get("authorize_params") or {}).items())),
         scope_separator=entry.get("scope_separator", " "), redirect_port=entry.get("redirect_port", 0),
-        redirect_path=entry.get("redirect_path", "/callback"), redirect_host=entry.get("redirect_host", "127.0.0.1"))
+        redirect_path=entry.get("redirect_path", "/callback"), redirect_host=entry.get("redirect_host", "127.0.0.1"),
+        send_redirect_uri=entry.get("send_redirect_uri", True))
 
 
 def parse_oauth_clients(manifest: Mapping[str, Any]) -> tuple[list[OAuthClient], list[str]]:
@@ -378,7 +384,8 @@ def _pkce_config(client: OAuthClient, key: str, *, timeout: Optional[float] = No
         token_url=client.token_url, scopes=client.scopes, extra_authorize_params=dict(client.authorize_params),
         label=key, token_request=_token_request(client, key), timeout_seconds=timeout or 180.0,
         scope_separator=client.scope_separator, redirect_port=client.redirect_port, redirect_path=client.redirect_path,
-        redirect_host=client.redirect_host)
+        redirect_host=client.redirect_host,
+        send_redirect_uri=client.send_redirect_uri)
 
 
 # ── Bearer for credentialed_provider_request ───────────────────────────────────────────────────────

@@ -724,6 +724,13 @@ Two optional fields cover authorization servers that are stricter than Google:
 - `scope_separator: ","` joins the scopes with commas instead of spaces, for an
   IdP whose authorize endpoint wants `scope=read,write` (Linear). Granted scopes
   are read back whichever separator the IdP answers with.
+- `send_redirect_uri: false` leaves `redirect_uri` out of the authorize URL and
+  the code exchange, for an IdP that refuses a loopback redirect URI and falls
+  back to the address registered with the app when none is sent (hh.ru). After
+  signing in, the browser lands on that registered address (the page may not
+  load); the user pastes the full URL from the address bar into the terminal
+  running `hermes auth add`, and Hermes checks its `state` as usual. Sign-in then
+  needs a terminal to paste into.
 
 The user signs in once from a terminal with `hermes auth add gemini-voice:google`
 (the plugin's key, a colon, the entry's `id`). That is the same PKCE login the
@@ -813,7 +820,7 @@ this Hermes understands still loads with a warning.
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
 | `provides_locales` | list | Language pack declaration: ids (`- pl`) or `{id, endonym, rtl}` mappings whose `locales/<id>[.tui\|.desktop].yaml` the loader registers automatically — see [Ship a language pack](#ship-a-language-pack). |
 | `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (today: `openai-codex`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
-| `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
+| `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`, `send_redirect_uri`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
 
 ```yaml
 # plugin.yaml — manifest v2 example

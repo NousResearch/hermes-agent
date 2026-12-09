@@ -83,6 +83,10 @@ class OAuthPKCEConfig:
     allow_manual_callback_paste: bool = True
     # Pool-row ``extra`` keys holding the account subject that ``logout --sub`` matches (besides id/label).
     subject_extra_keys: tuple[str, ...] = ("sub",)
+    # False: no ``redirect_uri`` in the authorize URL or the code exchange, for an IdP that then uses the
+    # address registered with the app (hh.ru refuses a loopback one); the user pastes the URL the browser
+    # lands on. The listener still binds, unused.
+    send_redirect_uri: bool = True
 
 
 def _err(provider: str, message: str, code: str) -> AuthError:
@@ -426,7 +430,7 @@ def _authorize_url(cfg: OAuthPKCEConfig, redirect_uri: str, state: str, challeng
         **cfg.extra_authorize_params,
         "client_id": cfg.client_id,
         "response_type": "code",
-        "redirect_uri": redirect_uri,
+        **({"redirect_uri": redirect_uri} if cfg.send_redirect_uri else {}),
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
@@ -520,7 +524,7 @@ class PKCELoopbackSession:
         grant: dict[str, str] = {
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": self.redirect_uri,
+            **({"redirect_uri": self.redirect_uri} if self.cfg.send_redirect_uri else {}),
             "code_verifier": self._verifier,
         }
         if self.cfg.oidc_nonce and self._nonce and self.cfg.token_request is not None:
@@ -639,14 +643,24 @@ def login(
     display_name = cfg.label or provider
     remote_or_headless = _is_remote_session() or not open_browser or not _can_open_graphical_browser()
     # Only advertise pasting when something will actually read the paste on this host.
-    paste_readable = manual_callback_reader is not None or (remote_or_headless and _stdin_supports_poll())
+    paste_readable = manual_callback_reader is not None or (
+        (remote_or_headless or not cfg.send_redirect_uri) and _stdin_supports_poll())
     allow_paste = bool(cfg.allow_manual_callback_paste and paste_readable)
+    if not cfg.send_redirect_uri and not allow_paste:  # nothing would ever reach the loopback listener
+        session.close()
+        raise _err(provider, "sign-in needs a terminal to paste the address the browser lands on.",
+                   "oauth_paste_unavailable")
 
     print(f"\nOpen this URL to authorize Hermes with {display_name}:\n  {session.auth_url}\n")
-    print(f"Waiting for callback on {session.redirect_uri} (timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel)...")
-    _print_loopback_ssh_hint(session.redirect_uri)
-    if allow_paste:
-        _print_manual_paste_hint(session.redirect_uri)
+    if cfg.send_redirect_uri:
+        print(f"Waiting for callback on {session.redirect_uri} (timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel)...")
+        _print_loopback_ssh_hint(session.redirect_uri)
+        if allow_paste:
+            _print_manual_paste_hint(session.redirect_uri)
+    else:
+        print(f"After you sign in, the browser goes to the redirect address registered with the app; the page\n"
+              f"may not load. Copy the full URL from the address bar (it contains ?code=...&state=...) and\n"
+              f"paste it here (timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel):\n")
     if open_browser and _can_open_graphical_browser():
         try:
             webbrowser.open(session.auth_url)

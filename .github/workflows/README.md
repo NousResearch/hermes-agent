@@ -503,9 +503,9 @@ merge:
   any credential is present. The token has no cache access (`cache-mode: none`).
 - L11: Docker Hub has no conditional push. `publish` reads the tag again right before
   `skopeo copy`, but the copy writes the manifest only after uploading the layers (minutes for
-  desktop). A writer of the same tag inside that window would be overwritten by this run or
-  overwrite it (the HEAD after the copy then serves another digest and the variant ends
-  `error`). Another run of the same PR cannot be that writer: `admit` admits one run per PR and
+  desktop). A writer of the same tag inside that window would be overwritten by this run,
+  unnoticed, or overwrite it (then the HEAD after the copy serves another digest and the variant
+  ends `error`). Another run of the same PR cannot be that writer: `admit` admits one run per PR and
   the `publish` group `docker-preview-publish-pr-<N>` runs one `publish` of a PR at a time. A
   preview of another PR cannot: its tag holds its own PR number, and the destination guard ties
   every write to this run. The release pipeline cannot: its tag checks refuse the preview shape.

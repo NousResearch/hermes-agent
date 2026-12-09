@@ -727,6 +727,8 @@ SETUP_SENTENCES = [
     "L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that job's runtime"
     " token, which can upload artifacts to the same run. `publish` validates them before any credential is"
     " present. The token has no cache access (`cache-mode: none`).",
+    "A writer of the same tag inside that window would be overwritten by this run, unnoticed, or overwrite it"
+    " (then the HEAD after the copy serves another digest and the variant ends `error`).",
 ]
 
 

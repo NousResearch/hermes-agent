@@ -207,8 +207,8 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
       </>
     )
 
-    const row = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
-    const tools = document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    const row = globalThis.document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
+    const tools = globalThis.document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
 
     // HADESK-624: the tab's own management actions end the tab row.
     const tabActions = row.querySelector<HTMLElement>('[data-slot="page-sticky-row-tab-trailing"]')!
@@ -517,7 +517,7 @@ it('drills a label-aliased merged category as one canonical category', async () 
   expect(within(trail).getByRole('button', { name: 'Hermes Market' })).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'AI Agents', level: 1 })).toBeTruthy()
   await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
-  expect(document.querySelector('.catalog-filtered-results [data-catalog-section]')).toBeNull()
+  expect(globalThis.document.querySelector('.catalog-filtered-results [data-catalog-section]')).toBeNull()
   const filters = await openFiltersPanel()
   expect(filters.getByRole('button', { name: 'AI Agents' }).getAttribute('aria-pressed')).toBe('true')
   expect(screen.getByRole('button', { name: 'Filters (1 active)' })).toBeTruthy()
@@ -641,7 +641,7 @@ it('checks the first available sort when a plugin feed has no stars', async () =
 // ── The redesigned toolbar's read-only query grammar (HADESK-624) ──
 
 describe('redesigned toolbar (HADESK-624)', () => {
-  const toolbar = () => document.querySelector<HTMLElement>('[data-catalog-toolbar]')!
+  const toolbar = () => globalThis.document.querySelector<HTMLElement>('[data-catalog-toolbar]')!
 
   it('toggles Installed from the quick filter group beside the search', async () => {
     $shellChoice.set(true)
@@ -661,17 +661,17 @@ describe('redesigned toolbar (HADESK-624)', () => {
 
     const filters = await openFiltersPanel()
     fireEvent.click(filters.getByRole('button', { name: 'Memory' }))
-    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.keyDown(globalThis.document.body, { key: 'Escape' })
 
     expect(screen.getByRole('button', { name: 'Filters (1 active)' })).toBeTruthy()
     // A non-colour cue: the active constraints row carries the chip and a Clear control.
-    const constraints = document.querySelector<HTMLElement>('[data-catalog-constraints]')!
+    const constraints = globalThis.document.querySelector<HTMLElement>('[data-catalog-constraints]')!
     expect(within(constraints).getByText('Memory')).toBeTruthy()
     expect(within(constraints).getByRole('button', { name: 'Clear filters' })).toBeTruthy()
 
     fireEvent.click(within(constraints).getByRole('button', { name: 'Remove: Memory' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Filters (1 active)' })).toBeNull())
-    expect(document.querySelector('[data-catalog-constraints]')).toBeNull()
+    expect(globalThis.document.querySelector('[data-catalog-constraints]')).toBeNull()
   })
 
   it('marks a non-default sort with an active dot, a chip, and a reset through the chip', async () => {
@@ -684,12 +684,12 @@ describe('redesigned toolbar (HADESK-624)', () => {
     const sort = await screen.findByRole('button', { name: 'Sort: Name' })
     expect(sort.getAttribute('data-active')).toBe('true')
 
-    const constraints = document.querySelector<HTMLElement>('[data-catalog-constraints]')!
+    const constraints = globalThis.document.querySelector<HTMLElement>('[data-catalog-constraints]')!
     expect(within(constraints).getByText('Sort: Name')).toBeTruthy()
 
     fireEvent.click(within(constraints).getByRole('button', { name: 'Remove: Sort: Name' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Sort by' })).toBeTruthy())
-    expect(document.querySelector('[data-catalog-constraints]')).toBeNull()
+    expect(globalThis.document.querySelector('[data-catalog-constraints]')).toBeNull()
   })
 
   it('announces the filtered result count politely', async () => {
@@ -724,7 +724,7 @@ describe('redesigned toolbar (HADESK-624)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Updates 1' }))
 
-    const bar = await waitFor(() => document.querySelector<HTMLElement>('[data-catalog-updates-bar]')!)
+    const bar = await waitFor(() => globalThis.document.querySelector<HTMLElement>('[data-catalog-updates-bar]')!)
     fireEvent.click(within(bar).getByRole('button', { name: 'Update all (1)' }))
 
     expect(onUpdateAll).toHaveBeenCalledOnce()

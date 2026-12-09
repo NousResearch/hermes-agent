@@ -1266,7 +1266,7 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     })
     await renderCapabilities()
 
-    const scope = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="capability-scope"]')!)
+    const scope = await waitFor(() => globalThis.document.querySelector<HTMLElement>('[data-slot="capability-scope"]')!)
 
     // HADESK-624: the inventory's scope governs every tab, so it sits on the H1 row…
     expect(scope.closest('.portal-page-header-actions')).not.toBeNull()

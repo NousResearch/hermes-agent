@@ -193,7 +193,7 @@ def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Option
     url = str((acted or {}).get("url") or "")
     if url and url_blocked(url):
         return url
-    if url and acted.get("type") == "page":
+    if url and acted is not None and acted.get("type") == "page":
         return None
     page_urls = (str(t.get("url") or "") for t in infos if t.get("type") == "page")
     return next((u for u in page_urls if u and not u.startswith(_ORIGINLESS_PAGE_PREFIXES) and url_blocked(u)), None)

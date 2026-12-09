@@ -435,8 +435,32 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         if model and (unscoped := resolve_anthropic_token()):
             raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
                             code=MODEL_RATE_LIMITED_CODE)
-        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG)
+        # Every stored login cooling for this model: the model-less lookup above is refused by the same
+        # windows, so it cannot tell a cooldown from an empty store (#128510).
+        if model and (reset := _anthropic_model_reset(model)):
+            from agent.auxiliary_unavailable import format_local_reset
+            raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
+                            "other Claude models remain available (see `hermes auth list`).",
+                            provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
+        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
     return token
+
+
+def _anthropic_model_reset(model: str) -> Optional[float]:
+    """When the first stored Anthropic login can serve *model* again, if only cooldowns on *model* hold every
+    login back; ``None`` otherwise (empty pool, or an auth/billing bench keeps its own diagnostic)."""
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool
+    from agent.credential_pool_model_cooldowns import model_cooldown_until
+
+    try:
+        entries = load_pool("anthropic").entries()
+    except Exception:
+        logger.debug("Failed to read the Anthropic pool cooldowns for %s", model, exc_info=True)
+        return None
+    if any(e.last_status in (STATUS_DEAD, STATUS_EXHAUSTED) for e in entries):
+        return None
+    waits = [model_cooldown_until(e, model) for e in entries]
+    return min(w for w in waits if w) if waits and all(waits) else None
 
 
 def _anthropic_model_refusal(token: str, model: str) -> str:
@@ -521,7 +545,8 @@ def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
     if provider == "lmstudio":
-        base_url = auth_mod._normalize_lmstudio_runtime_base_url(base_url)
+        from hermes_cli.auth_declared_providers import resolve_provider_base_url
+        base_url = resolve_provider_base_url("lmstudio", "", base_url, base_url, bundled_only=True)
     if provider == "actual":
         base_url = normalize_actual_base_url(base_url)
     return base_url
@@ -781,14 +806,13 @@ class PoolChoice:
 
     def choose(self, pool_name: str, provider: str, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
         """The pool entry for ``endpoint_url`` a direct pick would send. ``pool_name`` is the provider as
-        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against).
-        Providers whose endpoint follows from the key, or whose profile resolves its own secret, keep
-        the resolver's key: a pool row's key would go to the endpoint derived from another key."""
+        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against)."""
         from agent.auxiliary_client import _normalize_resolved_model, _to_openai_base_url
-        from hermes_cli.auth import _API_KEY_BASE_URL_RESOLVERS
         from providers import get_provider_profile
         profile = get_provider_profile(provider)
-        if provider in _API_KEY_BASE_URL_RESOLVERS or (profile is not None and profile.resolve_api_key_secret() is not None):
+        resolver_key_providers = frozenset({"kimi-coding", "kimi-coding-cn", "zai", "lmstudio", "actual"})
+        if (provider in resolver_key_providers
+                or (profile is not None and profile.resolve_api_key_secret() is not None)):
             return None
         try:
             pool = load_pool(pool_name)
@@ -1261,8 +1285,8 @@ def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, 
 
 
 def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url) -> dict[str, Any]:
-    return _tag(_resolve_openrouter_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                            explicit_base_url=explicit_base_url), requested_provider)
+    rt = _resolve_openrouter_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
+    return _tag(rt, requested_provider) or rt
 
 
 def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_key: Optional[str] = None,

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { Terminal } from '@xterm/xterm'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 

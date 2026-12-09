@@ -44,13 +44,26 @@ def _store_facts(store, session_ids):
     return {sid: asdict(row) for sid, row in facts.rows.items()}, pending
 
 
-def _masked_pending(live, rows):
-    """``SessionAuthority._pending_rows``: a settlement not yet published still reads as its started claim."""
-    if not live.settling:
+def shown_before_read(live) -> frozenset:
+    """The admissions a full disk ended unsaved (``LiveSession.shown``), taken BEFORE a pending read:
+    their settlement commits, then clears ``shown``, so a row the read saw as started may have no entry
+    left by the time ``masked_pending`` runs."""
+    if live is None:
+        return frozenset()
+    with live.event_stream.lock:
+        return frozenset(live.shown)
+
+
+def masked_pending(live, rows, shown_before):
+    """``SessionAuthority._pending_rows``: a settlement not yet published still reads as its started claim,
+    and a reply a full disk ended unsaved (``LiveSession.shown``, now or before the read) is no longer pending."""
+    with live.event_stream.lock:
+        settling, shown = dict(live.settling), shown_before | set(live.shown)
+    if not settling and not shown:
         return rows
     merged = {row['admission_id']: row for row in rows}
-    merged.update(live.settling)
-    return sorted(merged.values(), key=lambda row: row['seq'])
+    merged.update(settling)
+    return sorted((row for row in merged.values() if row['admission_id'] not in shown), key=lambda row: row['seq'])
 
 
 def _execution_state(pending) -> str:
@@ -84,6 +97,7 @@ async def live_entries(authority, actor) -> list[LiveEntry]:
         batch = [sid for sid in snapshot[start:start + LISTING_BATCH] if _readable(authority, actor, sid)]
         if not batch:
             continue
+        shown = {sid: shown_before_read(authority.sessions.get(sid)) for sid in batch}
         rows, pending = await asyncio.to_thread(_store_facts, authority_persistence(authority), batch)
         if authority.retiring or authority.retired:
             return []  # parked or unserved during the read: nothing here is this profile's to list any more
@@ -91,7 +105,7 @@ async def live_entries(authority, actor) -> list[LiveEntry]:
             live, row = authority.sessions.get(sid), rows.get(sid)
             if live is None or row is None:
                 continue  # retired during the read, or its row was deleted (``_handle``'s not_found)
-            masked = _masked_pending(live, pending.get(sid, []))
+            masked = masked_pending(live, pending.get(sid, []), shown[sid])
             state = _execution_state(masked)
             handle = SessionHandle(SessionRef(authority.profile_id, sid), authority.instance_id, authority.epoch,
                                    row['runtime_revision'], row['runtime_generation'], state)

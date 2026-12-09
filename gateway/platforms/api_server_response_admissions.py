@@ -155,7 +155,8 @@ async def _bind_successor(adapter, session_id, run_kwargs):
 
 async def prepare_context(adapter, request, body, gateway_session_key, durable_key, scope, key):
     """Validate first-time requests; exact retries use the accepted payload and result only."""
-    import asyncio
+    from gateway.platforms.api_server_drain import drain_gate
+    gate = drain_gate(adapter)
     from gateway.platforms.api_server import (
         _auto_truncate_response_history, _content_has_visible_payload, _error_response)
     from gateway.platforms.api_server_openai_routes import _parse_responses_input, _parse_conversation_history
@@ -183,7 +184,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
         if stored is None:
             return None, _error_response(f'Previous response not found: {previous}', 404)
         history = list(stored.get('conversation_history', []))
-        chain_root = await asyncio.to_thread(_stored_owner, adapter, stored.get('session_id'))
+        chain_root = await gate.to_thread(_stored_owner, adapter, stored.get('session_id'))
         from gateway.platforms.api_server_authority_runs import continued_session
         stored_session_id, error = await continued_session(adapter, chain_root, request_id)
         if error is not None:
@@ -197,7 +198,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
     if body.get('truncation') == 'auto':
         history = _auto_truncate_response_history(history)
     declared_selected = not stored_session_id and bool(gateway_session_key)
-    session_id = stored_session_id or await asyncio.to_thread(
+    session_id = stored_session_id or await gate.to_thread(
         adapter._declared_conversation_session, gateway_session_key) or str(uuid.uuid4())
     if durable_key and not stored_session_id and not gateway_session_key:
         session_id = 'response-' + hashlib.sha256(f'{scope}\0{key}'.encode()).hexdigest()

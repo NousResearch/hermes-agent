@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
@@ -408,59 +409,20 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
-    """Per-provider one-shot credential refresh on 401 (codex/xai, vertex, nous, a profile's
-    ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403, printing diagnostics when the
-    nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
-    from agent.conversation_loop import _credential_refresh_profile
+    """The one-shot credential refresh on a 401 (``credential_auth_recovery.refresh_after_401``), with its
+    status lines and the nous/anthropic diagnostics shown to the user. True: retry the call."""
+    outcome = refresh_after_401(agent, api_error, _retry, status_code)
+    for kind, text in outcome.notes:
+        _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
+    return outcome.refreshed
 
-    if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
-        return False
-    if (
-        agent.api_mode == "codex_responses"
-        and agent.provider in {"openai-codex", "xai-oauth"}
-        and not _retry.codex_auth_retry_attempted
-    ):
-        _retry.codex_auth_retry_attempted = True
-        if agent._try_refresh_codex_client_credentials(force=True):
-            _label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
-            agent._buffer_vprint(f"🔐 {_label} auth refreshed after {status_code}. Retrying request...")
-            return True
-    if agent.api_mode == "chat_completions" and agent.provider == "vertex" and not _retry.vertex_auth_retry_attempted:
-        _retry.vertex_auth_retry_attempted = True
-        if agent._try_refresh_vertex_client_credentials():
-            agent._buffer_vprint("🔐 Vertex AI token refreshed after 401. Retrying request...")
-            return True
-    if (
-        agent.api_mode in ("chat_completions", "anthropic_messages")
-        and agent.provider == "nous"
-        and not _retry.nous_auth_retry_attempted
-    ):
-        _retry.nous_auth_retry_attempted = True
-        from agent.credential_auth_recovery import nous_pool_refreshed_this_turn
-        # The pool already spent this episode's one forced refresh (and its backoff retries):
-        # a second force here would redeem the rotating grant again for a server-side 401.
-        if not nous_pool_refreshed_this_turn(agent) and agent._try_refresh_nous_client_credentials(force=True):
-            agent._buffer_vprint("🔐 Nous agent key refreshed after 401. Retrying request...")
-            return True
-        _print_nous_401_diagnostics(agent, api_error)
-    if not _retry.provider_auth_refresh_attempted and (profile := _credential_refresh_profile(agent)) is not None:
-        _retry.provider_auth_refresh_attempted = True
-        if agent._try_refresh_provider_runtime_credentials(reason="unauthorized"):
-            from agent.provider_route_hooks import ask_on_error_path
-            agent._buffer_vprint("🔐 " + (ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
-                f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")))
-            return True
-    if (
-        agent.api_mode == "anthropic_messages"
-        and hasattr(agent, '_anthropic_api_key')
-        and not _retry.anthropic_auth_retry_attempted
-    ):
-        _retry.anthropic_auth_retry_attempted = True
-        if agent._try_refresh_anthropic_client_credentials():
-            _plines(agent, "🔐 Anthropic credentials refreshed after 401. Retrying request...")
-            return True
-        _print_anthropic_401_diagnostics(agent, agent._anthropic_api_key)
-    return False
+
+_AUTH_REFRESH_NOTES = {
+    "status": lambda agent, api_error, text: agent._buffer_vprint(text),
+    "print": lambda agent, api_error, text: _plines(agent, text),
+    "nous_401": lambda agent, api_error, text: _print_nous_401_diagnostics(agent, api_error),
+    "anthropic_401": lambda agent, api_error, text: _print_anthropic_401_diagnostics(agent, agent._anthropic_api_key),
+}
 
 
 def _recover_format_errors(
@@ -653,6 +615,27 @@ def _usage_window_reset_context(agent) -> dict[str, float]:
     return {"reset_at": resets_ms / 1000} if isinstance(resets_ms, (int, float)) and resets_ms > 0 else {}
 
 
+def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
+    """The rejected request carried an ENABLED config: the route refuses that reasoning level
+    (#100536: ``reasoning.effort: max`` on a Responses relay). A rejection listing the levels it
+    accepts (llama-server's chat template, #164122) gets the nearest one for this route; otherwise
+    the reasoning fields are omitted (route default), since resending would 400 identically."""
+    from agent.reasoning_effort import chat_endpoint_efforts, clamp_config_to_levels, rejection_listed_efforts
+
+    # Only listed levels the request builder's entry clamp also keeps: one it remaps (a model's
+    # declared or catalog list lacks it) would go out as the rejected level again.
+    entry = chat_endpoint_efforts(agent.model, agent.base_url)
+    levels = tuple(lv for lv in rejection_listed_efforts(str(api_error)) if lv in entry)
+    clamped = clamp_config_to_levels(sent, levels)
+    if clamped is not None and clamped is not sent:
+        agent._reasoning_effort_levels = levels
+        _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
+        return
+    agent._reasoning_effort_rejected = True
+    _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
+    logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
+
+
 def recover_after_classification(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -747,12 +730,7 @@ def recover_after_classification(
         _retry.reasoning_mandatory_retry_visit = route_visit(agent)
         sent = getattr(agent, "_wire_reasoning_config", None)
         if isinstance(sent, dict) and sent.get("enabled") is not False and sent.get("effort") not in (None, "none"):
-            # The rejected request carried an ENABLED config: the route refuses that reasoning
-            # level (#100536: ``reasoning.effort: max`` on a Responses relay). Dropping a disable
-            # would resend the identical request; omit the reasoning fields instead (route default).
-            agent._reasoning_effort_rejected = True
-            _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
-            logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
+            _recover_rejected_effort(agent, api_error, sent)
             return True, recovered_with_pool
         agent._reasoning_disable_rejected = True
         # "Reasoning is mandatory ... cannot be disabled" understands the field and refuses only the
@@ -805,8 +783,7 @@ def recover_after_classification(
             _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
             return True, recovered_with_pool
 
-    # A 401 relaying a connect failure is classified timeout: the key was never judged (#154682).
-    if classified.reason is not FailoverReason.timeout and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
+    if key_was_judged(classified) and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
         return True, recovered_with_pool
 
     if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
@@ -1340,7 +1317,9 @@ def max_retries_exhausted_result(
     if _keep_partial:
         result["final_response"] = _final_response
         result["partial"] = True
-    _stamp_limit_reset(result, agent, api_error, classified)
+    # A used-up free allowance is several limits at once: the soonest reset is no promise.
+    if _free_tier_kind != "rate_limited":
+        _stamp_limit_reset(result, agent, api_error, classified)
     if _free_tier_kind:
         _stamp_free_tier(result, _free_tier_kind, (
             _welcome_tier_guidance(classified, model=model, in_chat=True, door=False)
@@ -1790,9 +1769,9 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
     _genuine = False
     try:
         from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, record_nous_rate_limit)
+            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, record_turn_rate_limit)
         _err_resp = getattr(api_error, "response", None)
-        _err_hdrs = getattr(_err_resp, "headers", None) if _err_resp else None
+        _err_hdrs = getattr(_err_resp, "headers", None)
         from hermes_cli.anon_auth import is_anonymous_agent
         anonymous = is_anonymous_agent(agent)
         _classified_ctx = getattr(classified, "error_context", None) or {}
@@ -1803,7 +1782,7 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
             or is_genuine_nous_rate_limit(headers=_err_hdrs, last_known_state=agent._rate_limit_state))
         if _genuine:
             _merged = {**(error_context if isinstance(error_context, dict) else {}), **_classified_ctx}
-            record_nous_rate_limit(headers=_err_hdrs, error_context=_merged, anonymous=anonymous)
+            record_turn_rate_limit(agent, _err_hdrs, _merged, classified, anonymous)
         else:
             logger.info(
                 "Nous 429 looks like upstream capacity "

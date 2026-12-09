@@ -85,7 +85,7 @@ docker run -d \
   nousresearch/hermes-agent gateway run
 ```
 
-Dashboard 由 s6 监管：若进程崩溃，`s6-supervise` 会在短暂退避后自动重启。Dashboard 的 stdout/stderr 会直接转发到 `docker logs <container>`；gateway 的主输出现在写入每个 profile 的 s6 日志文件，见下方的 per-profile 日志说明。
+Dashboard 由 s6 监管：若进程崩溃，`s6-supervise` 会在短暂退避后自动重启。Dashboard 的 stdout/stderr 会直接转发到 `docker logs <container>`；gateway 的主输出现在写入每个智能体的 s6 日志文件，见下方的每个智能体日志说明。
 
 | 环境变量 | 描述 | 默认值 |
 |---------------------|-------------|---------|
@@ -150,7 +150,7 @@ docker run -it --rm \
 | `sessions/` | 对话历史 |
 | `memories/` | 持久化记忆存储 |
 | `skills/` | 已安装的技能 |
-| `home/` | Hermes 工具子进程（`git`、`ssh`、`gh`、`npm` 及 skill CLI）的 per-profile HOME |
+| `home/` | Hermes 工具子进程（`git`、`ssh`、`gh`、`npm` 及 skill CLI）的每个智能体 HOME |
 | `cron/` | 定时任务定义 |
 | `hooks/` | 事件 hook |
 | `logs/` | 运行时日志 |
@@ -160,7 +160,7 @@ docker run -it --rm \
 
 在托管/发布的 Docker 镜像中，`/opt/hermes` 是安装好的应用树。它由 root 拥有，并且对运行时的 `hermes` 用户只读，因此 agent 回合、gateway 会话、dashboard 操作以及普通的 `docker exec hermes hermes ...` 命令都不能原地修改核心源码、打包的 `.venv`、`node_modules` 或 TUI bundle。
 
-所有可变的 Hermes 状态都应位于 `/opt/data` 下：配置、`.env`、profiles、skills、memories、sessions、logs、dashboard 上传、plugins 以及其他用户管理的文件。官方镜像还会阻止在运行时向不可变的 `/opt/hermes` 树写入 `.pyc` 或执行 Hermes 的懒安装依赖流程。
+所有可变的 Hermes 状态都应位于 `/opt/data` 下：配置、`.env`、智能体、skills、memories、sessions、logs、dashboard 上传、plugins 以及其他用户管理的文件。官方镜像还会阻止在运行时向不可变的 `/opt/hermes` 树写入 `.pyc` 或执行 Hermes 的懒安装依赖流程。
 
 如果运维人员确实需要修复或检查 `/opt/data` 之外的文件，请有意识地使用 root shell。`hermes` shim 默认会把 `docker exec hermes hermes ...` 降回运行时用户；只有在你明确需要 root 语义时，才临时设置 `HERMES_DOCKER_EXEC_AS_ROOT=1`。
 
@@ -170,16 +170,16 @@ docker run -it --rm \
 切勿同时对同一数据目录运行两个 Hermes **gateway** 容器——会话文件和记忆存储不支持并发写入。
 :::
 
-## 多 profile 支持
+## 多智能体支持 {#多-profile-支持}
 
-Hermes 支持[多个 profile](../reference/profile-commands.md)——独立的 `~/.hermes/` 子目录，让你可以从单个安装运行独立的 agent（不同的 SOUL、skills、memory、sessions、credentials）。**在官方 Docker 镜像内，s6 监管树把每个 profile 当作一等受监管服务**，因此推荐部署方式是：**一个容器承载多个 profile**。
+Hermes 支持[多个智能体](../reference/profile-commands.md)——各自独立的 `~/.hermes/` 子目录，可从单个安装运行（不同的 SOUL、skills、memory、sessions、credentials）。**在官方 Docker 镜像内，s6 监管树把每个智能体当作一等受监管服务**，因此推荐部署方式是：**一个容器承载多个智能体**。
 
-每个通过 `hermes profile create <name>` 创建的 profile 都会获得：
+每个通过 `hermes profile create <name>` 创建的智能体都会获得：
 
 - 一个专用的 s6 服务槽位 `/run/hermes-service/gateway-<name>/`，运行时动态注册，无需重建镜像。
 - 崩溃后的自动重启，由 `s6-supervise` 管理退避。
-- 每个 profile 独立的轮转日志：`${HERMES_HOME}/logs/gateways/<name>/current`。
-- 跨容器重启的状态持久化：启动协调器会读取该 profile 的 `gateway_state.json`，仅在记录的运行意图为 `running` 时自动拉起（`desired_state`，由 `hermes gateway start`/`stop` 写入；旧卷上为遗留的 `gateway_state`，启动时会为其拉起的槽位将其记录为 `desired_state`，使启动中途的重启不会抹掉它）。非 standalone profile 的槽位保持关闭：其意图会拉起复用它的根 gateway。
+- 每个智能体独立的轮转日志：`${HERMES_HOME}/logs/gateways/<name>/current`。
+- 跨容器重启的状态持久化：启动协调器会读取该智能体的 `gateway_state.json`，仅在记录的运行意图为 `running` 时自动拉起（`desired_state`，由 `hermes gateway start`/`stop` 写入；旧卷上为遗留的 `gateway_state`，启动时会为其拉起的槽位将其记录为 `desired_state`，使启动中途的重启不会抹掉它）。非 standalone 智能体的槽位保持关闭：其意图会拉起复用它的根 gateway。
 
 容器内生命周期命令与宿主机上一致：
 
@@ -196,7 +196,7 @@ docker exec hermes hermes -p coder gateway restart
 docker exec hermes hermes -p coder gateway status
 ```
 
-若第二个 profile 也要暴露 OpenAI 兼容 API server，请在**该 profile 自己的** `.env` 中设置不同的 `API_SERVER_PORT`，然后重启该 profile 的 gateway；不要把端口放进容器级 `environment:`，否则所有 profile 都会争抢同一个端口。更底层的监管细节见后文的 [Per-profile gateway 监管](#per-profile-gateway-supervision)。
+若第二个智能体也要暴露 OpenAI 兼容 API server，请在**该智能体自己的** `.env` 中设置不同的 `API_SERVER_PORT`，然后重启该智能体的 gateway；不要把端口放进容器级 `environment:`，否则所有智能体都会争抢同一个端口。更底层的监管细节见后文的 [每个智能体的 gateway 监管](#per-profile-gateway-supervision)。
 
 ## 环境变量转发
 
@@ -245,7 +245,7 @@ services:
           cpus: "2.0"
 ```
 
-使用 `docker compose up -d` 启动，使用 `docker compose logs -f` 查看日志。Dashboard 的 stdout/stderr 会直接出现在这里；gateway 主日志则写入每个 profile 的 s6 日志文件，见下方的 [Per-profile gateway 监管](#per-profile-gateway-supervision)。
+使用 `docker compose up -d` 启动，使用 `docker compose logs -f` 查看日志。Dashboard 的 stdout/stderr 会直接出现在这里；gateway 主日志则写入每个智能体的 s6 日志文件，见下方的 [每个智能体的 gateway 监管](#per-profile-gateway-supervision)。
 
 ## 资源限制
 
@@ -288,7 +288,7 @@ Chromium 由 PM 准备，不使用 `npx playwright install`。
 
 所有镜像（包括不带 `-desktop` 后缀的标签）都携带完整 Chromium，而不是 Playwright
 更轻量的 headless shell：同一个固定且校验过的浏览器同时服务无头浏览和有界面的
-Bot Screen 会话。代价是镜像体积：完整版比早期镜像附带的 headless shell 更大。
+智能体屏幕会话。代价是镜像体积：完整版比早期镜像附带的 headless shell 更大。
 
 可选后端 SDK（Edge TTS、Firecrawl、Exa、平台适配器、插件依赖）在首次使用时安装到
 `/opt/data/installs` 下的 PM 依赖代，容器重建和镜像更新后仍然保留；镜像自带的
@@ -301,15 +301,15 @@ Bot Screen 会话。代价是镜像体积：完整版比早期镜像附带的 he
 没有戳记的本地构建报告未知版本，不猜测提交。`hermes update` 不修改镜像所有的代码，应用更新需替换镜像。
 
 入口点是 `docker/entrypoint-dispatch.sh`。正常 Docker/Podman 中它占有 PID 1，转交给 s6 的 `/init`。
-若平台已有 PID-1 init，则直接运行 stage2 和主包装器；命令仍可运行，但没有 s6 监管的 dashboard 或各 profile gateway。
+若平台已有 PID-1 init，则直接运行 stage2 和主包装器；命令仍可运行，但没有 s6 监管的 dashboard 或各智能体 gateway。
 
-PID-1 路径先准备数据卷和配置，重建各 profile 的 gateway 服务槽，然后运行主命令。
+PID-1 路径先准备数据卷和配置，重建各智能体的 gateway 服务槽，然后运行主命令。
 不要绕过这些入口步骤，否则会失去权限处理和服务监管。
 主程序及受监管服务以 `hermes` 用户运行，避免在 `/opt/data` 中留下 root 所有的文件。
 
-### Per-profile gateway 监管 {#per-profile-gateway-supervision}
+### 每个智能体的 gateway 监管 {#per-profile-gateway-supervision}
 
-在容器内，每个通过 `hermes profile create <name>` 创建的 profile 都会自动在 `/run/hermes-service/gateway-<name>/` 注册一个受 s6 监管的 gateway 服务。你在宿主机上运行的生命周期命令在此同样适用：
+在容器内，每个通过 `hermes profile create <name>` 创建的智能体都会自动在 `/run/hermes-service/gateway-<name>/` 注册一个受 s6 监管的 gateway 服务。你在宿主机上运行的生命周期命令在此同样适用：
 
 ```sh
 hermes profile create coder            # 注册 gateway-coder s6 槽
@@ -324,7 +324,7 @@ hermes profile delete coder            # 拆除 s6 槽
 - Gateway 崩溃后由 `s6-supervise` 在约 1 秒退避后自动重启。
 - Dashboard 崩溃后自动重启（设置 `HERMES_DASHBOARD=1` 以启动）。
 - `docker restart` 保留运行中的 gateway：cont-init 协调器读取 `$HERMES_HOME/profiles/<name>/gateway_state.json`，若记录的运行意图为 `running` 则恢复该槽。已停止的 gateway 保持停止状态。
-- 各 profile 的 gateway 日志持久化于 `$HERMES_HOME/logs/gateways/<profile>/current`（由 `s6-log` 轮转），协调器的操作记录在每次启动时追加到 `$HERMES_HOME/logs/container-boot.log`。
+- 各智能体的 gateway 日志持久化于 `$HERMES_HOME/logs/gateways/<profile>/current`（由 `s6-log` 轮转），协调器的操作记录在每次启动时追加到 `$HERMES_HOME/logs/container-boot.log`。
 
 在容器内执行 `hermes status` 会显示 `Manager: s6 (container supervisor)`。使用 `/command/s6-svstat /run/hermes-service/gateway-<name>` 查看原始 supervisor 状态（注意 `/command/` 仅在监管树进程的 PATH 中；从 `docker exec` 调用时请传入绝对路径）。
 

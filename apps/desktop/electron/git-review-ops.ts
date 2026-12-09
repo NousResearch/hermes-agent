@@ -41,6 +41,14 @@ export const SIMPLE_GIT_ALLOWED_ENV = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPAS
 // environment, never from the renderer.
 const SIMPLE_GIT_ALLOWED_ENV_UNSAFE = { allowUnsafeAskPass: true, allowUnsafeSshCommand: true }
 
+// The Review pane parses diff text: a repo's `color.ui`/`color.diff = always` wraps every line in
+// ANSI codes (no `@@` hunk is found, so the pane shows nothing) and `diff.suppressBlankEmpty` drops
+// the ' ' marker on blank context lines. `-c` outranks the repo's own config. Mirrors
+// hermes_cli/_subprocess_compat.py::_GIT_CONFIG_OVERRIDES for the Python review routes.
+export const PLAIN_OUTPUT_GIT_CONFIG = ['color.ui=false', 'color.diff=false', 'diff.suppressBlankEmpty=false']
+
+const plainGitArgs = (args: string[]) => [...PLAIN_OUTPUT_GIT_CONFIG.flatMap(entry => ['-c', entry]), ...args]
+
 const ALLOWED_ENV_KEYS = new Set(SIMPLE_GIT_ALLOWED_ENV.map(key => key.toLowerCase()))
 
 // Same test simple-git's environment guard applies, so the explicit env never
@@ -125,6 +133,7 @@ function gitFor(cwd, gitBin) {
     allowEnvironment: SIMPLE_GIT_ALLOWED_ENV,
     baseDir: cwd,
     binary,
+    config: PLAIN_OUTPUT_GIT_CONFIG,
     maxConcurrentProcesses: 4,
     trimmed: false,
     unsafe: { ...SIMPLE_GIT_ALLOWED_ENV_UNSAFE, ...(unsafeBinary ? { allowUnsafeCustomBinary: true } : {}) }
@@ -150,7 +159,7 @@ function resolveRenamePath(raw) {
     return `${prefix}${to}${suffix}`.replace(/\/{2,}/g, '/')
   }
 
-  return path.split(' => ').pop().trim()
+  return (path.split(' => ').pop() ?? '').trim()
 }
 
 // DiffResult.files → Map<path, {added, removed}> (binary files carry no line
@@ -226,7 +235,7 @@ async function fillUntrackedCounts(cwd, files) {
 // Resolve the base ref for "all branch changes": merge-base with the remote
 // default branch (origin/HEAD), falling back to common trunk names.
 async function branchBase(git) {
-  const candidates = []
+  const candidates: string[] = []
 
   try {
     const head = (await git.revparse(['--abbrev-ref', 'origin/HEAD'])).trim()
@@ -441,7 +450,7 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   // Untracked file: no worktree diff exists, so synthesize an all-add diff via
   // --no-index (exits non-zero by design when files differ, so go around
   // simple-git's reject-on-nonzero with a raw execFile).
-  return execGit(gitBin || 'git', ['diff', '--no-index', '--', '/dev/null', filePath], {
+  return execGit(gitBin || 'git', plainGitArgs(['diff', '--no-index', '--', '/dev/null', filePath]), {
     cwd,
     timeoutMs: 30_000
   }).then(
@@ -482,7 +491,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
     return ''
   }
 
-  return execGit(gitBin || 'git', ['diff', '--no-index', '--', '/dev/null', filePath], {
+  return execGit(gitBin || 'git', plainGitArgs(['diff', '--no-index', '--', '/dev/null', filePath]), {
     cwd,
     timeoutMs: 30_000
   }).then(
@@ -745,8 +754,8 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
     return { ghReady: false, prs: [] }
   }
 
-  const prs = []
-  const chunks = []
+  const prs: Array<ReturnType<typeof prPayload>> = []
+  const chunks: Array<[unknown[], unknown[]]> = []
 
   for (let start = 0; start < wanted.length; start += PR_QUERY_BRANCH_CHUNK) {
     chunks.push([wanted.slice(start, start + PR_QUERY_BRANCH_CHUNK), []])

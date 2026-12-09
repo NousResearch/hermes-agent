@@ -698,7 +698,7 @@ class ProviderProfile:
         return None
 
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
-        """Runtime base URL derived from the credential (e.g. an account endpoint); None = env or default."""
+        """Credential-derived endpoint; None defers to bundled, then generic."""
         return None
 
     def prepare_pool_entry(self, entry: Any, api_key: str) -> str:
@@ -784,6 +784,11 @@ class ProviderProfile:
     static_models: tuple = field(default=(), kw_only=True)
     # Credential files (``~`` allowed) whose mtime is folded into every cached catalog's fingerprint.
     catalog_credential_files: tuple = field(default=(), kw_only=True)
+    # True: the catalog source (``picker_catalog``, else ``fetch_models``) runs even when ``model.base_url``
+    # differs from ``base_url`` (a plan/regional host), instead of core's relay probe. The source then owns
+    # the relay rule: list what that endpoint serves, and for a host the provider does not run, return its
+    # curated list or None without sending the credential to the vendor's own host.
+    relay_aware_catalog: bool = field(default=False, kw_only=True)
 
     def probe_models(
         self, *, base_url: str, api_key: str | None = None, timeout: float = 5.0,

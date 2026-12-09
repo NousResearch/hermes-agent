@@ -58,10 +58,13 @@ def _collect_fleet_snapshot(restart, rows_expected: bool) -> list:
     """
     from hermes_cli.update_receipt import collect_fleet_versions
     pending = getattr(restart, "self_restart_pending_pids", None) or None
-    if not rows_expected:
-        return collect_fleet_versions(
-            pre_restart_pids=restart.pre_restart_gateway_pids, self_restart_pending=pending)
+    # An idle on-demand gateway that is gone ended as it is meant to: never a DOWN row.
+    idle = getattr(restart, "idle_on_demand_pids", None) or set()
     pre_pids = restart.pre_restart_gateway_pids
+    if pre_pids is not None and idle:
+        pre_pids = [pid for pid in pre_pids if pid not in idle]
+    if not rows_expected and not idle & set(restart.killed_pids):  # one this update relaunched is waited for
+        return collect_fleet_versions(pre_restart_pids=pre_pids, self_restart_pending=pending)
     _fleet_deadline = _time.monotonic() + _FLEET_PROBE_SETTLE_TIMEOUT_SECONDS
     while True:
         _time.sleep(2.0)
@@ -74,6 +77,37 @@ def _collect_fleet_snapshot(restart, rows_expected: bool) -> list:
             for row in unstamped:
                 row["identity_pending"] = True
             return snapshot
+
+
+def _without_idle_on_demand(plan, restart):
+    """*plan* without the gateway runtimes that were idle on-demand gateways when the restart phase took stock:
+    none of them is a row the fleet probe must find afterwards."""
+    idle = getattr(restart, "idle_on_demand_pids", None)
+    if plan is None or not idle:
+        return plan
+    from types import SimpleNamespace
+    return SimpleNamespace(runtimes=[runtime for runtime in plan.runtimes
+                                     if not (getattr(runtime, "kind", None) == "gateway" and runtime.pid in idle)])
+
+
+def _process_gone(pid: int, started) -> bool:
+    """The process that had *pid* and start time *started* is gone: no such pid, or the pid now belongs to a
+    process with another start time. A start time that cannot be read on either side proves nothing."""
+    from gateway.status import _pid_exists, get_process_start_time, start_time_fingerprints_match
+    if not _pid_exists(pid):
+        return True
+    now = get_process_start_time(pid)
+    return started is not None and now is not None and not start_time_fingerprints_match(started, now)
+
+
+def _settle_idle_on_demand_gone(restart, runtimes, outcomes) -> None:
+    """A planned gateway nothing accounts for that was an idle on-demand one and is gone now: it ended
+    (``stopped``); whoever needs it starts it again, on the new code."""
+    started = getattr(restart, "idle_on_demand_started", None) or {}
+    gone = {pid for pid in getattr(restart, "idle_on_demand_pids", None) or () if _process_gone(pid, started.get(pid))}
+    for runtime, outcome in zip(runtimes, outcomes):
+        if outcome["outcome"] == "unaccounted" and getattr(runtime, "kind", None) == "gateway" and runtime.pid in gone:
+            outcome["outcome"] = "stopped"
 
 
 def _fleet_row_identity_pending(row: dict, pre_restart_pids) -> bool:
@@ -368,7 +402,8 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         # were unmapped reports "no rows" after correctly stopping them.
         _pre_restart, _killed = restart.fleet_probe_signals()
         _fleet_rows_expected = _m()._fleet_probe_expected_runtimes(
-            _pre_update_plan, _pre_restart, _windows_gateway_resume, restart.restarted_services, _killed,
+            _without_idle_on_demand(_pre_update_plan, restart), _pre_restart, _windows_gateway_resume,
+            restart.restarted_services, _killed,
         )
         _fleet_snapshot = _collect_fleet_snapshot(restart, _fleet_rows_expected)
         _units_settled = _settle_units_proven_current(restart, _fleet_snapshot)
@@ -437,6 +472,7 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
             from dataclasses import asdict
             from hermes_cli.update_serve_obligations import defer_manual_serve
 
+            _settle_idle_on_demand_gone(restart, _pre_update_plan.runtimes, _runtime_outcomes)
             for runtime, outcome in zip(_pre_update_plan.runtimes, _runtime_outcomes):
                 if outcome["outcome"] == "unaccounted" and defer_manual_serve(asdict(runtime), require_alive=True):
                     outcome["outcome"] = "deferred"

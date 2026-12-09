@@ -30,6 +30,7 @@ function SelectTrigger({
         'flex items-center justify-between gap-2 whitespace-nowrap data-placeholder:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0',
         className
       )}
+      data-field-size={size ?? 'default'}
       data-slot="select-trigger"
       {...props}
     >
@@ -109,7 +110,10 @@ function SelectItem({ className, children, ...props }: React.ComponentProps<type
       data-slot="select-item"
       {...props}
     >
-      <span className="absolute right-2 flex size-3.5 items-center justify-center text-foreground">
+      <span
+        className="absolute right-2 flex size-3.5 items-center justify-center text-foreground"
+        data-slot="select-item-indicator"
+      >
         <SelectPrimitive.ItemIndicator>
           <Codicon name="check" size="0.75rem" />
         </SelectPrimitive.ItemIndicator>

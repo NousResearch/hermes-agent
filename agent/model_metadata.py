@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import hermes_yaml as yaml
 
 from agent import model_metadata_http
-from agent.model_metadata_cache import _write_context_cache, locked_context_cache
+from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
 from agent.context_default_record import mark_context_defaulted, records_context_defaults
 from agent.model_metadata_llamacpp import llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
@@ -267,6 +267,7 @@ DEFAULT_FALLBACK_CONTEXT = CONTEXT_PROBE_TIERS[0]
 _FALLBACK_WARNED: set = set()  # the fallback is never cached, so dedupe its warning per (model, base_url)
 
 
+@model_metadata_http.offline_skip(lambda *_args: mark_context_defaulted())
 def _warn_context_length_fallback(model: str, base_url: str) -> None:
     """Warn once per model+endpoint that detection failed and the hard default is used,
     so small-context models (8K, 32K) don't silently get 256K and fail at the API."""
@@ -331,8 +332,8 @@ DEFAULT_CONTEXT_LENGTHS = {
     # 1M verified on OpenRouter & Nous portal 2026-08; qwen3-max = 256K Coding Plan snapshot)
     "qwen3.8-max": 1_000_000, "qwen3.8-flash": 1_000_000, "qwen3.6-plus": 1048576, "qwen3.7-plus": 1048576,
     "qwen3-coder-plus": 1000000, "qwen3-coder": 262144, "qwen3-max": 262144, "qwen": 131072,
-    # MiniMax — M3 is 1M; M2.x is 204,800. https://platform.minimax.io/docs/api-reference/text-chat-openai
-    "minimax-m3": 1000000, "minimax": 204800,
+    # MiniMax — M4 / M3 are 1M; M2.x is 204,800. https://platform.minimax.io/docs/api-reference/text-chat-openai
+    "minimax-m4": 1000000, "minimax-m3": 1000000, "minimax": 204800,
     # GLM — 5.3 / -flash / -flashx 1,048,576: Zhipu documents "1M" and the Nous, OpenRouter and NanoGPT
     # (?detailed=true) catalogs all list exactly 1,048,576 (2026-11-18; the old 1,310,720 overstated, #154406);
     # 5.2 1,048,576; 5 / 5.1 / 4.7 / 4.6 204,800; *-turbo / 4.7-flash 202,752 (the catch-all).
@@ -356,8 +357,8 @@ DEFAULT_CONTEXT_LENGTHS = {
     # Upstage Solar — /v1/models returns no context_length. Later generations and new lineups
     # default to 512K (Upstage /v1/solar/models max_model_len, 2026-09).
     "solar-open2": 262144, "solar-pro3": 131072, "solar-pro2": 65536, "solar-mini": 32768, "solar-": 524288,
-    # Tencent Hunyuan (262144 = 256 × 1024, aligned with OpenRouter live metadata)
-    "hy4-preview": 1_048_576, "hy3-preview": 262144, "hy3": 262144,
+    # Tencent Hunyuan (262144 = 256 × 1024, aligned with OpenRouter live metadata); Amazon Ergo (Nous + OpenRouter /models)
+    "hy4-preview": 1_048_576, "hy3-preview": 262144, "hy3": 262144, "ergo-1": 1_048_576,
     # "Ox Alpha" stealth model (OpenCode Zen / OpenRouter slugs); "Union Alpha" stealth model
     # (OpenRouter ``stealth/union-alpha``, 262144 per /api/v1/models); NVIDIA Nemotron (128K
     # except 3.5 Lightning and 3.5 Super); Poolside Laguna 2.1 (:free / -free slugs); Arcee; OpenRouter.
@@ -653,6 +654,7 @@ def _maybe_cache_local_context_length(model: str, base_url: str, length: int) ->
         save_context_length(model, base_url, length)
 
 
+@model_metadata_http.offline_skip()
 def _probe_local_context_length(model: str, base_url: str, api_key: str, provider: str) -> Optional[int]:
     """Live local probe; persists a positive result unless the provider opts out of the disk cache."""
     local_ctx = _query_local_context_length(model, base_url, api_key=api_key)
@@ -663,6 +665,7 @@ def _probe_local_context_length(model: str, base_url: str, api_key: str, provide
     return local_ctx
 
 
+@model_metadata_http.offline_skip(lambda model, base_url, cached, **_kw: cached)
 def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "") -> int:
     """*cached* unless a live local probe reports a different limit (operators restart
     vLLM/Ollama with a new --max-model-len / num_ctx under the same id). A failed
@@ -722,7 +725,7 @@ def _localhost_to_ipv4(url: str) -> str:
     return re.sub(r"^(https?://)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", url, count=1)
 
 
-def detect_local_server_type(base_url: str, api_key: str = "") -> Optional[str]:
+def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[str]:
     """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", or None (TTL-cached)."""
     import httpx
     # IPv4-resolve BEFORE deriving server/LM Studio URLs and the cache lookup, so localhost and 127.0.0.1 share a cache entry.
@@ -898,6 +901,8 @@ def _add_model_aliases(cache: dict[str, dict[str, Any]], model_id: str, entry: d
         cache.setdefault(model_id.split("/", 1)[1], entry)
 
 
+@model_metadata_http.offline_skip(lambda *_a, **_k: _model_metadata_cache if (
+    _model_metadata_cache and time.time() - _model_metadata_cache_time < _MODEL_CACHE_TTL) else _load_model_metadata_disk_cache())
 def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
     """Fetch model metadata from OpenRouter (cached for 1 hour)."""
     global _model_metadata_cache, _model_metadata_cache_time
@@ -1020,7 +1025,7 @@ def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return cache
 
 
-def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_refresh: bool = False) -> dict[str, dict[str, Any]]:
     """Model metadata from an OpenAI-compatible ``/models`` endpoint (cached per base URL)."""
     normalized = _normalize_base_url(base_url)
     if not normalized or base_url_host_matches(normalized, "openrouter.ai"):
@@ -1080,6 +1085,7 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
     return _remember_endpoint_models(memo_key, {})
 
 
+@model_metadata_http.offline_skip()
 def _resolve_endpoint_context_length(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Resolve context length from an endpoint's live ``/models`` metadata."""
     endpoint_metadata = fetch_endpoint_model_metadata(base_url, api_key=api_key)
@@ -1185,6 +1191,7 @@ def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: b
     return length
 
 
+@model_metadata_http.offline_skip()  # a cache write: an offline read only declines the stale entry
 def _invalidate_cached_context_length(model: str, base_url: str) -> None:
     """Drop a stale entry and its probe cooldown using the persisted cache URL.
 
@@ -1473,6 +1480,7 @@ def _memo_local_probe(cache_key: tuple, probe: Callable[[], Optional[int]]) -> O
     return result
 
 
+@model_metadata_http.offline_skip()
 def _query_ollama_api_show(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Provider-agnostic Ollama ``/api/show`` probe (any hostname; non-Ollama servers 404 fast).
     GGUF-first (hosted users can't set num_ctx) — the reverse of query_ollama_num_ctx(), hence the namespaced memo key."""
@@ -1628,6 +1636,7 @@ def _normalize_model_version(model: str) -> str:
     return model.replace(".", "-")
 
 
+@model_metadata_http.offline_skip()
 def _query_anthropic_context_length(model: str, base_url: str, api_key: Any) -> Optional[int]:
     """Anthropic /v1/models max_input_tokens, asked with ``x-api-key``. An OAuth-shaped credential
     (``_is_oauth_token``; the Messages client sends it to Anthropic as a bearer token) 401s there and
@@ -1654,98 +1663,91 @@ def _query_anthropic_context_length(model: str, base_url: str, api_key: Any) -> 
 # Codex OAuth `context_window` values (what Codex enforces — lower than the direct API for the same
 # slugs). Fallback when the live probe fails; longest-key-first. gpt-5.3-codex-spark is listed so "gpt-5.3-codex" doesn't win.
 _CODEX_OAUTH_CONTEXT_FALLBACK: dict[str, int] = {
-    "gpt-6.2-astra": 272_000, "gpt-6.2-sol": 500_000, "gpt-6-astra": 272_000, "gpt-6.1-sol": 272_000, "gpt-6-sol": 272_000, "gpt-6-luna": 272_000,
+    "gpt-6.2-astra": 272_000, "gpt-6.2-sol": 500_000, "gpt-6-astra": 272_000, "gpt-6.1-sol": 500_000, "gpt-6.1-terra": 500_000, "gpt-6-sol": 272_000, "gpt-6-luna": 272_000,
     "gpt-5.1-codex-max": 272_000, "gpt-5.1-codex-mini": 272_000, "gpt-5.3-codex": 272_000,
     "gpt-5.3-codex-spark": 128_000, "gpt-5.2-codex": 272_000, "gpt-5.4-mini": 272_000,
     "gpt-5.6-sol": 272_000, "gpt-5.6-terra": 272_000, "gpt-5.6-luna": 272_000, "gpt-daybreak-blue-latest": 272_000,
     "gpt-5.5": 272_000, "gpt-5.4": 272_000, "gpt-5.2": 272_000, "gpt-5": 272_000,
 }
-# Codex OAuth advertises 272K for these families but ACCEPTS ~900K+ (verified live; gpt-5.5 and
-# gpt-5.4-mini genuinely reject >272K). 900K keeps ≥11K margin. OPT-IN ONLY via explicit ``-900k``
-# picker variants (a 900K default burned subscription usage); the suffix is stripped before the wire.
-# The bump fires ONLY when the resolved value is exactly the stale 272,000. ``gpt-5.6`` and the gpt-6
-# tiers are FAMILY PREFIXES so dated snapshots (``gpt-6-sol-2026-09-22``) inherit the bump (``-pro`` slugs
-# aren't routable on Codex); ``gpt-5.4`` is EXACT because gpt-5.4-mini enforces 272K. The gpt-6 tiers
-# carry the 5.6 verdict forward: they replace Sol/Terra/Luna on the same Codex route, and the live
-# catalog's ``max_context_window`` still caps the bump (#105443) if it publishes a lower ceiling.
-_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_PREFIXES: dict[str, int] = {
-    "gpt-5.6": 900_000, "gpt-6-sol": 900_000, "gpt-6-luna": 900_000,
-}
-_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT: dict[str, int] = {
-    "gpt-5.4": 900_000, "gpt-daybreak-blue-latest": 900_000,
-    "gpt-6-astra": 900_000,  # advertised 272K; 920,043 input OK, 1,000,043 rejected (live 2026-09-04)
-    # advertised 272K; 918,137 input OK, ~931K rejected (live 2026-09-29), consistent with the 922K left by
-    # the model page's 1.05M context minus 128K max output (derived, not a published input cap).
-    # EXACT, not a prefix: the dotted slug is its own line and ``-pro`` is not routable.
-    "gpt-6.1-sol": 900_000,
-}
-_CODEX_OAUTH_STALE_ADVERTISED_CTX = 272_000  # the only advertised value the bump may override
+# Codex OAuth's ``-900k`` picker variants opt a session into the account catalog's larger window. The
+# account catalog decides: a slug whose row publishes ``max_context_window`` > ``context_window`` gets one,
+# budget min(900K verified cap, catalog max) (#157241). The allowlist below is only the OFFLINE fallback
+# (no catalog, or a row without both windows) so saved ``-900k`` picks still resolve; there only a stale-band
+# advertisement (>= 272K, below the cap) is bumped. Live: 6-astra 920,043 OK / 1,000,043 rejected; 6.1-terra,
+# 6.2-sol/astra 860,021 OK / ~1M rejected, catalog max 872K (2026-12-04); gpt-5.5 and 5.4-mini reject >272K.
+CODEX_EXTENDED_CONTEXT_CAP = 900_000
+_CODEX_OAUTH_STALE_ADVERTISED_FLOOR = 272_000  # lowest advertisement the offline bump may override
 CODEX_CONTEXT_VARIANT_SUFFIX = "-900k"  # picker-only opt-in suffix; never sent on the wire
-# The ONLY bases eligible for ``-900k``: routable, live-verified. No family prefixing (it would synthesize
-# dead ``-pro`` variants); dated snapshots of the 5.6 / gpt-6 tier bases are allowed. gpt-daybreak-blue-latest is a verified Sol alias.
+# Offline allowlist: exact routable slugs, no family prefixing (it would synthesize dead ``-pro`` variants);
+# dated snapshots of the 5.6 / gpt-6 tier bases also qualify. gpt-daybreak-blue-latest is a verified Sol alias.
 _CODEX_900K_SNAPSHOT_BASES = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna")
-_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, "gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra", "gpt-6.1-sol"})
+_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, "gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra",
+                                        "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"})
 _CODEX_900K_SNAPSHOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _bare_codex_slug(model: Optional[str]) -> str:
-    """Lowercased slug without ``vendor/`` (display/auxiliary callers pass ``openai/gpt-5.6-sol-900k``).
-
-    Display/auxiliary callers pass ids like ``openai/gpt-5.6-sol-900k``; the main-agent path normalizes the
-    namespace away earlier, but this resolver must accept both shapes (#92797 review).
-    """
+    """Lowercased slug without ``vendor/`` (display/auxiliary callers pass ``openai/gpt-5.6-sol-900k``)."""
     return (model or "").strip().lower().rsplit("/", 1)[-1]
 
 
-def is_codex_900k_base(model: Optional[str]) -> bool:
-    """Single source of truth for ``-900k`` eligibility (picker, resolution, /model validation, wire stripping)."""
-    slug = _bare_codex_slug(model)
-    if not slug or slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX):
-        return False
-    # Dated snapshots of the routable tier bases (gpt-5.6-sol-2026-07-09, gpt-6-sol-2026-09-22) also qualify.
+def _allowlisted_900k_base(slug: str) -> bool:
     return slug in _CODEX_900K_ELIGIBLE_BASES or any(
-        slug.startswith(base + "-") and _CODEX_900K_SNAPSHOT_RE.match(slug[len(base) + 1:]) for base in _CODEX_900K_SNAPSHOT_BASES
-    )
+        slug.startswith(base + "-") and _CODEX_900K_SNAPSHOT_RE.match(slug[len(base) + 1:]) for base in _CODEX_900K_SNAPSHOT_BASES)
+
+
+def codex_extended_window(slug: Optional[str], ctx: Any = None, max_ctx: Any = None) -> Optional[int]:
+    """THE ``-900k`` rule (picker synthesis and context budget both use it): the extended window for
+    ``slug`` given its catalog ``context_window``/``max_context_window``, or None when it has none.
+    Both windows published: min(cap, max) when that exceeds ``ctx``, else None — the catalog is
+    authoritative. Otherwise (offline, or a row missing/malforming either) only the allowlist qualifies."""
+    if type(ctx) is int and type(max_ctx) is int and ctx > 0 and max_ctx > 0:
+        window = min(CODEX_EXTENDED_CONTEXT_CAP, max_ctx)
+        return window if window > ctx else None
+    if not _allowlisted_900k_base(_bare_codex_slug(slug)):
+        return None
+    stale = type(ctx) is not int or _CODEX_OAUTH_STALE_ADVERTISED_FLOOR <= ctx < CODEX_EXTENDED_CONTEXT_CAP
+    return CODEX_EXTENDED_CONTEXT_CAP if stale else None
+
+
+def is_codex_900k_base(model: Optional[str]) -> bool:
+    """Whether ``model`` is on the offline allowlist (the token-free answer: /model validation without a catalog,
+    offline picker hints). Offering and budgets read the session's own catalog via :func:`codex_extended_window`."""
+    slug = _bare_codex_slug(model)
+    return bool(slug) and not slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX) and _allowlisted_900k_base(slug)
 
 
 def _codex_variant_base(model: Optional[str]) -> Optional[str]:
-    """Lowercased eligible base of a VALID ``-900k`` variant, else None (``gpt-5.5-900k`` is an invalid alias)."""
+    """Lowercased allowlisted base of a ``-900k`` variant, else None (``gpt-5.5-900k`` is an invalid alias)."""
     slug = _bare_codex_slug(model)
     base = slug[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX) else None
     return base if base is not None and is_codex_900k_base(base) else None
 
 
 def is_codex_context_variant(model: Optional[str]) -> bool:
-    """Suffix AND eligible base — ``gpt-5.5-900k`` is an invalid alias, not a variant."""
+    """Suffix AND allowlisted base — ``gpt-5.5-900k`` is an invalid alias, not a variant."""
     return _codex_variant_base(model) is not None
 
 
 def strip_codex_context_variant_suffix(model: Optional[str]) -> str:
-    """Wire-safe slug with a VALID ``-900k`` suffix removed (vendor prefix kept); an ineligible alias is
-    returned unchanged so it fails honestly at the API instead of running as another model."""
+    """The base model a ``-900k`` id means (vendor prefix kept) for everything but the context budget: the wire
+    request, vision, pricing and Fast gates. Syntactic, never a catalog read: the suffix is Hermes' own alias
+    namespace and Codex publishes no slug ending in it. Only the larger window needs catalog/allowlist evidence."""
     raw = (model or "").strip()
-    return raw[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if _codex_variant_base(raw) is not None else raw
+    return raw[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if raw.lower().endswith(CODEX_CONTEXT_VARIANT_SUFFIX) else raw
 
 
-def has_codex_context_variant(model_bare: str) -> bool:
-    """Picker-side alias of :func:`is_codex_900k_base`."""
-    return is_codex_900k_base(model_bare)
+has_codex_context_variant = is_codex_900k_base  # picker-side alias
 
 
 def _verified_codex_ctx_for_slug(model_bare: str) -> Optional[int]:
-    """Live-verified cap for a VALID ``-900k`` variant only; base slugs and ineligible aliases -> None."""
+    """Offline (allowlist) cap for a VALID ``-900k`` variant only; base slugs and ineligible aliases -> None."""
     base = _codex_variant_base(model_bare)
-    if base is None:
-        return None
-    exact = _CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT.get(base)
-    if exact is not None:
-        return exact
-    return next((ctx for key, ctx in _CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_PREFIXES.items() if base == key or base.startswith((key + "-", key + "."))), None)
+    return CODEX_EXTENDED_CONTEXT_CAP if base is not None and _allowlisted_900k_base(base) else None
 
 
 _codex_oauth_context_cache: dict[str, tuple[dict[str, int], float]] = {}
-# ``{slug: max_context_window}`` from the same fetch, keyed by the same token fingerprint. Only the
-# opted-in ``-900k`` bump reads it (#105443); a catalog without the field leaves the entry empty.
+# ``{slug: max_context_window}`` from the same fetch and token fingerprint; read by the ``-900k`` rule (#105443).
 _codex_oauth_max_context_cache: dict[str, dict[str, int]] = {}
 _CODEX_OAUTH_CONTEXT_CACHE_TTL = 3600  # 1 hour
 _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL = 300  # a probe that found no catalog is retried after 5 minutes; must stay < TTL
@@ -1817,7 +1819,7 @@ def _codex_oauth_token_fingerprint(access_token: str, base_url: str = "") -> str
     return hashlib.sha256(f"{access_token}\n{(base_url or '').strip().rstrip('/')}".encode()).hexdigest()[:16]
 
 
-def _remember_no_codex_catalog(cache_key: str) -> None:
+def _remember_no_codex_catalog(cache_key: str) -> dict[str, int]:
     """A probe that found no catalog (down, non-200, not Codex-shaped) is remembered briefly: context
     resolution runs on init, /status, aux and @-reference turns, and each miss can block ~30s. The entry is
     stamped as if cached ``TTL - NEGATIVE_TTL`` ago, so the shared freshness check expires it after
@@ -1827,11 +1829,16 @@ def _remember_no_codex_catalog(cache_key: str) -> None:
         now = time.time()
         current = _codex_oauth_context_cache.get(cache_key)
         if current is not None and current[0] and now - current[1] < _CODEX_OAUTH_CONTEXT_CACHE_TTL:
-            return
+            return current[0]
         bound_codex_caches(cache_key)
-        _codex_oauth_context_cache[cache_key] = ({}, now - _CODEX_OAUTH_CONTEXT_CACHE_TTL + _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL)
+        # The last positive catalog stays (only its retry is throttled): a failed refresh is no newer evidence,
+        # so a running catalog-only ``-900k`` session keeps its window until a successful read replaces it.
+        last = current[0] if current is not None else {}
+        _codex_oauth_context_cache[cache_key] = (last, now - _CODEX_OAUTH_CONTEXT_CACHE_TTL + _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL)
+    return last
 
 
+@model_metadata_http.offline_skip(lambda *_a, **_k: ({}, False))
 def _fetch_codex_oauth_context_lengths_with_source(access_token: str, base_url: str = "") -> tuple[dict[str, int], bool]:
     """Account-scoped catalogue context lengths and HTTP freshness; also retain max-context and
     speed metadata. In-process hits report False and must not drive persistent writes."""
@@ -1853,12 +1860,10 @@ def _fetch_codex_oauth_context_lengths_with_source(access_token: str, base_url: 
         )
         if status != 200:
             logger.debug("Codex /models probe returned HTTP %s; falling back to hardcoded defaults", status)
-            _remember_no_codex_catalog(cache_key)
-            return {}, False
+            return _remember_no_codex_catalog(cache_key), False
     except Exception as exc:
         logger.debug("Codex /models probe failed: %s", exc)
-        _remember_no_codex_catalog(cache_key)
-        return {}, False
+        return _remember_no_codex_catalog(cache_key), False
     from agent.codex_service_tiers import remember_catalog
     remember_catalog(cache_key, entries)
     result: dict[str, int] = {}
@@ -1870,8 +1875,7 @@ def _fetch_codex_oauth_context_lengths_with_source(access_token: str, base_url: 
             if isinstance(max_ctx, int) and max_ctx > 0:
                 max_result[slug.strip()] = max_ctx
     if not result:
-        _remember_no_codex_catalog(cache_key)
-        return {}, False
+        return _remember_no_codex_catalog(cache_key), False
     # Max first: a reader that sees the fresh context entry must also see its cap.
     with MEMO_LOCK:
         bound_codex_caches(cache_key)
@@ -1899,20 +1903,12 @@ def _resolve_codex_oauth_context_length_with_source(model: str, access_token: st
     if not model_bare:
         return None, ""
     def _apply_verified_bump(ctx: int, source: str, catalog_max: Optional[int] = None) -> tuple[int, str]:
-        """Lift an EXACT stale 272K advertisement to the verified cap for opted-in ``-900k`` variants only,
-        never above the catalog's own ``max_context_window`` when it publishes one (#105443)."""
-        bumped = _verified_codex_ctx_for_slug(model_bare)
-        if bumped is not None and ctx == _CODEX_OAUTH_STALE_ADVERTISED_CTX:
-            bumped = min(bumped, catalog_max) if catalog_max else bumped
-            logger.debug("Codex OAuth context for %s: advertised %d raised to live-verified %d", model_bare, ctx, bumped)
-            return bumped, source
-        return ctx, source
-    # The Codex catalog only knows the base slug (no -900k, no vendor/).
-    # ``-900k`` variants are Hermes picker aliases — the Codex catalog only knows the base slug, so resolve
-    # against the stripped id. Also drop any ``vendor/`` namespace (``openai/gpt-5.6-sol-900k``): the
-    # main-agent path normalizes it away before reaching here, but display/auxiliary callers pass it through
-    # (#92797 review).
-    lookup_bare = _bare_codex_slug(strip_codex_context_variant_suffix(model_bare))
+        """Opted-in ``-900k`` variants only: :func:`codex_extended_window` over this account's windows."""
+        opted_in = _bare_codex_slug(model_bare).endswith(CODEX_CONTEXT_VARIANT_SUFFIX)
+        bumped = codex_extended_window(lookup_bare, ctx, catalog_max) if opted_in else None
+        return (bumped or ctx), source
+    # The catalog knows only the base slug: drop ``-900k`` and any ``vendor/`` namespace display/aux callers pass.
+    lookup_bare = _bare_codex_slug(model_bare).removesuffix(CODEX_CONTEXT_VARIANT_SUFFIX)
     catalog_max = None
     if access_token:
         live, fresh_probe = _fetch_codex_oauth_context_lengths_with_source(access_token, base_url=base_url)
@@ -1959,40 +1955,6 @@ def _resolve_nous_context_length(model: str, base_url: str = "", api_key: str = 
     return None, ""
 
 
-def _validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
-    """Step 1: reject invalid or stale cached windows before provider-specific handling;
-    return a validated persisted value, or None to re-resolve."""
-    # Drop invalid rows, known 32K underreports, pre-catalog leftovers, and xAI's old 2M Grok 4.20.
-    drop_rules = (
-        (cached <= 0, logger.warning, "Dropping non-positive cache entry %s@%s -> %s; re-resolving", cached),
-        (cached <= 32768 and _model_name_suggests_stale_32k_underreport(model), logger.info,
-         "Dropping stale cached context entry %s@%s -> %s (known 32K underreport); re-resolving via hardcoded defaults", f"{cached:,}"),
-        (_stale_pre_catalog_cache_entry(model, cached), logger.info,
-         "Dropping stale pre-catalog cache entry %s@%s -> %s; re-resolving via hardcoded defaults", f"{cached:,}"),
-        (cached == 2_000_000 and base_url_host_matches(base_url, "api.x.ai")
-         and _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()) == ("grok-4.20", 1_000_000),
-         logger.info, "Dropping stale native xAI Grok 4.20 cache entry %s@%s -> %s", f"{cached:,}"),
-    )
-    for hit, log, msg, shown in drop_rules:
-        if hit:
-            log(msg, model, base_url, shown)
-            _invalidate_cached_context_length(model, base_url)
-            return None
-    # Nous Portal: /v1/models is authoritative. Bypass (don't drop) the cache so step
-    # 5b reconciles OR-seeded entries without touching disk when the portal is down.
-    if _infer_provider_from_url(base_url) == "nous":
-        logger.debug("Bypassing persistent cache for %s@%s (Nous portal authoritative)", model, base_url)
-        return None
-
-    # For local endpoints, run the probe that respects configured Modelfile context values first.
-    # _query_local_context_length prefers num_ctx from Modelfile, while _query_ollama_api_show returns the
-    # GGUF training max first which can be larger and would create a false-safe window for compression
-    # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
-    if is_local_endpoint(base_url):
-        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
-    return cached
-
-
 def _bedrock_probe_failed_recently(key: tuple) -> bool:
     """Prune expired failures and check this home/endpoint/model/region's cooldown."""
     now = time.monotonic()
@@ -2009,6 +1971,11 @@ def _is_bedrock_context(base_url: str, provider: str = "") -> bool:
     )
 
 
+def _bedrock_table_window(model: str, _base_url: str) -> int:
+    from agent.bedrock_adapter import bedrock_table_context_length
+    return bedrock_table_context_length(model)
+
+
 def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     """Step 1b: Bedrock static table + one cached live probe (Bedrock exposes no context window via
     metadata APIs); None when boto3 is absent. Only provider-confirmed windows from a probe
@@ -2022,6 +1989,8 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     cached = get_cached_context_length(model, cache_key_url, bedrock_confirmed=True)
     if cached is not None and cached > 0:
         return cached
+    if model_metadata_http.is_offline():  # the ARN lookup and the probe are AWS calls
+        return _bedrock_table_window(model, base_url)
     # Legacy scalars have no trustworthy source. Ignore them until a successful
     # probe replaces them; deleting here could erase a concurrent confirmed write
     # or reset the failure cooldown repeatedly when the cache is read-only.
@@ -2046,6 +2015,7 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     return get_bedrock_context_length(model, probe=False)  # static table / default: answers this call only
 
 
+@model_metadata_http.offline_skip(lambda model, base_url, *_a: _catalog_or_fallback(model, base_url))
 def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
     """Steps 2-3 for a truly custom endpoint: /models, local probes, Ollama /api/show, catalog, default."""
     context_length = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
@@ -2067,14 +2037,18 @@ def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: 
         "Set model.context_length in config.yaml to override.",
         model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}",
     )
-    # 3b. Hardcoded catalog as a last resort: a proxied Anthropic gateway fails the probes above
-    # but its model name still matches DEFAULT_CONTEXT_LENGTHS.
+    return _catalog_or_fallback(model, base_url)
+
+
+def _catalog_or_fallback(model: str, base_url: str) -> int:
+    """Step 3b: the hardcoded catalog as a last resort (a proxied Anthropic gateway fails the probes but
+    its model name still matches DEFAULT_CONTEXT_LENGTHS), else the warned 256K default."""
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     if hit:
-        logger.info("Using hardcoded context length %s for model %r (custom endpoint, catalog match on %r)", f"{hit[1]:,}", model, hit[0])
+        (logger.debug if model_metadata_http.is_offline() else logger.info)(
+            "Using hardcoded context length %s for model %r (custom endpoint, catalog match on %r)", f"{hit[1]:,}", model, hit[0])
         return hit[1]
-    # Same silent-256K bug class as the step-9 fallback — warn here too.
-    _warn_context_length_fallback(model, base_url)
+    _warn_context_length_fallback(model, base_url)  # same silent-256K bug class as the step-9 fallback
     return DEFAULT_FALLBACK_CONTEXT
 
 
@@ -2100,6 +2074,7 @@ def _resolve_custom_codex_route_context_length(model: str, base_url: str, api_ke
     return _resolve_custom_endpoint_context_length(model, base_url, api_key, provider)
 
 
+@model_metadata_http.offline_skip()  # resolving the aggregator's runtime reads (and may refresh) credentials
 def _resolve_moa_context_length(model: str, custom_providers: list | None) -> Optional[int]:
     """Step 0a: MoA virtual provider — ``model`` is a preset name, so every probe would miss. Resolve
     the aggregator's real provider+model (references are advisory). None on any failure."""
@@ -2156,7 +2131,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
     from providers import get_provider_profile
     profile = get_provider_profile(effective_provider) if effective_provider else None
     with contextlib.suppress(Exception):  # fall through to models.dev
-        if profile is not None and (ctx := profile.live_context_length(model, api_key=api_key or "", base_url=base_url or "")):
+        if profile is not None and (ctx := model_metadata_http.offline_skip()(profile.live_context_length)(model, api_key=api_key or "", base_url=base_url or "")):
             return ctx
     # 5b/5c. Nous portal and Codex OAuth (lower limits than the direct API for the same slug; its
     # own /models is authoritative). Persist ONLY the authoritative source ("portal" / "live"): an
@@ -2266,7 +2241,7 @@ def get_model_context_length(
     codex_route = _is_codex_route(provider, base_url, custom_providers)
     # 1. Persistent cache (LM Studio / Codex routes excluded — see _skip_persistent_context_cache).
     cached = get_cached_context_length(model, base_url) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else None
-    validated = _validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
+    validated = validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
     if validated is not None:
         return validated
     # 1b. AWS Bedrock. Must run BEFORE the custom-endpoint step: bedrock-runtime.* is not in

@@ -191,7 +191,7 @@ hermes --continue    # 恢复最近的会话
 hermes -c            # 简写形式
 ```
 
-这应该会带你回到刚才的会话。如果不行，检查你是否在同一个 profile 下，以及会话是否实际已保存。当你同时管理多个配置或多台机器时，这一点很重要。
+这应该会带你回到刚才的会话。如果不行，检查你是否在同一个智能体下，以及会话是否实际已保存。当你同时管理多个配置或多台机器时，这一点很重要。
 
 ## 5. 尝试核心功能
 
@@ -306,7 +306,7 @@ hermes acp
 | Hermes 启动但回复为空或异常 | Provider 认证或模型选择有误 | 重新运行 `hermes model`，确认 provider、模型和认证信息 |
 | 自定义 endpoint "可用"但返回乱码 | base URL、模型名称有误，或实际上不兼容 OpenAI | 先用独立客户端验证该 endpoint |
 | Gateway 启动但无法收到消息 | Bot token、白名单或平台配置不完整 | 重新运行 `hermes gateway setup` 并检查 `hermes gateway status` |
-| `hermes --continue` 找不到旧会话 | 切换了 profile 或会话从未保存 | 检查 `hermes sessions list`，确认你在正确的 profile 下 |
+| `hermes --continue` 找不到旧会话 | 切换了智能体或会话从未保存 | 检查 `hermes sessions list`，确认你在正确的智能体下 |
 | 模型不可用或出现异常的故障转移行为 | Provider 路由或故障转移设置过于激进 | 在基础 provider 稳定之前关闭路由 |
 | `hermes doctor` 标记配置问题 | 配置值缺失或已过期 | 修复配置，在添加功能前重新测试普通对话 |
 

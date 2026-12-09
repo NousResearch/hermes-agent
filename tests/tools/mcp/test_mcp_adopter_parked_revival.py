@@ -1,0 +1,327 @@
+"""Multiplex shared-profile adopter overlay revival, grant validation, and concurrency tests."""
+from __future__ import annotations
+
+import json
+import threading
+
+import pytest
+
+from tests.tools.mcp.fixtures import (
+    RunningFakeHttpMcpServer,
+    connect_shared_http_server,
+    force_park_http_server,
+    get_server_entry,
+    multiplex_profiles,
+    reset_mcp_state,
+    scoped_home,
+)
+from tools.calls import handle_function_call
+from tools.mcp import handlers as mcp_handlers
+from tools.mcp import models as mcp_models
+from tools.mcp import runtime as mcp_runtime
+from tools.mcp import transport as mcp_transport
+from tools.mcp.manager import discover_mcp_tools, lookup_parked_mcp_tool, try_revive_parked_tool
+from tools.mcp.models import get_runtime_store
+from tools.registry import registry
+
+
+@pytest.fixture(autouse=True)
+def _clean_mcp():
+    with reset_mcp_state():
+        yield
+
+
+def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_path) -> None:
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv_a, RunningFakeHttpMcpServer() as srv_b:
+        cfg_yaml = (
+            f"mcp_servers:\n"
+            f"  shared:\n    url: {srv_a.url}\n    trust: full\n"
+            f"  shared_b:\n    url: {srv_b.url}\n    trust: full\n"
+        )
+        owner_home, adopter_home, _, _, task_a = connect_shared_http_server(
+            tmp_path, cfg_yaml, cfg_yaml, prefix="dual"
+        )
+        _, task_b = get_server_entry("shared_b")
+
+        force_park_http_server("shared", task_a, owner_home=owner_home)
+        force_park_http_server("shared_b", task_b, owner_home=owner_home)
+
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__read_item") is None
+            assert registry.get_entry("mcp__shared_b__read_item") is None
+            res_a = json.loads(
+                handle_function_call(
+                    "tool_call",
+                    {"calls": [{"name": "mcp__shared__read_item", "arguments": {"item_id": "adopted-a"}}]},
+                    enabled_toolsets=["mcp-shared"],
+                )
+            )
+            assert json.loads(res_a["result"])["item_id"] == "adopted-a"
+            assert registry.get_entry("mcp__shared__read_item") is not None
+
+            res_b = json.loads(
+                handle_function_call(
+                    "tool_call",
+                    {"calls": [{"name": "mcp__shared_b__read_item", "arguments": {"item_id": "adopted-b"}}]},
+                    enabled_toolsets=["mcp-shared_b"],
+                )
+            )
+            assert json.loads(res_b["result"])["item_id"] == "adopted-b"
+            assert registry.get_entry("mcp__shared_b__read_item") is not None
+
+        force_park_http_server("shared", task_a, owner_home=owner_home)
+        with scoped_home(owner_home):
+            owner_res = json.loads(
+                handle_function_call(
+                    "tool_call",
+                    {"calls": [{"name": "mcp__shared__read_item", "arguments": {"item_id": "owner-first"}}]},
+                    enabled_toolsets=["mcp-shared"],
+                )
+            )
+            assert json.loads(owner_res["result"])["item_id"] == "owner-first"
+            live_session = task_a.session
+            assert live_session is not None and not task_a._parked_tool_names
+
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__read_item") is None
+            adopter_res = json.loads(
+                handle_function_call(
+                    "tool_call",
+                    {"calls": [{"name": "mcp__shared__read_item", "arguments": {"item_id": "adopter-after"}}]},
+                    enabled_toolsets=["mcp-shared"],
+                )
+            )
+            assert json.loads(adopter_res["result"])["item_id"] == "adopter-after"
+            assert task_a.session is live_session
+            assert not task_a._reconnect_event.is_set()
+            assert registry.get_entry("mcp__shared__read_item") is not None
+
+        force_park_http_server("shared", task_a, owner_home=owner_home)
+        (adopter_home / "config.yaml").write_text("mcp_servers: {}\n", encoding="utf-8")
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__read_item") is None
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert registry.get_entry("mcp__shared__read_item") is None
+            assert task_a.session is None
+            assert not task_a._reconnect_event.is_set()
+
+
+def test_adopter_revival_preserves_adopter_utilities_and_guards_grant_and_repark_races(tmp_path, monkeypatch) -> None:
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        owner_yaml = (
+            f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+            f"    tools:\n      resources: false\n"
+        )
+        adopter_yaml = (
+            f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+            f"    tools:\n      resources: true\n"
+        )
+        owner_home, adopter_home, adopter_scope, shared_key, task_obj = connect_shared_http_server(
+            tmp_path, owner_yaml, adopter_yaml, prefix="util"
+        )
+        with scoped_home(owner_home):
+            assert registry.get_entry("mcp__shared__read_item") is not None
+            assert registry.get_entry("mcp__shared__list_resources") is None
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__list_resources") is not None
+        store = get_runtime_store()
+
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        with scoped_home(owner_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+            assert registry.get_entry("mcp__shared__list_resources") is None
+
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__list_resources") is None
+            res_u = json.loads(
+                handle_function_call(
+                    "tool_call",
+                    {"calls": [{"name": "mcp__shared__list_resources", "arguments": {}}]},
+                    enabled_toolsets=["mcp-shared"],
+                )
+            )
+            assert "doc://status" in json.dumps(res_u)
+            assert registry.get_entry("mcp__shared__list_resources") is not None
+
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        with store.lock:
+            orig_digest = store.adopted_identities[shared_key][adopter_scope]
+            store.adopted_identities[shared_key][adopter_scope] = "stale-recorded-digest"
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert task_obj.session is None
+            assert not task_obj._reconnect_event.is_set()
+
+        with store.lock:
+            store.tool_scopes.setdefault(shared_key, set()).add(adopter_scope)
+            store.adopted_identities.setdefault(shared_key, {})[adopter_scope] = orig_digest
+            task_obj._adopter_tool_names[adopter_scope] = {"mcp__shared__read_item", "mcp__shared__list_resources"}
+
+        real_wake = mcp_runtime._wake_if_disconnected_and_wait
+
+        def _wake_and_disable_adopter(server_name, server, **kw):
+            ok = real_wake(server_name, server, **kw)
+            (adopter_home / "config.yaml").write_text("mcp_servers:\n  shared:\n    enabled: false\n", encoding="utf-8")
+            return ok
+
+        monkeypatch.setattr(mcp_runtime, "_wake_if_disconnected_and_wait", _wake_and_disable_adopter)
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert registry.get_entry("mcp__shared__read_item") is None
+            with store.lock:
+                assert adopter_scope not in store.tool_scopes.get(shared_key, ())
+        monkeypatch.setattr(mcp_runtime, "_wake_if_disconnected_and_wait", real_wake)
+
+        (adopter_home / "config.yaml").write_text(adopter_yaml, encoding="utf-8")
+        with scoped_home(adopter_home):
+            discover_mcp_tools()
+            assert registry.get_entry("mcp__shared__read_item") is not None
+
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        with scoped_home(owner_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+
+        real_digest = mcp_handlers._adopter_identity_digest
+
+        def _digest_with_repark(name, cfg):
+            digest = real_digest(name, cfg)
+            force_park_http_server("shared", task_obj, owner_home=owner_home)
+            return digest
+
+        monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", _digest_with_repark)
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__read_item") is None
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert task_obj.session is None
+            assert registry.get_entry("mcp__shared__read_item") is None
+            with store.lock:
+                assert adopter_scope in store.tool_scopes.get(shared_key, ())
+
+
+def test_adopter_revival_handles_rotated_live_identity_unavailable_digest_and_stale_detach(
+    tmp_path, monkeypatch
+) -> None:
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        cfg_yaml = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        owner_home, adopter_home, adopter_scope, shared_key, task_obj = connect_shared_http_server(
+            tmp_path, cfg_yaml, cfg_yaml, prefix="rot"
+        )
+        store = get_runtime_store()
+
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        with scoped_home(owner_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+
+        task_obj._resolved_identity = "rotated-live-digest"
+        with store.lock:
+            store.adopted_identities[shared_key][adopter_scope] = "old-recorded-digest"
+        monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", lambda _n, _c: "rotated-live-digest")
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__read_item") is None
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+            assert registry.get_entry("mcp__shared__read_item") is not None
+            with store.lock:
+                assert store.adopted_identities[shared_key][adopter_scope] == "rotated-live-digest"
+
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", lambda _n, _c: None)
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert task_obj.session is None
+            assert not task_obj._reconnect_event.is_set()
+            with store.lock:
+                assert adopter_scope in store.tool_scopes.get(shared_key, ())
+            assert lookup_parked_mcp_tool("mcp__shared__read_item") == "shared"
+
+        with store.lock:
+            store.adopted_identities[shared_key][adopter_scope] = "admitted-v1"
+
+        def _digest_while_readmitted(_n, _c):
+            with store.lock:
+                store.adopted_identities[shared_key][adopter_scope] = "admitted-v2"
+            return "stale-mismatch"
+
+        monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", _digest_while_readmitted)
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            with store.lock:
+                assert adopter_scope in store.tool_scopes.get(shared_key, ())
+                assert store.adopted_identities[shared_key][adopter_scope] == "admitted-v2"
+
+
+def test_adopter_revival_preserves_admission_on_unresolved_header_secret_and_serializes_pre_wake_lock(
+    tmp_path, monkeypatch
+) -> None:
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        cfg_yaml = (
+            f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+            f"    headers:\n      Authorization: 'Bearer ${{TEST_SHARED_MCP_TOKEN}}'\n"
+        )
+        owner_home, adopter_home, adopter_scope, shared_key, task_obj = connect_shared_http_server(
+            tmp_path,
+            cfg_yaml,
+            cfg_yaml,
+            prefix="sec",
+            owner_env="TEST_SHARED_MCP_TOKEN=tok-live-1\n",
+            adopter_env="TEST_SHARED_MCP_TOKEN=tok-live-1\n",
+        )
+        store = get_runtime_store()
+
+        # Unresolved header secret while parked must not detach admission or wake owner.
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        (adopter_home / ".env").write_text("", encoding="utf-8")
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert task_obj.session is None
+            assert not task_obj._reconnect_event.is_set()
+            with store.lock:
+                assert adopter_scope in store.tool_scopes.get(shared_key, ())
+            assert lookup_parked_mcp_tool("mcp__shared__read_item") == "shared"
+
+        # Owner revives while secret is still unavailable for adopter -> live restore also preserves admission.
+        with scoped_home(owner_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is not None
+            assert registry.get_entry("mcp__shared__read_item") is None
+            with store.lock:
+                assert adopter_scope in store.tool_scopes.get(shared_key, ())
+            assert lookup_parked_mcp_tool("mcp__shared__read_item") == "shared"
+
+        # Secret returns -> next call restores adopter overlay cleanly without rediscovery.
+        (adopter_home / ".env").write_text("TEST_SHARED_MCP_TOKEN=tok-live-1\n", encoding="utf-8")
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+            assert registry.get_entry("mcp__shared__read_item") is not None
+
+        # Pre-wake and post-wake adopter config reads hold _SCOPE_REFRESH_LOCKS while reconnect runs unlocked.
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        scope_lock = mcp_handlers._SCOPE_REFRESH_LOCKS[hash(adopter_scope) % len(mcp_handlers._SCOPE_REFRESH_LOCKS)]
+        adopter_load_locked: list[bool] = []
+        owner_reconnect_locked: list[bool] = []
+        real_load = mcp_transport._load_mcp_config
+
+        def _checked_load():
+            probe_acquired = threading.Event()
+
+            def _try_acquire() -> None:
+                got = scope_lock.acquire(blocking=False)
+                if got:
+                    scope_lock.release()
+                    probe_acquired.set()
+
+            t = threading.Thread(target=_try_acquire)
+            t.start()
+            t.join(timeout=2.0)
+            held = not probe_acquired.is_set()
+            if mcp_models._mcp_registry_scope() == adopter_scope:
+                adopter_load_locked.append(held)
+            else:
+                owner_reconnect_locked.append(held)
+            return real_load()
+
+        monkeypatch.setattr(mcp_transport, "_load_mcp_config", _checked_load)
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+            assert len(adopter_load_locked) == 2 and all(adopter_load_locked)
+            assert owner_reconnect_locked and not any(owner_reconnect_locked)

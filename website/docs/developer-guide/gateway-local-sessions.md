@@ -22,7 +22,7 @@ physical transcript target without changing either client ID. Creation is lazy w
 to the agent, but reserves the real
 stored-session/SessionStore identity before returning. One canonical SQLite transaction commits
 the session row, route, and private `gateway.local_policy.v1:<stored-id>` creation receipt.
-Repeating the request ID for the same principal and profile reuses that identity and frozen
+Repeating the request ID for the same principal and agent reuses that identity and frozen
 policy, including after daemon death. Omit the ID for a new session; clients that need
 lost-ACK retry protection must retain it. A failed transaction publishes no live session.
 
@@ -70,7 +70,7 @@ connection's whole statement: the owner drops that connection's records of every
 does not list, input it saw itself included, so a client that moved to another session (or to a page
 with none) withdraws by reporting what it shows now, and `sessions: []` withdraws everything. Input
 the owner sees after a report counts again. A report names sessions by id only; on a socket that
-serves several profiles it counts for the one profile whose session of that id the connection is
+serves several agents it counts for the one agent whose session of that id the connection is
 attached to, and for none while it is attached to same-id sessions in more than one. Notification plugins read it to
 stay quiet while the user is at a computer. Like the name, it is attribution only and grants
 nothing.
@@ -89,7 +89,7 @@ pending approval alive. A new viewer can resume the same identity and answer thr
 
 ## Deliberate behavior change: shared operator access
 
-Verified operators of the same gateway profile may attach to canonical local sessions
+Verified operators of the same agent's gateway may attach to canonical local sessions
 created through another operator authentication path. This replaces the creator-subject-only
 access fence for those operators: the existing dashboard gate already grants operator access,
 so changing from native CLI/TUI to an authenticated dashboard must not create a second runtime
@@ -109,7 +109,7 @@ The server issues `session:operator` only at these existing trusted boundaries:
   listener fails to start, since its port then belongs to someone else. Behind the sign-in gate a
   Webapp login is bound to that token by the `hermes_webapp_signin_<gateway>` cookie (HMAC-SHA256 of
   `webapp-sign-in` keyed with the token), so replacing it ends those logins too; sign-out closes
-  every socket the token or a bound login opened, Bot Desktop viewers included. The Webapp's listener
+  every socket the token or a bound login opened, Desktop Agents-view viewers included. The Webapp's listener
   names every sign-in cookie it sets that way (`hermes_session_at_<gateway>` and the rest; `<gateway>`
   comes from a digest of the gateway home), so two gateways' Webapps on one hostname keep their own
   logins, whatever their sign-in providers, and leave the standalone dashboard's cookies alone. The provider tokens
@@ -123,13 +123,13 @@ The server issues `session:operator` only at these existing trusted boundaries:
   or permitted legacy session token has been accepted.
 
 A client cannot request this scope in RPC parameters or an identity capability list.
-Operator scope does not replace profile, instance, per-operation capability, subscription,
+Operator scope does not replace agent, instance, per-operation capability, subscription,
 revision, or generation checks. It does not upgrade messaging, room, worker, or service
 credentials, or permit remote first-claim adoption of unowned historical transcripts. If
 restricted dashboard identities are introduced, these issuance gates must reflect that
 restriction rather than treating every accepted dashboard credential as an operator.
 
-Cross-subject local submissions carry a private, server-written profile/session/principal
+Cross-subject local submissions carry a private, server-written agent/session/principal
 binding for queued execution and recovery. It is not exposed in model requests or public
 session snapshots. This change does not implement OpenAI API-to-local session affinity. The gateway
 listener stays on loopback unless `webapp.host` binds a wildcard address or one IP address of this
@@ -156,7 +156,7 @@ listener keeps working.
   code workspace, `agent/coding_context.py`) from the `cwd` a `session.create` names,
   decided once at creation; clients never send it as a pick. Only `session.create` applies
   it, never for `source: tool`: Kanban workers, cron jobs, A2A, hosted rooms and migrated
-  legacy rows keep the profile's toolsets.
+  legacy rows keep the agent's toolsets.
 - Optional flat creation fields: `cwd` (existing absolute gateway-local directory),
   `model` (nonempty model identifier on the daemon's configured provider), and `toolsets`
   (explicit array of established toolset names, including an empty array). Unknown or
@@ -171,7 +171,7 @@ listener keeps working.
   `ignore_rules`, `safe_mode`, `ignore_user_config` (safe mode implies ignore-user-config
   and runs turns in an isolated worker), `editor` (ACP only), plus `title` (resolve-or-create)
   and `hidden`. A malformed value returns `invalid_params`. Any other field, cwd worktree
-  creation, seeded history, profile switching and service-tier selection still return
+  creation, seeded history, agent switching and service-tier selection still return
   `invalid_params`. No supported launch field mutates daemon-wide configuration or process
   environment.
 - Fresh creation requires a server-authenticated identity with `session:create`, supplied
@@ -212,7 +212,7 @@ listener keeps working.
     by `session_id`. The 200 row cap per call stays.
 - `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?})` reads a
   conversation without attaching to it (`gateway/session_stored_reads.py`). It is authorized as
-  `session.resume`'s read (`SessionAuthority.authorize`, `session:read`: profile, owner or operator).
+  `session.resume`'s read (`SessionAuthority.authorize`, `session:read`: agent, owner or operator).
   Like `session.info` that check publishes the conversation's route entry in `authority.sessions`
   when it is not there; it builds no agent, subscribes nobody, and an ended local conversation stays
   out of the live list. An old CLI/TUI/GUI row (no receipt or route) is judged at its compression tip
@@ -269,25 +269,25 @@ listener keeps working.
   or compression-continuation hops; a branch of the conversation does not lend its children. A
   foreign or unknown child answers `available: false`, `rows: []`, `next_cursor: null`,
   `reset: true`. A child's lineage is its own (a queued child never shows its delegator's rows), and
-  every read uses the owning profile's own store under `owner_scope`.
+  every read uses the owning agent's own store under `owner_scope`.
   `session.info({session_id})` is a lightweight,
-  authorized view of source, current model, lazy-agent status, and profile ID.
+  authorized view of source, current model, lazy-agent status, and agent ID.
 - `ping({})` returns `{pong: true}`. `runtime.describe({})` exposes only authority identity,
   epoch, capabilities, and the creation contract (`session_create.sources` and
   `session_create.parameters`, which clients check before sending a launch option). It does not claim full runtime
   protocol readiness, reveal credentials/paths, start an agent, or renew a turn lease.
 - Cold restart restores valid private local policies and server-owned routes before execution.
-  Creation receipts remain bound to their authenticated creating principal and profile;
-  verified operators in that profile may access the canonical session without replacing
+  Creation receipts remain bound to their authenticated creating principal and agent;
+  verified operators in that agent may access the canonical session without replacing
   that binding. Caller source/native context cannot reconstruct or authorize a local route.
-  Missing, malformed, foreign-profile or mismatched policy/identity fails closed, including preclaim checks;
+  Missing, malformed, foreign-agent or mismatched policy/identity fails closed, including preclaim checks;
   historical pre-extension sessions without a receipt are not silently treated as CLI.
 - Never-started queued local inputs resume through the same authority FIFO after bootstrap
   readiness. Interrupted started inputs become `unknown`, are never replayed, and pause
   their followers. Reattachment can inspect the unknown snapshot without running it.
 - Compression publication atomically advances the receipt's private `entry.session_id` and
   route alongside the child transcript. The receipt retains its creation `session_id`, policy,
-  principal/profile binding, and explicit approved `lineage`. Recovery validates compression
+  principal/agent binding, and explicit approved `lineage`. Recovery validates compression
   steps with the existing canonical child selector and reset steps with the existing
   `_reset_from` boundary; it never adopts arbitrary forks or copied foreign receipts.
 - The canonical SessionStore local reset commits the new row, old-row closure, receipt and
@@ -324,11 +324,11 @@ tickets, a loopback OpenAI-compatible model, the real TurnRunner/AIAgent, and th
 terminal tool. It proves persisted identity and same-agent reattachment; closes both
 viewers while approval is pending; reconnects and consents before deleting only an owned
 temporary directory; checks canonical history; and rejects forged authentication/source/
-profile and unsupported launch fields. A second case runs the real clarify tool,
+agent and unsupported launch fields. A second case runs the real clarify tool,
 reattaches after all viewers close, and verifies the answer reaches the next loopback
 model request. No native messaging allow-all credential authorizes the execution; a
 separate negative control enables messaging allow-all only while proving reconstructed
-local source/profile objects still fail closed.
+local source/agent objects still fail closed.
 
 `tests/gateway/test_session_policy.py` adds three simultaneous CLI/TUI/GUI turns against
 an owned loopback model. A barrier holds their first requests concurrently; real terminal

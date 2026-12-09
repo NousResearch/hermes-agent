@@ -112,7 +112,8 @@ def _get_ollama_base_url() -> str:
                 return model_base
         except (OSError, RuntimeError, TypeError, ValueError):
             pass
-    env_host = os.getenv("OLLAMA_HOST", "").strip()
+    from hermes_cli.model_switch import _scoped_key_env
+    env_host = _scoped_key_env("OLLAMA_HOST")
     return _ollama_host_from_env(env_host) if env_host else "http://localhost:11434"
 
 
@@ -674,8 +675,9 @@ def fetch_ollama_cloud_models(
         if cached is not None:
             return cached["models"]
 
-    api_key = api_key or os.getenv("OLLAMA_API_KEY", "")
-    base_url = base_url or os.getenv("OLLAMA_BASE_URL", "") or "https://ollama.com/v1"
+    from hermes_cli.model_switch import _scoped_key_env
+    api_key = api_key or _scoped_key_env("OLLAMA_API_KEY")
+    base_url = base_url or _scoped_key_env("OLLAMA_BASE_URL") or "https://ollama.com/v1"
     # cache_only (GUI read path): skip only the network probe. The models.dev additions are a local
     # cache read, so the row still populates with what is known; the live catalog lands next open.
     live_models = [] if cache_only else ((fetch_api_models(api_key, base_url, timeout=8.0) or []) if api_key else [])

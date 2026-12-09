@@ -9,14 +9,16 @@ export const enGatewayHost: GatewayHostTranslations = {
     'The Webapp always runs on the Hermes host that serves it. The saved connections below are this machine\'s list, shared with the Hermes Desktop app; other gateways are reached through this host.',
   webappOauthPaste: {
     title: 'Finish signing in',
-    description: 'If the sign-in tab ended on an address that would not load (this browser is not on the gateway\'s machine), paste that address here.',
+    description:
+      'If the sign-in tab ended on an address that would not load (this browser is not on the gateway\'s machine), paste that address here.',
     placeholder: 'http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…',
     finish: 'Finish',
     failed: 'Could not finish signing in'
   },
   webAccess: {
     title: 'Web access',
-    intro: 'Open Hermes on this computer from your phone or another computer, signed in with your Nous account. Whoever signs in can run commands on this computer.',
+    intro:
+      'Open Hermes on this computer from your phone or another computer, signed in with your Nous account. Whoever signs in can run commands on this computer.',
     failed: "Couldn't change web access",
     running: 'Running',
     stopped: 'Stopped',
@@ -52,6 +54,23 @@ export const enGatewayHost: GatewayHostTranslations = {
     lanUnencrypted: 'The connection is not encrypted: others on this network could read what you send and receive.',
     noLan: 'This computer has no network address other devices can reach.',
     modePublic: 'My own URL',
-    modePublicDetail: port => `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`
+    modePublicDetail: port =>
+      `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`,
+    multiAccount: providers =>
+      `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agent and terminal. Give each person their own profile or Hermes instance.`,
+    multiAccountDocs: 'One owner per Hermes'
+  },
+  userDevice: {
+    section: 'Your computer',
+    title: 'Execution on this computer',
+    description:
+      'Let agents running elsewhere, such as on Hermes Cloud, run commands, read and edit files, and use apps on this computer. Hermes’s command approvals still apply.',
+    modes: { off: 'Off', ask: 'Ask every time', always: 'Always allow' },
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
+    computerUseOn: 'Computer use is available.',
+    computerUseOff: 'Computer use is not installed on this computer.',
+    failed: 'Could not change this setting'
   }
 }

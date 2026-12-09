@@ -9,6 +9,7 @@ bodies run on per-handle workers), not per-turn threads.
 """
 import logging
 import os
+import sqlite3
 import threading
 import time
 from contextlib import nullcontext
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.agent_init_session import agent_interface
+from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -30,6 +32,9 @@ LEASE_WAIT_SECONDS = 1800.0
 _REFRESH_WRITE_PATIENCE_S = 20.0
 # Headroom before expiry for one BEGIN IMMEDIATE blocked in the writer's 1s busy handler, plus jitter.
 _REFRESH_EXPIRY_MARGIN_S = 2.0
+# The pace of a release the store refused (a full disk, a held writer): until it lands, the next turn
+# on this session waits on a lease no turn holds.
+_RELEASE_RETRY_S = 1.0
 
 
 class DurableTurnLease:
@@ -115,19 +120,38 @@ class DurableTurnLease:
         # The watchdog holds this lease's bound methods: drop it so the finished turn frees by refcount.
         self.timer_handles, self.watchdog = [], None
 
+    def _release_row(self) -> None:
+        if self.persistence is not None:
+            self.persistence.coordination.release_turn_lease(session_id=self.session_id, holder=self.holder)
+        else:
+            self.db.release_session_turn_lease(self.session_id, self.holder)
+
     def release(self) -> None:
-        """Release the row and drop the agent's holder attrs (only if they still name this lease)."""
+        """Release the row and drop the agent's holder attrs (only if they still name this lease).
+        A refused release retries on the shared scheduler (``_retry_release``)."""
         agent = self.agent
         try:
-            if self.persistence is not None:
-                self.persistence.coordination.release_turn_lease(session_id=self.session_id, holder=self.holder)
-            else:
-                self.db.release_session_turn_lease(self.session_id, self.holder)
+            self._release_row()
         except Exception:
-            logger.error("Failed to release session turn lease: %s", self.session_id, exc_info=True)
+            logger.error("Failed to release session turn lease (retrying every %.0fs until it lands or "
+                         "expires): %s", _RELEASE_RETRY_S, self.session_id, exc_info=True)
+            from agent.periodic_scheduler import schedule
+            schedule(self._retry_release, _RELEASE_RETRY_S)
         if getattr(agent, "_active_session_turn_lease_holder", None) == self.holder:
             agent._active_session_turn_lease_holder = None
             agent._active_session_turn_lease_ttl_seconds = None
+
+    def _retry_release(self) -> Optional[bool]:
+        """One retry of a refused release; False stops it. The release is holder-qualified, so a late
+        one never frees a successor's lease, and past the row's expiry any acquirer reclaims it."""
+        if time.time() >= self._authority_deadline:
+            return False
+        try:
+            self._release_row()
+        except (OSError, sqlite3.Error, *STORE_FAILURES):
+            return None  # still refused: the next tick tries again
+        logger.info("Released session turn lease after a refused release: %s", self.session_id)
+        return False
 
     def is_turn_active(self) -> bool:
         with self._lock:
@@ -287,10 +311,12 @@ def _committed_lease_expiry(db, store, session_id: str, holder: str, floor: floa
     reader = None if store is not None else getattr(db, "session_turn_lease_expires_at", None)
     if store is not None or callable(reader):
         try:
-            committed = (
-                store.coordination.turn_lease_expires_at(session_id=session_id, holder=holder)
-                if store is not None else reader(session_id, holder)
-            )
+            if store is not None:
+                committed = store.coordination.turn_lease_expires_at(session_id=session_id, holder=holder)
+            elif callable(reader):
+                committed = reader(session_id, holder)
+            else:
+                committed = None
             if isinstance(committed, (int, float)):
                 return float(committed)
         except Exception:

@@ -11,7 +11,6 @@ import base64
 import functools
 import json
 import logging
-import os
 from typing import Any, Dict
 from urllib.parse import urlparse
 
@@ -87,9 +86,7 @@ def codex_account_headers(access_token: str) -> dict[str, str]:
 
 
 def _codex_compression_enabled() -> bool:
-    """``agent.codex_request_compression`` (default on); built-in default under ``--ignore-user-config``."""
-    if os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1":
-        return True
+    """``agent.codex_request_compression`` (default on)."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
         from hermes_cli.config import cfg_get, load_config_readonly

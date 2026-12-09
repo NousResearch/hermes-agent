@@ -21,25 +21,41 @@
  * stranger to `other`). Never a session id, path, message, bot name or setting
  * value.
  *
- * Local state (localStorage `hermes.desktop.metrics.v1:<hash of connection|profile>`,
- * written only while on): the UTC day, areas already reported today, per-day
- * caps, today's aggregated action counts and per-mode activity, finished days
- * awaiting the backend's ack, and the onboarding latch (steps sent / still open).
- * Every change re-reads the record, so peer windows of one profile add to it
- * instead of overwriting each other; the backend latches each day and area once.
- * Frame histograms and visible time use single-writer journals under the same scope's `:frames`
- * family. A finished day waits for peer visible tails to checkpoint or exceed the suspend limit.
- * Off retains only a payload-free revocation token; no local owner id crosses the RPC boundary.
+ * Local state (localStorage, under the `hermes.desktop.metrics.v1:<hash of connection|profile>`
+ * scope, written only while on): each unsent UTC day in its own `:frames:day:<day>` record
+ * (aggregated action counts, per-mode activity, bot count) and a small `:frames:meta` record
+ * (areas already reported today, per-day caps, the onboarding latch). Today's counters are
+ * incremented in memory and coalesced into one write per window; a write merges this window's
+ * delta over the last durable view, so peer windows add instead of overwriting each other and
+ * older days are never parsed or rewritten. Metadata-gated events (once-per-day areas, capped
+ * friction/dislikes, onboarding) instead merge that record under the coordination lock before
+ * deciding, so peer windows report each event once. A pre-split single-blob record is migrated
+ * once on read. Frame histograms and visible time use single-writer journals under the same
+ * scope's `:frames` family. A finished day waits for peer visible tails to checkpoint or exceed
+ * the suspend limit. Off retains only a payload-free revocation token; no local owner id crosses
+ * the RPC boundary.
  */
 
 import { randomUuid } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { $apiRequestScope } from '@/api/client'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { KEYBIND_ACTION_IDS, KEYBIND_READONLY } from '@/lib/keybinds/actions'
 import { readJson, writeJson } from '@/lib/storage'
 
+import {
+  activateConnectionScope,
+  flushConnectionDays,
+  noteConnectionInUse,
+  purgeConnectionMetrics,
+  releaseConnectionScope,
+  renameConnectionMetricsScope,
+  setConnectionMetricsPermit
+} from './desktop-connection-metrics'
+import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
+import { IA_ACTION_IDS } from './ia-metrics-contract'
 import type { SharedMetricsRequester } from './shared-metrics'
 
 // ── closed vocabularies ───────────────────────────────────────────────────────
@@ -70,16 +86,25 @@ const SETTINGS_AREAS: Record<string, DesktopFeatureArea> = {
 
 export type DesktopFeatureArea =
   | 'agents'
+  | 'appearance_art_custom'
+  | 'appearance_art_default'
+  | 'appearance_art_none'
+  | 'appearance_mode_auto'
+  | 'appearance_mode_dark'
+  | 'appearance_mode_light'
   | 'artifacts'
   | 'bot_mode'
   | 'browser_pane'
   | 'capabilities'
+  | 'classic_sidebar'
   | 'command_center'
   | 'command_palette'
   | 'cron'
   | 'extension_page'
   | 'file_pane'
   | 'find_in_page'
+  | 'interface_mode_advanced'
+  | 'interface_mode_simple'
   | 'kanban'
   | 'messaging'
   | 'model_picker'
@@ -110,11 +135,16 @@ export type DesktopFeatureArea =
   | 'settings_providers'
   | 'settings_sessions'
   | 'settings_vault'
+  | 'simplified_sidebar'
   | 'skins'
   | 'starmap'
   | 'terminal_pane'
   | 'voice_conversation'
   | 'voice_dictation'
+  | 'voice_read_aloud_on'
+  | 'voice_read_aloud_played'
+  | 'voice_wake_word_fired'
+  | 'voice_wake_word_on'
   | 'webhooks'
 
 /** First path segment of a full-page route (APP_ROUTES) → area. Chat paths carry session ids and map to nothing. */
@@ -123,6 +153,8 @@ const ROUTE_AREAS: Record<string, DesktopFeatureArea> = {
   artifacts: 'artifacts',
   capabilities: 'capabilities',
   'command-center': 'command_center',
+  // The rail split the old page in two; both keep the one closed area id.
+  connections: 'capabilities',
   cron: 'cron',
   kanban: 'kanban',
   messaging: 'messaging',
@@ -154,7 +186,7 @@ export function routeArea(pathname: string, contributedPaths: readonly string[] 
 }
 
 export type DesktopFrictionKind =
-  'backend_disconnect' | 'error_toast' | 'notice_dismissed' | 'renderer_crash' | 'slow_frame'
+  'backend_disconnect' | 'error_toast' | 'limit_card_shown' | 'notice_dismissed' | 'renderer_crash' | 'slow_frame'
 
 /** notifyError's summary rules (store/notifications.ts) → category. */
 export type ErrorToastCategory =
@@ -247,6 +279,20 @@ export function slowFrameBucket(durationMs: number): SlowFrameBucket | null {
         : 'gte_5s'
 }
 
+/** The color mode in effect (themes/context.tsx `ThemeMode`) → its daily-unique state area. */
+export type AppearanceModeState = 'appearance_mode_auto' | 'appearance_mode_dark' | 'appearance_mode_light'
+
+export function appearanceModeState(mode: string): AppearanceModeState {
+  return mode === 'light' ? 'appearance_mode_light' : mode === 'dark' ? 'appearance_mode_dark' : 'appearance_mode_auto'
+}
+
+/** The interface mode this window shows (store/interface-mode.ts) → its daily-unique state area. */
+export type InterfaceModeState = 'interface_mode_advanced' | 'interface_mode_simple'
+
+export function interfaceModeState(mode: string): InterfaceModeState {
+  return mode === 'simple' ? 'interface_mode_simple' : 'interface_mode_advanced'
+}
+
 /** Long-animation-frame histogram buckets: the browser reports frames of 50 ms and up, so the first
  *  band sits below the 100 ms slow_frame threshold; the rest match slowFrameBucket. */
 export type LongFrameBucket = '50ms_to_100ms' | SlowFrameBucket
@@ -256,7 +302,7 @@ export function longFrameBucket(durationMs: number): LongFrameBucket | null {
 }
 
 export type DesktopFrictionDetail =
-  BackendDisconnectDetail | DesktopNoticeId | ErrorToastCategory | RendererCrashDetail | SlowFrameBucket
+  BackendDisconnectDetail | DesktopNoticeId | ErrorToastCategory | 'free_plan_limit' | RendererCrashDetail | SlowFrameBucket
 
 export type DesktopOnboardingStep =
   | 'choose_later'
@@ -279,24 +325,39 @@ export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
  *  KEYBIND_ACTIONS id (lib/keybinds/actions.ts). */
 export const DESKTOP_BUTTON_ACTIONS = {
   composerAttach: 'composer.attach',
+  composerVoiceOptions: 'composer.voice_options',
   messageCopy: 'message.copy',
-  messageRetry: 'message.retry'
+  messageRetry: 'message.retry',
+  sidebarEnableSettings: 'sidebar.simplified.enable_settings',
+  sidebarDisable: 'sidebar.simplified.disable',
+  viewPlans: 'view_plans',
+  voiceReadAloudOff: 'voice.read_aloud.off',
+  voiceReadAloudOn: 'voice.read_aloud.on',
+  voiceWakeWordOff: 'voice.wake_word.off',
+  voiceWakeWordOn: 'voice.wake_word.on'
 } as const
 
-export type DesktopActionVia = 'click' | 'menu' | 'palette' | 'shortcut'
+export type DesktopActionVia = 'click' | 'menu' | 'palette' | 'shortcut' | 'state'
 
 /** Built-in action ids (DESKTOP_ACTION_IDS on the backend); anything else — a plugin's palette
  *  command or keybinding, a numbered slot (`profile.switch.3`) — is `other`. */
 const ACTION_IDS: ReadonlySet<string> = new Set(
   [
     ...KEYBIND_ACTION_IDS,
+    ...IA_ACTION_IDS,
     ...KEYBIND_READONLY.map(action => action.id),
     ...Object.values(DESKTOP_BUTTON_ACTIONS)
   ].filter(id => !/\.\d+$/.test(id))
 )
 
 export type DesktopDislikeSignal =
-  'cancelled' | 'feature_disabled' | 'quick_close' | 'rage_click' | 'setting_off_default' | 'undo'
+  | 'cancelled'
+  | 'feature_disabled'
+  | 'quick_close'
+  | 'rage_click'
+  | 'setting_off_default'
+  | 'sidebar_disabled_reason'
+  | 'undo'
 
 export type DesktopFlowId =
   | 'command_palette'
@@ -316,10 +377,13 @@ export type DesktopFeatureToggle =
   | 'native_notifications'
   | 'notification_kind'
   | 'reactions'
+  | 'simplified_sidebar'
   | 'thread_timeline'
   | 'tips'
   | 'tours'
   | 'vibe_hearts'
+  | 'read_aloud'
+  | 'wake_word'
 
 export type DesktopUndoTarget = 'closed_tab' | 'restored_draft'
 
@@ -338,6 +402,8 @@ const RAGE_CLICK_COUNT = 3
 /** A gap between interactions longer than this is idle, not active time. */
 export const ACTIVE_IDLE_GAP_MS = 5 * 60_000
 const PENDING_DAYS_MAX = 7
+/** Activity coalesces into one small write per window instead of one blob rewrite per event. */
+const PERSIST_DEBOUNCE_MS = 1500
 
 const LONG_FRAME_BUCKETS: readonly LongFrameBucket[] = [
   '50ms_to_100ms',
@@ -368,13 +434,30 @@ interface DayAggregate {
   modes: Partial<Record<DesktopMode, ModeDay>>
 }
 
+interface MetricsMeta {
+  areas: string[]
+  caps: Record<string, number>
+  day: string
+  onboarding: { open: Record<string, string>; sent: string[] }
+  v: 1
+}
+
 interface MetricsState {
   areas: string[]
   caps: Record<string, number>
   onboarding: { open: Record<string, string>; sent: string[] }
-  pending: DayAggregate[]
   today: DayAggregate
   v: 1
+}
+
+/** Today's counters stay here until a coalesced write. `base` is the last durable view, so a
+ *  write adds only this window's delta to whatever peer windows stored meanwhile. */
+interface MetricsBuffer {
+  base: MetricsState
+  collector: DesktopFrameMetrics
+  dirty: boolean
+  scope: string
+  state: MetricsState
 }
 
 /** `on`/`off` = the focused profile's collection switch as last read; `null` = not known yet. */
@@ -386,7 +469,8 @@ export const $desktopMetricsGate = atom<DesktopMetricsGate>(null)
 const LAUNCH_ID = randomUuid()
 
 /** Hash of the bound `connection|profile`: names the local record and main's crash consent. */
-let scope = scopeKey('|default')
+let boundOwner: string | null = requestScopeOwner()
+let scope = scopeKey(boundOwner)
 let request: SharedMetricsRequester | null = null
 let queue: [string, Record<string, unknown>][] = []
 let flushingDays = false
@@ -402,6 +486,35 @@ const recentClicks = new Map<string, number[]>()
 let visibleMaxSpanMs = 0
 let frameMetrics: DesktopFrameMetrics | null = null
 let gateOwner = 0
+let buffer: MetricsBuffer | null = null
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+
+function requestScopeOwner(): string {
+  const { connectionId, profile } = $apiRequestScope.get()
+
+  return `${connectionId ?? ''}|${profile?.trim() || 'default'}`
+}
+
+/** `connection|profile` is the published request scope. An unset half has not been published
+ *  (the launch profile / the local pool): the binder names it from its own fallback
+ *  (use-desktop-metrics), so any value matches it. A published half must match exactly. */
+function ownsRequestScope(candidate: string | null): boolean {
+  if (candidate === null) {
+    return false
+  }
+
+  const { connectionId, profile } = $apiRequestScope.get()
+  const at = candidate.lastIndexOf('|')
+
+  return (
+    (connectionId === null || candidate.slice(0, at) === connectionId) &&
+    (profile === null || candidate.slice(at + 1) === (profile.trim() || 'default'))
+  )
+}
+
+export function desktopMetricsEnabled(): boolean {
+  return ownsRequestScope(boundOwner) && $desktopMetricsGate.get() === 'on'
+}
 
 /** FNV-1a: the local key never carries a profile name. */
 function scopeKey(value: string): string {
@@ -416,6 +529,36 @@ function scopeKey(value: string): string {
 
 function stateKey(): string {
   return `${STATE_KEY}:${scope}`
+}
+
+/** One unsent UTC day per key. The records ride the frame family so a withdrawal or a profile
+ *  rename, which already cover that whole prefix, never leave an unsent day behind. */
+function dayKey(day: string): string {
+  return `${stateKey()}:frames:day:${day}`
+}
+
+function dayKeys(): string[] {
+  const prefix = `${stateKey()}:frames:day:`
+  const days: string[] = []
+
+  try {
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index)
+
+      if (key?.startsWith(prefix)) {
+        days.push(key.slice(prefix.length))
+      }
+    }
+  } catch {
+    // Unavailable storage cannot contribute a stored day.
+  }
+
+  return days.sort()
+}
+
+/** Per-profile metadata: today's dedupe sets and the install-wide onboarding latch. */
+function metaKey(): string {
+  return `${stateKey()}:frames:meta`
 }
 
 function utcDay(now = Date.now()): string {
@@ -487,86 +630,440 @@ function readDay(raw: unknown, collector: DesktopFrameMetrics): DayAggregate | n
   }
 }
 
-function readState(key: string, collector: DesktopFrameMetrics, observedBotCount: number): MetricsState {
-  const raw = readJson<Partial<MetricsState>>(key)
-  const today = (raw && readDay(raw.today, collector)) || emptyDay(utcDay(), observedBotCount)
+interface MetaSource {
+  areas?: unknown
+  caps?: unknown
+  day?: unknown
+  onboarding?: { open?: unknown; sent?: unknown }
+}
+
+function sanitizeMeta(raw: MetaSource | null): MetricsMeta {
+  const day = utcDay()
+  const current = raw?.day === day
+  const onboarding = raw?.onboarding
 
   return {
-    areas: Array.isArray(raw?.areas) ? raw.areas.filter(a => typeof a === 'string') : [],
-    caps: raw?.caps && typeof raw.caps === 'object' ? { ...raw.caps } : {},
+    areas: current && Array.isArray(raw?.areas) ? raw.areas.filter(area => typeof area === 'string') : [],
+    caps: current && raw?.caps && typeof raw.caps === 'object' ? { ...(raw.caps as Record<string, number>) } : {},
+    day,
     onboarding: {
-      open: raw?.onboarding?.open && typeof raw.onboarding.open === 'object' ? { ...raw.onboarding.open } : {},
-      sent: Array.isArray(raw?.onboarding?.sent) ? raw.onboarding.sent.filter(s => typeof s === 'string') : []
+      open: onboarding?.open && typeof onboarding.open === 'object'
+        ? { ...(onboarding.open as Record<string, string>) }
+        : {},
+      sent: Array.isArray(onboarding?.sent) ? onboarding.sent.filter(key => typeof key === 'string') : []
     },
-    pending: Array.isArray(raw?.pending)
-      ? raw.pending.map(day => readDay(day, collector)).filter((day): day is DayAggregate => day !== null)
-      : [],
-    today,
     v: 1
   }
 }
 
-/** Close out a finished day (into `pending`) when the UTC date moved; true when it did. */
-function rollDay(current: MetricsState, now: number, observedBotCount: number): boolean {
-  const day = utcDay(now)
-
-  if (current.today.day === day) {
-    return false
+function emptyState(day: string, observedBotCount: number): MetricsState {
+  return {
+    areas: [],
+    caps: {},
+    onboarding: { open: {}, sent: [] },
+    today: emptyDay(day, observedBotCount),
+    v: 1
   }
-
-  if (dayHasDailyUse(current.today) || current.today.frames || current.today.visibleMs) {
-    current.pending = [...current.pending, current.today].slice(-PENDING_DAYS_MAX)
-  }
-
-  current.today = emptyDay(day, observedBotCount)
-  current.areas = []
-  current.caps = {}
-
-  return true
 }
 
-/** Serialize the complete read/modify/write with profile retirement. Callbacks are synchronous;
- * effects run after ownership is released. Network receipts must pass their original collector. */
+function cloneDay(day: DayAggregate): DayAggregate {
+  const modes: DayAggregate['modes'] = {}
+
+  for (const mode of ['bots', 'sessions'] as const) {
+    const entry = day.modes[mode]
+
+    if (entry) {
+      modes[mode] = { ...entry }
+    }
+  }
+
+  return {
+    actions: { ...day.actions },
+    botCount: day.botCount,
+    day: day.day,
+    ...(day.frames ? { frames: { ...day.frames } } : {}),
+    ...(day.visibleMs ? { visibleMs: day.visibleMs } : {}),
+    modes
+  }
+}
+
+function cloneState(state: MetricsState): MetricsState {
+  return {
+    areas: [...state.areas],
+    caps: { ...state.caps },
+    onboarding: { open: { ...state.onboarding.open }, sent: [...state.onboarding.sent] },
+    today: cloneDay(state.today),
+    v: 1
+  }
+}
+
+/** Add this window's delta over `base` to whatever a peer stored meanwhile; legacy frame fields
+ *  stay with the stored record so their adoption is settled once, not replayed. */
+function mergeDay(stored: DayAggregate, view: DayAggregate, base: DayAggregate): DayAggregate {
+  const actions = { ...stored.actions }
+
+  for (const [key, count] of Object.entries(view.actions)) {
+    const delta = count - (base.actions[key] ?? 0)
+
+    if (delta > 0) {
+      actions[key] = (actions[key] ?? 0) + delta
+    }
+  }
+
+  const modes: DayAggregate['modes'] = {}
+
+  for (const mode of ['bots', 'sessions'] as const) {
+    const now = view.modes[mode]
+    const was = base.modes[mode]
+    const reported = stored.modes[mode]
+
+    if (now || reported) {
+      modes[mode] = {
+        activeMs: (reported?.activeMs ?? 0) + Math.max(0, (now?.activeMs ?? 0) - (was?.activeMs ?? 0)),
+        messages: (reported?.messages ?? 0) + Math.max(0, (now?.messages ?? 0) - (was?.messages ?? 0))
+      }
+    }
+  }
+
+  return {
+    actions,
+    botCount: Math.max(stored.botCount, view.botCount),
+    day: view.day,
+    ...(stored.frames || stored.visibleMs ? { frames: stored.frames, visibleMs: stored.visibleMs ?? 0 } : {}),
+    modes
+  }
+}
+
+/** Dedupe sets union, caps take the larger peer count, and an onboarding step this window closed
+ *  stays closed even when a peer still has it open. */
+function mergeMeta(stored: MetricsMeta, view: MetricsMeta, base: MetricsMeta): MetricsMeta {
+  const caps = { ...stored.caps }
+
+  for (const [key, used] of Object.entries(view.caps)) {
+    caps[key] = Math.max(caps[key] ?? 0, used)
+  }
+
+  const open = { ...stored.onboarding.open }
+
+  for (const step of Object.keys(base.onboarding.open)) {
+    if (!(step in view.onboarding.open)) {
+      delete open[step]
+    }
+  }
+
+  for (const [step, launch] of Object.entries(view.onboarding.open)) {
+    if (base.onboarding.open[step] !== launch) {
+      open[step] = launch
+    }
+  }
+
+  return {
+    areas: [...new Set([...stored.areas, ...view.areas])],
+    caps,
+    day: view.day,
+    onboarding: {
+      open,
+      sent: [...new Set([...stored.onboarding.sent, ...view.onboarding.sent])]
+    },
+    v: 1
+  }
+}
+
+function writeDay(target: MetricsBuffer): void {
+  const day = target.state.today.day
+  const stored = readDay(readJson<DayAggregate>(dayKey(day)), target.collector) ?? emptyDay(day, 0)
+  const merged = mergeDay(stored, target.state.today, target.base.today)
+
+  writeJson(dayKey(day), merged)
+  target.state.today = merged
+  target.base.today = cloneDay(merged)
+}
+
+function writeMeta(target: MetricsBuffer): void {
+  const merged = mergeMeta(
+    sanitizeMeta(readJson<MetaSource>(metaKey())),
+    {
+      areas: target.state.areas,
+      caps: target.state.caps,
+      day: target.state.today.day,
+      onboarding: target.state.onboarding,
+      v: 1
+    },
+    {
+      areas: target.base.areas,
+      caps: target.base.caps,
+      day: target.base.today.day,
+      onboarding: target.base.onboarding,
+      v: 1
+    }
+  )
+
+  writeJson(metaKey(), merged)
+  target.state.areas = merged.areas
+  target.state.caps = merged.caps
+  target.state.onboarding = merged.onboarding
+  // Only the metadata settled: a pending day delta still belongs to `base.today`.
+  target.base.areas = [...merged.areas]
+  target.base.caps = { ...merged.caps }
+  target.base.onboarding = { open: { ...merged.onboarding.open }, sent: [...merged.onboarding.sent] }
+}
+
+/** Peer windows of one profile share `metaKey`: adopt its latest dedupe sets and caps under the
+ *  coordination lock before deciding what this window may still report. */
+function adoptStoredMeta(target: MetricsBuffer): void {
+  const stored = sanitizeMeta(readJson<MetaSource>(metaKey()))
+
+  target.state.areas = stored.areas
+  target.state.caps = stored.caps
+  target.state.onboarding = stored.onboarding
+  target.base.areas = [...stored.areas]
+  target.base.caps = { ...stored.caps }
+  target.base.onboarding = { open: { ...stored.onboarding.open }, sent: [...stored.onboarding.sent] }
+}
+
+interface LegacyState {
+  areas?: unknown
+  caps?: unknown
+  onboarding?: MetaSource['onboarding']
+  pending?: unknown
+  today?: unknown
+}
+
+/** Move a pre-split blob (one key holding every day) to per-day keys once. The old key is
+ *  dropped only after every day and the metadata are durably readable again. */
+function migrateLegacy(collector: DesktopFrameMetrics): void {
+  const legacy = readJson<LegacyState>(stateKey())
+
+  if (!legacy || typeof legacy !== 'object' || (!('today' in legacy) && !('pending' in legacy))) {
+    return
+  }
+
+  const days = [legacy.today, ...(Array.isArray(legacy.pending) ? legacy.pending : [])]
+    .map(entry => readDay(entry, collector))
+    .filter((day): day is DayAggregate => day !== null)
+
+  for (const day of days) {
+    // Another window may have migrated this day first, with newer counts: keep that copy.
+    if (!readJson(dayKey(day.day))) {
+      writeJson(dayKey(day.day), day)
+    }
+  }
+
+  const stored = readJson<MetaSource>(metaKey())
+  const migrated = sanitizeMeta({
+    areas: legacy.areas,
+    caps: legacy.caps,
+    day: days.some(day => day.day === utcDay()) ? utcDay() : '',
+    onboarding: legacy.onboarding
+  })
+
+  writeJson(metaKey(), stored ? mergeMeta(sanitizeMeta(stored), migrated, sanitizeMeta(null)) : migrated)
+
+  if (days.every(day => readJson(dayKey(day.day)) !== null) && readJson(metaKey()) !== null) {
+    writeJson(stateKey(), null)
+  }
+}
+
+function ensureBuffer(collector: DesktopFrameMetrics): MetricsBuffer {
+  if (buffer?.collector === collector) {
+    return buffer
+  }
+
+  migrateLegacy(collector)
+
+  const day = utcDay()
+  const rawToday = readJson<DayAggregate>(dayKey(day))
+  const rawMeta = readJson<MetaSource>(metaKey())
+  const today = readDay(rawToday, collector) ?? emptyDay(day, botCount)
+  const meta = sanitizeMeta(rawMeta)
+
+  const state: MetricsState = {
+    areas: [...meta.areas],
+    caps: { ...meta.caps },
+    onboarding: { open: { ...meta.onboarding.open }, sent: [...meta.onboarding.sent] },
+    today,
+    v: 1
+  }
+
+  buffer = { base: cloneState(state), collector, dirty: !rawToday || !rawMeta, scope, state }
+
+  return buffer
+}
+
+/** Close a finished UTC day under its own key and start the next one; older days are untouched. */
+function rollBuffer(target: MetricsBuffer): void {
+  const day = utcDay()
+
+  if (target.state.today.day === day) {
+    return
+  }
+
+  writeDay(target)
+
+  const onboarding = target.state.onboarding
+  const reported = target.base.onboarding
+
+  target.state = emptyState(day, botCount)
+  target.state.onboarding = onboarding
+  target.base = emptyState(day, botCount)
+  target.base.onboarding = { open: { ...reported.open }, sent: [...reported.sent] }
+  target.dirty = true
+}
+
+/** Keep at most a week of unsent days, dropping the oldest keys first. */
+function pruneDays(): void {
+  const old = dayKeys().filter(day => day < utcDay())
+
+  for (const day of old.slice(0, Math.max(0, old.length - PENDING_DAYS_MAX))) {
+    writeJson(dayKey(day), null)
+  }
+}
+
+/** Persist today's buffered counters (under the lock, unless the page is going away). A sync
+ *  write may outlive a just-published scope change: those counters still belong to the old scope. */
+function persistBuffer(target: MetricsBuffer): void {
+  if (target.scope !== scope || frameMetrics !== target.collector || !target.collector.isCurrent() ||
+    $desktopMetricsGate.get() !== 'on') {
+    return
+  }
+
+  migrateLegacy(target.collector)
+
+  if (target.state.today.day !== utcDay()) {
+    rollBuffer(target)
+  }
+
+  if (!target.dirty) {
+    return
+  }
+
+  writeDay(target)
+  writeMeta(target)
+  pruneDays()
+  target.dirty = false
+}
+
+function persistBufferedMetrics(sync = false): Promise<void> | undefined {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+
+  const target = buffer
+
+  if (sync) {
+    if (target) {
+      persistBuffer(target)
+    }
+
+    return undefined
+  }
+
+  if (!desktopMetricsEnabled() || !frameMetrics?.isCurrent()) {
+    return undefined
+  }
+
+  const collector = frameMetrics
+
+  return collector
+    .checkpoint(Date.now(), () => {
+      if (target && target.scope === scope && frameMetrics === target.collector && target.collector === collector) {
+        persistBuffer(target)
+      }
+    })
+    ?.then(() => undefined)
+}
+
+function persistDirtyBufferedMetrics(): Promise<void> | undefined {
+  return buffer?.dirty ? persistBufferedMetrics() : undefined
+}
+function schedulePersist(): void {
+  if (persistTimer !== null) {
+    return
+  }
+
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    void persistBufferedMetrics()
+  }, PERSIST_DEBOUNCE_MS)
+}
+
+/** Apply one observation to today's counters in memory; storage writes are coalesced. */
 function withState<T = void>(
   fn?: (current: MetricsState) => T,
   after?: (result: T) => void,
   collector = frameMetrics
+): T | undefined {
+  if (!desktopMetricsEnabled() || !collector?.isCurrent() || frameMetrics !== collector) {
+    return undefined
+  }
+
+  const current = ensureBuffer(collector)
+
+  if (current.state.today.day !== utcDay()) {
+    rollBuffer(current)
+  }
+
+  const result = fn?.(current.state)
+
+  current.dirty = true
+  schedulePersist()
+
+  if (result !== undefined) {
+    after?.(result)
+  }
+
+  return result
+}
+
+/** Metadata-gated observations (dedupe sets, daily caps, onboarding latch) are rare but must
+ *  agree across windows: read the peer-written `metaKey` under the coordination lock, decide,
+ *  and write it back before the caller may report. */
+function withMetaState<T = void>(
+  fn: (current: MetricsState) => T,
+  after?: (result: T) => void,
+  collector = frameMetrics
 ): Promise<T | undefined> | undefined {
-  if ($desktopMetricsGate.get() !== 'on' || !collector?.isCurrent() || frameMetrics !== collector) {
+  if (!desktopMetricsEnabled() || !collector?.isCurrent() || frameMetrics !== collector) {
     return undefined
   }
 
   const owner = scope
-  const key = stateKey()
-  const observedBotCount = botCount
-  const currentOwner = () => scope === owner && frameMetrics === collector && $desktopMetricsGate.get() === 'on'
+  const current = collector
+  const currentOwner = () =>
+    scope === owner && frameMetrics === current && current.isCurrent() && desktopMetricsEnabled()
 
-  // One phase publishes both the observed visible-time boundary and its aggregate mutation.
-  // A later view switch does not discard already queued observations from this valid cohort.
-  return collector.checkpoint(Date.now(), () => {
-    const current = readState(key, collector, observedBotCount)
-
-    rollDay(current, Date.now(), observedBotCount)
-    const result = fn?.(current)
-
-    writeJson(key, current)
-
-    return result
-  })?.then(result => {
-    if (!currentOwner() || !collector.isCurrent()) {
+  return current.checkpoint(Date.now(), () => {
+    if (!currentOwner()) {
       return undefined
     }
 
-    if (result !== undefined) {
-      after?.(result)
+    const target = ensureBuffer(current)
+
+    if (target.state.today.day !== utcDay()) {
+      rollBuffer(target)
     }
+
+    adoptStoredMeta(target)
+
+    const result = fn(target.state)
+
+    writeMeta(target)
+
+    return result
+  })?.then(result => {
+    if (!currentOwner() || result === undefined) {
+      return result
+    }
+
+    after?.(result)
 
     return result
   })
 }
 
 function send(method: string, params: Record<string, unknown>): void {
-  if ($desktopMetricsGate.get() !== 'on') {
+  if (!desktopMetricsEnabled()) {
     return
   }
 
@@ -596,12 +1093,12 @@ function takeCap(current: MetricsState, key: string, cap: number): boolean {
 
 /** An area opened. Reported once per UTC day; the open time also arms quick_close. */
 export function recordFeatureUse(area: DesktopFeatureArea, now = Date.now()): void {
-  if ($desktopMetricsGate.get() !== 'on' || !frameMetrics?.isCurrent()) {
+  if (!desktopMetricsEnabled() || !frameMetrics?.isCurrent()) {
     return
   }
 
   areaOpenedAt.set(area, now)
-  void withState(current => {
+  void withMetaState(current => {
     if (current.areas.includes(area)) {
       return false
     }
@@ -639,6 +1136,10 @@ export function trackArea(area: DesktopFeatureArea, open: boolean, now = Date.no
 /** A flow/dialog opened (true) or closed (false). Closing one that never
  *  reached `completeFlow` is a `cancelled` dislike. */
 export function trackFlow(flow: DesktopFlowId, open: boolean): void {
+  if (!desktopMetricsEnabled()) {
+    return
+  }
+
   if (open) {
     openFlows.set(flow, false)
 
@@ -666,7 +1167,7 @@ export function completeFlow(flow: DesktopFlowId): void {
  *  gateway switch starting in the window (Restart Hermes recycles the backend
  *  before the switch flag rises) cancels it. */
 export function noteBackendDrop(reason: 'timeout' | null, now = Date.now()): void {
-  if (pendingDrop || $desktopMetricsGate.get() !== 'on') {
+  if (pendingDrop || !desktopMetricsEnabled()) {
     return
   }
 
@@ -704,15 +1205,18 @@ export function cancelPendingBackendDrop(): void {
   }
 }
 
-export function recordFriction(kind: DesktopFrictionKind, detail: DesktopFrictionDetail): void {
-  void withState(
+export function recordFriction(
+  kind: DesktopFrictionKind,
+  detail: DesktopFrictionDetail
+): Promise<void> | undefined {
+  return withMetaState(
     current => takeCap(current, `friction:${kind}:${detail}`, kind === 'slow_frame' ? SLOW_FRAME_DAILY_CAP : FRICTION_DAILY_CAP),
     fresh => {
       if (fresh) {
         send('shared_metrics.desktop_friction', { detail, kind })
       }
     }
-  )
+  )?.then(() => undefined)
 }
 
 export function recordDislike(
@@ -721,7 +1225,7 @@ export function recordDislike(
   setting?: string,
   profile?: null | string
 ): void {
-  void withState(current => takeCap(current, `dislike:${signal}`, DISLIKE_DAILY_CAP), fresh => {
+  void withMetaState(current => takeCap(current, `dislike:${signal}`, DISLIKE_DAILY_CAP), fresh => {
     if (fresh) {
       send('shared_metrics.desktop_dislike', {
         ...(setting ? { setting, signal, target: 'setting' } : { signal, target }),
@@ -776,7 +1280,7 @@ export function recordAction(rawAction: string, via: DesktopActionVia, now = Dat
     current.today.actions[key] = (current.today.actions[key] ?? 0) + 1
   })
 
-  if (via !== 'click' || $desktopMetricsGate.get() !== 'on') {
+  if (via !== 'click' || !desktopMetricsEnabled()) {
     return
   }
 
@@ -793,9 +1297,14 @@ export function recordAction(rawAction: string, via: DesktopActionVia, now = Dat
 /** A user interaction (pointer/key/wheel): active time accrues to the current
  *  Desktop mode for every gap up to ACTIVE_IDLE_GAP_MS; a longer gap was idle. */
 export function noteInteraction(now = Date.now(), mode: DesktopMode = $workspaceMode.get()): void {
+  if (!desktopMetricsEnabled()) {
+    return
+  }
+
   const gap = lastInteractionAt ? now - lastInteractionAt : 0
 
   lastInteractionAt = now
+  noteBoundConnection(now)
 
   void withState(current => {
     const entry = (current.today.modes[mode] ??= { activeMs: 0, messages: 0 })
@@ -813,7 +1322,10 @@ export function noteMessageSent(mode: DesktopMode = $workspaceMode.get()): void 
 
     entry.messages += 1
 
-    return current.onboarding.sent.some(key => !key.startsWith('first_message:'))
+    const storedSent = sanitizeMeta(readJson<MetaSource>(metaKey())).onboarding.sent
+    const sent = storedSent.length > 0 ? [...new Set([...storedSent, ...current.onboarding.sent])] : current.onboarding.sent
+
+    return !sent.includes('first_message:completed') && sent.some(key => !key.startsWith('first_message:'))
   }, onboarded => {
     if (onboarded) {
       recordOnboarding('first_message', 'completed')
@@ -851,6 +1363,10 @@ export function setDesktopBotCount(count: number): void {
 
 /** Hold a first-run transition until the consent answer: true when held (or dropped: no is known). */
 function heldForConsent(replay: () => void): boolean {
+  if (!ownsRequestScope(boundOwner)) {
+    return true
+  }
+
   if ($desktopMetricsGate.get() === 'on') {
     return false
   }
@@ -887,7 +1403,7 @@ export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnbo
     return
   }
 
-  void withState(current => updateOnboarding(current, step, event), fresh => {
+  void withMetaState(current => updateOnboarding(current, step, event), fresh => {
     if (fresh) {
       send('shared_metrics.desktop_onboarding', { event, step })
     }
@@ -901,7 +1417,7 @@ export function closeOnboardingStep(step: DesktopOnboardingStep): void {
     return
   }
 
-  void withState(current => {
+  void withMetaState(current => {
     const open = { ...current.onboarding.open }
 
     delete open[step]
@@ -912,7 +1428,7 @@ export function closeOnboardingStep(step: DesktopOnboardingStep): void {
 // ── lifecycle ─────────────────────────────────────────────────────────────────
 
 function reportAbandonedSteps(): void {
-  void withState(current => {
+  void withMetaState(current => {
     const abandoned: DesktopOnboardingStep[] = []
 
     for (const [step, launch] of Object.entries(current.onboarding.open)) {
@@ -930,23 +1446,66 @@ function reportAbandonedSteps(): void {
 }
 
 function flushFrameDays(owner: string, requester: SharedMetricsRequester, collector: DesktopFrameMetrics | null): void {
-  if (collector && scope === owner && request === requester && $desktopMetricsGate.get() === 'on') {
-    const key = stateKey()
-
-    const current = () =>
-      frameMetrics === collector && scope === owner && request === requester && $desktopMetricsGate.get() === 'on'
-
-    // Checked per day under the freeze lock: a receipt that lands after midnight makes a new day eligible.
-    void collector.flush(requester, current, day => {
-      const state = readState(key, collector, botCount)
-
-      return ![state.today, ...state.pending].some(entry => entry.day === day && (entry.frames || entry.visibleMs))
-    })
+  if (!collector || scope !== owner || request !== requester || $desktopMetricsGate.get() !== 'on') {
+    return
   }
+
+  const frames = collector
+  const current = () =>
+    frameMetrics === frames && scope === owner && request === requester && $desktopMetricsGate.get() === 'on'
+
+  // Checked per day under the freeze lock: a receipt that lands after midnight makes a new day eligible.
+  void frames.flush(requester, current, day => {
+    const record = readDay(readJson<DayAggregate>(dayKey(day)), frames)
+
+    return !record?.frames && !record?.visibleMs
+  })
+}
+
+/** Unsent finished days, oldest first, each read from its own key. */
+function pendingDays(collector: DesktopFrameMetrics): DayAggregate[] {
+  const today = utcDay()
+  const days: DayAggregate[] = []
+
+  for (const day of dayKeys()) {
+    if (day >= today) {
+      continue
+    }
+
+    const record = readDay(readJson<DayAggregate>(dayKey(day)), collector)
+
+    if (record) {
+      days.push(record)
+    }
+  }
+
+  return days
+}
+
+/** Rewrite one stored day under the lock, or report that a withdrawal already purged it. */
+function mutateStoredDay(
+  collector: DesktopFrameMetrics,
+  day: string,
+  change: (record: DayAggregate) => void
+): Promise<boolean | undefined> | undefined {
+  return collector.checkpoint(Date.now(), () => {
+    const record = readDay(readJson<DayAggregate>(dayKey(day)), collector)
+
+    if (!record) {
+      return false
+    }
+
+    change(record)
+    writeJson(dayKey(day), record)
+
+    return true
+  })
 }
 
 async function flushPendingDays(): Promise<void> {
-  if (flushingDays || !request) {
+  const collector = frameMetrics
+
+  if (flushingDays || !request || !desktopMetricsEnabled() || !collector?.isCurrent()) {
     return
   }
 
@@ -954,30 +1513,36 @@ async function flushPendingDays(): Promise<void> {
 
   try {
     // Pinned to the profile and gateway that started the flush: a switch mid-await stops it.
-    const [owner, requester, collector] = [scope, request, frameMetrics]
+    const owner = scope
+    const requester = request
 
-    await collector?.ready
+    await collector.ready
 
+    await persistDirtyBufferedMetrics()
     if (scope !== owner || request !== requester || frameMetrics !== collector) {
       return
     }
 
+    const settled = () => scope === owner && request === requester && frameMetrics === collector &&
+      desktopMetricsEnabled() && collector.isCurrent()
+
+    const seen = new Set<string>()
+
     for (
-      let day = await withState(current => current.pending[0], undefined, collector);
+      let day = pendingDays(collector).find(entry => !seen.has(entry.day));
       day;
-      day = await withState(current => current.pending[0], undefined, collector)
+      day = pendingDays(collector).find(entry => !seen.has(entry.day))
     ) {
       const reported = day.day
 
-      const settled = () => scope === owner && request === requester && frameMetrics === collector &&
-        $desktopMetricsGate.get() === 'on' && collector?.isCurrent() === true
+      seen.add(reported)
 
       if (!settled()) {
         return
       }
 
       if (dayHasDailyUse(day)) {
-        const recorded = await sendDaily(requester, day).catch(() => false)
+        const recorded = await sendDaily(requester, day, settled).catch(() => false)
 
         if (!settled()) {
           return
@@ -989,17 +1554,11 @@ async function flushPendingDays(): Promise<void> {
           return
         }
 
-        // A consent withdrawal purges the entry, including an off→on flip during the await.
-        const kept = await withState(current => {
-          const entry = current.pending.find(pending => pending.day === reported)
-
-          if (entry) {
-            entry.actions = {}
-            entry.modes = {}
-          }
-
-          return entry !== undefined
-        }, undefined, collector)
+        // A consent withdrawal purges the day, including an off→on flip during the await.
+        const kept = await mutateStoredDay(collector, reported, record => {
+          record.actions = {}
+          record.modes = {}
+        })
 
         if (!kept) {
           return
@@ -1007,16 +1566,14 @@ async function flushPendingDays(): Promise<void> {
       }
 
       if (day.frames || day.visibleMs) {
-        const adopted = collector?.adopt(day.day, { frames: day.frames ?? {}, visibleMs: day.visibleMs ?? 0 })
+        const adopted = collector.adopt(reported, { frames: day.frames ?? {}, visibleMs: day.visibleMs ?? 0 })
 
         if (!adopted) {
           break
         }
       }
 
-      await withState(current => {
-        current.pending = current.pending.filter(entry => entry.day !== reported)
-      }, undefined, collector)
+      await collector.checkpoint(Date.now(), () => writeJson(dayKey(reported), null))
     }
 
     flushFrameDays(owner, requester, collector)
@@ -1027,21 +1584,29 @@ async function flushPendingDays(): Promise<void> {
   }
 }
 
-async function sendDaily(requester: SharedMetricsRequester, day: DayAggregate): Promise<boolean> {
-  const result = await requester<{ recorded?: boolean }>('shared_metrics.desktop_daily', {
-    actions: Object.entries(day.actions)
-      .filter(([, count]) => count > 0)
-      .map(([key, count]) => {
-        const at = key.lastIndexOf('|')
+async function sendDaily(
+  requester: SharedMetricsRequester,
+  day: DayAggregate,
+  canRetry: () => boolean
+): Promise<boolean> {
+  const result = await sendDesktopDaily(
+    requester,
+    {
+      actions: Object.entries(day.actions)
+        .filter(([, count]) => count > 0)
+        .map(([key, count]) => {
+          const at = key.lastIndexOf('|')
 
-        return { action: key.slice(0, at), count, via: key.slice(at + 1) }
-      }),
-    bot_count: day.botCount,
-    day: day.day,
-    modes: (['bots', 'sessions'] as const)
-      .filter(mode => day.modes[mode])
-      .map(mode => ({ active_ms: day.modes[mode]!.activeMs, messages_sent: day.modes[mode]!.messages, mode }))
-  })
+          return { action: key.slice(0, at), count, via: key.slice(at + 1) as DesktopActionVia }
+        }),
+      bot_count: day.botCount,
+      day: day.day,
+      modes: (['bots', 'sessions'] as const)
+        .filter(mode => day.modes[mode])
+        .map(mode => ({ active_ms: day.modes[mode]!.activeMs, messages_sent: day.modes[mode]!.messages, mode }))
+    },
+    canRetry
+  )
 
   return result?.recorded === true
 }
@@ -1049,6 +1614,7 @@ async function sendDaily(requester: SharedMetricsRequester, day: DayAggregate): 
 /** Renderer crashes main persisted while this renderer (or its predecessor) was gone. */
 async function drainRendererCrashes(): Promise<void> {
   const bridge = window.hermesDesktop?.desktopMetrics
+  const generation = gateOwner
 
   try {
     const pending = await bridge?.takeRendererCrashes?.()
@@ -1057,14 +1623,18 @@ async function drainRendererCrashes(): Promise<void> {
       return
     }
 
+    if (generation !== gateOwner || !desktopMetricsEnabled()) {
+      await bridge?.ackRendererCrashes?.(false)
+
+      return
+    }
+
     let sent = false
 
     try {
-      for (const reason of pending.reasons) {
-        recordFriction('renderer_crash', reason)
-      }
+      await Promise.all(pending.reasons.map(reason => recordFriction('renderer_crash', reason)))
 
-      sent = $desktopMetricsGate.get() === 'on'
+      sent = desktopMetricsEnabled()
     } finally {
       await bridge?.ackRendererCrashes?.(sent)
     }
@@ -1073,9 +1643,14 @@ async function drainRendererCrashes(): Promise<void> {
   }
 }
 
-/** Send everything waiting: queued events, finished days, abandoned steps, crashes. */
+/** Persist buffered counters, then send everything waiting: queued events, finished days,
+ *  abandoned steps, crashes. */
 export function flushDesktopMetrics(): void {
-  if ($desktopMetricsGate.get() !== 'on' || !request || !frameMetrics?.isCurrent()) {
+  // Abandoned steps touch the buffered metadata, so they come before the write it feeds.
+  reportAbandonedSteps()
+  void persistBufferedMetrics()
+
+  if (!desktopMetricsEnabled() || !request || !frameMetrics?.isCurrent()) {
     return
   }
 
@@ -1087,8 +1662,8 @@ export function flushDesktopMetrics(): void {
     send(method, params)
   }
 
-  reportAbandonedSteps()
   void flushPendingDays()
+  void flushConnectionDays(request, scope)
   void drainRendererCrashes()
 }
 
@@ -1107,10 +1682,27 @@ function forgetInMemory(): void {
   areaOpenedAt.clear()
   openFlows.clear()
   recentClicks.clear()
+  lastInteractionAt = 0
   cancelPendingBackendDrop()
 
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+
+  buffer = null
   frameMetrics?.stop()
   frameMetrics = null
+}
+
+// Connection counts ride the same consent permit as the frame collector.
+setConnectionMetricsPermit(() => desktopMetricsEnabled() && frameMetrics?.isCurrent() === true)
+
+/** The user worked in the bound scope today (only while its collection is on). */
+function noteBoundConnection(now?: number): void {
+  if (boundOwner !== null) {
+    void noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null, now)
+  }
 }
 
 function closeDesktopMetricsGate(decided: boolean): void {
@@ -1118,6 +1710,7 @@ function closeDesktopMetricsGate(decided: boolean): void {
     preConsent = null
   }
 
+  releaseConnectionScope('drop')
   $desktopMetricsGate.set('off')
   forgetInMemory()
   tellMain(false)
@@ -1139,6 +1732,8 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
 
   async function withdrawCapturedConsent(decided: boolean): Promise<boolean> {
     const currentOwner = ownsView() && sameCohort(DesktopFrameMetrics.capture(key))
+
+    void purgeConnectionMetrics(ownerScope)
 
     if (currentOwner) {
       closeDesktopMetricsGate(decided)
@@ -1166,7 +1761,8 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
     // Validation must not mint a replacement cohort for an old asynchronous result.
     const current = await DesktopFrameMetrics.captureCoordinated(key, false)
 
-    if (!ownsView() || current.epoch !== captured.epoch || current.consent !== captured.consent ||
+    if (!ownsView() || !ownsRequestScope(boundOwner) || current.epoch !== captured.epoch ||
+      current.consent !== captured.consent ||
       (captured.active && !current.active)) {
       return false
     }
@@ -1207,6 +1803,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
   $desktopMetricsGate.set(next)
 
   if (next !== 'on') {
+    releaseConnectionScope('drop')
     frameMetrics?.stop()
     frameMetrics = null
   }
@@ -1219,6 +1816,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
     frameMetrics = new DesktopFrameMetrics(stateKey(), captured)
     frameMetrics.track(visibleMaxSpanMs)
     tellMain(true)
+    void activateConnectionScope(scope)
     flushDesktopMetrics()
     held.forEach(replay => replay())
   }
@@ -1228,10 +1826,19 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
  *  `profileScope` (`connection|profile`) other than the bound one forgets the gate until that
  *  profile's switch is read. */
 export function bindDesktopMetrics(next: SharedMetricsRequester | null, profileScope?: string): void {
-  const nextScope = profileScope === undefined ? scope : scopeKey(profileScope)
+  const nextOwner = profileScope ?? requestScopeOwner()
 
-  if (nextScope !== scope) {
+  if (!ownsRequestScope(nextOwner)) {
+    return
+  }
+
+  const nextScope = scopeKey(nextOwner)
+
+  if (nextOwner !== boundOwner) {
+    // The outgoing profile's last counters are still in memory: keep them under its own key.
+    void persistBufferedMetrics(true)
     forgetInMemory()
+    boundOwner = nextOwner
     scope = nextScope
     preConsent = []
     $desktopMetricsGate.set(null)
@@ -1241,6 +1848,28 @@ export function bindDesktopMetrics(next: SharedMetricsRequester | null, profileS
   flushDesktopMetrics()
 }
 
+// React effects rebind later. Revoke the previous owner's authority at publication,
+// before any newly rendered recorder can borrow its consent or transport.
+$apiRequestScope.listen((next, previous) => {
+  if (next.connectionId === previous.connectionId && next.profile === previous.profile) {
+    return
+  }
+
+  // Publication revokes this owner's authority immediately; keep its counters under its own key.
+  void persistBufferedMetrics(true)
+  releaseConnectionScope('hold')
+  boundOwner = null
+  request = null
+  preConsent = null
+  forgetInMemory()
+  $desktopMetricsGate.set(null)
+  tellMain(false)
+})
+
+// The page may never run another task: merge the last counters into today's small record now.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => void persistBufferedMetrics(true))
+}
 /** Profile deletion also revokes sleeping windows before their next frame checkpoint. */
 export function dropDesktopMetricsForProfile(profile: string, connectionId = 'local'): void {
   for (const connection of connectionId === 'local' ? ['', 'local'] : [connectionId]) {
@@ -1251,6 +1880,7 @@ export function dropDesktopMetricsForProfile(profile: string, connectionId = 'lo
       $desktopMetricsGate.set(null)
     }
 
+    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
     void DesktopFrameMetrics.purge(key)
   }
 }
@@ -1266,29 +1896,54 @@ export async function migrateDesktopMetricsForProfile(from: string, to: string):
     const newKey = `${STATE_KEY}:${scopeKey(`${connection}|${to}`)}`
 
     if (oldKey === stateKey() || newKey === stateKey()) {
+      // The last counters may still be in memory: make them part of the family being moved.
+      void persistBufferedMetrics(true)
       forgetInMemory()
       $desktopMetricsGate.set(null)
     }
 
+    void renameConnectionMetricsScope(scopeKey(`${connection}|${from}`), scopeKey(`${connection}|${to}`))
     await DesktopFrameMetrics.migrate(oldKey, newKey)
   }
 }
 
-/** Periodic/visibility tick: roll the day over and send what finished. */
+/** Periodic/visibility tick: close a finished day, persist, and send what finished. A hidden
+ *  window writes synchronously so a suspend cannot drop the last counters, while the frame
+ *  collector still checkpoints every tick to observe visibility transitions and peer GC. */
 export function tickDesktopMetrics(): void {
-  void withState()
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
+  if (hidden) {
+    void persistBufferedMetrics(true)
+  }
+
+  void persistBufferedMetrics(false)
   void flushPendingDays()
+
+  if (desktopMetricsEnabled() && request && frameMetrics?.isCurrent()) {
+    void flushConnectionDays(request, scope)
+  }
+}
+/** Test-only: write buffered counters locally without draining the outbox. */
+export function persistDesktopMetricsForTests(): void {
+  void persistBufferedMetrics(true)
 }
 
 /** Test-only: forget in-memory state (localStorage is the test's to clear). */
 export function resetDesktopMetricsForTests(): void {
-  scope = scopeKey('|default')
+  boundOwner = requestScopeOwner()
+  scope = scopeKey(boundOwner)
   preConsent = []
   request = null
   queue = []
   flushingDays = false
   botCount = 0
   lastInteractionAt = 0
+  buffer = null
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
   frameMetrics?.stop()
   frameMetrics = null
   visibleMaxSpanMs = 0

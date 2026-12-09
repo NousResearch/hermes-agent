@@ -930,6 +930,72 @@ def test_marked_worker_exits_before_cron_jobs_when_activation_fails():
     assert result["jobs"] is False
 
 
+def test_marked_worker_boots_on_committed_generation_when_publication_recovery_fails(
+    tmp_path, monkeypatch
+):
+    """#166016: an unrecoverable publication.json for one profile must not kill cron workers
+    across all profiles; boot warns once, keeps the journal, and leases the committed generation."""
+    import base64
+    from cron import worker_bootstrap
+    from hermes_cli.runtime_state import leases_held
+    import pm.environments
+    import pm.filesystem
+
+    home = tmp_path / "hermes"
+    locked_profile = home / "profiles" / "locked"
+    other_profile = home / "profiles" / "other"
+    locked_profile.mkdir(parents=True)
+    other_profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    repo_root = Path(worker_bootstrap.__file__).resolve().parent.parent
+    generation = _commit_generation(repo_root, "g1", with_site_packages=True).parent
+
+    locked_config = locked_profile / "config.yaml"
+    locked_config.write_bytes(b"plugins:\n  enabled: [concurrent-edit]\n")
+    journal = pm.environments.install_state_dir(repo_root) / "publication.json"
+    journal.write_text(json.dumps({
+        "config": str(locked_config),
+        "previous": base64.b64encode(b"plugins:\n  enabled: []\n").decode(),
+        "config_after": "0" * 64,
+        "facts_before": pm.filesystem.file_digest(pm.environments.runtime_facts_path(repo_root)),
+    }), encoding="utf-8")
+
+    probe = (
+        "import json, sys\nfrom pathlib import Path\n"
+        "import cron\n"
+        "from pm.environments import activate_dependencies\n"
+        "activate_dependencies(Path(sys.argv[1]))\n"
+        "import _generation_sentinel\n"
+        "print(json.dumps({'sentinel': _generation_sentinel.NAME, 'jobs': 'cron.jobs' in sys.modules}), flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    env = dict(os.environ, HERMES_HOME=str(other_profile), PYTHONPATH=str(repo_root))
+    env[worker_bootstrap.WORKER_MARKER] = "1"
+    stderr_path = tmp_path / "worker.stderr"
+    with stderr_path.open("w", encoding="utf-8") as stderr:
+        child = subprocess.Popen(
+            [sys.executable, "-c", probe, str(repo_root)], cwd=repo_root, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True,
+        )
+    try:
+        line = child.stdout.readline()
+        assert line, f"worker exited before booting: {stderr_path.read_text(encoding='utf-8')}"
+        result = json.loads(line)
+        assert result == {"sentinel": "g1", "jobs": True}
+        assert leases_held(generation) is True
+    finally:
+        try:
+            child.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            raise
+    stderr_text = stderr_path.read_text(encoding="utf-8")
+    assert child.returncode == 0, stderr_text
+    assert journal.is_file()
+    assert stderr_text.count("cannot recover dependency publication") == 1
+    assert "hermes pm repair" in stderr_text
+
+
 def test_shared_run_path_hands_gateway_fire_to_external_worker(monkeypatch):
     from cron import scheduler
 

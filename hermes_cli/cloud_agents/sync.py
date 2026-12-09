@@ -171,8 +171,11 @@ def reconcile(
             unblock_accounts, unblock_mid = unblock
             if any(m.get("id") == unblock_mid and connectable(m) and m["id"] not in self_ids for m in listing.machines):
                 registry = _without_disconnected(registry, unblock_accounts, unblock_mid)
+        # Departed machines go before placement, so a replacement at the same address is saved now.
+        listed = {m["id"] for m in listing.machines}
         registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
-                            == listing.account_id and c.get("cloudMachineId") in self_ids)
+                            == listing.account_id and (c.get("cloudMachineId") in self_ids
+                            or (complete and c.get("cloudMachineId") not in listed)))
         suppressed = disconnected_links(registry)
         connections = [dict(c) for c in registry["connections"]]
         released: dict[str, str] = {}
@@ -185,10 +188,7 @@ def reconcile(
                 _place(connections, listing, machine, released)
         # The launch choices follow the machine to the row that took it over, not back to local.
         launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
-        listed = {m["id"] for m in listing.machines}
-        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released or (
-            complete and bool(c.get("autoDiscovered")) and c.get("cloudAccountId") == listing.account_id
-            and c.get("cloudMachineId") not in listed)), None
+        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
 
     return store.mutate_registry(change)
 

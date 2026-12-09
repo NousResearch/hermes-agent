@@ -22,9 +22,9 @@ from hermes_cli.config_read_errors import (
 # path -> (*config_cache_version(config_path), parsed mapping) for the last successful strict
 # parse. Published as ONE tuple replaced wholesale (same contract as ``config._RAW_CONFIG_CACHE``),
 # so the lock-free hit path sees a complete entry; the writers' atomic replace produces a fresh
-# inode + mtime and the cache key carries the racy content digest, so no explicit invalidation
-# hook is needed (``save_config`` pops alongside ``_RAW_CONFIG_CACHE``). Not shared with that cache:
-# the effective loader stores ``{}`` there for a non-mapping root, which this guard must refuse.
+# inode + mtime and the cache key carries the racy content digest, so no writer invalidates it.
+# Not shared with that cache: the effective loader stores ``{}`` there for a non-mapping root,
+# which this guard must refuse.
 _STRICT_READ_CACHE: dict[str, tuple[Any, ...]] = {}
 
 
@@ -57,8 +57,7 @@ def require_readable_strict_config(config_path: Optional[Path]) -> dict[str, Any
             return copy.deepcopy(snapshot)
         config_path = get_config_path()
     try:
-        # One backend-routed probe is both the existence check and the cache key; its errors are
-        # config_version's (FileNotFoundError / OSError), matching the inline body this replaces.
+        # One backend-routed probe is both the existence check and the cache key.
         cache_key = config_cache_version(config_path)
     except FileNotFoundError:
         return {}

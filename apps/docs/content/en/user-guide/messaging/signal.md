@@ -64,7 +64,7 @@ export JAVA_HOME=/opt/java/current
 For a systemd service, set `Environment=JAVA_HOME=/opt/java/current` so
 signal-cli does not fall back to an older system JRE.
 
-:::warning Use the native signal-cli HTTP daemon
+:::warning[Use the native signal-cli HTTP daemon]
 Hermes currently speaks to signal-cli's native `--http` daemon. Do not
 substitute the popular `bbernhard/signal-cli-rest-api` Docker image unless your
 Hermes version explicitly documents support for it. That image exposes a

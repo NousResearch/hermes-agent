@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from hermes_cli._subprocess_compat import agent_job_prefix
+from hermes_cli.plugins_code_paths import resolve_code_paths
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
@@ -1194,7 +1195,10 @@ def execute_in_session_kernel(
     # executable is NOT realpath'd: venv pythons are symlinks to one shared base interpreter.
     if not os.path.isabs(child_python):
         child_python = os.path.join(child_cwd or os.getcwd(), child_python)
-    key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
+    key = (
+        _resolve_owner(task_id) or "", mode, child_python,
+        tuple(sorted(sandbox_tools)), resolve_code_paths(),
+    )
     exec_start = time.monotonic()
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
     try:

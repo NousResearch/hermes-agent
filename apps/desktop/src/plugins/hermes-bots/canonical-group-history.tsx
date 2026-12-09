@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { Codicon, Tip, type ToolRecord } from '@hermes/plugin-sdk'
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -204,13 +204,17 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   return previewable ? <div ref={box}>{src && <img alt={attachment.name} className="max-h-64 max-w-full rounded object-contain" src={src} />}</div> : null
 }
 
-export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
+export const CanonicalGroupHistory = memo(function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
-  const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
-    ? event.payload.previous_members as CanonicalRoomMember[] : [])
 
-  const roster = new Map([...historical, ...members].map(member => [member.member_id, member]))
-  const attributedMembers = [...roster.values()]
+  // One roster per log or member change: a fresh Map per render would defeat every row's memo.
+  const { attributedMembers, roster } = useMemo(() => {
+    const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
+      ? event.payload.previous_members as CanonicalRoomMember[] : [])
+    const byId = new Map([...historical, ...members].map(member => [member.member_id, member]))
+
+    return { attributedMembers: [...byId.values()], roster: byId }
+  }, [events, members])
   const mentionText = useMemo(() => {
     if (!members.length) {return undefined}
 
@@ -236,11 +240,11 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     return byEvent
   }, [events, members])
 
-  const nameOf = (id: string) => { const member = roster.get(id);
+  const nameOf = useCallback((id: string) => { const member = roster.get(id);
 
- return member?.display_name || member?.handle || id }
+ return member?.display_name || member?.handle || id }, [roster])
 
-  const notices = new Map([
+  const notices = useMemo(() => new Map([
     ['turn.failed', labels.turnFailed],
     ['turn.cancelled', labels.turnCancelled],
     ['turn.deferred', labels.turnDeferred],
@@ -248,7 +252,7 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     ['room.stop_requested', labels.roomStopped],
     ['room.disbanded', labels.roomDisbanded],
     ['authority.lost', labels.authorityLost]
-  ])
+  ]), [labels])
 
   return <>{events.map(event => <Fragment key={event.seq}>
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
@@ -260,7 +264,7 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     {handoffsAfter.get(event.seq)?.map(handoff =>
       <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
   </Fragment>)}</>
-}
+})
 
 interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' | 'binding' | 'onReply'> {
   decorateText?: (children: ReactNode) => ReactNode
@@ -272,7 +276,7 @@ interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' |
   tools?: RecordedTools
 }
 
-function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster, tools }: HistoryRowProps) {
+const HistoryRow = memo(function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster, tools }: HistoryRowProps) {
   const labels = useCanonicalGroupLabels()
 
   if (event.kind === 'room.members_changed') {
@@ -310,11 +314,11 @@ function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices
   }
 
   return <MessageRow author={author} avatarFor={avatarFor} binding={binding} decorateText={decorateText} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} tools={tools} />
-}
+})
 
 const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
 
-function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
+const MessageRow = memo(function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
   author?: string; member?: CanonicalRoomMember; memberId?: string
 }) {
   const labels = useCanonicalGroupLabels()
@@ -333,7 +337,7 @@ function MessageRow({ author, avatarFor, binding, decorateText, disabled, event,
     <EventBody decorateText={decorateText} event={event} labels={labels} />
     <EventFiles binding={binding} disabled={disabled} event={event} />
   </RoomMessage>
-}
+})
 
 function EventFiles({ binding, disabled, event }: { binding: CanonicalGroupBinding; disabled: boolean; event: CanonicalGroupEvent }) {
   const previewEventId = event.room_id === binding.roomId ? event.event_id : undefined

@@ -178,6 +178,16 @@ export function MemberStatusChip({ avatar, badge, labels, name, phase, status: g
 export const ROOM_AVATAR_SIZE = 28
 const AVATAR_COLUMN = 'w-7 shrink-0'
 
+/** A transcript row's "x ago", kept live inside a memoised row: the shared clock publishes each second,
+ *  but this leaf re-renders only when its label actually changes ("3 minutes ago" → "4 minutes ago"),
+ *  so a room of hundreds of rows costs one string compare per row per tick, not a re-render. */
+export function RoomTime({ className, timestampMs }: { className?: string; timestampMs: number }) {
+  const { locale } = useI18n()
+  const label = useSyncExternalStore(subscribeClock, () => relativeTime(timestampMs, undefined, locale))
+
+  return <time className={className} dateTime={new Date(timestampMs).toISOString()}>{label}</time>
+}
+
 /** One transcript row matching regular chat: the human user's bubble sits right-aligned
  *  (identical to regular chat's `.composer-human-message` with no left avatar gutter), while
  *  bots sit left-aligned with their circular orb avatar, display name, `@handle`, and bare
@@ -185,9 +195,8 @@ const AVATAR_COLUMN = 'w-7 shrink-0'
 export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, timestampMs }: {
   actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; timestampMs?: number
 }) {
-  const { locale } = useI18n()
   const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs)
-    ? <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{relativeTime(timestampMs, undefined, locale)}</time>
+    ? <RoomTime className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" timestampMs={timestampMs} />
     : null
 
   if (isUser) {

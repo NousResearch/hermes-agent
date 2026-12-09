@@ -729,6 +729,17 @@ class TestSetChannel:
                 "stable",
                 "channels don't apply here; updates are owned by desktop-app",
             ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "tag": "",
+                },
+                "stable",
+                "channels don't apply here; updates are owned by desktop-app",
+            ),
         ],
         ids=[
             "list-payload-external",
@@ -740,6 +751,7 @@ class TestSetChannel:
             "list-source-bundled",
             "list-tag-channel-build",
             "unrecognized-tag-bundled",
+            "empty-tag-bundled",
         ],
     )
     def test_malformed_unhashable_stamp_fields_never_raise_type_error(

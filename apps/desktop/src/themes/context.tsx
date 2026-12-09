@@ -28,7 +28,6 @@ import {
   $backendProfileSkins,
   $backendThemes,
   $pendingSkinApply,
-  localDisplaySkinName,
   localDisplaySkinProfile
 } from './backend-sync'
 import { writeBootPalette } from './boot-palette'
@@ -147,11 +146,13 @@ const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDispl
 // Null is "no pick": normalizeSkin resolves it to the shell's default at paint
 // time, so it follows a live shell flip.
 // Precedence: saved Desktop appearance > non-default backend skin configured
-// for this profile > Electron boot-time local bridge fallback. Only the saved
-// pick is provider state; the fallbacks are read live, so a profile without a
+// for this profile. Electron's boot-time local skin enters that map for the boot
+// profile at import (backend-sync), so it paints before the gateway connects and
+// goes once the gateway reports that profile on the stock skin. Only the saved
+// pick is provider state; the fallback is read live, so a profile without a
 // pick follows its backend skin when that changes after a switch.
 const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()): null | string =>
-  backendSkins[profile] ?? (profile === BOOT_PROFILE_KEY ? localDisplaySkinName : null)
+  backendSkins[profile] ?? null
 
 const storedSkin = (profile: string): null | string => skinPref.stored(profile) ?? fallbackSkin(profile)
 

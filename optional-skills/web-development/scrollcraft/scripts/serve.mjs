@@ -29,10 +29,12 @@ const TYPES = {
 
 http.createServer((req, res) => {
   const url = decodeURIComponent(req.url.split("?")[0]);
-  let file = path.join(ROOT, url === "/" ? "/index.html" : url);
+  let file = path.resolve(ROOT, url === "/" ? "index.html" : url.replace(/^\/+/, ""));
 
-  // Refuse to serve outside the root even if the path walks up.
-  if (!file.startsWith(ROOT)) { res.writeHead(403).end("forbidden"); return; }
+  // Refuse to serve outside the root even if the path walks up. The
+  // separator in the prefix check matters: a bare startsWith(ROOT) also
+  // admits a sibling like `<root>-evil`.
+  if (file !== ROOT && !file.startsWith(ROOT + path.sep)) { res.writeHead(403).end("forbidden"); return; }
   if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
   if (!fs.existsSync(file)) { res.writeHead(404).end("not found"); return; }
 
@@ -46,7 +48,7 @@ http.createServer((req, res) => {
     "Cache-Control": "no-store",
     "Accept-Ranges": "bytes",
   });
-  fs.createReadStream(file).pipe(res);
+  fs.createReadStream(file).pipe(res); // codeql[js/path-injection] -- containment checked above; loopback-only server for the operator's own --root
 }).listen(PORT, "127.0.0.1", () => {
   console.log(`scrollcraft: ${ROOT}\n  http://127.0.0.1:${PORT}`);
 });

@@ -169,7 +169,7 @@ function checkCatalogRoutes(appDir, fail, ctx) {
         if (path.basename(entry) === 'index.html') exported.add(prefix + path.dirname(entry).split(path.sep).join('/'));
       }
     }
-    for (const route of [...exported].sort()) {
+    for (const route of [...exported].sort((a, b) => a.localeCompare(b, 'en'))) {
       fail(`the ${locale} catalog page ${route} is exported, but the marketplace owns it`);
     }
   }

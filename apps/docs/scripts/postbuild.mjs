@@ -30,7 +30,7 @@ function manifestRoutes(appDir) {
     throw new Error('The Next prerender manifest has no route map');
   }
   const notFound = new Set(manifest.notFoundRoutes ?? []);
-  const routes = Object.keys(manifest.routes).filter((route) => !internalRoutes.has(route) && !notFound.has(route)).sort();
+  const routes = Object.keys(manifest.routes).filter((route) => !internalRoutes.has(route) && !notFound.has(route)).sort((a, b) => a.localeCompare(b, 'en'));
   if (!routes.length) throw new Error('The export contains no prerendered pages');
   return routes;
 }

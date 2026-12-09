@@ -209,7 +209,7 @@ function derivedRoutes(outDir) {
     }
   };
   walk(outDir);
-  return routes.sort();
+  return routes.sort((a, b) => a.localeCompare(b, 'en'));
 }
 
 if (import.meta.main) {

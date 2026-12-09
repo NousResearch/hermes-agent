@@ -173,7 +173,7 @@ def _skip_file(path: Path) -> bool:
 def _git_z_paths(root: Path, *args: str) -> list[str] | None:
     """Paths from a NUL-delimited git listing, or None when git fails. Read as bytes: text mode
     applies universal newlines even to ``-z`` output, rewriting a CR inside a filename."""
-    proc = subprocess.run(
+    proc = subprocess.run(  # NOSONAR -- args are this module's own git flags plus the operator's --base rev; list-form argv, no shell
         ["git", "-C", str(root), *args],
         capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
     )

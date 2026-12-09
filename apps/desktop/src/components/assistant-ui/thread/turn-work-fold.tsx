@@ -88,7 +88,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
 
   // Late work is foldable even when nothing came before the answer (a text-only
   // answer followed by the turn's first call, in its own bubble or the answer's).
-  const lateWork = rows.some(isLateWork) || Object.keys(lateAfter).length > 0
+  const lateWork = rows.some((row, index) => isLateWork(row, index)) || Object.keys(lateAfter).length > 0
 
   if ((boundary < 0 && !lateWork) || !rows.some(row => row.tools > 0)) {
     return null

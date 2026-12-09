@@ -606,14 +606,11 @@ def _with_entry_pick(params, config):
     return {**params, 'provider': identity}
 
 
-def _apply_launch_overrides(params, config):
-    """Validate the explicit model/agent launch overrides and fold them into *config*."""
-    from urllib.parse import urlsplit
-    from hermes_cli.config import resolve_turn_limit
-    from hermes_constants import parse_reasoning_effort
-    params = _with_entry_pick(_without_auto_pick(params), config)
-    picks_profile_entry = 'provider' in params and _keeps_profile_route(params['provider'], config)
-    if 'provider' in params and not picks_profile_entry:
+def _drop_replaced_route_pins(params, config):
+    """Drop the profile's route pins a launch pick replaces, before the overrides fold in."""
+    from gateway.session_route_identity import resolved_route
+    from hermes_cli.runtime_provider_custom import _route_key
+    if 'provider' in params and not _keeps_profile_route(params['provider'], config):
         model = config.setdefault('model', {})
         # A provider pick is a route change: the profile's endpoint, wire protocol and
         # credential pointers belong to the provider being replaced, and pairing the new one
@@ -626,6 +623,22 @@ def _apply_launch_overrides(params, config):
         # The replaced provider's context window goes too: it was sized for the old model.
         for stale in ROUTE_BOUND_KEYS:
             model.pop(stale, None)
+    elif 'base_url' in params and _route_key(params['base_url']) != _route_key(
+            model_route(config.get('model'))[1] or resolved_route(config.get('model'), config)[1]):
+        # The same provider at another endpoint (a model alias with its own base_url): the profile's
+        # credential pins were declared for its own endpoint and are never sent to this one (#161848);
+        # its wire and context window were declared for that endpoint's model, so they go too.
+        for stale in ('api_mode', 'context_length', 'api_key', 'api', 'api_key_from', 'key_env', 'api_key_env'):
+            config.setdefault('model', {}).pop(stale, None)
+
+
+def _apply_launch_overrides(params, config):
+    """Validate the explicit model/agent launch overrides and fold them into *config*."""
+    from urllib.parse import urlsplit
+    from hermes_cli.config import resolve_turn_limit
+    from hermes_constants import parse_reasoning_effort
+    params = _with_entry_pick(_without_auto_pick(params), config)
+    _drop_replaced_route_pins(params, config)
     for key in ('provider', 'base_url'):
         if key in params:
             value = params[key]

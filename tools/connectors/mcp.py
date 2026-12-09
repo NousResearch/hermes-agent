@@ -20,10 +20,10 @@ from tools.connectors.mcp_ops import (
     commit_env_secrets,
     plugin_owner_of,
     probe_and_commit_plain_install,
+    reconcile_and_register_server,
     remove_plain_server,
     request_messaging_mcp_approval,
     set_plain_server_enabled,
-    sync_live_mcp_runtime,
     validate_env_writable,
 )
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
@@ -236,7 +236,8 @@ def adopt_late_connections(agent: Any) -> list[str]:
             from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
             config = _load_mcp_config().get(name)
-            if isinstance(config, dict) and sync_live_mcp_runtime():
+            if isinstance(config, dict):
+                reconcile_and_register_server(name, config)
                 adopted.append(name)
         except Exception:
             logger.debug("late MCP connection %s was not adopted", name, exc_info=True)
@@ -310,7 +311,7 @@ def _register_connected(runner: _Runner, target: Target, name: str, *, reconcile
         if not isinstance(config, dict):
             raise RuntimeError(f"no committed MCP configuration for '{name}'")
         if reconcile:
-            sync_live_mcp_runtime()
+            reconcile_and_register_server(name, config)
         else:
             register_mcp_servers({name: config})
         return _registered_tool_names(name), ""

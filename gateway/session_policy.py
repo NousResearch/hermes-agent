@@ -63,6 +63,26 @@ def profile_config(authority):
     return present_sections(_load_gateway_config(authority_persistence(authority).scope.profile_dir / 'config.yaml'))
 
 
+def _read_profile_config(authority):
+    """The owning profile's current ``config.yaml`` (present sections), or None if missing/unreadable."""
+    from gateway.run import _load_gateway_config
+    from gateway.session_persistence import authority_persistence
+    path = authority_persistence(authority).scope.profile_dir / 'config.yaml'
+    loaded = _load_gateway_config(path)
+    if loaded:
+        return present_sections(loaded)
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.config_effective import load_user_config_effective
+    try:
+        if not config_exists(path):
+            return None
+        load_user_config_effective(path, fail_closed=True, backup=False)
+    except Exception:
+        logger.debug("Profile config %s unreadable; falling back to frozen policy", path, exc_info=True)
+        return None
+    return {}
+
+
 def unpin_reasoning(config, profile):
     """``/reasoning reset``: the level is *profile*'s (its current config) again, re-read every turn by a
     following session and on each resume by any other; a create-time ``reasoning`` included."""
@@ -190,7 +210,7 @@ class LocalSessionPolicy:
         live = self.read_profile(authority)
         if self.config_secret_ref is not None and authority is not None and secrets:
             from gateway.session_policy_credentials import disable_dropped_secrets, recover_config_secrets
-            recovered = recover_config_secrets(authority, self, skip=self.followed_sections if live else None)
+            recovered = recover_config_secrets(authority, self, skip=self.followed_sections if live is not None else None)
             for path, value in recovered.items():
                 if path[0] is None:  # private terminal projection, not config
                     continue
@@ -202,7 +222,7 @@ class LocalSessionPolicy:
             disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
                                     getattr(recovered, 'reported_as', None))
         model = self.model
-        if live:
+        if live is not None:
             frozen, request = config.get('model') or {}, json.loads(self.request_json)
             pick = frozen.get('selection_profile')
             held = pick is not None and pick == list(profile_target(live)) and entry_serves(frozen, live)
@@ -275,7 +295,7 @@ class LocalSessionPolicy:
         # resolves a new model route from the owning profile.
         if self.source == 'bot_room' and not for_turn:
             return None
-        return profile_config(authority)
+        return _read_profile_config(authority)
 
     def current_toolsets(self, config):
         """The next turn's toolsets from its resolved *config*: a following session without an explicit
@@ -1379,7 +1399,8 @@ def policy_scope(policy, *, authority=None, home=None):
     live = policy.read_profile(authority, for_turn=True)
     if policy.config_secret_ref is not None:
         from gateway.session_policy_credentials import recover_config_secrets
-        for path, value in recover_config_secrets(authority, policy, skip=policy.followed_sections if live else None).items():
+        for path, value in recover_config_secrets(
+                authority, policy, skip=policy.followed_sections if live is not None else None).items():
             if path[0] is None:
                 terminal[path[1]] = value
     # A following session's turn reads its profile once; every resolution in the turn uses that read.

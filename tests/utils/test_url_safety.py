@@ -563,6 +563,63 @@ class TestNAT64WellKnownPrefixSSRF:
                 _resolved_http_connect_ips("example.com", 443, "https")
 
 
+# 169.254.169.254 (a9fe:a9fe) as each IPv6 form that delivers to an embedded IPv4 address.
+_EMBEDDED_METADATA_FORMS = [
+    pytest.param("64:ff9b::a9fe:a9fe", id="nat64-well-known"),
+    pytest.param("64:ff9b:1::a9fe:a9fe", id="nat64-local-use-96"),
+    pytest.param("64:ff9b:1:a9fe:a9:fe00::", id="nat64-local-use-48"),
+    pytest.param("64:ff9b:1:0:a9:fea9:fe00:0", id="nat64-local-use-64"),
+    pytest.param("2002:a9fe:a9fe::1", id="6to4"),
+    pytest.param("::a9fe:a9fe", id="ipv4-compatible"),
+    pytest.param("2001:0:4136:e378:8000:63bf:5601:5601", id="teredo-client"),
+]
+
+
+class TestEmbeddedIPv4MetadataFloor:
+    """The metadata floor holds with ``allow_private_urls`` on for every IPv6 form that carries
+    a metadata IPv4 address — as a URL literal, a DNS answer, and at connect time — while the
+    toggle keeps allowing ordinary addresses in the same forms."""
+
+    @pytest.fixture(autouse=True)
+    def _allow_private(self, monkeypatch):
+        monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
+        _reset_allow_private_cache()
+        yield
+        _reset_allow_private_cache()
+
+    @pytest.mark.parametrize("ip_str", _EMBEDDED_METADATA_FORMS)
+    def test_literal_form_is_blocked(self, ip_str):
+        url = f"http://[{ip_str}]/latest/meta-data/"
+        assert is_safe_url(url) is False
+        assert is_always_blocked_url(url) is True
+
+    @pytest.mark.parametrize("ip_str", _EMBEDDED_METADATA_FORMS)
+    def test_dns_answer_is_blocked_before_and_at_connect(self, ip_str):
+        with _resolves_to(ip_str):
+            assert is_safe_url("http://imds.example/") is False
+            with pytest.raises(SSRFConnectionBlocked, match="metadata"):
+                _resolved_http_connect_ips("imds.example", 80, "http")
+
+    @pytest.mark.parametrize("ip_str", [
+        "64:ff9b:1::a00:1",      # local-use NAT64 of 10.0.0.1
+        "2002:a00:1::1",         # 6to4 of 10.0.0.1
+        "2002:808:808::1",       # 6to4 of 8.8.8.8
+        "::a00:1",               # IPv4-compatible 10.0.0.1
+    ])
+    def test_toggle_still_allows_non_metadata_embeddings(self, ip_str):
+        assert is_safe_url(f"http://[{ip_str}]/") is True
+
+
+@pytest.mark.parametrize("ip_str", _EMBEDDED_METADATA_FORMS)
+def test_embedded_metadata_forms_blocked_without_the_toggle(ip_str, monkeypatch):
+    monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "false")
+    _reset_allow_private_cache()
+    try:
+        assert is_safe_url(f"http://[{ip_str}]/") is False
+    finally:
+        _reset_allow_private_cache()
+
+
 class _FakeResponse:
     """Minimal stand-in for an httpx response as seen inside a response hook."""
 

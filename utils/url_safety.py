@@ -116,6 +116,17 @@ _BLOCKED_IPV6_SPECIAL_USE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
 # unwraps it so the embedded address's verdict decides (private/CGNAT/metadata keep blocking).
 _NAT64_WELL_KNOWN_NETWORK = ipaddress.ip_network("64:ff9b::/96")
 
+# More IPv6 forms that deliver to an embedded IPv4: the RFC 8215 local-use NAT64 block, 6to4
+# (RFC 3056), IPv4-compatible (RFC 4291) and Teredo (RFC 4380). Only the metadata floor reads
+# them (``_floor_ipv4_readings``): ``ipaddress`` reports each block private or reserved on current
+# Python releases, so with ``allow_private_urls`` off they stay blocked whatever they carry.
+_NAT64_LOCAL_USE_NETWORK = ipaddress.ip_network("64:ff9b:1::/48")
+_IPV4_COMPATIBLE_NETWORK = ipaddress.ip_network("::/96")
+# RFC 6052 prefix lengths a network can carve from 64:ff9b:1::/48. The IPv4 follows the prefix and
+# skips bits 64-71 (the "u" octet): a /48 puts it in bits 48-63 and 72-87, a /96 in the last 32.
+# Which length a network uses is not visible in the address, so the floor checks every reading.
+_NAT64_LOCAL_USE_PREFIX_LENGTHS = (48, 56, 64, 96)
+
 # Address classes a ``security.fake_ip_ranges`` declaration can never excuse: a local proxy owns
 # none of them, and a declaration is trusted like ``allow_private_urls`` for whatever it names,
 # so an entry overlapping one of these (including 0.0.0.0/0 and ::/0) would make real internal
@@ -351,9 +362,37 @@ def _embedded_ipv4(ip: _IPAddress) -> _IPAddress:
     return ip
 
 
-def _is_always_blocked_ip(ip: _IPAddress) -> bool:
+def _rfc6052_ipv4(ip: ipaddress.IPv6Address, prefix_len: int) -> ipaddress.IPv4Address:
+    """The IPv4 address RFC 6052 embeds after a *prefix_len*-bit NAT64 prefix (32-64 or 96)."""
+    value = int(ip)
+    if prefix_len == 96:
+        return ipaddress.IPv4Address(value & 0xFFFFFFFF)
+    without_u_octet = (value >> 64) << 56 | (value & ((1 << 56) - 1))  # bits 64-71 dropped: 120 bits
+    return ipaddress.IPv4Address((without_u_octet >> (88 - prefix_len)) & 0xFFFFFFFF)
+
+
+def _floor_ipv4_readings(ip: _IPAddress) -> list[_IPAddress]:
+    """*ip* (unwrapped by ``_embedded_ipv4``) plus every IPv4 address it carries as a 6to4,
+    Teredo (client), IPv4-compatible or local-use NAT64 address, for the metadata floor."""
     ip = _embedded_ipv4(ip)
-    return ip in _ALWAYS_BLOCKED_IPS or any(ip in net for net in _ALWAYS_BLOCKED_NETWORKS)
+    readings = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.sixtofour is not None:
+            readings.append(ip.sixtofour)
+        if ip.teredo is not None:
+            readings.append(ip.teredo[1])
+        if ip in _IPV4_COMPATIBLE_NETWORK:
+            readings.append(_rfc6052_ipv4(ip, 96))
+        if ip in _NAT64_LOCAL_USE_NETWORK:
+            readings.extend(_rfc6052_ipv4(ip, n) for n in _NAT64_LOCAL_USE_PREFIX_LENGTHS)
+    return readings
+
+
+def _is_always_blocked_ip(ip: _IPAddress) -> bool:
+    return any(
+        addr in _ALWAYS_BLOCKED_IPS or any(addr in net for net in _ALWAYS_BLOCKED_NETWORKS)
+        for addr in _floor_ipv4_readings(ip)
+    )
 
 
 def _is_declared_fake_ip(ip: _IPAddress) -> bool:

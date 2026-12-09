@@ -72,7 +72,15 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 directly. Text-only models are told to work text-first (`page_info()`, `js()`,
 `fill_input()`); they can still hand a saved path to `vision_analyze`. On
 messaging platforms you can ask the agent to send you a screenshot — it arrives
-as a native photo attachment.
+as a native photo attachment. A screenshot taken without a path gets its own
+file in the profile's `cache/images/browser_exec/`, so delivery,
+`vision_analyze` and a Docker or SSH terminal can reach it too. When that
+terminal sees the file at another path, the result's
+`agent_visible_screenshot_path` names it. `browser_exec` manages that folder
+and `cache/.browser_exec_staging/`: later calls remove screenshots there past
+the newest 20 once no running call can still return them, so save files you
+want to keep elsewhere. If the cache can't be written, or either folder is a
+link, the screenshot is saved where it was before.
 
 **Parameters.** Besides `code`, the tool takes `timeout_s` (default 300, max
 1800) and `session`. Each `session` name gets its own driver process and its

@@ -167,8 +167,8 @@ def _managed_install() -> bool:
         return False
 
 
-def _secure_cache_dir(new_subpath: str, old_name: str) -> Path:
-    """Resolve a Hermes media-cache dir, creating it owner-only (0700).
+def _secure_cache_dir(new_subpath: str, old_name: str, child: str = "") -> Path:
+    """Resolve a Hermes media-cache dir (or its *child* folder), creating it owner-only (0700).
 
     A downloaded image or video is as sensitive as whatever the user pointed
     the agent at — a private attachment, an internal screenshot, a document
@@ -209,7 +209,7 @@ def _secure_cache_dir(new_subpath: str, old_name: str) -> Path:
     the mode to the leaf only, so an intermediate ``cache/`` keeps its default
     mode; it is shared with other subsystems and holds only directory names.
     """
-    cache_dir = get_hermes_dir(new_subpath, old_name)
+    cache_dir = get_hermes_dir(new_subpath, old_name) / child
     if _managed_install():
         # Managed mode: the NixOS-configured umask/setgid owns the mode, and
         # _secure_dir would no-op here anyway.

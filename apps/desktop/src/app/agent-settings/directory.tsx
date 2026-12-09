@@ -402,6 +402,8 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
           description={frame.agentsDescription}
           title={t.profiles.title}
         />
+        {/* An empty roster can still carry an unfinished delete: keep its recovery in view. */}
+        <UnfinishedDeletesNotice className="mt-6" />
         <RosterFailure error={failed.error} onRetry={retry} />
       </Panel>
     )

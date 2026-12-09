@@ -192,6 +192,24 @@ describe('ProfilesView', () => {
     }
   })
 
+  it('keeps the unfinished-delete notice on an empty profile list', async () => {
+    const message = "Deletion of profile 'worker' did not finish. Finish it with `hermes profile delete worker`."
+
+    // An isolated `-p worker serve` backend lists no profiles but still reports the tombstone.
+    vi.mocked(refreshProfiles).mockResolvedValue([])
+    $unfinishedProfileDeletes.set([{ message, name: 'worker', path: '/home/user/.hermes/profiles/worker' }])
+
+    try {
+      await renderProfilesView()
+
+      expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
+      expect(screen.getByText(`worker · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+      expect(screen.getByText(message)).toBeTruthy()
+    } finally {
+      $unfinishedProfileDeletes.set([])
+    }
+  })
+
   it('opens the shared create dialog with the SOUL.md field (parity with the rail)', async () => {
     vi.mocked(refreshProfiles).mockResolvedValue([])
 

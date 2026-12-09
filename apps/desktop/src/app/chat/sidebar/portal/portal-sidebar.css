@@ -1103,7 +1103,11 @@ button.portal-section-title:hover {
     [data-state='open'],
     :has(.portal-row-action[data-state='open'])
   ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
-  :is(.portal-session-meta > :not(.portal-session-source-badge), [data-slot='canonical-group-meta']) {
+  :is(
+    .portal-session-meta > :not(.portal-session-source-badge),
+    [data-slot='canonical-group-meta'],
+    [data-slot='group-chat-meta']
+  ) {
   opacity: 0;
 }
 
@@ -1118,7 +1122,7 @@ button.portal-section-title:hover {
     padding-inline-end: 2.5rem;
   }
 
-  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
+  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta'], [data-slot='group-chat-meta']) {
     opacity: 1;
   }
 }

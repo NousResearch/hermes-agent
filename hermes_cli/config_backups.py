@@ -103,7 +103,8 @@ def _prune_backups(backups: list[Path], reason: str, keep: int) -> None:
     if reason == "good" and backups[:keep]:
         max_kept = max(_file_size(p) for p in backups[:keep])
         threshold = max(_LARGE_BACKUP_MIN_BYTES, max_kept * 2)
-        spared = next((p for p in stale if _file_size(p) >= threshold), None)
+        qualifying = [p for p in stale if _file_size(p) >= threshold]
+        spared = max(qualifying, key=lambda p: (_file_size(p), p.name)) if qualifying else None
     for path in stale:
         if path != spared:
             path.unlink(missing_ok=True)
@@ -117,10 +118,10 @@ def backup_before_shrink(
     if not existing or _file_size(config_path) < _LARGE_BACKUP_MIN_BYTES:
         return None
     dropped = set(existing) - set(proposed)
-    if len(dropped) < 2:
+    if not dropped:
         return None
     drops_anchor = bool(dropped & _SHRINK_ANCHOR_KEYS)
-    drops_half = len(dropped) >= 3 and len(dropped) * 2 >= len(existing)
+    drops_half = len(dropped) * 2 >= len(existing)
     if not (drops_anchor or drops_half):
         return None
     return backup_config(config_path, "pre-shrink")

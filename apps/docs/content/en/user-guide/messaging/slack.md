@@ -145,6 +145,7 @@ This step is critical — it controls what messages the bot can see.
 | `message.channels` | **Yes** | Bot receives messages in **public** channels it's added to |
 | `message.groups` | **Recommended** | Bot receives messages in **private** channels it's invited to |
 | `app_mention` | **Yes** | Prevents Bolt SDK errors when bot is @mentioned |
+| `agent_session_stopped` | Optional | Makes Slack's native **Stop** button interrupt the running turn, like sending `!stop` in the thread. Without it Slack logs a warning on each status update and the button does nothing |
 
 4. Click **Save Changes** at the bottom of the page
 

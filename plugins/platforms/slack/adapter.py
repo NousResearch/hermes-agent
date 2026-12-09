@@ -322,6 +322,23 @@ def _session_title_method(client: Any):
     return client.assistant_threads_setTitle
 
 
+# ``agents.sessions.setStatus`` accepts exactly these lifecycle values; free text
+# ("is thinking...") and "" are rejected (invalid_status). Legacy
+# ``assistant.threads.setStatus`` took free text and "" to clear.
+_AGENT_SESSION_STATUSES = frozenset({"active", "processing", "suspended", "closed"})
+# A suspended mark (approval/clarify card waiting) must not outlive an abandoned
+# card forever; after this the typing refresh resumes ``processing``.
+_SUSPENDED_TTL_SECONDS = 15 * 60
+
+
+def _agent_session_status_value(status: str) -> str:
+    """Map an adapter status (legacy text, "" = clear, or a lifecycle value) onto
+    the documented ``agents.sessions.setStatus`` values."""
+    if status in _AGENT_SESSION_STATUSES:
+        return status
+    return "processing" if status else "active"
+
+
 def slack_deps_present() -> bool:
     """PASSIVE probe: are slack-bolt/slack-sdk importable right now?
     Registry ``check_fn`` (status displays, config loading) — must never install. The active
@@ -1105,6 +1122,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Active Assistant statuses by (team_id, channel_id, thread_ts) so cleanup
         # can't clear an overlapping Slack Connect workspace; evicted oldest-thread-first.
         self._active_status_threads: dict[tuple[str, str, str], dict[str, Any]] = {}
+        # Threads whose session is ``suspended`` (approval/clarify card waiting) -> monotonic time.
+        self._suspended_threads: dict[tuple[str, str, str], float] = {}
         # Native progress streams; each owns a lock so concurrent start/append/stop
         # can't create duplicates or append after finalization.
         self._native_task_card_streams: dict[tuple[str, str, str], _NativeTaskCardStream] = {}
@@ -1616,6 +1635,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             ("file_shared", self._handle_slack_file_shared), ("file_created", _noop),
             ("file_change", _noop), ("reaction_added", _reaction(False)),
             ("reaction_removed", _reaction(True)),
+            ("agent_session_stopped", self._handle_agent_session_stopped),
             ("assistant_thread_started", self._handle_assistant_thread_lifecycle_event),
             ("assistant_thread_context_changed", self._handle_assistant_thread_lifecycle_event)):
             self._app.event(event_type)(_listener_for(handler))
@@ -2712,6 +2732,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return  # Can only set status in a thread context
         team_id = self._metadata_team_id(metadata) or self._channel_team.get(chat_id, "")
         status_key = self._workspace_thread_key(team_id, chat_id, str(thread_ts))
+        if status_key and self._is_suspended(status_key):
+            return  # a card is waiting on the user: the typing refresh must not flip it back to processing
         _status_started: Optional[float] = None
         if status_key:
             # Keep the first start time across _keep_typing refreshes so long turns show elapsed
@@ -2740,12 +2762,77 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _set_thread_status(
         self, chat_id: str, team_id: str, thread_ts: str, status: str, fail_label: str) -> None:
-        """``assistant.threads.setStatus`` (empty ``status`` clears); failures are debug-logged."""
+        """Set the thread's working indicator.
+
+        Agent Sessions API (slack-sdk >= 3.44): ``status`` is mapped onto the documented lifecycle
+        values (text -> ``processing``, "" -> ``active``, ``suspended`` passes through) because
+        Slack rejects free text. Legacy ``assistant.threads.setStatus`` keeps free text / "" clear.
+        Failures are logged at warning: a silently dead indicator is how this went unnoticed.
+        """
+        client = self._get_client(chat_id, team_id=team_id)
+        use_sessions = _sdk_supports_agent_sessions() and getattr(
+            client, "agents_sessions_setStatus", None) is not None
+        method_name = "agents.sessions.setStatus" if use_sessions else "assistant.threads.setStatus"
         try:
-            _set_status = _session_status_method(self._get_client(chat_id, team_id=team_id))
-            await _set_status(channel_id=chat_id, thread_ts=thread_ts, status=status)
+            if use_sessions:
+                resp = await client.agents_sessions_setStatus(
+                    channel_id=chat_id, thread_ts=thread_ts,
+                    status=_agent_session_status_value(status))
+                self._warn_missing_stop_subscription(resp)
+            else:
+                await _session_status_method(client)(
+                    channel_id=chat_id, thread_ts=thread_ts, status=status)
         except Exception as e:
-            logger.debug("[Slack] assistant.threads.setStatus %s: %s", fail_label, e)
+            logger.warning("[Slack] %s %s: %s", method_name, fail_label, e)
+
+    def _warn_missing_stop_subscription(self, resp: Any) -> None:
+        """Slack flags an app without the ``agent_session_stopped`` subscription on every call; say so once."""
+        data = getattr(resp, "data", resp)
+        warnings = data.get("warnings") if isinstance(data, dict) else None
+        if (isinstance(warnings, (list, tuple))
+                and "missing_agent_session_stopped_event_subscription" in warnings
+                and not getattr(self, "_warned_missing_stop_sub", False)):
+            self._warned_missing_stop_sub = True
+            logger.warning(
+                "[Slack] app is not subscribed to agent_session_stopped: the Stop button "
+                "will not be interactive. Add the event to the app manifest.")
+
+    def _is_suspended(self, key: tuple[str, str, str]) -> bool:
+        since = self._suspended_threads.get(key)
+        if since is None:
+            return False
+        if time.monotonic() - since > _SUSPENDED_TTL_SECONDS:
+            self._suspended_threads.pop(key, None)
+            return False
+        return True
+
+    async def _mark_suspended(self, chat_id: str, metadata: Optional[dict[str, Any]]) -> None:
+        """An approval/clarify card is waiting: mark the session ``suspended`` (Agent Sessions API only)."""
+        if not self._app or not _sdk_supports_agent_sessions() or not metadata:
+            return
+        thread_ts = self._resolve_thread_ts(reply_to=metadata.get("message_id"), metadata=metadata)
+        if not thread_ts:
+            return
+        team_id = self._metadata_team_id(metadata) or self._channel_team.get(chat_id, "")
+        key = self._workspace_thread_key(team_id, chat_id, str(thread_ts))
+        if not key:
+            return
+        self._suspended_threads[key] = time.monotonic()
+        self._evict_oldest_by_ts(self._suspended_threads, self._ACTIVE_STATUS_THREADS_MAX, lambda k: k[2])
+        await self._set_thread_status(chat_id, team_id, str(thread_ts), "suspended", "suspend failed")
+
+    async def _resume_after_card(self, channel_id: str, team_id: str, thread_ts: str) -> None:
+        """The card was answered and the turn continues: back to ``processing``."""
+        if not channel_id or not thread_ts:
+            return
+        # Team ids can differ in shape between the send path and the action payload; match on channel+thread.
+        keys = [k for k in self._suspended_threads if k[1] == str(channel_id) and k[2] == str(thread_ts)]
+        if not keys:
+            return
+        for k in keys:
+            self._suspended_threads.pop(k, None)
+        await self._set_thread_status(
+            channel_id, team_id or keys[0][0], str(thread_ts), "processing", "resume failed")
 
     @staticmethod
     def _default_status_text(started: Optional[float]) -> str:
@@ -2795,6 +2882,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             thread_ts = requested_thread_ts
         if not thread_ts:
             return
+        self._suspended_threads.pop(self._workspace_thread_key(team_id, chat_id, str(thread_ts)), None)
         await self._set_thread_status(chat_id, team_id, thread_ts, "", "clear failed")
 
     def _dm_top_level_threads_as_sessions(self) -> bool:
@@ -3794,6 +3882,46 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         await self._set_assistant_suggested_prompts(
             metadata.get("channel_id", ""), team_id=metadata.get("team_id", ""),
             thread_ts=metadata.get("thread_ts", ""))
+
+    async def _handle_agent_session_stopped(self, event: dict, body: Optional[dict] = None) -> None:
+        """Stop button clicked on a ``processing`` agent session.
+
+        Routed as a synthetic ``/stop`` message from the clicking user so it takes the exact path
+        (and the same user/channel authorization) as typing ``!stop``; an unauthorized click is
+        dropped like an unauthorized message. Slack does not clear ``processing`` on its own, so the
+        session is moved to ``active`` here as well.
+        """
+        channel_id = _str_or_empty(event.get("channel") or event.get("channel_id"))
+        user_id = _str_or_empty(event.get("user") or event.get("user_id"))
+        thread_ts = _str_or_empty(event.get("thread_ts"))
+        team_id = _str_or_empty(self._event_team_id(event, body))
+        if not channel_id or not user_id:
+            logger.warning("[Slack] agent_session_stopped without channel/user: %s", sorted(event))
+            return
+        if self._bot_user_id and user_id == self._bot_user_id:
+            return
+        if team_id:
+            self._remember_channel_team(channel_id, team_id)
+        logger.info("[Slack] Stop requested by %s in %s thread=%s", user_id, channel_id, thread_ts or "-")
+        synthetic: dict = {
+            "type": "message",
+            "user": user_id,
+            "text": "/stop",
+            "channel": channel_id,
+            "channel_type": "im" if channel_id.startswith("D") else "channel",
+            "ts": _str_or_empty(event.get("event_ts")) or f"agent-session-stopped-{channel_id}-{thread_ts}-{user_id}",
+            "_hermes_force_process": True,
+        }
+        if thread_ts:
+            synthetic["thread_ts"] = thread_ts
+        if team_id:
+            synthetic["team"] = team_id
+        await self._handle_slack_message(synthetic)
+        if thread_ts:
+            key = self._workspace_thread_key(team_id, channel_id, thread_ts)
+            if key:
+                self._suspended_threads.pop(key, None)
+            await self._set_thread_status(channel_id, team_id, thread_ts, "active", "stop clear failed")
 
     async def _handle_app_context_changed(self, event: dict, body: Optional[dict] = None) -> None:
         """Cache the current Agent-view context without entering the agent loop."""
@@ -5091,6 +5219,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             key = self._workspace_message_marker(self._metadata_team_id(prompt.metadata), result.message_id)
             self._approval_request_ids[key] = prompt.request_id
             self._trim_oldest_dict_entries(self._approval_request_ids, self._APPROVAL_RESOLVED_MAX)
+        if result.success:
+            await self._mark_suspended(prompt.chat_id, prompt.metadata)
         return result
 
     async def send_slash_confirm(
@@ -5561,6 +5691,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             response_channel = str((result.raw_response or {}).get("channel") or chat_id)
             self._clarify_messages[clarify_id] = (response_channel, result.message_id, question_text)
             self._trim_oldest_dict_entries(self._clarify_messages, self._CLARIFY_MESSAGE_MAX)
+        if result.success:
+            await self._mark_suspended(chat_id, metadata)
         return result
 
     def _is_interactive_user_authorized(
@@ -5763,6 +5895,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         decision_text = t(self._APPROVAL_DECISION_KEYS[choice], user=user_name)
         if not count:
             decision_text = t("platform.shared.approval_expired")
+        await self._resume_after_card(channel_id, team_id, message.get("thread_ts") or "")
         await self._finalize_interactive_message(
             channel_id, msg_ts, self._section_text(message).replace(self._ea_deadline_line(), ""), decision_text,
             "Command approval request", "approval", team_id or None)
@@ -5841,6 +5974,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             resolved_text = f"choice {idx + 1}"  # model-facing fallback; stays English
             display_text = t("platform.slack.clarify.choice_n", n=str(idx + 1))
         if _clarify_mod.resolve_gateway_clarify(clarify_id, resolved_text):
+            await self._resume_after_card(channel_id, _team_id, message.get("thread_ts") or "")
             await self._update_clarify_message(
                 channel_id, msg_ts, original_text,
                 t("platform.slack.clarify.resolved", user=user_name, choice=display_text))

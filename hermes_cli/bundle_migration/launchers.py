@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 from hermes_cli.bundle_migration._paths import (
+    _argv_references_source,
     _is_bundle_path_text,
     _norm_path_key,
     _paths_overlap,
@@ -180,13 +181,24 @@ def _candidate_shim_paths(hermes_home: Path, platform: str) -> list[Path]:
     return paths
 
 
-def _process_cmdline(pid: int, platform: str) -> str:
+def _process_argv(pid: int, platform: str) -> list[str]:
+    """Return exact argv elements when the OS exposes them (Linux `/proc/<pid>/cmdline`)."""
     if platform == "linux":
         try:
             raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-            return " ".join(part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part)
+            return [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
         except OSError:
+            return []
+    return []
+
+
+def _process_cmdline(pid: int, platform: str) -> str:
+    if platform == "linux":
+        parts = _process_argv(pid, platform)
+        if not parts:
             return ""
+        # Quote arguments containing whitespace so callers preserve exact argv boundaries.
+        return " ".join(f'"{p}"' if any(ch.isspace() for ch in p) else p for p in parts)
     if platform == "darwin":
         try:
             proc = subprocess.run(
@@ -208,6 +220,15 @@ def _process_cmdline(pid: int, platform: str) -> str:
         return _read_process_cmdline(pid) or ""
     except (ImportError, OSError):
         return ""
+
+
+def _process_matches_source(pid: int, source_root: Path, hermes_home: Path, platform: str) -> bool:
+    if platform == "linux":
+        argv = _process_argv(pid, platform)
+        if argv:
+            return _argv_references_source(argv, source_root, hermes_home, platform=platform)
+    cmd = _process_cmdline(pid, platform)
+    return _text_references_source(cmd, source_root, hermes_home, platform=platform)
 
 
 def _source_root_from_active_gateways(hermes_home: Path, platform: str) -> tuple[Path | None, list[int]]:
@@ -281,12 +302,61 @@ def _is_bundled_mac_app(app_bundle: Path) -> bool:
     return False
 
 
+def _is_source_owned_mac_app(app_bundle: Path) -> bool:
+    """Require positive on-disk Hermes source-build ownership before deleting a macOS `.app`."""
+    if _is_bundled_mac_app(app_bundle):
+        return False
+    stamp_path = app_bundle / "Contents" / "Resources" / "install-stamp.json"
+    if stamp_path.is_file():
+        try:
+            import json
+
+            data = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict) and (
+                data.get("payload") in {"bootstrap", "source"} or data.get("updateMechanism") == "self"
+            ):
+                return True
+        except (OSError, ValueError):
+            return False
+    plist_path = app_bundle / "Contents" / "Info.plist"
+    if plist_path.is_file():
+        try:
+            import plistlib
+
+            with plist_path.open("rb") as fh:
+                info = plistlib.load(fh)
+            if isinstance(info, dict):
+                bundle_id = str(info.get("CFBundleIdentifier") or "").lower()
+                if bundle_id.startswith(("ai.hermes.", "com.nousresearch.hermes", "io.nousresearch.hermes")):
+                    return True
+        except (OSError, ValueError):
+            return False
+    return False
+
+
+def _is_source_owned_windows_gui(legacy_dir: Path) -> bool:
+    stamp_path = legacy_dir / "resources" / "install-stamp.json"
+    if stamp_path.is_file():
+        try:
+            import json
+
+            data = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict) and (
+                data.get("payload") in {"bootstrap", "source"} or data.get("updateMechanism") == "self"
+            ):
+                return True
+        except (OSError, ValueError):
+            return False
+    return False
+
+
 def find_source_gui_leftovers(
     source_root: Path,
     hermes_home: Path,
     *,
     running_app_path: Path | None = None,
     platform: str | None = None,
+    mac_applications_dirs: tuple[Path, ...] | None = None,
 ) -> list[Path]:
     """Source-built GUI artifacts safe to remove without touching the running bundle or userData."""
     plat = platform or sys.platform
@@ -296,18 +366,24 @@ def find_source_gui_leftovers(
         if record.is_file():
             leftovers.append(record)
     if plat == "darwin":
-        for app_path in (Path("/Applications/Hermes.app"), Path.home() / "Applications" / "Hermes.app"):
+        app_dirs = mac_applications_dirs or (Path("/Applications"), Path.home() / "Applications")
+        for app_dir in app_dirs:
+            app_path = app_dir / "Hermes.app"
             if not app_path.exists():
                 continue
             if running_key and _norm_path_key(app_path) == running_key:
                 continue
-            if _is_bundled_mac_app(app_path):
+            if not _is_source_owned_mac_app(app_path):
                 continue
             leftovers.append(app_path)
     elif plat == "win32":
         local_app = Path(os.environ.get("LOCALAPPDATA", "") or (Path.home() / "AppData" / "Local"))
         for legacy in (local_app / "Programs" / "Hermes", local_app / "hermes-desktop"):
-            if legacy.exists() and (not running_key or _norm_path_key(legacy) != running_key):
+            if (
+                legacy.exists()
+                and (not running_key or _norm_path_key(legacy) != running_key)
+                and _is_source_owned_windows_gui(legacy)
+            ):
                 leftovers.append(legacy)
     elif plat == "linux":
         xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
@@ -392,15 +468,13 @@ def find_running_source_gateway_pids(
     _, identify_pids = _source_root_from_active_gateways(hermes_home, plat)
     matched: set[int] = set()
     for pid in identify_pids:
-        cmd = _process_cmdline(pid, plat)
-        if _text_references_source(cmd, source_root, hermes_home, platform=plat):
+        if _process_matches_source(pid, source_root, hermes_home, plat):
             matched.add(pid)
     with suppress(ImportError, OSError):
         from hermes_cli.gateway import find_gateway_pids
 
         for pid in find_gateway_pids(all_profiles=True):
-            cmd = _process_cmdline(pid, plat)
-            if not _text_references_source(cmd, source_root, hermes_home, platform=plat):
+            if not _process_matches_source(pid, source_root, hermes_home, plat):
                 continue
             if plat == "linux":
                 proc_home = _linux_pid_hermes_home(pid)

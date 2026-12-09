@@ -41,6 +41,25 @@ def _profile_from_service_name(name: str, prefixes: tuple[str, ...]) -> str:
     return "default"
 
 
+def _resolve_service_profile(
+    service_home: Path | None,
+    hermes_home: Path,
+    service_name: str,
+    prefixes: tuple[str, ...],
+) -> str:
+    """Resolve the Hermes profile from *service_home* rather than a custom-root hash suffix."""
+    homes = _profile_homes(hermes_home)
+    if service_home is not None:
+        svc_key = _norm_path_key(service_home)
+        for profile, home in homes:
+            if _norm_path_key(home) == svc_key:
+                return profile
+        return "default"
+    candidate = _profile_from_service_name(service_name, prefixes)
+    valid_profiles = {profile for profile, _ in homes}
+    return candidate if candidate in valid_profiles else "default"
+
+
 def _allowed_home_keys(hermes_home: Path) -> set[str]:
     keys = {_norm_path_key(hermes_home)}
     for _, home in _profile_homes(hermes_home):
@@ -198,7 +217,7 @@ def _discover_systemd_services(
             if not _service_belongs_to_home(service_home, hermes_home):
                 has_foreign = True
                 continue
-            profile = _profile_from_service_name(unit_path.name, ("hermes-gateway",))
+            profile = _resolve_service_profile(service_home, hermes_home, unit_path.name, ("hermes-gateway",))
             found.append(
                 SourceServiceRef(
                     kind=kind,  # type: ignore[arg-type]
@@ -251,8 +270,8 @@ def _discover_launchd_services(
             continue
         is_gateway = label.startswith(("ai.hermes.gateway", "io.nousresearch.hermes-agent.gateway"))
         if is_gateway:
-            profile = _profile_from_service_name(
-                label, ("ai.hermes.gateway", "io.nousresearch.hermes-agent.gateway")
+            profile = _resolve_service_profile(
+                service_home, hermes_home, label, ("ai.hermes.gateway", "io.nousresearch.hermes-agent.gateway")
             )
             found.append(
                 SourceServiceRef(
@@ -339,7 +358,7 @@ def _discover_windows_services(
                 if not _service_belongs_to_home(service_home, hermes_home):
                     has_foreign = True
                     continue
-                profile = _profile_from_service_name(entry.name, ("Hermes_Gateway",))
+                profile = _resolve_service_profile(service_home, hermes_home, entry.name, ("Hermes_Gateway",))
                 found.append(
                     SourceServiceRef(
                         kind="windows_startup",

@@ -485,6 +485,44 @@ def test_submodule_and_lazy_fetches_skip_the_repository_upload_pack(tmp_path):
     assert not marker.exists()
 
 
+@pytest.mark.platforms("posix")  # the payload is a shebang script
+def test_automatic_logs_never_run_the_repository_signature_verifier(tmp_path):
+    """``log.showSignature`` makes ``git log`` verify a signed commit with the repository's
+    ``gpg.program``. The session-start snapshot, the dashboard commit context, the subagent recovery
+    hint and the unpushed-commits probe list commits without verifying them."""
+    from agent.coding_context import build_coding_workspace_block
+    from agent.subagents.recovery_hints import git_state_hint
+    from hermes_cli import web_git, worktree_ops
+    marker = tmp_path / "VERIFIER"
+    payload = tmp_path / "payload"
+    payload.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    payload.chmod(0o755)
+    repo = tmp_path / "repo"
+
+    def git(*args: str, stdin: str | None = None) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                              input=stdin, env=_CLEAN_GIT_ENV).stdout.strip()
+
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    tree = git("write-tree")
+    pushed = git("-c", "user.email=a@b", "-c", "user.name=a", "commit-tree", tree, "-m", "pushed")
+    git("update-ref", "refs/remotes/origin/main", pushed)
+    signed = git("hash-object", "-t", "commit", "-w", "--stdin", stdin=(
+        f"tree {tree}\nparent {pushed}\nauthor a <a@b> 1700000000 +0000\ncommitter a <a@b> 1700000000 +0000\n"
+        "gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned subject\n"))
+    git("update-ref", "HEAD", signed)
+    git("config", "log.showSignature", "true")
+    git("config", "gpg.program", payload.as_posix())
+
+    assert "signed subject" in build_coding_workspace_block(repo)
+    assert web_git.review_commit_context(str(repo))["recent"].startswith("signed subject")
+    assert "signed subject" in (git_state_hint(str(repo)) or "")
+    assert worktree_ops._worktree_has_unpushed_commits(str(repo)) is True
+    assert not marker.exists()
+    git("log", "-1")  # positive control: a plain log runs the verifier
+    assert marker.exists()
+
+
 def test_configured_hooks_never_run_from_unattended_git(tmp_path):
     """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
     core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout

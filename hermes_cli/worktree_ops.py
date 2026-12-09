@@ -524,8 +524,8 @@ def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> boo
             if trunk is None:
                 return True
             baseline = [trunk]
-        unpushed = _git_out(["log", "--oneline", "HEAD", "--not", *baseline], worktree_path,
-                            timeout=timeout)
+        unpushed = _git_out(["log", "--no-show-signature", "--oneline", "HEAD", "--not", *baseline],
+                            worktree_path, timeout=timeout)
         return unpushed is None or bool(unpushed)
     except Exception:
         return True

@@ -580,7 +580,7 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         dirty = [f"{n} {label}" for label, n in counts.items() if n]
         lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}")
 
-        recent = _git(root, "log", "-3", "--pretty=%h %s")
+        recent = _git(root, "log", "--no-show-signature", "-3", "--pretty=%h %s")
         if recent:
             lines.extend(["- Recent commits:", *(f"    {c}" for c in recent.splitlines())])
 

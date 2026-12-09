@@ -55,6 +55,9 @@ NO_DRIVER_DIFF_FLAGS = ("--no-ext-diff", "--no-textconv")
 # Only these subcommands accept ``NO_DRIVER_DIFF_FLAGS`` — ``status`` and friends reject them
 # (``unknown option``), so the helper gates on this set rather than blanket-prepending.
 _DIFF_RENDERING_SUBCOMMANDS = frozenset({"diff", "show", "log", "blame"})
+# ``log.showSignature`` makes log/show verify each signed commit with the repository-chosen
+# ``gpg.program`` / ``gpg.<format>.program``, whatever the pretty format asks for.
+_SIGNATURE_SHOWING_SUBCOMMANDS = frozenset({"show", "log"})
 
 # Options that consume the FOLLOWING token, so that value is never mistaken for the subcommand
 # (``-C diff`` is a path; ``-c diff=x`` is a config pair).
@@ -70,7 +73,8 @@ def run(cmd, **kwargs) -> NoReturn:
 
 def harden_git_argv(args: Sequence[str]) -> list[str]:
     """Copy of subcommand-first git *args* (no leading ``"git"``) with :data:`NO_DRIVER_DIFF_FLAGS`
-    inserted right after a diff-rendering subcommand; other subcommands are returned unchanged.
+    inserted right after a diff-rendering subcommand (plus ``--no-show-signature`` after log/show);
+    other subcommands are returned unchanged.
 
     Pair with :func:`noninteractive_git_env`: the env layer disables fsmonitor/hooks/pager/editor/
     credential sinks, this closes the one class (attacker-named attribute drivers) env cannot reach.
@@ -86,7 +90,8 @@ def harden_git_argv(args: Sequence[str]) -> list[str]:
             i += 1
             continue
         if tok in _DIFF_RENDERING_SUBCOMMANDS:
-            return out[: i + 1] + list(NO_DRIVER_DIFF_FLAGS) + out[i + 1 :]
+            no_signature = ["--no-show-signature"] if tok in _SIGNATURE_SHOWING_SUBCOMMANDS else []
+            return out[: i + 1] + list(NO_DRIVER_DIFF_FLAGS) + no_signature + out[i + 1 :]
         return out  # first non-option token is a non-diff subcommand
     return out
 

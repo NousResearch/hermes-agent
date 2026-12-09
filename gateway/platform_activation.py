@@ -27,7 +27,6 @@ import logging
 import os
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
-from agent import secret_scope
 from hermes_cli.profile_env import load_env_file
 
 logger = logging.getLogger(__name__)
@@ -48,7 +47,8 @@ def _yaml_block_names(yaml_cfg: Any) -> set[str]:
 def _env_names(home: Optional[Path]) -> set[str]:
     names = {k for k, v in os.environ.items() if str(v).strip()}
     try:
-        scope = secret_scope.current_secret_scope()
+        from agent.secret_scope import current_secret_scope  # health: allow PLC0415 -- importing agent preloads jiter; this module imports without it
+        scope = current_secret_scope()
         if scope is not None:
             names.update(k for k, v in scope.items() if str(v).strip())
         if home is not None:

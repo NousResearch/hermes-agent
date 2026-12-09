@@ -1,8 +1,8 @@
 """Facts about a profile's environment that the env loader and the secret scope both need.
 
-Which variable names are process-global rather than profile secrets, which home is this
-process's own, and what a ``.env`` file holds (read through one byte-keyed cache). It imports
-neither ``hermes_cli.env_loader`` nor ``agent.secret_scope``: both import it.
+It imports neither ``hermes_cli.env_loader`` nor ``agent.secret_scope``: both import it. It lives
+under ``hermes_cli`` because importing anything under ``agent`` runs ``agent/__init__``, which
+preloads jiter, and the env loader imports without the ``agent`` package.
 """
 
 from __future__ import annotations
@@ -63,7 +63,9 @@ _GLOBAL_ENV_PREFIXES = (
 
 def is_global_env(name: str) -> bool:
     """True for genuinely process-global (non-profile-secret) env vars."""
-    return name in _GLOBAL_ENV_EXACT or name.startswith(_GLOBAL_ENV_PREFIXES) or hermes_constants.is_launch_only_env_key(name)  # case-folded: Windows env names (#135200)
+    # is_launch_only_env_key case-folds: Windows env names (#135200).
+    return (name in _GLOBAL_ENV_EXACT or name.startswith(_GLOBAL_ENV_PREFIXES)
+            or hermes_constants.is_launch_only_env_key(name))
 
 
 def is_process_home(hermes_home: Path) -> bool:
@@ -75,7 +77,8 @@ def is_process_home(hermes_home: Path) -> bool:
     event loop for every admitted turn, and Windows watchdog dumps caught that resolve stalling it
     (#145022). A moved home goes through ``reset_hermes_home_key_cache()``."""
     try:
-        return hermes_constants.hermes_home_key(hermes_home) == hermes_constants.hermes_home_key(hermes_constants.get_routing_process_hermes_home())
+        own = hermes_constants.get_routing_process_hermes_home()
+        return hermes_constants.hermes_home_key(hermes_home) == hermes_constants.hermes_home_key(own)
     except OSError:
         return False
 
@@ -125,12 +128,6 @@ def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
             _ENV_FILE_CACHE.pop(str(env_path), None)
 
 
-def _decode_env_bytes(raw: bytes) -> str:
-    """BOM stripped; invalid UTF-8 falls back to latin-1 exactly as
-    ``env_loader._load_dotenv_with_fallback`` installs it into ``os.environ``."""
-    return _dotenv_parser.decode_dotenv_bytes(raw)
-
-
 def _parse_env_text(text: str) -> dict[str, str]:
     """Tokenize already-read ``.env`` text with the loader's own tokenizer. See :func:`load_env_file`."""
     return {name: value for name, value in _dotenv_parser.parse_dotenv_text(text) if value is not None}
@@ -172,7 +169,7 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
         if cached is not None and cached[0] == raw:
             _ENV_FILE_CACHE.move_to_end(key)
             return dict(cached[1])
-    secrets = _parse_env_text(_decode_env_bytes(raw))
+    secrets = _parse_env_text(_dotenv_parser.decode_dotenv_bytes(raw))
     with _ENV_FILE_CACHE_LOCK:
         _ENV_FILE_CACHE[key] = (raw, dict(secrets))
         _ENV_FILE_CACHE.move_to_end(key)

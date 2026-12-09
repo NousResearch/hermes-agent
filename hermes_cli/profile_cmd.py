@@ -33,7 +33,6 @@ def _is_active(p, active: str) -> bool:
 
 def _env_file_has_key(env_path: Path, key: str) -> bool:
     """True when *key* is assigned in *env_path* (unreadable/mis-encoded file → False, never aborts)."""
-
     return key in load_env_file(env_path)
 
 

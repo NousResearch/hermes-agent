@@ -152,7 +152,6 @@ def load_managed_env() -> dict[str, str]:
 
 
 def _parse_managed_env(path: Path) -> dict[str, str]:
-
     path.read_text(encoding="utf-8-sig")  # load_env_file swallows decode errors; an admin file must fail LOUD
     return load_env_file(path)
 

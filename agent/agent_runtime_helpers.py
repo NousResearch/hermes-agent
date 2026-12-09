@@ -1032,7 +1032,7 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
         # (for example, rt1.0.*) through the plain reasoning fields. They are transport
         # state, not readable thoughts. Keep the original message fields untouched for
         # provider replay; only exclude these values from the user-facing display.
-        if text and re.match(r"^\\s*rt1\\.0\\.", text):
+        if text and re.match(r"^\s*rt1\.0\.", text):
             return
         if text and text not in parts:
             parts.append(text)

@@ -1,0 +1,723 @@
+"""Scoped bundle-safe cleanup for migrating an existing source install to a bundled Desktop app.
+
+Never calls ``hermes_cli.uninstall._perform_uninstall`` wholesale:
+- preserves all user data under ``HERMES_HOME`` and Electron ``userData``;
+- preserves ``~/.local/bin`` on shell ``PATH`` so bundled CLI symlinks keep working;
+- never touches the running bundled app or bundled ``agent-payload`` symlinks;
+- refuses to delete dirty, unpushed, forked, or custom-path checkouts;
+- respects active gateway turns unless ``force_stop=True``.
+"""
+
+from __future__ import annotations
+
+from contextlib import suppress
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from typing import Callable
+
+from hermes_cli.source_migration.inspect import (
+    _norm_path_key,
+    _profile_homes,
+    inspect_source_install,
+    is_valid_source_checkout,
+)
+from hermes_cli.source_migration.models import MigrationResult, SourceInstallInspection, SourceServiceRef
+
+_SUBPROCESS_TIMEOUT_S = 30.0
+_STOP_GRACE_S = 8.0
+_STOP_FORCE_S = 4.0
+
+
+def _remove_path_safe(path: Path) -> bool:
+    """Remove a file, symlink, or directory tree (handling Windows read-only git objects)."""
+    if not (path.exists() or path.is_symlink()):
+        return False
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+        return True
+    from hermes_cli.uninstall import _rmtree
+
+    _rmtree(path)
+    return True
+
+
+def _stop_and_remove_service(svc: SourceServiceRef, *, platform: str, warnings: list[str]) -> bool:
+    """Stop and remove one source-owned service definition."""
+    if svc.kind in {"systemd_user", "systemd_system"} and platform == "linux":
+        return _remove_systemd_service(svc, warnings)
+    if svc.kind in {"launchd_gateway", "launchd_dashboard"} and platform == "darwin":
+        return _remove_launchd_service(svc, warnings)
+    if svc.kind in {"windows_task", "windows_startup"} and platform == "win32":
+        return _remove_windows_service(svc, warnings)
+    return False
+
+
+def _remove_systemd_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
+    is_system = svc.kind == "systemd_system"
+    if is_system and os.geteuid() != 0:  # windows-footgun: ok — Linux-only systemd path
+        warnings.append(f"System gateway unit {svc.path} requires root privileges to remove.")
+        return False
+    from hermes_cli.gateway import _systemctl_cmd
+
+    cmd = _systemctl_cmd(is_system)
+    for verb in ("stop", "disable"):
+        try:
+            subprocess.run(
+                [*cmd, verb, svc.identifier],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=_SUBPROCESS_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"systemctl {verb} {svc.identifier} failed: {exc}")
+    if svc.path:
+        try:
+            Path(svc.path).unlink(missing_ok=True)
+        except OSError as exc:
+            warnings.append(f"Could not remove systemd unit {svc.path}: {exc}")
+            return False
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [*cmd, "daemon-reload"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=_SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+    return True
+
+
+def _remove_launchd_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
+    uid = os.getuid()  # windows-footgun: ok — macOS-only launchd path
+    for domain in (f"gui/{uid}", f"user/{uid}"):
+        try:
+            subprocess.run(
+                ["launchctl", "bootout", f"{domain}/{svc.identifier}"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=_SUBPROCESS_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"launchctl bootout {domain}/{svc.identifier} failed: {exc}")
+    if svc.path:
+        try:
+            subprocess.run(
+                ["launchctl", "unload", svc.path],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=_SUBPROCESS_TIMEOUT_S,
+                check=False,
+            )
+            Path(svc.path).unlink(missing_ok=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"Could not remove LaunchAgent {svc.path}: {exc}")
+            return False
+    return True
+
+
+def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
+    if svc.kind == "windows_task":
+        try:
+            subprocess.run(
+                ["schtasks.exe", "/End", "/TN", svc.identifier],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=_SUBPROCESS_TIMEOUT_S,
+                check=False,
+            )
+            subprocess.run(
+                ["schtasks.exe", "/Delete", "/TN", svc.identifier, "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=_SUBPROCESS_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"Could not remove Scheduled Task {svc.identifier}: {exc}")
+    if svc.path:
+        script = Path(svc.path)
+        for suffix in (".vbs", ".cmd"):
+            sibling = script.with_suffix(suffix)
+            try:
+                sibling.unlink(missing_ok=True)
+            except OSError as exc:
+                warnings.append(f"Could not remove Windows launcher {sibling}: {exc}")
+    return True
+
+
+def _stop_source_gateway_pids(
+    pids: tuple[int, ...],
+    hermes_home: Path,
+    warnings: list[str],
+) -> list[int]:
+    """Stop running source-owned gateway processes cleanly (planned-stop marker + SIGTERM + bounded kill)."""
+    if not pids:
+        return []
+    from gateway.status import (
+        _PLANNED_STOP_MARKER_FILENAME,
+        _pid_exists,
+        _utc_now_iso,
+        _write_marker,
+        get_process_start_time,
+        terminate_pid,
+    )
+
+    stopped: list[int] = []
+    targets: list[tuple[int, float | None]] = []
+    for pid in pids:
+        if not _pid_exists(pid):
+            continue
+        start_time = get_process_start_time(pid)
+        targets.append((pid, start_time))
+        for _, home in _profile_homes(hermes_home):
+            if (home / "gateway.lock").exists() or (home / "gateway.pid").exists():
+                with suppress(OSError):
+                    _write_marker(
+                        home / _PLANNED_STOP_MARKER_FILENAME,
+                        {
+                            "target_pid": pid,
+                            "target_start_time": start_time,
+                            "stopper_pid": os.getpid(),
+                            "written_at": _utc_now_iso(),
+                        },
+                    )
+        if os.name != "nt":
+            try:
+                terminate_pid(pid, expected_start_time=start_time)
+            except ProcessLookupError:
+                stopped.append(pid)
+            except (PermissionError, OSError) as exc:
+                warnings.append(f"Could not terminate gateway PID {pid}: {exc}")
+
+    grace_end = time.monotonic() + _STOP_GRACE_S
+    while time.monotonic() < grace_end:
+        if all(not _pid_exists(pid) for pid, _ in targets):
+            break
+        time.sleep(0.1)
+
+    for pid, start_time in targets:
+        if not _pid_exists(pid):
+            if pid not in stopped:
+                stopped.append(pid)
+            continue
+        try:
+            terminate_pid(pid, force=True, expected_start_time=start_time)
+        except ProcessLookupError:
+            stopped.append(pid)
+            continue
+        except (PermissionError, OSError) as exc:
+            warnings.append(f"Could not force-stop gateway PID {pid}: {exc}")
+            continue
+        force_end = time.monotonic() + _STOP_FORCE_S
+        while time.monotonic() < force_end and _pid_exists(pid):
+            time.sleep(0.1)
+        if not _pid_exists(pid):
+            stopped.append(pid)
+        else:
+            warnings.append(f"Source gateway PID {pid} did not exit after force stop.")
+    return sorted(set(stopped))
+
+
+def _remove_source_shims(shim_paths: tuple[str, ...], *, platform: str, warnings: list[str]) -> list[str]:
+    removed: list[str] = []
+    for raw in shim_paths:
+        shim = Path(raw)
+        if not (shim.exists() or shim.is_symlink()):
+            continue
+        try:
+            shim.unlink()
+            removed.append(str(shim))
+        except OSError as exc:
+            if platform == "win32" and shim.suffix.lower() == ".exe":
+                aside = shim.with_name(f"{shim.name}.migrated.{os.getpid()}")
+                try:
+                    os.replace(shim, aside)
+                    removed.append(str(shim))
+                    continue
+                except OSError as rename_exc:
+                    warnings.append(f"Could not remove or rename {shim}: {rename_exc}")
+                    continue
+            warnings.append(f"Could not remove CLI shim {shim}: {exc}")
+    if platform == "win32" and removed:
+        parent = Path(removed[0]).parent
+        if parent.name.lower() == "bin":
+            with suppress(OSError):
+                parent.rmdir()
+    return removed
+
+
+def _strip_source_only_shell_path_lines(source_root: Path, hermes_home: Path, warnings: list[str]) -> list[str]:
+    """Remove shell rc lines that explicitly add *source_root* or legacy ``<home>/node`` to PATH.
+
+    NEVER removes ``~/.local/bin`` PATH entries required by the bundled app's CLI links.
+    """
+    from hermes_cli.uninstall import find_shell_configs
+    from utils import atomic_write_text
+
+    markers = {
+        str(source_root).rstrip("/"),
+        str(source_root.resolve()).rstrip("/"),
+        str((hermes_home / "node").resolve()).rstrip("/"),
+        "hermes-agent",
+    }
+    home_str = str(Path.home().resolve()).rstrip("/")
+    tilde_markers = {
+        m.replace(home_str, "~", 1) for m in markers if m.startswith(home_str + "/")
+    } | {m.replace(home_str, "$HOME", 1) for m in markers if m.startswith(home_str + "/")}
+    all_markers = {m.lower() for m in (*markers, *tilde_markers) if m}
+
+    updated: list[str] = []
+    configs = [*find_shell_configs()]
+    fish_cfg = Path.home() / ".config" / "fish" / "config.fish"
+    if fish_cfg.is_file():
+        configs.append(fish_cfg)
+
+    for cfg_path in configs:
+        try:
+            original = cfg_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            warnings.append(f"Could not read shell config {cfg_path}: {exc}")
+            continue
+        new_lines: list[str] = []
+        changed = False
+        for line in original.splitlines():
+            lowered = line.lower()
+            is_path_line = "path=" in lowered or "fish_add_path" in lowered
+            keeps_local_bin = ".local/bin" in lowered
+            mentions_source = any(marker in lowered for marker in all_markers)
+            if is_path_line and mentions_source and not keeps_local_bin:
+                changed = True
+                continue
+            new_lines.append(line)
+        if not changed:
+            continue
+        new_content = "\n".join(new_lines) + ("\n" if original.endswith("\n") else "")
+        try:
+            atomic_write_text(cfg_path, new_content, preserve_mode=True)
+            updated.append(str(cfg_path))
+        except OSError as exc:
+            warnings.append(f"Could not update shell config {cfg_path}: {exc}")
+    return updated
+
+
+def _clean_windows_source_env(
+    hermes_home: Path,
+    *,
+    removed_managed_bin: bool,
+    removed_portable_git: bool,
+) -> list[str]:
+    from hermes_cli.uninstall import _edit_user_environment, remove_path_from_windows_registry
+
+    expanded = Path(os.path.expandvars(str(hermes_home)))
+    cleaned = remove_path_from_windows_registry(expanded, include_managed_bin=removed_managed_bin)
+    if removed_portable_git:
+        def _drop_git_bash(winreg, key, removed):
+            try:
+                winreg.QueryValueEx(key, "HERMES_GIT_BASH_PATH")
+                winreg.DeleteValue(key, "HERMES_GIT_BASH_PATH")
+                removed.append("HERMES_GIT_BASH_PATH")
+            except OSError:
+                return
+
+        cleaned.extend(_edit_user_environment(_drop_git_bash, warn_label="Could not clear HERMES_GIT_BASH_PATH"))
+    return cleaned
+
+
+def _prune_stale_update_installs(
+    hermes_home: Path,
+    keys_to_prune: tuple[str, ...],
+    warnings: list[str],
+) -> list[str]:
+    if not keys_to_prune:
+        return []
+    from hermes_cli.config import atomic_config_replace
+    from hermes_cli.config_backend import CONFIG_FILENAME, get_config_backend
+
+    backend = get_config_backend()
+    if not backend.exists(hermes_home):
+        return []
+    cfg_path = hermes_home / CONFIG_FILENAME
+    try:
+        cfg = backend.read_user_doc(hermes_home)
+    except (OSError, ValueError) as exc:
+        warnings.append(f"Could not read {cfg_path} to prune update.installs: {exc}")
+        return []
+    if not isinstance(cfg, dict):
+        return []
+    update_cfg = cfg.get("update")
+    if not isinstance(update_cfg, dict):
+        return []
+    installs = update_cfg.get("installs")
+    if not isinstance(installs, dict):
+        return []
+    pruned: list[str] = []
+    for sha16 in keys_to_prune:
+        if sha16 in installs:
+            installs.pop(sha16, None)
+            pruned.append(f"update.installs.{sha16}")
+    if not pruned:
+        return []
+    if not installs:
+        update_cfg.pop("installs", None)
+    if not update_cfg:
+        cfg.pop("update", None)
+    try:
+        atomic_config_replace(cfg_path, cfg)
+    except (OSError, ValueError) as exc:
+        warnings.append(f"Could not save pruned {cfg_path}: {exc}")
+        return []
+    return pruned
+
+
+def _remove_source_runtime_trees(
+    source_root: Path,
+    hermes_home: Path,
+    *,
+    platform: str,
+    warnings: list[str],
+) -> list[str]:
+    """Delete source-only runtime trees (PortableGit, legacy Node, source PM install state)."""
+    removed: list[str] = []
+    if platform == "win32":
+        for sub in ("git", "node"):
+            target = hermes_home / sub
+            if target.exists():
+                try:
+                    _remove_path_safe(target)
+                    removed.append(str(target))
+                except OSError as exc:
+                    warnings.append(f"Could not remove {target}: {exc}")
+    else:
+        from hermes_cli.uninstall import remove_legacy_runtime_trees, remove_node_symlinks
+
+        for path in remove_node_symlinks(hermes_home):
+            removed.append(str(path))
+        for path in remove_legacy_runtime_trees(hermes_home):
+            removed.append(str(path))
+
+    try:
+        from pm.environments import install_key
+
+        state_dir = hermes_home / "installs" / install_key(source_root)
+        if state_dir.is_dir():
+            _remove_path_safe(state_dir)
+            removed.append(str(state_dir))
+    except (ImportError, OSError, ValueError) as exc:
+        warnings.append(f"Could not remove source PM state dir: {exc}")
+    return removed
+
+
+def _default_reregister_service(profile: str, *, system: bool, hermes_home: Path) -> bool:
+    """Re-register a gateway service using the currently running bundled runtime."""
+    cmd = [sys.executable, "-P", "-m", "hermes_cli.main"]
+    if profile and profile != "default":
+        cmd.extend(["--profile", profile])
+    cmd.extend(["gateway", "install", "--no-start-now", "--force-unit-path"])
+    if system:
+        cmd.append("--system")
+    env = dict(os.environ, HERMES_HOME=str(hermes_home))
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=_SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _remove_source_services(
+    services: tuple[SourceServiceRef, ...],
+    *,
+    platform: str,
+    remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None,
+    warnings: list[str],
+) -> tuple[list[str], list[tuple[str, bool]]]:
+    removed_services: list[str] = []
+    services_to_reregister: list[tuple[str, bool]] = []
+    gateway_kinds = {"systemd_user", "systemd_system", "launchd_gateway", "windows_task", "windows_startup"}
+    for svc in services:
+        removed_ok = (
+            remove_service_fn(svc, platform, warnings)
+            if remove_service_fn is not None
+            else _stop_and_remove_service(svc, platform=platform, warnings=warnings)
+        )
+        if not removed_ok:
+            continue
+        removed_services.append(f"{svc.kind}:{svc.identifier}")
+        if svc.kind in gateway_kinds:
+            entry = (svc.profile, svc.kind == "systemd_system")
+            if entry not in services_to_reregister:
+                services_to_reregister.append(entry)
+    return removed_services, services_to_reregister
+
+
+def _remove_gui_leftovers(
+    gui_leftovers: tuple[str, ...],
+    *,
+    running_app_path: Path | None,
+    warnings: list[str],
+) -> list[str]:
+    removed_gui: list[str] = []
+    running_key = _norm_path_key(running_app_path) if running_app_path is not None else None
+    for raw_gui in gui_leftovers:
+        gui_path = Path(raw_gui)
+        if running_key is not None and _norm_path_key(gui_path) == running_key:
+            continue
+        try:
+            if _remove_path_safe(gui_path):
+                removed_gui.append(str(gui_path))
+        except OSError as exc:
+            warnings.append(f"Could not remove source GUI artifact {gui_path}: {exc}")
+    return removed_gui
+
+
+def _reregister_bundled_services(
+    services_to_reregister: list[tuple[str, bool]],
+    *,
+    home: Path,
+    re_register_service: bool,
+    reregister_service_fn: Callable[[str, bool, Path], bool] | None,
+    warnings: list[str],
+) -> list[str]:
+    if not re_register_service or not services_to_reregister:
+        return []
+    rereg = reregister_service_fn or (
+        lambda prof, is_sys, h: _default_reregister_service(prof, system=is_sys, hermes_home=h)
+    )
+    reregistered: list[str] = []
+    for profile, is_system in services_to_reregister:
+        if rereg(profile, is_system, home):
+            reregistered.append(f"{profile}{':system' if is_system else ''}")
+        else:
+            warnings.append(f"Could not re-register bundled gateway service for profile '{profile}'.")
+    return reregistered
+
+
+def _cleanup_dangling_shims_only(
+    inspection: SourceInstallInspection,
+    *,
+    home: Path,
+    platform: str,
+    warnings: list[str],
+) -> MigrationResult:
+    if not inspection.dangling_shims:
+        return MigrationResult(
+            ok=True,
+            status="nothing_to_migrate",
+            source_root=None,
+            deleted_checkout=False,
+            warnings=tuple(warnings),
+        )
+    removed_shims = _remove_source_shims(inspection.dangling_shims, platform=platform, warnings=warnings)
+    cleaned_path = (
+        _clean_windows_source_env(home, removed_managed_bin=True, removed_portable_git=False)
+        if platform == "win32" and removed_shims
+        else []
+    )
+    return MigrationResult(
+        ok=True,
+        status="cleaned_dangling_shims",
+        source_root=None,
+        deleted_checkout=False,
+        removed_shims=tuple(removed_shims),
+        cleaned_path_entries=tuple(cleaned_path),
+        warnings=tuple(warnings),
+    )
+
+
+def migrate_from_source(
+    *,
+    source_root: Path | None = None,
+    hermes_home: Path | None = None,
+    delete_checkout: bool = True,
+    force_stop: bool = False,
+    re_register_service: bool = True,
+    running_bundle_root: Path | None = None,
+    running_app_path: Path | None = None,
+    bundle_version: str | None = None,
+    bundle_commit: str | None = None,
+    bundle_commit_date: int | None = None,
+    platform: str | None = None,
+    git_cmd: str | None = None,
+    stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None = None,
+    remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None = None,
+    reregister_service_fn: Callable[[str, bool, Path], bool] | None = None,
+) -> MigrationResult:
+    """Execute a scoped, bundle-safe migration off a source install (keeping all user data)."""
+    plat = platform or sys.platform
+    inspection = inspect_source_install(
+        hermes_home,
+        explicit_source_root=source_root,
+        running_bundle_root=running_bundle_root,
+        running_app_path=running_app_path,
+        bundle_version=bundle_version,
+        bundle_commit=bundle_commit,
+        bundle_commit_date=bundle_commit_date,
+        platform=plat,
+        git_cmd=git_cmd,
+    )
+    home = Path(inspection.hermes_home)
+    warnings: list[str] = list(inspection.warnings)
+
+    if not inspection.found:
+        return _cleanup_dangling_shims_only(inspection, home=home, platform=plat, warnings=warnings)
+
+    assert inspection.source_root is not None
+    target_root = Path(inspection.source_root)
+
+    if not is_valid_source_checkout(target_root, hermes_home=home, running_bundle_root=running_bundle_root):
+        return MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=str(target_root),
+            deleted_checkout=False,
+            error=f"Refusing to migrate {target_root}: not a valid git source checkout.",
+            warnings=tuple(warnings),
+        )
+
+    if delete_checkout and not inspection.can_delete_checkout:
+        reasons = ", ".join(inspection.git.keep_reasons) if inspection.git else "unsafe_checkout"
+        return MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=str(target_root),
+            deleted_checkout=False,
+            error=f"Refusing to delete {target_root} ({reasons}); retry with --keep-checkout to switch gateway & CLI only.",
+            warnings=tuple(warnings),
+        )
+
+    if inspection.live_work_units and not force_stop:
+        return MigrationResult(
+            ok=False,
+            status="live_work_blocked",
+            source_root=str(target_root),
+            deleted_checkout=False,
+            live_work_units=inspection.live_work_units,
+            error="Active gateway work is in progress; confirm force-stop before migrating.",
+            warnings=tuple(warnings),
+        )
+
+    # 1. Stop & remove source-owned gateway/dashboard services + running source gateway processes.
+    removed_services, services_to_reregister = _remove_source_services(
+        inspection.services, platform=plat, remove_service_fn=remove_service_fn, warnings=warnings
+    )
+    stopper = stop_pids_fn or _stop_source_gateway_pids
+    stopped_pids = stopper(inspection.running_gateway_pids, home, warnings)
+
+    # 2. Remove source-owned CLI shims & source-only PATH entries (keeping ~/.local/bin intact).
+    all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
+    removed_shims = _remove_source_shims(all_shims, platform=plat, warnings=warnings)
+    cleaned_path_entries: list[str] = []
+    if plat != "win32":
+        cleaned_path_entries.extend(_strip_source_only_shell_path_lines(target_root, home, warnings))
+
+    # 3. Remove source-built GUI leftovers (never Electron userData or running bundled app).
+    removed_gui = _remove_gui_leftovers(
+        inspection.gui_leftovers, running_app_path=running_app_path, warnings=warnings
+    )
+
+    # 4. Delete checkout + source-only runtimes (only when clean & confirmed), and prune config.yaml.
+    deleted_checkout = False
+    removed_runtimes: list[str] = []
+    if delete_checkout and inspection.can_delete_checkout:
+        try:
+            deleted_checkout = bool(_remove_path_safe(target_root))
+        except OSError as exc:
+            warnings.append(f"Could not fully remove source checkout {target_root}: {exc}")
+        removed_runtimes = _remove_source_runtime_trees(target_root, home, platform=plat, warnings=warnings)
+
+    if plat == "win32":
+        removed_git = any(Path(p).name.lower() == "git" for p in removed_runtimes)
+        cleaned_path_entries.extend(
+            _clean_windows_source_env(
+                home, removed_managed_bin=bool(removed_shims), removed_portable_git=removed_git
+            )
+        )
+
+    pruned_keys = _prune_stale_update_installs(home, inspection.stale_install_keys, warnings)
+
+    # 5. Re-register gateway service against the bundled runtime if source had one enabled.
+    reregistered = _reregister_bundled_services(
+        services_to_reregister,
+        home=home,
+        re_register_service=re_register_service,
+        reregister_service_fn=reregister_service_fn,
+        warnings=warnings,
+    )
+
+    return MigrationResult(
+        ok=True,
+        status="migrated" if deleted_checkout else "switched_only",
+        source_root=str(target_root),
+        deleted_checkout=deleted_checkout,
+        stopped_pids=tuple(stopped_pids),
+        removed_services=tuple(removed_services),
+        reregistered_services=tuple(reregistered),
+        removed_shims=tuple(removed_shims),
+        removed_gui_leftovers=tuple(removed_gui),
+        removed_runtime_trees=tuple(removed_runtimes),
+        pruned_config_keys=tuple(pruned_keys),
+        cleaned_path_entries=tuple(cleaned_path_entries),
+        warnings=tuple(warnings),
+    )
+
+
+def cleanup_source_install_cli(args) -> int:
+    """Handler shared by ``hermes uninstall --migrate-from-source`` and ``python -m hermes_cli.source_migration``."""
+    import json
+
+    as_json = bool(getattr(args, "json", False))
+    running_app = Path(args.running_app_path) if getattr(args, "running_app_path", None) else None
+    explicit_src = Path(args.migrate_from_source) if getattr(args, "migrate_from_source", None) else None
+    if explicit_src is None and getattr(args, "source_root", None):
+        explicit_src = Path(args.source_root)
+    commit_date_raw = getattr(args, "bundle_commit_date", None)
+    commit_date = int(commit_date_raw) if commit_date_raw is not None else None
+
+    if getattr(args, "inspect_source_migration", False) or getattr(args, "command", None) == "inspect":
+        inspection = inspect_source_install(
+            explicit_source_root=explicit_src,
+            running_app_path=running_app,
+            bundle_version=getattr(args, "bundle_version", None),
+            bundle_commit=getattr(args, "bundle_commit", None),
+            bundle_commit_date=commit_date,
+        )
+        if as_json:
+            print(json.dumps(inspection.to_dict()))
+        else:
+            print(json.dumps(inspection.to_dict(), indent=2))
+        return 0
+
+    keep_checkout = bool(getattr(args, "keep_checkout", False))
+    result = migrate_from_source(
+        source_root=explicit_src,
+        delete_checkout=not keep_checkout,
+        force_stop=bool(getattr(args, "force_stop", False)),
+        re_register_service=not bool(getattr(args, "no_reregister_service", False)),
+        running_app_path=running_app,
+        bundle_version=getattr(args, "bundle_version", None),
+        bundle_commit=getattr(args, "bundle_commit", None),
+        bundle_commit_date=commit_date,
+    )
+    if as_json:
+        print(json.dumps(result.to_dict()))
+    else:
+        if result.ok:
+            print(f"Source migration complete ({result.status}).")
+        else:
+            print(f"Source migration did not complete ({result.status}): {result.error or ''}", file=sys.stderr)
+    return 0 if result.ok else 1

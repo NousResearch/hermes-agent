@@ -760,6 +760,43 @@ def run_gui_uninstall(args):
     print()
 
 
+def dispatch_uninstall(args, *, require_tty) -> None:
+    """Route ``hermes uninstall`` flags, including bundle-safe ``--migrate-from-source``."""
+    import json
+
+    if getattr(args, "gui_summary", False):
+        from hermes_cli.gui_uninstall import gui_install_summary
+
+        print(json.dumps(gui_install_summary()))
+        return
+
+    if getattr(args, "inspect_source_migration", False) or getattr(args, "migrate_from_source", None):
+        if getattr(args, "migrate_from_source", None) and not getattr(args, "yes", False):
+            require_tty("uninstall --migrate-from-source")
+        from hermes_cli.source_migration import cleanup_source_install_cli
+
+        code = cleanup_source_install_cli(args)
+        if code:
+            raise SystemExit(code)
+        return
+
+    if getattr(args, "data", False):
+        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
+            require_tty("uninstall --data")
+        run_data_uninstall(args)
+        return
+
+    if getattr(args, "gui", False):
+        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
+            require_tty("uninstall --gui")
+        run_gui_uninstall(args)
+        return
+
+    if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
+        require_tty("uninstall")
+    run_uninstall(args)
+
+
 def run_uninstall(args):
     """
     Run the uninstall process.

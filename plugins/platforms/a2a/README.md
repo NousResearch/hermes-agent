@@ -69,7 +69,8 @@ via `tasks/get`.
   tasks and contexts: other peers cannot read, list, cancel, subscribe to or
   continue them. Shared-token and localhost callers share one pool.
   Conversations logged before this ownership existed, or while no named
-  peers were configured, have no owner until the next named peer uses them.
+  peers were configured, have no owner: once named tokens are configured,
+  the first caller to send to one claims it, a shared-token caller included.
 - Inbound text — including `/`-prefixed text — is run through
   prompt-injection filters and framed as untrusted peer input; remote peers
   cannot invoke operator slash commands.

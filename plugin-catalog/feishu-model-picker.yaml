@@ -1,0 +1,25 @@
+name: feishu-model-picker
+repo: https://github.com/kaigregliu/hermes-feishu-model-picker
+sha: "daba8e1f2e6d0e886cc7af188c6a8596d7a36c74"
+version: "0.3.2"
+title: Feishu Model Picker
+description: "Feishu/Lark only: sending /model with no arguments posts an interactive card in the chat — tap a provider, then a model, and the switch runs through Hermes's own model-switch path. Two scope buttons on the card choose the range: this session (core's on_model_selected callback, handed to the plugin by the gateway) or global (the plugin synthesises the /model <id> --provider <slug> --global event and feeds it to gateway.runner._handle_model_command, the same path a typed command takes, so persistence, cost/data guards and cache eviction all behave identically). Works inside Feishu topics: the plugin snapshots the /model message's source and message id through a read-only pre_gateway_dispatch hook and uses it to anchor the card, so the card lands in the topic and its taps are answerable. Pure plugin: registers a Feishu platform handler (ctx.register_platform_handler) that, when the adapter connects, attaches send_model_picker to the adapter class, wraps the adapter's _on_card_action_trigger, and re-binds the live P2CardActionTriggerProcessor.f inside the lark_oapi EventDispatcherHandler — the SDK captured the pre-patch bound method during connect, so without that rebind core swallows the plugin's qms_* taps into its approval branch (core only routes hermes_action-prefixed actions). The rebind is idempotent via a _qms_wrapped marker and yields if a future core ships its own picker. Every card tap is authorised — first through the official feishu plugin's cards/authz.is_operator_authorized (trying the operator's open_id, user_id and union_id forms in turn, since a migrated card operator may carry only the tenant user_id while the pairing library records open_id), then falling back to two generations of core interfaces (_is_interactive_operator_authorized, _is_sender_authorized); if none exists it fails closed and the tap shows 🔒 无权操作. Disclosure — Feishu/Lark only. Network: card delivery and the supplementary result text go through the receiving bot's own Feishu client (_feishu_send_with_retry, messages.create or messages.reply with reply_in_thread=true); the thread-anchor fallback reads _fetch_last_message_in_thread (messages.list); the in-place card refresh is a PATCH /open-apis/im/v1/messages/<id> issued by invoking lark-cli (asyncio.create_subprocess_exec, no shell) when it is on PATH — without it the switch still completes and the result arrives as a follow-up text message. No other network calls, no telemetry, no credentials handled (every call rides the client Hermes already authenticated). Reads adapter internals (_event_handler, _callback_processor_map, gateway_runner), so a core or SDK refactor can disable the picker (a /model command typed directly still works). State lives only in plugin module memory: at most 200 picker states (300 s TTL) and 60 /model event snapshots (600 s TTL); a restart forgets them all. Requires plugins.isolation: in_process."
+maintainer: kaigregliu
+tier: community
+category: platform
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/kaigregliu/hermes-feishu-model-picker/blob/daba8e1f2e6d0e886cc7af188c6a8596d7a36c74/README.md
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_gateway_dispatch]
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Feishu only: the plugin is a no-op on every other platform."
+  - "Requires plugins.isolation: in_process (the default). Under host isolation the platform handler receives a placeholder adapter, so the picker never arms."
+  - "The in-place card refresh needs lark-cli on PATH (resolved with shutil.which, which honours the gateway process's own PATH). Without it the model switch still runs through core and the result is sent as a follow-up text message; only the card face stays stale."
+  - "The global scope needs gateway.runner._handle_model_command, read via getattr. On a core without it the plugin answers ⚠️ 全局切换不可用 and changes nothing; the session scope still works."
+  - "Reads SDK and adapter internals (the EventDispatcherHandler's _callback_processor_map and its processor's .f, the adapter's _on_card_action_trigger, _event_handler, gateway_runner). A lark_oapi or adapter refactor can stop the picker from arming or from re-binding — /model typed directly is unaffected."
+  - "Card taps in a chat the bot cannot answer in (or where the anchor message was deleted) fall back to plain text or show an expiry card; the picker state is memory-only, so a gateway restart forgets every open card."
+  - "Card faces and the result notices are Chinese-only, whatever language the user writes in."

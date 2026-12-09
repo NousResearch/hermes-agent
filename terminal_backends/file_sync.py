@@ -163,6 +163,17 @@ def _skill_relative_path(host_path: str, remote_path: str) -> str | None:
     return None
 
 
+def _is_pruned_skill_path(host_path: str, remote_path: str) -> bool:
+    """True when a skill mapping's path inside its root passes through or is named like an
+    ``EXCLUDED_SKILL_DIRS`` entry. The upload prunes those trees, so the remote copy was never the
+    host's: writing it back would plant host state such as a skill's ``.git/config``. The last
+    component counts (a regular ``.git`` file is a gitdir pointer) and names compare by Unicode
+    casefold, so ``.GIT`` on a case-insensitive host is caught. Cache and attachment mappings are
+    not pruned on upload and keep every name."""
+    rel = _skill_relative_path(host_path, remote_path)
+    return rel is not None and any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in rel.split("/"))
+
+
 def _resolve_host_path_str(host_path: str) -> str:
     """Canonical string form of a host path (``resolve()`` falling back to ``expanduser()``)."""
     try:
@@ -501,6 +512,10 @@ class FileSyncManager:
                 logger.debug("sync_back: skipping %s (no host mapping)", remote_path)
                 return 0
 
+        if _is_pruned_skill_path(host_path, remote_path):
+            logger.debug("sync_back: skipping %s (a skill tree the upload prunes)", remote_path)
+            return 0
+
         if self._is_upload_only_host_path(host_path, upload_only_host_paths):
             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
             return 0
@@ -530,15 +545,7 @@ class FileSyncManager:
                 continue
             remote_dir = posixpath.dirname(remote)  # remote paths are POSIX even on a Windows host
             if remote_path.startswith(remote_dir + "/"):
-                relative = remote_path[len(remote_dir) + 1:]
-                # The upload prunes these trees, so a remote copy was never the host's: writing it back
-                # would let the sandbox plant host state such as a skill's .git/config or .hub/lock.json.
-                # The last component counts too: a regular file named .git is a gitdir pointer.
-                # Only skill trees are pruned on upload; cache and attachment mappings keep every name.
-                if (any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in relative.split("/"))
-                        and _skill_relative_path(host, remote) is not None):
-                    continue
-                return str(Path(host).parent / relative)
+                return str(Path(host).parent / remote_path[len(remote_dir) + 1:])
         return None
 
     @staticmethod

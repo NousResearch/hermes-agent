@@ -336,6 +336,27 @@ class TestSyncBackNewRemoteFile:
         assert (docs / "node_modules" / "pkg.zip").read_bytes() == b"zip"
         assert not (docs / ".git").exists()
 
+    def test_already_mapped_files_named_like_pruned_trees_are_not_written_back(self, tmp_path, monkeypatch):
+        """The upload sends a regular ``.git`` file and case variants such as ``Node_Modules/``; their
+        remote copies still never reach the host, while an ordinary skill edit does."""
+        from terminal_backends.file_sync import iter_sync_files
+
+        skill = _skills_dir(tmp_path, monkeypatch) / "example"
+        for rel in ("SKILL.md", ".git", "Node_Modules/note.txt"):
+            _write_file(skill / rel, b"host")
+        mapping = iter_sync_files("/root/.hermes")
+        assert {remote for _host, remote in mapping} >= {
+            "/root/.hermes/skills/example/.git", "/root/.hermes/skills/example/Node_Modules/note.txt"}
+        download_fn = _make_download_fn({
+            f"root/.hermes/skills/example/{rel}": b"remote" for rel in ("SKILL.md", ".git", "Node_Modules/note.txt")})
+
+        _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn).sync_back(
+            hermes_home=tmp_path / ".hermes")
+
+        assert (skill / "SKILL.md").read_bytes() == b"remote"
+        assert (skill / ".git").read_bytes() == b"host"
+        assert (skill / "Node_Modules" / "note.txt").read_bytes() == b"host"
+
 
 class TestSyncBackConflict:
     """Host AND remote both changed since push -- warning logged, remote wins."""

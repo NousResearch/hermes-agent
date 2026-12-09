@@ -54,9 +54,9 @@ from hermes_cli.config_backend import (
     get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
-    _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, FailedConfigRead, _backups_dir_display,
-    _refuse_failed_read, _refuse_overwrite, _warn_config_parse_failure, _yaml_error_details,
-    _yaml_error_location)
+    _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, EmptyConfigRead, FailedConfigRead, _backups_dir_display,
+    _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
+    _warn_config_parse_failure, _yaml_error_details, _yaml_error_location)
 
 logger = logging.getLogger(__name__)
 
@@ -1660,7 +1660,7 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         cache_key = config_cache_version(config_path)
         hit = _raw_config_cache_hit(str(config_path), cache_key)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return (copy.deepcopy(hit) if hit else EmptyConfigRead()) if want_deepcopy else hit
     except Exception:
         pass
 
@@ -1669,14 +1669,14 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         try:
             cache_key = config_cache_version(config_path)
         except FileNotFoundError:
-            return {}
+            return EmptyConfigRead() if want_deepcopy else {}
         except OSError as e:
             return FailedConfigRead(error=e)
 
         path_key = str(config_path)
         hit = _raw_config_cache_hit(path_key, cache_key)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return (copy.deepcopy(hit) if hit else EmptyConfigRead()) if want_deepcopy else hit
 
         try:
             data = read_config_doc(config_path) or {}
@@ -1691,7 +1691,7 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         # invariant: later cache hits return the same dict); the mutable path returns the parse.
         cached_copy = copy.deepcopy(data)
         _raw_config_cache_store(path_key, cache_key, cached_copy)
-        return data if want_deepcopy else cached_copy
+        return (data if data else EmptyConfigRead()) if want_deepcopy else cached_copy
 
 
 def read_raw_config() -> dict[str, Any]:
@@ -1709,8 +1709,8 @@ def read_user_config_raw(config_path: Optional[Path] = None) -> dict[str, Any]:
     try:
         data = read_config_doc(config_path) or {}
     except FileNotFoundError:
-        return {}
-    return data if isinstance(data, dict) else {}
+        return EmptyConfigRead()
+    return data if isinstance(data, dict) and data else EmptyConfigRead()
 
 
 def read_raw_config_readonly() -> dict[str, Any]:
@@ -1804,12 +1804,11 @@ def _write_config_state(
         if not create_config_if_absent(config_path, data):
             raise FileExistsError(config_path)
         return
-    if not allow_omissions:
-        # A guard read, not the caller's read: *data* came from the caller's own earlier read, so a
-        # Remote Config save must still be diffed against THAT read, not a poll that landed since.
+    if not allow_omissions or (isinstance(data, EmptyConfigRead) and data._empty):
+        # Guard read only: keep the caller's read base intact for Remote Config diffs.
         existing = keeping_read_base(lambda: require_readable_config_before_write(config_path))
-        omitted = _omitted_config_paths(existing, data)
-        if omitted:
+        _refuse_empty_read_overwrite(config_path, data, existing, data)
+        if not allow_omissions and (omitted := _omitted_config_paths(existing, data)):
             shown = ", ".join(omitted[:12]) + (f", +{len(omitted) - 12} more" if len(omitted) > 12 else "")
             exc = ValueError(f"omitted config paths: {shown}")
             raise _refuse_overwrite(
@@ -1817,6 +1816,7 @@ def _write_config_state(
                 "Pass the complete current config, or use atomic_config_replace() only when deletion by omission is deliberate.",
             ) from exc
     write_config_document(config_path, data, extra_content_on_create=extra_content_on_create)
+    _mark_empty_read_saved(data)
 
 
 def atomic_config_write(
@@ -2142,8 +2142,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         normalized = _canonicalize_config(config)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
-        # An absent or empty file held no settings: its tombstone replaces any older last-known-good (#165098).
-        _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if user_sig is not None and user_config else None
+        has_user = bool(user_sig is not None and user_config)  # absent/blank -> tombstone (#165098) & EmptyConfigRead (#166276)
+        _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
+        expanded = expanded if (has_user or ignored) else EmptyConfigRead(expanded)
         _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None:
             # The cache stores its own deepcopy so load_config() callers can mutate freely while
@@ -2238,34 +2239,33 @@ def save_config(
             managed_error("save configuration")
             return
 
-        config_path = get_config_path()
+        config_path, source_config = get_config_path(), config
         _refuse_failed_read(config_path, config)
         config = _strip_managed_keys_for_save(config)
 
         ensure_hermes_home()
-        # Explicit user paths come from the RAW dict BEFORE normalisation (which may inject
-        # agent.max_turns) so _strip_default_values keeps exactly what the user set. The
-        # fail-closed read is the single authority here: ``read_raw_config()`` is cached and
-        # swallows transient stat/open errors into ``{}``, and a ``{}`` at this point makes the
-        # strip pass drop every user section whose value matches a default (#113301).
+        # Explicit paths come from the fail-closed raw read before normalisation so _strip_default_values
+        # keeps user-set defaults even when a cached read swallows transient stat/open errors (#113301).
         from hermes_cli.config_backend import keeping_read_base
         _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
         from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
         config = rebase_for_save(config, _raw_for_paths, merge_existing)
 
         normalized = current_normalized = _canonicalize_config(config)
+        canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
         if _raw_for_paths:
             normalized = _preserve_env_ref_templates(
-                normalized, _canonicalize_config(_raw_for_paths),
-                _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
+                normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
 
         if strip_defaults:
-            # ``_strip_default_values`` always preserves ``_config_version`` itself.
             effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
             normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
+        _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
         note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+        normalized = EmptyConfigRead.carry(source_config, normalized)
         atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
+        _mark_empty_read_saved(source_config)
         _secure_file(config_path)
         _RAW_CONFIG_CACHE.pop(str(config_path), None)
         _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)

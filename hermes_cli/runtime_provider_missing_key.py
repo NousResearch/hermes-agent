@@ -19,6 +19,16 @@ from agent.secret_scope import get_secret_str
 NO_KEY_PLACEHOLDER = "no-key-required"
 
 
+
+def switch_probe_key(result: Any, current_key: Optional[str], current_base_url: Optional[str]) -> str:
+    """The key a /model preflight (context-length or pricing probe) may send to the switch's endpoint:
+    the switch's own, else the session's current key only while the endpoint stays the same (#161848)."""
+    if getattr(result, "api_key", None):
+        return result.api_key
+    from hermes_cli.runtime_provider_custom import _route_key
+    new_url = getattr(result, "base_url", None)
+    return (current_key or "") if not new_url or _route_key(new_url) == _route_key(current_base_url) else ""
+
 def _declared_key_env(entry: Optional[dict[str, Any]]) -> str:
     if not isinstance(entry, dict):
         return ""

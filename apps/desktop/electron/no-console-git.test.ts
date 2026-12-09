@@ -123,6 +123,13 @@ test('a git command whose output passes its byte limit is killed instead of buff
   expect(over).toMatchObject({ code: 'EMAXBUFFER' })
 }, 20_000)
 
+test('a character split across two output chunks decodes whole', async () => {
+  const split = 'process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 50)'
+
+  const result = await execGit(process.execPath, ['-e', split], { maxOutputBytes: 2 })
+  expect(result).toMatchObject({ code: 0, stdout: 'é' })
+})
+
 test('app quit kills a timed git command still running, descendants included', async () => {
   const tree = hangingTreeFixture()
 

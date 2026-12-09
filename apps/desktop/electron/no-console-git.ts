@@ -12,6 +12,7 @@ import { type ChildProcess, execFile, execFileSync, spawn, type SpawnOptions } f
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 
 export const CREATE_NO_WINDOW = 0x08000000
 
@@ -380,22 +381,26 @@ export function execGit(
         )
       : null
 
-    // Counted in bytes as they arrive, so an oversized output is cut off rather than buffered.
-    const capture = (chunk: Buffer) => {
+    // Counted in bytes as they arrive, so an oversized output is cut off rather than buffered. One
+    // streaming decoder per stream: a character split across two chunks still decodes whole.
+    const capture = (chunk: Buffer, decoder: StringDecoder) => {
       outputBytes += chunk.length
 
       if (options.maxOutputBytes && outputBytes > options.maxOutputBytes) {
         abort(Object.assign(new Error('git output too large'), { code: 'EMAXBUFFER', stderr }))
       }
 
-      return timeoutError ? '' : chunk.toString()
+      return timeoutError ? '' : decoder.write(chunk)
     }
 
+    const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
+
     child.stdout?.on('data', chunk => {
-      stdout += capture(chunk)
+      stdout += capture(chunk, stdoutDecoder)
     })
     child.stderr?.on('data', chunk => {
-      stderr += capture(chunk)
+      stderr += capture(chunk, stderrDecoder)
     })
 
     if (bounded) {
@@ -410,6 +415,8 @@ export function execGit(
     child.once('close', code => {
       // On Windows wait for taskkill's completion, not just the root's exit.
       if (!timeoutError) {
+        stdout += stdoutDecoder.end()
+        stderr += stderrDecoder.end()
         finish(undefined, code)
       }
     })

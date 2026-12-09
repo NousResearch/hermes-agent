@@ -209,7 +209,7 @@ To override the automatic choice, set `agent.image_input_mode` in `config.yaml`:
 
 | Value | Behavior |
 |-------|----------|
-| `auto` (default) | Native pixels when the model reports vision support, `vision_analyze` description otherwise. Configuring an explicit `auxiliary.vision` backend (a `provider` other than `auto`, or a `model` / `base_url`) also selects the description path, even for a vision-capable main model. |
+| `auto` (default) | Native pixels when the model reports vision support, `vision_analyze` description otherwise. Configuring an explicit `auxiliary.vision` backend (a `provider` other than `auto`, or a `model` / `base_url`) also selects the description path, even for a vision-capable main model, unless you declare that model yourself with `supports_vision: true` (`model.supports_vision`, or `providers.<name>.models.<model>.supports_vision`): the pinned backend then keeps describing for every other model while the declared one gets pixels. |
 | `native` | Always attach pixels, even when the catalog says the model is text-only. |
 | `text` | Always route images through the `vision_analyze` describer, never attach pixels to the main request. |
 

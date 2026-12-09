@@ -1,15 +1,15 @@
 name: hermes_otel
 repo: https://github.com/briancaffey/hermes-otel
-sha: "e23f1d21d8c4d6898ec2bc295fd4fc63d02378f8"
+sha: "23488946e9e4e74b69aada1bd5f3fbc832e7372f"
 subdir: hermes_otel
-description: "OpenTelemetry for Hermes Agent: sessions, LLM and API calls, tool calls, sub-agents and approvals as OTLP traces, metrics and logs to any OTLP backend. Disclosure — sends span data including prompts, tool arguments and tool output only to backends you configure (a backends: list or an OTEL_* variable); by default content_capture is full and unclipped (preview clips to 1200 chars, off sends none); vendor SDK keys already in the environment are used only after that opt-in; with nothing configured it keeps a local owner-only SQLite store under $HERMES_HOME and sends nothing; installs opentelemetry-api, -sdk, -exporter-otlp-proto-http and -exporter-otlp-proto-grpc (>=1.35,<2) and PyYAML."
+description: "OpenTelemetry for Hermes Agent: sessions, LLM and API calls, tool calls, sub-agents and approvals as OTLP traces, metrics and logs to any OTLP backend. Disclosure — sends span data including prompts, tool arguments and tool output only to backends you configure (a backends: list or an OTEL_* variable); by default content_capture is full and unclipped (preview clips to 1200 chars, off sends none); vendor SDK keys already in the environment are used only after that opt-in; with nothing configured it keeps a local owner-only SQLite store under $HERMES_HOME and sends nothing; installs opentelemetry-api, -sdk, -exporter-otlp-proto-http and -exporter-otlp-proto-grpc (>=1.35,<2), opentelemetry-instrumentation-logging (>=0.56b0,<1) and PyYAML."
 maintainer: briancaffey
 tier: community
 category: general
 requires_hermes: ">=0.21"
 docs_url: https://briancaffey.github.io/hermes-otel/
-version: "1.33.1"
-image: https://raw.githubusercontent.com/briancaffey/hermes-otel/e23f1d21d8c4d6898ec2bc295fd4fc63d02378f8/docs/catalog-banner.png
+version: "1.33.4"
+image: https://raw.githubusercontent.com/briancaffey/hermes-otel/23488946e9e4e74b69aada1bd5f3fbc832e7372f/docs/catalog-banner.png
 capabilities:
   provides_tools: []
   provides_hooks:
@@ -33,6 +33,7 @@ capabilities:
   - post_api_request
   - post_approval_response
   - post_auxiliary_call
+  - post_compaction
   - post_llm_call
   - post_tool_call
   - pre_api_request

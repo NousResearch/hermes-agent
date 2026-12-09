@@ -38,7 +38,10 @@ export function captureResponseSelection(): { text: string; range: Range; anchor
   if (!response || !response.contains(range.startContainer) || !response.contains(range.endContainer)) {return null}
 
   if (element?.closest('input, textarea, [contenteditable="true"]')) {return null}
-  const text = selection.toString()
+  // Range text (not Selection.toString()): Blink returns '' from the latter
+  // for some real selections (unfocused window, composer-focused) while the
+  // range always carries the exact selected text.
+  const text = range.toString()
 
   if (!text.trim() || text.length > 64_000) {return null}
 

@@ -281,6 +281,7 @@ describe('annotation preview intent', () => {
       hover(chip)
       expect(received.mock.calls.at(-1)?.[0]).toMatchObject({ value, editable: true, interaction: 'hover' })
       expect(pillValue()).toBeNull()
+      // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
       fireEvent.pointerOut(chip, { relatedTarget: document.body })
       expect(received.mock.calls.at(-1)?.[0].interaction).toBe('leave')
       fireEvent.focusIn(chip)

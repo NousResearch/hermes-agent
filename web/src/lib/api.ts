@@ -4,6 +4,8 @@ import {
   type ModelOptionsResult,
 } from "@hermes/shared";
 import { createDashboardSessionMutations } from "./session-mutations";
+import { markUserActivity } from "./userActivity";
+import { pluginPath } from "./api-plugins";
 import { createConditionalGet, HTTP_NOT_MODIFIED } from "./api-conditional";
 import {
   appendProfileParam,
@@ -189,6 +191,7 @@ export async function fetchJSON<T = unknown>(
   if (options?.ifNoneMatch) {
     headers.set("If-None-Match", options.ifNoneMatch);
   }
+  markUserActivity(headers);
   let res: Response;
   try {
     res = await fetch(target, {
@@ -291,11 +294,6 @@ const conditionalGet = createConditionalGet(<T,>(
 
 /** Test seam: drop every stored conditional-GET validator. */
 export const __resetConditionalCacheForTests = conditionalGet.reset;
-
-/** Encode a plugin registry key for URL paths (preserves `/` segment separators). */
-function pluginPath(name: string): string {
-  return name.split("/").map(encodeURIComponent).join("/");
-}
 
 /**
  * Fetch a single-use ticket for a WebSocket upgrade in gated mode.

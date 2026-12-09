@@ -235,10 +235,23 @@ def _admit_api_payload(authority, adapter, sid, request_id, payload, settings, d
     # deleted session's tombstone still spends a client key), and the session's settings for its later
     # payload-less (internal) turns, committed with the admitted turn rather than by the drain (N50).
     target = ApiTargetClaim(settings=payload['api_turn_v1']['settings'], client_key=bool(kwargs.get('request_id')))
-    row, _created = yield lambda: store.admissions.admit(
-        epoch=authority.epoch, principal_id='api', session_id=sid, request_id=request_id, payload=payload,
-        gate=authority.gate_refusal(), api_target=target)
+    try:
+        row, _created = yield lambda: store.admissions.admit(
+            epoch=authority.epoch, principal_id='api', session_id=sid, request_id=request_id, payload=payload,
+            gate=authority.gate_refusal(), api_target=target)
+    except AuthorityRefusal as exc:
+        if _has_running_loop():  # the inline ``admit_api_turn`` may run with no loop to drain on
+            authority._wake_full_fifo(ref, exc)
+        raise
     return authority, ref, admission_row(row)
+
+
+def _has_running_loop():
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def owns_api_run(adapter, run_id, owner_scope):

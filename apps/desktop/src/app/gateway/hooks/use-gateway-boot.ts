@@ -136,7 +136,9 @@ import { useLauncherTransitions } from './use-launcher-transitions'
 import {
   createPrimaryRecoveryHandler,
   createWakeRecovery,
+  joinInFlightPrimaryReconnect,
   type ReconnectAttemptSource,
+  revalidateGatewayDescriptor,
   userWakeOpts,
   type WakeSignalSource
 } from './wake-recovery'
@@ -512,7 +514,8 @@ export function useGatewayBoot({
 
     const attemptReconnect = async (
       manual?: { profile: string; activationEpoch: number },
-      source: ReconnectAttemptSource = 'backoff'
+      source: ReconnectAttemptSource = 'backoff',
+      opts?: { forceRevalidate?: boolean }
     ) => {
       const attempt = wakeRecovery.beginReconnectAttempt(source)
 
@@ -535,7 +538,11 @@ export function useGatewayBoot({
         // Bounded like the two awaits below: a wedged revalidation (#93454) is
         // the specific hang this loop must survive, not just a rejection.
         await withTimeout(
-          desktop.revalidateConnection?.() ?? Promise.resolve(),
+          revalidateGatewayDescriptor(desktop.revalidateConnection, {
+            connectionId: primaryConnection?.connectionId ?? activeGatewayConnectionId(),
+            force: opts?.forceRevalidate,
+            primary: true
+          }),
           RECONNECT_ATTEMPT_TIMEOUT_MS,
           'Timed out revalidating the gateway connection'
         ).catch(() => undefined)
@@ -1413,6 +1420,24 @@ export function useGatewayBoot({
       // Explicit recovery targets the route the user is viewing, not every
       // warm profile. A responsive ping does not prove delivery is unstuck.
       if (!isActivePrimary()) {
+        if (options?.forceRevalidate) {
+          const epoch = gatewayActivationEpoch()
+          await withTimeout(
+            revalidateGatewayDescriptor(desktop.revalidateConnection, {
+              connectionId: activeGatewayConnectionId(),
+              force: true,
+              primary: false
+            }),
+            RECONNECT_ATTEMPT_TIMEOUT_MS,
+            'Timed out revalidating the gateway connection'
+          ).catch(() => undefined)
+
+          // The user switched machines while we waited: never close the newly selected socket.
+          if (cancelled || $gatewaySwitching.get() || gatewayActivationEpoch() !== epoch) {
+            return
+          }
+        }
+
         activeGateway()?.close()
 
         if (!(await ensureActiveGatewayOpen({ explicit: true }))) {
@@ -1422,29 +1447,30 @@ export function useGatewayBoot({
         return
       }
 
-      // Only MANUAL recovery may retry a credential that requires sign-in;
-      // it keeps the unconditional re-dial as the escape hatch for a socket
-      // the probe path cannot certify.
       if (options?.source !== 'restart-followthrough') {
+        const manualTarget = { profile: normalizeProfileKey($activeGatewayProfile.get()), activationEpoch: gatewayActivationEpoch() }
         primaryReauth.clear()
+        clearReconnectTimer()
+        resetReconnectBackoff()
+
+        const next = await joinInFlightPrimaryReconnect(wakeRecovery, {
+          forceRevalidate: options?.forceRevalidate,
+          isCurrent: () =>
+            !cancelled &&
+            !$gatewaySwitching.get() &&
+            isActivePrimary() &&
+            gatewayActivationEpoch() === manualTarget.activationEpoch
+        })
+
+        if (next === 'done') {
+          return
+        }
+
         ownCloseReason = 'manual'
         gateway.close()
         clearReconnectTimer()
         resetReconnectBackoff()
-
-        if (wakeRecovery.isReconnecting()) {
-          wakeRecovery.noteWakeWhileReconnecting('manual')
-
-          return
-        }
-
-        await attemptReconnect(
-          {
-            profile: normalizeProfileKey($activeGatewayProfile.get()),
-            activationEpoch: gatewayActivationEpoch()
-          },
-          'manual'
-        )
+        await attemptReconnect(manualTarget, 'manual', { forceRevalidate: options?.forceRevalidate })
 
         return
       }
@@ -1472,7 +1498,9 @@ export function useGatewayBoot({
       resetReconnectBackoff()
 
       if (wakeRecovery.isReconnecting()) {
+        const activeDial = wakeRecovery.awaitActiveDial()
         wakeRecovery.noteWakeWhileReconnecting('manual')
+        await activeDial
 
         return
       }

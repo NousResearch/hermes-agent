@@ -1008,6 +1008,9 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         return
     _finish(changed=True)
     _change_broadcast_at[event] = finished
+    if event == "skills.changed":
+        from tui_gateway.command_discovery import note_skills_changed
+        note_skills_changed()
     with contextlib.suppress(Exception):
         _broadcast_global_event(event, payload)
 

@@ -830,11 +830,18 @@ class SessionAuthority:
         if (scope := _lease_scope.get()) is not None:
             scope.write_started = True
         native_write_started.set(True)  # shielded from here: a cancelled caller may still commit
+
+        async def refused(exc):
+            if getattr(exc, 'reason', None) == 'queue_full':
+                sid = (await asyncio.to_thread(self._current_owner, ref.session_id)
+                       if ref.session_id in self.rotated_owners else ref.session_id)
+                self._wake_full_fifo(SessionRef(self.profile_id, sid))
         return await tracked_write(self, partial(
             self._admit_native_write, principal_id='messaging:' + identity, session_id=ref.session_id,
             request_id=request_id, payload=payload, fence=fence, rewrite=rewrite,
             raw=getattr(event, 'raw_message', None)),
-            then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]))
+            then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]),
+            refused=refused)
 
     def _admit_native_write(self, *, principal_id, session_id, request_id, payload, fence=None, rewrite=None,
                             raw=None):
@@ -881,6 +888,15 @@ class SessionAuthority:
 
     def _schedule_admitted(self, ref, _receipt=None):
         # tracked_write's ``after``: in the admitting caller's own step (see tracked_write).
+        self._schedule(ref)
+
+    def _wake_full_fifo(self, ref, exc=None):
+        """Schedule a drain when a full FIFO refused new input (#166476); also ``tracked_write``'s
+        ``refused`` hook (``exc``). A held head stays queued: the drain's ``holds_head`` decides."""
+        if exc is not None and getattr(exc, 'reason', None) != 'queue_full':
+            return
+        if self.retiring or getattr(self.runner, '_draining', False) or ref.session_id not in self.sessions:
+            return
         self._schedule(ref)
 
     async def recover_native_sessions(self, bindings):
@@ -1012,7 +1028,8 @@ class SessionAuthority:
             return self._admitted(request.ref, None, row)
         from gateway.session_runtime_workers import tracked_write
         return await tracked_write(self, admit, then=admitted, ordered=True,
-                                   after=partial(self._schedule_admitted, request.ref))
+                                   after=partial(self._schedule_admitted, request.ref),
+                                   refused=partial(self._wake_full_fifo, request.ref))
 
     def _release_refused_capture(self, request, payload):
         """A refused submission's captured bytes have no owner unless another admission holds the

@@ -440,7 +440,14 @@ interface MainModelDefaultsProps {
   unifiedLayout?: boolean
 }
 
-function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
+function MainModelDefaults({
+  config,
+  extraRows,
+  mainModel,
+  onChange,
+  providers,
+  unifiedLayout
+}: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
 
@@ -579,7 +586,12 @@ export function ModelSettings({
   const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
-  const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
+  const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(
+    moaRead,
+    scopeProfile,
+    agentLayout,
+    moaPendingSave
+  )
   const [selectedProvider, setSelectedProvider] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
   const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(null)
@@ -1759,7 +1771,6 @@ function ModelAdvanced({
   )
 }
 
-
 function shouldShowMoreModelSettings(
   unifiedLayout: boolean | undefined,
   agentLayout: boolean | undefined,
@@ -1808,4 +1819,3 @@ function renderMainModelDefaults({
 
   return null
 }
-

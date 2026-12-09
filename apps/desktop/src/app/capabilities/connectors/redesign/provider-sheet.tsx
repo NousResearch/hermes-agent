@@ -110,15 +110,16 @@ export function ProviderConnectionSheet({
   // An inherited, CLI-owned or env-key login is not this page's to clear: the menu keeps only Reconnect.
   // Until the page's agent resolves there is no owner to act for: no menu at all.
   const canDisconnect = !stale && providerCanDisconnect(provider)
-  const menu = connected && agentControls ? (
-    <HeaderMenu
-      canReconnect
-      disabled={busy}
-      kind={canDisconnect ? 'hosted' : 'local'}
-      onDisconnect={() => setDisconnectOpen(true)}
-      onReconnect={signIn}
-    />
-  ) : null
+  const menu =
+    connected && agentControls ? (
+      <HeaderMenu
+        canReconnect
+        disabled={busy}
+        kind={canDisconnect ? 'hosted' : 'local'}
+        onDisconnect={() => setDisconnectOpen(true)}
+        onReconnect={signIn}
+      />
+    ) : null
 
   return (
     <Sheet onOpenChange={next => !next && onClose()} open={open}>

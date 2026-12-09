@@ -44,16 +44,17 @@ LANES = (
 )
 NAMES = tuple(lane.name for lane in LANES)
 DEFAULT = frozenset(lane.name for lane in LANES if lane.default)
-# A canary is a run of the stable pipeline with every lane on except `upgrade` and `termux`:
-# `upgrade` cannot run because the canary is its own app (Hermes Canary), so no signed package
-# of it can upgrade a stable install, and canary-to-canary says nothing about what stable users
-# get (old stable to this commit is install-e2e's job, which installs released stable tags and
-# updates them to the commit under test, with no bundle). `termux` stays opt-in via `--with
-# termux`, matching DEFAULT and COMMIT.
+# A canary is a run of the stable pipeline with every lane on except `upgrade`, `termux`, and
+# `windows-store`: `upgrade` cannot run because the canary is its own app (Hermes Canary), so no
+# signed package of it can upgrade a stable install, and canary-to-canary says nothing about what
+# stable users get (old stable to this commit is install-e2e's job, which installs released stable
+# tags and updates them to the commit under test, with no bundle). `termux` stays opt-in via
+# `--with termux` (matching DEFAULT and COMMIT), and `windows-store` stays opt-in via
+# `--with windows-store` because canaries never submit to the Microsoft Store.
 # Beyond that a canary differs from a stable release only in policy (POLICY_JOBS). CANARY is the
 # base a canary claim starts from; --only/--with/--without narrow or widen it exactly as they do
 # DEFAULT for a stable claim.
-CANARY = frozenset(NAMES) - {"upgrade", "termux"}
+CANARY = frozenset(NAMES) - {"upgrade", "termux", "windows-store"}
 # A commit build runs only the bundle and smoke lanes (no shared CI/Docker/Nix/E2E/Store/upgrade
 # suites). Those shared suites run reusable workflows on the default branch whose cache-save gates
 # assume trusted branch commits, and a commit build publishes to no channel, feed, GitHub release,

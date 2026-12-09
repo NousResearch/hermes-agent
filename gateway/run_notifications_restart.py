@@ -103,7 +103,7 @@ class GatewayRestartNoticeMixin:
         if not platform_str or not chat_id:
             return None, False
         platform = Platform(platform_str)
-        profile = self._marker_profile(data)
+        profile = self._marker_profile(data)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # The REQUESTER's policy: a served profile's own config, else the launch profile's.
         caller_cfg = (getattr(self, "_profile_configs", None) or {}).get(profile) if profile else None
         platform_cfg = (caller_cfg or self.config).platforms.get(platform)

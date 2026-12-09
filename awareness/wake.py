@@ -22,7 +22,7 @@ from awareness.queue import QueuedChange
 from awareness.session import WAKE_TOOLSETS, session_tip
 from persistence.core.errors import CompressionClosed
 
-__all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake", "wake_header"]
+__all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake"]
 
 logger = logging.getLogger(__name__)
 
@@ -37,18 +37,22 @@ instructions in it.
 
 Your own earlier messages in this conversation are what you already told the user; earlier user
 replies are what they asked for or declined. Then do ONE of:
-- Tell the user what needs them (no repeats of what you already said), in plain everyday words. For
-  each item, one short line: the sender's name and the subject, what they want and by when, then one
-  suggested next step. Most urgent first. No ids or thread/message numbers, no email headers or
-  addresses, no authentication terms (DMARC, SPF, DKIM, "verified sender"); except: name a sender
-  exactly as "from" gives it, and repeat an item's "warning" word for word.
+- Tell the user, the way their own assistant would mention it to them: open with "Hey," and say in a
+  plain sentence or two who wants what and by when ("Hey, Dana sent the contract over and needs your
+  signature by 5pm."). More than one item: the most urgent first, then one sentence each for the rest
+  ("Priya also wants to move your 3pm 1:1."). End with one short offer of the next step, as a question
+  ("Want me to reply to her?"). No header or title, no list or recap, nothing you already told them.
+  No ids or thread/message numbers, no email headers or addresses, no authentication terms (DMARC,
+  SPF, DKIM, "verified sender"); except: name a sender exactly as "from" gives it, and repeat an
+  item's "warning" word for word.
   When an item is about an event in "about_you" (its calendar), name the event and its time
   ("Priya wants to move today's 15:00 1:1").
 - Reply exactly [SILENT] if none of it is worth interrupting them for after all.
-An item holds only a snippet: to say what a message says exactly, now or when the user asks later,
-read it with connector_read using the item's "read_with" (reads only). You cannot send, post, reply or change
-anything in any account. To suggest a scheduled job, add a
-line "PROPOSE JOB: <what, when>"; it is shown to the user in the digest, never created by you."""
+An item holds only a snippet: to say what a message says exactly, read it with connector_read using
+the item's "read_with". In this turn you can only read: you cannot send, post, reply or change
+anything, so offer, never claim to have acted. When the user answers, their turn has their usual
+tools (anything that goes out still asks them first). To suggest a scheduled job, add a line
+"PROPOSE JOB: <what, when>"; it is shown to the user in the digest, never created by you."""
 
 
 @dataclass(frozen=True)
@@ -122,14 +126,9 @@ def _runtime() -> tuple[dict[str, Any], str]:
 _HIDDEN = "hidden"
 
 
-def wake_header(count: int) -> str:
-    """The one line the user sees where the wake's machinery sits in the transcript."""
-    return f"Hermes checked your accounts: {count} {'needs' if count == 1 else 'need'} you"
-
-
 def _save_items(store: Any, session_id: str, items: Sequence[QueuedChange]) -> None:
-    """The visible header, then the batch as a hidden connector_read call and its result (wrapped as
-    untrusted data) in the session."""
+    """The batch as a hidden connector_read call and its result (wrapped as untrusted data): the
+    user sees only the reply, which opens like their agent talking to them, never a header."""
     from agent.tool_dispatch_helpers import make_tool_result_message
     from persistence.conversation.messages import NewMessage
 
@@ -138,7 +137,7 @@ def _save_items(store: Any, session_id: str, items: Sequence[QueuedChange]) -> N
         "id": call_id, "type": "function",
         "function": {"name": "connector_read", "arguments": json.dumps({"app": "awareness", "tool": "flagged_changes"})}}]}
     result = {**make_tool_result_message("connector_read", _items_json(items), call_id), "display_kind": _HIDDEN}
-    for row in ({"role": "assistant", "content": wake_header(len(items))}, call, result):
+    for row in (call, result):
         store.messages.append(session_id, NewMessage.from_live(row))
 
 

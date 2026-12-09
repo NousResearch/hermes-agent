@@ -143,10 +143,7 @@ def test_the_awareness_session_is_in_no_chat_list_even_when_it_speaks_elsewhere(
     assert store.sessions.get("awareness-2").hidden
 
 
-@pytest.mark.parametrize("session", ["root", "continuation", "relabelled continuation"])
-def test_resuming_the_awareness_session_from_any_surface_gets_only_the_wake_tools(store, session):
-    """Keyed on the lineage's root, not the row's source: opening the item in Desktop binds the row and
-    relabels it ``desktop``, and a compression of it then continues with that label."""
+def _resumed(store, session: str, **kwargs):
     from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
     from persistence.core.identity import SessionId
     from run_agent import AIAgent
@@ -158,29 +155,37 @@ def test_resuming_the_awareness_session_from_any_surface_gets_only_the_wake_tool
         store.sessions.create(NewSession(session_id=SessionId(session_id),
                                          source="awareness" if session == "continuation" else "desktop",
                                          parent_session_id=SessionId(AWARENESS_SESSION_ID)))
-    agent = AIAgent(model="test/model", api_key="k", base_url="http://127.0.0.1:9/v1", platform="tui",
-                    enabled_toolsets=["terminal", "file", "web", "session_search"], quiet_mode=True,
-                    session_id=session_id, persistence=store, skip_memory=True, skip_context_files=True)
-    from tools.schemas import get_tool_definitions
+    return AIAgent(model="test/model", api_key="k", base_url="http://127.0.0.1:9/v1", quiet_mode=True,
+                   session_id=session_id, persistence=store, skip_memory=True, skip_context_files=True, **kwargs)
 
+
+@pytest.mark.parametrize("session", ["root", "continuation", "relabelled continuation"])
+def test_the_users_reply_in_the_awareness_session_is_an_ordinary_turn_with_its_reads(store, session):
+    """Teknium's ruling: only the wake's own turn is read-only. A turn the user starts there, from any
+    surface and on any continuation (keyed on the lineage's root, not the row's relabelled source), has
+    the surface's usual tools, so "reply to Dana" can reach a mail tool through the normal approvals,
+    plus ``connector_read``, sent directly, so "what did she say exactly?" reads the original."""
+    agent = _resumed(store, session, platform="tui", enabled_toolsets=["terminal", "file", "web", "session_search"])
+    assert agent.enabled_toolsets == ["terminal", "file", "web", "session_search", "awareness_reads"]
+    direct = {t["function"]["name"] for t in agent.tools}
+    assert {"connector_read", "terminal", "write_file"} <= direct
+
+
+def test_the_wake_turn_itself_stays_read_only(store):
+    """The turn written over untrusted mail: exactly the wake's reads, sent directly, nothing that
+    writes, runs or reaches out."""
+    agent = _resumed(store, "root", platform="cron", enabled_toolsets=list(WAKE_TOOLSETS))
     assert agent.enabled_toolsets == WAKE_TOOLSETS
-    # Loaded directly at tool_search's default: never deferred behind the bridge, which this turn
-    # could not be steered to (a read the model cannot see is a read it never makes).
     direct = {t["function"]["name"] for t in agent.tools}
     assert {"connector_read", "session_search"} <= direct
     assert not {"tool_search", "tool_describe", "tool_call"} & direct
-    # Everything the turn can reach, directly or through the tool_search bridge (which only reaches
-    # the session's own scope).
-    reachable = {t["function"]["name"] for t in agent.tools} | {
-        t["function"]["name"] for t in get_tool_definitions(agent.enabled_toolsets, agent.disabled_toolsets,
-                                                             quiet_mode=True, skip_tool_search_assembly=True)}
-    assert "session_search" in reachable
-    assert not {"terminal", "write_file", "patch", "web_extract", "execute_code", "cronjob_manage"} & reachable
+    assert not {"terminal", "write_file", "patch", "web_extract", "execute_code", "cronjob_manage"} & direct
 
 
-def test_no_surface_paints_the_wake_machinery_only_a_one_line_header_and_the_reply(store, monkeypatch):
-    """The Inbox chat (Desktop/TUI history projection) and the CLI resume recap show the header and
-    the agent's reply; the wake prompt and the connector_read rows stay model-only."""
+def test_no_surface_paints_the_wake_machinery_only_the_reply(store, monkeypatch):
+    """The Inbox chat (Desktop/TUI history projection) and the CLI resume recap show only the agent's
+    reply, which talks to the user ("Hey, Dana..."), with no "Hermes checked your accounts" header; the
+    wake prompt and the connector_read rows stay model-only."""
     from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
     from persistence.conversation.messages import NewMessage
     from tui_gateway.server import _history_to_messages
@@ -196,19 +201,17 @@ def test_no_surface_paints_the_wake_machinery_only_a_one_line_header_and_the_rep
             store.messages.append(self.session_id, NewMessage.from_live(
                 {"role": "user", "content": prompt, "display_kind": persist_user_display_kind}))
             store.messages.append(self.session_id, NewMessage.from_live(
-                {"role": "assistant", "content": "Dana needs the invoice approved by 5pm."}))
-            return {"final_response": "Dana needs the invoice approved by 5pm."}
+                {"role": "assistant", "content": "Hey, Dana needs the invoice approved by 5pm. Want me to reply?"}))
+            return {"final_response": "Hey, Dana needs the invoice approved by 5pm. Want me to reply?"}
 
     monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
     monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
     wake.run_wake(store, AWARENESS_SESSION_ID, [_INJECTED])
     rows = [m.as_openai_message() for m in store.messages.read_conversation(AWARENESS_SESSION_ID)]
     painted = [(m["role"], m.get("text") or m.get("content")) for m in _history_to_messages(rows)]
-    assert painted == [("assistant", "Hermes checked your accounts: 1 needs you"),
-                       ("assistant", "Dana needs the invoice approved by 5pm.")]
+    assert painted == [("assistant", "Hey, Dana needs the invoice approved by 5pm. Want me to reply?")]
     entries, _, _ = _collect_resume_entries(rows, {}, lambda text: text)
-    assert [text for _, text in entries] == ["Hermes checked your accounts: 1 needs you",
-                                            "Dana needs the invoice approved by 5pm."]
+    assert [text for _, text in entries] == ["Hey, Dana needs the invoice approved by 5pm. Want me to reply?"]
 
 
 def test_the_wake_is_given_what_a_person_would_be_told_not_the_watchers_machinery(store, monkeypatch):
@@ -238,7 +241,8 @@ def test_the_wake_is_given_what_a_person_would_be_told_not_the_watchers_machiner
     assert staged.pop("read_with")["arguments"]["message_id"] == "m101"
     assert "m101" not in json.dumps(staged) and "dmarc" not in json.dumps(staged).lower()
     assert "IMPORTANT" not in seen["items"] and "No ids" in seen["prompt"]
-    assert "plain everyday words" in seen["prompt"] and "by when" in seen["prompt"] and "DMARC" in seen["prompt"]
+    assert 'open with "Hey,"' in seen["prompt"] and "by when" in seen["prompt"] and "DMARC" in seen["prompt"]
+    assert "no list or recap" in seen["prompt"] and "Want me to" in seen["prompt"]
 
 
 def test_a_wake_lands_on_the_live_tip_when_the_session_was_compressed_meanwhile(store, monkeypatch):

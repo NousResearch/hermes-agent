@@ -187,7 +187,7 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     """The wake's reply to deliver (None: no wake, or the session stayed silent)."""
     from awareness.rationing import plan_wake
     from awareness.settings import awareness_settings
-    from awareness.wake import run_wake, wake_header
+    from awareness.wake import run_wake
 
     plan = plan_wake(queue.list_in_states(ChangeState.wake), now=now, settings=awareness_settings(),
                      wakes_today=_wakes_today(now), people=people.view())
@@ -224,7 +224,7 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
         from awareness.session import append_to_turn, session_tip
 
         append_to_turn(store, session_tip(store), choices)
-    return "\n\n".join(part for part in (wake_header(len(plan.wake)), result.reply, choices) if part)
+    return "\n\n".join(part for part in (result.reply, choices) if part)
 
 
 def _save_notes(store: Any, notes: Sequence[str]) -> None:

@@ -170,13 +170,20 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    reached: Hermes saved 3 more for your digest". Otherwise they say "Hermes stepped in N times today".
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
    session, resumed every time, so its own history is its memory of what it already told you and what
-   you declined. It runs your main model with read-only tools (`session_search`; `connector_read`,
-   which reads your connected accounts through the same read-only path as `hermes connectors call`
-   and refuses anything that sends or changes; plus your memory as in every session). Only this
-   session has `connector_read`. These few tools are always sent directly, never deferred behind
-   `tool_search`, so a reply in the Inbox item can read a mail with no extra step. It cannot send, post, reply, write files or create jobs. It either tells you in
-   a few lines or stays silent. A job it would suggest is written as a `PROPOSE JOB:` line and listed
-   in the digest for you to create yourself; it is never saved for you.
+   you declined. The wake turn is the one written over mail someone else wrote, so it alone is
+   read-only: your main model with `session_search` and `connector_read` (reads of your connected
+   accounts through the same read-only path as `hermes connectors call`, refusing anything that sends
+   or changes), sent directly, never deferred behind `tool_search`, plus your memory as in every
+   session. It cannot send, post, reply, write files or create jobs. It talks to you the way your own
+   assistant would ("Hey, Dana sent the contract over and needs your signature by 5pm. Want me to
+   reply?"), with no header or recap, or stays silent. A job it would suggest is written as a
+   `PROPOSE JOB:` line and listed in the digest for you to create yourself; it is never saved for you.
+6. **Your reply unlocks your tools.** When you answer in the Awareness item, that turn and every later
+   one is an ordinary turn on that surface: your usual tools, the usual approvals for anything that
+   goes out, and `connector_read`, so "what did she say exactly?" reads the original message and
+   "reply to Dana that it's all good" goes through your mail tools (asking first wherever an approval
+   applies, for example a server marked `trust: untrusted`). The mail itself stays quoted as untrusted
+   data in the history.
 
 ### People who matter
 
@@ -215,7 +222,7 @@ Where it speaks, checked in this order each time a message goes out:
 Because the destination is chosen per message, a home channel you set up later receives the next
 wake, notice or digest. Wherever it speaks, the Awareness session itself is a working thread, so it
 never appears among your chats. You reach it from the Inbox, and opening or replying to it there keeps
-it out of the chat list and keeps it read-only.
+it out of the chat list.
 
 ## The daily digest
 

@@ -2063,7 +2063,7 @@ def init_agent(
         prefill_messages = []
         fallback_model = {}
     _install_safe_stdio()
-    # The awareness session (third-party text in its history) runs read-only, its few tools direct, from every surface.
+    # An awareness wake (written over third-party mail) runs read-only; the user's own turns there get their tools plus its reads.
     enabled_toolsets, disabled_toolsets, tools_direct = scoped_toolsets(persistence if persistence is not None else stand_in_interface(session_db), session_id, enabled_toolsets, disabled_toolsets)
 
     _params = locals()

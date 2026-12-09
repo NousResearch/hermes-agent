@@ -27,9 +27,11 @@ logger = logging.getLogger(__name__)
 AWARENESS_SESSION_ID = "awareness"
 AWARENESS_TITLE = "Awareness"
 SOURCE = "awareness"
-# The awareness session's only tools, on a wake and whenever any surface resumes it (its history holds
-# third-party text): past conversations, and reads of the watched accounts.
+# The wake turn's only tools (it runs over third-party text with no person present): past
+# conversations, and reads of the watched accounts. A turn the user starts in the session has their
+# usual tools (``scoped_toolsets``).
 WAKE_TOOLSETS = ["session_search", "awareness_reads"]
+READS_TOOLSET = "awareness_reads"
 AUX_TASK = "awareness"
 
 
@@ -207,21 +209,28 @@ def resolve_target(store: Any) -> Target:
 
 def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[list[str]],
                     disabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]], bool]:
-    """``(enabled, disabled, direct)`` for an agent about to run ``session_id``: ``WAKE_TOOLSETS`` and
-    ``direct`` (its four read tools are sent as they are, never deferred behind the tool_search
-    bridge) when it is the awareness session, i.e. its lineage's root is ``awareness`` (the root itself
-    or any continuation), else as given. Keyed on the lineage, never the row's ``source``: a client that binds
-    the row when the user opens it relabels it (the Desktop local-session bind writes ``desktop``).
-    The one seam every surface's agent construction passes (agent.agent_init), so opening the
-    Awareness item from the Inbox, the TUI or ``hermes -r`` never gets a full-tool turn over it."""
-    if in_awareness_lineage(store, session_id):
+    """``(enabled, disabled, direct)`` for an agent about to run ``session_id``, the one seam every
+    surface's agent construction passes (agent.agent_init).
+
+    Only the wake's own turn, the one written over untrusted mail, is read-only: ``run_wake`` asks
+    for exactly ``WAKE_TOOLSETS``, sent directly (never behind the tool_search bridge). A turn the user
+    starts in the awareness session (its lineage's root is ``awareness``, whatever the row's
+    ``source``: the Desktop bind relabels it) is an ordinary interactive turn on that surface, by
+    Teknium's ruling: its usual toolsets and approvals for anything that goes out, plus the reads of
+    the watched accounts (``connector_read``, never deferred), so "reply to Dana" works and "what did
+    she say exactly?" reads the original rather than the snippet. The mail stays quoted as untrusted
+    data in the history (agent.tool_dispatch_helpers). Any other session: as given."""
+    if not in_awareness_lineage(store, session_id):
+        return enabled, disabled, False
+    if enabled is not None and sorted(enabled) == sorted(WAKE_TOOLSETS):
         return list(WAKE_TOOLSETS), None, True
+    if enabled is not None and READS_TOOLSET not in enabled:
+        enabled = [*enabled, READS_TOOLSET]
     return enabled, disabled, False
 
 
 def in_awareness_lineage(store: Any, session_id: Optional[str]) -> bool:
-    """Whether ``session_id`` is the awareness session: its compression lineage's root is ``awareness``.
-    Such an agent gets its few read tools directly too, never behind the tool_search bridge."""
+    """Whether ``session_id`` is the awareness session: its compression lineage's root is ``awareness``."""
     if not session_id or store is None:
         return False
     return (store.lineage.lineage(session_id) or (session_id,))[0] == AWARENESS_SESSION_ID

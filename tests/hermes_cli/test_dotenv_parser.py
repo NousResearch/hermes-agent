@@ -18,6 +18,12 @@ from hermes_cli.web_routers.backend_migration import _secret_values
 
 
 class TestDotenvParserCore:
+    def test_bare_key_after_assignment_preserves_prior_value(self):
+        """A bare ``X`` after ``X=first`` must not erase ``X`` to None while ``Y=${X}`` sees ``first``."""
+        assignments = dotenv_parser.parse_dotenv_text("X=first\nX\nY=${X}\n")
+        resolved = dotenv_parser.resolve_dotenv_assignments(assignments, {}, override=True)
+        assert resolved == {"X": "first", "Y": "first"}
+
     def test_bare_key_does_not_mask_lookup_env(self):
         """Regression for python-dotenv#728: bare ``FOO`` (value=None) must not hide lookup_env['FOO']."""
         assignments = dotenv_parser.parse_dotenv_text("FOO\nBAR=${FOO}\nBAZ=${FOO:-fallback}\n")
@@ -190,3 +196,57 @@ class TestLaunchAndRoutedParity:
         scrubbed = _secret_values(home)
         assert "home-pass-1111" in scrubbed
         assert "managed-pass-9999" in scrubbed
+
+    def test_routed_hermes_home_parity_and_runs_elsewhere_managed_layer(self, tmp_path, monkeypatch):
+        """Routed ${HERMES_HOME} resolves to the routed home in both readers; runs_elsewhere skips
+        only the foreign home's .env while keeping managed .env for include_managed=True."""
+        launch_home = tmp_path / "launch"
+        routed_home = launch_home / "profiles" / "sat"
+        managed_dir = tmp_path / "managed"
+        routed_home.mkdir(parents=True)
+        managed_dir.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda: managed_dir)
+
+        (routed_home / ".env").write_text("DATA_DIR=${HERMES_HOME}/data\n", encoding="utf-8")
+        assert build_profile_secret_scope(routed_home)["DATA_DIR"] == f"{routed_home}/data"
+        assert env_loader.resolve_profile_dotenv(routed_home, include_managed=False)["DATA_DIR"] == f"{routed_home}/data"
+
+        (managed_dir / ".env").write_text("MANAGED_KEY=admin-val\n", encoding="utf-8")
+        monkeypatch.setattr("hermes_cli.env_loader._home_runs_elsewhere", lambda _h: True)
+        assert env_loader.resolve_profile_dotenv(routed_home, include_managed=False) == {}
+        assert env_loader.resolve_profile_dotenv(routed_home, include_managed=True) == {"MANAGED_KEY": "admin-val"}
+
+    def test_utf16_dotenv_parity_across_routed_readers(self, tmp_path, monkeypatch):
+        """UTF-16 BOM .env decodes identically in secret_scope and profile_channels."""
+        launch_home = tmp_path / "launch"
+        routed_home = launch_home / "profiles" / "sat"
+        routed_home.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+
+        (routed_home / ".env").write_bytes("TOK_BASE=utf16-tok\nTELEGRAM_BOT_TOKEN=${TOK_BASE}\n".encode("utf-16"))
+        assert build_profile_secret_scope(routed_home)["TELEGRAM_BOT_TOKEN"] == "utf16-tok"
+        assert _env_values(routed_home / ".env")["TELEGRAM_BOT_TOKEN"] == "utf16-tok"
+
+    def test_launcher_template_blocker_handles_bare_sign_in_key(self, tmp_path):
+        """Regression for Greptile/Argus blocker: bare sign-in keys must not raise KeyError."""
+        from types import SimpleNamespace
+        from hermes_cli.gateway_migrate_backends_plan import launcher_template_blocker
+
+        home = tmp_path / "home"
+        home.mkdir()
+        host = SimpleNamespace(
+            home=home,
+            managed_env=dict,
+            gateway_environment=lambda: ({"FOO": "new-val"}, None),
+        )
+        # Bare sign-in key alone: returns None, never KeyError.
+        (home / ".env").write_text("HERMES_DASHBOARD_SESSION_TOKEN\n", encoding="utf-8")
+        assert launcher_template_blocker(host, {"FOO": "old-val"}) is None
+
+        # Bare FOO followed by sign-in password referencing ${FOO}: blocks when launcher != gateway env.
+        (home / ".env").write_text(
+            "FOO\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${FOO:-fallback}\n", encoding="utf-8",
+        )
+        msg = launcher_template_blocker(host, {"FOO": "old-val"})
+        assert msg is not None and "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD" in msg

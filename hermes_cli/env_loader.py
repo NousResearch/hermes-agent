@@ -18,7 +18,6 @@ from pathlib import Path
 import dotenv  # dotenv-reader: ok — #57828 early-recovery import sentinel
 from hermes_cli.dotenv_parser import (
     dotenv_assigned,
-    dotenv_bindings as _dotenv_bindings,
     dotenv_has_quoted_name as _quoted_name,
     dotenv_multiline,
     load_dotenv_dict,
@@ -564,10 +563,23 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
     return out
 
 
+def profile_dotenv_lookup(home: Path) -> dict[str, str]:
+    """Isolated ``${VAR}`` fallback mapping for *home* (peeled launch env vs process-global-only)."""
+    home_path = Path(home)
+    from agent.secret_scope import _is_process_home, global_env_snapshot
+
+    if _is_process_home(home_path):
+        with _DOTENV_LOCK:
+            return _dotenv_lookup_env(None)
+    return global_env_snapshot(home_path)
+
+
 def resolve_profile_dotenv(home: Path, *, include_managed: bool = True) -> dict[str, str]:
     """Read-only resolved dotenv dict for *home* with launch-vs-satellite ``${VAR}`` isolation.
 
-    * Respects ``profiles_run_elsewhere`` (returns ``{}`` for a home run elsewhere).
+    * Respects ``profiles_run_elsewhere``: skips *home*'s own ``.env`` for a home run elsewhere
+      (still reads the host's admin-managed ``.env`` when *include_managed=True*, matching
+      ``_bootstrap_env`` and ``build_profile_secret_scope``).
     * For this process's launch home, ``${VAR}`` falls back to the peeled launch environment.
     * For any other (routed/satellite) home, ``${VAR}`` falls back only to process-global vars
       (``_is_global_env``) plus ``HERMES_HOME=str(home)``, never the launch profile's secrets.
@@ -576,17 +588,18 @@ def resolve_profile_dotenv(home: Path, *, include_managed: bool = True) -> dict[
       the profile's own file.
     """
     home_path = Path(home)
-    if _home_runs_elsewhere(home_path):
+    runs_elsewhere = _home_runs_elsewhere(home_path)
+    if runs_elsewhere and not include_managed:
         return {}
-    from agent.secret_scope import _is_global_env, _is_process_home
+    lookup = profile_dotenv_lookup(home_path)
 
-    if _is_process_home(home_path):
-        with _DOTENV_LOCK:
-            lookup = _dotenv_lookup_env(None)
-    else:
-        lookup = {k: v for k, v in os.environ.items() if _is_global_env(k)}
-        lookup["HERMES_HOME"] = str(home_path)
+    if runs_elsewhere:
+        from hermes_cli import managed_scope
 
+        managed_dir = managed_scope.get_managed_dir()
+        if managed_dir is None:
+            return {}
+        return load_dotenv_dict(managed_dir / ".env", lookup_env=lookup, override=True)
     if include_managed:
         return resolve_home_dotenv(home_path, lookup_env=lookup)
     return load_dotenv_dict(home_path / ".env", lookup_env=lookup, override=True)

@@ -366,10 +366,9 @@ def _parse_env_value(raw_value: str) -> str:
 # fails the open and is never cached (a transient EACCES must not become "this profile has no
 # secrets"). ``invalidate_env_file_cache()`` is the explicit knob; ``hermes_cli.config.
 # invalidate_env_cache()`` calls it for Hermes's own .env writers.
-# Delegate tokenization & decoding to ``hermes_cli.dotenv_parser``. Keep ``secret_scope``'s own
-# byte-keyed cache and lock separate from ``dotenv_parser._RAW_CACHE_LOCK`` so a thread holding
-# ``_ENV_FILE_CACHE_LOCK`` cannot self-deadlock a nested ``dotenv_parser.parse_dotenv_file`` call
-# (and ``_parse_env_text`` remains the exact hook tested by ``test_secret_scope_env_cache.py``).
+# Delegate tokenization & decoding to ``hermes_cli.dotenv_parser`` while keeping ``secret_scope``'s
+# byte-keyed cache and ``_parse_env_text`` hook intact (tested by ``test_secret_scope_env_cache.py``
+# and ``test_sync_back_gc_stall.py``).
 from hermes_cli import dotenv_parser as _dotenv_parser
 
 _ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
@@ -379,13 +378,21 @@ _ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
 _ENV_FILE_GENERATION = 0
 
 
+def global_env_snapshot(home: Optional[Path] = None) -> dict[str, str]:
+    """Process-global environment variables safe for a routed/satellite profile's ``${VAR}`` lookup."""
+    snap = {k: v for k, v in os.environ.items() if _is_global_env(k)}
+    if home is not None:
+        snap["HERMES_HOME"] = str(home)
+    return snap
+
+
 def env_file_generation() -> int:
     """How many times a ``.env`` writer invalidated the memo (``invalidate_env_file_cache``)."""
     return _ENV_FILE_GENERATION
 
 
 def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
-    """Drop one path from the ``load_env_file()`` memo (and ``dotenv_parser``'s cache), or all."""
+    """Drop one path from the ``load_env_file()`` memo, or all of them."""
     global _ENV_FILE_GENERATION
     with _ENV_FILE_CACHE_LOCK:
         _ENV_FILE_GENERATION += 1
@@ -393,7 +400,6 @@ def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
             _ENV_FILE_CACHE.clear()
         else:
             _ENV_FILE_CACHE.pop(str(env_path), None)
-    _dotenv_parser.invalidate_dotenv_cache(env_path)
 
 
 def _decode_env_bytes(raw: bytes) -> str:
@@ -527,7 +533,7 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
     if owned:
         lookup = template_env  # None: the live env, peeled as it is read
     else:
-        lookup = {k: v for k, v in os.environ.items() if _is_global_env(k)}
+        lookup = global_env_snapshot(Path(hermes_home))
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
     # it still differs, as on main).

@@ -211,4 +211,15 @@ describe('ingestBackendSkin', () => {
     expect($backendThemes.get().neon?.name).toBe('neon')
     expect($backendProfileSkins.get().remote).toBeUndefined()
   })
+
+  it("registers another connection's custom skin palette without its customCSS", () => {
+    ingestBackendSkin(skinWithCSS('neon', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    expect($backendThemes.get().neon?.name).toBe('neon')
+    expect($backendThemes.get().neon?.customCSS).toBeUndefined()
+
+    // The active connection's CSS for that name survives another connection's report.
+    ingestBackendSkin(skinWithCSS('neon', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skinWithCSS('neon', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    expect($backendThemes.get().neon?.customCSS).toBe('.active { color: gold; }')
+  })
 })

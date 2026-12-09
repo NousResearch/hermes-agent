@@ -179,6 +179,19 @@ function publishSkin(name: string, theme: DesktopTheme | null, customCSS: string
   }
 }
 
+/** Another connection's converted theme without its stylesheet: the name keeps whatever CSS the
+ *  active connection registered for it. */
+function paletteOnly(name: string, theme: DesktopTheme | null): DesktopTheme | null {
+  if (!theme) {
+    return null
+  }
+
+  const { customCSS: _remote, ...palette } = theme
+  const activeCSS = $backendThemes.get()[name]?.customCSS
+
+  return activeCSS ? { ...palette, customCSS: activeCSS } : palette
+}
+
 function rememberProfileSkin(profileKey: string, name: string, skin: HermesSkin): void {
   const skins = skinsByProfile.get(profileKey) ?? new Map<string, HermesSkin>()
   skins.set(name, skin)
@@ -237,7 +250,7 @@ export function ingestBackendSkin(skin: HermesSkin | undefined | null, options: 
   }
 
   if (!background) {
-    publishSkin(name, theme, skin?.customCSS, activeConnection)
+    publishSkin(name, activeConnection ? theme : paletteOnly(name, theme), skin?.customCSS, activeConnection)
   }
 
   const lastSynced = lastSyncedByProfile.get(profileKey) ?? null

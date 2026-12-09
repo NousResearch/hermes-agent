@@ -1758,6 +1758,18 @@ class TestLifecycleGuardDataArgumentExemption:
         'hermes_gateway_restarts"',
         "psql -c \"SELECT count(*) FROM events WHERE action IN "
         "('stop','restart') AND service LIKE '%gateway%'\"",
+        # Inert printers/readers: a lifecycle phrase in an echo/printf/cat
+        # argument is a diagnostic label or documentation, not a command —
+        # the commands themselves never execute their arguments (live FP:
+        # `echo "=== how does hermes gateway restart work? ==="` in a
+        # diagnostic chain). Masking is still skipped when the argument
+        # carries an execution marker or the line pipes into an interpreter.
+        'echo "=== how does hermes gateway restart work? ==="',
+        'echo "branch: $(git branch --show-current)" && '
+        'echo "=== how does hermes gateway restart work? ==="',
+        "printf '%s\\n' \"hermes gateway restart is documented in the runbook\"",
+        "cat 'hermes gateway restart checklist.txt'",
+        "tail -f /var/log/syslog | grep 'systemctl restart hermes-gateway'",
     ])
     def test_data_argument_lifecycle_text_not_blocked(self, command):
         assert self._scan(command) is False
@@ -1771,6 +1783,12 @@ class TestLifecycleGuardDataArgumentExemption:
         'grep "$(systemctl restart hermes-gateway)" f',
         "grep 'restart' log; systemctl restart hermes-gateway",
         'sqlite3 db "SELECT 1"; hermes gateway stop',
+        # A printer piped into a stdin-EXECUTING interpreter is a laundering
+        # route: `python3 -`/`perl`/`awk`/`node` run their stdin as code, so
+        # the pipe guard skips masking exactly as it does for `| sh`.
+        "echo \"os.system('hermes gateway restart')\" | python3",
+        "echo 'hermes gateway restart' | bash",
+        "head -5 f.log | perl -e 'system(\"hermes gateway restart\")'",
         # Plain lifecycle commands are unaffected by the exemption.
         "hermes gateway restart",
         "sudo systemctl stop hermes-gateway",

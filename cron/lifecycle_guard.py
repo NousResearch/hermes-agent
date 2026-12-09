@@ -285,11 +285,23 @@ _CONTROL_CHARS = frozenset(";&|()")
 # Drive, ...).
 _CLOUD_PLACEHOLDER_MARKERS = frozenset({"Mobile Documents", "CloudStorage"})
 
-# Executables whose arguments are DATA (search patterns, SQL, log filters) and cannot execute their
-# argument text. Deliberately conservative: no `awk` (system()), no `sed` (`s///e`), no
-# `echo`/`printf` (routinely piped into a shell), no `mysql` (`\\!` and `system` escapes).
+# Executables whose arguments are DATA (search patterns, SQL, log filters, diagnostic labels) and
+# cannot execute their argument text. Deliberately conservative: no `awk` (system()), no `sed`
+# (`s///e`), no `mysql` (`\\!` and `system` escapes). `echo`/`printf`/`cat` etc. are included: a
+# lifecycle phrase inside their arguments is data (a diagnostic label, a runbook line) — masking is
+# still skipped when the line pipes into ANY stdin-consuming interpreter (`_PIPE_TO_INTERPRETER`),
+# so `echo 'os.system("hermes gateway restart")' | python3` stays blocked.
 _DATA_SINK_EXECUTABLES = frozenset(
     {"grep", "egrep", "fgrep", "rg", "ag", "ack", "journalctl", "sqlite3", "psql"}
+    # Inert printers/readers: their arguments are echoed or read as text, never executed by the
+    # command itself. Same masking contract as the search tools above — an execution marker in any
+    # argument still disables masking for that segment, and a pipe into an interpreter still skips
+    # it entirely. Not included: anything with an exec side door (`sort --compress-program`,
+    # `find -exec`, `awk`/`sed` script bodies, `xargs`).
+    | {
+        "echo", "printf", "cat", "head", "tail", "type",
+        "write-output", "write-host",
+    }
 )
 # Argument shapes that smuggle execution back INTO a data sink (command/process substitution, psql
 # `\!`). Any hit disables masking for the whole segment — fail closed to the plain regex verdict.
@@ -298,8 +310,12 @@ _UNSAFE_DATA_ARG_MARKERS = ("`", "$(", "<(", ">(", "\\!")
 # character so relative paths (`.`, `./x`) stay paths.
 _DOT_COMMAND_ARGUMENT = re.compile(r"^\.[A-Za-z]")
 # A data sink piped into a shell/interpreter can feed matched lines to execution; never mask it.
+# `python3 -`/`perl`/`awk`/`node` EXECUTE their stdin (unlike `grep`/`head`, which only print it),
+# so they count exactly like `| sh` here.
 _PIPE_TO_INTERPRETER = re.compile(
-    r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
+    r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|mksh|xargs|eval|source"
+    r"|python(?:\d(?:\.\d+)*)?|pypy(?:\d)?|perl|ruby|node(?:js)?|deno|bun|php"
+    r"|awk|gawk|mawk|lua(?:5\.\d)?|tclsh|Rscript?)\b"
 )
 
 # Bytes sniffed before reading a referenced file in full (see _BINARY_MAGICS).

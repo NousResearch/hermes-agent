@@ -121,11 +121,12 @@ def posix_exec_command(script: str, *, runner: str = "sh -c", frame: str = "both
     The script travels with ``\\`` and newline escaped and ``printf %b`` restores it byte for byte.
     ``frame="both"`` runs it in a subshell between ``EXEC_OUT_BEGIN``/``EXEC_OUT_END`` lines (read
     back with ``unframe_exec_output``) and exits with its status; ``"begin"`` only prints the begin
-    line first, for a streamed reader that drops what precedes it; ``"none"`` adds nothing."""
+    line first, for a streamed reader that drops what precedes it; ``"none"`` adds nothing. The begin
+    line is preceded by a newline, so a startup banner without one cannot join it."""
     body = {
-        "both": (f"printf '%s\\n' {EXEC_OUT_BEGIN}\n(\n{script}\n)\n__hrc=$?\n"
+        "both": (f"printf '\\n%s\\n' {EXEC_OUT_BEGIN}\n(\n{script}\n)\n__hrc=$?\n"
                  f"printf '\\n%s\\n' {EXEC_OUT_END}\nexit $__hrc"),
-        "begin": f"printf '%s\\n' {EXEC_OUT_BEGIN}\n{script}",
+        "begin": f"printf '\\n%s\\n' {EXEC_OUT_BEGIN}\n{script}",
         "none": script,
     }[frame]
     # ``!`` becomes octal too: tcsh/csh run history substitution even inside single quotes.
@@ -135,15 +136,15 @@ def posix_exec_command(script: str, *, runner: str = "sh -c", frame: str = "both
 
 def unframe_exec_output(stdout: str) -> str:
     """The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is."""
-    start = stdout.find(f"{EXEC_OUT_BEGIN}\n")
-    body = start + len(EXEC_OUT_BEGIN) + 1
+    start = stdout.find(f"\n{EXEC_OUT_BEGIN}\n")
+    body = start + len(EXEC_OUT_BEGIN) + 2
     end = stdout.rfind(f"\n{EXEC_OUT_END}\n")
     if start < 0 or end < body:
         return stdout
     return stdout[body:end]
 
 
-_BEGIN_LINE = f"{EXEC_OUT_BEGIN}\n".encode()
+_BEGIN_LINE = f"\n{EXEC_OUT_BEGIN}\n".encode()
 _MARKER_SCAN_LIMIT = 256 * 1024
 
 

@@ -251,7 +251,15 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, *, prox
             )
         return await handler(request)
 
-    app = web.Application(client_max_size=MAX_REQUEST_BYTES, middlewares=[local_only])
+    # _require_aiohttp() above guarantees ``web`` is the aiohttp module here.
+    @web.middleware  # ty: ignore[missing-union-attribute]
+    async def caller_token(request: web.Request, handler):  # ty: ignore[missing-union-attribute]
+        # Every route: /health reads (and for xAI may persist) credential-pool state too.
+        if not _request_is_authorized(request.headers.get("Authorization", ""), proxy_token):
+            return _json_error(401, "invalid or missing proxy bearer token", code="unauthorized")
+        return await handler(request)
+
+    app = web.Application(client_max_size=MAX_REQUEST_BYTES, middlewares=[local_only, caller_token])
     # AppKey: forward-compat with aiohttp versions that strip bare-string keys.
     app[web.AppKey("adapter", UpstreamAdapter)] = adapter
 
@@ -260,8 +268,6 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, *, prox
         return web.json_response({"status": "ok", "upstream": adapter.display_name, "authenticated": authenticated})
 
     async def handle_proxy(request: web.Request) -> web.StreamResponse:
-        if not _request_is_authorized(request.headers.get("Authorization", ""), proxy_token):
-            return _json_error(401, "invalid or missing proxy bearer token", code="unauthorized")
         rel_path = "/" + request.match_info.get("tail", "").lstrip("/")
         if rel_path not in adapter.allowed_paths:
             allowed = ", ".join(sorted(adapter.allowed_paths))

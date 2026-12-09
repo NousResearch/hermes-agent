@@ -32,6 +32,7 @@ class FakeAdapter(UpstreamAdapter):
     def __init__(self, base_url: str):
         self._base_url = base_url
         self.calls = 0
+        self.health_checks = 0
 
     @property
     def name(self): return "fake"
@@ -42,7 +43,9 @@ class FakeAdapter(UpstreamAdapter):
     @property
     def allowed_paths(self): return frozenset(["/chat/completions"])
 
-    def is_authenticated(self): return True
+    def is_authenticated(self):
+        self.health_checks += 1
+        return True
 
     def get_credential(self):
         self.calls += 1
@@ -95,6 +98,26 @@ async def test_only_the_proxy_token_spends_the_attached_credential():
         await px_runner.cleanup()
         await up_runner.cleanup()
     assert captured["auth"] == ["Bearer real-upstream-bearer"]
+
+
+@pytest.mark.asyncio
+async def test_health_needs_the_token_before_it_reads_credential_state():
+    """/health asks the adapter whether it is logged in (xAI may rewrite its pool doing so), so a
+    caller without the token is refused before the adapter is touched; GET and HEAD alike."""
+    adapter = FakeAdapter("http://127.0.0.1:1/v1")
+    px_runner, px_base = await _start_runner(create_app(adapter, proxy_token="sekrit"))
+    try:
+        async with aiohttp.ClientSession() as session:
+            for method in ("GET", "HEAD"):
+                async with session.request(method, f"{px_base}/health") as resp:
+                    assert resp.status == 401, method
+            assert adapter.health_checks == 0
+            async with session.get(f"{px_base}/health", headers={"Authorization": "Bearer sekrit"}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["authenticated"] is True
+    finally:
+        await px_runner.cleanup()
+    assert adapter.health_checks == 1
 
 
 def test_the_proxy_has_no_open_mode():

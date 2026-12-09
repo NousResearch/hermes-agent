@@ -319,7 +319,6 @@ class StoreHolder:
         self._read_busy_timeout_s = _READ_BUSY_TIMEOUT_S if read_patience_s is None else read_patience_s
         # A browse's read-only open: also refuses a store behind the declared schema (DeclarativeDrift).
         self._check_drift = check_drift
-        # False: a failed open is reported to the caller only, as a browse's is, without the drift probe.
         self._record_init_error = record_init_error
         # Keep only the opening call site, never a frame (which pins caller locals).
         self._creation_site = creation_site or "unknown"

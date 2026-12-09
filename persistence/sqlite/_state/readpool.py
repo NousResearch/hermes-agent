@@ -9,6 +9,7 @@ import os
 import threading
 import time
 import weakref
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Optional
 
@@ -52,6 +53,11 @@ _READ_POOL_PROCESS_MAX = 24
 # Warn past this many store holders on one file in one process (diagnostic:
 # writer connections cannot be rationed the way read connections can).
 _HANDLES_PER_PATH_WARN = 4
+
+# Long-read side readers (``persistence_assembly.open_long_read``) allowed open at once on one file. They sit outside
+# the pooled permits: a side reader is a whole read-only holder with its own pool, opened so a long read never queues
+# on the writer mutex, and it must not starve the shared holder's ordinary readers of their permits.
+_LONG_READS_PER_PATH = 4
 
 # Descriptors kept in reserve for everything that is NOT this module (httpx
 # sockets, terminal pipes, log files): the EMFILE SQLite pushes over surfaces elsewhere.
@@ -213,6 +219,7 @@ class _PathReadBudget:
         # Weak: a holder dropped without close() must not pin peers' budget.
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
         self._duplicate_handles_warned = False
+        self._long_reads = 0
 
     def notify_slot_returned(self) -> None:
         notify_slot_returned()
@@ -338,6 +345,34 @@ class _PathReadBudget:
             st["wait_s_max"], st["waits_unserved"], st["writer_reads"],
         )
 
+    @contextmanager
+    def long_read_slot(self) -> Iterator[bool]:
+        """Yield True while one of the file's ``_LONG_READS_PER_PATH`` side-reader slots is held and the process can
+        spare that reader a descriptor (one beyond the reserve, after closing an idle pooled connection when it cannot);
+        False, holding nothing, otherwise. Takes no pooled permit; the slot frees when the block exits."""
+        with self._lock:
+            granted = self._long_reads < _LONG_READS_PER_PATH
+            if granted:
+                self._long_reads += 1
+        if granted and not (_fd_headroom_ok(spare=1) or (
+                _reclaim_idle_read_conn_anywhere() and _fd_headroom_ok(spare=1, fresh=True))):
+            self._release_long_read()
+            granted = False
+        try:
+            yield granted
+        finally:
+            if granted:
+                self._release_long_read()
+
+    def _release_long_read(self) -> None:
+        with self._lock:
+            self._long_reads -= 1
+
+    def long_reads(self) -> int:
+        """Side-reader slots held on this file now."""
+        with self._lock:
+            return self._long_reads
+
     def reclaim_idle(self, exclude: "Optional[StoreHolder]" = None) -> bool:
         """Close one idle pooled connection held by a member; True if one went.
         Its release() returns both permits, so both ceilings reclaim through here."""
@@ -369,6 +404,13 @@ def _read_budget_for(db_path) -> _PathReadBudget:
             budget.path = key
             _read_budgets[key] = budget
         return budget
+
+
+@contextmanager
+def long_read_slot(db_path) -> Iterator[bool]:
+    """``_PathReadBudget.long_read_slot`` for *db_path*'s file."""
+    with _read_budget_for(db_path).long_read_slot() as granted:
+        yield granted
 
 
 def read_pool_stats() -> dict[str, dict]:

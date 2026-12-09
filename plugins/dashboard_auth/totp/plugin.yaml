@@ -1,0 +1,7 @@
+name: totp
+version: 1.0.0
+description: "Dashboard auth provider — TOTP (RFC 6238) 6-digit authenticator codes, no OAuth IDP. A self-hosted 'sign in with my authenticator app' provider. Activates when dashboard.totp.secret (base32 seed) is configured via `hermes webapp totp`, config.yaml or HERMES_DASHBOARD_TOTP_SECRET. Reuses the password-login endpoint with the 6-digit code in the password field; sessions are stateless HMAC-signed tokens. Adds a sliding inactivity timeout (dashboard.totp.idle_timeout_seconds, default 1800s) enforced server-side from real user interaction (X-Hermes-User-Active header), not background polling. Set dashboard.totp.signing_secret for restart-surviving sessions."
+author: NousResearch
+kind: backend
+requires_env:
+  - HERMES_DASHBOARD_TOTP_SECRET

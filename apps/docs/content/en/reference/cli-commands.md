@@ -2053,6 +2053,10 @@ Launch the web dashboard to manage configuration, API keys, and sessions. For a 
 
 **Deprecated compatibility shim.** Use [`hermes webapp register`](#hermes-webapp-register) instead.
 
+### `hermes dashboard totp`
+
+**Deprecated compatibility shim.** Use [`hermes webapp totp`](#hermes-webapp-totp) instead.
+
 ```bash
 # Default — opens browser to http://127.0.0.1:9119
 hermes dashboard
@@ -2071,6 +2075,7 @@ worker dashboard
 hermes webapp [options]
 hermes webapp register [--lan | --public-url URL | --redirect-uri URI] [--name NAME] [--portal-url URL]
 hermes webapp password [--username USERNAME] [--password-stdin]
+hermes webapp totp [--show | --disable] [--force] [--idle-minutes N] [--issuer NAME] [--account NAME]
 ```
 
 Open the Hermes Desktop workspace in a normal browser. The gateway serves it on its own listener when
@@ -2196,6 +2201,29 @@ hermes gateway restart
 Exit codes: `0` stored, `2` invalid input (empty/overlong/non-UTF-8 password, `--password-stdin` on a
 terminal, mismatched prompts, username with spaces; nothing changed), `1` prompt cancelled, managed
 config refusal (Nix/admin pin or checkout `.env` override), or write error.
+
+### `hermes webapp totp`
+
+Set up 6-digit authenticator-code (TOTP) sign-in for the Webapp. Generates a base32 seed, stores it with
+a signing secret and the idle timeout under `dashboard.totp` in this Hermes home's `config.yaml`, and
+prints the `otpauth://` provisioning URI plus the manual-entry key for an authenticator app. See
+[Webapp Authentication → Authenticator code (TOTP)](../user-guide/features/webapp-auth.md#authenticator-code-totp).
+
+The gateway reads the configuration at startup, so restart a running gateway (`hermes gateway restart`)
+afterwards. `-p <profile>` selects a standalone agent's own gateway; agents multiplexed on the default
+gateway use the default home's sign-in (`hermes -p default webapp totp`).
+
+| Option | Description |
+|--------|-------------|
+| `--show` | Print the provisioning URI and manual-entry key for the current seed and exit. |
+| `--disable` | Remove `dashboard.totp` from `config.yaml`; the login page falls back to the other configured provider. |
+| `--force` | Generate a new seed even when one is configured. Every enrolled authenticator must add the new key. |
+| `--idle-minutes N` | Minutes without keyboard or mouse input after which the web session must sign in again (default: 30). |
+| `--issuer NAME` | Authenticator-app issuer label (default: the configured one, else `Hermes`). |
+| `--account NAME` | Authenticator-app account label (default: the configured one, else `dashboard`). |
+
+Exit codes: `0` done, `1` nothing to show (`--show` with no seed) or a config write error, `2` a seed is
+already configured (add `--force` to rotate) or `--idle-minutes` is below 1.
 
 ```bash
 # Turn it on and open it (restarts a running gateway once when needed)

@@ -233,6 +233,15 @@ _LOGIN_HTML_TEMPLATE = """\
     margin-top: 0.25rem;
   }}
 
+  /* TOTP code field — one big centered 6-digit box. */
+  .totp-input {{
+    text-align: center;
+    font-size: 1.5rem;
+    letter-spacing: 0.55em;
+    padding-left: 0.55em; /* optically recenter the tracked-out digits */
+    font-variant-numeric: tabular-nums;
+  }}
+
   footer {{
     margin-top: 1.75rem;
     text-align: center;
@@ -449,6 +458,7 @@ _PASSWORD_FORM_SCRIPT = """\
         password: (form.querySelector('input[name=password]') || {}).value || '',
         next: (form.querySelector('input[name=next]') || {}).value || ''
       };
+      var isCodeForm = form.getAttribute('data-code-form') === '1';
       fetch(prefix + '/auth/password-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -462,15 +472,36 @@ _PASSWORD_FORM_SCRIPT = """\
         }
         var msg = resp.status === 429
           ? 'Too many attempts. Please wait and try again.'
-          : (resp.status === 401 ? 'Invalid username or password.'
+          : (resp.status === 401 ? (isCodeForm ? 'Invalid or expired code.'
+                                 : 'Invalid username or password.')
                                  : 'Sign-in failed. Please try again.');
         if (err) { err.textContent = msg; err.hidden = false; }
         if (btn) { btn.disabled = false; }
+        /* Code forms: a rejected code clears the field so the next attempt
+           can be typed (and auto-submitted) straight away. */
+        if (isCodeForm && resp.status === 401) {
+          var codeField = form.querySelector('input[name=password]');
+          if (codeField) { codeField.value = ''; codeField.focus(); }
+        }
       }).catch(function () {
         if (err) { err.textContent = 'Network error. Please try again.'; err.hidden = false; }
         if (btn) { btn.disabled = false; }
       });
     });
+    /* Code forms: keep the field numeric-only, and submit as soon as the 6th
+       digit lands — no Sign-in click needed. */
+    if (form.getAttribute('data-code-form') === '1') {
+      var codeInput = form.querySelector('input[name=password]');
+      if (codeInput) {
+        codeInput.addEventListener('input', function () {
+          codeInput.value = codeInput.value.replace(/\\D/g, '').slice(0, 6);
+          if (codeInput.value.length === 6) {
+            if (form.requestSubmit) { form.requestSubmit(); }
+            else { form.dispatchEvent(new Event('submit', { cancelable: true })); }
+          }
+        });
+      }
+    }
   }
   var forms = document.querySelectorAll('form.provider-form');
   for (var i = 0; i < forms.length; i++) { handle(forms[i]); }
@@ -574,7 +605,10 @@ def render_native_provider_choice_html(
 
 
 def _render_password_form(provider, next_path: str, *, prefix: str = "") -> str:
-    """Username/password form for a ``supports_password`` provider.
+    """Credential form for a ``supports_password`` provider.
+
+    Providers with ``credential_form == "totp"`` get a single 6-digit code field
+    (:func:`_render_totp_form`); everything else gets the classic username/password pair.
 
     ``next_path`` rides in a hidden field (already validated by the caller,
     HTML-escaped here). The provider name is a ``data-`` attribute so the
@@ -584,6 +618,8 @@ def _render_password_form(provider, next_path: str, *, prefix: str = "") -> str:
     interface parity with the other renderers (the submit handler reads
     the prefix from ``<main data-prefix>``).
     """
+    if getattr(provider, "credential_form", "") == "totp":
+        return _render_totp_form(provider, next_path)
     pname = html.escape(provider.name, quote=True)
     plabel = html.escape(provider.display_name)
     safe_next = html.escape(next_path, quote=True) if next_path else ""
@@ -602,6 +638,35 @@ def _render_password_form(provider, next_path: str, *, prefix: str = "") -> str:
         f'          <span class="field-label">Password</span>\n'
         f'          <input class="field-input" type="password" name="password" '
         f'autocomplete="current-password" required>\n'
+        f'        </label>\n'
+        f'        <div class="form-error" role="alert" hidden></div>\n'
+        f'        <button class="provider-btn" type="submit">Sign in</button>\n'
+        f'      </form>'
+    )
+
+
+def _render_totp_form(provider, next_path: str) -> str:
+    """Single 6-digit code form for a ``credential_form == "totp"`` provider.
+
+    The code rides in the ``password`` field of the same /auth/password-login POST
+    (the provider ignores ``username``); ``data-code-form`` tells the shared script
+    to keep the input numeric-only and to word the 401 as a code error.
+    """
+    pname = html.escape(provider.name, quote=True)
+    plabel = html.escape(provider.display_name)
+    safe_next = html.escape(next_path, quote=True) if next_path else ""
+    return (
+        f'      <form class="provider-form" data-provider="{pname}" '
+        f'data-code-form="1" autocomplete="off">\n'
+        f'        <div class="form-title">Sign in with {plabel}</div>\n'
+        f'        <input type="hidden" name="next" value="{safe_next}">\n'
+        f'        <input type="hidden" name="username" value="totp">\n'
+        f'        <label class="field">\n'
+        f'          <span class="field-label">6-digit code</span>\n'
+        f'          <input class="field-input totp-input" type="text" name="password" '
+        f'inputmode="numeric" pattern="[0-9]{{6}}" minlength="6" maxlength="6" '
+        f'autocomplete="one-time-code" autocapitalize="none" autocorrect="off" '
+        f'spellcheck="false" placeholder="000000" required>\n'
         f'        </label>\n'
         f'        <div class="form-error" role="alert" hidden></div>\n'
         f'        <button class="provider-btn" type="submit">Sign in</button>\n'

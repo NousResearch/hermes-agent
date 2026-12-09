@@ -17,6 +17,12 @@ def _cmd_webapp_password(args):
     return cmd_webapp_password(args)
 
 
+def _cmd_webapp_totp(args):
+    from hermes_cli.dashboard_totp import cmd_dashboard_totp
+
+    return cmd_dashboard_totp(args)
+
+
 def build_webapp_parser(
     subparsers,
     *,
@@ -119,3 +125,13 @@ def build_webapp_parser(
         help="Read the password from the first line of standard input (for scripts and UIs)",
     )
     password_parser.set_defaults(func=cmd_webapp_password or _cmd_webapp_password)
+
+    from hermes_cli.dashboard_totp import TOTP_DESCRIPTION, add_totp_arguments
+
+    totp_parser = webapp_subparsers.add_parser(
+        "totp",
+        help="Set up 6-digit authenticator-code (TOTP) sign-in for the Webapp",
+        description=TOTP_DESCRIPTION,
+    )
+    add_totp_arguments(totp_parser)
+    totp_parser.set_defaults(func=_cmd_webapp_totp)

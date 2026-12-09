@@ -1,3 +1,8 @@
+/** Encode a plugin registry key for URL paths (preserves `/` segment separators). */
+export function pluginPath(name: string): string {
+  return name.split("/").map(encodeURIComponent).join("/");
+}
+
 /** One security-scan finding on a plugin's new code (``scan_blocked_result`` in plugins_cmd_install.py). */
 export interface AgentPluginScanFinding {
   severity: string;

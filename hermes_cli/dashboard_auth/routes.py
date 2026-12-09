@@ -20,10 +20,11 @@ allowlists the public ones.
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Any, Deque, Dict
+from typing import Any, Deque, Dict, cast
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
@@ -41,14 +42,15 @@ from hermes_cli.dashboard_auth.base import (
     InvalidCodeError, InvalidCredentialsError, ProviderError, Session)
 from hermes_cli.dashboard_auth.cookies import (
     clear_pkce_cookie, clear_session_cookies, clear_sso_attempt_cookie, detect_https,
-    parse_pkce_payload, read_pkce_cookie, read_session_cookies, set_pkce_cookie,
-    set_session_cookies)
+    parse_pkce_payload, read_device_cookie, read_pkce_cookie, read_session_cookies, set_device_cookie,
+    set_pkce_cookie, set_session_cookies)
 from hermes_cli.dashboard_auth.login_page import (
     render_login_html, render_native_provider_choice_html, render_native_sign_in_done_html,
     render_private_launch_html)
 from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh, refresh_session_coalesced
 from hermes_cli.dashboard_auth.request_utils import (
-    access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path)
+    access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path,
+    refresh_token_max_age)
 from hermes_cli.web_server_surface import private_launch
 
 _log = logging.getLogger(__name__)
@@ -180,8 +182,23 @@ def _set_session(resp, request: Request, session: Session) -> None:
     set_session_cookies(
         resp, access_token=session.access_token, refresh_token=session.refresh_token,
         access_token_expires_in=access_token_max_age(session), use_https=detect_https(request),
-        prefix=_prefix(request), provider=session.provider, gateway=webapp_sign_in.cookie_gateway(request))
+        prefix=_prefix(request), provider=session.provider, gateway=webapp_sign_in.cookie_gateway(request),
+        refresh_token_expires_in=refresh_token_max_age(session))
     webapp_sign_in.bind(resp, request)
+
+
+def _device_id_for_login(request: Request) -> str:
+    """The browser device a cookie sign-in is attributed to: the ``hermes_device`` cookie a previous
+    sign-in set, else a fresh id (the response then sets it so the next sign-in counts toward the same
+    device). Used only for a provider that remembers devices (``supports_device_trust``)."""
+    return read_device_cookie(request, webapp_sign_in.cookie_gateway(request)) or secrets.token_urlsafe(16)
+
+
+def _complete_password_login(provider, *, username: str, password: str, device_id: str) -> Session:
+    """``complete_password_login`` for a provider that remembers devices: the same call plus the
+    browser's device id (``supports_device_trust`` is the provider's promise it takes one)."""
+    return cast(Any, provider).complete_password_login(
+        username=username, password=password, device_id=device_id)
 
 
 def _bearer_payload(session: Session) -> dict[str, Any]:
@@ -594,8 +611,14 @@ async def auth_password_login(request: Request, body: _PasswordLoginBody):
                reason="provider_mismatch")
         raise _http(400, "This native sign-in was started for a different provider; "
                          "use that provider's form or restart sign-in.")
+    # A provider that remembers devices (``supports_device_trust``) counts this sign-in toward the
+    # browser's device cookie; a native sign-in sets no cookies and gets no device.
+    device_id = _device_id_for_login(request) if getattr(p, "supports_device_trust", False) else ""
     try:
-        session = p.complete_password_login(username=body.username, password=body.password)
+        if device_id:
+            session = _complete_password_login(p, username=body.username, password=body.password, device_id=device_id)
+        else:
+            session = p.complete_password_login(username=body.username, password=body.password)
     except InvalidCredentialsError:
         _login_failure(request, body.provider, "invalid_credentials")
         raise _http(401, "Invalid credentials")
@@ -612,6 +635,9 @@ async def auth_password_login(request: Request, body: _PasswordLoginBody):
         _clear_pkce(resp, request)
     else:
         _set_session(resp, request, session)
+        if device_id:
+            set_device_cookie(resp, value=device_id, use_https=detect_https(request),
+                              prefix=_prefix(request), gateway=webapp_sign_in.cookie_gateway(request))
     return resp
 
 

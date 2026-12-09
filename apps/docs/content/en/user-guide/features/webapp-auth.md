@@ -249,6 +249,58 @@ The `/auth/password-login` endpoint is rate-limited per client IP (default 10 at
 
 Any plugin can register a custom password provider (for LDAP bind, a credentials database, etc.): set `supports_password = True` on a `DashboardAuthProvider` subclass and implement `complete_password_login(*, username, password) -> Session` (raising `InvalidCredentialsError` on rejection or `ProviderError` when the backing store is unreachable). The OAuth `start_login` / `complete_login` methods can raise `NotImplementedError`. The framework handles the login form, cookies, refresh, and audit logging.
 
+## Authenticator code (TOTP) [#authenticator-code-totp]
+
+The bundled `plugins/dashboard_auth/totp` plugin registers a `totp` provider that signs in with a **6-digit authenticator code** (RFC 6238) — no OAuth IdP, no username, no external service. The seed is a base32 string that any authenticator app (1Password, Google Authenticator, Authy, ...) enrols from an `otpauth://` URI or a manual key. A code is accepted within a ±1 step window for clock skew, and a time step that was accepted once is never accepted again, so a code cannot be replayed.
+
+:::warning[Use on trusted networks only — not the public internet]
+TOTP sign-in is one shared secret with no per-user accounts. Use it on a **trusted LAN** or behind a **VPN** (such as Tailscale). For any internet-facing Webapp, use [Nous Research](#nous-research) or [Self-hosted OIDC](#self-hosted-oidc) instead.
+:::
+
+### Setting it up (`hermes webapp totp`)
+
+```bash
+hermes webapp totp               # generates the seed, prints the provisioning URI and manual key
+hermes webapp totp --show        # reprint the provisioning URI for the current seed
+hermes webapp totp --force       # rotate the seed (every enrolled authenticator must add it again)
+hermes webapp totp --disable     # remove dashboard.totp again
+```
+
+`hermes webapp totp` writes `secret`, a `signing_secret`, `idle_timeout_seconds` and the authenticator-app labels under `dashboard.totp` in `config.yaml`. Restart the gateway afterwards (`hermes gateway restart`). The login page then asks only for the current code, in a single field that submits itself once the sixth digit is typed. Username/password sign-in stays available while `dashboard.basic_auth` is also configured — remove that section for a code-only login page.
+
+### Sliding idle timeout and remembered devices
+
+A session does not last forever: after `idle_timeout_seconds` (default 1800) without real user interaction it must sign in again, even if the tab stays open. Real interaction is a pointer, keyboard, wheel or touch event — the dashboard and the Webapp attach `X-Hermes-User-Active` to API requests made within a minute of one, and only a request carrying the header moves the deadline. Background polling never carries it, so an idle browser times out even though its polls keep flowing. The timeout is enforced server-side and its activity record is persisted, so it survives a restart.
+
+A browser that signs in repeatedly is remembered longer. Each sign-in is attributed to the browser through the random `hermes_device` cookie the login route sets (it authenticates nothing by itself — a code is still required), and a device earns a trust tier by signing in often enough. The default ladder is 2 sign-ins within a day → 3 days, 3 within 5 days → a week, 5 within a month → 3 months, each counted from the latest sign-in. A remembered session neither goes idle before its deadline nor outlives its refresh token: the refresh cookie lasts as long as the trust window.
+
+### Configuration and environment overrides
+
+```yaml
+dashboard:
+  totp:
+    secret: "<base32 seed, as printed by hermes webapp totp>"   # set → provider active
+    signing_secret: "<16+ random bytes, base64 or hex>"         # signs the session tokens
+    idle_timeout_seconds: 1800                                  # optional (default 1800)
+    issuer: Hermes                    # authenticator-app label
+    account: dashboard
+    trust_enabled: true               # false turns remembered devices off
+    trust_tiers: [[2, 86400, 259200], [3, 432000, 604800], [5, 2592000, 7776000]]
+```
+
+| Env var | Overrides | Notes |
+|---------|-----------|-------|
+| `HERMES_DASHBOARD_TOTP_SECRET` | `dashboard.totp.secret` | The base32 seed; activates the provider |
+| `HERMES_DASHBOARD_TOTP_SIGNING_SECRET` | `dashboard.totp.signing_secret` | Token-signing key (16+ bytes); random per-process when unset |
+
+Only those two secrets may come from the environment; the idle timeout and the trust ladder are config-only.
+
+:::caution[Set a `signing_secret` for stable sessions]
+When `signing_secret` is empty a random per-process key signs the tokens, so **every session is logged out on restart**. `hermes webapp totp` generates and saves one automatically.
+:::
+
+`/auth/password-login` is rate-limited per client IP like every provider, and a wrong code answers the same generic `401 Invalid credentials`.
+
 ## Deployment session token [#deployment-session-token]
 
 The bundled `plugins/dashboard_auth/session_token` plugin makes `HERMES_DASHBOARD_SESSION_TOKEN` a first-class gated-mode credential for secret-managed, token-only deployments (such as Nix/agenix provisioning `HERMES_DASHBOARD_SESSION_TOKEN=file:<path>` and Hermes Desktop remote connections configured with **Session token** auth).
@@ -545,7 +597,7 @@ Probe the public `/api/status` endpoint from any reachable machine to confirm th
 ```bash
 curl -s http://<host>:9120/api/status | jq '.auth_required, .auth_providers'
 # true
-# ["nous"]      # or ["basic"], ["self-hosted"], ["session-token"]
+# ["nous"]      # or ["basic"], ["self-hosted"], ["session-token"], ["totp"]
 ```
 
 - `auth_required: true` and your provider in `auth_providers` → the gate is active and ready.

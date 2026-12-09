@@ -6,6 +6,7 @@ import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
 import { announceCloudSignIn } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
+import { isUserRecentlyActive, USER_ACTIVE_HEADER } from '@/lib/user-activity'
 
 export interface BrowserBootstrap {
   authRequired: boolean
@@ -392,6 +393,11 @@ async function performAuthenticatedFetch(
   if (bootstrap.token) {
     headers.set(SESSION_HEADER, bootstrap.token)
   }
+
+  // Tell a gated host's auth provider the user is actually at the keyboard: it
+  // renews the sign-in's idle timeout only for requests carrying this, so an
+  // idle page's background polls never keep a login alive.
+  if (isUserRecentlyActive()) {headers.set(USER_ACTIVE_HEADER, '1')}
 
   try {
     const response = await fetch(url, {

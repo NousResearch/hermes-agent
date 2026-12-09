@@ -19,6 +19,10 @@ class Session:
     access_token: str
     refresh_token: str
     issuer: str = ""  # Verified issuer; empty for non-federated providers.
+    #: unix seconds; the refresh_token's own expiry when the provider sets one (0 = it does not
+    #: say, and the cookie layer keeps its 30-day bound). A provider whose refresh token outlives
+    #: that bound — a remembered-device session — reports it so the RT cookie lasts as long.
+    refresh_expires_at: int = 0
 
 
 @dataclass(frozen=True)

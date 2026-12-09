@@ -6,6 +6,7 @@ import pytest
 
 import pm
 from hermes_cli import browser_runtime
+from hermes_platform.host import facts as host_facts
 from pm import paths
 
 
@@ -145,12 +146,12 @@ def test_windows_sac_enforced_prefers_signed_system_browser_and_respects_overrid
     edge.write_bytes(b"edge")
 
     # Without Smart App Control enforced, installed Windows browsers are not picked up.
-    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: False)
+    monkeypatch.setattr(host_facts, "windows_smart_app_control_enforced", lambda: False)
     assert browser_runtime.chromium_executable() is None
 
     # With Smart App Control enforced, signed Edge wins even if PM Chromium is installed.
     _fake_pm_chromium(homes / "tools")
-    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: True)
+    monkeypatch.setattr(host_facts, "windows_smart_app_control_enforced", lambda: True)
     assert browser_runtime.chromium_executable() == str(edge)
     assert browser_runtime.chromium_executable(allow_override=False) == str(edge)
 
@@ -172,7 +173,7 @@ def test_windows_sac_enforced_hint_when_no_signed_browser_installed(homes, monke
         empty = homes / f"empty-{var}"
         empty.mkdir(exist_ok=True)
         monkeypatch.setenv(var, str(empty))
-    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: True)
+    monkeypatch.setattr(host_facts, "windows_smart_app_control_enforced", lambda: True)
 
     assert browser_runtime.chromium_executable() is None
     hint = browser_runtime.chromium_missing_hint()
@@ -184,6 +185,6 @@ def test_windows_sac_enforced_hint_when_no_signed_browser_installed(homes, monke
 
 @pytest.mark.platforms("windows")
 def test_windows_native_sac_probe_and_edge_discovery():
-    assert isinstance(browser_runtime.windows_smart_app_control_enforced(), bool)
+    assert isinstance(host_facts.windows_smart_app_control_enforced(), bool)
     candidates = browser_runtime.windows_system_chromium_candidates()
     assert all(os.path.isfile(path) for path in candidates)

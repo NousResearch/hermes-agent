@@ -7,10 +7,10 @@ one-shot ``pm.ensure("chromium")``) does so itself and then asks again.
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pm
+from hermes_platform.host import facts
 
 # Written by the Docker image build with the pm Chromium binary it staged. The binary's path differs
 # per architecture, so the build resolves it
@@ -20,13 +20,6 @@ BAKED_EXECUTABLE_FILE = Path("/etc/hermes/chromium-executable-path")
 # Distribution command names for a system Chromium, used only where pm builds none for this target
 # (Termux: `pkg install chromium` from x11-repo).
 _SYSTEM_CHROMIUM_COMMANDS = ("chromium", "chromium-browser")
-
-# Windows Smart App Control policy state (HKLM\...\CI\Policy\VerifiedAndReputablePolicyState):
-# 0 = Off, 1 = Enforced, 2 = Evaluation. Only Enforced blocks unsigned binaries such as PM's
-# first-use Chrome for Testing archive outside the signed MSIX package.
-_WINDOWS_CI_POLICY_KEY = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
-_WINDOWS_SAC_VALUE = "VerifiedAndReputablePolicyState"
-_WINDOWS_SAC_ENFORCED = 1
 
 # Signed Windows Chromium-family browsers tried when Windows Application Control blocks unsigned
 # Chrome for Testing. Google Chrome first when installed; Microsoft Edge ships pre-installed and
@@ -71,20 +64,6 @@ def _system_executable() -> str | None:
     return None
 
 
-def windows_smart_app_control_enforced() -> bool:
-    """True on Windows when Smart App Control is enforced (blocks unsigned Chrome for Testing)."""
-    if sys.platform != "win32":
-        return False
-    import winreg
-
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _WINDOWS_CI_POLICY_KEY, 0, winreg.KEY_READ) as key:
-            value, _ = winreg.QueryValueEx(key, _WINDOWS_SAC_VALUE)
-    except OSError:
-        return False
-    return value == _WINDOWS_SAC_ENFORCED
-
-
 def windows_system_chromium_candidates() -> list[str]:
     """Installed Windows Chromium-family executables (Chrome, Edge, Brave), deduped in preference order."""
     from hermes_cli.browser_connect import chromium_executable as find_installed_browser
@@ -112,7 +91,7 @@ def chromium_executable(*, allow_override: bool = True) -> str | None:
     """
     if allow_override and (override := configured_executable()):
         return override
-    if windows_smart_app_control_enforced():
+    if facts.windows_smart_app_control_enforced():
         if candidates := windows_system_chromium_candidates():
             return candidates[0]
     if found := _pm_executable() or _baked_executable():
@@ -133,7 +112,7 @@ def chromium_missing_hint() -> str:
     if BAKED_EXECUTABLE_FILE.exists():
         return ("The image's Chromium is missing: pull the current Hermes image and recreate the "
                 "container (a volume mounted over the image's tool store hides it).")
-    if windows_smart_app_control_enforced():
+    if facts.windows_smart_app_control_enforced():
         return ("Windows Smart App Control is enforced and blocks unsigned Chrome for Testing, and no "
                 "signed system browser (Chrome, Edge, or Brave) was found. Install Microsoft Edge or "
                 "Google Chrome, or set browser.executable_path to a signed browser.")

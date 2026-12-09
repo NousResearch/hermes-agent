@@ -144,7 +144,8 @@ def test_termux_ownership_policy_never_provisions(browser_store, monkeypatch):
 
 
 def test_windows_sac_enforced_skips_pm_autoinstall_and_doctor_fix(browser_store, monkeypatch, capsys):
-    from hermes_cli import browser_runtime, doctor_tools
+    from hermes_cli import doctor_tools
+    from hermes_platform.host import facts
 
     home, _, _ = browser_store
     for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
@@ -153,7 +154,7 @@ def test_windows_sac_enforced_skips_pm_autoinstall_and_doctor_fix(browser_store,
         monkeypatch.setenv(var, str(empty))
     monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
     monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
-    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: True)
+    monkeypatch.setattr(facts, "windows_smart_app_control_enforced", lambda: True)
     monkeypatch.setattr(pm, "ensure", lambda *a, **kw: pytest.fail("unsigned PM Chromium must not auto-install under SAC"))
 
     assert launcher._maybe_autoinstall_chromium() is False

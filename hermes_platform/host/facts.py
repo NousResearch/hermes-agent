@@ -460,6 +460,25 @@ def interactive_session() -> bool:
     return True
 
 
+# Smart App Control's state, HKLM\...\CI\Policy\VerifiedAndReputablePolicyState: 0 Off, 1 Enforced, 2 Evaluation.
+_CI_POLICY_KEY = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+
+
+def windows_smart_app_control_enforced() -> bool:
+    """Is Windows Smart App Control enforced? Only Enforced blocks unsigned binaries (PM's first-use Chrome for
+    Testing outside the signed MSIX package). Read on every call: it can be switched off while Hermes runs."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _CI_POLICY_KEY, 0, winreg.KEY_READ) as key:
+            value, _ = winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")
+    except OSError:
+        return False
+    return value == 1
+
+
 def clear_caches() -> None:
     """Clear every cached host fact."""
     for fact in (os_family, machine_name, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,

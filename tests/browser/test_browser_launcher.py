@@ -675,13 +675,14 @@ def test_app_control_block_keeps_a_pin_equal_to_the_automatic_choice(tmp_path, m
     a block reports the error instead of swapping in Edge."""
     from hermes_cli import browser_runtime
     from hermes_constants import get_hermes_home
+    from hermes_platform.host import facts
 
     chrome = tmp_path / "chrome.exe"
     chrome.write_bytes(b"signed")
     edge = tmp_path / "msedge.exe"
     edge.write_bytes(b"signed")
     Path(get_hermes_home(), "config.yaml").write_text(f"browser:\n  executable_path: '{chrome}'\n", encoding="utf-8")
-    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: True)
+    monkeypatch.setattr(facts, "windows_smart_app_control_enforced", lambda: True)
     monkeypatch.setattr(browser_runtime, "windows_system_chromium_candidates", lambda: [str(chrome), str(edge)])
     monkeypatch.setattr(launcher, "_app_control_blocked", set())
     monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)

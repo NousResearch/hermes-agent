@@ -265,11 +265,11 @@ def _maybe_autoinstall_chromium() -> bool:
     if _autoinstall_attempted:
         return False
     _autoinstall_attempted = True
-    from hermes_cli.browser_runtime import windows_smart_app_control_enforced
     from hermes_constants import is_termux
+    from hermes_platform.host import facts
     if (running_in_docker() or is_termux()
             or _explicit_executable_configured()
-            or windows_smart_app_control_enforced()):
+            or facts.windows_smart_app_control_enforced()):
         return False
     from pm import InstallError, ensure, lazy_installs_allowed
     if not lazy_installs_allowed():

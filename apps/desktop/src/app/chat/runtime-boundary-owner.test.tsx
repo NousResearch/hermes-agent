@@ -2,7 +2,9 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $activeGatewayProfile, $activeProfile, $profiles } from '@/store/profile'
+import { upsertOptimisticSession } from '@/app/session/hooks/use-session-actions/utils'
+import { $botMeta } from '@/plugins/hermes-bots/data'
+import { $activeGatewayProfile, $activeProfile, $newChatRoute, $profiles, pinNewChatRoute } from '@/store/profile'
 import {
   $activeSessionId,
   $messages,
@@ -14,7 +16,13 @@ import {
 import { makeSessionInfo } from '@/test/session-info'
 
 import { useAgentName } from './composer/portal/portal-voice-strip'
-import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE, useComposerScope } from './composer/scope'
+import {
+  composerDisplayOwner,
+  type ComposerScope,
+  ComposerScopeProvider,
+  MAIN_COMPOSER_SCOPE,
+  useComposerScope
+} from './composer/scope'
 import type * as SessionTileOwner from './session-tile-owner'
 import { tileOwnerRoute } from './session-tile-owner'
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
@@ -29,7 +37,8 @@ vi.mock('./session-tile-owner', async importOriginal => {
 
 function ScopeProbe() {
   const scope = useComposerScope()
-  const agent = useAgentName(scope.profile, scope.connectionId)
+  const display = composerDisplayOwner(scope)
+  const agent = useAgentName(display.profile, display.connectionId)
 
   return (
     <div
@@ -78,6 +87,7 @@ describe('ChatRuntimeBoundary session owner scope', () => {
     _resetSessionOwnerHintsForTests({ storage: true })
     $activeGatewayProfile.set('alpha')
     $activeProfile.set('alpha')
+    setConnection({ connectionId: 'local', mode: 'local' } as never)
     $profiles.set([
       { display_name: 'Alpha', is_default: false, name: 'alpha' },
       { display_name: 'Beta', is_default: false, name: 'beta' },
@@ -86,7 +96,6 @@ describe('ChatRuntimeBoundary session owner scope', () => {
     $activeSessionId.set('runtime')
     $messages.set([])
     $sessions.set([makeSessionInfo({ id: 'stored-beta', message_count: 1, profile: 'beta' })])
-    setConnection({ connectionId: 'local', mode: 'local' } as never)
     vi.mocked(tileOwnerRoute).mockClear()
   })
 
@@ -95,6 +104,8 @@ describe('ChatRuntimeBoundary session owner scope', () => {
     $activeGatewayProfile.set('default')
     $activeProfile.set('default')
     $profiles.set([])
+    $newChatRoute.set(null)
+    $botMeta.set({})
     $activeSessionId.set(null)
     $messages.set([])
     $sessions.set([])
@@ -114,6 +125,82 @@ describe('ChatRuntimeBoundary session owner scope', () => {
     act(() => $storedId.set(null))
 
     expect(screen.getByTestId('scope').dataset.agent).toBe('Alpha')
+  })
+
+  it('names a pinned draft for its target before the gateway becomes active', () => {
+    $botMeta.set({ 'local::default': { title: 'Alan' }, 'remote-1::default': { title: 'Jarvis' } })
+    pinNewChatRoute({ connectionId: 'remote-1', profile: 'default' })
+
+    mountBoundary()
+
+    expect(screen.getByTestId('scope').dataset.agent).toBe('Jarvis')
+  })
+
+  it('names a pinned draft for the listed profile, not its remote backend alias', () => {
+    $botMeta.set({ 'remote-1::default': { title: 'Jarvis' }, 'remote-1::research': { title: 'Nova' } })
+    pinNewChatRoute({ connectionId: 'remote-1', profile: 'research', targetProfile: 'default' })
+
+    mountBoundary()
+
+    const { dataset } = screen.getByTestId('scope')
+    expect(dataset.agent).toBe('Nova')
+    expect(dataset.profile).toBe('')
+    expect(dataset.connection).toBe('')
+    expect($newChatRoute.get()?.targetProfile).toBe('default')
+  })
+
+  it('keeps the listed name when a pinned draft becomes a stored chat', () => {
+    $botMeta.set({ 'remote-1::default': { title: 'Jarvis' }, 'remote-1::research': { title: 'Nova' } })
+    const route = pinNewChatRoute({ connectionId: 'remote-1', profile: 'research', targetProfile: 'default' })
+    const $storedId = atom<string | null>(null)
+    mountBoundary($storedId)
+    expect(screen.getByTestId('scope').dataset.agent).toBe('Nova')
+
+    act(() => {
+      setConnection({ connectionId: 'remote-1', mode: 'remote' } as never)
+      $activeGatewayProfile.set('research')
+      setSessionOwnerHint('stored-research', route)
+      $newChatRoute.set(null)
+      $storedId.set('stored-research')
+    })
+
+    const { dataset } = screen.getByTestId('scope')
+    expect(dataset.agent).toBe('Nova')
+    expect(dataset.connection).toBe('remote-1')
+    expect(dataset.profile).toBe('default')
+  })
+
+  it('keeps the listed name when the first send creates a chat on a background gateway', () => {
+    $botMeta.set({ 'remote-1::default': { title: 'Jarvis' }, 'remote-1::research': { title: 'Nova' } })
+    const route = pinNewChatRoute({ connectionId: 'remote-1', profile: 'research', targetProfile: 'default' })
+    const $storedId = atom<string | null>(null)
+    mountBoundary($storedId)
+    expect(screen.getByTestId('scope').dataset.agent).toBe('Nova')
+
+    act(() => {
+      upsertOptimisticSession({} as never, 'stored-background', null, null, null, undefined, route)
+      setSessionOwnerHint('stored-background', {
+        connectionId: 'remote-2',
+        profile: 'unrelated',
+        targetProfile: 'default'
+      })
+      $newChatRoute.set(null)
+      $storedId.set('stored-background')
+    })
+
+    const { dataset } = screen.getByTestId('scope')
+    expect(dataset.agent).toBe('Nova')
+    expect(dataset.connection).toBe('remote-1')
+    expect(dataset.profile).toBe('default')
+
+    act(() => {
+      setSessionOwnerHint('stored-background', {
+        connectionId: 'remote-1',
+        profile: 'another-alias',
+        targetProfile: 'default'
+      })
+    })
+    expect(screen.getByTestId('scope').dataset.agent).toBe('Jarvis')
   })
 
   it('keeps an unlisted chat on the scoped owner hint', () => {

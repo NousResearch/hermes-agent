@@ -84,6 +84,12 @@ export const $activeProfile = atom<string>('default')
 // re-fetches on open so a profile created elsewhere shows up.
 const NO_PROFILES: ProfileInfo[] = []
 export const $profiles = atom<ProfileInfo[]>(NO_PROFILES)
+let promotedProfileList: ProfileInfo[] | null = null
+
+/** A source change can display a cached list before the new source answers. */
+export function isPromotedProfileList(profiles: readonly ProfileInfo[]): boolean {
+  return profiles === promotedProfileList
+}
 
 // Successful lists belong to their source, not whichever gateway is active
 // when a rail renders. A re-home repaints from this cache until the incoming
@@ -158,6 +164,7 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
         const profiles = Array.isArray(response?.profiles) ? response.profiles : []
 
         if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
+          promotedProfileList = null
           batch(() => {
             if (source !== null) {
               $profilesByConnection.set(new Map($profilesByConnection.get()).set(source, profiles))
@@ -210,6 +217,12 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
 // descriptor is a reconnect blip and keeps the current owner (setConnection).
 let profileListOwner: null | string = null
 
+/** Source of the foreground profile list, even when its descriptor drops.
+ * Registry IDs never contain ':', unlike legacy remote endpoint keys. */
+export function foregroundProfileSource(connection: HermesConnection | null): null | string {
+  return profileListSource(connection) ?? profileListOwner
+}
+
 $connection.subscribe(connection => {
   const source = profileListSource(connection)
 
@@ -225,7 +238,8 @@ $connection.subscribe(connection => {
   }
 
   invalidateProfileListFetches()
-  $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+  promotedProfileList = $profilesByConnection.get().get(source) ?? null
+  $profiles.set(promotedProfileList ?? NO_PROFILES)
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────

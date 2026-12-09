@@ -230,6 +230,7 @@ export function ChatRuntimeBoundary({
   const parentScope = useComposerScope()
   const composerScope = useChatAgentScope(storedId, parentScope, {
     connectionId: ownerConnection,
+    listedProfile: ownerRoute?.profile,
     profile: ownerProfile
   })
 

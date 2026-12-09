@@ -557,6 +557,12 @@ def test_configured_hooks_never_run_from_unattended_git(tmp_path):
     assert "- Status:" in build_coding_workspace_block(repo)
     assert worktree_ops._resolve_worktree_base(str(repo), fetch_timeout=20, freshness_window=0)[1].endswith(
         "(fetched)")
+    from hermes_cli import web_git  # the dashboard's tracking fetch updates a ref too
+    subprocess.run(["git", "-C", str(up), *ident, "commit", "-q", "--allow-empty", "-m", "y"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    branch = subprocess.run(["git", "-C", str(repo), "branch", "--show-current"], capture_output=True, text=True,
+                            check=True, env=_CLEAN_GIT_ENV).stdout.strip()
+    assert web_git._fetch_tracking_ref(str(repo), "origin", branch)
     head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
                           check=True, env=_CLEAN_GIT_ENV).stdout
     (repo / ".git" / "shallow").write_text(head)  # _repo_is_shallow now reads true: deepen fetches

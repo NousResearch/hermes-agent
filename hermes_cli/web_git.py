@@ -670,8 +670,13 @@ def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
     """
     from hermes_cli.update_cmd_check import tracking_refspec
 
-    return _git_write(root, ["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote,
-                             tracking_refspec(remote, branch)])[0] == 0
+    # Not the plain _git_write env: the ref update runs the repository's configured hooks, so this
+    # follow-on fetch takes the discovered pins and is skipped (best effort) when discovery fails.
+    env = noninteractive_repo_git_env(root)
+    if env is None:
+        return False
+    args = ["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, tracking_refspec(remote, branch)]
+    return _git_in(root, args, _GIT_TIMEOUT, env)[0] == 0
 
 
 def _slugify(name: str) -> str:

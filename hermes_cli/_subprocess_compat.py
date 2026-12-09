@@ -329,6 +329,8 @@ NO_LAZY_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1"}
 # git keeps the FIRST value it reads, so a command-scope override cannot outrank the repository's.
 # Only the command-line option does; internal fetch/ls-remote of a repository Hermes did not create
 # pass it. (Over ssh the value names the remote-side program, so a custom remote path is not used.)
+# The option reaches neither a submodule fetch (those fetches also pass --no-recurse-submodules) nor
+# the lazy fetch of a partial clone (``noninteractive_repo_git_env`` sets GIT_NO_LAZY_FETCH).
 UPLOAD_PACK_ARGS = ("--upload-pack=git-upload-pack",)
 # Transports internal git may use. Overrides every ``protocol.*.allow`` a repository sets, so its
 # ``ext::`` URL or ``remote.<name>.vcs`` helper path cannot start a program.
@@ -713,6 +715,9 @@ def noninteractive_repo_git_env(
     if not _git_usable(base):
         return None
     env = noninteractive_git_env(base)
+    # A partial clone fetches a missing object from its promisor remote without the caller's
+    # --upload-pack pin, so a repository-chosen uploadpack would run; automatic git fails soft instead.
+    env.update(NO_LAZY_FETCH_ENV)
     # ``status``/``diff`` recurse into every checked-out submodule to report it dirty, and that
     # nested git loads the SUBMODULE's own config, filters included (openai/codex#60669). The
     # neutralizing overrides travel in the inherited env, so discover each submodule's names too.

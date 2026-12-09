@@ -218,7 +218,8 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
         if age is not None and age < freshness_window and _ref_exists(ref):
             return ref, f"{ref} (fetched {int(age)}s ago)"
         try:
-            fetched = _run(["fetch", *UPLOAD_PACK_ARGS, remote, tracking_refspec(remote, branch)],
+            fetched = _run(["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote,
+                            tracking_refspec(remote, branch)],
                            timeout=fetch_timeout)
             if fetched.returncode == 0:
                 return ref, f"{ref} (fetched)"
@@ -610,7 +611,8 @@ def _deepen_shallow_repo(repo_root: str, timeout: int = 600) -> bool:
             for extra in (["--filter=blob:none"], []):
                 try:
                     # Unattended fetch: a repo-level core.sshCommand / credential.helper must not run.
-                    result = _git(["fetch", *UPLOAD_PACK_ARGS, remote, "--unshallow", *extra], repo_root,
+                    result = _git(["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, "--unshallow",
+                                   *extra], repo_root,
                                   timeout=timeout, stdin=subprocess.DEVNULL, env=env)
                 except subprocess.TimeoutExpired:
                     return False

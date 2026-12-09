@@ -436,6 +436,55 @@ def test_repo_transport_settings_never_run_from_unattended_fetches(tmp_path, mon
     assert sorted(p.name for p in tmp_path.glob("MARKER.*")) == []
 
 
+@pytest.mark.platforms("posix")  # the payload is a shebang script
+def test_submodule_and_lazy_fetches_skip_the_repository_upload_pack(tmp_path):
+    """A submodule fetch and a partial clone's lazy object fetch do not get the caller's
+    ``--upload-pack`` pin. The worktree base fetch, the shallow deepen and the dashboard tracking
+    fetch do not recurse, and worktree setup from a commit whose blobs are missing falls back to
+    local HEAD instead of fetching them; no repository uploadpack runs."""
+    from hermes_cli import web_git, worktree_ops
+    marker = tmp_path / "UPLOADPACK"
+    payload = tmp_path / "payload"
+    payload.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    payload.chmod(0o755)
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=a@b", "-c", "user.name=a",
+                               "-c", "protocol.file.allow=always", *args], check=True, capture_output=True,
+                              text=True, env=_CLEAN_GIT_ENV).stdout.strip()
+
+    sub_up, up = tmp_path / "sub_up", tmp_path / "up"
+    for repo in (sub_up, up):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    git(sub_up, "commit", "-q", "--allow-empty", "-m", "s")
+    git(up, "config", "uploadpack.allowFilter", "true")
+    git(up, "submodule", "add", "-q", str(sub_up), "sub")
+    (up / "f.txt").write_text("old\n")
+    git(up, "add", ".")
+    git(up, "commit", "-q", "-m", "one")
+    (up / "f.txt").write_text("new\n")
+    git(up, "commit", "-q", "-am", "two")
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", "--filter=blob:none", "--recurse-submodules", up.as_uri(), str(clone))
+    branch = git(clone, "branch", "--show-current")
+    git(clone, "config", "fetch.recurseSubmodules", "true")
+    git(clone, "config", "remote.origin.uploadpack", payload.as_posix())
+    git(clone / "sub", "config", "remote.origin.uploadpack", payload.as_posix())
+    git(up, "commit", "-q", "--allow-empty", "-m", "three")
+
+    base = worktree_ops._resolve_worktree_base(str(clone), fetch_timeout=20, freshness_window=0)
+    fetched = web_git._fetch_tracking_ref(str(clone), "origin", branch)
+    assert not marker.exists()
+    assert base[1].endswith("(fetched)") and fetched
+    (clone / ".git" / "shallow").write_text(git(clone, "rev-parse", "HEAD") + "\n")  # deepen now fetches
+    worktree_ops._deepen_shallow_repo(str(clone), timeout=20)
+    (clone / ".git" / "shallow").unlink(missing_ok=True)
+    # HEAD~1's f.txt was never fetched (blob:none): the add from it fails, the local-HEAD retry works.
+    added = worktree_ops._worktree_add(str(clone), tmp_path / "wt", "hermes/lazy", "HEAD~1", "HEAD~1")
+    assert added is not None and added[0] == "HEAD"
+    assert not marker.exists()
+
+
 def test_configured_hooks_never_run_from_unattended_git(tmp_path):
     """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
     core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout

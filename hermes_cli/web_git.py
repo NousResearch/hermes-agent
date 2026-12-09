@@ -670,7 +670,8 @@ def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
     """
     from hermes_cli.update_cmd_check import tracking_refspec
 
-    return _git_write(root, ["fetch", *UPLOAD_PACK_ARGS, remote, tracking_refspec(remote, branch)])[0] == 0
+    return _git_write(root, ["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote,
+                             tracking_refspec(remote, branch)])[0] == 0
 
 
 def _slugify(name: str) -> str:

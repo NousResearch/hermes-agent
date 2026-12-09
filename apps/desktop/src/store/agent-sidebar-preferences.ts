@@ -3,6 +3,7 @@ import type { WritableAtom } from 'nanostores'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
+import { dropPortalProjectOrder, rekeyPortalProjectOrder } from './portal-agent-order'
 export interface AgentSidebarOwner {
   connectionId: string | null
   profile: string
@@ -119,6 +120,12 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentShowAll, from, to)
+
+  if (to === undefined) {
+    dropPortalProjectOrder(from)
+  } else {
+    rekeyPortalProjectOrder(from, to)
+  }
 }
 
 export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean): void {
@@ -133,8 +140,9 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
-  dropPortalAgentAvatar(owner.profile)
+  dropPortalAgentAvatar(owner.profile, owner.connectionId)
 }
+
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
   const from = agentSidebarKey(owner)
   const to = agentSidebarKey({ ...owner, profile })
@@ -150,5 +158,5 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
   }
 
   rekeyAgentEntries(from, to)
-  rekeyPortalAgentAvatar(owner.profile, profile)
+  rekeyPortalAgentAvatar(owner.profile, profile, owner.connectionId)
 }

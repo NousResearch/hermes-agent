@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -111,6 +113,42 @@ describe('item index', () => {
     expect(getSessionMessages).not.toHaveBeenCalled()
   })
 
+  it('lists a file the agent made once, however many chats and spellings name it (#164214)', async () => {
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [
+        {
+          role: 'tool',
+          tool_name: 'write_file',
+          timestamp: id === 'made' ? 500 : 600,
+          content: JSON.stringify({ files_modified: [id === 'made' ? '/work/poem.md' : '/work/drafts/../poem.md'] })
+        },
+        { role: 'assistant', timestamp: 700, content: 'Saved it to /work//poem.md' }
+      ]
+    }))
+    serveList([row('made'), row('again')])
+    await refreshItemIndex()
+
+    expect(values()).toEqual([expect.stringMatching(/^\/work\/.*poem\.md$/)])
+
+    // A reopened window decodes the stored spelling to the same record a live mention makes.
+    reopen()
+    recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'again' }, [
+      {
+        role: 'tool',
+        tool_name: 'write_file',
+        timestamp: 800,
+        content: JSON.stringify({ files_modified: ['/work/poem.md'] })
+      }
+    ])
+
+    const again = Object.values(ownerIndex(activeItemIndexOwner()).snapshot.chats).find(
+      chat => chat.sessionId === 'again'
+    )
+
+    expect(again?.items).toHaveLength(1)
+  })
+
   it('drops a deleted chat, and another window cannot write it back', async () => {
     serveList([row('keep'), row('gone')])
     await refreshItemIndex()
@@ -172,7 +210,7 @@ describe('item index', () => {
     window.localStorage.setItem(
       key,
       JSON.stringify({
-        v: 1,
+        v: ITEM_INDEX_VERSION,
         checkedAt: 1,
         removed: {},
         chats: [
@@ -194,6 +232,37 @@ describe('item index', () => {
 
     expect(values()).toEqual(['/a.md'])
     expect(Object.keys($itemIndex.get().local!.snapshot.chats)).toHaveLength(2)
+  })
+
+  it('discards a v1 snapshot, which may list read paths, and rebuilds from the transcripts', async () => {
+    window.localStorage.setItem(
+      'hermes:item-index:v1:local',
+      JSON.stringify({
+        v: 1,
+        checkedAt: 1,
+        removed: {},
+        chats: [
+          {
+            s: 'a',
+            p: 'default',
+            c: 'local',
+            ti: 'Chat a',
+            a: 100,
+            u: 1,
+            m: '100:2',
+            i: [{ k: 'file', v: '/etc/read-only.md', h: 'file:///etc/read-only.md', l: 'read-only.md', t: 1 }]
+          }
+        ]
+      })
+    )
+
+    expect(values()).toEqual([])
+
+    serveList([row('a')])
+    await refreshItemIndex()
+
+    expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
+    expect(values()).toEqual(['/work/a.md'])
   })
 
   it('keeps a chat that left the list window out of the index across writes', async () => {

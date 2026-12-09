@@ -15,6 +15,8 @@ import threading
 import time
 from typing import Any, Optional
 
+from agent.deadline import poll_until
+
 logger = logging.getLogger(__name__)
 
 _LAUNCH_TIMEOUT_S = 60.0
@@ -107,6 +109,23 @@ _STOP_SCRIPT = (
 )
 
 
+# Clear Chromium's SingletonLock/SingletonCookie/SingletonSocket left in a persistent profile by a
+# replaced container (different hostname) or dead browser (no live process naming --user-data-dir="$u").
+# Keeps the lock intact when a live Chromium on THIS host still holds the profile, and never invokes rm
+# unless a stale SingletonLock symlink was actually observed and still points to the same stale target.
+_CLEAR_STALE_SINGLETON = (
+    'if lk=$(readlink "$u/SingletonLock" 2>/dev/null); then '
+    'live=; lh=${lk%-*}; lp=${lk##*-}; '
+    'case "$lp" in ""|*[!0-9]*) ;; *) '
+    'if [ "$lh" = "$(uname -n)" ] && [ -r "/proc/$lp/cmdline" ]; then '
+    'while IFS= read -r -d "" a; do [ "$a" = "--user-data-dir=$u" ] && live=1 && break; done < "/proc/$lp/cmdline"; '
+    'fi ;; esac; '
+    'if [ -z "$live" ] && [ "$(readlink "$u/SingletonLock" 2>/dev/null)" = "$lk" ]; then '
+    'rm -f "$u/SingletonLock" "$u/SingletonCookie" "$u/SingletonSocket"; '
+    'fi; fi'
+)
+
+
 def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int, Optional[str]]:
     """Launch detached in the sandbox; returns its sandbox pid and start time (None when unreadable)."""
     from browser.desktop_profile import SHARED_PROFILE_ARGS
@@ -118,9 +137,15 @@ def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int
                                extra_args=(*SHARED_PROFILE_ARGS, *CHROMIUM_SANDBOX_BYPASS_ARGS))
     argv = list(dict.fromkeys(argv))
     # setsid execs in place (a background child of a non-interactive shell leads no process group), so $! is
-    # Chromium itself, and its start time is fixed from the fork on.
-    script = (f"mkdir -p {shlex.quote(udd)} && rm -f {shlex.quote(udd)}/DevToolsActivePort && "
-              f"(setsid {shlex.join(argv)} >/dev/null 2>&1 & p=$!; echo \"$p $({_START_TIME_OF_P})\")")
+    # Chromium itself, and its start time is fixed from the fork on. Serialize stale-lock check + removal +
+    # spawn across processes sharing udd with flock on a sibling lockfile, closing fd 9 in Chromium itself.
+    script = (
+        f'u={shlex.quote(udd)}; mkdir -p "$u" && '
+        f'( {{ command -v flock >/dev/null 2>&1 && exec 9>"${{u%/}}.hermes-launch.lock" && flock -w 10 9 || true; }}; '
+        f'rm -f "$u/DevToolsActivePort" && '
+        f'{{ {_CLEAR_STALE_SINGLETON}; }} && '
+        f'(setsid {shlex.join(argv)} >/dev/null 2>&1 9>&- & p=$!; echo "$p $({_START_TIME_OF_P})") )'
+    )
     proc = streams.run_in(env, ["bash", "-c", script], child_env=child_env, user=user, timeout=30)
     last = proc.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] if proc.returncode == 0 else []
     words = last[0].split() if last else []
@@ -131,15 +156,14 @@ def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int
 
 
 def _wait_for_port(env, user, udd: str) -> tuple[int, str]:
-    deadline = time.monotonic() + _LAUNCH_TIMEOUT_S
-    while time.monotonic() < deadline:
+    def _probe() -> Optional[tuple[int, str]]:
         try:
-            found = _read_devtools(env, user, udd)
+            return _read_devtools(env, user, udd)
         except subprocess.TimeoutExpired:
-            found = None  # one slow exec is another not-ready answer; the deadline decides readiness
-        if found:
-            return found
-        time.sleep(0.5)
+            return None  # one slow exec is another not-ready answer; the deadline decides readiness
+
+    if found := poll_until(_probe, _LAUNCH_TIMEOUT_S, 0.5):
+        return found
     raise RuntimeError("Chromium in the sandbox did not expose a DevTools endpoint in time")
 
 

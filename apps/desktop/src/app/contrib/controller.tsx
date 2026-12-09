@@ -5,12 +5,12 @@ import '../redesign/portal-shell.css'
 import '../redesign/portal-controls.css'
 import '../redesign/portal-floating.css'
 import '../redesign/portal-pages.css'
+import '../redesign/page-section.css'
 
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
 import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } from 'react'
 
-import { chatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
@@ -21,6 +21,7 @@ import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
+import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
@@ -56,7 +57,6 @@ import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { LocalizedTabTitle, translateNow } from '@/i18n'
-import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import {
   Download,
@@ -64,7 +64,6 @@ import {
   LayoutDashboard,
   PanelBottom,
   PanelTop,
-  SlidersHorizontal,
   Upload,
   Users,
   Zap
@@ -72,11 +71,10 @@ import {
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { setYoloEnabled } from '@/lib/yolo-session'
-import { $chatItemsOpen, CHAT_ITEMS_PANE_ID, closeChatItems, openChatItems } from '@/store/chat-items'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
-import { $interfaceMode, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
+import { $showsAdvancedChrome, setModeContext } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $sidebarOpen,
@@ -147,7 +145,7 @@ import { bindBotsPaneToShell } from './bots-pane-shell'
 import { DeveloperRail } from './developer-rail'
 import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
-import { ChatItemsPane, ChatItemsTabTitle, FilesPane, LogsPane, ReviewPaneContent } from './panes'
+import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
 import { LayoutTreeCover } from './route-cover'
 import { ContribWiring, WiredPane } from './wiring'
@@ -276,7 +274,6 @@ const renderOverviewPane = () => idle(<OverviewPane />)
 const renderTerminalPane = () => <WiredPane part="terminal" />
 const renderFilesPane = () => idle(<FilesPane />)
 const renderReviewPane = () => idle(<ReviewPaneContent />)
-const renderChatItemsPane = () => idle(<ChatItemsPane />)
 
 const toolPanes = (portal: boolean) => [
   {
@@ -355,25 +352,6 @@ const toolPanes = (portal: boolean) => [
       tabTitleText: () => translateNow('sidebar.review')
     },
     render: renderReviewPane
-  },
-  {
-    id: CHAT_ITEMS_PANE_ID,
-    area: 'panes',
-    title: chatItemsCopy(getRuntimeI18nLocale()).pane,
-    // The chat's artifacts, files and links (redesign only: bound hidden in classic below). It
-    // docks beside the chat and joins the tools' one panel and width when revealed.
-    data: {
-      placement: 'right',
-      collapsible: true,
-      dock: { pane: 'workspace', pos: 'right' },
-      ...(portal
-        ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
-        : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
-      tabLead: portal ? () => <Codicon name="library" size="0.8125rem" /> : undefined,
-      tabTitle: () => <ChatItemsTabTitle />,
-      tabTitleText: () => chatItemsCopy(getRuntimeI18nLocale()).pane
-    },
-    render: renderChatItemsPane
   }
 ]
 registry.registerMany(toolPanes($portalShell.get()))
@@ -461,8 +439,12 @@ registry.registerMany([
     action: 'view.toggleStatusbar',
     icon: PanelBottom,
     keywords: ['status bar', 'statusbar', 'bottom bar', 'hide', 'show', 'chrome'],
-    get: () => ($portalShell.get() ? $portalStatusBarOpen.get() : $statusbarVisible.get()),
-    set: enabled => ($portalShell.get() ? setPortalStatusBarOpen(enabled) : $statusbarVisible.set(enabled))
+    get: () =>
+      $portalShell.get() ? $showsAdvancedChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
+    set: enabled =>
+      $portalShell.get()
+        ? $showsAdvancedChrome.get() && setPortalStatusBarOpen(enabled)
+        : $statusbarVisible.set(enabled)
   }),
   paletteToggle({
     id: 'view.toggleProfileRail',
@@ -472,17 +454,6 @@ registry.registerMany([
     keywords: ['profile rail', 'profile bar', 'profile strip', 'profiles', 'sidebar', 'hide', 'show', 'chrome'],
     get: () => $profileRailVisible.get(),
     set: enabled => $profileRailVisible.set(enabled)
-  }),
-  // Simple hides most of the chrome that would offer the way back, so ⌘K is a
-  // guaranteed door (alongside the layout editor and Settings → Appearance).
-  paletteToggle({
-    id: 'view.simpleMode',
-    label: 'Simple mode',
-    action: 'view.toggleSimpleMode',
-    icon: SlidersHorizontal,
-    keywords: ['simple', 'advanced', 'mode', 'interface', 'chrome', 'minimal', 'focus', 'distraction'],
-    get: () => $interfaceMode.get() === 'simple',
-    set: toggleSimpleMode
   }),
   paletteToggle({
     id: 'view.toggleTabStrip',
@@ -594,6 +565,9 @@ const syncWorkspaceTitle = () => {
   // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
+  // A canonical bot chat's face lives in its tab, so only that main tab gets a
+  // lead; every other Portal main tab keeps today's icon-less width.
+  const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
 
   registry.register({
     id: 'workspace',
@@ -608,8 +582,21 @@ const syncWorkspaceTitle = () => {
     ),
     data: {
       // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
+      // A bot-mode agent chat's tab is the one exception: its face replaces
+      // the floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
-        ? undefined
+        ? botChatTab && selected
+          ? () => (
+              <BotChatTabLead
+                sessionId={selected}
+                title={
+                  stored
+                    ? storedSessionTitle(stored)
+                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? NEW_SESSION_TITLE)
+                }
+              />
+            )
+          : undefined
         : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
@@ -641,6 +628,9 @@ $sessions.listen(syncWorkspaceTitle)
 $cronSessions.listen(syncWorkspaceTitle)
 $messagingSessions.listen(syncWorkspaceTitle)
 $botChatScopes.listen(syncWorkspaceTitle)
+// The tab lead is Portal-only chrome: Classic keeps the status dot, the redesign
+// puts the bot's face in the tab. A runtime shell flip must re-register now.
+$portalShell.listen(syncWorkspaceTitle)
 $workspaceOwnerLabels.listen(syncWorkspaceTitle)
 $workspaceIsPage.listen(syncWorkspaceTitle)
 registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)
@@ -702,13 +692,6 @@ bindPaneVisibility(
   computed([$overviewOpen, $portalShell], (open, portal) => open && portal),
   closeOverviewPane,
   openOverviewPane
-)
-// The chat's items: the redesign's, shown when asked for (side panel, Overview "Items [n] ›").
-bindPaneVisibility(
-  CHAT_ITEMS_PANE_ID,
-  computed([$chatItemsOpen, $portalShell], (open, portal) => open && portal),
-  closeChatItems,
-  openChatItems
 )
 // hide it completely. PersistentTerminal keeps the shells alive in either case.
 bindToolPaneCollapse(

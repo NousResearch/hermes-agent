@@ -42,8 +42,8 @@ def _refusal(reason: str, *, retry_after: int = 0, alternates=None) -> MockAPIEr
                                 "alternates": alternates or [], "upgrade_url": "https://portal.example/signup"})
 
 
-def _classify(err: MockAPIError, *, model: str = "nous/welcome", base_url: str = WELCOME):
-    return classify_api_error(err, provider="nous", model=model, base_url=base_url, api_key=make_jwt())
+def _classify(err: MockAPIError, *, model: str = "nous/welcome", base_url: str = WELCOME, provider: str = "nous"):
+    return classify_api_error(err, provider=provider, model=model, base_url=base_url, api_key=make_jwt())
 
 
 class TestDarkTier403:
@@ -53,8 +53,15 @@ class TestDarkTier403:
         assert result.retryable is False and result.should_fallback is True
         assert result.error_context["welcome_route"] == "tier_disabled"
 
-    def test_the_same_403_from_the_paid_host_stays_an_ordinary_403(self):
-        assert "welcome_route" not in _classify(_generic_403(), base_url=PAID).error_context
+    @pytest.mark.parametrize("provider", ["nous", "nous-portal", "nousresearch"])
+    def test_the_same_403_from_the_paid_host_refuses_the_request_not_the_sign_in(self, provider):
+        """Nous answers a bad key with 401, so this 403 (an upstream model refusing one request) must
+        not refresh the grant or bench the account's only login, under any name Nous is configured by."""
+        result = _classify(_generic_403(), model="stealth/tinsel-alpha", base_url=PAID, provider=provider)
+        assert "welcome_route" not in result.error_context
+        assert result.reason == FailoverReason.provider_policy_blocked
+        assert not result.is_auth and result.should_rotate_credential is False
+        assert result.retryable is False and result.should_fallback is True
 
     def test_a_403_that_says_something_else_keeps_its_own_classification(self):
         """A safety refusal or a billing wall on the welcome host is not the tier going dark."""
@@ -287,12 +294,19 @@ class TestFreeTierCooldownCutoff:
         from agent.turn_recovery import free_tier_cooldown_ends_turn, max_retries_exhausted_result
         err = _plain_429(90)
         assert free_tier_cooldown_ends_turn(_agent(platform="desktop"), err, WELCOME) is True
+        from agent.agent_runtime_helpers import extract_api_error_context
+        agent = TestTerminalResultsCarryTheFreeTierBlock._terminal_agent()
+        # The real reader turns the body's retry_after into the reset_at a limit line is built from.
+        agent._extract_api_error_context = extract_api_error_context
         result = max_retries_exhausted_result(
-            TestTerminalResultsCarryTheFreeTierBlock._terminal_agent(), err, _classify(err), attempts=1,
+            agent, err, _classify(err), attempts=1,
             is_rate_limited=True, error_msg="429", api_kwargs=None, api_messages=[], messages=[],
             conversation_history=[], api_call_count=1, approx_tokens=10, provider="nous", base_url=WELCOME,
             model="nous/welcome")
-        assert "refreshes in about 2 minutes" in result["final_response"]
+        # The allowance is several limits, so the soonest reset is not promised to the user.
+        assert "refresh" not in result["final_response"] and "2 minutes" not in result["final_response"]
+        assert "Limit resets" not in result["final_response"] and "failure_resets_at" not in result
+        assert "different provider" in result["final_response"]
         assert result["free_tier"]["kind"] == "rate_limited"
 
     def test_a_subagent_of_a_desktop_session_keeps_waiting(self):

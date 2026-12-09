@@ -3,11 +3,10 @@ import type { ConnectionsCopy } from './connections-copy'
 export const ja: ConnectionsCopy = {
   badges: { destructive: '破壊的', off: 'オフ', read: '読み取り', write: '書き込み' },
   bulk: {
-    discard: '破棄',
-    save: '保存',
     someOn: '一部オン',
     turnAllOff: 'すべてオフ',
-    turnAllOn: 'すべてオン'
+    turnAllOn: 'すべてオン',
+    undo: '元に戻す'
   },
   card: {
     add: '追加',
@@ -27,6 +26,14 @@ export const ja: ConnectionsCopy = {
     waiting: 'サインイン待ち'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail、カレンダー、ドライブなど Google アカウントのアプリ。'
+    },
+    'model-providers': {
+      name: 'モデルプロバイダー',
+      subtitle: 'AI サブスクリプションにサインインして、そのモデルを Hermes で使います。'
+    },
     'customers-growth': {
       name: '顧客と成長',
       subtitle: 'マーケティング、営業、サポート。'
@@ -108,8 +115,17 @@ export const ja: ConnectionsCopy = {
     title: 'フィルター'
   },
   page: {
+    appsTab: 'アプリ',
     subtitle: 'Hermes があなたの代わりに使えるアプリとツール。',
     title: '接続'
+  },
+  provider: {
+    account: name => `${name} アカウント`,
+    chooseMainModel: 'メインモデルを選ぶ',
+    descriptions: { chatgpt: 'ChatGPT Plus または Pro プランのモデルを使えます' },
+    disconnectBody: name => `このマシンでこのエージェントに保存された ${name} アカウントをすべてサインアウトし、そのモデルはモデルピッカーから外れます。このエージェントの ${name} ログインを共有するエージェントも使えなくなります。いつでも再接続できます。`,
+    models: 'モデル',
+    modelsBody: name => `${name} のモデルはモデルピッカーにあります。チャットごとに選ぶか、メインモデルに設定できます。`
   },
   removeAccount: {
     body: name => `${name} はこの接続から削除されます。アプリは他のアカウントで接続されたままです。`,
@@ -122,6 +138,7 @@ export const ja: ConnectionsCopy = {
     connected: '接続済み',
     other: 'その他のアプリ',
     seeAll: count => `すべて表示（${count}）`,
+    shownAbove: '上に表示済み',
     suggested: 'おすすめ'
   },
   sheet: {
@@ -129,7 +146,9 @@ export const ja: ConnectionsCopy = {
     accounts: 'アカウント',
     addAnAccount: '＋ アカウントを追加',
     addAnotherAccount: '＋ 別のアカウントを追加',
-    availableSubtitle: 'すべてのエージェントで一時停止します。サインインは維持されます。',
+    availableLocalSubtitle: 'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
+    availableLocalTitle: 'このエージェントで利用可能',
+    availableSubtitle: 'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
     availableToAgents: 'エージェントで利用可能',
     cancelConnection: '接続をキャンセル',
     changeAfterConnect: '接続後に変更できます。',
@@ -169,6 +188,8 @@ export const ja: ConnectionsCopy = {
     waitingFor: app => `${app} を待機中…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI サブスクリプション',
     'ai-media-presentations': 'AI・メディア・プレゼン',
     'automation-ai-apis': '自動化・AI・API',
     'bi-search-warehouses': 'BI・検索・ウェアハウス',
@@ -196,7 +217,9 @@ export const ja: ConnectionsCopy = {
     connected: name => `${name} を接続しました。`,
     disconnected: name => `${name} を切断しました。`,
     removed: name => `${name} を削除しました。`,
-    renamed: name => `${name} に名前を変更しました。`
+    renamed: name => `${name} に名前を変更しました。`,
+    toolsOff: count => `${count} 個のツールをオフにしました。`,
+    toolsOn: count => `${count} 個のツールをオンにしました。`
   },
   toolFilters: {
     all: 'すべて',
@@ -212,7 +235,6 @@ export const ja: ConnectionsCopy = {
   tools: {
     allAreas: 'すべての領域',
     areaChipLabel: '領域',
-    back: '接続に戻る',
     emptyBody: 'このアプリはツールを公開していません。',
     emptyTitle: 'ツールはまだありません',
     errorBody: 'ツール一覧を読み取れませんでした。もう一度お試しください。',
@@ -226,7 +248,7 @@ export const ja: ConnectionsCopy = {
     off: 'オフ',
     on: 'オン',
     pageSummary: (on, total, app) =>
-      `${total} 個中 ${on} 個のツールがオンです。変更はまとめて保存され、${app} を使うすべてのエージェントに適用されます。`,
+      `${total} 個中 ${on} 個のツールがオンです。変更は ${app} を使うすべてのエージェントに適用されます。`,
     pageTitle: app => `${app} のツール`,
     permissionChipLabel: '権限',
     searchAppTools: app => `${app} のツールを検索`,
@@ -236,7 +258,6 @@ export const ja: ConnectionsCopy = {
     summary: (on, total) => `${on}/${total} 件オン`,
     title: 'すべてのツール',
     toolNamePrefix: 'ツール名:',
-    unsavedChanges: count => `${count} 件の未保存の変更`,
     whatItDoes: 'できること',
     whatItDoesHint: '1つ以上選択してください。「すべて」を選ぶと他の選択は解除されます。'
   }
@@ -246,11 +267,10 @@ export const ja: ConnectionsCopy = {
 export const zh: ConnectionsCopy = {
   badges: { destructive: '破坏性', off: '已关闭', read: '读取', write: '写入' },
   bulk: {
-    discard: '放弃',
-    save: '保存',
     someOn: '部分开启',
     turnAllOff: '全部关闭',
-    turnAllOn: '全部开启'
+    turnAllOn: '全部开启',
+    undo: '撤销'
   },
   card: {
     add: '添加',
@@ -270,6 +290,14 @@ export const zh: ConnectionsCopy = {
     waiting: '等待登录'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail、日历、云端硬盘以及你 Google 账号中的其他应用。'
+    },
+    'model-providers': {
+      name: '模型提供商',
+      subtitle: '登录 AI 订阅，在 Hermes 中使用它的模型。'
+    },
     'customers-growth': {
       name: '客户与增长',
       subtitle: '营销、销售和支持。'
@@ -351,8 +379,17 @@ export const zh: ConnectionsCopy = {
     title: '筛选'
   },
   page: {
+    appsTab: '应用',
     subtitle: 'Hermes 可以为你使用的应用和工具。',
     title: '连接'
+  },
+  provider: {
+    account: name => `${name} 账号`,
+    chooseMainModel: '选择主模型',
+    descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
+    disconnectBody: name => `这会在此机器上登出此智能体保存的所有 ${name} 账户，其模型将从模型选择器中移除。共享此智能体 ${name} 登录的其他智能体也会失去它。你可以随时重新连接。`,
+    models: '模型',
+    modelsBody: name => `${name} 模型已在模型选择器中。可为任意对话选择，或设为主模型。`
   },
   removeAccount: {
     body: name => `${name} 将从此连接中移除。应用会继续通过你的其他账户保持连接。`,
@@ -365,6 +402,7 @@ export const zh: ConnectionsCopy = {
     connected: '已连接',
     other: '其他应用',
     seeAll: count => `查看全部 ${count} 个`,
+    shownAbove: '已在上方列出',
     suggested: '为你推荐'
   },
   sheet: {
@@ -372,7 +410,9 @@ export const zh: ConnectionsCopy = {
     accounts: '账户',
     addAnAccount: '+ 添加账户',
     addAnotherAccount: '+ 添加其他账户',
-    availableSubtitle: '对所有智能体暂停；保持登录状态。',
+    availableLocalSubtitle: '关闭后：当前智能体的工具列表里不再出现该服务器；它仍保持安装与配置。',
+    availableLocalTitle: '对当前智能体启用',
+    availableSubtitle: '关闭后：登录此账号的智能体不再看到该应用的工具；账号与授权保持连接。',
     availableToAgents: '可供所有智能体使用',
     cancelConnection: '取消连接',
     changeAfterConnect: '连接后可以更改这些设置。',
@@ -410,6 +450,8 @@ export const zh: ConnectionsCopy = {
     waitingFor: app => `正在等待 ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI 订阅',
     'ai-media-presentations': 'AI、媒体与演示',
     'automation-ai-apis': '自动化、AI 与 API',
     'bi-search-warehouses': 'BI、搜索与数据仓库',
@@ -437,7 +479,9 @@ export const zh: ConnectionsCopy = {
     connected: name => `${name} 已连接。`,
     disconnected: name => `${name} 已断开连接。`,
     removed: name => `已移除 ${name}。`,
-    renamed: name => `已重命名为 ${name}。`
+    renamed: name => `已重命名为 ${name}。`,
+    toolsOff: count => `${count} 个工具已关闭。`,
+    toolsOn: count => `${count} 个工具已开启。`
   },
   toolFilters: {
     all: '全部',
@@ -453,7 +497,6 @@ export const zh: ConnectionsCopy = {
   tools: {
     allAreas: '所有领域',
     areaChipLabel: '领域',
-    back: '返回连接',
     emptyBody: '此应用尚未提供任何工具。',
     emptyTitle: '还没有工具',
     errorBody: '无法读取工具列表。请重试。',
@@ -467,7 +510,7 @@ export const zh: ConnectionsCopy = {
     off: '已关闭',
     on: '已开启',
     pageSummary: (on, total, app) =>
-      `${total} 个工具中有 ${on} 个已开启。更改会一起保存，并应用于每个使用 ${app} 的智能体。`,
+      `${total} 个工具中有 ${on} 个已开启。更改会应用于每个使用 ${app} 的智能体。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '权限',
     searchAppTools: app => `搜索 ${app} 工具`,
@@ -477,7 +520,6 @@ export const zh: ConnectionsCopy = {
     summary: (on, total) => `${total} 个中有 ${on} 个已开启`,
     title: '所有工具',
     toolNamePrefix: '工具名称：',
-    unsavedChanges: count => `${count} 项未保存的更改`,
     whatItDoes: '功能',
     whatItDoesHint: '选择一个或多个。“全部”会清除其他选择。'
   }
@@ -487,11 +529,10 @@ export const zh: ConnectionsCopy = {
 export const zhHant: ConnectionsCopy = {
   badges: { destructive: '破壞性', off: '已關閉', read: '讀取', write: '寫入' },
   bulk: {
-    discard: '捨棄',
-    save: '儲存',
     someOn: '部分開啟',
     turnAllOff: '全部關閉',
-    turnAllOn: '全部開啟'
+    turnAllOn: '全部開啟',
+    undo: '復原'
   },
   card: {
     add: '新增',
@@ -511,6 +552,14 @@ export const zhHant: ConnectionsCopy = {
     waiting: '等待登入'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail、日曆、雲端硬碟以及你 Google 帳號中的其他應用程式。'
+    },
+    'model-providers': {
+      name: '模型供應商',
+      subtitle: '登入 AI 訂閱，在 Hermes 中使用它的模型。'
+    },
     'customers-growth': {
       name: '客戶與成長',
       subtitle: '行銷、銷售與支援。'
@@ -592,8 +641,17 @@ export const zhHant: ConnectionsCopy = {
     title: '篩選'
   },
   page: {
+    appsTab: '應用程式',
     subtitle: 'Hermes 可以為你使用的應用程式與工具。',
     title: '連線'
+  },
+  provider: {
+    account: name => `${name} 帳號`,
+    chooseMainModel: '選擇主要模型',
+    descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
+    disconnectBody: name => `這會在此機器上登出此代理儲存的所有 ${name} 帳戶，其模型將從模型選擇器中移除。共用此代理 ${name} 登入的其他代理也會失去它。你可以隨時重新連線。`,
+    models: '模型',
+    modelsBody: name => `${name} 模型已在模型選擇器中。可為任何對話選擇，或設為主要模型。`
   },
   removeAccount: {
     body: name => `${name} 將從此連線中移除。應用程式會繼續透過你的其他帳戶保持連線。`,
@@ -606,6 +664,7 @@ export const zhHant: ConnectionsCopy = {
     connected: '已連線',
     other: '其他應用程式',
     seeAll: count => `查看全部 ${count} 個`,
+    shownAbove: '已在上方列出',
     suggested: '為你推薦'
   },
   sheet: {
@@ -613,7 +672,9 @@ export const zhHant: ConnectionsCopy = {
     accounts: '帳戶',
     addAnAccount: '＋ 新增帳戶',
     addAnotherAccount: '＋ 新增其他帳戶',
-    availableSubtitle: '對所有智慧代理暫停；保持登入狀態。',
+    availableLocalSubtitle: '關閉後：目前智慧代理的工具清單中不再出現該伺服器；它仍保持安裝與設定。',
+    availableLocalTitle: '對目前智慧代理啟用',
+    availableSubtitle: '關閉後：登入此帳號的智慧代理不再看到該應用程式的工具；帳號與授權保持連線。',
     availableToAgents: '可供所有智慧代理使用',
     cancelConnection: '取消連線',
     changeAfterConnect: '連線後可以變更這些設定。',
@@ -651,6 +712,8 @@ export const zhHant: ConnectionsCopy = {
     waitingFor: app => `正在等待 ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI 訂閱',
     'ai-media-presentations': 'AI、媒體與簡報',
     'automation-ai-apis': '自動化、AI 與 API',
     'bi-search-warehouses': 'BI、搜尋與資料倉儲',
@@ -678,7 +741,9 @@ export const zhHant: ConnectionsCopy = {
     connected: name => `${name} 已連線。`,
     disconnected: name => `${name} 已中斷連線。`,
     removed: name => `已移除 ${name}。`,
-    renamed: name => `已重新命名為 ${name}。`
+    renamed: name => `已重新命名為 ${name}。`,
+    toolsOff: count => `${count} 個工具已關閉。`,
+    toolsOn: count => `${count} 個工具已開啟。`
   },
   toolFilters: {
     all: '全部',
@@ -694,7 +759,6 @@ export const zhHant: ConnectionsCopy = {
   tools: {
     allAreas: '所有領域',
     areaChipLabel: '領域',
-    back: '返回連線',
     emptyBody: '此應用程式尚未提供任何工具。',
     emptyTitle: '尚無工具',
     errorBody: '無法讀取工具清單。請再試一次。',
@@ -708,7 +772,7 @@ export const zhHant: ConnectionsCopy = {
     off: '已關閉',
     on: '已開啟',
     pageSummary: (on, total, app) =>
-      `${total} 個工具中有 ${on} 個已開啟。變更會一起儲存，並套用至每個使用 ${app} 的智慧代理。`,
+      `${total} 個工具中有 ${on} 個已開啟。變更會套用至每個使用 ${app} 的智慧代理。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '權限',
     searchAppTools: app => `搜尋 ${app} 工具`,
@@ -718,7 +782,6 @@ export const zhHant: ConnectionsCopy = {
     summary: (on, total) => `${total} 個中有 ${on} 個已開啟`,
     title: '所有工具',
     toolNamePrefix: '工具名稱：',
-    unsavedChanges: count => `${count} 項未儲存的變更`,
     whatItDoes: '功能',
     whatItDoesHint: '選擇一或多個。「全部」會清除其他選擇。'
   }
@@ -744,11 +807,10 @@ function ruPlural(count: number, one: string, few: string, many: string): string
 export const ru: ConnectionsCopy = {
   badges: { destructive: 'Разрушительное', off: 'Выключено', read: 'Чтение', write: 'Запись' },
   bulk: {
-    discard: 'Отменить',
-    save: 'Сохранить',
     someOn: 'Часть включена',
     turnAllOff: 'Выключить все',
-    turnAllOn: 'Включить все'
+    turnAllOn: 'Включить все',
+    undo: 'Отменить'
   },
   card: {
     add: 'Добавить',
@@ -769,6 +831,14 @@ export const ru: ConnectionsCopy = {
     waiting: 'Ожидание входа'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Календарь, Диск и другие приложения вашего аккаунта Google.'
+    },
+    'model-providers': {
+      name: 'Поставщики моделей',
+      subtitle: 'Войдите в подписку на ИИ и используйте её модели в Hermes.'
+    },
     'customers-growth': {
       name: 'Клиенты и рост',
       subtitle: 'Маркетинг, продажи и поддержка.'
@@ -852,8 +922,17 @@ export const ru: ConnectionsCopy = {
     title: 'Фильтры'
   },
   page: {
+    appsTab: 'Приложения',
     subtitle: 'Приложения и инструменты, которые Hermes может использовать за вас.',
     title: 'Подключения'
+  },
+  provider: {
+    account: name => `Аккаунт ${name}`,
+    chooseMainModel: 'Выбрать основную модель',
+    descriptions: { chatgpt: 'Модели из вашего плана ChatGPT Plus или Pro' },
+    disconnectBody: name => `Это выполнит выход из всех аккаунтов ${name}, сохранённых для этого агента на этой машине, и их модели пропадут из выбора модели. Агенты, которые используют вход ${name} этого агента, тоже его потеряют. Подключиться снова можно в любой момент.`,
+    models: 'Модели',
+    modelsBody: name => `Модели ${name} есть в выборе модели. Выберите одну для любого чата или сделайте основной.`
   },
   removeAccount: {
     body: name => `${name} будет удалён из этого подключения. Приложение останется подключённым через другие аккаунты.`,
@@ -866,6 +945,7 @@ export const ru: ConnectionsCopy = {
     connected: 'Подключено',
     other: 'Другие приложения',
     seeAll: count => `Показать все (${count})`,
+    shownAbove: 'Уже показаны выше',
     suggested: 'Рекомендуем вам'
   },
   sheet: {
@@ -873,7 +953,9 @@ export const ru: ConnectionsCopy = {
     accounts: 'Аккаунты',
     addAnAccount: '+ Добавить аккаунт',
     addAnotherAccount: '+ Добавить другой аккаунт',
-    availableSubtitle: 'Пауза для всех агентов; вход сохраняется.',
+    availableLocalSubtitle: 'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
+    availableLocalTitle: 'Доступно этому агенту',
+    availableSubtitle: 'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
     availableToAgents: 'Доступно агентам',
     cancelConnection: 'Отменить подключение',
     changeAfterConnect: 'Их можно изменить после подключения.',
@@ -912,6 +994,8 @@ export const ru: ConnectionsCopy = {
     waitingFor: app => `Ожидание ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'Подписки на ИИ',
     'ai-media-presentations': 'ИИ, медиа и презентации',
     'automation-ai-apis': 'Автоматизация, ИИ и API',
     'bi-search-warehouses': 'BI, поиск и хранилища',
@@ -939,7 +1023,9 @@ export const ru: ConnectionsCopy = {
     connected: name => `${name} подключено.`,
     disconnected: name => `${name} отключено.`,
     removed: name => `${name} удалено.`,
-    renamed: name => `Переименовано в ${name}.`
+    renamed: name => `Переименовано в ${name}.`,
+    toolsOff: count => `${count} ${ruPlural(count, 'инструмент выключен', 'инструмента выключено', 'инструментов выключено')}.`,
+    toolsOn: count => `${count} ${ruPlural(count, 'инструмент включён', 'инструмента включено', 'инструментов включено')}.`
   },
   toolFilters: {
     all: 'Все',
@@ -955,7 +1041,6 @@ export const ru: ConnectionsCopy = {
   tools: {
     allAreas: 'Все области',
     areaChipLabel: 'Область',
-    back: 'Назад к подключениям',
     emptyBody: 'Это приложение не предоставило инструментов.',
     emptyTitle: 'Инструментов пока нет',
     errorBody: 'Не удалось прочитать список инструментов. Повторите попытку.',
@@ -969,7 +1054,7 @@ export const ru: ConnectionsCopy = {
     off: 'Выключено',
     on: 'Включено',
     pageSummary: (on, total, app) =>
-      `${on} из ${total} инструментов включено. Изменения сохраняются вместе и применяются ко всем агентам, использующим ${app}.`,
+      `${on} из ${total} инструментов включено. Изменения применяются ко всем агентам, использующим ${app}.`,
     pageTitle: app => `Инструменты ${app}`,
     permissionChipLabel: 'Разрешение',
     searchAppTools: app => `Поиск инструментов ${app}`,
@@ -980,8 +1065,6 @@ export const ru: ConnectionsCopy = {
     summary: (on, total) => `${on} из ${total} включено`,
     title: 'Все инструменты',
     toolNamePrefix: 'Название инструмента:',
-    unsavedChanges: count =>
-      `${count} ${ruPlural(count, 'несохранённое изменение', 'несохранённых изменения', 'несохранённых изменений')}`,
     whatItDoes: 'Что делает',
     whatItDoesHint: 'Выберите один или несколько. «Все» сбрасывает остальные варианты.'
   }
@@ -991,11 +1074,10 @@ export const ru: ConnectionsCopy = {
 export const ar: ConnectionsCopy = {
   badges: { destructive: 'تدميرية', off: 'متوقفة', read: 'قراءة', write: 'كتابة' },
   bulk: {
-    discard: 'تجاهل',
-    save: 'حفظ',
     someOn: 'بعضها مفعّل',
     turnAllOff: 'إيقاف الكل',
-    turnAllOn: 'تشغيل الكل'
+    turnAllOn: 'تشغيل الكل',
+    undo: 'تراجع'
   },
   card: {
     add: 'إضافة',
@@ -1015,6 +1097,14 @@ export const ar: ConnectionsCopy = {
     waiting: 'بانتظار تسجيل الدخول'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail والتقويم وDrive وبقية تطبيقات حساب Google.'
+    },
+    'model-providers': {
+      name: 'مزوّدو النماذج',
+      subtitle: 'سجّل الدخول إلى اشتراك ذكاء اصطناعي واستخدم نماذجه في Hermes.'
+    },
     'customers-growth': {
       name: 'العملاء والنمو',
       subtitle: 'التسويق والمبيعات والدعم.'
@@ -1096,8 +1186,17 @@ export const ar: ConnectionsCopy = {
     title: 'عوامل التصفية'
   },
   page: {
+    appsTab: 'التطبيقات',
     subtitle: 'التطبيقات والأدوات التي يمكن لـ Hermes استخدامها نيابةً عنك.',
     title: 'الاتصالات'
+  },
+  provider: {
+    account: name => `حساب ${name}`,
+    chooseMainModel: 'اختيار النموذج الرئيسي',
+    descriptions: { chatgpt: 'استخدم النماذج المتاحة في خطة ChatGPT Plus أو Pro لديك' },
+    disconnectBody: name => `سيؤدي هذا إلى تسجيل الخروج من كل حسابات ${name} المحفوظة لهذا الوكيل على هذا الجهاز، وستُزال نماذجها من منتقي النماذج. الوكلاء الذين يشاركون تسجيل دخول ${name} لهذا الوكيل سيفقدونه أيضًا. يمكنك الاتصال مجددًا في أي وقت.`,
+    models: 'النماذج',
+    modelsBody: name => `نماذج ${name} متاحة في منتقي النماذج. اختر واحدًا لأي محادثة أو اجعله نموذجك الرئيسي.`
   },
   removeAccount: {
     body: name => `ستُزال ${name} من هذا الاتصال. سيبقى التطبيق متصلًا بحساباتك الأخرى.`,
@@ -1110,6 +1209,7 @@ export const ar: ConnectionsCopy = {
     connected: 'متصل',
     other: 'تطبيقات أخرى',
     seeAll: count => `عرض الكل (${count})`,
+    shownAbove: 'معروضة بالفعل أعلاه',
     suggested: 'مقترح لك'
   },
   sheet: {
@@ -1117,7 +1217,9 @@ export const ar: ConnectionsCopy = {
     accounts: 'الحسابات',
     addAnAccount: '+ إضافة حساب',
     addAnotherAccount: '+ إضافة حساب آخر',
-    availableSubtitle: 'إيقاف مؤقت لكل الوكلاء؛ ابقَ مسجّل الدخول.',
+    availableLocalSubtitle: 'عند الإيقاف، لن يرى هذا الوكيل أدوات الخادم. يبقى مثبتًا ومُعدًّا.',
+    availableLocalTitle: 'متاح لهذا الوكيل',
+    availableSubtitle: 'عند الإيقاف، لن يرى الوكلاء المسجّلون بهذا الحساب أدوات التطبيق. يبقى الحساب متصلًا.',
     availableToAgents: 'متاح للوكلاء',
     cancelConnection: 'إلغاء الاتصال',
     changeAfterConnect: 'يمكنك تغييرها بعد الاتصال.',
@@ -1156,6 +1258,8 @@ export const ar: ConnectionsCopy = {
     waitingFor: app => `بانتظار ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'اشتراكات الذكاء الاصطناعي',
     'ai-media-presentations': 'الذكاء الاصطناعي والوسائط والعروض',
     'automation-ai-apis': 'الأتمتة والذكاء الاصطناعي وواجهات API',
     'bi-search-warehouses': 'ذكاء الأعمال والبحث والمستودعات',
@@ -1183,7 +1287,9 @@ export const ar: ConnectionsCopy = {
     connected: name => `تم اتصال ${name}.`,
     disconnected: name => `تم قطع اتصال ${name}.`,
     removed: name => `تمت إزالة ${name}.`,
-    renamed: name => `أُعيدت التسمية إلى ${name}.`
+    renamed: name => `أُعيدت التسمية إلى ${name}.`,
+    toolsOff: count => `${count} أداة أُوقفت.`,
+    toolsOn: count => `${count} أداة شُغّلت.`
   },
   toolFilters: {
     all: 'الكل',
@@ -1199,7 +1305,6 @@ export const ar: ConnectionsCopy = {
   tools: {
     allAreas: 'كل المجالات',
     areaChipLabel: 'المجال',
-    back: 'العودة إلى الاتصالات',
     emptyBody: 'لم يشارك هذا التطبيق أي أدوات.',
     emptyTitle: 'لا أدوات بعد',
     errorBody: 'تعذّرت قراءة قائمة الأدوات. أعد المحاولة.',
@@ -1213,7 +1318,7 @@ export const ar: ConnectionsCopy = {
     off: 'متوقفة',
     on: 'مفعّلة',
     pageSummary: (on, total, app) =>
-      `${on} من ${total} أداة مفعّلة. تُحفظ التغييرات معًا وتُطبّق على كل وكيل يستخدم ${app}.`,
+      `${on} من ${total} أداة مفعّلة. تُطبّق التغييرات على كل وكيل يستخدم ${app}.`,
     pageTitle: app => `أدوات ${app}`,
     permissionChipLabel: 'الإذن',
     searchAppTools: app => `ابحث في أدوات ${app}`,
@@ -1223,7 +1328,6 @@ export const ar: ConnectionsCopy = {
     summary: (on, total) => `${on} من ${total} مفعّلة`,
     title: 'كل الأدوات',
     toolNamePrefix: 'اسم الأداة:',
-    unsavedChanges: count => `${count} تغيير غير محفوظ`,
     whatItDoes: 'ما تفعله',
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
   }

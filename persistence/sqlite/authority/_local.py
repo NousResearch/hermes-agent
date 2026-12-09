@@ -76,11 +76,11 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
         created = created_source or None
         from ..conversation._store.sessions import _own_profile_name
         conn.execute('''INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,
-            model,cwd,profile_name,origin_json,started_at) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?)
+            model,cwd,profile_name,origin_json,started_at,project_id) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?,?)
             ON CONFLICT(id) DO NOTHING''',
             (sid, policy['source'], created, receipt['principal_id'], route,
              entry['origin']['chat_id'], policy['model'], _row_cwd(policy), _own_profile_name(holder),
-             _json(entry['origin']), started))
+             _json(entry['origin']), started, _row_project_id(policy)))
         conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                      (route, _json(entry), started))
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, encoded))
@@ -98,6 +98,16 @@ def _row_cwd(policy):
         request = {}
     value = request.get('row_cwd') if isinstance(request, dict) else None
     return policy['cwd'] if not isinstance(value, str) else (value or None)
+
+
+def _row_project_id(policy):
+    """The sessions-row ``project_id`` from the create request (row metadata only; absent -> None)."""
+    try:
+        request = json.loads(policy.get('request_json') or '{}')
+    except (TypeError, ValueError):
+        request = {}
+    value = request.get('project_id') if isinstance(request, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def release_handed_off_receipts(holder, *, epoch, lanes):

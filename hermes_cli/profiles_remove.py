@@ -20,8 +20,8 @@ def delete_incomplete_message(canon: str, profile_dir: Path | None) -> str | Non
     if profile_dir is None or not named_profile_delete_incomplete(profile_dir):
         return None
     return (f"Deletion of profile '{canon}' did not finish: {profile_dir} still holds its files. "
-            f"Finish it with `hermes profile delete {canon}`, or keep it with "
-            f"`hermes profile rename {canon} <new-name>`.")
+            f"Keep it with `hermes profile rename {canon} <new-name>`, or finish deleting it with "
+            f"`hermes profile delete {canon}`.")
 
 
 def delete_failed_error(canon: str, profile_dir: Path, error: Exception) -> RuntimeError:
@@ -97,7 +97,7 @@ def _rmtree_make_writable(func, path, exc):
     if isinstance(exc, tuple):
         exc = exc[1]
     if not isinstance(exc, PermissionError):
-        raise
+        raise exc
     for target in (path, os.path.dirname(path)):  # parent needed for unlink/rmdir
         if target:
             with contextlib.suppress(OSError):

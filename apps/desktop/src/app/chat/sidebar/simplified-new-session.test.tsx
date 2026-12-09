@@ -14,8 +14,12 @@ import { $shellChoice } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { type NewSessionPlacement, startNewSessionDrag } from '../new-session-drag'
+
 import { SimplifiedNewSession } from './simplified-new-session'
 import { rankNewSessionAgents } from './simplified-new-session-model'
+
+vi.mock('../new-session-drag', () => ({ startNewSessionDrag: vi.fn() }))
 
 beforeEach(() => {
   $selectedStoredSessionId.set(null)
@@ -102,6 +106,33 @@ it('claims the shortcut only while the toggle is on and the picker is mounted', 
   view.unmount()
   $shellChoice.set(true)
   expect(requestSimplifiedNewSession()).toBe(false)
+})
+
+it('opens a new chat in a split with the button’s agent from the right-click menu', () => {
+  const onSplit = vi.fn()
+  render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'New session' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Open in split' }))
+  expect(onSplit).toHaveBeenCalledExactlyOnceWith('right', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
+
+it('drags the row onto a chat zone to create the new chat where it drops', () => {
+  const onSplit = vi.fn()
+  vi.mocked(startNewSessionDrag).mockClear()
+  render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'New session' }), { button: 0 })
+  const [[create]] = vi.mocked(startNewSessionDrag).mock.calls
+  create({ anchor: 'workspace', before: null, dir: 'bottom' } satisfies NewSessionPlacement)
+  expect(onSplit).toHaveBeenCalledExactlyOnceWith('bottom', {
+    anchor: 'workspace',
+    before: null,
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
 })
 
 it('falls back to the existing action while the roster is empty', () => {

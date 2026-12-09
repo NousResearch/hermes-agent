@@ -483,9 +483,9 @@ class SurfaceLabelReader:
         still matches ``--source desktop``.
         """
         from gateway.session_policy import SURFACE_GROUPS
-        wanted = {requested} if isinstance(requested, str) else set(requested or ())
-        created = set()
-        live = set(wanted)
+        wanted: set[str] = {requested} if isinstance(requested, str) else set(requested or ())
+        created: set[str] = set()
+        live: set[str] = set(wanted)
         for name, group in SURFACE_GROUPS.items():
             if name in wanted:
                 live |= group

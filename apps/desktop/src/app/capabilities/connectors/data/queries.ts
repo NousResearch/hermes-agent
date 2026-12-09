@@ -9,6 +9,7 @@ import { isMissingRpcMethod, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { queryClient } from '@/lib/query-client'
 import { $freeTierTurnCompleted, noteFreeTierAppConnected } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
+import { $gatewayState } from '@/store/session'
 
 import { hostedPhase } from '../derive'
 import { toolReadStatus } from '../derive-tools'
@@ -202,8 +203,9 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
 
 const NO_PLUGIN_SERVERS: LocalServerInput[] = []
 
-export function usePluginServers(scope: ProfileScope): LocalServerInput[] {
+export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {
   const plugins = useQuery({
+    enabled,
     gcTime: CONNECTOR_GC_TIME,
     queryFn: async () => {
       const [list, runtime] = await Promise.all([listMcpServers(scope), mcpServerStatus(scope)])
@@ -211,9 +213,25 @@ export function usePluginServers(scope: ProfileScope): LocalServerInput[] {
       return pluginServerRows({ runtime: runtime.servers, servers: list.servers })
     },
     queryKey: pluginServersQueryKey(scope),
-    retry: false,
+    retry: (count, error) =>
+      count < 3 && error instanceof Error && error.message.includes(GATEWAY_NOT_CONNECTED_MESSAGE),
+    retryDelay: 800,
     staleTime: PLUGIN_SERVERS_STALE_TIME
   })
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    const queryKey = pluginServersQueryKey(scope)
+
+    return $gatewayState.listen((next, prev) => {
+      if (prev !== 'open' && next === 'open' && queryClient.getQueryState(queryKey)?.status === 'error') {
+        void queryClient.invalidateQueries({ queryKey })
+      }
+    })
+  }, [enabled, scope])
 
   return plugins.data ?? NO_PLUGIN_SERVERS
 }

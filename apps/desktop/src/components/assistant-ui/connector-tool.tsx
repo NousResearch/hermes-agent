@@ -285,7 +285,7 @@ export function useConnectorFocusHandoff(
 
   // The ref holds what the last frame said, for comparison only: nothing renders from it, so it
   // cannot lag a render the way a mirrored atom would.
-  // eslint-disable-next-line no-restricted-syntax
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
     const previous = seen.current
     seen.current = new Map(targets.map(target => [target.name, target.state]))

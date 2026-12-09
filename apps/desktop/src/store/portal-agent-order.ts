@@ -2,11 +2,13 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 
 // ── Agents sidebar order (HADESK-226) ──────────────────────────────────────
 // Machines are ordered globally by their connection id; agents are ordered
-// within their machine. Both lists are presentation-only: they never take part
-// in routing or identity, so a stale entry for a removed machine/agent is
-// harmless (it is simply ignored). Keys custom-ordered stay first in that
-// order; every machine/agent without an entry alphabetises after them, so a
-// newly added one lands at the end until the user moves it.
+// within their machine. Projects are ordered within their agent separately.
+// All lists are presentation-only: they never take part in routing or identity,
+// so a stale entry for a removed machine/agent/project is harmless (it is
+// simply ignored). Keys custom-ordered stay first in that order; every
+// machine/agent without an entry alphabetises after them, so a newly added one
+// lands at the end until the user moves it. Projects without an entry keep the
+// backend's input order until the user reorders them.
 
 /** The key a machine is stored under: `local` for the untagged pool and the
  *  Webapp's one gateway, else the registry connection id. */
@@ -18,10 +20,11 @@ export function machineOrderKey(connectionId: null | string | undefined): string
 
 const MACHINE_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.machineOrder.v1'
 const AGENT_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.agentOrderByMachine.v1'
+const PROJECT_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.projectOrderByAgent.v1'
 
 export const $portalMachineOrder = persistentAtom<string[]>(MACHINE_ORDER_STORAGE_KEY, [], Codecs.stringArray)
 
-const agentOrderCodec = Codecs.json<Record<string, string[]>>(value => {
+const orderByKeyCodec = Codecs.json<Record<string, string[]>>(value => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return {}
   }
@@ -40,7 +43,14 @@ const agentOrderCodec = Codecs.json<Record<string, string[]>>(value => {
 export const $portalAgentOrderByMachine = persistentAtom<Record<string, string[]>>(
   AGENT_ORDER_STORAGE_KEY,
   {},
-  agentOrderCodec
+  orderByKeyCodec
+)
+
+/** Per-agent project order, keyed like `$portalAgentProjects` by `agentSidebarKey`. */
+export const $portalProjectOrderByAgent = persistentAtom<Record<string, string[]>>(
+  PROJECT_ORDER_STORAGE_KEY,
+  {},
+  orderByKeyCodec
 )
 
 type Direction = -1 | 1
@@ -97,6 +107,17 @@ export function reorderAgentList(_machineKey: string, keys: string[], fromId: st
   return reorderWithinList(keys, fromId, toId)
 }
 
+/** Move one of `agentKey`'s projects a slot up/down. `agentKey` names the
+ *  persisted record the caller will write; the movement itself is pure. */
+export function moveProjectOrder(_agentKey: string, keys: string[], projectId: string, delta: Direction): string[] {
+  return moveWithinOrder(keys, projectId, delta)
+}
+
+/** Drop a project on a sibling of the same agent. */
+export function reorderProjectList(_agentKey: string, keys: string[], fromId: string, toId: string): string[] {
+  return reorderWithinList(keys, fromId, toId)
+}
+
 function compareOrdered(
   order: readonly string[] | undefined,
   aKey: string,
@@ -148,6 +169,46 @@ export function compareAgentOrder(
   return compareOrdered(order, aKey, bKey, aLabel, bLabel)
 }
 
+/** Projects in the user's stored order. Unlike agents, projects keep the input
+ *  order until the user reorders them (that is the backend's order), and a
+ *  newly synced project with no stored slot lands after the ordered ones.
+ *  Stale ids for deleted projects are ignored. */
+export function sortPortalProjects<T extends { id: string }>(
+  projects: readonly T[],
+  order: readonly string[] | undefined
+): T[] {
+  if (!order || order.length === 0) {
+    return [...projects]
+  }
+
+  const rank = new Map<string, number>()
+
+  for (const [index, id] of order.entries()) {
+    if (!rank.has(id)) {
+      rank.set(id, index)
+    }
+  }
+
+  return projects
+    .map((project, index) => ({ index, project, rank: rank.get(project.id) }))
+    .sort((a, b) => {
+      if (a.rank !== undefined && b.rank !== undefined) {
+        return a.rank - b.rank
+      }
+
+      if (a.rank !== undefined) {
+        return -1
+      }
+
+      if (b.rank !== undefined) {
+        return 1
+      }
+
+      return a.index - b.index
+    })
+    .map(({ project }) => project)
+}
+
 /** Splice a reordered visible subset back into the stored list, keeping every
  *  filtered-out entry in its original slot. */
 function mergeVisibleOrder(
@@ -187,4 +248,37 @@ export function persistAgentOrder(
     ...all,
     [machineKey]: mergeVisibleOrder(current, visibleKeys, nextVisibleKeys)
   })
+}
+
+/** Persist a reorder of one agent's visible projects, keeping filtered-out
+ *  siblings in their stored slots. */
+export function persistProjectOrder(
+  agentKey: string,
+  visibleKeys: readonly string[],
+  nextVisibleKeys: readonly string[]
+): void {
+  const all = $portalProjectOrderByAgent.get()
+  const current = all[agentKey] ?? []
+
+  $portalProjectOrderByAgent.set({
+    ...all,
+    [agentKey]: mergeVisibleOrder(current, visibleKeys, nextVisibleKeys)
+  })
+}
+
+/** Move one agent's project order to `to`, or drop it when `to` is absent. */
+export function rekeyPortalProjectOrder(from: string, to?: string): void {
+  const record = $portalProjectOrderByAgent.get()
+
+  if (!Object.hasOwn(record, from)) {
+    return
+  }
+
+  const { [from]: value, ...rest } = record
+  $portalProjectOrderByAgent.set(to === undefined ? rest : { ...rest, [to]: value })
+}
+
+/** Forget an agent's project order when the agent itself is gone. */
+export function dropPortalProjectOrder(agentKey: string): void {
+  rekeyPortalProjectOrder(agentKey)
 }

@@ -610,19 +610,31 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
 
 # Plugin projection cache. The projection re-parses every plugin SKILL.md and sits on the
 # per-keystroke completion path (94 ms per Tab measured with 60 plugin skills), so it is reused
-# while its tag holds: the resolved Hermes home (plugin managers are home-keyed, so profiles never
-# share a registry) plus the registered qualified names (a plugin enable/disable/install changes
-# them). ``reload_skills()`` drops it explicitly to pick up edited SKILL.md files.
-_plugin_skill_commands: dict[str, dict[str, Any]] = {}
-_plugin_skill_commands_tag: Optional[tuple] = None
+# per profile home while its tag holds: the resolved Hermes home (plugin managers are home-keyed,
+# so profiles never share a registry) plus the registered qualified names (a plugin enable/disable/
+# install changes them). Bounded by ``_MAX_CACHED_SCOPES`` (LRU) so switching profiles A->B->A
+# stays warm instead of thrashing a single slot. ``reload_skills()`` drops it explicitly.
+_plugin_skill_commands_by_home: dict[str, tuple[tuple, dict[str, dict[str, Any]]]] = {}
+_reload_generation = 0
+
+
+def skill_commands_reload_generation() -> int:
+    """Monotonic counter bumped on explicit skill/plugin-skill reloads."""
+    return _reload_generation
+
+
+def published_skill_signature(key: tuple) -> Any:
+    """Published dir signature for *key* from memory (None when absent; zero disk I/O)."""
+    with _publish_lock:
+        return _skill_commands_sig_by_key.get(key)
 
 
 def invalidate_plugin_skill_commands() -> None:
-    """Drop the cached plugin skill projection."""
-    global _plugin_skill_commands, _plugin_skill_commands_tag
+    """Drop the cached plugin skill projections."""
+    global _reload_generation
     with _publish_lock:
-        _plugin_skill_commands = {}
-        _plugin_skill_commands_tag = None
+        _plugin_skill_commands_by_home.clear()
+        _reload_generation += 1
 
 
 def get_plugin_skill_commands() -> dict[str, dict[str, Any]]:
@@ -640,9 +652,15 @@ def get_plugin_skill_commands() -> dict[str, dict[str, Any]]:
     discover_plugins()  # no-op once this home is discovered
     manager = get_plugin_manager()
     metadata = manager.list_plugin_skill_metadata()
-    tag = (str(get_hermes_home()), tuple(str(m.get("name") or "") for m in metadata))
+    home_key = str(get_hermes_home())
+    tag = (home_key, tuple(str(m.get("name") or "") for m in metadata))
     with _publish_lock:
-        cached, is_fresh = _plugin_skill_commands, _plugin_skill_commands_tag == tag
+        slot = _plugin_skill_commands_by_home.get(home_key)
+        is_fresh = slot is not None and slot[0] == tag
+        if is_fresh:
+            cached = slot[1]
+            _plugin_skill_commands_by_home.pop(home_key, None)
+            _plugin_skill_commands_by_home[home_key] = slot
     if not is_fresh:
         cached = _scan_plugin_skill_commands(manager, metadata, tag)
     disabled = get_disabled_skill_names()
@@ -658,7 +676,6 @@ def get_plugin_skill_commands() -> dict[str, dict[str, Any]]:
 
 def _scan_plugin_skill_commands(manager, metadata: list, tag: tuple) -> dict[str, dict[str, Any]]:
     """Build the plugin skill projection and publish it with its tag atomically."""
-    global _plugin_skill_commands, _plugin_skill_commands_tag
     from tools.skills_tool import (
         _parse_frontmatter, skill_matches_apps, skill_matches_environment,
         skill_matches_platform,
@@ -690,7 +707,10 @@ def _scan_plugin_skill_commands(manager, metadata: list, tag: tuple) -> dict[str
             "skill_dir": str(skill_md.parent), "source": "plugin",
         }
     with _publish_lock:
-        _plugin_skill_commands, _plugin_skill_commands_tag = commands, tag
+        _plugin_skill_commands_by_home.pop(tag[0], None)
+        _plugin_skill_commands_by_home[tag[0]] = (tag, commands)
+        while len(_plugin_skill_commands_by_home) > _MAX_CACHED_SCOPES:
+            _plugin_skill_commands_by_home.pop(next(iter(_plugin_skill_commands_by_home)), None)
     return commands
 
 
@@ -751,8 +771,9 @@ def reload_skills() -> dict[str, Any]:
         # no before-state, so discoveries correctly appear as additions.
         with _publish_lock:
             before_commands = dict(_skill_commands_by_key.get(key, {}))
-            if _plugin_skill_commands_tag and _plugin_skill_commands_tag[0] == key[1]:
-                for command, info in _plugin_skill_commands.items():
+            cached_plugin = _plugin_skill_commands_by_home.get(key[1])
+            if cached_plugin is not None:
+                for command, info in cached_plugin[1].items():
                     if command not in before_commands:
                         before_commands[command] = info
     before = command_snapshot(before_commands)

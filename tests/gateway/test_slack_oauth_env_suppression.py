@@ -22,6 +22,7 @@ These tests verify:
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -34,8 +35,8 @@ import pytest
 
 _REAL_SLACK = False
 try:
-    import slack_bolt
-    if hasattr(slack_bolt, "__file__"):
+    _slack_bolt_module = importlib.import_module("slack_bolt")
+    if hasattr(_slack_bolt_module, "__file__"):
         _REAL_SLACK = True
 except ImportError:
     pass

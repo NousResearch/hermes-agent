@@ -82,12 +82,17 @@ def _effective(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _recover_user_raw(
-    config_path: Path, path_key: str, exc: Exception, *, want_deepcopy: bool = True
+    config_path: Path,
+    path_key: str,
+    exc: Exception,
+    *,
+    want_deepcopy: bool = True,
+    include_raw_cache: bool = False,
 ) -> dict[str, Any]:
     """Last-known-good raw user mapping after a parse failure: this process's newest good parse
-    (raw cache first, then effective's saved copy if save_config cleared the raw slot), else the
+    (raw cache first when ``include_raw_cache`` is set, then ``_LAST_GOOD_USER_RAW``), else the
     newest ``good`` copy in backups/config/, else ``{}``."""
-    raw = _config._raw_config_cache_last(path_key)
+    raw = _config._raw_config_cache_last(path_key) if include_raw_cache else None
     if raw is None:
         raw = _LAST_GOOD_USER_RAW.get(path_key)
     fallback = "last-known-good"
@@ -210,7 +215,9 @@ def load_user_config_raw_last_good() -> dict[str, Any]:
     with _config._CONFIG_LOCK:
         config_path = _config.get_config_path()
         path_key = str(config_path)
-        recovered = _recover_user_raw(config_path, path_key, error, want_deepcopy=False)
+        recovered = _recover_user_raw(
+            config_path, path_key, error, want_deepcopy=False, include_raw_cache=True
+        )
         if not isinstance(error, OSError) and raw.cache_key is not None:
             _RAW_RECOVERED[path_key] = (raw.cache_key, recovered)
         return recovered

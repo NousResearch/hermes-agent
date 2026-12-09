@@ -667,3 +667,34 @@ def test_app_control_block_does_not_override_explicit_executable(tmp_path, monke
                                             env=dict(os.environ), timeout=10)
     assert browser is None and err is not None
     assert "Application Control" in err and str(explicit_exe) in err and "browser.executable_path" in err
+
+
+@pytest.mark.platforms("posix")
+def test_app_control_block_keeps_a_pin_equal_to_the_automatic_choice(tmp_path, monkeypatch):
+    """browser.executable_path naming the same Chrome Smart App Control selection picks is still a pin:
+    a block reports the error instead of swapping in Edge."""
+    from hermes_cli import browser_runtime
+    from hermes_constants import get_hermes_home
+
+    chrome = tmp_path / "chrome.exe"
+    chrome.write_bytes(b"signed")
+    edge = tmp_path / "msedge.exe"
+    edge.write_bytes(b"signed")
+    Path(get_hermes_home(), "config.yaml").write_text(f"browser:\n  executable_path: '{chrome}'\n", encoding="utf-8")
+    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: True)
+    monkeypatch.setattr(browser_runtime, "windows_system_chromium_candidates", lambda: [str(chrome), str(edge)])
+    monkeypatch.setattr(launcher, "_app_control_blocked", set())
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+    spawned: list[str] = []
+
+    def blocked_spawn(argv, env, udd):
+        spawned.append(argv[0])
+        raise _WinAppControlError("An Application Control policy has blocked this file")
+
+    monkeypatch.setattr(launcher, "_spawn", blocked_spawn)
+    browser, err = launcher.launch_chromium("sac-pin-equal", env=dict(os.environ), timeout=10)
+
+    assert browser is None and err is not None and spawned == [str(chrome)]
+    assert "Application Control" in err and str(chrome) in err

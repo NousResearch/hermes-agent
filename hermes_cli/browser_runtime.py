@@ -34,7 +34,7 @@ _WINDOWS_SAC_ENFORCED = 1
 _WINDOWS_SIGNED_BROWSERS = ("chrome", "edge", "brave")
 
 
-def _configured_executable() -> str | None:
+def configured_executable() -> str | None:
     """``browser.executable_path`` from the active profile's config (managed overlay applied)."""
     from hermes_cli.config import cfg_get, load_config_readonly
 
@@ -110,7 +110,7 @@ def chromium_executable(*, allow_override: bool = True) -> str | None:
     pm's installed ``chromium`` -> the Docker image's baked path -> a system ``chromium`` /
     ``chromium-browser`` on PATH, only on targets pm builds no Chromium for (Termux).
     """
-    if allow_override and (override := _configured_executable()):
+    if allow_override and (override := configured_executable()):
         return override
     if windows_smart_app_control_enforced():
         if candidates := windows_system_chromium_candidates():
@@ -124,7 +124,7 @@ def chromium_missing_hint() -> str:
     """One actionable line for "no Chromium" on this machine. Never suggests npm."""
     from hermes_platform.host.runtime import is_termux
 
-    if pinned := _configured_executable():  # the pin wins over every other source, so name it
+    if pinned := configured_executable():  # the pin wins over every other source, so name it
         return (f"browser.executable_path is set to {pinned}, which is not a browser on this machine: fix the "
                 "path, or clear it to use Hermes's Chromium.")
     if is_termux():

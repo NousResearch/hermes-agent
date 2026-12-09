@@ -243,16 +243,18 @@ def _resolve_executable() -> Optional[str]:
         return None
     with _lock:
         blocked = set(_app_control_blocked)
-    if blocked and _norm_exe_path(resolved) in blocked and not _explicit_executable_configured(chromium_executable):
+    if blocked and _norm_exe_path(resolved) in blocked and not _explicit_executable_configured():
         for candidate in windows_system_chromium_candidates():
             if _norm_exe_path(candidate) not in blocked:
                 return candidate
     return resolved
 
 
-def _explicit_executable_configured(chromium_executable) -> bool:
-    """An operator-pinned browser binary (even a missing one) is their choice: never download over it."""
-    return chromium_executable(allow_override=True) != chromium_executable(allow_override=False)
+def _explicit_executable_configured() -> bool:
+    """An operator-pinned browser binary (even a missing one, or the one automatic selection would pick
+    anyway) is their choice: never download over it or swap another browser in."""
+    from hermes_cli.browser_runtime import configured_executable
+    return configured_executable() is not None
 
 
 def _maybe_autoinstall_chromium() -> bool:
@@ -263,10 +265,10 @@ def _maybe_autoinstall_chromium() -> bool:
     if _autoinstall_attempted:
         return False
     _autoinstall_attempted = True
-    from hermes_cli.browser_runtime import chromium_executable, windows_smart_app_control_enforced
+    from hermes_cli.browser_runtime import windows_smart_app_control_enforced
     from hermes_constants import is_termux
     if (running_in_docker() or is_termux()
-            or _explicit_executable_configured(chromium_executable)
+            or _explicit_executable_configured()
             or windows_smart_app_control_enforced()):
         return False
     from pm import InstallError, ensure, lazy_installs_allowed
@@ -790,8 +792,8 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
     if env is None:
         from browser.session import build_browser_env
         env = build_browser_env()
-    from hermes_cli.browser_runtime import chromium_executable, windows_system_chromium_candidates
-    allow_fallback = packaged and not _explicit_executable_configured(chromium_executable)
+    from hermes_cli.browser_runtime import windows_system_chromium_candidates
+    allow_fallback = packaged and not _explicit_executable_configured()
     is_system_fallback = (
         allow_fallback
         and _norm_exe_path(executable) in {_norm_exe_path(c) for c in windows_system_chromium_candidates()}

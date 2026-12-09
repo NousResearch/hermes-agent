@@ -36,7 +36,7 @@ import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { syncApprovalModeForProfile } from '@/store/approval-mode'
 import { $gateway } from '@/store/gateway'
-import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { $showsStatusbarChrome } from '@/store/interface-mode'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -195,7 +195,7 @@ const PortalStatusBarMenuContext = createContext(false)
  *  Portalled to the body so it stands in the canvas under the workspace frame on every page. */
 export function PortalStatusBar({ children }: { children?: ReactNode }) {
   const portal = useStore($portalShell)
-  const advanced = useStore($showsAdvancedChrome)
+  const advanced = useStore($showsStatusbarChrome)
   const open = useStore($portalStatusBarOpen)
   const shown = portal && advanced
   const effectiveOpen = shown && open
@@ -455,7 +455,7 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
  *  bar does not show. While the preference is open but the responsive CSS has taken the bar off
  *  screen, the bar's own items join them: there is no other pointer path to that readout. */
 export function PortalSystemStatus(props: { contributed: ReadonlySet<string>; items: readonly StatusbarItem[] }) {
-  const advanced = useStore($showsAdvancedChrome)
+  const advanced = useStore($showsStatusbarChrome)
   const open = useStore($portalStatusBarOpen)
   const hiddenByViewport = useBarHiddenByViewport()
 

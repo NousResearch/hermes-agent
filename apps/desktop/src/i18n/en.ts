@@ -4625,6 +4625,14 @@ export const en: Translations = {
       switchToSimple: 'Switch to Simple mode',
       currentlySimple: 'Currently Simple',
       currentlyAdvanced: 'Currently Advanced'
+    },
+    statusbarInSimple: {
+      title: 'Status bar in Simple mode',
+      description: 'Keep the bottom status bar in Simple mode, with the items you chose for it.'
+    },
+    showTerminal: {
+      title: 'Show terminal',
+      description: 'Off removes the terminal pane, its status bar button and its shortcut from every layout.'
     }
   },
 

@@ -169,3 +169,74 @@ describe('tiers', () => {
     expect($showsAdvancedChrome.get()).toBe(false)
   })
 })
+
+describe('Status bar in Simple mode', () => {
+  const SIMPLE_STATUSBAR_KEY = 'hermes.desktop.simpleStatusbar.v1'
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.resetModules()
+  })
+
+  it('is off by default, so Simple rests the bar exactly as before', async () => {
+    const { $showsStatusbarChrome, $simpleStatusbar, modeBound, setInterfaceMode } = await loadStore()
+    const $pref = atom(true)
+    const $bound = modeBound('statusbarVisible', $pref, value => $pref.set(value))
+
+    expect($simpleStatusbar.get()).toBe(false)
+    expect($showsStatusbarChrome.get()).toBe(true)
+
+    setInterfaceMode('simple')
+    expect($bound.get()).toBe(false)
+    expect($showsStatusbarChrome.get()).toBe(false)
+    expect(window.localStorage.getItem(SIMPLE_STATUSBAR_KEY)).toBeNull()
+  })
+
+  it('keeps the bar in Simple when on, with the user preference still deciding in Advanced', async () => {
+    const { $showsStatusbarChrome, modeBound, setInterfaceMode, setSimpleStatusbar } = await loadStore()
+    const $pref = atom(false)
+    const $bound = modeBound('statusbarVisible', $pref, value => $pref.set(value))
+
+    setSimpleStatusbar(true)
+    setInterfaceMode('simple')
+    expect($bound.get()).toBe(true)
+    expect($showsStatusbarChrome.get()).toBe(true)
+
+    setInterfaceMode('advanced')
+    expect($bound.get()).toBe(false)
+
+    setInterfaceMode('simple')
+    setSimpleStatusbar(false)
+    expect($bound.get()).toBe(false)
+    expect($showsStatusbarChrome.get()).toBe(false)
+    expect($pref.get()).toBe(false)
+  })
+
+  it('still shows the bar in Simple for free-tier sign-in and onboarding with the setting off', async () => {
+    const { modeBound, setInterfaceMode, setModeContext } = await loadStore()
+    const $pref = atom(false)
+    const $bound = modeBound('statusbarVisible', $pref, value => $pref.set(value))
+
+    setInterfaceMode('simple')
+    setModeContext({ freeTierSignInOpen: true })
+    expect($bound.get()).toBe(true)
+
+    setModeContext({ freeTierSignInOpen: false, onboardingOpen: true })
+    expect($bound.get()).toBe(true)
+
+    setModeContext({ onboardingOpen: false })
+    expect($bound.get()).toBe(false)
+  })
+
+  it('persists across a reload', async () => {
+    ;(await loadStore()).setSimpleStatusbar(true)
+    vi.resetModules()
+
+    const { $simpleStatusbar, modeBound, setInterfaceMode } = await loadStore()
+    const $bound = modeBound('statusbarVisible', atom(false), () => undefined)
+
+    setInterfaceMode('simple')
+    expect($simpleStatusbar.get()).toBe(true)
+    expect($bound.get()).toBe(true)
+  })
+})

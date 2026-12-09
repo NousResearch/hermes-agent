@@ -74,7 +74,7 @@ import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
-import { $showsAdvancedChrome, setModeContext } from '@/store/interface-mode'
+import { $showsStatusbarChrome, setModeContext } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $sidebarOpen,
@@ -440,10 +440,10 @@ registry.registerMany([
     icon: PanelBottom,
     keywords: ['status bar', 'statusbar', 'bottom bar', 'hide', 'show', 'chrome'],
     get: () =>
-      $portalShell.get() ? $showsAdvancedChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
+      $portalShell.get() ? $showsStatusbarChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
     set: enabled =>
       $portalShell.get()
-        ? $showsAdvancedChrome.get() && setPortalStatusBarOpen(enabled)
+        ? $showsStatusbarChrome.get() && setPortalStatusBarOpen(enabled)
         : $statusbarVisible.set(enabled)
   }),
   paletteToggle({

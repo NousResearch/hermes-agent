@@ -52,7 +52,7 @@ import {
   openFindBar
 } from '@/store/find-in-page'
 import { toggleHud } from '@/store/hud'
-import { $showsAdvancedChrome, toggleSimpleMode } from '@/store/interface-mode'
+import { $showsStatusbarChrome, toggleSimpleMode } from '@/store/interface-mode'
 import { $capture, $comboIndex, captureStep, endCapture, setBinding } from '@/store/keybinds'
 import {
   cycleSidebarGrouping,
@@ -428,7 +428,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.toggleReview': toggleReview,
     'view.toggleStatusbar': () =>
       $portalShell.get()
-        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
+        ? $showsStatusbarChrome.get() && togglePortalStatusBarOpen()
         : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,

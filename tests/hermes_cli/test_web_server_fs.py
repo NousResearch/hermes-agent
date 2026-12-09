@@ -913,6 +913,16 @@ def test_fs_read_data_url_reads_a_browser_paste_from_the_host_for_an_ssh_profile
     assert (saved.status_code, saved.content) == (200, pasted)
     assert not_host_owned.status_code == 404
 
+    # Gateway media caches beside the image cache are host-owned too (#166883); a link out is not.
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "clip.bin").write_bytes(pasted)
+        (cache / "link.bin").symlink_to(elsewhere)
+        saved = client.get("/api/fs/download", params={"path": str(cache / "clip.bin")})
+        assert (saved.status_code, saved.content) == (200, pasted), name
+        assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
+
 
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):
     """A paste in the host image cache is read on this host before anything dials the SSH machine,

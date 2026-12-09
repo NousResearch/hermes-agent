@@ -76,6 +76,23 @@
           ],
           "validated": true,
           "lazy_bytes": 11520258048
+        },
+        {
+          "quant": "UD-Q8_K_XL",
+          "files": [
+            {
+              "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+              "size_bytes": 40530169952,
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+            },
+            {
+              "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+              "size_bytes": 21760487616,
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+            }
+          ],
+          "validated": true,
+          "lazy_bytes": 21760487424
         }
       ],
       "n_ctx_train": 1048576,

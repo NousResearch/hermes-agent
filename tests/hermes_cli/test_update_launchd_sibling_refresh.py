@@ -148,7 +148,7 @@ class TestLaunchdRealGatewayPid:
     def test_returns_the_identity_verified_gateway_pid(self, monkeypatch, tmp_path):
         home = tmp_path / "sibling-home"
         home.mkdir()
-        import gateway.status as status
+        from gateway import status
 
         monkeypatch.setattr(status, "live_gateway_pid_for_home", lambda path: 4242)
         assert launchd_real_gateway_pid(str(home)) == 4242
@@ -159,13 +159,13 @@ class TestLaunchdRealGatewayPid:
         home = tmp_path / "sibling-home"
         home.mkdir()
         (home / "gateway_state.json").write_text(f'{{"pid": {os.getpid()}}}')
-        import gateway.status as status
+        from gateway import status
 
         monkeypatch.setattr(status, "live_gateway_pid_for_home", lambda path: None)
         assert launchd_real_gateway_pid(str(home)) is None
 
     def test_dead_or_missing_gateway_is_none(self, monkeypatch, tmp_path):
-        import gateway.status as status
+        from gateway import status
 
         monkeypatch.setattr(status, "live_gateway_pid_for_home", lambda path: None)
         assert launchd_real_gateway_pid(str(tmp_path / "no-such-home")) is None
@@ -238,7 +238,7 @@ class TestSiblingRestartUsesRealGatewayAndRefresh:
         # State file knows the real gateway child.
         if state_pid is not None:
             (sibling_home / "gateway_state.json").write_text(f'{{"pid": {state_pid}}}')
-        import gateway.status as status
+        from gateway import status
 
         # The fleet pass resolves the drain target through the home-scoped identity
         # validator (#109680); stub that seam, not the raw state-file reader.
@@ -270,7 +270,7 @@ class TestSiblingRestartUsesRealGatewayAndRefresh:
     ):
         """No live gateway process answers → the supervised PID remains the
         only drain target (previous behavior preserved)."""
-        drained, _refreshed, rec = self._fleet_with_pinned_home(
+        drained, _refreshed, _rec = self._fleet_with_pinned_home(
             monkeypatch, tmp_path, state_pid=None, supervised_pid=111
         )
         restarted: list[str] = []

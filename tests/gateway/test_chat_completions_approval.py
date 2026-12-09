@@ -166,3 +166,76 @@ async def test_exact_streamed_retry_replays_the_already_pending_approval(api, ow
     with raw_holder(owner.persistence)._read_ctx() as conn:
         rows = conn.execute("SELECT status FROM session_admissions WHERE principal_id='api'").fetchall()
     assert [r[0] for r in rows] == ["terminal"]
+
+
+class _ProductionServer(TestServer):
+    """``TestServer`` cancels a handler when its client leaves; production's ``AppRunner`` does not."""
+
+    async def _make_runner(self, **kwargs):
+        return await super()._make_runner(**{**kwargs, "handler_cancellation": False})
+
+
+class _StoppableTurn:
+    """A canonical turn that holds after its first step until a Stop reaches its agent."""
+
+    def __init__(self):
+        self.started, self.release, self.steps, self.interrupted = asyncio.Event(), asyncio.Event(), [], False
+
+    def hard_interrupt(self, _message=None, **_kw):
+        self.interrupted = True
+        self.release.set()
+
+    async def execute(self, authority, ref, row):
+        authority.adopt_agent(ref.session_id, row["generation"], self)
+        self.steps.append("first step")
+        self.started.set()
+        await self.release.wait()
+        if not self.interrupted:
+            self.steps.append("second step")
+        result = {"final_response": "done", "messages": [], "interrupted": self.interrupted}
+        authority.pending_results[row["admission_id"]] = {"result": result, "usage": {}}
+        return "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_admission", [False, True])
+async def test_canonical_chat_stream_disconnect_stops_its_turn(api, owner, monkeypatch, during_admission):
+    """#145750: a disconnected streaming chat client stops its canonical turn: a running claim is
+    interrupted, and a row still being admitted is cancelled rather than run as an orphan."""
+    from gateway import session_finite
+    from gateway.platforms import api_server
+    from tests.waiting import async_wait_until
+    turn, abandoned, abandon = _StoppableTurn(), asyncio.Event(), api_server._abandon_agent_task
+
+    async def noticed(*args, **kwargs):
+        abandoned.set()
+        return await abandon(*args, **kwargs)
+    monkeypatch.setattr(session_finite, "execute_finite_admission", turn.execute)
+    monkeypatch.setattr(api_server, "_abandon_agent_task", noticed)
+    monkeypatch.setattr(api_server, "CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS", 0.05)
+    lock = owner._api_admissions = asyncio.Lock()
+
+    def rows():
+        with raw_holder(owner.persistence)._read_ctx() as conn:
+            return [tuple(r) for r in conn.execute(
+                "SELECT status, outcome FROM session_admissions WHERE principal_id='api'").fetchall()]
+    async with TestClient(_ProductionServer(_create_app(api))) as cli:
+        if during_admission:
+            await lock.acquire()  # the admission commits only after the client has gone
+        resp = await cli.post("/v1/chat/completions", json={
+            "model": "hermes-agent", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+        assert resp.status == 200, await resp.text()
+        if not during_admission:
+            await asyncio.wait_for(turn.started.wait(), 5)
+        resp.close()
+        await asyncio.wait_for(abandoned.wait(), 5)  # a keepalive write noticed the closed client
+        if during_admission:
+            lock.release()
+        try:
+            await async_wait_until(lambda: rows() and rows()[0][0] == "terminal", timeout=3,
+                                   what="the disconnected stream's turn was stopped")
+        finally:
+            turn.release.set()
+    assert turn.steps == ([] if during_admission else ["first step"])
+    assert rows() == [("terminal", "cancelled" if during_admission else "interrupted")]
+    assert not api._run_admission_aliases and not api._stopping_run_ids and not getattr(owner, "api_observers", None)

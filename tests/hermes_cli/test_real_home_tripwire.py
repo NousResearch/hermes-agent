@@ -89,7 +89,23 @@ _OPERATIONS = {
         (path.parent.parent / "outside-link").read_text(encoding="utf-8"),
     ),
     "truncate": lambda path: os.truncate(path, 0),
+    # A URI connection hides the path from a plain string check: connect("file:<guarded>?mode=rw",
+    # uri=True) mutated a real database while the guard saw only the literal "file:..." string and
+    # normalized it to a relative path outside every root. mode=ro is refused too — reading
+    # production state is as much a leak as writing it.
+    "sqlite-uri-rw": lambda path: sqlite3.connect(
+        f"file:{path.parent / 'state.db'}?mode=rw", uri=True).close(),
+    "sqlite-uri-ro": lambda path: sqlite3.connect(
+        f"file:{path.parent / 'state.db'}?mode=ro", uri=True).close(),
 }
+
+# Ownership and node creation are mutations of the home, not reads of it, and were not wrapped at
+# all: chown can make the operator's own state unreadable to them, and a fifo planted at a path the
+# product later opens for write blocks or redirects that open.
+if hasattr(os, "chown"):
+    _OPERATIONS["chown"] = lambda path: os.chown(path, os.getuid(), os.getgid())
+if hasattr(os, "mkfifo"):
+    _OPERATIONS["mkfifo"] = lambda path: os.mkfifo(path.parent / "planted-fifo")
 
 
 def test_symlink_creation_toward_a_guarded_target_is_not_itself_io(protected_home):

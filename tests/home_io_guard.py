@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import sys
 import threading
+from urllib.parse import parse_qs, unquote, urlparse
 
 
 def _pm_generation_dirs(prefixes) -> set[Path]:
@@ -368,8 +369,38 @@ class HomeIOGuard:
                  link_op=True, checked=(1,))
         if hasattr(os, "truncate"):
             wrap(os, "truncate", (("path", "dir_fd"),), destructive=True)
+        # Ownership and node creation were blind spots too: chown rewrites the home's metadata
+        # (and can make the operator's own state unreadable to them), and mkfifo/mknod plant a
+        # new entry at a guarded path — a fifo at a path a product later opens for write blocks
+        # or redirects that open. Both are mutations of the home, not reads of it.
+        for name in ("chown", "lchown"):
+            if hasattr(os, name):
+                wrap(os, name, (("path", "dir_fd"),), destructive=True)
+        for name in ("mkfifo", "mknod"):
+            if hasattr(os, name):
+                wrap(os, name, (("path", "dir_fd"),), destructive=True)
         wrap(shutil, "rmtree", (("path", "dir_fd"),), destructive=True)
-        wrap(sqlite3, "connect", (("database", None),))
+
+        # A sqlite3 connection is read-write by default, so it is judged as a write. The URI
+        # form defeats a plain path check: sqlite3.connect("file:<guarded>?mode=rw", uri=True)
+        # hands the guard the string "file:...", which normalizes to a relative path outside
+        # every root while the connection mutates the operator's real database. Judge the path
+        # the URI names as well as the raw argument; only mode=ro counts as a read.
+        original_connect = sqlite3.connect
+
+        @wraps(original_connect)
+        def guarded_connect(database, *args, **kwargs):
+            read_only = False
+            if isinstance(database, str) and database.startswith("file:"):
+                parsed = urlparse(database)
+                if parsed.path:
+                    read_only = parse_qs(parsed.query).get("mode", [""])[0] == "ro"
+                    self.check(unquote(parsed.path), destructive=not read_only,
+                               content_read=read_only)
+            self.check(database, destructive=not read_only, content_read=read_only)
+            return original_connect(database, *args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", guarded_connect)
 
         original_open, original_close = os.open, os.close
 

@@ -70,6 +70,7 @@ class Registry:
 
     def __init__(self, events=None):
         self.tags: dict = {tag: None for tag in TAGS.values()}
+        self.staged: set = set()  # manifest digests pushed with no tag
         self.header_digest: dict = {}
         self.calls: list = []
         self.events: list = [] if events is None else events
@@ -107,8 +108,10 @@ class Registry:
 
 
 class Skopeo:
-    """Records ``(argv, stdin, env)``; ``fail`` names subcommands that exit 1; a copy writes
-    ``digestfile`` (default the validated digest) and makes the registry serve ``serves``."""
+    """Records ``(argv, stdin, env)``; a copy to ``…@digest`` is a ``stage`` (blobs and manifest,
+    no tag), a copy to ``…:tag`` is a ``tag``. ``fail`` names subcommands or kinds that exit 1. A
+    stage writes ``digestfile`` (default the destination digest); a tag writes ``tag_digestfile``
+    (default the staged source digest) and makes the registry serve ``serves`` under the tag."""
 
     def __init__(self, world):
         self.world = world
@@ -116,21 +119,31 @@ class Skopeo:
         self.fail: set = set()
         self.raises: dict = {}
         self.digestfile: dict = {}
+        self.tag_digestfile: dict = {}
         self.serves: dict = {}
 
     def __call__(self, argv, stdin, env):
         self.calls.append((list(argv), stdin, dict(env)))
         command = argv[1]
-        self.world["events"].append(("skopeo", command))
+        kind = ("stage" if "@" in argv[-1] else "tag") if command == "copy" else command
+        self.world["events"].append(("skopeo", kind))
         if command in self.raises:
             raise self.raises[command]
-        if command in self.fail:
-            return 1, f"skopeo {command} failed"
-        if command == "copy":
+        if command in self.fail or kind in self.fail:
+            return 1, f"skopeo {kind} failed"
+        registry_ = self.world["registry"]
+        if kind == "stage":
+            variant = "desktop" if argv[-2].endswith("desktop.oci.tar") else "slim"
+            digest = argv[-1].rsplit("@", 1)[1]
+            Path(argv[argv.index("--digestfile") + 1]).write_text(self.digestfile.get(variant, digest))
+            registry_.staged.add(digest)
+        if kind == "tag":
             tag = argv[-1].rsplit(":", 1)[1]
             variant = "desktop" if tag.endswith("-desktop") else "slim"
-            Path(argv[argv.index("--digestfile") + 1]).write_text(self.digestfile.get(variant, LOCAL[variant]))
-            self.world["registry"].tags[tag] = self.serves.get(variant, LOCAL[variant])
+            digest = argv[-2].rsplit("@", 1)[1]
+            assert digest in registry_.staged, "a tag may only name a manifest this run staged"
+            Path(argv[argv.index("--digestfile") + 1]).write_text(self.tag_digestfile.get(variant, digest))
+            registry_.tags[tag] = self.serves.get(variant, digest)
         if command == "login":
             Path(argv[argv.index("--authfile") + 1]).write_text("{}")
         return 0, "ok"
@@ -142,9 +155,11 @@ class Pulls:
     def __init__(self, *answers):
         self.answers = list(answers)
         self.calls: list = []
+        self.events: list = []
 
     def __call__(self, method, path, body):
         self.calls.append((method, path))
+        self.events.append(("github", method, "pull"))
         assert (method, path) == ("GET", PULL)
         answer = self.answers[0] if len(self.answers) == 1 else self.answers.pop(0)
         if isinstance(answer, BaseException):
@@ -178,6 +193,7 @@ def world(tmp_path):
 
 
 def run(world, **env):
+    world["pulls"].events = world["events"]
     return publish.main({**world["env"], **env}, run=world["skopeo"], transport=world["registry"],
                         fetch=world["pulls"], free_bytes=lambda path: world["free"])
 
@@ -188,7 +204,8 @@ def outcomes(world):
 
 
 def commands(world):
-    return [call[0][1] for call in world["skopeo"].calls]
+    """Each skopeo call: its subcommand, a copy as ``stage`` (by digest) or ``tag``."""
+    return [event[1] for event in world["events"] if event[0] == "skopeo"]
 
 
 def already_published(world, which, **changes):
@@ -256,7 +273,7 @@ def test_missing_credentials_make_every_variant_an_error(world, missing, capsys)
             " credentials") in capsys.readouterr().out
 
 
-def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
+def test_absent_built_variants_are_staged_by_digest_then_tagged_and_published(world, capsys):
     assert run(world) == 0
 
     temp = world["temp"]
@@ -264,28 +281,55 @@ def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
     outputs = read_outputs(world["out"])
     assert outputs == {"slim-outcome": "published", "slim-digest": LOCAL["slim"], "slim-detail": "",
                        "desktop-outcome": "published", "desktop-digest": LOCAL["desktop"], "desktop-detail": ""}
+    staged = f"{DESTINATION}@{LOCAL['slim']}"
     argvs = [call[0] for call in world["skopeo"].calls]
-    assert argvs[:4] == [
+    assert argvs[:5] == [
         ["skopeo", "--version"],
         ["skopeo", "login", "--authfile", auth, "--username", "dockerhub-user", "--password-stdin", HOST],
+        # The blobs and the manifest, by digest: no tag is visible yet.
         ["skopeo", "copy", "--authfile", auth, "--preserve-digests", "--digestfile", str(temp / "digest-slim"),
-         f"oci-archive:{temp / 'in' / 'preview-image-slim' / 'slim.oci.tar'}", f"{DESTINATION}:{SLIM}"],
+         f"oci-archive:{temp / 'in' / 'preview-image-slim' / 'slim.oci.tar'}", staged],
+        # The tag: the staged manifest, nothing else uploaded.
+        ["skopeo", "copy", "--authfile", auth, "--preserve-digests", "--digestfile", str(temp / "tag-digest-slim"),
+         staged, f"{DESTINATION}:{SLIM}"],
         ["skopeo", "logout", "--authfile", auth, HOST],
     ]
-    assert argvs[6][-1] == f"{DESTINATION}:{SLIM}-desktop"
+    assert argvs[7][-2:] == [f"{DESTINATION}@{LOCAL['desktop']}", f"{DESTINATION}:{SLIM}-desktop"]
     assert [call[1] for call in world["skopeo"].calls if call[0][1] == "login"] == [PASSWORD.encode()] * 2
-    copy_env = next(call[2] for call in world["skopeo"].calls if call[0][1] == "copy")
-    assert copy_env["TMPDIR"] == str(temp / "skopeo-tmp")
+    stage_env = next(call[2] for call in world["skopeo"].calls if call[0][1] == "copy")
+    assert stage_env["TMPDIR"] == str(temp / "skopeo-tmp")
     for argv, _, env in world["skopeo"].calls:
         assert PASSWORD not in " ".join(argv)
         assert PASSWORD not in json.dumps(env) and "DOCKERHUB_TOKEN" not in env and "GH_TOKEN" not in env
     assert PASSWORD not in capsys.readouterr().out
     assert not (temp / "auth" / "auth.json").exists()
-    assert world["pulls"].calls == [("GET", PULL)] * 2
-    # The tag is checked absent again after login, immediately before the copy.
+    assert world["pulls"].calls == [("GET", PULL)] * 4
+
+
+def test_the_pr_and_the_tag_are_checked_right_before_the_tag_is_written(world):
+    assert run(world) == 0
+
     events = [event for event in world["events"] if event[2:] != ("token",)]
-    login, first_copy = events.index(("skopeo", "login")), events.index(("skopeo", "copy"))
-    assert events[login + 1:first_copy] == [("registry", "HEAD", "manifests")]
+    login, logout = events.index(("skopeo", "login")), events.index(("skopeo", "logout"))
+    # Staged first (minutes for desktop), then the PR (open, same head) and the tag (absent), then the tag.
+    assert events[login:logout + 1] == [("skopeo", "login"), ("skopeo", "stage"), ("github", "GET", "pull"),
+                                        ("registry", "HEAD", "manifests"), ("skopeo", "tag"), ("skopeo", "logout")]
+
+
+@pytest.mark.parametrize(("answer", "expected"), [(pull(sha="f" * 40), "stale-head"), (pull(state="closed"), "closed"),
+                                                  ((500, None), "error")],
+                         ids=["pushed", "closed", "unreadable"])
+def test_a_pr_that_moved_while_staging_gets_no_tag_and_stops_every_later_write(world, answer, expected):
+    world["pulls"] = Pulls(pull(), answer)
+
+    assert run(world) == 0
+
+    outputs = read_outputs(world["out"])
+    assert outcomes(world) == {"slim": expected, "desktop": expected}
+    assert "no tag" in outputs["slim-detail"]
+    assert commands(world) == ["--version", "login", "stage", "logout"]
+    assert world["registry"].tags[SLIM] is None and world["registry"].tags[f"{SLIM}-desktop"] is None
+    assert not (world["temp"] / "auth" / "auth.json").exists()
 
 
 def fail_after(world, command):
@@ -294,9 +338,12 @@ def fail_after(world, command):
 
 @pytest.mark.parametrize(("case", "setup", "detail"), [
     ("digestfile-mismatch", lambda w: w["skopeo"].digestfile.update(slim="sha256:" + "0" * 64), "digest"),
+    ("tag-digestfile-mismatch", lambda w: w["skopeo"].tag_digestfile.update(slim="sha256:" + "0" * 64),
+     "digest"),
     ("registry-serves-other", lambda w: w["skopeo"].serves.update(slim="sha256:" + "9" * 64),
-     "copied, but the registry serves sha256:" + "9" * 64),
-    ("copy-fails", lambda w: fail_after(w, "copy"), "copy"),
+     "tagged, but the registry serves sha256:" + "9" * 64),
+    ("stage-fails", lambda w: fail_after(w, "stage"), "by digest"),
+    ("tag-fails", lambda w: fail_after(w, "tag"), "tag"),
     ("login-fails", lambda w: fail_after(w, "login"), "login"),
 ], ids=lambda value: value if isinstance(value, str) else "")
 def test_a_copy_that_cannot_be_confirmed_is_an_error_and_logs_out(world, case, setup, detail):
@@ -310,8 +357,10 @@ def test_a_copy_that_cannot_be_confirmed_is_an_error_and_logs_out(world, case, s
     assert detail in outputs.get("slim-detail", "")
     assert commands(world).count("logout") == commands(world).count("login") == 1
     assert not (world["temp"] / "auth" / "auth.json").exists()
+    if case in ("login-fails", "stage-fails", "digestfile-mismatch"):
+        assert "tag" not in commands(world)
     if case == "login-fails":
-        assert "copy" not in commands(world)
+        assert "stage" not in commands(world)
 
 
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired(["skopeo", "logout"], 3600), OSError("gone")],
@@ -464,7 +513,7 @@ def test_a_head_pushed_between_variants_stops_the_second(world):
 
     assert run(world) == 0
     assert outcomes(world) == {"slim": "published", "desktop": "stale-head"}
-    assert commands(world).count("copy") == 1
+    assert (commands(world).count("stage"), commands(world).count("tag")) == (1, 1)
 
 
 def test_slim_outputs_survive_a_crash_on_desktop(world, capsys):
@@ -503,12 +552,12 @@ def test_a_tag_written_after_the_first_check_is_never_copied_over(world, second,
     assert commands(world).count("logout") == commands(world).count("login")
     assert not (world["temp"] / "auth" / "auth.json").exists()
     if expected == "error":
-        # The error is the second check's own: slim logged in, read the tag once more, logged out.
+        # The error is the second check's own: slim staged, read the tag once more, logged out.
         assert "HTTP 429" in read_outputs(world["out"])["slim-detail"]
         events = [event for event in world["events"] if event[2:] != ("token",)]
         login, logout = events.index(("skopeo", "login")), events.index(("skopeo", "logout"))
-        assert events[login:logout + 1] == [("skopeo", "login"), ("registry", "HEAD", "manifests"),
-                                            ("skopeo", "logout")]
+        assert events[login:logout + 1] == [("skopeo", "login"), ("skopeo", "stage"), ("github", "GET", "pull"),
+                                            ("registry", "HEAD", "manifests"), ("skopeo", "logout")]
 
 
 # --- a write that is not this run's preview -------------------------------------------------
@@ -516,7 +565,8 @@ def test_a_tag_written_after_the_first_check_is_never_copied_over(world, second,
 def copy_ctx(world, **tags):
     inputs = publish._inputs(world["env"])
     inputs = dataclasses.replace(inputs, tags={**inputs.tags, **tags})
-    return publish.Context(world["env"], inputs, world["skopeo"], world["registry"], lambda path: world["free"])
+    return publish.Context(world["env"], inputs, world["skopeo"], world["registry"], lambda path: world["free"],
+                           world["pulls"])
 
 
 def refused_before_anything(world, out):
@@ -561,5 +611,42 @@ def test_this_run_s_preview_is_copied_to_exactly_the_checked_destination(world):
     out = publish.copy(copy_ctx(world), "slim", SLIM)
 
     assert out.outcome == "published"
-    copy_argv = next(argv for argv, _, _ in world["skopeo"].calls if argv[1] == "copy")
-    assert copy_argv[-1] == "docker://docker.io/nousresearch/hermes-agent:" + SLIM
+    stage, tag = [argv for argv, _, _ in world["skopeo"].calls if argv[1] == "copy"]
+    assert stage[-1] == "docker://docker.io/nousresearch/hermes-agent@" + LOCAL["slim"]
+    assert tag[-2:] == [stage[-1], "docker://docker.io/nousresearch/hermes-agent:" + SLIM]
+
+
+# The by-digest write has no visible tag, but it still writes blobs and a manifest into a
+# repository the credential can push: only this run's validated build, only into the preview one.
+@pytest.mark.parametrize("destination", [
+    f"docker://docker.io/nousresearch/hermes-sandbox@{LOCAL['slim']}",
+    f"docker://index.docker.io/nousresearch/hermes-agent@{LOCAL['slim']}",
+    f"docker://docker.io/nousresearch/hermes-agent-preview@{LOCAL['slim']}",
+    f"docker://docker.io/nousresearch/hermes-agent@{LOCAL['desktop']}",
+    "docker://docker.io/nousresearch/hermes-agent@sha256:" + "0" * 64,
+    "docker://docker.io/nousresearch/hermes-agent",
+    f"docker://docker.io/nousresearch/hermes-agent:{SLIM}@{LOCAL['slim']}",
+], ids=["g8a-sandbox", "g8b-index-host", "g8c-other-repo", "g8d-other-variant-build", "g8e-other-digest",
+        "g8f-no-reference", "g8g-tag-and-digest"])
+def test_g8_a_by_digest_write_other_than_this_run_s_build_in_the_preview_repository_is_refused(world, destination):
+    assert publish._write_refusal(publish._inputs(world["env"]), "slim", SLIM, destination) is not None
+
+
+def test_g8_this_run_s_build_by_digest_and_its_tag_are_the_writes_allowed(world):
+    inputs = publish._inputs(world["env"])
+    assert publish._write_refusal(inputs, "slim", SLIM, f"{DESTINATION}@{LOCAL['slim']}") is None
+    assert publish._write_refusal(inputs, "slim", SLIM, f"{DESTINATION}:{SLIM}") is None
+
+
+def test_g8_the_staged_write_is_refused_before_any_command_when_the_destination_is_another(world, monkeypatch):
+    # The tag check alone would pass: only the by-digest destination names another repository.
+    real = publish._write_refusal
+
+    def refuse_digests(inputs, variant, tag, destination):
+        if "@" in destination:
+            destination = destination.replace("hermes-agent@", "hermes-sandbox@")
+        return real(inputs, variant, tag, destination)
+
+    monkeypatch.setattr(publish, "_write_refusal", refuse_digests)
+    world["skopeo"].fail.add("--version")
+    refused_before_anything(world, publish.copy(copy_ctx(world), "slim", SLIM))

@@ -849,6 +849,12 @@ SETUP_SENTENCES = [
     " present. The token has no cache access (`cache-mode: none`).",
     "A writer of the same tag inside that window would be overwritten by this run, unnoticed, or overwrite it"
     " (then the HEAD after the copy serves another digest and the variant ends `error`).",
+    "`publish` pushes the layers and the manifest by digest first, with no tag (minutes for desktop), then"
+    " rechecks that the PR is open at the same head and that the tag is absent, and only then writes the tag: a"
+    " copy of the staged manifest that uploads no layer, seconds. The remaining race is that tag write.",
+    "A push to or close of the PR in those seconds still publishes the tag, which names the commit it holds.",
+    "A run stopped before the tag leaves its staged manifest in the repository with no tag, reachable only by its"
+    " digest; no job deletes it.",
     # Publish.
     "A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run"
     " built, or, for a variant this run did not build, when its platform and its six build metadata values"

@@ -236,3 +236,35 @@ class TestToolWiring:
 
         with patch("agent.credential_pool.load_pool", side_effect=fake_load_pool):
             assert resolve_openai_audio_api_key() == "oai-pool-key"
+
+
+class TestNamedProviderKeyEnv:
+    """A key the Add-provider screen stored under ``providers.<name>.key_env`` resolves (#166980)."""
+
+    KEY_ENV = "HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY"
+
+    def _resolve(self, field="key_env", env_var="GROQ_API_KEY", provider_id="groq"):
+        entry = ("groq", {"name": "groq", field: self.KEY_ENV})
+        with patch("agent.credential_pool.load_pool", return_value=_fake_pool("")), \
+                patch("agent.credential_pool._load_auth_store", return_value={}), \
+                patch("agent.credential_pool._iter_custom_providers", side_effect=lambda *_: iter([entry])):
+            return resolve_provider_secret(env_var, provider_id)
+
+    @pytest.mark.parametrize("field", ["key_env", "api_key_env"])
+    def test_entry_key_env_resolves_only_for_its_provider(self, monkeypatch, field):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-named")
+        assert self._resolve(field) == "gsk-named"
+        assert self._resolve(field, "MISTRAL_API_KEY", "mistral") == ""
+
+    @pytest.mark.parametrize("scope,expected", [({"HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY": "mine"}, "mine"), ({}, "")])
+    def test_multiplexed_reads_only_the_active_profile_scope(self, monkeypatch, tmp_path, scope, expected):
+        from agent import secret_scope as ss
+
+        monkeypatch.setenv(self.KEY_ENV, "launch-profile-key")
+        ss.set_multiplex_active(True)
+        token = ss.set_secret_scope(scope, profile_home=str(tmp_path))
+        try:
+            assert self._resolve() == expected
+        finally:
+            ss.reset_secret_scope(token)
+            ss.set_multiplex_active(False)

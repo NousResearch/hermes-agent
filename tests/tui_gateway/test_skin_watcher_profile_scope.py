@@ -247,7 +247,7 @@ def test_owner_skin_rpc_in_the_owner_scope_repaints_that_profiles_peers_only(hom
     from gateway.session_authorities import async_owner_scope
     from gateway.session_tui_config import _broadcast_skin
 
-    server, _default, work = homes
+    server, default, work = homes
     monkeypatch.setattr(server, "_served_profile_homes", {work})
     server._reset_change_notice_state()
     host_peer, work_peer, default_peer = _Peer(host_scoped=True), _Peer(skin_home=str(work)), _Peer()
@@ -270,6 +270,15 @@ def test_owner_skin_rpc_in_the_owner_scope_repaints_that_profiles_peers_only(hom
     assert _skins(default_peer) == []
     assert _skins(work_peer) == ["synthwave-84"]
     assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "synthwave-84")]
+
+    # The launch profile's own write takes the same delivery path as the watcher's launch repaint.
+    _write_skin(default, "slate")
+    authority.profile_id = str(default)
+    asyncio.run(dispatch())
+
+    assert _skins(default_peer) == ["slate"]
+    assert _skins(work_peer) == ["synthwave-84"]
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)][-1] == ("default", "slate")
 
 
 def test_watcher_prune_survives_a_baseline_seeded_mid_walk(homes, tmp_path):

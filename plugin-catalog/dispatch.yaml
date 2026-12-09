@@ -1,6 +1,6 @@
 name: dispatch
 repo: https://github.com/NousResearch/hermes-labs-plugins
-sha: f253ad54a4c6b261eda0f3ecc7ae18d1091023ee
+sha: 99a50507c44916e5e963d72901dfeca0c510a92f
 subdir: dispatch
 description: 'Bring your own sandbox: a terminal backend driven by a short program you write. Hermes runs it
   as `<program> spawn|exec|pause|delete <sandbox-id>` to start, run commands in, pause and delete one sandbox
@@ -19,7 +19,7 @@ tier: community
 category: tools
 requires_hermes: ">=0.22.4"
 version: "1.0.0"
-image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/f253ad54a4c6b261eda0f3ecc7ae18d1091023ee/assets/dispatch.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/99a50507c44916e5e963d72901dfeca0c510a92f/assets/dispatch.jpg
 docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/dispatch
 platforms:
   - linux

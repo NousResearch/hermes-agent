@@ -1633,3 +1633,105 @@ def test_symlinked_skill_dir_found_patched_rolled_back_and_delete_refused(tmp_pa
         assert deleted["success"] is False
         assert "symlink" in deleted["error"].lower()
         assert (shared / "SKILL.md").exists()
+
+
+def _shared_skill_link(tmp_path, *profiles):
+    """One shared skill dir symlinked into each named profile's skills root."""
+    shared = tmp_path / "shared" / "jc-context"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    roots = []
+    for profile in profiles:
+        root = tmp_path / profile / "skills"
+        root.mkdir(parents=True)
+        (root / "jc-context").symlink_to(shared, target_is_directory=True)
+        roots.append(root)
+    return shared, roots
+
+
+def _failing_patch_batch():
+    return [{"name": "jc-context", "action": "patch",
+             "old_string": "Step 1: Do the thing.", "new_string": "Step 1: Should roll back."},
+            {"name": "jc-context", "action": "write_file", "file_path": "bad/nope.md", "file_content": "x"}]
+
+
+@pytest.mark.require_symlinks
+def test_symlinked_rollback_leaves_neighbor_backup_names_untouched(tmp_path):
+    """Rollback of a symlinked skill reserves its own backup beside the shared target and never
+    deletes or trips over a neighbor that already owns the old fixed ``.rollback-broken`` name."""
+    shared, (skills,) = _shared_skill_link(tmp_path, "profile-a")
+    original = (shared / "SKILL.md").read_bytes()
+    neighbor_dir = shared.parent / "jc-context.rollback-broken"
+    neighbor_dir.mkdir()
+    (neighbor_dir / "keep.md").write_text("neighbor", encoding="utf-8")
+    other_shared = tmp_path / "shared2" / "jc-context"
+    other_shared.mkdir(parents=True)
+    (other_shared / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    neighbor_file = other_shared.parent / "jc-context.rollback-broken"
+    neighbor_file.write_text("file neighbor", encoding="utf-8")
+
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False
+    assert "rolled back" in failed["error"], failed
+    assert (shared / "SKILL.md").read_bytes() == original
+    assert (neighbor_dir / "keep.md").read_text(encoding="utf-8") == "neighbor"
+    assert sorted(p.name for p in shared.parent.iterdir()) == ["jc-context", "jc-context.rollback-broken"]
+
+    (skills / "jc-context").unlink()
+    (skills / "jc-context").symlink_to(other_shared, target_is_directory=True)
+    original = (other_shared / "SKILL.md").read_bytes()
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False
+    assert "rolled back" in failed["error"], failed
+    assert (other_shared / "SKILL.md").read_bytes() == original
+    assert neighbor_file.read_text(encoding="utf-8") == "file neighbor"
+    assert sorted(p.name for p in other_shared.parent.iterdir()) == ["jc-context", "jc-context.rollback-broken"]
+
+
+@pytest.mark.require_symlinks
+def test_profiles_sharing_a_symlinked_skill_serialize_on_one_lock(tmp_path):
+    """Two profiles whose skills roots symlink the same shared skill must contend on one lock,
+    or one profile's batch rollback can overwrite the other's committed edit."""
+    from tools.skill_manager_tool import _skill_mutation_locks
+    _, (root_a, root_b) = _shared_skill_link(tmp_path, "profile-a", "profile-b")
+    acquired = threading.Event()
+
+    def profile_b_writer():
+        with _skill_mutation_locks(["jc-context"]):
+            acquired.set()
+
+    with _skill_dir(root_a):
+        held = _skill_mutation_locks(["jc-context"])
+    try:
+        with _skill_dir(root_b):
+            writer = threading.Thread(target=profile_b_writer)
+            writer.start()
+            assert not acquired.wait(0.5), "profile B entered while profile A held the shared skill"
+    finally:
+        held.close()
+    writer.join(5)
+    assert acquired.is_set()
+
+
+@pytest.mark.require_symlinks
+def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path):
+    """A SKILL.md that is a symlink to a file outside the skill is written through by patch;
+    rollback must put the external file's pre-edit bytes back, not just the link."""
+    external = tmp_path / "external" / "SKILL.md"
+    external.parent.mkdir()
+    external.write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    original = external.read_bytes()
+    skills = tmp_path / "skills"
+    skill = skills / "jc-context"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").symlink_to(external)
+
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False
+    assert "rolled back" in failed["error"], failed
+    assert external.read_bytes() == original
+    assert (skill / "SKILL.md").is_symlink()
+    assert (skill / "SKILL.md").read_bytes() == original

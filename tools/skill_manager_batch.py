@@ -5,12 +5,14 @@ through ``tools.skill_manager_tool`` so that module owns it."""
 from contextlib import suppress
 import json
 import logging
+import os
 import posixpath
 import shutil
 import tempfile
 from pathlib import Path
 
 from tools.skill_manager_guards import _is_path_redirect
+from utils import atomic_write_bytes
 
 logger = logging.getLogger("tools.skill_manager_tool")
 
@@ -142,19 +144,41 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     ``create_targets`` maps a name with no skill yet to the dir its ``create`` op will use.
     An EMPTY pre-existing dir there has no SKILL.md to snapshot, yet create adopts it (see
     ``_create_skill``): record that it pre-dated the batch so rollback never rmtree()s it."""
-    snapshots = {}  # skill name -> (pre_dir or None, snapshot_dir or None, dir_pre_existed)
+    snapshots = {}  # skill name -> (pre_dir | None, snapshot_dir | None, dir_pre_existed, external)
     for nm in dict.fromkeys(names):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
         snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
+        external = []
         if snap is not None and pre_dir is not None:
             try:
                 shutil.copytree(pre_dir, snap, symlinks=True)
+                external = _external_file_link_bytes(pre_dir)
             except Exception as exc:
                 return None, f"Could not snapshot '{nm}' for atomic batch: {exc}"
         target = create_targets.get(nm) if pre is None else None
-        snapshots[nm] = (pre_dir, snap, target is not None and target.is_dir())
+        snapshots[nm] = (pre_dir, snap, target is not None and target.is_dir(), external)
     return snapshots, None
+
+
+def _external_file_link_bytes(skill_dir):
+    """(real target, bytes) for every in-skill file symlink to a regular file OUTSIDE the skill.
+    A symlinks=True snapshot keeps only the link, while a write goes through it to the target."""
+    real_dir = Path(os.path.realpath(skill_dir))
+    found = []
+    for root, _dirs, files in os.walk(skill_dir):
+        for f in files:
+            link = Path(root, f)
+            real = Path(os.path.realpath(link))
+            if link.is_symlink() and real.is_file() and not real.is_relative_to(real_dir):
+                found.append((real, real.read_bytes()))
+    return found
+
+
+def _restore_external_bytes(external) -> None:
+    for real, data in external:
+        if not real.is_file() or real.read_bytes() != data:
+            atomic_write_bytes(real, data)
 
 
 def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()) -> None:
@@ -188,32 +212,39 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
     if _is_path_redirect(post_dir):
         post_dir = post_dir.resolve()
         pre_dir = pre_dir.resolve()
-    # Move the broken state aside and delete it only after the snapshot is
-    # back, so a failed copytree (disk full, locked file) can't mean total loss.
-    aside = post_dir.with_name(post_dir.name + ".rollback-broken")
-    shutil.rmtree(aside, ignore_errors=True)
-    post_dir.rename(aside)
+    # Move the broken state aside and delete it only after the snapshot is back, so a failed
+    # copytree (disk full, locked file) can't mean total loss. The aside lives in a fresh mkdtemp
+    # container owned by this rollback, so no neighbor (a shared dir's sibling) is renamed over or deleted.
+    holder = Path(tempfile.mkdtemp(prefix=f".{post_dir.name}.rollback-", dir=post_dir.parent))
+    aside = holder / post_dir.name
+    try:
+        post_dir.rename(aside)
+    except Exception:
+        holder.rmdir()
+        raise
     try:
         shutil.copytree(snap, pre_dir, symlinks=True)
     except Exception:
         # Restore failed: put the half-applied state back rather than nothing.
         shutil.rmtree(pre_dir, ignore_errors=True)
         aside.rename(pre_dir)
+        holder.rmdir()
         raise
-    shutil.rmtree(aside, ignore_errors=True)
+    shutil.rmtree(holder, ignore_errors=True)
 
 
 def _rollback(snapshots, find_skill, results):
     """Restore every snapshot. ``results`` are the ops applied so far (their name/file_path
     tell an adopted dir's rollback which files were the batch's). Returns (note, failed)."""
     notes = []
-    for nm, (pre_dir, snap, dir_pre_existed) in snapshots.items():
+    for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
         written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
                    if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
         try:
             post = find_skill(nm)
             _restore_snapshot(pre_dir, snap, Path(post["path"]) if post else None,
                               dir_pre_existed, written)
+            _restore_external_bytes(external)
         except Exception as exc:
             notes.append(f"ROLLBACK FAILED for '{nm}' ({exc})"
                          + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))

@@ -12,6 +12,7 @@ import hashlib
 import json
 from contextlib import ExitStack, suppress
 import logging
+import os
 import re
 import shutil
 from collections import Counter
@@ -21,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 
 from utils import atomic_write_text, is_truthy_value
+from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
@@ -40,6 +42,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
+from tools.skill_usage import _held_locks, skill_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -90,17 +93,34 @@ def _skill_lock_path(name: str) -> Path:
     return _skills_dir() / ".locks" / f"{digest}.lock"
 
 
+def _skill_target_lock_path(name: str) -> Optional[Path]:
+    """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
+    whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
+    try:
+        found = _find_skill(name)
+        real = os.path.normcase(os.path.realpath(found["path"])) if found else None
+    except (OSError, ValueError):
+        return None
+    if real is None:
+        return None
+    digest = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()
+    return get_default_hermes_root() / "skills" / ".locks" / "targets" / f"{digest}.lock"
+
+
 def _skill_mutation_lock(name: str):
     """Exclusive lock held across one skill's whole read-modify-write; thread-re-entrant."""
-    from tools.skill_usage import skill_file_lock
-    return skill_file_lock(_skill_lock_path(name))
+    return _skill_mutation_locks([name])
 
 
 def _skill_mutation_locks(names):
-    """Every lock of an atomic batch, acquired in one stable path order (deadlock-free across batches)."""
-    from tools.skill_usage import skill_file_lock
+    """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
+    path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
+    batch) already holds this skill's target lock, so it is not looked up again."""
+    held = getattr(_held_locks, "paths", set())
+    name_locks = {n: _skill_lock_path(n) for n in names}
+    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
     stack = ExitStack()
-    for lock_path in sorted({_skill_lock_path(n) for n in names}):
+    for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
         stack.enter_context(skill_file_lock(lock_path))
     return stack
 

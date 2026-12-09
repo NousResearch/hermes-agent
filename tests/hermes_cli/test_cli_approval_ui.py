@@ -1,3 +1,4 @@
+import pytest
 import queue
 import threading
 import time
@@ -6,8 +7,10 @@ from unittest.mock import MagicMock, patch
 
 import cli as cli_module
 from agent.i18n import t
+from agent.redact_approval_display import sanitize_command_for_display
 from cli import HermesCLI
 from hermes_cli.cli_modal_mixin import ClarifyLine
+from hermes_cli.cli_render import _cells
 
 
 class _FakeBuffer:
@@ -176,6 +179,75 @@ class TestCliApprovalUi:
         assert "view" not in cli._approval_state["choices"]
         assert cli._approval_state["selected"] == 3
         assert cli._approval_state["response_queue"].empty()
+
+    def test_view_prints_full_command_and_description_above_panel(self):
+        """"Show full command" must reveal text the panel's row budget cuts (#77764)."""
+        cli = _make_cli_stub()
+        command = "gh pr create --body '" + " ".join(f"para{i}" for i in range(600)) + "' \x1b[8mHIDDEN \u202edeliver"
+        description = "\n".join(f"desc line {i}" for i in range(40))
+        cli._approval_state = {
+            "command": command,
+            "description": description,
+            "choices": cli._approval_choices(command),
+            "selected": 4,
+            "response_queue": queue.Queue(),
+        }
+        printed = []
+        import shutil as _shutil
+
+        with patch.object(cli_module, "_cprint", side_effect=lambda text, **_kw: printed.append(text)), \
+                patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((80, 24))):
+            cli._handle_approval_selection()
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+
+        scrollback = "\n".join(printed)
+        assert sanitize_command_for_display(command) in scrollback
+        assert description in scrollback
+        assert "\x1b[8m" not in scrollback and "\u202e" not in scrollback
+        assert t("cli.tui.approval_command_truncated") in rendered
+        assert t("cli.tui.approval_deny") in rendered
+
+        # A narrow panel wraps the markers inside its border instead of overflowing it.
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((50, 24))):
+            rows = "".join(text for _style, text in cli._get_approval_display_fragments()).splitlines()
+        assert len({_cells(row) for row in rows}) == 1
+
+    @pytest.mark.parametrize("show_full", [False, True])
+    def test_panel_fits_its_row_budget_with_deny_visible_at_any_size(self, show_full):
+        """A wrapped truncation marker never pushes the choices past the panel's row budget."""
+        import shutil as _shutil
+
+        from hermes_cli.cli_tui_mixin import _PANEL_RESERVED_BELOW
+
+        command = "gh pr create --body '" + " ".join(f"para{i}" for i in range(600)) + "'"
+        overflow = []
+        for width in range(30, 90, 5):
+            for height in range(12, 30):
+                cli = _make_cli_stub()
+                choices = cli._approval_choices(command)
+                cli._approval_state = {
+                    "command": command, "description": "\n".join(f"desc line {i}" for i in range(40)),
+                    "choices": choices, "selected": choices.index("view") if show_full else 0,
+                    "response_queue": queue.Queue()}
+                with patch.object(cli_module, "_cprint"), \
+                        patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((width, height))):
+                    if show_full:
+                        cli._handle_approval_selection()
+                    fragments = cli._get_approval_display_fragments()
+                rows = "".join(text for _style, text in fragments).splitlines()
+                choice_rows = sum(style in {"class:approval-choice", "class:approval-selected"}
+                                  for style, _text in fragments)
+                # Below border + title + one command row + every choice, the choices win the budget.
+                budget = max(height - _PANEL_RESERVED_BELOW, 3 + 1 + choice_rows)
+                if len(rows) > budget or not any(t("cli.tui.approval_deny") in row for row in rows[:budget]):
+                    overflow.append((width, height, len(rows), budget))
+        assert overflow == [], overflow[:20]
+
+    def test_a_short_command_with_a_long_description_offers_the_full_view(self):
+        """The panel cuts a long description too, so "Show full command" must be offered for it."""
+        cli = _make_cli_stub()
+        assert "view" in cli._approval_choices("rm -rf build", description="x " * 300)
+        assert "view" not in cli._approval_choices("rm -rf build", description="recursive delete")
 
 
 

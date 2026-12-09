@@ -68,6 +68,8 @@ via `tasks/get`.
   in the request body) drives rate limiting, trust, and audit, and owns its
   tasks and contexts: other peers cannot read, list, cancel, subscribe to or
   continue them. Shared-token and localhost callers share one pool.
+  Conversations logged before this ownership existed, or while no named
+  peers were configured, have no owner until the next named peer uses them.
 - Inbound text — including `/`-prefixed text — is run through
   prompt-injection filters and framed as untrusted peer input; remote peers
   cannot invoke operator slash commands.

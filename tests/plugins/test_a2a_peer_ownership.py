@@ -328,3 +328,22 @@ def test_owner_is_readable_after_a_log_that_ends_mid_line(monkeypatch):
     assert _serve(adapter, scenario) == protocol.STATE_COMPLETED
     assert protocol.context_owner("cut-ctx") == "alice"
     assert [m["text"] for m in protocol.load_conversation("cut-ctx")] == ["earlier", "hi", "ok"]
+
+
+def test_a_log_owned_under_another_spelling_is_refused(monkeypatch):
+    """On a case-insensitive file system ``ABC`` opens ``abc``'s log. That log names ``abc`` as
+    the context it belongs to, so a send to ``ABC`` is refused rather than claiming it."""
+    _named_peers(monkeypatch)
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
+    logs = get_hermes_home() / "a2a_conversations"
+
+    def scenario():
+        first = _rpc(base, _ALICE, "SendMessage", _send_body("hi", ctx="abc")["params"])["result"]["task"]["status"]["state"]
+        # What a case-insensitive file system shows for "ABC.jsonl": the "abc" log.
+        (logs / "ABC.jsonl").write_bytes((logs / "abc.jsonl").read_bytes())
+        return [first] + [_rpc(base, headers, "SendMessage", _send_body("hi", ctx="ABC")["params"])["result"]["task"]["status"]["state"]
+                          for headers in (_BOB, _ALICE)]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_COMPLETED, protocol.STATE_REJECTED, protocol.STATE_REJECTED]
+    assert dispatched == ["alice"]

@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     _served_profile_homes: set[Path]
 
     def profile_name_for_home(home: Path) -> str | None: ...
+    def _event_frame(event_type: str, session_id: str, payload: dict) -> dict: ...
+    def _broadcast_global_event(event_type: str, payload: dict, *, skip: set | None = None) -> None: ...
 
 _registry = HandlerRegistry()
 _change_notice_log = ChangeNoticeLog()
@@ -75,7 +77,7 @@ def skin_etag(payload: dict) -> str:
 #: by convention — consumers serialise it.
 _skin_resolution: dict[tuple, tuple[dict, str]] = {}
 _skin_resolution_lock = threading.Lock()
-_SKIN_RESOLUTION_MAX = 8
+_SKIN_RESOLUTION_MAX = 64
 
 
 def resolve_skin_with_etag() -> tuple[dict, str]:
@@ -181,38 +183,161 @@ def _note_skin_broadcast() -> None:
             _last_skin_sig = _skin_sig()
 
 
-def _skin_peers_by_home() -> dict[str, list]:
+def _skin_payload_for_profile(payload: dict, profile: str) -> dict:
+    """Shallow copy of *payload* tagged with its owning *profile* (never mutates cached skins)."""
+    if not isinstance(payload, dict) or not payload:
+        return {}
+    return {**payload, "profile": profile}
+
+
+def _skin_transports() -> tuple[dict[str, list], list, list]:
+    """Partition live transports for skin fan-out:
+    - ``by_home``: profile-bound secondary peers (``transport.skin_home`` set)
+    - ``host_scoped``: shared-primary Desktop/Webapp peers (``transport.host_scoped`` True)
+    - ``launch_bound``: default-home single-profile peers (neither set)
+    """
     with _live_transports_lock:
         targets = list(_live_transports)
-    peers: dict[str, list] = {}
+    by_home: dict[str, list] = {}
+    host_scoped: list = []
+    launch_bound: list = []
     for transport in targets:
         if home := getattr(transport, "skin_home", None):
-            peers.setdefault(home, []).append(transport)
-    return peers
+            by_home.setdefault(str(home), []).append(transport)
+        elif getattr(transport, "host_scoped", False):
+            host_scoped.append(transport)
+        else:
+            launch_bound.append(transport)
+    return by_home, host_scoped, launch_bound
+
+
+def resolve_served_profile_skins() -> dict[str, dict]:
+    """Resolve active non-default skins for every served non-launch profile home.
+
+    Seeds ``_skin_sig_by_home`` for each served sibling home (including stock-default ones) so
+    a change landing right after ``gateway.ready`` is never swallowed as a first-sight seed.
+    """
+    launch = _watcher_home()
+    launch_resolved = _resolve_path_cached(launch)
+    served: dict[str, dict] = {}
+    for profile_name, root in _watched_profile_homes().items():
+        if _resolve_path_cached(root) == launch_resolved:
+            continue
+        home_str = str(root)
+        with contextlib.suppress(Exception):
+            sig = _under_home(home_str, _skin_sig)
+            _skin_sig_by_home.setdefault(home_str, sig)
+            payload, _etag = _under_home(home_str, resolve_skin_with_etag)
+            if payload and (
+                payload.get("name", "default") != "default"
+                or str(payload.get("customCSS") or "").strip()
+            ):
+                served[profile_name] = _skin_payload_for_profile(payload, profile_name)
+    return served
+
+
+def _broadcast_profile_skin(home: Path, payload: dict, *, skip: set | None = None) -> None:
+    """Push *payload* for *home* to live transports watching that profile (used after ``config.set skin``
+    so session-less host-scoped Desktop/Webapp tabs and profile-bound TUIs repaint immediately)."""
+    if not isinstance(payload, dict) or not payload:
+        return
+    skip_peers = skip or set()
+    by_home, host_scoped, launch_bound = _skin_transports()
+    launch = _watcher_home()
+    launch_resolved = _resolve_path_cached(launch)
+    target_resolved = _resolve_path_cached(home)
+    profile_name = _profile_name_for_watched_home(home, launch, launch_resolved)
+
+    if target_resolved == launch_resolved:
+        bound_peers = [p for p in launch_bound if p not in skip_peers]
+    else:
+        bound_peers = [
+            p for h, peers in by_home.items()
+            if _resolve_path_cached(Path(h)) == target_resolved
+            for p in peers if p not in skip_peers
+        ]
+    if bound_peers:
+        bound_frame = _event_frame("skin.changed", "", payload)
+        for peer in bound_peers:
+            with contextlib.suppress(Exception):
+                peer.write(bound_frame)
+
+    host_targets = [p for p in host_scoped if p not in skip_peers]
+    if host_targets:
+        host_frame = _event_frame("skin.changed", "", _skin_payload_for_profile(payload, profile_name))
+        for peer in host_targets:
+            with contextlib.suppress(Exception):
+                peer.write(host_frame)
 
 
 def _broadcast_skin_if_changed() -> None:
     """Emit ``skin.changed`` when the active skin moved, via the SAME live path as
-    ``/skin`` so every surface repaints. The check is a dict lookup + one stat per home."""
+    ``/skin`` so every surface repaints. The check is a dict lookup + one stat per home.
+
+    Profile-bound TUIs stay isolated to their own home; host-scoped multiplexed Desktop/Webapp
+    sockets receive profile-tagged ``skin.changed`` events for both the launch home and every
+    served sibling profile home.
+    """
     global _last_skin_sig
-    by_home = _skin_peers_by_home()
+    by_home, host_scoped, _launch_bound = _skin_transports()
+    launch = _watcher_home()
+    launch_resolved = _resolve_path_cached(launch)
+    launch_profile = _profile_name_for_watched_home(launch, launch, launch_resolved)
+
     with contextlib.suppress(Exception):
         sig = _skin_sig()
         if sig != _last_skin_sig:
             _last_skin_sig = sig
-            _broadcast_global_event("skin.changed", resolve_skin(),
-                                    skip={peer for peers in by_home.values() for peer in peers})
-    for home, peers in by_home.items():
+            payload = resolve_skin()
+            skip = {peer for peers in by_home.values() for peer in peers} | set(host_scoped)
+            _broadcast_global_event("skin.changed", payload, skip=skip)
+            if host_scoped:
+                host_frame = _event_frame("skin.changed", "", _skin_payload_for_profile(payload, launch_profile))
+                for peer in host_scoped:
+                    with contextlib.suppress(Exception):
+                        peer.write(host_frame)
+
+    secondary_entries: dict[Path, tuple[str, str, list]] = {}
+    for home_str, peers in by_home.items():
+        resolved = _resolve_path_cached(Path(home_str))
+        if resolved == launch_resolved:
+            continue
+        profile_name = _profile_name_for_watched_home(Path(home_str), launch, launch_resolved)
+        existing = secondary_entries.get(resolved)
+        if existing is None:
+            secondary_entries[resolved] = (home_str, profile_name, list(peers))
+        else:
+            existing[2].extend(peers)
+
+    if host_scoped:
+        for profile_name, root in _watched_profile_homes().items():
+            resolved = _resolve_path_cached(root)
+            if resolved == launch_resolved or resolved in secondary_entries:
+                continue
+            secondary_entries[resolved] = (str(root), profile_name, [])
+
+    for home_str, profile_name, bound_peers in secondary_entries.values():
         with contextlib.suppress(Exception):
-            sig = _under_home(home, _skin_sig)
-            seen = _skin_sig_by_home.get(home)
-            _skin_sig_by_home[home] = sig
+            sig = _under_home(home_str, _skin_sig)
+            seen = _skin_sig_by_home.get(home_str)
+            _skin_sig_by_home[home_str] = sig
             if seen is None or sig == seen:
-                continue  # first sight seeds: the attach's runtime.describe already carried this skin
-            frame = _event_frame("skin.changed", "", _under_home(home, resolve_skin))
-            for peer in peers:
-                with contextlib.suppress(Exception):
-                    peer.write(frame)
+                continue  # first sight seeds: the attach's ready/describe already carried this skin
+            payload = _under_home(home_str, resolve_skin)
+            if bound_peers:
+                frame = _event_frame("skin.changed", "", payload)
+                for peer in bound_peers:
+                    with contextlib.suppress(Exception):
+                        peer.write(frame)
+            if host_scoped:
+                host_frame = _event_frame("skin.changed", "", _skin_payload_for_profile(payload, profile_name))
+                for peer in host_scoped:
+                    with contextlib.suppress(Exception):
+                        peer.write(host_frame)
+
+    live_secondary_keys = {entry[0] for entry in secondary_entries.values()} | {str(h) for h in _served_profile_homes}
+    for stale in [h for h in _skin_sig_by_home if h not in live_secondary_keys]:
+        _skin_sig_by_home.pop(stale, None)
 
 
 def _active_pet():

@@ -15,8 +15,9 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 
 
 class _Peer:
-    def __init__(self, skin_home=None):
+    def __init__(self, skin_home=None, *, host_scoped=False):
         self.frames: list[dict] = []
+        self.host_scoped = host_scoped
         if skin_home is not None:
             self.skin_home = skin_home
 
@@ -108,3 +109,191 @@ def test_owner_skin_rpc_baseline_is_per_profile(homes):
     server._broadcast_skin_if_changed()
 
     assert _skins(peer) == []
+
+
+def _write_custom_skin(home, name, *, bg="#262335", accent="#ff7edb", css=":root { --portal-skin-window: #1c1528; }"):
+    skins_dir = home / "skins"
+    skins_dir.mkdir(parents=True, exist_ok=True)
+    (skins_dir / f"{name}.yaml").write_text(
+        f"name: {name}\n"
+        f"description: Custom {name}\n"
+        f"colors:\n"
+        f"  background: '{bg}'\n"
+        f"  ui_accent: '{accent}'\n"
+        f"  banner_text: '#f4eee4'\n"
+        f"customCSS: |\n"
+        f"  {css}\n",
+        encoding="utf-8",
+    )
+
+
+def _skin_events(peer):
+    return [f["params"]["payload"] for f in peer.frames if f["params"]["type"] == "skin.changed"]
+
+
+def test_host_scoped_peer_receives_served_secondary_profile_skin_tagged_with_profile(homes, monkeypatch):
+    """Shared-primary Desktop/Webapp sockets (host_scoped=True) receive profile-tagged skin.changed
+    events for both served secondary profiles and the launch home; profile-bound TUIs stay isolated."""
+    server, default, work = homes
+    monkeypatch.setattr(server, "_served_profile_homes", {work})
+    server._reset_change_notice_state()
+
+    host_peer = _Peer(host_scoped=True)
+    work_peer = _Peer(skin_home=str(work))
+    default_peer = _Peer()
+    for peer in (host_peer, work_peer, default_peer):
+        server.register_live_transport(peer)
+
+    server._note_skin_broadcast()
+    server._broadcast_skin_if_changed()  # seeds secondary baselines silently
+
+    _write_custom_skin(work, "synthwave-84")
+    _write_skin(work, "synthwave-84")
+    server._broadcast_skin_if_changed()
+
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "synthwave-84")]
+    assert _skin_events(host_peer)[0]["colors"]["background"] == "#262335"
+    assert "--portal-skin-window" in _skin_events(host_peer)[0].get("customCSS", "")
+    assert _skins(work_peer) == ["synthwave-84"]
+    assert _skins(default_peer) == []
+
+    _write_skin(default, "slate")
+    server._broadcast_skin_if_changed()
+
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [
+        ("work", "synthwave-84"),
+        ("default", "slate"),
+    ]
+    assert _skins(default_peer) == ["slate"]
+    assert _skins(work_peer) == ["synthwave-84"]
+
+
+def test_resolve_served_profile_skins_returns_non_default_skins_and_seeds_watcher_baseline(homes, monkeypatch):
+    """Connect-time resolution returns non-default served sibling skins and seeds watcher baselines
+    so a switch right after connect is never swallowed as a first-sight seed."""
+    server, default, work = homes
+    idle = default / "profiles" / "idle"
+    idle.mkdir(parents=True)
+    _write_skin(idle, "default")
+    _write_custom_skin(work, "synthwave-84")
+    _write_skin(work, "synthwave-84")
+    monkeypatch.setattr(server, "_served_profile_homes", {work, idle})
+    server._reset_change_notice_state()
+
+    served = server.resolve_served_profile_skins()
+    assert set(served.keys()) == {"work"}
+    assert served["work"]["name"] == "synthwave-84"
+    assert served["work"]["profile"] == "work"
+    assert served["work"]["colors"]["ui_accent"] == "#ff7edb"
+
+    host_peer = _Peer(host_scoped=True)
+    server.register_live_transport(host_peer)
+    server._note_skin_broadcast()
+
+    # Switch BOTH profiles before the very first watcher tick: neither change may be dropped.
+    _write_skin(idle, "mono")
+    _write_skin(work, "slate")
+    server._broadcast_skin_if_changed()
+
+    seen = {(p["profile"], p["name"]) for p in _skin_events(host_peer)}
+    assert seen == {("idle", "mono"), ("work", "slate")}
+
+
+def test_owner_skin_rpc_broadcast_updates_secondary_baseline_and_reaches_host_scoped_peers(homes, monkeypatch):
+    """Running config.set skin on a secondary profile records THAT profile's watcher baseline
+    (never clobbering default's) and repaints session-less host-scoped peers with profile tag."""
+    import asyncio
+    from types import SimpleNamespace
+    from gateway.session_tui_config import _broadcast_skin
+
+    server, default, work = homes
+    monkeypatch.setattr(server, "_served_profile_homes", {work})
+    server._reset_change_notice_state()
+
+    host_peer = _Peer(host_scoped=True)
+    default_peer = _Peer()
+    server.register_live_transport(host_peer)
+    server.register_live_transport(default_peer)
+    server._note_skin_broadcast()
+    server._broadcast_skin_if_changed()  # seed work baseline
+
+    _write_skin(default, "slate")  # unbroadcast change on default
+    _write_custom_skin(work, "synthwave-84")
+    _write_skin(work, "synthwave-84")
+
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(work), sessions={}))
+    asyncio.run(_broadcast_skin(connection))
+
+    # Session-less host-scoped peer got work's synthwave-84 immediately with profile="work".
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "synthwave-84")]
+    assert _skins(default_peer) == []
+
+    # Next watcher tick must NOT re-emit work (baseline was recorded for work), and MUST still
+    # detect default's pending switch to slate (default's baseline was NOT clobbered).
+    server._broadcast_skin_if_changed()
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [
+        ("work", "synthwave-84"),
+        ("default", "slate"),
+    ]
+    assert _skins(default_peer) == ["slate"]
+
+
+def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(homes, monkeypatch):
+    """Host-scoped WS connections receive skin_profile + served profile_skins on gateway.ready
+    and mark transport.host_scoped=True; profile-bound sockets omit profile_skins."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from tui_gateway import ws as ws_mod
+
+    server, default, work = homes
+    _write_custom_skin(work, "synthwave-84")
+    _write_skin(work, "synthwave-84")
+    monkeypatch.setattr(server, "_served_profile_homes", {work})
+    server._reset_change_notice_state()
+
+    def connect(profile_scope):
+        transports = []
+        orig_cls = ws_mod.WSTransport
+
+        def capture(*args, **kwargs):
+            t = orig_cls(*args, **kwargs)
+            transports.append(t)
+            return t
+
+        monkeypatch.setattr(ws_mod, "WSTransport", capture)
+        sent = []
+
+        class FakeWS:
+            scope = {
+                "hermes.session_authority": SimpleNamespace(
+                    profile_id=str(default), instance_id="inst-1", events={}
+                )
+            }
+
+            async def accept(self, **_kw):
+                pass
+
+            async def send_text(self, line):
+                sent.extend(json.loads(part) for part in line.splitlines() if part.strip())
+
+            async def receive_text(self):
+                raise ws_mod._WebSocketDisconnect()
+
+            async def close(self, **_kw):
+                pass
+
+        asyncio.run(ws_mod.handle_ws(FakeWS(), auth_identity={"user_id": "u", "profile_scope": profile_scope}))
+        return sent[0]["params"]["payload"], transports[0]
+
+    host_ready, host_transport = connect("host")
+    assert host_transport.host_scoped is True
+    assert host_ready.get("skin_profile") == "default"
+    assert set((host_ready.get("profile_skins") or {}).keys()) == {"work"}
+    assert host_ready["profile_skins"]["work"]["name"] == "synthwave-84"
+    assert host_ready["profile_skins"]["work"]["profile"] == "work"
+
+    profile_ready, profile_transport = connect("profile")
+    assert profile_transport.host_scoped is False
+    assert "profile_skins" not in profile_ready
+    assert "skin_profile" not in profile_ready

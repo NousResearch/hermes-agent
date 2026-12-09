@@ -1297,8 +1297,18 @@ _PROMOTED_NOTE = (
 )
 
 
+def _parse_timeout_value(value: Any) -> Optional[int]:
+    """Coerce a caller-supplied timeout to int, or None when unparseable (bools rejected)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _plan_execution(
-    command: Any, *, task_id: Optional[str], timeout: Optional[int],
+    command: Any, *, task_id: Optional[str], timeout: Any,
     background: bool, _host_local: bool,
 ) -> _ExecPlan:
     """Resolve backend, env-cache key, image, cwd and timeout for one call.
@@ -1357,9 +1367,14 @@ def _plan_execution(
         cwd = remapped
     # Reject non-positive timeouts before deadline math: ``timeout or
     # default`` would silently turn 0 into the default, and a negative
-    # value is truthy and would fire an immediate "-Ns" timeout.
-    if timeout is not None and timeout <= 0:
-        raise _Rejected(tool_error(f"timeout must be a positive number of seconds (got {timeout})."))
+    # value is truthy and would fire an immediate "-Ns" timeout. An alias
+    # (``timeout_s``) never goes through schema coercion, so a numeric string
+    # is coerced here rather than compared against the cap as a string.
+    if timeout is not None:
+        requested = _parse_timeout_value(timeout)
+        if requested is None or requested <= 0:
+            raise _Rejected(tool_error(f"timeout must be a positive number of seconds (got {timeout})."))
+        timeout = requested
     promoted = None
     if not background:
         # An over-cap foreground timeout is a bounded job the caller wants to wait for (test suites,
@@ -1809,6 +1824,20 @@ TERMINAL_SCHEMA = {
 }
 
 
+# ``timeout`` under the names models actually send: execute_code's ``timeout_s`` and the
+# spelled-out ``timeout_seconds``. An undeclared name still reaches the handler (arg_validation
+# only appends a "probably ignored" warning to the finished result), so a 900s build ran at the
+# 180s default, died with exit 124, and was re-sent with the same shape; both are the same knob.
+_TIMEOUT_ALIASES = ("timeout_s", "timeout_seconds")
+
+
+def _requested_timeout(args: dict):
+    """``timeout`` as the model asked for it, alias names included (None when unset)."""
+    if args.get("timeout") is not None:
+        return args["timeout"]
+    return next((args[name] for name in _TIMEOUT_ALIASES if args.get(name) is not None), None)
+
+
 def _handle_terminal(args, **kw):
     from agent.terminal_approval_batch import validate_prepared_terminal
     validate_prepared_terminal(args)
@@ -1874,7 +1903,7 @@ def _handle_terminal(args, **kw):
     return terminal_tool(
         command=args.get("command"),
         background=args.get("background", False),
-        timeout=args.get("timeout"),
+        timeout=_requested_timeout(args),
         task_id=kw.get("task_id"),
         session_id=kw.get("session_id"),
         workdir=args.get("workdir"),
@@ -1897,11 +1926,7 @@ def _terminal_deadline_floor(args: dict) -> float | None:
     """
     if args.get("background"):
         return None
-    requested = args.get("timeout")
-    try:
-        requested = int(requested) if requested else 0
-    except (TypeError, ValueError):
-        requested = 0
+    requested = _parse_timeout_value(_requested_timeout(args)) or 0
     if requested > FOREGROUND_MAX_TIMEOUT:
         return None
     if requested > 0:
@@ -1920,7 +1945,8 @@ registry.register(
     check_fn=check_terminal_requirements,
     emoji="💻",
     max_result_size_chars=100_000,
-    # ``code`` is the wrong-tool guard (points at execute_code); the other two are the legacy notify interface.
-    compat_args=("code", "notify_on_complete", "watch_patterns"),
+    # ``code`` is the wrong-tool guard (points at execute_code); the rest are accepted call shapes
+    # the schema does not advertise (the legacy notify interface, and ``timeout``'s aliases).
+    compat_args=("code", "notify_on_complete", "watch_patterns", *_TIMEOUT_ALIASES),
     deadline_floor=_terminal_deadline_floor,
 )

@@ -234,21 +234,21 @@ def _deliver_skin(home: Path, payload: dict, transports: tuple[dict[str, list], 
         _write_skin_frame(host_scoped, _skin_payload_for_profile(payload, profile))
 
 
-def _skin_homes() -> dict[str, Path]:
-    """Every home this process serves, by profile name: the launch home, the gateway runner's served
-    profiles (a multiplexed gateway knows them from startup, before any RPC names one) and the homes
-    a legacy RPC reached (``_served_profile_homes`` fills lazily, in ``_profile_home``)."""
-    launch = _launch_home()
-    launch_resolved = _resolve_path_cached(launch)
+def _served_skin_roots() -> list[Path]:
+    """Every home this process serves, launch home first: the gateway runner's served profiles (a
+    multiplexed gateway knows them from startup, before any RPC names one) and the homes a legacy RPC
+    reached (``_served_profile_homes`` fills lazily, in ``_profile_home``). Paths only, deduplicated by
+    cached resolution: the watcher calls this every tick, and a profile name costs a ``Path.resolve()``."""
     runner = getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None)
-    served = [*dict(getattr(runner, "_served_profile_homes", None) or {}).values(), *list(_served_profile_homes)]
-    homes = {_profile_name_for_watched_home(launch, launch, launch_resolved): launch}
-    seen = {launch_resolved}
-    for root in map(Path, served):
+    candidates = [_launch_home(), *dict(getattr(runner, "_served_profile_homes", None) or {}).values(),
+                  *list(_served_profile_homes)]
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    for root in map(Path, candidates):
         if (resolved := _resolve_path_cached(root)) not in seen:
             seen.add(resolved)
-            homes.setdefault(_profile_name_for_watched_home(root, launch, launch_resolved), root)
-    return homes
+            roots.append(root)
+    return roots
 
 
 def _off_stock(payload: dict) -> bool:
@@ -264,17 +264,19 @@ def resolve_served_profile_skins() -> dict[str, dict]:
     after ``gateway.ready`` is never swallowed as a first-sight seed.
     """
     own = _resolve_path_cached(_watcher_home())
-    launch = _resolve_path_cached(_launch_home())
+    launch = _launch_home()
+    launch_resolved = _resolve_path_cached(launch)
     served: dict[str, dict] = {}
-    for profile_name, root in _skin_homes().items():
+    for root in _served_skin_roots():
         if (resolved := _resolve_path_cached(root)) == own:
             continue
         home_str = str(root)
         with contextlib.suppress(Exception):
-            if resolved != launch:  # the launch home's baseline is _last_skin_sig
+            if resolved != launch_resolved:  # the launch home's baseline is _last_skin_sig
                 _skin_sig_by_home.setdefault(home_str, _under_home(home_str, _skin_sig))
             payload, _etag = _under_home(home_str, resolve_skin_with_etag)
             if _off_stock(payload):
+                profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)
                 served[profile_name] = _skin_payload_for_profile(payload, profile_name)
     return served
 
@@ -307,8 +309,8 @@ def _broadcast_skin_if_changed() -> None:
             _deliver_skin(launch, resolve_skin(), transports, launch)
 
     # Secondary homes: each profile-bound peer's, plus every served sibling for host-scoped peers.
-    served = _skin_homes()
-    homes = [Path(home) for home in by_home] + (list(served.values()) if host_scoped else [])
+    roots = _served_skin_roots()
+    homes = [Path(home) for home in by_home] + (roots if host_scoped else [])
     secondary: dict[Path, str] = {}
     for home in homes:
         if (resolved := _resolve_path_cached(home)) != launch_resolved:
@@ -331,7 +333,7 @@ def _broadcast_skin_if_changed() -> None:
 
     # Snapshots: connect and config.set workers seed baselines (and profiles come and go) while
     # this thread prunes, and a live walk raises on a concurrent insert.
-    live_secondary_keys = set(secondary.values()) | {str(h) for h in served.values()}
+    live_secondary_keys = set(secondary.values()) | {str(h) for h in roots}
     for stale in [h for h in list(_skin_sig_by_home) if h not in live_secondary_keys]:
         _skin_sig_by_home.pop(stale, None)
 

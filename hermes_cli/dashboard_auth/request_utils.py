@@ -125,6 +125,16 @@ def access_token_max_age(session) -> int:
     return max(60, int(session.expires_at) - int(time.time()))
 
 
+def refresh_token_max_age(session) -> int:
+    """Cookie Max-Age for the refresh token: seconds to the provider-reported refresh expiry when the
+    provider reports one (``Session.refresh_expires_at``), else the cookie layer's 30-day bound."""
+    expires = int(getattr(session, "refresh_expires_at", 0) or 0)
+    if expires <= 0:
+        from hermes_cli.dashboard_auth.cookies import _RT_MAX_AGE
+        return _RT_MAX_AGE
+    return max(60, expires - int(time.time()))
+
+
 def unreachable_response(provider_name: str) -> JSONResponse:
     """503 for a transient IDP/backing-store outage (never a forced re-login)."""
     return JSONResponse({"detail": f"Auth provider {provider_name!r} unreachable"}, status_code=503)

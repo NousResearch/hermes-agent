@@ -102,6 +102,13 @@ def _cmd_dashboard_password(args):
     sys.exit(cmd_dashboard_password(args))
 
 
+def _cmd_dashboard_totp(args):
+    import sys
+
+    from hermes_cli.dashboard_totp import cmd_dashboard_totp
+    sys.exit(cmd_dashboard_totp(args))
+
+
 def build_dashboard_parser(
     subparsers, *, cmd_dashboard: Callable, cmd_dashboard_register: Callable) -> None:
     """Attach ``dashboard`` (browser UI) and ``serve`` (headless backend the desktop spawns)."""
@@ -173,3 +180,12 @@ def build_dashboard_parser(
         "--password-stdin", dest="password_stdin", action="store_true",
         help="Read the password from the first line of standard input (for scripts and UIs)")
     dashboard_password_parser.set_defaults(func=_cmd_dashboard_password)
+
+    from hermes_cli.dashboard_totp import TOTP_DESCRIPTION, add_totp_arguments
+
+    dashboard_totp_parser = dashboard_subparsers.add_parser(
+        "totp",
+        help="Set up 6-digit authenticator-code (TOTP) sign-in (also the gateway Webapp's)",
+        description=TOTP_DESCRIPTION)
+    add_totp_arguments(dashboard_totp_parser)
+    dashboard_totp_parser.set_defaults(func=_cmd_dashboard_totp)

@@ -8,7 +8,8 @@ when the provider returned one, always cleared on logout/expiry), ``hermes_sessi
 is set on the /auth/login 302 and must survive the cross-site redirect chain — Chromium drops Lax
 cookies set on such a 302, crbug 40508226), ``hermes_sso_attempt`` (auto-SSO loop guard, 60 s),
 ``hermes_webapp_signin`` (the gateway Webapp's sign-in binding, ``hermes_cli.webapp_sign_in``; set only
-by a login on the Webapp, Max-Age as the refresh token's).
+by a login on the Webapp, Max-Age as the refresh token's), ``hermes_device`` (the browser a sign-in is
+attributed to for remembered-device trust, 100 days; not a credential — ``set_device_cookie``).
 Cookies are not scoped to a port, so on the gateway's Webapp every one of these names is followed by
 ``_<gateway>`` (``hermes_session_at_<gateway>``, ``<gateway>`` from a digest of the gateway's home,
 ``webapp_sign_in.cookie_gateway``): two gateways' Webapps on one hostname keep their own logins, and
@@ -40,13 +41,22 @@ PKCE_COOKIE = "hermes_session_pkce"
 SSO_ATTEMPT_COOKIE = "hermes_sso_attempt"
 #: The Webapp's sign-in binding (``hermes_cli.webapp_sign_in``); set beside the session cookies.
 WEBAPP_SIGNIN_COOKIE = "hermes_webapp_signin"
+#: The browser a sign-in is attributed to (``plugins.dashboard_auth.totp`` device trust): a random
+#: id the login route mints and the provider counts logins by. It authenticates nothing on its own —
+#: a code is still needed to sign in — it only lets a browser that signs in often be remembered
+#: longer. Not scoped by port either, so the Webapp suffixes it like the session cookies.
+DEVICE_COOKIE = "hermes_device"
 
 # Name variants a reader may have to try; most strict first.
 _NAME_VARIANTS = ("__Host-", "__Secure-", "")
 
 # RT cookie lifetime is a generous browser-side upper bound; the provider's own RT TTL is the
-# real authority (an expired RT -> RefreshExpiredError -> re-login).
+# real authority (an expired RT -> RefreshExpiredError -> re-login). A provider that reports
+# ``Session.refresh_expires_at`` beyond it gets a cookie that lasts as long (``refresh_token_max_age``).
 _RT_MAX_AGE = 30 * 24 * 60 * 60
+#: The device cookie outlives the longest default trust window (90 days) so a browser that earned
+#: it is still recognised when it next signs in.
+_DEVICE_MAX_AGE = 100 * 24 * 60 * 60
 _PKCE_MAX_AGE = 10 * 60
 # Long enough for one portal round trip / back-button; short enough that a user returning later
 # gets a fresh silent attempt rather than a stuck /login.
@@ -105,10 +115,12 @@ def set_session_provider_cookie(
 
 def set_session_cookies(
     response: Response, *, access_token: str, refresh_token: str, access_token_expires_in: int,
-    use_https: bool, prefix: str = "", provider: str = "", gateway: str = "") -> None:
+    use_https: bool, prefix: str = "", provider: str = "", gateway: str = "",
+    refresh_token_expires_in: Optional[int] = None) -> None:
     """``access_token_expires_in`` is seconds (the provider's reported TTL). An empty
     ``refresh_token`` means "don't persist the RT cookie" — a literal empty cookie would be dead
-    state at best, attack surface at worst.
+    state at best, attack surface at worst. ``refresh_token_expires_in`` (seconds) is the
+    provider-reported RT lifetime when it outlives the 30-day bound; ``None`` keeps the bound.
 
     Nous Portal issues a 24h rotating refresh token (hermes #37247); a provider that omits it returns
     ``Session.refresh_token == ""`` and we simply don't persist the RT cookie — the session then behaves as
@@ -117,9 +129,24 @@ def set_session_cookies(
     _set(response, gateway_cookie_name(SESSION_AT_COOKIE, gateway), access_token,
          max_age=access_token_expires_in, use_https=use_https, prefix=prefix)
     if refresh_token:
-        _set(response, gateway_cookie_name(SESSION_RT_COOKIE, gateway), refresh_token, max_age=_RT_MAX_AGE,
+        rt_max_age = _RT_MAX_AGE if refresh_token_expires_in is None else max(60, int(refresh_token_expires_in))
+        _set(response, gateway_cookie_name(SESSION_RT_COOKIE, gateway), refresh_token, max_age=rt_max_age,
              use_https=use_https, prefix=prefix)
     set_session_provider_cookie(response, provider=provider, use_https=use_https, prefix=prefix, gateway=gateway)
+
+
+def set_device_cookie(
+    response: Response, *, value: str, use_https: bool, prefix: str = "", gateway: str = "") -> None:
+    """Attribute the sign-in *response* just completed to browser device *value* (a remembered-device
+    provider counts logins by it). Re-set on every login so its Max-Age starts over."""
+    if value:
+        _set(response, gateway_cookie_name(DEVICE_COOKIE, gateway), value, max_age=_DEVICE_MAX_AGE,
+             use_https=use_https, prefix=prefix)
+
+
+def read_device_cookie(request: Request, gateway: str = "") -> Optional[str]:
+    """The device id a previous sign-in attributed this browser to, if any."""
+    return _read_with_fallback(request, gateway_cookie_name(DEVICE_COOKIE, gateway))
 
 
 def _clear_cookie_variants(

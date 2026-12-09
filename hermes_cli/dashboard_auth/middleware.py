@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
-from hermes_cli.dashboard_auth import list_interactive_providers, list_session_providers
+from hermes_cli.dashboard_auth import get_provider, list_interactive_providers, list_session_providers
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import ProviderError
 from hermes_cli.dashboard_auth.cookies import (
@@ -35,7 +35,7 @@ from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coale
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age as _expires_in_seconds, client_ip as _client_ip,
     cookie_origin_is_allowed, extract_bearer as _extract_bearer, is_safe_next_path,
-    scan_session_providers, unreachable_response)
+    refresh_token_max_age, scan_session_providers, unreachable_response)
 
 _log = logging.getLogger(__name__)
 
@@ -201,6 +201,25 @@ def verify_bearer(request: Request, token: str):
 _SESSION_TOKEN_HEADER = "x-hermes-session-token"
 _SESSION_TOKEN_PROVIDER = "session-token"
 
+#: The SPA sets this on API requests made within ~a minute of real user interaction
+#: (keydown/pointer/wheel — see web/src/lib/userActivity.ts). Background polling and
+#: long-lived SSE/WS traffic never carry it, so an idle browser stops renewing its
+#: session's idle deadline even though its polls keep flowing.
+_USER_ACTIVE_HEADER = "x-hermes-user-active"
+
+
+def _note_user_activity(session) -> None:
+    """Forward a user-interaction signal to the session's provider when it supports one
+    (``note_user_activity`` — the TOTP provider's sliding idle timeout is the consumer).
+    Best-effort: a hook failure must never fail the request."""
+    provider = get_provider(session.provider) if session.provider else None
+    hook = getattr(provider, "note_user_activity", None)
+    if callable(hook):
+        try:
+            hook(access_token=session.access_token)
+        except Exception:  # health: allow BLE001 -- a broken provider hook must never fail the request
+            _log.debug("dashboard-auth: user-activity hook raised", exc_info=True)
+
 
 def _session_token_header_session(request: Request):
     """The Session for the deployment session token in ``X-Hermes-Session-Token``, or ``None``.
@@ -251,10 +270,16 @@ async def _serve_refreshed(request: Request, call_next, new_session, provider: s
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
     request.state.session = new_session
+    # The request that triggered the rotation may itself be the user's: a refresh is not
+    # activity on its own (background polls refresh too), so note it only with the header.
+    if request.headers.get(_USER_ACTIVE_HEADER):
+        _note_user_activity(new_session)
     response = await call_next(request)
     set_session_cookies(
         response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
-        access_token_expires_in=_expires_in_seconds(new_session), use_https=detect_https(request),
+        access_token_expires_in=_expires_in_seconds(new_session),
+        refresh_token_expires_in=refresh_token_max_age(new_session),
+        use_https=detect_https(request),
         prefix=prefix_from_request(request), provider=provider,
         gateway=webapp_sign_in.cookie_gateway(request))
     webapp_sign_in.renew(response, request)
@@ -299,6 +324,8 @@ async def _serve_bearer(request: Request, call_next: Callable[[Request], Awaitab
         return unreachable_response(str(e))
     if bearer_session is not None:
         request.state.session = bearer_session
+        if request.headers.get(_USER_ACTIVE_HEADER):
+            _note_user_activity(bearer_session)
         return await call_next(request)
     return _unauth_response(request, reason="invalid_or_expired_session")
 
@@ -352,6 +379,8 @@ async def gated_auth_middleware(
         header_session = _session_token_header_session(request)
         if header_session is not None:
             request.state.session = header_session
+            if request.headers.get(_USER_ACTIVE_HEADER):
+                _note_user_activity(header_session)
             return await call_next(request)
         # No session at all: try the silent portal bounce before /login.
         auto = _auto_sso_response(request)
@@ -382,6 +411,8 @@ async def gated_auth_middleware(
         return await _serve_refreshed(request, call_next, *refreshed)
 
     request.state.session = session
+    if request.headers.get(_USER_ACTIVE_HEADER):
+        _note_user_activity(session)
     response = await call_next(request)
     if not provider_hint and session.provider:
         set_session_provider_cookie(

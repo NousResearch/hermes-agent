@@ -5,7 +5,9 @@ import subprocess
 import pytest
 
 from tools.self_repo_guard import (
+    detect_runtime_home_git_mutation,
     detect_self_repo_git_mutation,
+    runtime_home_root,
 )
 
 
@@ -415,3 +417,89 @@ class TestBlockMessageGuidance:
         hit, msg = _detect("git rebase origin/main", repo, repo)
         assert hit is True
         assert str(home / "scratch") in msg
+
+
+@pytest.fixture
+def runtime_home(tmp_path):
+    """A HERMES_HOME that is itself a git checkout — the live runtime tree's shape."""
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "config.yaml").write_text("model:\n  default: deepseek\n")
+    return root.resolve()
+
+
+def _detect_home(command, cwd, home):
+    return detect_runtime_home_git_mutation(command, str(cwd), hermes_home=home)
+
+
+class TestRuntimeHomeIsProtected:
+    """~/.hermes is the live runtime tree AND a git worktree: a reset there is a silent deploy."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git reset --hard origin/main",
+            "git reset --hard",
+            "git checkout -- config.yaml",
+            "git checkout main",
+            "git restore .",
+            "git clean -fd",
+            "git stash",
+            "git pull",
+        ],
+    )
+    def test_blocks_mutations_in_runtime_home(self, runtime_home, command):
+        hit, message = _detect_home(command, runtime_home, runtime_home)
+        assert hit, command
+        assert "live runtime home" in message
+
+    def test_blocks_from_non_repo_subdir_of_runtime_home(self, runtime_home):
+        """The incident shape: cwd is a kanban workspace, so git resolves to ~/.hermes itself."""
+        workspace = runtime_home / "kanban" / "boards" / "agile-swarm" / "workspaces" / "t_1"
+        workspace.mkdir(parents=True)
+        hit, _ = _detect_home("git reset --hard origin/main", workspace, runtime_home)
+        assert hit
+
+    def test_blocks_dash_c_from_outside(self, runtime_home, tmp_path):
+        hit, _ = _detect_home(f"git -C {runtime_home} reset --hard origin/main", tmp_path, runtime_home)
+        assert hit
+
+    def test_blocks_inside_shell_wrapper(self, runtime_home):
+        hit, _ = _detect_home(
+            'bash -lc "cd $HERMES_HOME && git reset --hard origin/main"', runtime_home, runtime_home)
+        assert hit
+
+    @pytest.mark.parametrize(
+        "command",
+        ["git status", "git log --oneline -3", "git diff HEAD -- config.yaml", "cat config.yaml"],
+    )
+    def test_read_only_commands_pass(self, runtime_home, command):
+        hit, _ = _detect_home(command, runtime_home, runtime_home)
+        assert not hit, command
+
+    def test_nested_clone_under_runtime_home_is_safe(self, runtime_home):
+        """Scratch clones live under HERMES_HOME and are legitimately resettable."""
+        clone = runtime_home / "scratch" / "t_1"
+        clone.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(clone)], check=True)
+        hit, _ = _detect_home("git reset --hard origin/main", clone, runtime_home)
+        assert not hit
+
+    def test_mutation_outside_runtime_home_is_safe(self, runtime_home, tmp_path):
+        other = tmp_path / "project"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        hit, _ = _detect_home("git reset --hard origin/main", other, runtime_home)
+        assert not hit
+
+    def test_runtime_home_without_git_is_not_protected(self, tmp_path):
+        plain = tmp_path / "plainhome"
+        plain.mkdir()
+        assert runtime_home_root(plain) is None
+        hit, _ = _detect_home("git reset --hard origin/main", plain, plain)
+        assert not hit
+
+    def test_reads_hermes_home_env(self, runtime_home, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(runtime_home))
+        assert runtime_home_root() == runtime_home

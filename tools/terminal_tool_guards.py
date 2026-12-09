@@ -347,22 +347,30 @@ def self_repo_block(
     workdir: Optional[str],
     session_key: str,
 ) -> Optional[str]:
-    """Windows-only guard against git-mutating the checkout backing this interpreter.
+    """Guard against git-mutating a checkout Hermes runs out of.
 
-    NTFS locks loaded module files, so rewriting the live checkout can corrupt
-    the running process; POSIX keeps old inodes alive for open handles, so the
-    guard is off there (``guard_active``). Local backend only — remote
-    backends cannot reach that checkout. Returns the JSON error string when
-    blocked, else None.
+    Two targets, deliberately different scopes. The runtime home (``~/.hermes``) is protected on
+    every platform: it is the live config/skills/sessions tree, and a ``git reset --hard`` there
+    reverts production config with no deploy and no restart. The source checkout is protected on
+    Windows only — NTFS locks loaded module files, so rewriting it can corrupt the running
+    process; POSIX keeps old inodes alive for open handles (``guard_active``). Local backend only
+    — remote backends cannot reach either tree. Returns the JSON error string when blocked, else
+    None.
     """
-    from tools.self_repo_guard import detect_self_repo_git_mutation, guard_active
+    from tools.self_repo_guard import (
+        detect_runtime_home_git_mutation, detect_self_repo_git_mutation, guard_active)
     from tools.terminal_tool import _resolve_command_cwd
 
+    guard_cwd = _resolve_command_cwd(workdir=workdir, default_cwd=cwd, session_key=session_key)
+    hit, msg = detect_runtime_home_git_mutation(command, guard_cwd)
+    if hit:
+        logger.warning(
+            "Blocked runtime-home git mutation (command: %s)", _safe_command_preview(command))
+        return _blocked_json(msg or "", "blocked")
     if not guard_active():
         return None
-    guard_cwd = _resolve_command_cwd(workdir=workdir, default_cwd=cwd, session_key=session_key)
     hit, msg = detect_self_repo_git_mutation(command, guard_cwd)
     if not hit:
         return None
     logger.warning("Blocked self-repo git mutation (command: %s)", _safe_command_preview(command))
-    return _blocked_json(msg, "blocked")
+    return _blocked_json(msg or "", "blocked")

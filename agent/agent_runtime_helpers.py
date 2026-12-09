@@ -1054,6 +1054,12 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
             return
 
         kind = node.get("type")
+        if isinstance(kind, str) and (
+            kind == "redacted_thinking"
+            or kind == "reasoning.encrypted"
+            or kind.endswith(".encrypted")
+        ):
+            return
         if kind == "reasoning.summary":
             _push(node.get("summary"))
         elif kind == "reasoning.text":

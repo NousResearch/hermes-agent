@@ -98,14 +98,28 @@ def test_mapped_dir_reached_through_a_symlink_still_receives_writes(tmp_path):
     assert (real / "sub" / "new.md").read_bytes() == b"new"
 
 
+def test_existing_directory_at_destination_is_left_alone(skills_tree):
+    skills, _outside, mapping = skills_tree
+    (skills / "notes").mkdir()
+    mgr = _manager(mapping, {
+        "root/.hermes/skills/notes": b"remote",
+        "root/.hermes/skills/nested/new.md": b"nested",
+    })
+
+    mgr.sync_back(hermes_home=skills.parent)
+
+    assert list((skills / "notes").iterdir()) == []
+    assert (skills / "nested" / "new.md").read_bytes() == b"nested"
+
+
 def test_parent_components_are_refused(skills_tree, tmp_path):
-    _skills, outside, mapping = skills_tree
+    skills, outside, mapping = skills_tree
     staged = tmp_path / "staged.txt"
     staged.write_bytes(b"remote")
     mgr = _manager(mapping)
 
     applied = mgr._apply_staged_file(
-        str(staged), f"{REMOTE_SKILLS}/x/../../../outside/marker.txt", mapping, set())
+        str(staged), f"{REMOTE_SKILLS}/x/../../../outside/marker.txt", mapping, set(), frozenset({skills}))
 
     assert applied == 0
     assert list(outside.iterdir()) == []

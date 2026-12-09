@@ -1,246 +1,706 @@
-"""The preview image workflow builds a tested image only for a labelled same-repo PR.
+"""The ``/preview`` workflow: who can start it, what each job may hold, and the order of trust.
 
-The real ``docker-preview.yml`` is loaded and its ``if:``, concurrency and ``with:``
-are evaluated with the repository's Actions-expression evaluator.
+The real ``docker-preview.yml`` is parsed and its ``if:``, ``concurrency``, ``name`` and
+``run-name`` strings are evaluated with the repository's Actions-expression evaluator. A job's
+``if:`` without a status function is evaluated as ``success() && (<if>)``, which is what GitHub
+does, so a condition that leans on the implicit ``success()`` is tested as GitHub runs it.
+
+The inline bash steps (the trusted fetch, the PR fetch and the image build) run here against a
+fake ``git``/``docker`` that only records its arguments: nothing is fetched or built.
 """
+from __future__ import annotations
+
+import itertools
 import os
+import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
+from typing import Any, Iterator, Mapping
 
 import pytest
 from ruamel.yaml import YAML
 
 from tests.ci import _gha_expr as gha
-from tests.ci.test_docker_release_concurrency import called_inputs
-from tests.ci.workflow_steps import is_checkout
 
 ROOT = Path(__file__).resolve().parents[3]
+WORKFLOW_PATH = ROOT / ".github/workflows/docker-preview.yml"
 REPOSITORY = "NousResearch/hermes-agent"
+PR = 1234
 HEAD_SHA = "1a2b3c4" + "deadbeef" * 4 + "d"
-PLAN_OUTPUTS = {"tag": "v0.23.3-pr1234-1a2b3c4", "version": "0.23.3+2.g1a2b3c4"}
+WORKFLOW_SHA = "f" * 40
+RESULTS = ("success", "failure", "cancelled", "skipped")
+
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+SETUP_PYTHON = "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97"
+UPLOAD = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+DOWNLOAD = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
+BUILDX = "docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f"
+APP_TOKEN = "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1"
+
+# Step id -> CLI subcommand, per job. These are the steps that decide or write.
+GUARDS = {
+    "auth": {"gate": "gate", "membership": "membership", "resolve": "resolve-pr"},
+    "admit": {"admit": "admit"},
+    "ack": {"ack": "ack"},
+    "notify": {"notify": "notify"},
+    "plan": {"plan": "plan"},
+    "build": {"prepare": "prepare-context"},
+    "publish": {"validate": "validate", "publish": "publish"},
+    "report": {"report": "report", "verdict": "verdict"},
+    "finish": {"finish": "finish"},
+}
 
 
-def preview():
-    return YAML(typ="safe").load((ROOT / ".github/workflows/docker-preview.yml").read_text(encoding="utf-8"))
+def out(job_name: str, name: str) -> str:
+    return f"${{{{ needs.{job_name}.outputs.{name} }}}}"
 
 
-def context(action="synchronize", *, labels=("preview-image",), label=None, head_repo=REPOSITORY, number=1234,
-            run_id=1):
-    """The ``github`` context of a ``pull_request`` run (``label`` only on labeled/unlabeled)."""
-    event = {"action": action, "number": number,
-             "pull_request": {"number": number, "labels": [{"name": name} for name in labels],
-                              "head": {"sha": HEAD_SHA, "repo": {"full_name": head_repo}}}}
-    if label is not None:
-        event["label"] = {"name": label}
-    return {"github": {"event_name": "pull_request", "repository": REPOSITORY, "run_id": run_id, "event": event}}
+def result(job_name: str) -> str:
+    return f"${{{{ needs.{job_name}.result }}}}"
 
 
-def builds(ctx):
-    return gha.condition(preview()["jobs"]["plan"].get("if"), ctx)
+GH_TOKEN = {"GH_TOKEN": "${{ github.token }}"}
+PLAN_ENV = {"BASE": out("plan", "base"), "VERSION": out("plan", "version")}
+# The env of every guard step: exactly what its subcommand reads (besides the runner's GITHUB_*).
+GUARD_ENV = {
+    ("auth", "gate"): {},
+    ("auth", "membership"): {"MEMBERS_TOKEN": "${{ steps.members-token.outputs.token }}"},
+    ("auth", "resolve"): {**GH_TOKEN, "PR": "${{ steps.gate.outputs.pr }}"},
+    ("plan", "plan"): {"PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha")},
+    ("build", "prepare"): {
+        "SOURCE_DIR": "${{ runner.temp }}/src", "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"),
+        **PLAN_ENV, "DISTANCE": out("plan", "distance"), "COMMIT_DATE": out("plan", "commit-date"),
+        "VARIANT": "${{ matrix.variant }}"},
+    ("publish", "validate"): {"PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"), **PLAN_ENV,
+                              "VARIANTS": out("plan", "variants")},
+    ("publish", "publish"): {
+        "ACR_USERNAME": "${{ secrets.ACR_USERNAME }}", "ACR_PASSWORD": "${{ secrets.ACR_PASSWORD }}", **GH_TOKEN,
+        "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"), **PLAN_ENV, "VARIANTS": out("plan", "variants")},
+    ("report", "report"): {
+        **{f"{name.upper()}_RESULT": result(name) for name in ("auth", "admit", "ack", "plan", "build", "publish")},
+        **{name.upper().replace("-", "_"): out("auth", name)
+           for name in ("pr", "head-sha", "head-repo", "comment-id", "requester-login", "requester-id")},
+        "DECISION": out("admit", "decision"), "ACTIVE_RUN_ID": out("admit", "active-run-id"),
+        "ACK_COMMENT_ID": out("ack", "comment-id"),
+        **{name.upper().replace("-", "_"): out("plan", name)
+           for name in ("base", "version", "distance", "commit-date", "slim-tag", "desktop-tag", "variants")},
+        **{f"{v.upper()}_{f.upper()}": out("publish", f"{v}-{f}")
+           for v in ("slim", "desktop") for f in ("outcome", "digest", "detail")}},
+    ("report", "verdict"): {},
+}
 
 
-def test_runs_on_the_pull_request_events_a_preview_reacts_to():
-    # labeled starts a build, unlabeled cancels one; the rest are new heads of the PR.
-    assert preview()["on"] == {
-        "pull_request": {"types": ["opened", "reopened", "synchronize", "labeled", "unlabeled"]},
+def workflow() -> dict:
+    return YAML(typ="safe").load(WORKFLOW_PATH.read_text(encoding="utf-8")) or {}
+
+
+def jobs() -> dict:
+    return workflow().get("jobs") or {}
+
+
+def job(name: str) -> dict:
+    return jobs().get(name) or {}
+
+
+def steps(job_name: str) -> list[dict]:
+    return job(job_name).get("steps") or []
+
+
+def step(job_name: str, step_id: str) -> dict:
+    return next((s for s in steps(job_name) if s.get("id") == step_id), {})
+
+
+def step_ids(job_name: str) -> list[str | None]:
+    return [s.get("id") for s in steps(job_name)]
+
+
+def needs_of(spec: Mapping[str, Any]) -> list[str]:
+    declared = spec.get("needs") or []
+    return [declared] if isinstance(declared, str) else list(declared)
+
+
+def strings(node: Any, path: tuple = ()) -> Iterator[tuple[tuple, str]]:
+    """Every string in the parsed workflow (keys included), with where it sits."""
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            yield path + (key,), str(key)
+            yield from strings(value, path + (key,))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from strings(value, path + (index,))
+    elif isinstance(node, str):
+        yield path, node
+
+
+def located(path: tuple) -> tuple:
+    """``(job, step id, key...)`` for a path inside a job's steps, else the path itself."""
+    if len(path) >= 4 and path[0] == "jobs" and path[2] == "steps":
+        return (path[1], steps(path[1])[path[3]].get("id"), *path[4:])
+    return path
+
+
+def github(**overrides: Any) -> dict:
+    """The ``github`` context of an ``issue_comment`` run on PR #1234 of the upstream repository."""
+    base = {
+        "event_name": "issue_comment", "repository": REPOSITORY, "repository_owner": "NousResearch",
+        "run_id": 77, "run_attempt": "1", "workflow_sha": WORKFLOW_SHA, "token": "***",
+        "event": {"action": "created", "comment": {"body": "/preview", "user": {"login": "octocat"}},
+                  "issue": {"number": PR, "pull_request": {"url": "https://api.github.com/x"}},
+                  "repository": {"full_name": REPOSITORY, "name": "hermes-agent"}},
+    }
+    base.update(overrides)
+    return base
+
+
+STATUS_FUNCTIONS = ("always(", "success(", "failure(", "cancelled(")
+
+
+def job_if(spec: Mapping[str, Any]) -> str:
+    """The job condition GitHub evaluates: absent means ``success()``, and one that names no
+    status function is ``success() && (<if>)``."""
+    text = spec.get("if")
+    if text is None:
+        return "success()"
+    text = str(text)
+    return text if any(fn in text for fn in STATUS_FUNCTIONS) else f"success() && ({text})"
+
+
+def runs(spec: Mapping[str, Any], results: Mapping[str, str], *, outputs: Mapping[str, Mapping] | None = None,
+         cancelled: bool = False, ancestors_failed: bool | None = None, ctx: Mapping[str, Any] | None = None) -> bool:
+    """Whether a job with these ``needs`` results starts.
+
+    ``success()`` is true when every needed job succeeded and the run was not cancelled;
+    ``failure()`` when an ancestor failed (default: a needed job failed).
+    """
+    needed = needs_of(spec)
+    failed = any(results.get(n) == "failure" for n in needed) if ancestors_failed is None else ancestors_failed
+    status = {
+        "always": True,
+        "cancelled": cancelled,
+        "failure": failed,
+        "success": not cancelled and all(results.get(n) == "success" for n in needed),
+    }
+    needs = {n: {"result": results.get(n, "skipped"), "outputs": dict((outputs or {}).get(n, {}))} for n in needed}
+    scope = {"github": github(), **(ctx or {}), "needs": needs, "__status__": status}
+    return gha.condition(job_if(spec), scope)
+
+
+def test_a_condition_without_a_status_function_still_needs_every_job_it_needs_to_succeed():
+    # GitHub adds success() to it: a failed auth skips the job even though the output matches.
+    spec = {"needs": ["auth", "admit"], "if": "needs.admit.outputs.decision == 'proceed'"}
+    outputs = {"admit": {"decision": "proceed"}}
+    assert runs(spec, {"auth": "failure", "admit": "success"}, outputs=outputs) is False
+    assert runs(spec, {"auth": "success", "admit": "success"}, outputs=outputs) is True
+
+
+def test_a_condition_with_a_status_function_is_evaluated_as_written():
+    spec = {"needs": ["auth"], "if": "always() && needs.auth.result == 'failure'"}
+    assert runs(spec, {"auth": "failure"}) is True
+
+
+# --- trigger, identity, permissions ---------------------------------------------------------
+
+def test_only_a_newly_created_comment_starts_the_workflow():
+    assert workflow().get("on") == {"issue_comment": {"types": ["created"]}}
+
+
+def test_the_workflow_token_has_no_permission_unless_a_job_asks():
+    assert "permissions" in workflow() and workflow()["permissions"] == {}
+
+
+def test_no_job_can_mint_an_oidc_token():
+    assert not [path for path, text in strings(workflow()) if "id-token" in text]
+
+
+def test_the_build_job_runs_with_no_token_permission():
+    assert "permissions" in job("build") and job("build")["permissions"] == {}
+
+
+def test_only_auth_and_publish_use_an_environment():
+    assert {name: spec.get("environment") for name, spec in jobs().items() if "environment" in spec} == {
+        "auth": "preview-auth", "publish": "preview-publish"}
+
+
+def test_pr_code_is_built_only_on_the_blacksmith_runner():
+    runners = {name: spec.get("runs-on") for name, spec in jobs().items()}
+    assert runners.get("build") == "blacksmith-8vcpu-ubuntu-2404"
+    assert runners and {name: r for name, r in runners.items() if name != "build"} == {
+        name: "ubuntu-24.04" for name in runners if name != "build"}
+
+
+def test_every_job_is_time_bounded():
+    timeouts = {name: spec.get("timeout-minutes") for name, spec in jobs().items()}
+    assert timeouts and all(isinstance(t, int) and 0 < t <= 60 for t in timeouts.values()), timeouts
+    assert (timeouts.get("build"), timeouts.get("publish")) == (60, 45)
+
+
+# --- secrets and credentials ----------------------------------------------------------------
+
+def test_secrets_appear_only_in_the_members_token_step_and_the_publish_step():
+    found = {(*located(path), name) for path, text in strings(workflow())
+             for name in re.findall(r"\bsecrets\b(?:\.(\w+))?", text)}
+    assert found == {
+        ("auth", "members-token", "with", "private-key", "PREVIEW_AUTH_APP_PRIVATE_KEY"),
+        ("publish", "publish", "env", "ACR_USERNAME", "ACR_USERNAME"),
+        ("publish", "publish", "env", "ACR_PASSWORD", "ACR_PASSWORD"),
     }
 
 
-def test_pr_code_runs_with_a_read_only_token_and_no_secrets():
-    workflow = preview()
-    # Absent means the repository default token, which may write.
-    assert workflow.get("permissions") == {"contents": "read"}
-    for name, job in workflow["jobs"].items():
-        assert {"permissions", "environment", "secrets"}.isdisjoint(job), name
+def test_variables_appear_only_as_the_app_client_id():
+    found = {(*located(path), name) for path, text in strings(workflow())
+             for name in re.findall(r"\bvars\b(?:\.(\w+))?", text)}
+    assert found == {("auth", "members-token", "with", "client-id", "PREVIEW_AUTH_APP_CLIENT_ID")}
 
 
-def test_checkouts_leave_no_token_in_the_workspace():
-    # The steps after a checkout run the PR's own scripts.
-    checkouts = [step for job in preview()["jobs"].values() for step in job.get("steps", []) if is_checkout(step)]
-    assert checkouts
-    assert all((step.get("with") or {}).get("persist-credentials") is False for step in checkouts)
+def test_the_members_token_reaches_only_the_membership_step():
+    found = {located(path) for path, text in strings(workflow()) if "steps.members-token" in text}
+    assert found == {("auth", "membership", "env", "MEMBERS_TOKEN")}
 
 
-@pytest.mark.parametrize("ctx,expected", [
-    pytest.param(context("synchronize"), True, id="labelled push"),
-    pytest.param(context("opened"), True, id="opened with the label"),
-    pytest.param(context("reopened"), True, id="reopened with the label"),
-    pytest.param(context("labeled", labels=("bug", "preview-image"), label="preview-image"), True,
-                 id="preview-image applied"),
-    pytest.param(context("synchronize", head_repo="someone/hermes-agent"), False, id="fork"),
-    pytest.param(context("synchronize", labels=("bug",)), False, id="unlabelled push"),
-    pytest.param(context("opened", labels=()), False, id="opened without labels"),
-    pytest.param(context("labeled", labels=("bug", "preview-image"), label="bug"), False,
-                 id="another label applied"),
-    pytest.param(context("unlabeled", labels=("preview-image",), label="bug"), False,
-                 id="another label removed"),
-    pytest.param(context("unlabeled", labels=(), label="preview-image"), False, id="preview-image removed"),
+def test_the_members_token_is_a_members_read_app_token_with_no_fallback():
+    token = step("auth", "members-token")
+    assert token.get("uses") == APP_TOKEN
+    # Exactly these inputs: no other permission-*, no skip-token-revoke, no `||` default.
+    assert token.get("with") == {
+        "client-id": "${{ vars.PREVIEW_AUTH_APP_CLIENT_ID }}",
+        "private-key": "${{ secrets.PREVIEW_AUTH_APP_PRIVATE_KEY }}",
+        "owner": "NousResearch",
+        "permission-members": "read",
+    }
+
+
+def test_the_fallback_app_token_action_is_never_used():
+    assert not [path for path, text in strings(workflow()) if "get-app-token" in text]
+
+
+# --- checkouts and fetches ------------------------------------------------------------------
+
+def checkouts() -> list[tuple[str, dict]]:
+    return [(name, s) for name in jobs() for s in steps(name)
+            if str(s.get("uses", "")).startswith(("actions/checkout@", "useblacksmith/checkout@"))]
+
+
+def test_every_checkout_is_the_event_workflow_commit_without_a_stored_token():
+    found = checkouts()
+    assert {name for name, _ in found} == {"auth", "plan", "publish", "report"}
+    for name, s in found:
+        assert s.get("uses") == CHECKOUT, name
+        assert (s.get("with") or {}).get("ref") == "${{ github.workflow_sha }}", name
+        assert (s.get("with") or {}).get("persist-credentials") is False, name
+
+
+def test_build_fetches_by_commit_with_no_credential_in_its_env():
+    assert step_ids("build")[:1] == ["fetch"]
+    assert step("build", "fetch").get("env") == {
+        "WORKFLOW_SHA": "${{ github.workflow_sha }}", "HEAD_SHA": out("auth", "head-sha")}
+
+
+FAKE_GIT = r"""#!/usr/bin/env bash
+# Records argv; plays init/fetch/checkout/rev-parse on directories, never the network.
+printf '%s\n' "$*" >> "$FAKE_LOG"
+dir=.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -C) dir="$2"; shift 2 ;;
+    -c) shift 2 ;;
+    -q) shift ;;
+    *) break ;;
+  esac
+done
+cmd="$1"; shift
+case "$cmd" in
+  init) for a in "$@"; do [ "$a" = -q ] || dir="$a"; done; mkdir -p "$dir/.git" ;;
+  fetch) for a in "$@"; do last="$a"; done; echo "$last" > "$dir/.git/FETCHED" ;;
+  checkout) cp "$dir/.git/FETCHED" "$dir/.git/HEAD_SHA" ;;
+  rev-parse)
+    if [ -n "$FAKE_WRONG_HEAD_IN" ] && [ "$(basename "$dir")" = "$FAKE_WRONG_HEAD_IN" ]; then
+      echo 0000000000000000000000000000000000000000
+    else
+      cat "$dir/.git/HEAD_SHA"
+    fi ;;
+  *) exit 3 ;;
+esac
+"""
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FAKE_DOCKER_ARGV"
+"""
+
+
+def run_bash(script: str, env: Mapping[str, str], tmp_path: Path) -> subprocess.CompletedProcess:
+    """A ``run:`` step as GitHub's default Linux shell runs it, with fake git/docker first on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in (("git", FAKE_GIT), ("docker", FAKE_DOCKER)):
+        (bin_dir / name).write_text(body, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    full_env = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(tmp_path),
+                "RUNNER_TEMP": str(tmp_path / "rt"), "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_REPOSITORY": REPOSITORY, "FAKE_LOG": str(tmp_path / "git.log"),
+                "FAKE_DOCKER_ARGV": str(tmp_path / "docker.argv"), **env}
+    (tmp_path / "rt").mkdir(exist_ok=True)
+    return subprocess.run([shutil.which("bash") or "/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                           script],
+                          cwd=tmp_path, env=full_env, capture_output=True, text=True, timeout=60, check=False)
+
+
+def git_calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "git.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+FETCH_FLAGS = "-c core.hooksPath=/dev/null -c protocol.file.allow=never fetch -q --depth=1 --no-tags"
+
+
+def test_build_fetches_the_trusted_tools_and_the_pr_head_and_drops_the_pr_git_metadata(tmp_path):
+    ran = run_bash(step("build", "fetch").get("run", "exit 9"),
+                   {"WORKFLOW_SHA": WORKFLOW_SHA, "HEAD_SHA": HEAD_SHA}, tmp_path)
+    assert ran.returncode == 0, ran.stderr
+    rt = tmp_path / "rt"
+    calls = git_calls(tmp_path)
+    upstream = "https://github.com/" + REPOSITORY
+    assert f"-C {rt}/trusted {FETCH_FLAGS} {upstream} {WORKFLOW_SHA}" in calls
+    assert f"-C {rt}/src {FETCH_FLAGS} {upstream} {HEAD_SHA}" in calls
+    assert all("token" not in call.lower() and "@github.com" not in call for call in calls)
+    assert (rt / "trusted/.git").is_dir()
+    assert not (rt / "src/.git").exists()
+
+
+@pytest.mark.parametrize("wrong", ["trusted", "src"])
+def test_build_stops_when_a_fetched_checkout_is_not_the_requested_commit(tmp_path, wrong):
+    ran = run_bash(step("build", "fetch").get("run", "exit 0"),
+                   {"WORKFLOW_SHA": WORKFLOW_SHA, "HEAD_SHA": HEAD_SHA, "FAKE_WRONG_HEAD_IN": wrong}, tmp_path)
+    assert ran.returncode != 0
+
+
+# --- step order, commands, shell ------------------------------------------------------------
+
+@pytest.mark.parametrize("job_name,order", [
+    ("auth", ["checkout", "setup-python", "gate", "members-token", "membership", "resolve"]),
+    ("plan", ["checkout", "setup-python", "plan"]),
+    ("build", ["fetch", "setup-python", "prepare", "buildx-setup", "build", "upload"]),
+    ("publish", ["checkout", "setup-python", "download", "validate", "publish"]),
+    ("report", ["checkout", "setup-python", "report", "upload", "verdict"]),
 ])
-def test_builds_only_for_labelled_same_repo_prs(ctx, expected):
-    assert builds(ctx) is expected
+def test_steps_run_in_the_order_of_trust(job_name, order):
+    assert step_ids(job_name) == order
 
 
-def concurrency(ctx):
-    """The rendered (group, cancel-in-progress) a run with this context joins."""
-    config = preview()["concurrency"]
-    return gha.render(config["group"], ctx), gha.render(config["cancel-in-progress"], ctx)
+def test_each_guard_step_runs_exactly_its_subcommand():
+    for job_name, guards in GUARDS.items():
+        for step_id, subcommand in guards.items():
+            assert step(job_name, step_id).get("run") == f"python3 -m scripts.ci.docker_preview {subcommand}", (
+                job_name, step_id)
 
 
-@pytest.mark.parametrize("newer", [
-    pytest.param(context("synchronize", run_id=2), id="push"),
-    pytest.param(context("reopened", run_id=2), id="reopened"),
-    pytest.param(context("labeled", label="preview-image", run_id=2), id="label applied again"),
+@pytest.mark.parametrize("where", sorted(GUARD_ENV), ids="/".join)
+def test_each_guard_step_gets_exactly_the_values_its_subcommand_reads(where):
+    assert (step(*where).get("env") or {}) == GUARD_ENV[where]
+
+
+def test_no_expression_is_expanded_inside_a_script():
+    runs_ = [(name, s.get("id")) for name in jobs() for s in steps(name) if "run" in s]
+    assert runs_
+    assert not [(name, sid) for name in jobs() for s in steps(name)
+                for sid in [s.get("id")] if "${{" in str(s.get("run", ""))]
+
+
+def test_no_shell_override_no_defaults_no_continue_on_error_and_no_step_conditions():
+    wf = workflow()
+    assert "defaults" not in wf
+    assert "continue-on-error" not in wf
+    for name, spec in jobs().items():
+        assert {"defaults", "continue-on-error"}.isdisjoint(spec), name
+        for s in spec.get("steps") or []:
+            assert {"shell", "continue-on-error", "if"}.isdisjoint(s), (name, s.get("id"))
+
+
+def test_every_step_has_an_id():
+    assert jobs() and all(s.get("id") for name in jobs() for s in steps(name))
+
+
+def test_every_setup_python_is_the_pinned_3_14_with_no_cache_or_token_input():
+    found = [(name, s) for name in jobs() for s in steps(name) if str(s.get("uses", "")).startswith(
+        "actions/setup-python@")]
+    assert {name for name, _ in found} == set(jobs()) and set(jobs())
+    for name, s in found:
+        assert s.get("uses") == SETUP_PYTHON and s.get("with") == {"python-version": "3.14"}, name
+
+
+# --- conditions -----------------------------------------------------------------------------
+
+def auth_runs(**gh: Any) -> bool:
+    assert job("auth"), "no job auth"
+    return runs(job("auth"), {}, ctx={"github": github(**gh)})
+
+
+def event(**changes: Any) -> dict:
+    ev = github()["event"]
+    return {**ev, **changes}
+
+
+def test_auth_runs_for_a_preview_comment_on_an_upstream_pull_request():
+    assert job("auth").get("if") and auth_runs() is True
+
+
+@pytest.mark.parametrize("gh", [
+    pytest.param({"event": event(issue={"number": PR})}, id="issue, not a pull request"),
+    pytest.param({"repository": "someone/hermes-agent", "repository_owner": "someone",
+                  "event": event(repository={"full_name": "someone/hermes-agent", "name": "hermes-agent"})},
+                 id="fork repository"),
+    pytest.param({"repository": "NousResearch/other", "repository_owner": "NousResearch",
+                  "event": event(repository={"full_name": "NousResearch/other", "name": "other"})},
+                 id="other upstream repository"),
+    pytest.param({"event": event(comment={"body": "looks good", "user": {"login": "octocat"}})}, id="other comment"),
 ])
-def test_a_newer_head_cancels_the_build_in_flight(newer):
-    in_flight, _ = concurrency(context("synchronize", run_id=1))
-    assert concurrency(newer) == (in_flight, True)
-    assert concurrency(context("synchronize", number=99, run_id=2))[0] != in_flight
+def test_auth_is_skipped_for_anything_that_cannot_be_a_request(gh):
+    assert auth_runs(**gh) is False
 
 
-@pytest.mark.parametrize("ctx", [
-    pytest.param(context("labeled", labels=("bug", "preview-image"), label="bug", run_id=2), id="applied"),
-    pytest.param(context("unlabeled", labels=("preview-image",), label="bug", run_id=2), id="removed"),
+@pytest.mark.parametrize("body", ["/Preview", "please /preview", "/preview now"])
+def test_auth_prefilter_is_a_superset_of_the_exact_rule(body):
+    # gate decides exactness; the prefilter must never skip a body that might be a request.
+    assert auth_runs(event=event(comment={"body": body, "user": {"login": "octocat"}})) is True
+
+
+def test_a_rerun_is_not_skipped_by_the_prefilter_so_gate_refuses_it_loudly():
+    assert auth_runs(run_attempt="2") is True
+    assert "run_attempt" not in str(job("auth").get("if"))
+
+
+def test_auth_never_starts_after_the_run_was_cancelled():
+    assert job("auth") and runs(job("auth"), {}, cancelled=True) is False
+
+
+def test_the_prefilter_names_no_status_function():
+    # A plain prefilter gets GitHub's implicit success(); always() would start auth after a
+    # cancel, and a status function of its own would replace success() for any future need.
+    condition = str(job("auth").get("if", ""))
+    assert condition and not [fn for fn in ("always(", "success(", "failure(", "cancelled(") if fn in condition]
+
+
+@pytest.mark.parametrize("auth,plan,build", list(itertools.product(RESULTS, RESULTS, RESULTS)))
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_publish_runs_only_after_auth_and_plan_succeeded_and_the_build_did_not_fail(auth, plan, build, cancelled):
+    results = {"auth": auth, "admit": "success", "plan": plan, "build": build}
+    expected = (not cancelled and auth == "success" and plan == "success" and build in ("success", "skipped"))
+    assert job("publish") and runs(job("publish"), results, cancelled=cancelled) is expected
+
+
+@pytest.mark.parametrize("auth", RESULTS)
+@pytest.mark.parametrize("others", ["success", "failure", "cancelled", "skipped"])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_report_runs_whenever_auth_ran(auth, others, cancelled):
+    results = {name: others for name in needs_of(job("report"))}
+    results["auth"] = auth
+    assert job("report") and runs(job("report"), results, cancelled=cancelled) is (auth != "skipped")
+
+
+# --- build ----------------------------------------------------------------------------------
+
+def test_build_runs_one_leg_per_missing_variant():
+    spec = job("build")
+    assert spec.get("strategy", {}).get("fail-fast") is False
+    matrix = (spec.get("strategy") or {}).get("matrix") or {}
+    assert set(matrix) == {"variant"}
+    for variants in ('["slim","desktop"]', '["desktop"]'):
+        ctx = {"needs": {"plan": {"outputs": {"variants": variants}}}}
+        assert gha.render(matrix["variant"], ctx) == gha.evaluate(f"fromJSON('{variants}')", {})
+
+
+def test_buildx_uses_a_plain_docker_container_builder():
+    assert step("build", "buildx-setup").get("uses") == BUILDX
+    assert step("build", "buildx-setup").get("with") == {"driver": "docker-container"}
+
+
+BUILD_ENV = {"SOURCE_DIR": "${{ runner.temp }}/src", "VARIANT": "${{ matrix.variant }}",
+             "DESKTOP": "${{ matrix.variant == 'desktop' && '1' || '0' }}",
+             "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"), **PLAN_ENV}
+
+
+def build_argv(variant: str, tmp_path: Path) -> list[str]:
+    s = step("build", "build")
+    assert s.get("env") == BUILD_ENV
+    ctx = {"runner": {"temp": str(tmp_path / "rt")}, "matrix": {"variant": variant},
+           "needs": {"auth": {"outputs": {"pr": str(PR), "head-sha": HEAD_SHA}},
+                     "plan": {"outputs": {"base": "0.23.3", "version": "0.23.3+2.g1a2b3c4"}}}}
+    env = {name: gha.to_string(gha.render(value, ctx)) for name, value in s["env"].items()}
+    ran = run_bash(s.get("run", ""), env, tmp_path)
+    assert ran.returncode == 0, ran.stderr
+    return (tmp_path / "docker.argv").read_text(encoding="utf-8").split("\0")[:-1]
+
+
+@pytest.mark.parametrize("variant,desktop", [("slim", "0"), ("desktop", "1")])
+def test_the_image_is_built_offline_into_an_oci_archive_with_the_trusted_labels(tmp_path, variant, desktop):
+    rt = tmp_path / "rt"
+    labels = {
+        "org.opencontainers.image.revision": HEAD_SHA,
+        "org.opencontainers.image.source": "https://github.com/" + REPOSITORY,
+        "org.opencontainers.image.version": "0.23.3+2.g1a2b3c4",
+        "com.nousresearch.hermes-agent.preview.pr": str(PR),
+        "com.nousresearch.hermes-agent.preview.variant": variant,
+        "com.nousresearch.hermes-agent.preview.base": "0.23.3",
+    }
+    # Exactly this argv: no --allow, --network, --secret, --ssh, --build-context, cache, --push, --load.
+    assert build_argv(variant, tmp_path) == [
+        "buildx", "build", "--platform", "linux/amd64", "--file", f"{rt}/src/Dockerfile",
+        "--build-arg", f"HERMES_BOT_DESKTOP={desktop}", "--provenance=false", "--sbom=false",
+        *itertools.chain.from_iterable(("--label", f"{k}={v}") for k, v in labels.items()),
+        "--output", f"type=oci,dest={rt}/out/{variant}.oci.tar", f"{rt}/src",
+    ]
+
+
+def test_the_build_script_names_no_entitlement_secret_cache_or_push():
+    text = str(step("build", "build").get("run", ""))
+    assert "docker buildx build" in text
+    for flag in ("--allow", "--network", "--secret", "--ssh", "--build-context", "--cache-from", "--cache-to",
+                 "--push", "--load"):
+        assert flag not in text, flag
+
+
+def test_nothing_is_cached_between_runs():
+    uses = [str(s.get("uses", "")) for name in jobs() for s in steps(name)]
+    assert uses and not [u for u in uses if u.startswith(("actions/cache", "useblacksmith/"))]
+    assert not [(name, s.get("id")) for name in jobs() for s in steps(name) if "cache" in (s.get("with") or {})]
+    assert not [path for path, text in strings(workflow()) if "cache-from" in text or "cache-to" in text]
+
+
+def test_no_job_token_can_restore_or_save_an_actions_cache():
+    # The build runner runs PR code inside BuildKit: its runtime token gets no cache access.
+    assert workflow().get("cache-mode") == "none"
+    assert jobs() and not [name for name, spec in jobs().items() if "cache-mode" in spec]
+
+
+def test_every_action_is_one_of_the_pinned_commits():
+    uses = {str(s.get("uses")) for name in jobs() for s in steps(name) if "uses" in s}
+    assert uses == {CHECKOUT, SETUP_PYTHON, UPLOAD, DOWNLOAD, BUILDX, APP_TOKEN}
+    assert all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
+
+
+# --- artifacts and outputs ------------------------------------------------------------------
+
+def artifact_steps() -> dict:
+    return {(name, s.get("id")): s.get("with") for name in jobs() for s in steps(name)
+            if str(s.get("uses", "")).startswith(("actions/upload-artifact@", "actions/download-artifact@"))}
+
+
+def test_artifacts_are_the_two_images_and_the_trusted_result_only():
+    assert artifact_steps() == {
+        ("build", "upload"): {"name": "preview-image-${{ matrix.variant }}",
+                              "path": "${{ runner.temp }}/out/${{ matrix.variant }}.oci.tar",
+                              "retention-days": 1, "compression-level": 0, "if-no-files-found": "error"},
+        ("publish", "download"): {"pattern": "preview-image-*", "path": "${{ runner.temp }}/in"},
+        ("report", "upload"): {"name": "preview-result", "path": "${{ runner.temp }}/preview-result.json",
+                               "overwrite": True, "retention-days": 30, "if-no-files-found": "error"},
+    }
+
+
+def outputs_of(job_name: str) -> dict:
+    return job(job_name).get("outputs") or {}
+
+
+def test_auth_outputs_the_identity_it_checked():
+    gate = {name: f"${{{{ steps.gate.outputs.{name} }}}}" for name in
+            ("pr", "comment-id", "requester-login", "requester-id")}
+    resolve = {name: f"${{{{ steps.resolve.outputs.{name} }}}}" for name in ("head-sha", "head-repo")}
+    assert outputs_of("auth") == {**gate, **resolve}
+
+
+def test_plan_outputs_the_trusted_build_values():
+    names = ("base", "version", "distance", "commit-date", "slim-tag", "desktop-tag", "variants")
+    assert outputs_of("plan") == {name: f"${{{{ steps.plan.outputs.{name} }}}}" for name in names}
+
+
+def test_publish_outputs_one_outcome_digest_and_detail_per_variant():
+    names = [f"{v}-{f}" for v in ("slim", "desktop") for f in ("outcome", "digest", "detail")]
+    assert outputs_of("publish") == {name: f"${{{{ steps.publish.outputs.{name} }}}}" for name in names}
+
+
+def test_build_and_report_output_nothing():
+    assert "outputs" not in job("build") and "outputs" not in job("report") and job("build") and job("report")
+
+
+# --- retired concepts -----------------------------------------------------------------------
+
+RETIRED_IN_PREVIEW = re.compile(
+    r"labeled|'preview-image'|preview-image([^-s]|$)|container-publish|preview-publish-approval"
+    r"|docker-preview-cleanup|docker\.io|hub\.docker\.com", re.IGNORECASE)
+# Docker Hub's lowercase image name; the GitHub repository NousResearch/hermes-agent is fine.
+DOCKER_HUB_IMAGE = re.compile(r"nousresearch/hermes-agent")
+
+
+def test_the_preview_workflow_names_no_retired_mechanism_or_docker_hub():
+    lines = WORKFLOW_PATH.read_text(encoding="utf-8").splitlines()
+    assert lines and not [line for line in lines if RETIRED_IN_PREVIEW.search(line) or DOCKER_HUB_IMAGE.search(line)]
+
+
+def test_no_workflow_file_keeps_the_label_approval_cleanup_or_publish_follower():
+    retired = re.compile(r"'preview-image'|\bpreview-image\b[^-]|preview-publish-approval|docker-preview-cleanup"
+                         r"|docker-preview-publish\.yml|Docker preview publish|workflows: \[?\"?Docker preview image")
+    hits = [(path.name, line) for path in sorted((ROOT / ".github/workflows").iterdir()) if path.is_file()
+            for line in path.read_text(encoding="utf-8").splitlines() if retired.search(line)]
+    assert not hits
+
+
+# --- maintainer documentation ---------------------------------------------------------------
+
+README_PATH = ROOT / ".github/workflows/README.md"
+
+
+def preview_section() -> str:
+    """The README section on /preview: its heading up to the next ``## `` heading."""
+    lines = README_PATH.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("## Preview images")), None)
+    assert start is not None, "README has no 'Preview images' section"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+@pytest.mark.parametrize("needle", [
+    "`/preview`", "`preview-auth`", "`preview-publish`", "`PREVIEW_AUTH_APP_CLIENT_ID`",
+    "`PREVIEW_AUTH_APP_PRIVATE_KEY`", "`ACR_USERNAME`", "`ACR_PASSWORD`", "Members: Read-only",
+    "`content/read`", "`content/write`", "`all-of-nous`", "hermesagentpreviews.azurecr.io",
+    "`blacksmith-8vcpu-ubuntu-2404`", "`acr purge`",
 ])
-def test_unrelated_label_events_never_cancel_a_build(ctx):
-    in_flight, _ = concurrency(context("synchronize", run_id=1))
-    assert concurrency(ctx)[0] != in_flight
+def test_the_setup_section_names_each_thing_a_maintainer_configures(needle):
+    assert needle in preview_section()
 
 
-def test_removing_the_label_cancels_the_build_in_flight():
-    in_flight, _ = concurrency(context("synchronize", run_id=1))
-    removed = context("unlabeled", labels=("bug",), label="preview-image", run_id=2)
-    assert concurrency(removed) == (in_flight, True)
-    assert builds(removed) is False
+SETUP_SENTENCES = [
+    # Using it.
+    "comment exactly `/preview` on an open PR (forks included)",
+    "Only one preview runs per PR at a time: a `/preview` while one is running is ignored with a short reply"
+    " linking the running one; comment again after it finishes.",
+    "Comments from others get no reply and start nothing.",
+    "Re-running a run is refused and posts nothing; comment again.",
+    "cancel a stuck run to free the PR",
+    "members of child teams of all-of-nous are admitted",
+    "Azure admins own the 30-day `acr purge`",
+    "No job of this workflow can restore or save Actions caches (`cache-mode: none`); `issue_comment` runs are"
+    " read-only on main's caches by default anyway.",
+    # Limitations.
+    "L6: No exactly-once POST.",
+    'A cancel during the ack POST can leave a "started" comment unedited.',
+    "L8: GitHub does not document that the jobs API shows the first `admit`'s result before the next `admit` of"
+    " the same PR reads it. A view that still shows that job running fails closed ('could not start'); only a"
+    " view that does not list it at all could let two runs build, and then `publish` stays serialized and"
+    " write-once.",
+    "L9: `GITHUB_TOKEN` 1,000 requests/hour/repository is shared with all workflows",
+    'Exhaustion, or more than 100 runs of one PR, makes a member\'s request "could not start". That is never an'
+    " unsafe proceed and never a cancel of an active run.",
+    "L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that job's runtime"
+    " token, which can upload artifacts to the same run. `publish` validates them before any credential is"
+    " present. The token has no cache access (`cache-mode: none`).",
+]
 
 
-def test_image_job_calls_the_release_test_phase_for_the_head():
-    job = preview()["jobs"]["image"]
-    ctx = {**context("synchronize"), "needs": {"plan": {"outputs": PLAN_OUTPUTS}}}
-    rendered = {name: gha.render(value, ctx) for name, value in (job.get("with") or {}).items()}
-
-    assert job["uses"] == "./.github/workflows/docker.yml"
-    # No skip-tests: a preview always runs the docker integration tests.
-    assert rendered == {"commit": HEAD_SHA, "release-phase": "test", **PLAN_OUTPUTS, "artifact-retention-days": 2}
-    called_inputs(rendered)
+@pytest.mark.parametrize("sentence", SETUP_SENTENCES)
+def test_the_setup_section_states_how_it_behaves_and_where_github_limits_it(sentence):
+    # Line wrapping in the README does not matter.
+    assert sentence in " ".join(preview_section().split())
 
 
-@pytest.mark.parametrize("plan_result,runs", [
-    ("success", True), ("skipped", False), ("failure", False), ("cancelled", False),
-])
-def test_image_runs_only_after_a_successful_plan(plan_result, runs):
-    job = preview()["jobs"]["image"]
-    status = {"success": plan_result == "success", "failure": plan_result == "failure",
-              "cancelled": plan_result == "cancelled", "always": True}
-    assert job["needs"] in ("plan", ["plan"])
-    # No if: means success(): every need succeeded.
-    assert gha.condition(job.get("if", "success()"), {"__status__": status}) is runs
-
-
-def git(repo, *args):
-    return subprocess.check_output(["git", *args], cwd=repo, text=True, encoding="utf-8").strip()
-
-
-@pytest.fixture
-def remote(tmp_path):
-    """The repository a run checks out: v0.23.3 on main, the PR branch two commits past it."""
-    repo = tmp_path / "remote"
-    repo.mkdir()
-    git(repo, "init", "--initial-branch=main", "--quiet")
-    for key, value in (("user.name", "Test"), ("user.email", "test@example.test"), ("commit.gpgsign", "false"),
-                       ("tag.gpgsign", "false")):
-        git(repo, "config", key, value)
-    git(repo, "commit", "--allow-empty", "--quiet", "-m", "0.23.3")
-    git(repo, "tag", "v0.23.3")
-    git(repo, "checkout", "--quiet", "-b", "pr")
-    for message in ("pr one", "pr two"):
-        git(repo, "commit", "--allow-empty", "--quiet", "-m", message)
-    git(repo, "checkout", "--quiet", "main")
-    return repo
-
-
-def check_out(step, remote, workspace):
-    """What the checkout step leaves in the workspace: ``fetch-depth`` commits of the checked-out
-    ref (default 1, which brings no other branch and no tags), or with 0 every branch and tag.
-    The PR branch stands in for the merge ref."""
-    depth = int((step.get("with") or {}).get("fetch-depth", 1))
-    shallow = ["--depth", str(depth), "--branch", "pr"] if depth else []
-    git(remote.parent, "clone", "--quiet", *shallow, f"file://{remote}", str(workspace))
-    git(workspace, "checkout", "--quiet", "--detach", "origin/pr")
-
-
-def pinned_setup_python():
-    """``docker.yml``'s setup-python step: the pin every job that runs repository Python copies."""
-    docker = YAML(typ="safe").load((ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8"))
-    return next(step for step in docker["jobs"]["build"]["steps"]
-                if str(step.get("uses", "")).startswith("actions/setup-python@"))
-
-
-def runner_bin(tmp_path):
-    """A runner's ``PATH`` before setup-python: its ``python3`` is the image's, whose version is
-    not pinned, so it refuses to run here."""
-    bin_dir = tmp_path / "runner-bin"
-    bin_dir.mkdir()
-    unpinned = bin_dir / "python3"
-    unpinned.write_text("#!/bin/sh\necho \"unpinned runner python3: no setup-python step ran\" >&2\nexit 97\n",
-                        encoding="utf-8")
-    unpinned.chmod(0o755)
-    return bin_dir
-
-
-def set_up_python(step, tmp_path):
-    """The directory setup-python puts first on ``PATH``, or None when ``step`` is not
-    ``docker.yml``'s exact pin (same action SHA, same version)."""
-    pin = pinned_setup_python()
-    if step.get("uses") != pin["uses"] or step.get("with") != pin.get("with"):
-        return None
-    pinned = tmp_path / "setup-python-bin"
-    pinned.mkdir(exist_ok=True)
-    if not (pinned / "python3").exists():
-        (pinned / "python3").symlink_to(sys.executable)
-    return pinned
-
-
-def run_steps(job, ctx, remote, tmp_path):
-    """Run the job's checkout and ``run:`` steps, as a runner would, and return the ``steps`` context.
-
-    ``python3`` is this interpreter once a step sets up ``docker.yml``'s pinned Python, and the
-    runner's unpinned one (which refuses) before that. The scripts come from this checkout
-    (``PYTHONPATH``) while the git history is the fixture's.
-    """
-    workspace = tmp_path / "workspace"
-    path = [str(runner_bin(tmp_path)), os.environ["PATH"]]
-    steps = {}
-    for index, step in enumerate(job["steps"]):
-        if is_checkout(step):
-            check_out(step, remote, workspace)
-        pinned = set_up_python(step, tmp_path)
-        if pinned is not None:
-            path.insert(0, str(pinned))
-        if "run" not in step:
-            continue
-        output = tmp_path / f"output-{index}"
-        output.touch()
-        scope = {**ctx, "steps": steps}
-        env = {**os.environ, "PATH": os.pathsep.join(path), "PYTHONPATH": str(ROOT),
-               "GITHUB_OUTPUT": str(output),
-               **{name: gha.to_string(gha.render(value, scope)) for name, value in (step.get("env") or {}).items()}}
-        ran = subprocess.run([shutil.which("bash"), "-e", "-c", gha.render(step["run"], scope)], cwd=workspace,
-                             env=env, capture_output=True, text=True, timeout=120, check=False)
-        assert ran.returncode == 0, f"step {step.get('name') or index} failed: {ran.stderr[-600:]}"
-        lines = output.read_text(encoding="utf-8").splitlines()
-        steps[step.get("id", f"step-{index}")] = {"outputs": dict(line.split("=", 1) for line in lines)}
-    return steps
-
-
-def test_plan_outputs_the_tag_and_stamp_version_of_the_pr_head(remote, tmp_path):
-    head, sha7 = git(remote, "rev-parse", "pr"), git(remote, "rev-parse", "--short=7", "pr")
-    ctx = context("synchronize")
-    ctx["github"]["event"]["pull_request"]["head"]["sha"] = head
-    job = preview()["jobs"]["plan"]
-
-    steps = run_steps(job, ctx, remote, tmp_path)
-    outputs = {name: gha.render(value, {**ctx, "steps": steps}) for name, value in (job.get("outputs") or {}).items()}
-
-    assert outputs == {"tag": f"v0.23.3-pr1234-{sha7}", "version": f"0.23.3+2.g{sha7}"}
+@pytest.mark.parametrize("word", ["approval", "label", "portal"])
+def test_the_setup_section_has_no_retired_or_unrelated_instructions(word):
+    assert word not in preview_section().lower()

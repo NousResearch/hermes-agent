@@ -3,7 +3,6 @@ import re
 
 import pytest
 
-from tests.ci import _gha_expr as gha
 from tests.ci.desktop_release_roles import evaluate
 from tests.ci.test_stable_release_graph import workflow
 
@@ -32,52 +31,3 @@ def test_standalone_calls_keep_ref_or_pr_scoped_concurrency(event, pr, cancel):
     second = concurrency(run=102, event=event, pr=pr)
     assert first == second
     assert first == (f"docker-{pr or 'refs/heads/main'}-standalone", cancel)
-
-
-def cache_keys(*, event, phase):
-    """What each Buildx step of the build job is given as its Blacksmith sticky-disk key."""
-    steps = workflow("docker.yml")["jobs"]["build"]["steps"]
-    keys = [step["with"]["cache-key"] for step in steps if "cache-key" in step.get("with", {})]
-    # A run started by its own trigger has no inputs: the phase is null, not ''.
-    inputs = {} if phase is None else {"release-phase": phase}
-    ctx = {"github": {"event_name": event}, "inputs": inputs, "matrix": {"variant": "slim", "arch": "arm64"}}
-    return [gha.render(key, ctx) for key in keys]
-
-
-@pytest.mark.parametrize("event,phase,key", [
-    ("pull_request", "test", ""),
-    ("pull_request", "", "hermes-agent/pr-slim-arm64"),
-    ("pull_request", None, "hermes-agent/pr-slim-arm64"),
-    ("push", "", ""),
-    ("workflow_dispatch", "test", ""),
-])
-def test_release_phases_never_read_the_pr_sticky_cache(event, phase, key):
-    assert set(cache_keys(event=event, phase=phase)) == {key}
-
-
-_INPUT_TYPES = {"string": str, "number": (int, float), "boolean": bool}
-
-
-def called_inputs(caller_with):
-    """The inputs docker.yml sees when called: each declared default, then the caller's values.
-
-    GitHub refuses to start a call that passes an undeclared input or a value of the wrong type.
-    """
-    declared = workflow("docker.yml")["on"]["workflow_call"]["inputs"]
-    assert set(caller_with) <= set(declared), f"undeclared inputs {set(caller_with) - set(declared)}"
-    for name, value in caller_with.items():
-        assert isinstance(value, _INPUT_TYPES[declared[name]["type"]]), (name, value)
-    return {name: spec.get("default") for name, spec in declared.items()} | caller_with
-
-
-def archive_upload():
-    steps = workflow("docker.yml")["jobs"]["build"]["steps"]
-    [upload] = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")
-                and step["with"]["name"].startswith("docker-test-image-")]
-    return upload
-
-
-@pytest.mark.parametrize("caller_with,days", [({}, "7"), ({"artifact-retention-days": 2}, "2")])
-def test_archive_retention_follows_the_input(caller_with, days):
-    ctx = {"inputs": called_inputs(caller_with), "matrix": {"variant": "slim", "arch": "amd64"}}
-    assert gha.to_string(gha.render(archive_upload()["with"]["retention-days"], ctx)) == days

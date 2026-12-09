@@ -14695,6 +14695,78 @@
             "default": null,
             "title": "Tools"
           },
+          "tool_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Count"
+          },
+          "tools_listing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools Listing"
+          },
+          "server_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Server Instructions"
+          },
+          "update": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update"
+          },
+          "disabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disabled"
+          },
+          "removed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Removed"
+          },
           "hint": {
             "anyOf": [
               {
@@ -15106,9 +15178,11 @@
         "enum": [
           "authorize",
           "connect",
+          "disable",
           "enable",
           "install",
-          "reconnect"
+          "reconnect",
+          "remove"
         ],
         "title": "ConnectionTargetAction",
         "type": "string"
@@ -15202,6 +15276,18 @@
             ],
             "default": null,
             "title": "Cwd"
+          },
+          "previous_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Target"
           }
         },
         "required": [

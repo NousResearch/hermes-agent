@@ -47,8 +47,9 @@ DESKTOP_IA_ACTIONS = {
     "starter_chip": ('morning_briefing', 'research_options', 'summarize_document', 'clean_inbox'),
     "starter_chips": ('hidden_auto', 'hidden_user', 'shown_again'),
     "sign_up": ('splash', 'tray', 'chat', 'sidebar', 'recovery'),
+    # color_atom is the retired name of color_salmon, kept for the historical events.
     "theme_pick": ('mode_auto', 'mode_light', 'mode_dark', 'art_default', 'art_custom', 'art_none',
-                   'color_atom', 'color_blue', 'color_violet', 'color_green', 'color_orange',
+                   'color_atom', 'color_salmon', 'color_blue', 'color_violet', 'color_green', 'color_orange',
                    'color_pink', 'color_red', 'color_yellow', 'color_cyan'),
     "interface_mode": ('simple', 'advanced'),
     "check_in": ('going_well', 'could_be_better', 'dismissed', 'reopened', 'try_video', 'try_weekly',

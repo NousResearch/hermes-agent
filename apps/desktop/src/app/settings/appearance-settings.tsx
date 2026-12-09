@@ -586,10 +586,10 @@ function AppearanceThemeSettings({
                           triggerHaptic('crisp')
                           setTheme(theme.name)
                           // One Dark Pro's look is part of the theme: picking it also picks the
-                          // redesign's Atom swatch and drops the artwork ("No background"), so no
-                          // second manual selection is needed.
+                          // redesign's salmon swatch and drops the artwork ("No background"), so
+                          // no second manual selection is needed.
                           if (theme.name === 'one-dark') {
-                            pickPortalAccent('atom')
+                            pickPortalAccent('salmon')
                             setArtworkShown(false)
                           }
                         }}

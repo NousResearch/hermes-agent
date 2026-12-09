@@ -686,10 +686,10 @@
   --discovery-swatch: var(--portal-raw-cyan);
 }
 
-:root[data-shell='portal'] .discovery-theme-color[data-accent='atom'] {
+:root[data-shell='portal'] .discovery-theme-color[data-accent='salmon'] {
   /* The swatch wears the Atom red itself (#da6973); the interactive fill and
      inks stay on the deep treatment (raw.css), which the rim reads beside. */
-  --discovery-swatch: var(--portal-raw-atom);
+  --discovery-swatch: var(--portal-raw-salmon);
 }
 
 :root[data-shell='portal'] .discovery-theme-swatch {

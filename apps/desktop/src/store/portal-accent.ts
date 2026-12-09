@@ -15,14 +15,15 @@ import { persistentAtom } from '@/lib/persisted'
 
 import { recordIaAction } from './ia-metrics'
 
-/** In the order the swatches show. Blue is the redesign's own brand; Atom (salmon)
- *  sits right after red, the hue it reads as. */
+/** In the order the swatches show. Blue is the redesign's own brand; salmon
+ *  sits right after red, the hue it reads as. (It shipped named "atom" after
+ *  the One Dark editor; the rename is semantic, the tone is unchanged.) */
 export const PORTAL_ACCENTS = [
   'blue',
   'violet',
   'pink',
   'red',
-  'atom',
+  'salmon',
   'orange',
   'yellow',
   'green',
@@ -36,7 +37,12 @@ export const PORTAL_ACCENT_KEY = 'hermes.desktop.portalAccent.v1'
 const isAccent = (value: string): value is PortalAccent => (PORTAL_ACCENTS as readonly string[]).includes(value)
 
 export const $portalAccent = persistentAtom<PortalAccent>(PORTAL_ACCENT_KEY, 'blue', {
-  decode: raw => (isAccent(raw) ? raw : 'blue'),
+  // "atom" is the shipped name being retired: read it as salmon and never save it back.
+  decode: raw => {
+    const accent = (raw === 'atom' ? 'salmon' : raw) as PortalAccent
+
+    return isAccent(accent) ? accent : 'blue'
+  },
   encode: value => (value === 'blue' ? null : value)
 })
 

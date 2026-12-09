@@ -59,7 +59,8 @@ export const IA_ACTIONS = {
   sign_up: ['splash', 'tray', 'chat', 'sidebar', 'recovery'],
   // "Make it yours" and Settings › Appearance: an automatic / light / dark pick, a background
   // choice (the built-in default rotation, a picked artwork, or none), or one of the nine colours
-  // (the eight built-ins plus the theme's Atom).
+  // (the eight built-ins, the theme's salmon — the colour "atom" shipped as —
+  // and the retired atom id, kept for the historical events).
   theme_pick: [
     'mode_auto',
     'mode_light',
@@ -75,7 +76,8 @@ export const IA_ACTIONS = {
     'color_red',
     'color_yellow',
     'color_cyan',
-    'color_atom'
+    'color_atom',
+    'color_salmon'
   ],
   // An explicit Simple / Advanced switch in the redesigned shell (Settings, the layout picker, the
   // ⌘K toggle or its keybinding).

@@ -709,7 +709,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 |---|---|---|---|
 | `--portal-raw-blue` | `#0000f2` | ″ | Figma primary/blue: fills of primary actions, toggles, checked states, the active tab underline. |
 | `--portal-raw-blue-ink-dark` | `#8585ff` | ″ | The blue lightened to AA for thin marks (rings, links, counts) on navy. |
-| `--portal-raw-violet` | `#6d28d9` | ″ | "Make it yours" (Onboarding 18695:18059): the eight other colours the brand gesture can wear, in the swatches' order. Each is a fill, the ink on it, the brand ink on light and the brand ink on navy. Deep fills (violet, pink, red, orange) take white ink and are their own light ink; bright ones (yellow, green, cyan: Figma's secondary colours as drawn) take the navy ink and a darkened light ink. Every set keeps the blue's contrast duties: 4.5:1 for the on-brand ink, the brand ink on every light and dark panel, and the text on a brand selection (portal-accent-contrast.test.ts). Atom (the editor's red, #da6973) sits mid-luminance: the swatch wears the original, while the interactive fill deepens (--portal-raw-atom-deep) so the white on-brand ink keeps AA, the light ink shares the deep value, and the dark ink lightens (#ff9aa1). |
+| `--portal-raw-violet` | `#6d28d9` | ″ | "Make it yours" (Onboarding 18695:18059): the eight other colours the brand gesture can wear, in the swatches' order. Each is a fill, the ink on it, the brand ink on light and the brand ink on navy. Deep fills (violet, pink, red, orange) take white ink and are their own light ink; bright ones (yellow, green, cyan: Figma's secondary colours as drawn) take the navy ink and a darkened light ink. Every set keeps the blue's contrast duties: 4.5:1 for the on-brand ink, the brand ink on every light and dark panel, and the text on a brand selection (portal-accent-contrast.test.ts). Salmon (shipped as "atom", the editor's red, #da6973) sits mid-luminance: the swatch wears the original, while the interactive fill deepens (--portal-raw-salmon-deep) so the white on-brand ink keeps AA, the light ink shares the deep value, and the dark ink lightens (#ff9aa1). |
 | `--portal-raw-violet-ink-dark` | `#b79cff` | ″ |  |
 | `--portal-raw-pink` | `#b0124f` | ″ |  |
 | `--portal-raw-pink-ink-dark` | `#ff80b0` | ″ |  |
@@ -725,9 +725,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-green-ink-dark` | `#3fd68a` | ″ |  |
 | `--portal-raw-cyan` | `#00f2f2` | ″ |  |
 | `--portal-raw-cyan-ink-light` | `#00696b` | ″ |  |
-| `--portal-raw-atom` | `#da6973` | ″ |  |
-| `--portal-raw-atom-deep` | `#a63840` | ″ |  |
-| `--portal-raw-atom-ink-dark` | `#ff9aa1` | ″ |  |
+| `--portal-raw-salmon` | `#da6973` | ″ |  |
+| `--portal-raw-salmon-deep` | `#a63840` | ″ |  |
+| `--portal-raw-salmon-ink-dark` | `#ff9aa1` | ″ |  |
 | `--portal-raw-navy` | `#0b0b24` | ″ | The ink on a bright fill: the dark canvas navy (--portal-raw-navy-channels). |
 | `--portal-raw-accent` | `var(--portal-raw-blue)` | ″ | The accent the brand gesture wears: the blue, or the person's pick (data-portal-accent, below). The navy family (veils, panels, the composer card) stays on the blue whatever the accent. |
 | `--portal-raw-accent-on` | `var(--portal-raw-white)` | ″ |  |

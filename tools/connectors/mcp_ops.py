@@ -157,6 +157,17 @@ def sync_live_mcp_runtime() -> bool:
         return False
 
 
+def reconcile_and_register_server(name: str, config: dict[str, Any]) -> None:
+    """Reconcile config changes first; when *name* was not added/restarted by reconcile (e.g. an
+    unchanged-config server parked on rejected credentials), run ``register_mcp_servers`` to wake it."""
+    from tools.mcp.manager import register_mcp_servers  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+    from tools.mcp.runtime import reconcile_mcp_servers_with_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+
+    diff = reconcile_mcp_servers_with_config()
+    if name not in (diff.get("added") or ()):
+        register_mcp_servers({name: config})
+
+
 def _live_server_registration_state(
     server_name: str,
     cfg: dict[str, Any],

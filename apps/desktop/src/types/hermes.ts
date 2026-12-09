@@ -1225,8 +1225,18 @@ export interface ProfileSoul {
   exists: boolean
 }
 
+/** A profile whose delete did not finish: its files remain, so `hermes profile list` shows it as delete incomplete. */
+export interface UnfinishedProfileDelete {
+  /** How to finish the delete or keep the profile (CLI commands). */
+  message: string
+  name: string
+  path: string
+}
+
 export interface ProfilesResponse {
   profiles: ProfileInfo[]
+  /** Absent on older backends. */
+  unfinished_deletes?: UnfinishedProfileDelete[]
 }
 
 export interface SkillInfo {

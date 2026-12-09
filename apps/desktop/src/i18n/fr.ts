@@ -3560,6 +3560,7 @@ export const frOverrides = {
     failedDelete: 'Échec de la suppression du profil',
     failedCopy: 'Échec de la copie de la commande de configuration',
     failedLoadSoul: 'Échec du chargement de SOUL.md',
+    unfinishedDelete: 'Suppression inachevée',
     failedSaveSoul: "Échec de l'enregistrement de SOUL.md",
     failedCreate: 'Échec de la création du profil',
     failedRename: 'Échec du renommage du profil'

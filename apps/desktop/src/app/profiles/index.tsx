@@ -37,6 +37,7 @@ import {
 import { CreateProfileDialog } from './create-profile-dialog'
 import { DeleteProfileDialog } from './delete-profile-dialog'
 import { RenameProfileDialog } from './rename-profile-dialog'
+import { UnfinishedDeletesNotice } from './unfinished-deletes'
 
 interface ProfilesViewProps {
   onClose: () => void
@@ -168,6 +169,7 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
                   profile={profile}
                 />
               ))}
+              <UnfinishedDeletesNotice className="my-1" />
               <PanelAddButton label={p.newProfile} onClick={() => setCreateOpen(true)} />
             </PanelList>
 

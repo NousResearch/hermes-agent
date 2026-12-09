@@ -374,7 +374,10 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            response = await authority.runner._handle_message(event)
+            from gateway.session_automation import consumed_completion
+            # wait/log may have read the result while this admitted input waited behind a turn.
+            # Settle it through the ordinary empty-result path so the next FIFO input can run.
+            response = None if consumed_completion(row, event) else await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
                 # No TurnRunner result means the handler answered without executing the turn.

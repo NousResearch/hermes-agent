@@ -606,10 +606,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   userDevice: {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
-    setMode: mode => ipcRenderer.invoke('hermes:user-device:set-mode', mode),
-    authorize: params => ipcRenderer.invoke('hermes:user-device:authorize', params),
-    grant: (sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', sessionId, scope),
-    exec: params => ipcRenderer.invoke('hermes:user-device:exec', params),
+    setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
+    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
+    grant: (agent, sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', agent, sessionId, scope),
+    exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
     cancel: params => ipcRenderer.invoke('hermes:user-device:cancel', params),
     release: params => ipcRenderer.invoke('hermes:user-device:release', params),
     onChanged: callback => {

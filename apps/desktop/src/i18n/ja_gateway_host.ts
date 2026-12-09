@@ -61,7 +61,7 @@ export const jaGatewayHost: GatewayHostTranslations = {
     section: 'あなたのコンピューター',
     title: 'このコンピューターでの実行',
     description:
-      '他のマシンや Hermes Cloud のエージェントが、このコンピューターでコマンドの実行、ファイルの読み取りと編集、アプリの操作を行えるようにします。Hermes のコマンド承認は引き続き適用されます。',
+      '別のマシンで動くこのエージェントが、このコンピューターでコマンドの実行、ファイルの読み取りと編集、アプリの操作を行えるようにします。設定はエージェントごとです。Hermes のコマンド承認は引き続き適用されます。',
     modes: { off: 'オフ', ask: '毎回確認する', always: '常に許可' },
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:

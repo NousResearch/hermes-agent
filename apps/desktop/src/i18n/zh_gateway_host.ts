@@ -61,7 +61,7 @@ export const zhGatewayHost: GatewayHostTranslations = {
     section: '你的电脑',
     title: '在此电脑上执行',
     description:
-      '允许你其他机器上和 Hermes Cloud 中的智能体在这台电脑上运行命令、读取和编辑文件以及使用应用。Hermes 的命令审批仍然适用。',
+      '允许这个运行在另一台机器上的智能体在这台电脑上运行命令、读取和编辑文件以及使用应用。每个智能体有各自的设置。Hermes 的命令审批仍然适用。',
     modes: { off: '关闭', ask: '每次询问', always: '始终允许' },
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:

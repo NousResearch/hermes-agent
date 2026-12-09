@@ -2842,6 +2842,7 @@
     "profiles.switchToConnection",
     "profiles.switchToProfile",
     "profiles.title",
+    "profiles.unfinishedDelete",
     "profiles.unsavedChanges",
     "promptNotices.compactedTurnUnavailable",
     "promptNotices.desktopCommands.agentsEmpty",

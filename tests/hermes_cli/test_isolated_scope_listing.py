@@ -149,6 +149,26 @@ def test_profiles_endpoint_names_unfinished_deletes_like_profile_list(client, ho
     assert client.get("/api/profiles").json()["unfinished_deletes"] == []
 
 
+def test_profiles_fallback_keeps_unfinished_deletes_out_of_the_roster(client, homes, monkeypatch):
+    """When the rich listing fails, the directory-scan fallback must not offer a tombstoned
+    profile as selectable while the same response names it as an unfinished delete."""
+    from hermes_cli import profiles
+    from hermes_constants import mark_named_profile_deleted
+
+    gone = homes["default"] / "profiles" / "gone"
+    gone.mkdir()
+    (gone / "SOUL.md").write_text("left behind\n", encoding="utf-8")
+    mark_named_profile_deleted(gone, incomplete=True)
+
+    def broken(**_kwargs):
+        raise RuntimeError("rich listing failed")
+
+    monkeypatch.setattr(profiles, "list_profiles", broken)
+    body = client.get("/api/profiles").json()
+    assert {p["name"] for p in body["profiles"]} == {"default", "worker"}
+    assert [row["name"] for row in body["unfinished_deletes"]] == ["gone"]
+
+
 def test_profiles_endpoint_survives_an_unreadable_unfinished_delete(client, homes, monkeypatch):
     """An OSError while describing an unfinished delete drops the notice, not the profile list."""
     from hermes_cli import profiles_remove

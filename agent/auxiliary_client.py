@@ -837,8 +837,8 @@ _API_KEY_PROVIDER_AUX_MODELS_FALLBACK: dict[str, str] = {
     # No "deepinfra": its aux model lives on the ProviderProfile (read first).
 }
 
-# Tasks that may opt into ``auxiliary.<task>.prefer_fast_model`` (awareness defaults it on: cheap triage).
-_FAST_MODEL_TASKS: frozenset = frozenset({"title_generation", "awareness"})
+# Tasks that may opt into ``auxiliary.<task>.prefer_fast_model``.
+_FAST_MODEL_TASKS: frozenset = frozenset({"title_generation"})
 
 
 def _task_prefers_fast_model(task: Optional[str]) -> bool:

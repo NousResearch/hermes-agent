@@ -81,24 +81,6 @@ class TestResolveAutoMainFirst:
         assert client is mock_client
         assert model == fast_model
 
-    def test_awareness_triage_runs_on_the_fast_tier_by_default(self):
-        """Out of the box, an Opus main model does not sort every watched change: awareness takes the
-        provider's fast model, and keeps the main model only when the provider has none."""
-        mock_client = MagicMock()
-
-        def resolve(_provider, model, **_kwargs):
-            return mock_client, model
-
-        main = {"provider": "nous", "model": "anthropic/claude-opus-5.5"}
-        from agent.auxiliary_client import _resolve_auto_route
-
-        with patch("agent.auxiliary_client.resolve_provider_client", side_effect=resolve), \
-                patch("agent.auxiliary_client._is_provider_unhealthy", return_value=False):
-            with patch("agent.auxiliary_client._get_aux_model_for_provider", return_value="google/gemini-3.6-flash"):
-                assert _resolve_auto_route(main_runtime=main, task="awareness")[1] == "google/gemini-3.6-flash"
-            with patch("agent.auxiliary_client._get_aux_model_for_provider", return_value=""):
-                assert _resolve_auto_route(main_runtime=main, task="awareness")[1] == "anthropic/claude-opus-5.5"
-
     def test_moa_main_resolves_aux_to_aggregator(self, monkeypatch, tmp_path):
         """MoA main user → aux runs on the aggregator slot, NOT the preset name.
 

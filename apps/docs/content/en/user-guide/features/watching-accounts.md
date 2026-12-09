@@ -125,11 +125,9 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    profile's `timezone`) and quiet hours, each item how long ago it arrived, and each event when it
    starts ("in 20 min"), so "soon" means soon. If the auxiliary model is unavailable or its
    answer is not the expected JSON, every item of the batch goes to the digest: a failure never wakes
-   the agent. By default triage and the digest run on your provider's fast, cheap tier
-   (`auxiliary.awareness.prefer_fast_model: true`), not your main chat model, and fall back to the
-   main model only when the provider has no fast tier. `hermes awareness status` names the model the
-   last triage ran on. An explicit `auxiliary.awareness.model` always wins, like any other
-   [auxiliary task](../configuration.md#auxiliary-models).
+   the agent. Like every [auxiliary task](../configuration.md#auxiliary-models), `auxiliary.awareness`
+   is `auto` (your main model) unless you pin one; `hermes awareness status` names the model the last
+   triage ran on.
    Triage spend is capped too: at most `awareness.max_triage_calls_per_tick` calls (default 2) per
    tick and `awareness.max_triage_calls_per_day` (default 48) per local day. Whatever arrives past
    either limit goes to the digest as "not sorted (triage limit)", so a flood of mail costs at most
@@ -192,10 +190,9 @@ awareness:
   quiet_hours: {start: "22:00", end: "07:00"}   # equal start and end = no quiet hours
   important_senders: []       # e.g. ["boss@example.com", "U024BE7LH"]: skip quiet hours
 auxiliary:
-  awareness:                  # the triage + digest model
+  awareness:                  # the triage + digest model (provider "auto" = your main model)
     provider: auto
-    model: ""                 # set to pin a model; it wins over prefer_fast_model
-    prefer_fast_model: true   # auto = the provider's fast tier; false = your main model
+    model: ""
 ```
 
 A missing or malformed value uses its default, so a typo never lifts the cap. These defaults only

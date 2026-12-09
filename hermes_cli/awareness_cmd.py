@@ -74,7 +74,7 @@ def _status(args) -> int:
           f"Come-back notes: ${report.comeback_cost_usd:.4f}. Total model cost: ${report.total_cost_usd:.4f}.")
     print(f"Waiting: {report.waiting}. In the next digest: {report.in_digest}.")
     if report.triage_model:
-        print(f"Sorted by {report.triage_model} (auxiliary.awareness; fast tier by default).")
+        print(f"Sorted by {report.triage_model} (auxiliary.awareness).")
     return 0
 
 

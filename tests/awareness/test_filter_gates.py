@@ -51,12 +51,16 @@ def test_turning_watching_on_wakes_on_nothing_older_than_the_catch_up_window(mon
     assert {c.item_id for c in list_changes(None, limit=50)} == {"fresh", "next"}
 
 
-def test_clear_machine_mail_is_dropped_before_triage_and_counted_as_sorted(monkeypatch):
+def test_bulk_mail_is_dropped_before_triage_and_counted_as_sorted_but_alerts_reach_triage(monkeypatch):
+    """List and bulk mail and Gmail's bulk tabs never reach a model; a no-reply sender or the Updates
+    tab alone does (a sign-in code arrives that way), and so does a reply in a thread from any tab."""
     person = "Priya Raman <priya@corp.example>"
     mail = {
         "list": _message("list", {"From": person, "List-Unsubscribe": "<mailto:u@corp.example>"}),
         "bulk": _message("bulk", {"From": person, "Precedence": "bulk"}),
         "noreply": _message("noreply", {"From": "Shop <no-reply@shop.example>"}),
+        "signin": _message("signin", {"From": "Google <no-reply@accounts.google.example>"},
+                           labels=("INBOX", "CATEGORY_UPDATES")),
         "promo": _message("promo", {"From": person}, labels=("INBOX", "CATEGORY_PROMOTIONS")),
         "forum": _message("forum", {"From": person}, labels=("INBOX", "CATEGORY_FORUMS")),
         "reply": _message("reply", {"From": person, "In-Reply-To": "<a@corp.example>"},
@@ -75,7 +79,7 @@ def test_clear_machine_mail_is_dropped_before_triage_and_counted_as_sorted(monke
     monkeypatch.setattr(pull, "connector_read", read)
     queue.commit_tick("gmail", [], "0")
     pull.run_watch_tick(WatchAccount.parse("gmail"))
-    assert {c.item_id for c in list_changes(None, limit=50)} == {"reply", "plain"}
+    assert {c.item_id for c in list_changes(None, limit=50)} == {"noreply", "signin", "reply", "plain"}
     sorted_in_code = [e for e in queue.events_since((hermes_now() - timedelta(hours=1)).isoformat())
                       if e["kind"] == queue.EVENT_SORTED_IN_CODE]
-    assert [(e["account"], e["items"]) for e in sorted_in_code] == [("gmail", 5)]
+    assert [(e["account"], e["items"]) for e in sorted_in_code] == [("gmail", 4)]

@@ -9,24 +9,23 @@ own messages.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from email.utils import parseaddr, parsedate_to_datetime
+from email.utils import parsedate_to_datetime
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Optional
 
 from awareness.watchers import path_get
 
-__all__ = ["CATCH_UP", "FILTERS", "GMAIL_DROP_LABELS", "TickContext", "automated_mail", "caught_up"]
+__all__ = ["CATCH_UP", "FILTERS", "GMAIL_BULK_TABS", "GMAIL_DROP_LABELS", "TickContext", "automated_mail", "caught_up"]
 
 GMAIL_DROP_LABELS = frozenset({"SPAM", "TRASH", "SENT", "DRAFT"})
-# Gmail's own sorting into tabs other than Primary: dropped unless the mail is a reply in a thread.
-GMAIL_CATEGORY_TABS = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"})
+# Gmail's bulk tabs: dropped unless the mail is a reply in a thread. CATEGORY_UPDATES is not among
+# them, nor is a no-reply sender: sign-in codes, fraud checks and gate changes arrive that way, so
+# they go to triage (batched: one more item in a call that runs anyway, never a call of its own).
+GMAIL_BULK_TABS = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"})
 # The first tick of a new watch reads what is already there: only this much of it is new to the user.
 CATCH_UP = timedelta(hours=2)
-_NOREPLY = re.compile(r"(^|[._+-])(no-?reply|do-?not-?reply|donotreply|mailer-daemon|notifications?)([._+-]|@)",
-                      re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -43,17 +42,14 @@ def _headers(item: Mapping[str, Any]) -> dict[str, str]:
 
 
 def automated_mail(item: Mapping[str, Any]) -> bool:
-    """Clearly machine-sent mail, dropped in code before any model sees it: a mailing-list or bulk
-    header, a no-reply sender, or one of Gmail's non-Primary tabs. A reply in a thread
-    (``In-Reply-To``/``References``) from a person is never dropped, even from a category tab."""
+    """Bulk mail, dropped in code before any model sees it: a mailing-list or bulk header
+    (``List-Unsubscribe``, ``Precedence: bulk|list|junk``) or one of Gmail's bulk tabs. A reply in a
+    thread (``In-Reply-To``/``References``) is never dropped for its tab."""
     headers = _headers(item)
-    sender = parseaddr(headers.get("from") or str(item.get("from") or item.get("sender") or ""))[1]
     if "list-unsubscribe" in headers or headers.get("precedence", "").strip().lower() in {"bulk", "list", "junk"}:
         return True
-    if sender and _NOREPLY.search(sender.split("@", 1)[0] + "@"):
-        return True
     labels = item.get("labelIds")
-    tabbed = isinstance(labels, list) and bool(GMAIL_CATEGORY_TABS.intersection(str(label) for label in labels))
+    tabbed = isinstance(labels, list) and bool(GMAIL_BULK_TABS.intersection(str(label) for label in labels))
     return tabbed and not ("in-reply-to" in headers or "references" in headers)
 
 

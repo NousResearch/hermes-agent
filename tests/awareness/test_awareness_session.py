@@ -80,6 +80,41 @@ def test_each_digest_or_notice_is_its_own_turn_never_part_of_the_last_reply(stor
     assert rows[1].as_openai_message()["content"] == "Your awareness digest."
 
 
+def test_a_note_and_its_opener_are_written_together_or_not_at_all(store, monkeypatch):
+    """Two writers (a tick, the digest) must not interleave opener/opener/note/note, and a failed
+    write must not leave an opener without its note."""
+    from awareness.session import append_note
+
+    calls: list[int] = []
+    real = store.messages.append_batch
+
+    def batch(session_id, messages, **kw):
+        calls.append(len(messages))
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(store.messages, "append_batch", batch)
+    with pytest.raises(RuntimeError):
+        append_note(store, AWARENESS_SESSION_ID, "Your awareness digest.")
+    assert calls == [2] and not list(store.messages.read_conversation(AWARENESS_SESSION_ID))
+    monkeypatch.setattr(store.messages, "append_batch", real)
+    append_note(store, AWARENESS_SESSION_ID, "Your awareness digest.")
+    assert [m.role for m in store.messages.read_conversation(AWARENESS_SESSION_ID)] == ["user", "assistant"]
+
+
+def test_the_read_recipe_names_a_named_account(store):
+    """A named watch is queued under its connection id (gmail@conn_1); the recipe the wake follows to
+    read a message names the account as the user did, so connector_read accepts it as given."""
+    from awareness.consent import WatchAccount, set_watching
+
+    account = WatchAccount.parse("gmail/work").with_connection("conn_1", "work")
+    set_watching(account, True)
+    item = QueuedChange(account=account.key, app="gmail", item_id="m7", kind="email", summary={"subject": "Hi"},
+                        received_at="2026-12-07T10:00:00+08:00", source=ChangeSource.pull, state=ChangeState.wake)
+    recipe = wake._read_with(item)["read_with"]
+    assert (account.key, recipe["app"], recipe["account"], recipe["arguments"]["message_id"]) == (
+        "gmail@conn_1", "gmail", "work", "m7")
+
+
 @pytest.mark.parametrize("label", ["awareness", "desktop"])
 def test_the_awareness_session_is_in_no_chat_list_even_when_it_speaks_elsewhere(store, label):
     """A profile that hears its wakes in a Bot Chat or a home channel never files the session to the

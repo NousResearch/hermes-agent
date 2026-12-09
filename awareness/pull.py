@@ -396,7 +396,10 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor)
     # The first tick of a new watch is a baseline: its cursor is the watermark at the newest existing
     # item, and of what already exists only the last CATCH_UP is new; older mail never wakes anyone.
-    catch_up_since = started - CATCH_UP if cursor is None and backlog is None else None
+    # The cutoff rides in the saved backlog, so a first scan longer than one tick keeps it to the end.
+    if cursor is None and backlog is None:
+        values["catch_up"] = (started - CATCH_UP).isoformat()
+    catch_up_since = datetime.fromisoformat(str(values["catch_up"])) if cursor is None and values.get("catch_up") else None
     changes: dict[str, Change] = {}
     automated = 0
     for item in items:

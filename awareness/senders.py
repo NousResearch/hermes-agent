@@ -2,7 +2,9 @@
 and the wake all use.
 
 A sender the provider vouches for (``QueuedChange.sender_ids``: a mail address with the receiving
-server's DMARC pass, a Slack user id) is shown by name only, never by address. A mail sender the
+server's DMARC pass, a Slack user id) is shown by name only, never by address, unless that name is
+one of the people who matter and the address is not theirs (a pass vouches for a domain, never a
+display name): then it is shown by address with the same warning as a spoof. A mail sender the
 watcher checked and the check failed is shown by its raw address marked "unverified sender", never
 under a name: a display name is the sender's own claim. When such a sender claims one of the
 people who matter (their exact address, their name, or their organisation's mail domain), the line
@@ -46,6 +48,19 @@ class ShownSender:
         return f"{self.text}; {self.warning}" if self.warning else self.text
 
 
+def _named_as_another(display: str, address: str, known: Iterable[Person]) -> str:
+    """The person whose name ``display`` takes while ``address`` is not theirs, or "". A DMARC pass
+    vouches for the address's domain, never the display name: ``Dana Lee <mallory@evil.example>``."""
+    name = clean_name(display).casefold()
+    if not name:
+        return ""
+    for person in known:
+        pid = person.person_id.lower()
+        if "@" in pid and pid != address and clean_name(person.name).casefold() == name:
+            return person.label
+    return ""
+
+
 def _claimed(display: str, address: str, known: Iterable[Person]) -> str:
     name = clean_name(display).casefold()
     domain = address.rsplit("@", 1)[-1] if "@" in address else ""
@@ -67,15 +82,18 @@ def show_sender(item: QueuedChange, known: Optional[Iterable[Person]] = None) ->
     if item.app == "slack" or "@" not in address:
         who = clean_name(display or item.sender)  # a calendar organizer is an address: its name part
         return ShownSender(text=who.split("@", 1)[0] if "@" in who else who, verified=bool(item.sender_ids))
-    if item.sender_ids or "dmarc_pass" not in item.summary:
-        # Vouched for, or never checked (a calendar organizer, a listing read without its headers):
-        # a name, never the address. A checked sender that failed has an empty dmarc_pass
-        # (``awareness.pull.summarize``).
-        return ShownSender(text=clean_name(display) or clean_name(address.split("@", 1)[0]),
-                           verified=bool(item.sender_ids))
     if known is None:
         from awareness.people import people
 
-        known = people()
+        known = list(people())
+    if item.sender_ids or "dmarc_pass" not in item.summary:
+        # Vouched for, or never checked (a calendar organizer, a listing read without its headers):
+        # a name, never the address, unless the name is a known person's and the address is not
+        # theirs. A checked sender that failed has an empty dmarc_pass (``awareness.pull.summarize``).
+        posing_as = _named_as_another(display, address, known)
+        if posing_as:
+            return ShownSender(text=address, verified=bool(item.sender_ids), pretends_to_be=posing_as)
+        return ShownSender(text=clean_name(display) or clean_name(address.split("@", 1)[0]),
+                           verified=bool(item.sender_ids))
     return ShownSender(text=f"{address} (unverified sender)", verified=False,
                        pretends_to_be=_claimed(display, address, known))

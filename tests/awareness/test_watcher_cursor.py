@@ -165,14 +165,20 @@ def test_a_slack_backlog_survives_more_than_a_page_of_deletions_between_ticks(mo
     assert float(read_cursor("slack")) == ts(200)
 
 
-def test_a_new_slack_watch_with_a_backlog_resumes_it_before_any_cursor_exists(monkeypatch):
+def test_a_new_slack_watch_with_a_backlog_resumes_it_and_keeps_its_baseline(monkeypatch):
     """A first tick that runs out of pages saves its position with the cursor still unset; the next
-    tick continues from that position instead of rereading the newest pages forever."""
-    read, _state, ts = _dated_slack_feed(70)
+    ticks continue from that position (never rereading the newest pages forever) and keep the first
+    tick's catch-up cutoff, so the older pages of a new watch are never queued as new."""
+    from datetime import UTC, datetime, timedelta
+
+    read, state, ts = _dated_slack_feed(70)
     monkeypatch.setattr(pull, "connector_read", read)
     monkeypatch.setattr(pull, "_MAX_PAGES", 2)
     account = WatchAccount.parse("slack")
-    for _ in range(8):
-        pull.run_watch_tick(account)
+    turned_on = datetime.fromtimestamp(ts(70), UTC) + timedelta(minutes=1)
+    for tick in range(8):
+        pull.run_watch_tick(account, now=turned_on + timedelta(minutes=5 * tick))
     seen = {round((float(c.item_id.split(":")[1]) - ts(0)) / ts.step) for c in list_changes(None, limit=1000)}
-    assert seen == set(range(1, 71))
+    assert seen == {70}  # the last 2 hours of what existed; 69 pages of history are not news
+    assert any("before:" in q for q in state["queries"])  # the backlog was walked, not reread
+    assert float(read_cursor("slack")) == ts(70)  # and it ended at its newest message

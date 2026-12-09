@@ -86,12 +86,12 @@ Gmail).
 
 Before anything is queued a free rule per app drops what is never news:
 
-- **Gmail:** messages labelled `SPAM`, `TRASH`, `SENT` or `DRAFT`, and clear machine mail: a
-  `List-Unsubscribe` header, `Precedence: bulk` (or `list`, `junk`), a no-reply sender (`noreply@`,
-  `no-reply@`, `notifications@`, ...), or one of Gmail's other tabs (`CATEGORY_PROMOTIONS`,
-  `CATEGORY_UPDATES`, `CATEGORY_SOCIAL`, `CATEGORY_FORUMS`). A personal reply in a thread
-  (`In-Reply-To` or `References`, no list header, not a no-reply sender) is kept even from a tab.
-  Machine mail dropped this way never reaches triage and counts among the items sorted.
+- **Gmail:** messages labelled `SPAM`, `TRASH`, `SENT` or `DRAFT`, and bulk mail: a
+  `List-Unsubscribe` header, `Precedence: bulk` (or `list`, `junk`), or one of Gmail's bulk tabs
+  (`CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`, `CATEGORY_FORUMS`). A reply in a thread (`In-Reply-To`
+  or `References`) is kept even from a tab. Bulk mail dropped this way never reaches triage and counts
+  among the items sorted. A no-reply sender or the Updates tab alone is not dropped: sign-in codes,
+  fraud checks and gate changes arrive that way, so triage sorts them (in the batch it runs anyway).
 - **Google Calendar:** events outside the next 14 days, and events you organize or created yourself.
 - **Slack:** anything that is not a direct message or a mention of you.
 

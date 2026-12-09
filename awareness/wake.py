@@ -68,13 +68,15 @@ _MACHINE_FIELDS = frozenset({"dmarc_pass", "thread", "labels", "user_id"})
 def _read_with(item: QueuedChange) -> dict[str, Any]:
     """The connector_read call that fetches ``item`` in full (its watcher's detail read, body
     included), so "what did it say exactly?" reads the message rather than quoting the snippet."""
-    from awareness.consent import WatchAccount
+    from awareness.consent import WatchAccount, watched_accounts
     from awareness.watchers import DEFINITIONS
 
     definition = DEFINITIONS.get(item.app)
     if definition is None or definition.detail is None:
         return {}
-    account = WatchAccount.parse(item.account)
+    # The watched record, not the queue key: a named account is keyed by its connection id
+    # (gmail@conn_1) and only the record carries the name connector_read wants.
+    account = next((a for a in watched_accounts() if a.key == item.account), None) or WatchAccount.parse(item.account)
     arguments = {k: item.item_id if v == "{id}" else v for k, v in definition.detail.args.items()}
     if "format" in arguments:
         arguments["format"] = "full"  # the watcher reads headers only; the user asked for the words

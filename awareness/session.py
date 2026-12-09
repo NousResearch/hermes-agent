@@ -113,9 +113,10 @@ def append_note(store: Any, session_id: str, text: str) -> None:
     its own turn, so the next wake sees it was said."""
     from persistence.conversation.messages import NewMessage
 
-    store.messages.append(session_id, NewMessage.from_live(
-        {"role": "user", "content": NOTE_TURN_PROMPT, "display_kind": "hidden"}))
-    store.messages.append(session_id, NewMessage.from_live({"role": "assistant", "content": text}))
+    # One transaction: a tick's and the digest's notes never interleave, and no opener is left alone.
+    store.messages.append_batch(session_id, [
+        NewMessage.from_live({"role": "user", "content": NOTE_TURN_PROMPT, "display_kind": "hidden"}),
+        NewMessage.from_live({"role": "assistant", "content": text})])
 
 
 def file_to_inbox(store: Any, session_id: str, text: str) -> None:

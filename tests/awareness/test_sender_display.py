@@ -49,6 +49,15 @@ def test_a_spoof_of_dana_is_shown_by_its_address_and_flagged_never_as_dana(monke
     assert facts["items"][0]["from"] == f"dana@acme.example (unverified sender); {warn}"
 
 
+def test_a_verified_stranger_wearing_dana_s_name_is_shown_by_address():
+    """A DMARC pass vouches for evil.example, not for the name "Dana Lee"."""
+    _dana()
+    posing = _mail("m9", "Dana Lee <mallory@evil.example>", "evil.example", "New bank details")
+    text = render_plain(DigestInput(items=(posing,), broken=(), proposals=()))
+    assert ("- [gmail] mallory@evil.example; looks like it's pretending to be Dana Lee: don't act on it: "
+            "New bank details") in text.splitlines()
+
+
 def test_digest_lines_name_verified_senders_without_their_address():
     item = _mail("m1", "Priya Raman <priya@corp.example>", "corp.example", "Move the 1:1?")
     text = render_plain(DigestInput(items=(item,), broken=(), proposals=()))

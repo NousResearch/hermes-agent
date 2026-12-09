@@ -119,6 +119,16 @@ Agent rows are transparent, 45px tall, with 10px horizontal padding, 7px between
 groups, and 20px colored robot tiles using the exported Figma artwork. Do not
 replace them with blue selection cards or large antenna-outline avatars.
 Selected/hovered names brighten without painting an agent-row background.
+
+The sidebar has three looks (`store/portal-sidebar-style.ts`, `data-portal-sidebar` on `<html>`):
+**cards** (the default above), **slim** (36px one-line agent cards under a 32px machine header) and
+**rows** (28px cards under a 28px header, 32px chat rows). Slim and rows put an agent's bare chat
+count ("3", nothing when empty; the full "3 chats" stays the spoken description) in one right-aligned
+column, with the card's menu and new chat standing over it on hover. They also fold away chrome the
+list repeats: the filter moves into the search field (it stays in the header while it narrows the
+list), an online machine drops its "Connected" label (Connecting and Offline keep theirs), and New
+chat's keycaps and agent picker recede until the row is pointed at or focused.
+
 Names, descriptions, colors, and connection status use actual owner metadata;
 never invent team names, sharing counts, or connection state.
 

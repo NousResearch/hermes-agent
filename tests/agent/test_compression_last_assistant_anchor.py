@@ -449,3 +449,23 @@ def test_no_follower_reply_restored_after_current_prompt_not_older_twin():
 
     assert _ensure_compressed_keeps_last_assistant_reply(original, compressed) is not None
     assert [m["content"] for m in compressed] == ["Old", "Done.", "Current", "Checking", "ok", "Done."]
+
+
+def test_no_follower_reply_restored_after_plugin_summary_not_older_twin():
+    """Idle compaction: a non-canonical plugin summary ending the transcript is a boundary too, so
+    the latest reply's round is not spliced in front of an older identical 'Done.'."""
+    lead = {
+        "role": "assistant", "content": "Checking",
+        "tool_calls": [{"id": "c", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+    }
+    original = [
+        {"role": "user", "content": "Old"}, {"role": "assistant", "content": "Done."},
+        {"role": "user", "content": "x" * 2000}, {"role": "assistant", "content": "omitted"},
+        {"role": "user", "content": "Current"}, lead,
+        {"role": "tool", "content": "ok", "tool_call_id": "c"}, {"role": "assistant", "content": "Done."},
+    ]
+    compressed = [{"role": "user", "content": "Old"}, {"role": "assistant", "content": "Done."},
+                  {"role": "user", "content": SUMMARY}]
+
+    assert _ensure_compressed_keeps_last_assistant_reply(original, compressed) is not None
+    assert [m["content"] for m in compressed] == ["Old", "Done.", SUMMARY, "Checking", "ok", "Done."]

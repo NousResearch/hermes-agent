@@ -4199,21 +4199,37 @@ Write only the summary body. Do not include any preamble or prefix."""
                 return i
         return last_any
 
-    def _ensure_last_assistant_message_in_tail(self, messages: list[dict[str, Any]], cut_idx: int, head_end: int) -> int:
-        """Keep the latest assistant reply (all visible text rows of the trailing reply turn) in the tail."""
-        from agent.conversation_compression_reply_anchor import _reply_turn_start_index
+    def _ensure_last_assistant_message_in_tail(
+        self, messages: list[dict[str, Any]], cut_idx: int, head_end: int, *, allow_split_turn: bool = False, soft_ceiling: int = 0,
+    ) -> int:
+        """Keep the latest assistant reply (its visible text rows of the trailing reply turn) in the tail.
+
+        Bounded like the user anchor (#80449): in a long agentic turn whose assistant rows only carry tool_calls,
+        anchoring the previous turn's closer retains the whole oversized active turn and the session wedges in
+        no_progress (#131412). Under ``allow_split_turn`` a start whose span holds tool-call bodies over
+        ``soft_ceiling`` (priced like the walk, #84371) falls back to the next later visible row of the reply.
+        """
+        from agent.conversation_compression_reply_anchor import _reply_turn_start_candidates
         last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
         if last_asst_idx < 0:
             return cut_idx
-        anchor_idx = _reply_turn_start_index(
+        for anchor_idx in _reply_turn_start_candidates(
             messages, last_asst_idx, self._is_context_summary_message, lower_bound=head_end, is_real_user=self._is_real_user_turn,
-        )
-        if anchor_idx >= cut_idx:
-            return cut_idx
-        new_cut = self._align_boundary_backward(messages, anchor_idx)
+        ):
+            if anchor_idx >= cut_idx:
+                return cut_idx
+            new_cut = max(self._align_boundary_backward(messages, anchor_idx), head_end + 1)
+            if not (
+                new_cut < cut_idx and allow_split_turn
+                and any(messages[i].get("tool_calls") for i in range(new_cut, cut_idx))
+                and sum(map(self._tail_row_pricer(messages), range(new_cut, cut_idx))) > soft_ceiling
+            ):
+                if not self.quiet_mode:
+                    logger.debug("Anchoring tail cut to assistant reply %d (was %d, aligned %d)", anchor_idx, cut_idx, new_cut)
+                return new_cut
         if not self.quiet_mode:
-            logger.debug("Anchoring tail cut to assistant reply %d (was %d, aligned %d)", anchor_idx, cut_idx, new_cut)
-        return max(new_cut, head_end + 1)
+            logger.debug("Assistant reply anchor would retain an over-ceiling region; keeping cut %d (#131412)", cut_idx)
+        return cut_idx
 
     def _ensure_last_user_message_in_tail(self, messages: list[dict[str, Any]], cut_idx: int, head_end: int) -> int:
         """Guarantee the most recent user message is in the protected tail.
@@ -4588,28 +4604,9 @@ Write only the summary body. Do not include any preamble or prefix."""
         # An older visible assistant reply can precede the active user turn; under the split above,
         # pulling back to it would undo the bounded exception.
         if not split_oversized_turn:
-            asst_anchored_cut = self._ensure_last_assistant_message_in_tail(messages, cut_idx, head_end)
-            # The assistant anchor needs the same bound the user anchor got in #80449. In a long
-            # agentic turn whose assistant rows only carry tool_calls (no text reply yet), the
-            # newest text-bearing assistant is the PREVIOUS turn's closer: anchoring to it retains
-            # the whole oversized active turn, the middle collapses to nothing, and the session
-            # wedges in no_progress (#131412). When the anchored region holds tool-call bodies and is
-            # over the soft ceiling, keep the walk's tool-group-aligned cut instead.
-            if (
-                asst_anchored_cut < cut_idx
-                and allow_split_turn
-                and any(messages[i].get("tool_calls") for i in range(asst_anchored_cut, cut_idx))
-                # Priced like the walk (#84371): stale thinking the wire never carries must not trip it.
-                and sum(map(self._tail_row_pricer(messages), range(asst_anchored_cut, cut_idx))) > soft_ceiling
-            ):
-                if not self.quiet_mode:
-                    logger.debug(
-                        "Assistant reply anchor would retain an over-ceiling region; keeping "
-                        "tool-group-aligned cut at index %d instead of anchoring to %d (#131412)",
-                        cut_idx, asst_anchored_cut,
-                    )
-            else:
-                cut_idx = asst_anchored_cut
+            cut_idx = self._ensure_last_assistant_message_in_tail(
+                messages, cut_idx, head_end, allow_split_turn=allow_split_turn, soft_ceiling=soft_ceiling,
+            )
 
         # Optional multi-user anchor; n<=1 is gated here (not delegated): re-running the single-user anchor after
         # the assistant anchor could re-trigger its forward turn-pair push. Runs even under the split: the

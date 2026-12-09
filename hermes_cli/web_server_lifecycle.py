@@ -259,6 +259,32 @@ def _maybe_open_browser(host: str, actual_port: int, open_browser: bool, initial
     threading.Thread(target=_open, daemon=True).start()
 
 
+def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool, initial_profile: str) -> None:
+    """Hand the operator this start's one-use launch link (``web_routers.webapp.launch_url``): the
+    dashboard's pages never carry the session token. Printed always; opened in the browser too when
+    asked. A launch ticket only this OS user's connection can spend may cross a browser launcher's
+    argv; elsewhere (macOS, the BSDs, WSL) the link reaches the browser through a user-only page."""
+    from urllib.parse import quote
+
+    from agent.memory_provider import spawn_context_thread
+    from gateway.webapp_listener import _one_use_links_work
+    from hermes_cli.url_utils import format_url_host
+    from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
+    from hermes_cli.webapp_launcher import _open, _open_privately
+    from hermes_constants import get_hermes_home
+
+    origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
+    query = f"?profile={quote(initial_profile)}" if initial_profile else ""
+    checked = _one_use_links_work()
+    print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
+          "run `hermes dashboard` again for a new one):", flush=True)
+    print(f"  {launch_url(state, origin, query, checked=checked)}", flush=True)
+    if open_browser:
+        url = launch_url(state, origin, query, checked=checked)
+        spawn_context_thread(lambda: _open(url) if checked else _open_privately(get_hermes_home(), url),
+                             name="dashboard-launch-open").start()
+
+
 def _is_serve_orphaned(
     desktop_pid: int,
     expected_start_marker: Optional[str] = None,

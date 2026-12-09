@@ -453,4 +453,4 @@ curl -X POST -H "Content-Type: application/json" -H "X-Hermes-Session-Token: $TO
   http://localhost:PORT/api/model/set
 ```
 
-The session token is injected into the dashboard HTML at startup and rotates on every server restart. Grab it from the browser devtools (`window.__HERMES_SESSION_TOKEN__`) if you're scripting against a running dashboard.
+The session token rotates on every server restart unless you provision it: start the dashboard with `HERMES_DASHBOARD_SESSION_TOKEN=<token>` (or `file:<path>`) to script against it with a known token. No dashboard page carries it.

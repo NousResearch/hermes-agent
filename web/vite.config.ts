@@ -18,6 +18,7 @@ function compilerPreset() {
 }
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const configDir: string = fileURLToPath(new URL(".", import.meta.url));
@@ -25,17 +26,24 @@ const configDir: string = fileURLToPath(new URL(".", import.meta.url));
 const BACKEND = process.env.HERMES_DASHBOARD_URL ?? "http://127.0.0.1:9119";
 
 /**
- * In production the Python `hermes dashboard` server injects a one-shot
- * session token into `index.html` (see `hermes_cli/web_server.py`). The
- * Vite dev server serves its own `index.html`, so unless we forward that
- * token, every protected `/api/*` call 401s.
- *
- * This plugin fetches the running dashboard's `index.html` on each dev page
- * load and forwards its runtime bootstrap values into the dev HTML. No-op in
- * production builds.
+ * The Vite dev server serves its own `index.html`, so the SPA needs the running
+ * backend's session token from somewhere else: no backend page carries it. Start
+ * the backend with `HERMES_DASHBOARD_SESSION_TOKEN=<token>` (or `file:<path>`)
+ * and give the dev server the same variable; this plugin injects it. The other
+ * bootstrap values (no credential among them) still come from the backend's
+ * `index.html`. No-op in production builds.
  */
+function devSessionToken(): string {
+  const value = process.env.HERMES_DASHBOARD_SESSION_TOKEN ?? "";
+  if (!value.startsWith("file:")) return value;
+  try {
+    return readFileSync(value.slice("file:".length), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 function hermesDevToken(): Plugin {
-  const TOKEN_RE = /window\.__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"/;
   const EMBEDDED_RE =
     /window\.__HERMES_DASHBOARD_EMBEDDED_CHAT__\s*=\s*(true|false)/;
   const INITIAL_PROFILE_RE =
@@ -45,17 +53,17 @@ function hermesDevToken(): Plugin {
     name: "hermes:dev-session-token",
     apply: "serve",
     async transformIndexHtml() {
+      const token = devSessionToken();
+      if (!token) {
+        console.warn(
+          `[hermes] HERMES_DASHBOARD_SESSION_TOKEN is not set — start the backend ` +
+            `and this dev server with the same value. /api calls will 401.`,
+        );
+        return;
+      }
       try {
         const res = await fetch(BACKEND, { headers: { accept: "text/html" } });
         const html = await res.text();
-        const match = html.match(TOKEN_RE);
-        if (!match) {
-          console.warn(
-            `[hermes] Could not find session token in ${BACKEND} — ` +
-              `is \`hermes dashboard\` running? /api calls will 401.`,
-          );
-          return;
-        }
         const embeddedMatch = html.match(EMBEDDED_RE);
         const embeddedJs = embeddedMatch ? embeddedMatch[1] : "true";
         const initialProfileMatch = html.match(INITIAL_PROFILE_RE);
@@ -65,7 +73,7 @@ function hermesDevToken(): Plugin {
             tag: "script",
             injectTo: "head",
             children:
-              `window.__HERMES_SESSION_TOKEN__="${match[1]}";` +
+              `window.__HERMES_SESSION_TOKEN__=${JSON.stringify(token).replace(/</g, "\\u003c")};` +
               `window.__HERMES_DASHBOARD_EMBEDDED_CHAT__=${embeddedJs};` +
               `window.__HERMES_INITIAL_PROFILE__=${initialProfileJs};`,
           },

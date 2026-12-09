@@ -16,13 +16,12 @@
  *   - clean up a stale dashboard only when it is provably ours.
  *
  * No `import 'electron'` so it's unit-testable with `node --test`. main.ts wires
- * the real SshConnection, fetch, adoptServedDashboardToken, and waitForHermes in.
+ * the real SshConnection, fetch, the token adoption step, and waitForHermes in.
  *
- * The minted HERMES_DASHBOARD_SESSION_TOKEN is the SPAWN credential. After
- * readiness the caller runs served-token adoption against the tunneled baseUrl
- * and the SERVED token's fingerprint is what lands in the lockfile — so the
- * reuse probe checks the credential that actually authenticates /api/ws, not
- * the minted one (which the dashboard may regen).
+ * The minted session token (handed over in a 0600 token file) is the SPAWN
+ * credential, and it is the one the backend uses: no backend page publishes its
+ * token, so main.ts adopts the spawn token itself and its fingerprint is what
+ * lands in the lockfile.
  */
 
 import crypto from 'node:crypto'

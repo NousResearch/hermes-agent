@@ -69,6 +69,7 @@ _log = logging.getLogger(__name__)
 
 from hermes_cli.web_server_lifecycle import (
     _dashboard_forwarded_allow_ips,
+    _announce_launch_link,
     _eager_reconcile_own_session_db,
     _maybe_open_browser,
     _port_bind_conflict,
@@ -834,7 +835,7 @@ from hermes_cli.web_routers import (
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
 import hermes_cli.web_routers.uploads as _upload_routes
 from fastapi import Depends as _Depends
-from hermes_cli.web_server_surface import route_on as _route_on
+from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
 app.include_router(_files_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
@@ -1376,7 +1377,10 @@ def _on_server_started(
         print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
     from hermes_cli.subcommands.dashboard import print_deprecation_notice  # after the sentinel: it stays line 1
     print_deprecation_notice(headless=headless, isolated=isolated)
-    _maybe_open_browser(host, actual_port, open_browser, initial_profile)
+    if not headless and private_launch(app.state):
+        _announce_launch_link(app.state, host, actual_port, open_browser, initial_profile)
+    else:
+        _maybe_open_browser(host, actual_port, open_browser, initial_profile)
 
     if start_mcp_discovery_after_bind:
         # Desktop `serve`: the ~350ms `mcp` SDK import holds the GIL while the
@@ -1545,11 +1549,6 @@ def _start_server_runtime(
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
-    # A headless backend whose spawner handed it the token (Desktop's SSH token file, a
-    # HERMES_DASHBOARD_SESSION_TOKEN pin or token file) serves a client that already holds it, so
-    # GET / does not publish it to every local account or sandbox that can reach the port.
-    if headless and (ssh_session_token or os.environ.get("HERMES_DASHBOARD_SESSION_TOKEN")):
-        app.state.withhold_session_token = True
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())

@@ -8,11 +8,10 @@
 // Nothing new has to be published for this. The backend already writes a
 // machine-root `spawn-ledger.json` entry AFTER its socket binds
 // (`hermes_cli/process_identity.py::register_self`, called from
-// `web_server.py` with `detail={host, port, profile}`), and an ungated
-// loopback backend serves its session token at `GET /`
-// (`window.__HERMES_SESSION_TOKEN__`, `web_server_dashboard.py`). The ledger is
-// DISCOVERY ONLY — a record is never trusted as proof of a usable backend; the
-// HTTP probe and the token handshake are the boundary that validates it.
+// `web_server.py` with `detail={host, port, profile}`). No backend serves its
+// session token at `GET /`: an attaching client must already hold a credential.
+// The ledger is DISCOVERY ONLY — a record is never trusted as proof of a usable
+// backend; the HTTP probe and the token handshake are the boundary that validates it.
 //
 // These helpers are pure / dependency-injected so the decision is testable
 // without Electron.

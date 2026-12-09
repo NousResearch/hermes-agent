@@ -276,7 +276,7 @@ _GLOBAL_ENV_PREFIXES = (
 )
 
 
-def _is_global_env(name: str) -> bool:
+def is_global_env(name: str) -> bool:
     """True for genuinely process-global (non-profile-secret) env vars."""
     from hermes_constants import is_launch_only_env_key  # case-folded: Windows env names (#135200)
     return name in _GLOBAL_ENV_EXACT or name.startswith(_GLOBAL_ENV_PREFIXES) or is_launch_only_env_key(name)
@@ -297,7 +297,7 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
     must stay a ``.env`` overlay, not a blindfold (otherwise cron 401s). With no
     scope: multiplex INACTIVE reads ``os.environ``; ACTIVE raises (fail closed).
     """
-    if _is_global_env(name):
+    if is_global_env(name):
         return _environ_or(name, default)
     bound = _bound_secrets()
     if bound is not None:
@@ -366,11 +366,24 @@ def _parse_env_value(raw_value: str) -> str:
 # fails the open and is never cached (a transient EACCES must not become "this profile has no
 # secrets"). ``invalidate_env_file_cache()`` is the explicit knob; ``hermes_cli.config.
 # invalidate_env_cache()`` calls it for Hermes's own .env writers.
+# Delegate tokenization & decoding to ``hermes_cli.dotenv_parser`` while keeping ``secret_scope``'s
+# byte-keyed cache and ``_parse_env_text`` hook intact (tested by ``test_secret_scope_env_cache.py``
+# and ``test_sync_back_gc_stall.py``).
+from hermes_cli import dotenv_parser as _dotenv_parser
+
 _ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
 _ENV_FILE_CACHE_LOCK = threading.Lock()
 _ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
 # Bumped by every invalidation: a scope prepared before a Hermes ``.env`` write is stale after it.
 _ENV_FILE_GENERATION = 0
+
+
+def global_env_snapshot(home: Optional[Path] = None) -> dict[str, str]:
+    """Process-global environment variables safe for a routed/satellite profile's ``${VAR}`` lookup."""
+    snap = {k: v for k, v in os.environ.items() if is_global_env(k)}
+    if home is not None:
+        snap["HERMES_HOME"] = str(home)
+    return snap
 
 
 def env_file_generation() -> int:
@@ -392,25 +405,19 @@ def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
 def _decode_env_bytes(raw: bytes) -> str:
     """BOM stripped; invalid UTF-8 falls back to latin-1 exactly as
     ``env_loader._load_dotenv_with_fallback`` installs it into ``os.environ``."""
-    raw = raw.removeprefix(codecs.BOM_UTF8)
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("latin-1")
+    return _dotenv_parser.decode_dotenv_bytes(raw)
 
 
 def _parse_env_text(text: str) -> dict[str, str]:
     """Tokenize already-read ``.env`` text with the loader's own tokenizer. See :func:`load_env_file`."""
-    from hermes_cli.env_loader import parse_dotenv_text
-
-    return {name: value for name, value in parse_dotenv_text(text) if value is not None}
+    return {name: value for name, value in _dotenv_parser.parse_dotenv_text(text) if value is not None}
 
 
 def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[str, str]:
     """THE ``.env`` tokenizer: every reader (profile scope, ``hermes_cli.config.load_env``, the dashboard
     scrub, skill secret capture, managed .env, setup prompts) parses through here so no two boundaries
     disagree on which keys/values a file defines. Dict only — never touches ``os.environ``. The text is
-    tokenized by ``env_loader.parse_dotenv_text``, the parser ``load_hermes_dotenv`` publishes through:
+    tokenized by ``dotenv_parser.parse_dotenv_text``, the parser ``load_hermes_dotenv`` publishes through:
     ``export`` prefix, ``#`` comments and quoted or multi-line values read the same in both. ``${VAR}``
     templates stay literal here; ``build_profile_secret_scope`` resolves them. A BOM is stripped so it
     doesn't prefix the first key. Invalid UTF-8 decodes as latin-1, exactly like
@@ -434,8 +441,6 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
         with open(env_path, "rb") as handle:
             raw = handle.read()
     except OSError:
-        # Gone or unreadable: drop any entry so a stale map cannot outlive the file. A read is no
-        # write, so the invalidation generation stays (a home without .env would bump it per read).
         with _ENV_FILE_CACHE_LOCK:
             _ENV_FILE_CACHE.pop(key, None)
         return {}
@@ -462,16 +467,16 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
 
     *process_home* says whether *hermes_home* is this process's own profile, for a caller that decided
     it by another rule (the plugin host's launcher, by the key remembered for the process's own path);
-    by default it is ``_is_process_home``, where that path leads now. *template_env* is what the process's
+    by default it is ``is_process_home``, where that path leads now. *template_env* is what the process's
     own profile's ``.env`` templates resolve against in place of the live process env, its dotenv output
     already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
     as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
     secrets = load_env_file(Path(hermes_home) / ".env")
     # Launch-only keys are never profile secrets (#135200): get_secret consults
-    # _is_global_env first, but direct scope.get readers (e.g. platform_gate_env
+    # is_global_env first, but direct scope.get readers (e.g. platform_gate_env
     # under multiplexing) do not — a planted .env entry would otherwise survive
     # into the mapping as a readable value. The external/managed paths below
-    # already drop them via _is_global_env; this is the one entry that doesn't.
+    # already drop them via is_global_env; this is the one entry that doesn't.
     from hermes_constants import is_launch_only_env_key
     secrets = {k: v for k, v in secrets.items() if not is_launch_only_env_key(k)}
     dotenv = dict(secrets)
@@ -480,7 +485,7 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
         external_secrets = get_secret_source_values(Path(hermes_home))
     except Exception:
         external_secrets = {}
-    secrets.update((k, v) for k, v in external_secrets.items() if not _is_global_env(k))
+    secrets.update((k, v) for k, v in external_secrets.items() if not is_global_env(k))
     # The DEFAULT profile's config.yaml allow_all_users grant lives only in os.environ (bridged by
     # gateway.config_loader); scoped gate readers under multiplex never fall to os.environ, so seed it
     # into that profile's own mapping. A secondary never inherits it (#80099 class).
@@ -497,7 +502,7 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
     # once, not restored by each consumer.
     from hermes_cli.managed_scope import load_managed_env  # fail-open: {} when no managed scope
 
-    managed = {k: v for k, v in load_managed_env().items() if not _is_global_env(k)}
+    managed = {k: v for k, v in load_managed_env().items() if not is_global_env(k)}
     secrets.update(managed)
     _expand_dotenv_templates(secrets, hermes_home, {**dotenv, **managed}, process_home=process_home,
                              template_env=template_env)
@@ -507,7 +512,7 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
 def _owns(hermes_home: Path, process_home: Optional[bool]) -> bool:
     """*process_home* when a caller decided it, else whether *hermes_home* is where the process's own path leads
     now. Asked only where an answer is needed: it resolves both paths."""
-    return _is_process_home(hermes_home) if process_home is None else process_home
+    return is_process_home(hermes_home) if process_home is None else process_home
 
 
 def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *,
@@ -528,16 +533,16 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
     if owned:
         lookup = template_env  # None: the live env, peeled as it is read
     else:
-        lookup = {k: v for k, v in os.environ.items() if _is_global_env(k)}
+        lookup = global_env_snapshot(Path(hermes_home))
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
     # it still differs, as on main).
-    pinned = _is_global_env if owned and template_env is not None else None
+    pinned = is_global_env if owned and template_env is not None else None
     resolved = resolve_home_dotenv(Path(hermes_home), lookup_env=lookup, live_names=pinned)
     secrets.update((k, resolved[k]) for k in templated if k in resolved)
 
 
-def _is_process_home(hermes_home: Path) -> bool:
+def is_process_home(hermes_home: Path) -> bool:
     """Is *hermes_home* the profile this process serves as its own? Same launch-home identity as
     ``serves_routed_profile()``: a host that mirrors a served profile into ``HERMES_HOME`` would
     otherwise seed the launch profile's bridged allow-all grant into that profile's scope.
@@ -550,6 +555,10 @@ def _is_process_home(hermes_home: Path) -> bool:
         return hermes_home_key(hermes_home) == hermes_home_key(get_routing_process_hermes_home())
     except OSError:
         return False
+
+
+_is_global_env = is_global_env
+_is_process_home = is_process_home
 
 
 def refresh_installed_secret_scope(hermes_home: Path) -> bool:

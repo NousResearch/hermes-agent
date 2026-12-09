@@ -23,6 +23,7 @@ import shutil
 import threading
 import weakref
 from dataclasses import asdict, dataclass, field
+import json
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
@@ -282,11 +283,15 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             path, result.mirrored, share_auth=share_auth, clone_channels=request.clone_channels,
             auth_home=auth_home), default=())
         if kept_root and not _is_root(auth_home):
-            # A named source's own subscription logins can't be copied (single-use refresh
-            # tokens); the copy reads the default profile's for those providers instead.
-            result.warnings.append(
-                f"subscription logins not carried over ({', '.join(kept_root)}): the profile uses the default "
-                f"profile's; run `hermes -p {request.name} auth add <provider>` to sign it in separately")
+            # A named source's own subscription logins can't be copied (single-use refresh tokens). The copy
+            # reads the default profile's for a provider it has no row left for; a kept pool row shadows it.
+            keyed = _pool_providers_with_rows(path / "auth.json", kept_root)
+            for names, uses in ((tuple(p for p in kept_root if p not in keyed), "the default profile's login"),
+                                (keyed, "the credential copied with it")):
+                if names:
+                    result.warnings.append(
+                        f"subscription logins not carried over ({', '.join(names)}): the profile uses {uses}; "
+                        f"run `hermes -p {request.name} auth add <provider>` to sign it in separately")
     if request.model and request.provider:
         result.model_set = step("model", lambda: _pin_model(path, request, result), default=False)
     elif request.mirror_credentials:
@@ -516,6 +521,16 @@ def _logins_home(home: Optional[Path]) -> Path:
     from hermes_constants import get_default_hermes_root, get_hermes_home
     home = home or get_hermes_home()
     return home if (home / "auth.json").exists() else get_default_hermes_root()
+
+
+def _pool_providers_with_rows(auth_path: Path, providers: tuple[str, ...]) -> tuple[str, ...]:
+    """Those of *providers* with a row left in *auth_path*'s pool: ``read_credential_pool`` reads the root's
+    only for a provider with none."""
+    try:
+        pool = json.loads(auth_path.read_text(encoding="utf-8-sig")).get("credential_pool")
+    except (OSError, ValueError, AttributeError):
+        return ()
+    return tuple(p for p in providers if isinstance(pool, dict) and pool.get(p))
 
 
 def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_auth: bool = False,

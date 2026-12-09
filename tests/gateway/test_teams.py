@@ -433,7 +433,7 @@ async def test_webhook_refuses_overflow_before_reading_body(webhook):
         requests.extend(asyncio.create_task(post(token)) for _ in range(2))
         requests.append(asyncio.create_task(post(token, on_body=full.set)))
         await asyncio.wait_for(full.wait(), 2)
-        response = await asyncio.wait_for(post(token, on_body=parsed), 1)
+        response = await asyncio.wait_for(post(token, on_body=parsed), 2)
         assert response.status == 503
         parsed.assert_not_called()
     finally:

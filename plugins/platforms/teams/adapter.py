@@ -155,7 +155,7 @@ _webhook_admission: ContextVar[_WebhookAdmission | None] = ContextVar("teams_web
 
 
 def _key_lookup_retry_after() -> int:
-    # Share the refresh budget across tenants and Teams adapters in this process.
+    # Share the refresh budget across tenants and adapters loaded from this module (one per profile).
     with _jwks_miss_lock:
         now = monotonic()
         while _jwks_misses and now - _jwks_misses[0] >= _JWKS_MISS_WINDOW:

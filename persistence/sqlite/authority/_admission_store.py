@@ -63,7 +63,7 @@ __all__ = [
 ]
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("hermes_state")
 
 
 def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: str,

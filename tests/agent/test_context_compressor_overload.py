@@ -188,8 +188,8 @@ class TestServerErrorSummaryAbort:
         assert c._last_summary_server_failure is False and c._last_compress_aborted is False
         assert c._last_summary_fallback_used is True
 
-    @pytest.mark.parametrize("stale_empty_abort", [False, True], ids=["fresh", "after_empty_content_abort"])
-    def test_hard_overflow_defers_instead_of_exhausting_on_summary_server_failure(self, fake_llm, stale_empty_abort):
+    @pytest.mark.parametrize("case", ["fresh", "after_empty_content_abort", "adopted_parent"])
+    def test_hard_overflow_defers_instead_of_exhausting_on_summary_server_failure(self, fake_llm, case):
         from types import SimpleNamespace
 
         from agent.turn_overflow import _Recovery, _recover_context_length
@@ -197,7 +197,7 @@ class TestServerErrorSummaryAbort:
 
         c, msgs = self._compressor(fake_llm), self._msgs()
         err500 = Error(500, "Internal Server Error")
-        if stale_empty_abort:  # an earlier empty-content abort must not mask this attempt's 500
+        if case == "after_empty_content_abort":  # an earlier empty-content abort must not mask this attempt's 500
             fake_llm.push_aux(Text(""), Text(""))
             assert c.compress(msgs, current_tokens=999999, force=True) == msgs
             assert c._last_summary_empty_content_failure is True
@@ -207,14 +207,17 @@ class TestServerErrorSummaryAbort:
             agent._compression_attempt_id = "overflow-attempt"
             c._compression_telemetry_seed = {"attempt_id": "overflow-attempt"}
             out = c.compress(m, current_tokens=kw.get("approx_tokens"), bypass_cooldown=kw.get("bypass_cooldown", False))
-            return (m if out == m else out), sys_msg
+            assert out == m  # aborted; rotation may still hand back a grown durable parent it adopted
+            return (adopted if case == "adopted_parent" else m), sys_msg
+
+        adopted, persisted = [*msgs, {"role": "user", "content": "concurrent turn"}], []
 
         agent = SimpleNamespace(
             model="test/main", provider="custom", base_url=fake_llm.base_url, api_key="sk-fake-test",
             api_mode="chat_completions", tools=None, max_tokens=None, session_id="s-500", log_prefix="",
             context_compressor=c, _compress_context=_fake_compress_context,
             _buffer_vprint=lambda *a, **k: None, _buffer_diagnostic_status=lambda *a, **k: None,
-            _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None, _persist_session=lambda *a, **k: None,
+            _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None, _persist_session=lambda *a: persisted.append(a),
         )
         st = _Recovery(
             agent=agent, api_messages=msgs, system_message="sys", active_system_prompt="sys",
@@ -224,7 +227,9 @@ class TestServerErrorSummaryAbort:
         verdict = _recover_context_length(st, TurnRetryState(), "prompt is too long: 150000 tokens")
         telemetry = c._last_compression_telemetry or {}
         assert (telemetry.get("attempt_id"), telemetry.get("failure_class")) == ("overflow-attempt", "summary_server_failure")
-        assert verdict.action == "return" and verdict.messages == msgs and verdict.compression_attempts == 0
+        kept = adopted if case == "adopted_parent" else msgs
+        assert verdict.action == "return" and verdict.messages is kept and verdict.compression_attempts == 0
+        assert persisted == [(kept, kept)]  # adopted rows are already durable: flushed as history, not re-written
         assert verdict.result is not None and verdict.result["compression_deferred"] is True
         assert not verdict.result.get("compression_exhausted") and verdict.result["failed"] is False
         assert "temporarily paused" in verdict.result["final_response"]  # reason="transient_block"

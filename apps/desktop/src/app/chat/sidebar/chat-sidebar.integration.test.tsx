@@ -335,6 +335,47 @@ describe('ChatSidebar project entry', () => {
     expect($workspaceCwdOwner.get()).toBe('tile-one')
   })
 
+  it.each(['overview', 'entered'] as const)('keeps a pinned chat in its project in the %s', view => {
+    const chat = makeSessionInfo({
+      cwd: project.path,
+      id: 'filed-chat',
+      pinned: true,
+      profile: 'default',
+      title: 'Filed chat'
+    })
+    $sessions.set([chat])
+    $pinnedSessionIds.set([chat.id])
+    $projectTree.set([
+      {
+        ...project,
+        previewSessions: [chat],
+        repos: [
+          {
+            id: project.id,
+            label: project.label,
+            path: project.path,
+            groups: [{ id: 'main', label: 'main', path: project.path, sessions: [chat] }],
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1
+      }
+    ])
+    $projectScope.set(view === 'entered' ? project.id : ALL_PROJECTS)
+
+    try {
+      renderSidebar('/', 'chat')
+      if (view === 'overview') {
+        expect(screen.getByRole('button', { name: 'Hide new-project sessions' })).toBeTruthy()
+      }
+
+      expect(screen.getAllByText('Filed chat')).toHaveLength(2)
+    } finally {
+      cleanup()
+      $pinnedSessionIds.set([])
+    }
+  })
+
   it('re-homes a fresh draft into the entered project', () => {
     $projectScope.set(project.id)
 

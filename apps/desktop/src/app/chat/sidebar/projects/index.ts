@@ -15,6 +15,7 @@ export { SidebarWorkspaceGroup } from './workspace-group'
 export {
   excludeProjectSessions,
   liveSessionProjectId,
+  NO_PROJECT_ID,
   overlayLiveLanes,
   overlayLivePreviews,
   projectOwnerBySessionId,

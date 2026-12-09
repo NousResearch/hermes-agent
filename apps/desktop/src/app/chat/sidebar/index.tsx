@@ -158,6 +158,7 @@ import { filterToSessionBearingProjects, resolveLiveProjectFilter } from './proj
 import {
   enteredProjectLiveRows,
   excludeProjectSessions,
+  NO_PROJECT_ID,
   orderProjectsByIds,
   overlayLiveLanes,
   overlayLivePreviews,
@@ -640,9 +641,8 @@ export function ChatSidebar({
     return ids
   }, [pinnedSessionIds, pinnedSessions])
 
-  // A pinned session belongs to the Pinned section and nowhere else, so every
-  // other list filters it out. Match on either identity the row carries — a
-  // backend snapshot can surface either side of a compression tip rotation.
+  // Match either identity when deduplicating pins against Recents and Home:
+  // snapshots can surface either side of a compression tip rotation.
   const isPinnedSession = useCallback(
     (session: SessionInfo) =>
       pinnedIdentitySet.has(session.id) ||
@@ -650,11 +650,12 @@ export function ChatSidebar({
     [pinnedIdentitySet]
   )
 
-  // What the project tree drops: pins (they live in their own section) plus
-  // anything the active filters exclude, so filtering works the same whether
-  // you're looking at the flat list or the lanes.
+  // Home is the unfiled list; only there do we deduplicate against Pinned.
   const isHiddenFromProjects = useCallback(
-    (session: SessionInfo) => isHiddenRow(session) || isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
+    (session: SessionInfo, isHome: boolean) =>
+      isHiddenRow(session) ||
+      (isHome && isPinnedSession(session)) ||
+      (filtersNarrow && !sessionMatchesFilters(session)),
     [isHiddenRow, isPinnedSession, filtersNarrow, sessionMatchesFilters]
   )
 
@@ -696,7 +697,14 @@ export function ChatSidebar({
   // section (orderRowsWithinGroups) rather than baked into the list here, so a drag ranks a row
   // among its own day's chats instead of flattening the whole sidebar into an undated manual mode.
   const agentSessions = unpinnedAgentSessions
-  const { owners, ownerKey, tree: gatewayProjectTree } = useGatewayProjectTree(projectTree, agentSessions)
+  const projectLiveSessions = useMemo(
+    () =>
+      sortedSessions.filter(
+        row => !isPinnedSession(row) || sessionBucketId(row, projects, projectOwners) !== NO_PROJECT_ID
+      ),
+    [sortedSessions, isPinnedSession, projects, projectOwners]
+  )
+  const { owners, ownerKey, tree: gatewayProjectTree } = useGatewayProjectTree(projectTree, projectLiveSessions)
 
   // Recents are local-only: messaging-platform sessions are fetched as their
   // own slice ($messagingSessions) and rendered in self-managed per-platform
@@ -919,7 +927,7 @@ export function ChatSidebar({
               label: project.isNoProject ? s.projects.home : project.label,
               repos: orderRepos(project.repos)
             },
-            isHiddenFromProjects
+            session => isHiddenFromProjects(session, Boolean(project.isNoProject))
           )
         ),
       activeProjectId
@@ -988,20 +996,24 @@ export function ChatSidebar({
 
     // The live-session overlay (creates/evictions) is applied per-repo in
     // RepoFlatSection, AFTER the visual git-worktree lanes are merged in (so
-    // out-of-tree worktrees can be placed). Here we just order the snapshot and
-    // drop pinned rows — the hydrated lanes come straight from the backend, so
-    // they haven't been through projectModel's filter.
+    // out-of-tree worktrees can be placed). Order and filter the raw snapshot
+    // the same way as the overview.
     // The label comes from the overview node either way — that's the model's
     // presentation copy (Home is translated there), not the raw payload's.
     return excludeProjectSessions(
       { ...hydrated, label: overviewEnteredProject.label, repos: orderRepos(hydrated.repos) },
-      isHiddenFromProjects
+      session => isHiddenFromProjects(session, Boolean(hydrated.isNoProject))
     )
   }, [overviewEnteredProject, enteredProjectTree, orderRepos, isHiddenFromProjects])
 
   const enteredProjectOverlaySessions = useMemo(
-    () => enteredProjectLiveRows(overviewEnteredProject, agentSessions, owners),
-    [agentSessions, overviewEnteredProject, owners]
+    () =>
+      enteredProjectLiveRows(
+        overviewEnteredProject,
+        overviewEnteredProject?.isNoProject ? agentSessions : projectLiveSessions,
+        owners
+      ),
+    [agentSessions, overviewEnteredProject, owners, projectLiveSessions]
   )
 
   // Overlay live `$sessions` onto the entered project so a just-created session
@@ -1118,7 +1130,7 @@ export function ChatSidebar({
     () =>
       overlayLivePreviews(
         projectOverview ?? [],
-        agentSessions,
+        projectLiveSessions,
         projects,
         showAllSessions ? Infinity : PROJECT_PREVIEW_COUNT,
         {
@@ -1129,23 +1141,21 @@ export function ChatSidebar({
           rankIds: sortOrderIds
         }
       ),
-    [projectOverview, agentSessions, projects, removedSessionIds, sortOrderIds, showAllSessions, ownerKey]
+    [projectOverview, projectLiveSessions, projects, removedSessionIds, sortOrderIds, showAllSessions, ownerKey]
   )
 
   // A row's "Show all" hydrates raw backend lanes, which — like the drill-in —
-  // must go through the same exclusion as the previews above (pins, filter
-  // misses, optimistic removals), or a pinned chat renders twice and a
-  // just-deleted one comes back. The per-project count of loaded sessions
-  // that exclusion hides also corrects the backend's `sessionCount` in the
-  // "Show all N" label (a pin is always loaded — it renders in Pinned).
+  // must go through the same exclusion as the previews above or filtered and
+  // just-deleted rows come back. Also correct the backend's "Show all N" count.
   const overviewHidden = useMemo(() => {
-    const isHidden = (session: SessionInfo) => isHiddenFromProjects(session) || removedSessionIds.has(session.id)
+    const isHidden = (session: SessionInfo, isHome: boolean) =>
+      isHiddenFromProjects(session, isHome) || removedSessionIds.has(session.id)
     const counts: Record<string, number> = {}
 
     for (const session of sessions) {
-      const projectId = isHidden(session) ? sessionBucketId(session, projects, projectOwners) : null
+      const projectId = sessionBucketId(session, projects, projectOwners)
 
-      if (projectId) {
+      if (projectId && isHidden(session, projectId === NO_PROJECT_ID)) {
         counts[projectId] = (counts[projectId] ?? 0) + 1
       }
     }

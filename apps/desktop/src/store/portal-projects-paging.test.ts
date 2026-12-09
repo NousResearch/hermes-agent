@@ -142,7 +142,7 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
   it('keeps exact total count (80) on an expanded paged project with 25 loaded rows and surfaces running shelf items when filtering', () => {
     const page1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${80 - i}`, 1_700_000_000 + (80 - i) * 10))
     const runningOld = makeSession('s-05', 1_700_000_050, { is_active: true })
-    const pinnedOld = makeSession('s-02', 1_700_000_020)
+    const pinnedOld = makeSession('s-02', 1_700_000_020, { pinned: true })
 
     applyBackendProjectTreeCounts(owner, [
       {
@@ -168,7 +168,6 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       backendOwnerMap: new Map(),
       backendSupportsProjectId: true,
       filtering: false,
-      isPinned: id => id === pinnedOld.id,
       loadedProjectSessions: [],
       optimisticMap: {},
       owner,
@@ -177,10 +176,10 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       searching: false
     })
 
-    // 80 total minus 1 pinned chat = 79 unpinned project chats (NEVER collapses to 25!).
-    expect(view.count).toBe(79)
+    // The pinned shelf row is still a project member and counts only once.
+    expect(view.count).toBe(80)
     expect(view.sessions.some(s => s.id === runningOld.id)).toBe(true)
-    expect(view.sessions.some(s => s.id === pinnedOld.id)).toBe(false)
+    expect(view.sessions.filter(s => s.id === pinnedOld.id)).toHaveLength(1)
 
     // Filtering for running chats finds the running chat from shelfSessions even though it was #76!
     const filtered = mergePortalProjectView({
@@ -192,7 +191,6 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       backendSupportsProjectId: true,
       filtering: true,
       filterSession: row => Boolean(row.is_active),
-      isPinned: id => id === pinnedOld.id,
       loadedProjectSessions: [],
       optimisticMap: {},
       owner,
@@ -213,7 +211,6 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       backendOwnerMap: new Map(),
       backendSupportsProjectId: true,
       filtering: false,
-      isPinned: () => false,
       loadedProjectSessions: [],
       optimisticMap: {},
       owner,
@@ -337,7 +334,6 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       backendEntry: $portalProjectSessions.get()[cacheKey],
       backendOwnerMap: new Map(),
       backendSupportsProjectId: true,
-      isPinned: () => false,
       loadedProjectSessions: flat50,
       optimisticMap: {},
       owner,
@@ -499,7 +495,6 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       backendEntry: $portalProjectSessions.get()[key],
       filtering: true,
       filterSession: row => row.id === 's-20',
-      isPinned: () => false,
       loadedProjectSessions: [olderMatch],
       owner,
       project: filterProject,
@@ -584,11 +579,10 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       allAgentSessionsById: new Map(allLive.map(r => [r.id, r])),
       archivedIds: new Set(),
       backendEntry: $portalProjectSessions.get()[key],
-      isPinned: id => id === 's-1',
-      loadedProjectSessions: allLive.filter(r => r.id !== 's-1'),
+      loadedProjectSessions: allLive,
       owner,
       project: finalProject,
-      removedIds: new Set(),
+      removedIds: new Set(['s-1']),
       searching: false
     })
 

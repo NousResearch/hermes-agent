@@ -1061,14 +1061,12 @@ function overlayHomeLane(
 
 /**
  * Drop matching sessions from every lane (and the overview preview) of a
- * project subtree, recounting as lanes shrink. Used to keep pinned sessions out
- * of the project lists: a pin belongs to the Pinned section, not to both. The
- * predicate — rather than an id set — lets the caller match a pin on its
- * durable lineage-root id as well as the live one.
+ * project subtree, recounting as lanes shrink. The caller supplies its active
+ * filters, including whether to deduplicate pins in the synthetic Home bucket.
  *
  * Lanes SURVIVE being emptied. A worktree is structure (it exists on disk, you
- * can still start work in it); pinning its last chat must not delete the branch
- * from the tree — same reason the `git worktree list` enhancer injects lanes
+ * can still start work in it); filtering out its last chat must not delete the
+ * branch from the tree — same reason the `git worktree list` enhancer injects lanes
  * that never had a session. Only the rows move. Memo-stable: returns the same
  * ref when nothing matched.
  */

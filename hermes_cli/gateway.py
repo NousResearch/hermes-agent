@@ -4739,6 +4739,7 @@ def _dispatch_all_via_service_manager_if_s6(action: str) -> bool:
     return True
 
 
+@gateway_service_owner.service_operation()
 def gateway_command(args):
     """Handle gateway subcommands."""
     try:

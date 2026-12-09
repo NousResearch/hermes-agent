@@ -16,6 +16,9 @@ from __future__ import annotations
 import os
 import plistlib
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -132,9 +135,30 @@ def foreign_systemd_unit_home(system: bool) -> str | None:
     return unit_home
 
 
-# Resolved homes this process adopted from a system unit run by another account -> that account.
-# Keyed by home so only that home is affected; filled by ``note_adopted_system_home``.
-_foreign_adopted_homes: dict[Path, str] = {}
+@dataclass
+class _ServiceOperation:
+    """What one service command learned adopting system units' homes (``service_operation``)."""
+    caller_home: str | None = None  # HERMES_HOME before the operation's first adoption ('' when unset)
+    foreign_homes: dict[Path, str] = field(default_factory=dict)  # resolved adopted home -> its account
+
+
+_operation: ContextVar[_ServiceOperation | None] = ContextVar("gateway_service_operation", default=None)
+
+
+@contextmanager
+def service_operation():
+    """Scope of one service command (the ``gateway`` dispatcher and its install/uninstall choice
+    wrapper). Adoption facts live here and end with it, so a later command, or another profile's,
+    starts clean. Re-entering an open operation keeps it: the wrapper's post-uninstall choice must
+    see what the uninstall adopted. Usable as a decorator."""
+    if _operation.get() is not None:
+        yield
+        return
+    token = _operation.set(_ServiceOperation())
+    try:
+        yield
+    finally:
+        _operation.reset(token)
 
 
 def _system_unit_account() -> tuple[str, int | None] | None:
@@ -162,10 +186,17 @@ def note_adopted_system_home(unit_home: str, prior_home: str) -> None:
     ``save_config`` there would then have this account (root under ``sudo``) back up the service
     account's config and build its home skeleton. The unit's account is compared by uid (a name
     that resolves to no account here is another account); when the unit names none, the home counts
-    as another account's unless it is the one this process already had (*prior_home*) or this
-    account's own default home.
+    as another account's unless it is the one this process had before the operation's first adoption
+    (*prior_home* then; a later sync's prior home is an adopted one) or this account's own default home.
+    Outside a ``service_operation`` nothing is recorded.
     """
     from hermes_constants import account_default_hermes_home
+    operation = _operation.get()
+    if operation is None:
+        return
+    if operation.caller_home is None:
+        operation.caller_home = prior_home
+    prior_home = operation.caller_home
     home = Path(unit_home).expanduser().resolve()
     account = _system_unit_account()
     if account is not None:
@@ -176,16 +207,17 @@ def note_adopted_system_home(unit_home: str, prior_home: str) -> None:
             own.add(Path(prior_home).expanduser().resolve())
         owner = None if home in own else "the service's account"
     if owner:
-        _foreign_adopted_homes[home] = owner
+        operation.foreign_homes[home] = owner
     else:
-        _foreign_adopted_homes.pop(home, None)
+        operation.foreign_homes.pop(home, None)
 
 
 def adopted_foreign_service_account() -> str | None:
-    """The account whose system unit's home this process adopted, when that home is the active one
+    """The account whose system unit's home this operation adopted, when that home is the active one
     and the account is not this process's; else None. Steps that load or save config skip then."""
     from hermes_constants import get_hermes_home
-    return _foreign_adopted_homes.get(get_hermes_home().resolve())
+    operation = _operation.get()
+    return operation.foreign_homes.get(get_hermes_home().resolve()) if operation else None
 
 
 def api_server_config(load_gateway_config):

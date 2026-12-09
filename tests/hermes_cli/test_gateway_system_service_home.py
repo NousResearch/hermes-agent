@@ -172,6 +172,20 @@ def test_status_judges_the_units_account_by_effective_identity(service_account, 
     assert calls == ([1] if checked else [])
 
 
+def test_reinstall_of_a_unit_naming_no_account_keeps_judging_by_the_callers_home(service_account, monkeypatch,
+                                                                                   capsys):
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", ""))
+    monkeypatch.delenv("HERMES_HOME")  # sudo strips it; the unit's home is adopted more than once
+    before = service_account.snapshot()
+
+    _cli("install", "--system", "--no-start-now")
+
+    assert service_account.snapshot() == before
+    assert "Gateway service choice not saved" in capsys.readouterr().out
+
+
 def test_restart_all_waits_on_the_service_homes_api_port_without_loading_its_config(service_account,
                                                                                       monkeypatch):
     target = service_account.target_home
@@ -197,3 +211,21 @@ def test_restart_all_waits_on_the_service_homes_api_port_without_loading_its_con
     assert waited == [18765]
     assert loads == []
     assert service_account.snapshot() == before
+
+
+def test_a_later_user_unit_command_at_a_once_adopted_home_records_and_checks(service_account, monkeypatch):
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    _cli("status", "--system")  # adopts the service account's home into this process
+    gw.get_systemd_unit_path(system=True).unlink()
+    for name in ("_preflight_user_systemd", "_ensure_linger_enabled"):
+        monkeypatch.setattr(gw, name, lambda *a, **k: None)
+    calls = []
+    monkeypatch.setattr("hermes_cli.gateway_migrate.duplicate_credential_findings", lambda: calls.append(1) or [])
+
+    _cli("install", "--force", "--no-start-now")
+    _cli("status")
+
+    assert os.environ["HERMES_HOME"] == str(service_account.target_home)
+    assert "service_install_choice: install" in (service_account.target_home / "config.yaml").read_text()
+    assert calls == [1]

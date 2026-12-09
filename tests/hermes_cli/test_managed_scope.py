@@ -17,13 +17,6 @@ def test_windows_has_no_default_managed_dir():
     assert default_managed_dir("darwin") == Path("/etc/hermes")
 
 
-@pytest.mark.platforms("windows")
-def test_windows_host_reads_no_default_managed_dir():
-    from hermes_cli.managed_scope import default_managed_dir
-
-    assert default_managed_dir() is None
-
-
 # ── Loaders + key helpers ────────────────────────────────────────────────────
 
 def _write_managed(tmp_path, monkeypatch, *, config=None, env=None):
@@ -38,6 +31,22 @@ def _write_managed(tmp_path, monkeypatch, *, config=None, env=None):
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     managed_scope.invalidate_managed_cache()
     return managed
+
+
+@pytest.mark.platforms("windows")
+def test_windows_resolver_reads_only_an_explicit_managed_dir(tmp_path, monkeypatch):
+    from hermes_cli import managed_scope
+
+    monkeypatch.setattr(managed_scope, "_under_pytest", lambda: False)  # the production default path
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
+    managed_scope.invalidate_managed_cache()
+    assert managed_scope.get_managed_dir() is None
+    assert managed_scope.load_managed_config(strict=True) == {}
+
+    managed = _write_managed(tmp_path, monkeypatch, config="display:\n  skin: org\n")
+    assert managed_scope.get_managed_dir() == managed
+    assert managed_scope.load_managed_config(strict=True) == {"display": {"skin": "org"}}
+
 
 def test_load_managed_env_and_is_env_managed(tmp_path, monkeypatch):
     from hermes_cli import managed_scope

@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import logging
 import os
-import sys
 import threading
 from pathlib import Path
 from typing import Dict, Optional
@@ -26,18 +25,19 @@ drop_stale_root_modules()
 
 from utils import fast_safe_load, file_cache_version, file_signature  # file_signature: bound for the bridge above
 from hermes_cli.profile_env import load_env_file
+from hermes_platform.host.facts import os_family
 
 logger = logging.getLogger(__name__)
 
 
-def default_managed_dir(os_family: str = sys.platform) -> Optional[Path]:
-    """``/etc/hermes`` on POSIX. None on Windows: there that path is ``<drive>:\\etc\\hermes``, a
-    folder any local account may create, so it says nothing about who wrote it; IT sets
-    ``HERMES_MANAGED_DIR`` instead. Other-platform locations belong ONLY here."""
-    return None if os_family == "win32" else Path("/etc/hermes")
+def default_managed_dir(platform: str) -> Optional[Path]:
+    """``/etc/hermes`` on POSIX. None on Windows (``platform`` is ``sys.platform``'s value): there
+    that path is ``<drive>:\\etc\\hermes``, a folder any local account may create, so it says nothing
+    about who wrote it; IT sets ``HERMES_MANAGED_DIR`` instead. Other-platform locations belong ONLY here."""
+    return None if platform == "win32" else Path("/etc/hermes")
 
 
-_DEFAULT_MANAGED_DIR = default_managed_dir()
+_DEFAULT_MANAGED_DIR = default_managed_dir(os_family())
 
 _CACHE_LOCK = threading.Lock()
 # path_key -> (*file_cache_version, parsed)

@@ -4621,8 +4621,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def has_content_to_compress(self, messages: list[dict[str, Any]]) -> bool:
         """True if a non-empty middle region exists (lets the gateway ``/compress`` guard skip the LLM call)."""
-        compress_start = self._align_boundary_forward(messages, self._protect_head_size(messages))
-        compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
+        compress_start, compress_end = self._compress_window(messages)
         return compress_start < compress_end
 
     def _scan_window_handoffs(

@@ -22,6 +22,12 @@ def _restart_probe_extra() -> int:
 #: answers and drops legacy headless notices ("... using your own judgment") the summarizer would read as one.
 _SUMMARY_KEEPS_PRUNED_FORM = frozenset({"clarify"})
 
+# A long tool/background-heavy transcript can fit the tail token budget while still exceeding a gateway's
+# hard row limit (some reject 800 rows), so every 413 retry would be a no-op. Past this many rows, force a
+# boundary that keeps the newest _MESSAGE_COUNT_PRESSURE_TAIL rows and summarizes everything older.
+_MESSAGE_COUNT_PRESSURE_THRESHOLD = 600
+_MESSAGE_COUNT_PRESSURE_TAIL = 200
+
 
 def summary_view(
     plan: list[dict[str, Any]], originals: list[dict[str, Any]], start: int, end: int,
@@ -88,6 +94,18 @@ class CompactionWindowMixin:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""
         compress_start = self._align_boundary_forward(messages, self._protect_head_size(messages))
         compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
+        # Message-count pressure is independent from token pressure: force a conservative boundary so a
+        # row-capped gateway still gets a shrinking transcript.
+        if len(messages) >= _MESSAGE_COUNT_PRESSURE_THRESHOLD:
+            # Flag it even when the token cut already sits deeper: _feasibility_skip keys off it to stay on
+            # the summarizing path, since skipping the LLM here would leave the row count high.
+            telemetry = getattr(self, "_active_compression_telemetry", None)
+            if isinstance(telemetry, dict):
+                telemetry["message_count_pressure"] = True
+            pressure_cut = self._align_boundary_backward(
+                messages, max(compress_start + 1, len(messages) - _MESSAGE_COUNT_PRESSURE_TAIL),
+            )
+            compress_end = max(compress_end, pressure_cut)
         # A role collision can merge the summary into the first tail row; keep an actionable user
         # event out of that slot by retaining an older assistant/tool bridge. The bridge never moves
         # the cut below the progress floor: a bridge that leaves only handoff rows in the window

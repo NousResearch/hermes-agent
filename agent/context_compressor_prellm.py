@@ -72,6 +72,10 @@ class PreLlmSkipMixin:
         """Pre-LLM skip after a real-usage ineffectiveness strike (reads the counter, never writes)."""
         if self._ineffective_compression_count < 1:
             return False
+        # Row pressure is not a token-budget verdict: skipping here would leave the transcript above the
+        # gateway's row cap with nothing summarized.
+        if telemetry.get("message_count_pressure"):
+            return False
         # Reuse the telemetry estimate so log and telemetry agree; None means the regions helper
         # no-op'd (0 is valid).
         middle_tokens = telemetry.get("middle_window_tokens")

@@ -128,6 +128,23 @@ def is_viewer_turn_with_approver() -> bool:
         return any("session:approve" in member.capabilities for member in live.subscribers.values())
 
 
+def is_api_turn_without_approver() -> bool:
+    """True while an api_server turn runs on the session authority with nobody to answer its approval.
+    The TurnRunner registers a notifier for every such turn, but only a ``/v1/runs`` or streaming
+    chat observer (``observe_api_controls``) or a viewer holding ``session:approve`` can resolve the
+    prompt; a non-streaming completion has neither (#166970)."""
+    try:
+        from gateway.session_api_turn import api_execution  # health: allow PLC0415 -- gateway is optional here
+    except ImportError:  # install without the gateway package: no API turn is executing
+        return False
+    live = (api_execution.get() or {}).get("live")
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        return not live.event_stream.observers and not any(
+            "session:approve" in member.capabilities for member in live.subscribers.values())
+
+
 def set_current_session_key(session_key: str) -> contextvars.Token[str]:
     """Bind the active approval session key to the current context."""
     return _approval_session_key.set(session_key or "")

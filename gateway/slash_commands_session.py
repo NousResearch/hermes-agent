@@ -945,25 +945,31 @@ class GatewaySessionCommandsMixin:
                     "Preserving an empty prompt so the live turn rebuilds it with its configured "
                     "providers.", session_id, exc, exc_info=True)
 
-        # compression.checkpoint_required needs the memory provider loaded so _compress_context()
-        # can write the pre-compression checkpoint; otherwise keep the fast path (no provider init).
-        _checkpoint_required = _is_truthy(
-            ((_load_cfg() or {}).get("compression") or {}).get("checkpoint_required"),
-            default=False)
-        tmp_agent = AIAgent(**runtime_kwargs, model=model, max_iterations=4, quiet_mode=True,
+        def build():
+            # compression.checkpoint_required needs the memory provider loaded so _compress_context()
+            # can write the pre-compression checkpoint; otherwise keep the fast path (no provider init).
+            _checkpoint_required = _is_truthy(
+                ((_load_cfg() or {}).get("compression") or {}).get("checkpoint_required"),
+                default=False)
+            agent = AIAgent(**runtime_kwargs, model=model, max_iterations=4, quiet_mode=True,
                             skip_memory=not _checkpoint_required, enabled_toolsets=["memory"],
                             session_id=session_id, persistence=getattr(self, "persistence", None))
-        _seed_hygiene_system_prompt(tmp_agent, session_row)
-        # Real platform during construction (context engines bind correctly); the stamp afterwards
-        # only marks this agent as no real surface. Since #104414 Platform is not a restore-identity
-        # field, so it no longer forces the next live turn to rebuild; the seed's retain flag is what
-        # keeps the reduced-toolset build out of the session row (#122822).
-        tmp_agent.platform = _GATEWAY_HYGIENE_PLATFORM
-        refresh_auto_cache_ttl(tmp_agent)
-        tmp_agent._print_fn = lambda *a, **kw: None
-        # close() must not end the rotated session the gateway entry now points at.
-        tmp_agent._end_session_on_close = False
-        return tmp_agent
+            _seed_hygiene_system_prompt(agent, session_row)
+            # Real platform during construction (context engines bind correctly); the stamp afterwards
+            # only marks this agent as no real surface. Since #104414 Platform is not a restore-identity
+            # field, so it no longer forces the next live turn to rebuild; the seed's retain flag is what
+            # keeps the reduced-toolset build out of the session row (#122822).
+            agent.platform = _GATEWAY_HYGIENE_PLATFORM
+            refresh_auto_cache_ttl(agent)
+            agent._print_fn = lambda *a, **kw: None
+            # close() must not end the rotated session the gateway entry now points at.
+            agent._end_session_on_close = False
+            return agent
+
+        # Construction binds the context engine (a plugin's clone_for_agent can open and repair its
+        # own database) and reads config from disk, so it runs off the loop as the live turn's build
+        # does; to_thread carries the caller's contextvars (the routed profile's secret scope).
+        return await asyncio.to_thread(build)
 
     async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> None:
         """Commit a manual /compress result to the session store.  Rotation (new continuation id)

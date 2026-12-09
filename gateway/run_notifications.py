@@ -1965,7 +1965,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 if notify_mode in {"concise", "all", "result"} or (
                     notify_mode == "error" and session.exit_code not in {0, None}
                 ):
-                    message_text = self._format_process_final_message(session_id, session, notify_mode)
+                    # If agent-notify injection was refused, the fallback is the only path that
+                    # can deliver its result to the sender. Preserve concise status while including
+                    # the bounded, redacted output instead of reporting only that the process ended.
+                    fallback_mode = "result" if agent_notify and notify_mode == "concise" else notify_mode
+                    message_text = self._format_process_final_message(session_id, session, fallback_mode)
                     from gateway.warning_notifications import present_notification
                     # Non-zero exit is the automatic diagnostic; a clean completion is the requested result.
                     await present_notification(

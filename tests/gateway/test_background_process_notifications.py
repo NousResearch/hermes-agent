@@ -507,7 +507,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
     from gateway import run_notifications as rn
 
     exited = SimpleNamespace(
-        output_buffer="done\n", exited=True, exit_code=0, command="echo done", started_at=1.0,
+        output_buffer="distinctive-result\n", exited=True, exit_code=0, command="echo done", started_at=1.0,
     )
     monkeypatch.setattr(pr_module, "process_registry", _FakeRegistry([exited] * 20, consumed=False))
     sleeps = []
@@ -547,6 +547,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
     else:
         adapter.send.assert_awaited_once()
         assert adapter.send.await_args.args[1].startswith("✅ Background task finished")
+        assert "distinctive-result" in adapter.send.await_args.args[1]
 
 
 @pytest.mark.asyncio

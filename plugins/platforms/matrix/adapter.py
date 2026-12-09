@@ -715,9 +715,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # Text batching merges client-side splits (~4000 chars) of one long message.
         self._text_batch_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_DELAY_SECONDS", "0.6"))
         self._text_batch_split_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_SPLIT_DELAY_SECONDS", "2.0"))
-        self._approval_reaction_map = {
-            "✅": "once", "🌀": "session", "♾️": "always", "♾": "always", "\u267e\ufe0f": "always",
-            "\u267e": "always", "❌": "deny", "❎": "deny"}
+        self._approval_reaction_map = {"✅": "once", "🌀": "session", "♾️": "always", "❌": "deny", "❎": "deny"}
         self._approval_prompts_by_event: dict[str, _MatrixApprovalPrompt] = {}
         self._approval_prompt_by_session: dict[str, str] = {}
         self._approval_require_sender: bool = _env_truthy("MATRIX_APPROVAL_REQUIRE_SENDER", "true")
@@ -2355,7 +2353,7 @@ class MatrixAdapter(BasePlatformAdapter):
         reacts_to = key = ""
         if isinstance(relates_to, dict):
             reacts_to = relates_to.get("event_id", "")
-            key = relates_to.get("key", "")
+            key = str(relates_to.get("key", ""))
         elif hasattr(relates_to, "event_id"):
             reacts_to = str(getattr(relates_to, "event_id", ""))
             key = str(getattr(relates_to, "key", ""))
@@ -2381,7 +2379,9 @@ class MatrixAdapter(BasePlatformAdapter):
             return True, prompt, None
         if not await self._validate_matrix_prompt_reactor(room_id, reacts_to, sender, prompt, label):
             return True, prompt, None
-        selection = (prompt.choices if choices is None else choices).get(key)
+        # The spec wants U+FE0F on emoji keys; Beeper sends it, other clients omit it. Match either form.
+        bare = {k.replace("\ufe0f", ""): v for k, v in (prompt.choices if choices is None else choices).items()}
+        selection = bare.get(key.replace("\ufe0f", ""))
         if selection is None:
             await self._send_invalid_reaction_feedback(room_id, reacts_to, invalid_text)
         return True, prompt, selection

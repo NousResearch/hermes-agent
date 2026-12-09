@@ -11,18 +11,114 @@ import { pathToFileURL } from 'node:url'
 import { FORMATS, SHA256, artifactUrl, validateBundleInputs } from './bundle-manifest.cjs'
 
 // A reset connection mid-body (ECONNRESET from the CDN) surfaces as `TypeError: terminated`
-// and fails the whole acceptance leg for a network blip. A wrong digest or an HTTP error
-// answer is a real defect and is never retried.
+// and fails the whole acceptance leg for a network blip. A wrong digest, TLS verification
+// failure, redirect downgrade, or non-retryable HTTP error is terminal and never retried.
 const TRANSIENT = Symbol('transient')
+const TERMINAL = Symbol('terminal')
+const RANGE_RECOVERABLE = Symbol('range-recoverable')
 const DEFAULT_CHUNK_BYTES = 32 * 1024 * 1024
 const DEFAULT_RANGE_CONCURRENCY = 6
 const CHUNK_TIMEOUT_MS = 5 * 60 * 1000
 const FULL_TIMEOUT_MS = 30 * 60 * 1000
+const MAX_REDIRECTS = 10
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const CONTENT_RANGE_RE = /^bytes (\d+)-(\d+)\/(\d+)$/i
+const CDN_CACHE_FILL_STATUSES = new Set(['MISS', 'EXPIRED', 'REVALIDATED', 'UPDATING'])
+// Allowlist only genuine transport/socket/timeout errors as transient/recoverable;
+// unknown fetch failures (including TLS/certificate/SSL errors such as INVALID_PURPOSE
+// or ERR_SSL_WRONG_VERSION_NUMBER) stay terminal and never retry or fall back to full GET.
+const RECOVERABLE_TRANSPORT_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_ABORTED',
+])
+
+function isRecoverableTransportError(error) {
+  if (!error || error?.[TERMINAL]) return false
+  if (error?.[TRANSIENT]) return true
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return true
+  if (error instanceof TypeError && error.message === 'terminated' && error.cause === undefined) return true
+  let cursor = error
+  for (let depth = 0; cursor && depth < 5; depth++) {
+    if (cursor?.[TERMINAL]) return false
+    const code = typeof cursor?.code === 'string' ? cursor.code : ''
+    if (code && RECOVERABLE_TRANSPORT_CODES.has(code)) return true
+    cursor = cursor.cause
+  }
+  return false
+}
+
+function isRecoverableRangeError(error) {
+  if (!error || error?.[TERMINAL]) return false
+  return Boolean(error?.[RANGE_RECOVERABLE]) || isRecoverableTransportError(error)
+}
+
+function rangeRecoverableError(message) {
+  const error = new Error(message)
+  error[RANGE_RECOVERABLE] = true
+  return error
+}
+
+function terminalError(message) {
+  const error = new Error(message)
+  error[TERMINAL] = true
+  return error
+}
+
+function cdnCacheFillStatus(headers) {
+  const status = (headers.get('cf-cache-status') || '').trim().toUpperCase()
+  if (CDN_CACHE_FILL_STATUSES.has(status)) return status
+  if (status === 'HIT') {
+    const age = (headers.get('age') || '').trim()
+    if (/^\d+$/.test(age) && Number(age) === 0) return 'HIT (Age: 0)'
+  }
+  return null
+}
 
 function combinedSignal(parentSignal, timeoutMs) {
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   return parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal
+}
+
+async function fetchValidated(initialUrl, options = {}) {
+  let currentUrl = artifactUrl(initialUrl instanceof URL ? initialUrl.href : initialUrl)
+  const fetchFn = options.fetchImpl ?? fetch
+  const fetchOptions = { ...options, redirect: 'manual' }
+  delete fetchOptions.fetchImpl
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const response = await fetchFn(currentUrl.href, fetchOptions)
+    if (!REDIRECT_STATUSES.has(response.status)) return response
+    const location = response.headers.get('location')
+    await response.body?.cancel?.().catch(() => {})
+    if (!location) throw terminalError(`Redirect response HTTP ${response.status} missing Location header`)
+    if (hop === MAX_REDIRECTS) throw terminalError(`Too many redirects while downloading ${currentUrl.href}`)
+    let nextUrl
+    try {
+      const resolved = new URL(location, currentUrl)
+      if (currentUrl.protocol === 'https:' && resolved.protocol !== 'https:') {
+        throw terminalError(`Artifact redirect downgraded HTTPS to ${resolved.protocol}`)
+      }
+      nextUrl = artifactUrl(resolved.href)
+    } catch (error) {
+      if (error?.[TERMINAL]) throw error
+      throw terminalError(`Blocked artifact redirect target: ${error.message}`)
+    }
+    currentUrl = nextUrl
+  }
+  throw terminalError(`Too many redirects while downloading ${currentUrl.href}`)
 }
 
 async function withRetries(attempt, tries = 3, signal) {
@@ -31,7 +127,7 @@ async function withRetries(attempt, tries = 3, signal) {
     try {
       return await attempt()
     } catch (error) {
-      if (signal?.aborted || !error?.[TRANSIENT] || n >= tries) throw error
+      if (signal?.aborted || error?.[TERMINAL] || !error?.[TRANSIENT] || n >= tries) throw error
       console.error(`transient network failure (attempt ${n} of ${tries}): ${error.cause?.code ?? error.message}`)
     }
   }
@@ -41,7 +137,7 @@ async function transient(work, signal) {
   try {
     return await work()
   } catch (error) {
-    if (!signal?.aborted && (error instanceof TypeError || error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
+    if (!signal?.aborted && isRecoverableTransportError(error)) {
       error[TRANSIENT] = true
     }
     throw error
@@ -82,29 +178,32 @@ async function writeAtOffset(handle, buffer, offset) {
   }
 }
 
-async function fetchRangeChunk(url, start, end, etag, signal) {
+async function fetchRangeChunk(url, start, end, etag, signal, fetchImpl) {
   const expected = end - start + 1
   return withRetries(() => transient(async () => {
     const headers = { Range: `bytes=${start}-${end}` }
     if (etag && !etag.startsWith('W/')) headers['If-Range'] = etag
-    const response = await fetch(url, { headers, signal: combinedSignal(signal, CHUNK_TIMEOUT_MS) })
+    const response = await fetchValidated(url, { headers, signal: combinedSignal(signal, CHUNK_TIMEOUT_MS), fetchImpl })
     if (response.status >= 500 || response.status === 429) {
+      await response.body?.cancel?.().catch(() => {})
       const error = new TypeError(`Range download returned HTTP ${response.status}`)
       error[TRANSIENT] = true
       throw error
     }
     if (response.status !== 206 || !response.body) {
-      throw new Error(`Range download returned HTTP ${response.status}`)
+      await response.body?.cancel?.().catch(() => {})
+      throw rangeRecoverableError(`Range download returned HTTP ${response.status}`)
     }
     const match = CONTENT_RANGE_RE.exec(response.headers.get('content-range') || '')
     if (!match || Number(match[1]) !== start || Number(match[2]) !== end) {
-      throw new Error(`Unexpected Content-Range header: ${response.headers.get('content-range')}`)
+      await response.body?.cancel?.().catch(() => {})
+      throw rangeRecoverableError(`Unexpected Content-Range header: ${response.headers.get('content-range')}`)
     }
     return readResponseBuffer(response, expected, signal)
   }, signal), 3, signal)
 }
 
-async function downloadRangedRemaining(url, temporary, firstChunk, totalSize, chunkBytes, concurrency, etag, parentSignal) {
+async function downloadRangedRemaining(url, temporary, firstChunk, totalSize, chunkBytes, concurrency, etag, parentSignal, fetchImpl) {
   const ranges = []
   for (let start = firstChunk.length; start < totalSize; start += chunkBytes) {
     ranges.push([start, Math.min(start + chunkBytes - 1, totalSize - 1)])
@@ -122,7 +221,7 @@ async function downloadRangedRemaining(url, temporary, firstChunk, totalSize, ch
         const index = nextIndex++
         const [start, end] = ranges[index]
         try {
-          const data = await fetchRangeChunk(url, start, end, etag, workerSignal)
+          const data = await fetchRangeChunk(url, start, end, etag, workerSignal, fetchImpl)
           if (workerSignal.aborted) return
           await writeAtOffset(handle, data, start)
         } catch (error) {
@@ -147,14 +246,18 @@ async function streamToTemporary(response, temporary, signal) {
   return digest.digest('hex')
 }
 
-async function downloadFullSequential(url, temporary, signal) {
-  const response = await fetch(url, { signal: combinedSignal(signal, FULL_TIMEOUT_MS) })
+async function downloadFullSequential(url, temporary, signal, fetchImpl) {
+  const response = await fetchValidated(url, { signal: combinedSignal(signal, FULL_TIMEOUT_MS), fetchImpl })
   if (response.status >= 500 || response.status === 429) {
+    await response.body?.cancel?.().catch(() => {})
     const error = new TypeError(`Package download returned HTTP ${response.status}`)
     error[TRANSIENT] = true
     throw error
   }
-  if (!response.ok || !response.body) throw new Error(`Package download returned HTTP ${response.status}`)
+  if (!response.ok || !response.body) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new Error(`Package download returned HTTP ${response.status}`)
+  }
   return streamToTemporary(response, temporary, signal)
 }
 
@@ -163,45 +266,95 @@ export async function downloadArtifact(artifact, destination, options = {}) {
   const chunkBytes = options.chunkBytes ?? DEFAULT_CHUNK_BYTES
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_RANGE_CONCURRENCY)
   const signal = options.signal
+  const fetchImpl = options.fetchImpl
   const temporary = `${destination}.partial`
+  let preferRanges = true
+
+  async function fallbackSequential(reason) {
+    preferRanges = false
+    await rm(temporary, { force: true })
+    console.error(`${reason}; falling back to sequential GET`)
+    return downloadFullSequential(url, temporary, signal, fetchImpl)
+  }
+
   await withRetries(async () => {
     try {
       let actualSha256
       await transient(async () => {
-        const response = await fetch(url, {
-          headers: { Range: `bytes=0-${chunkBytes - 1}` },
-          signal: combinedSignal(signal, FULL_TIMEOUT_MS),
-        })
-        if (response.status >= 500 || response.status === 429) {
-          const error = new TypeError(`Package download returned HTTP ${response.status}`)
-          error[TRANSIENT] = true
-          throw error
+        if (!preferRanges) {
+          actualSha256 = await downloadFullSequential(url, temporary, signal, fetchImpl)
+          return
         }
-        if (!response.ok || !response.body) throw new Error(`Package download returned HTTP ${response.status}`)
-        const rangeMatch = response.status === 206
-          ? CONTENT_RANGE_RE.exec(response.headers.get('content-range') || '')
-          : null
-        if (rangeMatch) {
-          const start = Number(rangeMatch[1])
-          const end = Number(rangeMatch[2])
-          const total = Number(rangeMatch[3])
-          if (start === 0 && end < total - 1 && total > end + 1) {
-            try {
-              const firstChunk = await readResponseBuffer(response, end - start + 1, signal)
-              const etag = response.headers.get('etag') || undefined
-              await downloadRangedRemaining(url, temporary, firstChunk, total, chunkBytes, concurrency, etag, signal)
-              actualSha256 = await hashFile(temporary)
-              return
-            } catch (error) {
-              if (signal?.aborted) throw error
-              await rm(temporary, { force: true })
-              console.error(`ranged download failed (${error.message}); falling back to sequential GET`)
-              actualSha256 = await downloadFullSequential(url, temporary, signal)
-              return
-            }
+        let response
+        try {
+          response = await fetchValidated(url, {
+            headers: { Range: `bytes=0-${chunkBytes - 1}` },
+            signal: combinedSignal(signal, FULL_TIMEOUT_MS),
+            fetchImpl,
+          })
+        } catch (error) {
+          if (signal?.aborted || !isRecoverableRangeError(error)) throw error
+          actualSha256 = await fallbackSequential(`range probe failed (${error.message})`)
+          return
+        }
+        if (response.status === 416 || response.status >= 500 || response.status === 429) {
+          await response.body?.cancel?.().catch(() => {})
+          actualSha256 = await fallbackSequential(`range probe returned HTTP ${response.status}`)
+          return
+        }
+        if (!response.ok || !response.body) {
+          await response.body?.cancel?.().catch(() => {})
+          throw new Error(`Package download returned HTTP ${response.status}`)
+        }
+        if (response.status === 200) {
+          try {
+            actualSha256 = await streamToTemporary(response, temporary, signal)
+          } catch (error) {
+            if (signal?.aborted || !isRecoverableRangeError(error)) throw error
+            actualSha256 = await fallbackSequential(`range probe 200 body failed (${error.message})`)
           }
+          return
         }
-        actualSha256 = await streamToTemporary(response, temporary, signal)
+        if (response.status !== 206) {
+          await response.body?.cancel?.().catch(() => {})
+          actualSha256 = await fallbackSequential(`range probe returned unexpected HTTP ${response.status}`)
+          return
+        }
+        const rangeMatch = CONTENT_RANGE_RE.exec(response.headers.get('content-range') || '')
+        const start = rangeMatch ? Number(rangeMatch[1]) : -1
+        const end = rangeMatch ? Number(rangeMatch[2]) : -1
+        const total = rangeMatch ? Number(rangeMatch[3]) : -1
+        if (!rangeMatch || start !== 0 || total <= 0 || end < 0 || end >= total) {
+          await response.body?.cancel?.().catch(() => {})
+          actualSha256 = await fallbackSequential(`range probe returned unusable Content-Range (${response.headers.get('content-range')})`)
+          return
+        }
+        if (end === total - 1) {
+          try {
+            actualSha256 = await streamToTemporary(response, temporary, signal)
+          } catch (error) {
+            if (signal?.aborted || !isRecoverableRangeError(error)) throw error
+            actualSha256 = await fallbackSequential(`whole-object 206 body failed (${error.message})`)
+          }
+          return
+        }
+        // Cloudflare edge populates MISS/REVALIDATED/Age:0 objects sequentially from byte 0,
+        // stalling high-offset Range bodies until the fill catches up.
+        const cacheFill = cdnCacheFillStatus(response.headers)
+        if (cacheFill) {
+          await response.body?.cancel?.().catch(() => {})
+          actualSha256 = await fallbackSequential(`cold CDN cache fill (${cacheFill})`)
+          return
+        }
+        try {
+          const firstChunk = await readResponseBuffer(response, end - start + 1, signal)
+          const etag = response.headers.get('etag') || undefined
+          await downloadRangedRemaining(url, temporary, firstChunk, total, chunkBytes, concurrency, etag, signal, fetchImpl)
+          actualSha256 = await hashFile(temporary)
+        } catch (error) {
+          if (signal?.aborted || !isRecoverableRangeError(error)) throw error
+          actualSha256 = await fallbackSequential(`ranged download failed (${error.message})`)
+        }
       }, signal)
       if (signal?.aborted) throw signal.reason ?? new Error('Download aborted')
       if (actualSha256 !== artifact.sha256) throw new Error('Package SHA-256 mismatch')
@@ -213,9 +366,10 @@ export async function downloadArtifact(artifact, destination, options = {}) {
   }, 3, signal)
 }
 
-export async function stageBundleInputs({ manifestUrl, platform, arch, out, expectedCommit, manifestSha256, chunkBytes, concurrency }) {
+export async function stageBundleInputs({ manifestUrl, platform, arch, out, expectedCommit, manifestSha256, chunkBytes, concurrency, fetchImpl }) {
+  const validatedManifestUrl = artifactUrl(manifestUrl)
   const text = await withRetries(() => transient(async () => {
-    const response = await fetch(artifactUrl(manifestUrl), { signal: AbortSignal.timeout(60_000) })
+    const response = await fetchValidated(validatedManifestUrl, { signal: AbortSignal.timeout(60_000), fetchImpl })
     if (!response.ok) throw new Error(`Manifest download returned HTTP ${response.status}`)
     return response.text()
   }))
@@ -234,7 +388,7 @@ export async function stageBundleInputs({ manifestUrl, platform, arch, out, expe
   const stageAbort = new AbortController()
   const results = await Promise.allSettled(slots.map(async slot => {
     try {
-      await downloadArtifact(manifest[slot].artifact, destinations[slot], { chunkBytes, concurrency, signal: stageAbort.signal })
+      await downloadArtifact(manifest[slot].artifact, destinations[slot], { chunkBytes, concurrency, signal: stageAbort.signal, fetchImpl })
       staged[slot] = { ...manifest[slot], artifact: { ...manifest[slot].artifact, path: destinations[slot] } }
     } catch (error) {
       if (!stageAbort.signal.aborted) stageAbort.abort(error)

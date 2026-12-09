@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Callable, Iterable
@@ -635,6 +635,7 @@ _RANGE_PART_SIZE = 32 * 1024 * 1024
 _RANGE_WORKERS = 6
 _MATERIALIZE_WORKERS = 4
 _CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+)$", re.IGNORECASE)
+_CDN_CACHE_FILL_STATUSES = frozenset({"MISS", "EXPIRED", "REVALIDATED", "UPDATING"})
 
 
 class _RetryableTransferError(Exception):
@@ -645,6 +646,45 @@ class _RetryableTransferError(Exception):
 
 class _CompleteMismatchError(ValueError):
     pass
+
+
+class _RangeFallbackError(Exception):
+    pass
+
+
+class _RangeCancelledError(Exception):
+    pass
+
+
+def _cdn_cache_fill_status(headers) -> str | None:
+    status = (_header_lookup(headers, "CF-Cache-Status") or "").strip().upper()
+    if status in _CDN_CACHE_FILL_STATUSES:
+        return status
+    if status == "HIT":
+        age = (_header_lookup(headers, "Age") or "").strip()
+        if age.isdigit() and int(age) == 0:
+            return "HIT (Age: 0)"
+    return None
+
+
+_RANGE_FALLBACK_EXC_TYPES = (
+    _RangeFallbackError,
+    _RetryableTransferError,
+    urllib.error.HTTPError,
+    TimeoutError,
+    http.client.HTTPException,
+    OSError,
+)
+
+
+def _is_range_fallback_error(exc: BaseException) -> bool:
+    if isinstance(exc, (_RangeFallbackError, _RetryableTransferError)):
+        return True
+    if _is_tls_verification_error(exc):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 416 or exc.code in _RETRYABLE_HTTP_STATUSES
+    return isinstance(exc, (TimeoutError, http.client.HTTPException, OSError))
 
 
 def _parse_content_length(headers) -> int | None:
@@ -736,11 +776,14 @@ def _retry_public_read(
     *,
     attempts: int = _DOWNLOAD_MAX_ATTEMPTS,
     complete_mismatch_attempts: int = _DIGEST_MISMATCH_MAX_ATTEMPTS,
+    cancel: threading.Event | None = None,
 ) -> None:
     from scripts.releases.progress import log
 
     complete_mismatches = 0
     for attempt in range(1, attempts + 1):
+        if cancel is not None and cancel.is_set():
+            raise _RangeCancelledError()
         try:
             action()
             return
@@ -753,6 +796,8 @@ def _retry_public_read(
             if attempt == attempts:
                 raise (exc.final_error or exc.__cause__ or exc) from None
             reason = str(exc)
+        if cancel is not None and cancel.is_set():
+            raise _RangeCancelledError()
         delay = float(2 ** (attempt - 1))
         log(f"  ! attempt {attempt}/{attempts} failed for {label}: {reason}; retrying in {delay:.0f}s")
         time.sleep(delay)
@@ -828,10 +873,12 @@ def _parse_content_range(headers) -> tuple[int, int, int] | None:
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
-def _read_exact_range(response, expected_bytes: int) -> bytes:
+def _read_exact_range(response, expected_bytes: int, *, cancel: threading.Event | None = None) -> bytes:
     parts: list[bytes] = []
     bytes_read = 0
     while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
+        if cancel is not None and cancel.is_set():
+            raise _RangeCancelledError()
         bytes_read += len(chunk)
         if bytes_read > expected_bytes:
             raise _CompleteMismatchError(f"range exceeded expected {expected_bytes} bytes")
@@ -844,7 +891,15 @@ def _read_exact_range(response, expected_bytes: int) -> bytes:
     return b"".join(parts)
 
 
-def _fetch_range_part(url: str, start: int, end: int, *, etag: str | None, timeout: float) -> bytes:
+def _fetch_range_part(
+    url: str,
+    start: int,
+    end: int,
+    *,
+    etag: str | None,
+    timeout: float,
+    cancel: threading.Event,
+) -> bytes:
     expected_len = end - start + 1
     headers = {"Range": f"bytes={start}-{end}"}
     if etag and not etag.startswith("W/"):
@@ -852,15 +907,28 @@ def _fetch_range_part(url: str, start: int, end: int, *, etag: str | None, timeo
     result: list[bytes] = []
 
     def fetch_once() -> None:
+        if cancel.is_set():
+            raise _RangeCancelledError()
         request = urllib.request.Request(url, headers=headers)
-        with _open_public_response(request, timeout=timeout, label="Artifact") as response:
-            status = getattr(response, "status", getattr(response, "code", 200))
-            parsed = _parse_content_range(response.headers) if status == 206 else None
-            if parsed is None or parsed[0] != start or parsed[1] != end:
-                raise _RetryableTransferError(f"unexpected range response HTTP {status}")
-            result[:] = [_read_exact_range(response, expected_len)]
+        try:
+            with _open_public_response(request, timeout=timeout, label="Artifact") as response:
+                status = getattr(response, "status", getattr(response, "code", 200))
+                parsed = _parse_content_range(response.headers) if status == 206 else None
+                if parsed is None or parsed[0] != start or parsed[1] != end:
+                    raise _RetryableTransferError(f"unexpected range response HTTP {status}")
+                result[:] = [_read_exact_range(response, expected_len, cancel=cancel)]
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416:
+                exc.close()
+                raise _RangeFallbackError("HTTP 416") from None
+            raise
 
-    _retry_public_read(f"range {start}-{end}", fetch_once)
+    try:
+        _retry_public_read(f"range {start}-{end}", fetch_once, cancel=cancel)
+    except _RANGE_FALLBACK_EXC_TYPES as exc:
+        if _is_range_fallback_error(exc):
+            raise _RangeFallbackError(str(exc)) from None
+        raise
     return result[0]
 
 
@@ -928,16 +996,34 @@ def _download_verified_artifact_ranged_once(
     part_size = max(1, _RANGE_PART_SIZE)
     first_end = min(part_size - 1, expected_size - 1)
     request = urllib.request.Request(url, headers={"Range": f"bytes=0-{first_end}"})
-    with _open_public_response(request, timeout=timeout, label="Artifact") as response:
-        status = getattr(response, "status", getattr(response, "code", 200))
-        parsed = _parse_content_range(response.headers) if status == 206 else None
-        if parsed is None or parsed[0] != 0 or parsed[2] != expected_size or parsed[1] >= expected_size - 1:
-            _finish_staged_stream(
-                response, target, relative, expected_sha256=expected_sha256, expected_size=expected_size,
-            )
-            return
-        first_chunk = _read_exact_range(response, parsed[1] - parsed[0] + 1)
-        etag = _header_lookup(response.headers, "ETag")
+    try:
+        with _open_public_response(request, timeout=timeout, label="Artifact") as response:
+            status = getattr(response, "status", getattr(response, "code", 200))
+            if status == 200:
+                _finish_staged_stream(
+                    response, target, relative, expected_sha256=expected_sha256, expected_size=expected_size,
+                )
+                return
+            parsed = _parse_content_range(response.headers) if status == 206 else None
+            if status != 206 or parsed is None or parsed[0] != 0 or parsed[2] != expected_size:
+                raise _RangeFallbackError(f"unusable range probe response HTTP {status}")
+            if parsed[1] == expected_size - 1:
+                _finish_staged_stream(
+                    response, target, relative, expected_sha256=expected_sha256, expected_size=expected_size,
+                )
+                return
+            if parsed[1] > expected_size - 1:
+                raise _RangeFallbackError(f"invalid Content-Range end {parsed[1]} for size {expected_size}")
+            # Cloudflare edge populates MISS/REVALIDATED/Age:0 objects sequentially from byte 0,
+            # stalling high-offset Range bodies until the fill catches up.
+            if cache_status := _cdn_cache_fill_status(response.headers):
+                raise _RangeFallbackError(f"CF-Cache-Status: {cache_status}")
+            first_chunk = _read_exact_range(response, parsed[1] - parsed[0] + 1)
+            etag = _header_lookup(response.headers, "ETag")
+    except _RANGE_FALLBACK_EXC_TYPES as exc:
+        if _is_range_fallback_error(exc):
+            raise _RangeFallbackError(str(exc)) from None
+        raise
 
     ranges = [
         (start, min(start + part_size - 1, expected_size - 1))
@@ -946,6 +1032,7 @@ def _download_verified_artifact_ranged_once(
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as stage_dir:
         staged = Path(stage_dir) / target.name
         write_lock = threading.Lock()
+        cancel = threading.Event()
         with staged.open("w+b") as output:
             output.truncate(expected_size)
             output.seek(0)
@@ -953,15 +1040,23 @@ def _download_verified_artifact_ranged_once(
 
             def fetch_and_write(bounds: tuple[int, int]) -> None:
                 start, end = bounds
-                data = _fetch_range_part(url, start, end, etag=etag, timeout=timeout)
-                with write_lock:
-                    output.seek(start)
-                    output.write(data)
+                try:
+                    data = _fetch_range_part(url, start, end, etag=etag, timeout=timeout, cancel=cancel)
+                    with write_lock:
+                        output.seek(start)
+                        output.write(data)
+                except BaseException:
+                    cancel.set()
+                    raise
 
             workers = min(_RANGE_WORKERS, len(ranges))
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                for future in [pool.submit(fetch_and_write, bounds) for bounds in ranges]:
-                    future.result()
+                futures = [pool.submit(fetch_and_write, bounds) for bounds in ranges]
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except _RangeCancelledError:
+                        continue
             existing_mode = _existing_regular_file_mode(target)
             if existing_mode is not None and hasattr(os, "fchmod"):
                 os.fchmod(output.fileno(), existing_mode)
@@ -987,17 +1082,19 @@ def _download_verified_artifact_once(
     expected_sha256: str,
     expected_size: int | None,
     timeout: float,
+    use_ranges: list[bool] | None = None,
 ) -> None:
-    if expected_size is not None and expected_size >= _RANGE_DOWNLOAD_MIN_SIZE:
+    ranged_enabled = True if use_ranges is None else use_ranges[0]
+    if ranged_enabled and expected_size is not None and expected_size >= _RANGE_DOWNLOAD_MIN_SIZE:
         try:
             _download_verified_artifact_ranged_once(
                 url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
             )
             return
-        except _CompleteMismatchError:
-            raise
-        except (OSError, TimeoutError, http.client.HTTPException, urllib.error.URLError, ValueError) as exc:
-            print(f"[release-artifacts] ranged download failed for {relative} ({exc}); falling back to full GET",
+        except _RangeFallbackError as exc:
+            if use_ranges is not None:
+                use_ranges[0] = False
+            print(f"[release-artifacts] ranged download fallback for {relative} ({exc}); using full GET",
                   file=sys.stderr, flush=True)
     with _open_public_response(url, timeout=timeout, label="Artifact") as response:
         _finish_staged_stream(
@@ -1044,10 +1141,17 @@ def _download_verified_artifact(
     timeout: float = _DOWNLOAD_READ_TIMEOUT,
 ) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
+    use_ranges = [True]
     _retry_public_read(
         str(relative),
         lambda: _download_verified_artifact_once(
-            url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
+            url,
+            target,
+            relative,
+            expected_sha256=expected_sha256,
+            expected_size=expected_size,
+            timeout=timeout,
+            use_ranges=use_ranges,
         ),
         attempts=attempts,
     )

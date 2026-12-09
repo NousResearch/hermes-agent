@@ -14,9 +14,11 @@ export const connectionEn = {
     verb: {
       authorize: 'Authorize',
       connect: 'Connect',
+      disable: 'Disable',
       enable: 'Enable',
       install: 'Install',
-      reconnect: 'Reconnect'
+      reconnect: 'Reconnect',
+      remove: 'Remove'
     },
     // {0} app, {1} account name the agent chose
     namedAccount: (app: string, alias: string) => `Hermes named this ${app} account ${alias}. Rename it anytime.`,

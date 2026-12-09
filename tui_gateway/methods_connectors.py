@@ -138,10 +138,11 @@ def _session_connector_rpc(rid, request, session, action):
 
     sid = request.owner.session_id
     open_op = live.current(session["session_key"], profile_home=session.get("profile_home")) if action == "connect" else None
-    require_hosted = action != "connect" or open_op is None or any(
-        (t := open_op.target(name)) is not None and t.kind == "connector" for name in request.connectors
+    is_non_hosted = (
+        action == "connect" and open_op is not None and bool(request.connectors)
+        and all((t := open_op.target(name)) is not None and t.kind != "connector" for name in request.connectors)
     )
-    enabled, disabled, error = _session_connector_gate(rid, session, action, require_hosted=require_hosted)
+    enabled, disabled, error = _session_connector_gate(rid, session, action, require_hosted=not is_non_hosted)
     if error:
         return error
     if not _connector_owner_matches(sid, session, session.get("profile_home")):

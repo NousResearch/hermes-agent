@@ -22,6 +22,8 @@ from tools.connectors.mcp_ops import (
     remove_plain_server,
     request_messaging_mcp_approval,
     set_plain_server_enabled,
+    sync_live_mcp_runtime,
+    validate_env_writable,
 )
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
 from tools.connectors.run import Kind, run_operation
@@ -299,7 +301,7 @@ def _fail(operation: ConnectionOperation, target: Target, detail: str) -> None:
     _move(operation, target, TargetState.failed, Actor.backend_watcher, detail=detail)
 
 
-def _register_connected(runner: _Runner, target: Target, name: str) -> tuple[list[str], str]:
+def _register_connected(runner: _Runner, target: Target, name: str, *, reconcile: bool = False) -> tuple[list[str], str]:
     """Register one committed server in the current profile scope and report its callable names."""
     try:
         from tools.mcp.manager import register_mcp_servers  # health: allow PLC0415 -- avoid connectors<->mcp startup import
@@ -308,7 +310,10 @@ def _register_connected(runner: _Runner, target: Target, name: str) -> tuple[lis
         config = _load_mcp_config().get(name)
         if not isinstance(config, dict):
             raise RuntimeError(f"no committed MCP configuration for '{name}'")
-        register_mcp_servers({name: config})
+        if reconcile:
+            sync_live_mcp_runtime()
+        else:
+            register_mcp_servers({name: config})
         return _registered_tool_names(name), ""
     except Exception as exc:
         return [], _detail(exc, runner, target)
@@ -377,6 +382,30 @@ def _call_start_oauth(
     return runner.backend.start_oauth(name)
 
 
+def _begin_oauth_attempt(
+    runner: _Runner,
+    operation: ConnectionOperation,
+    target: Target,
+    attempt: Any,
+    actor: Actor,
+    *,
+    reconcile: bool = False,
+    extra: Optional[dict[str, Any]] = None,
+) -> None:
+    """Always enter ``initiated`` before handling either a browser link or cached-token success."""
+    auth_url = getattr(attempt, "auth_url", "") or ""
+    if not _move(operation, target, TargetState.initiated, actor, connect_url=auth_url,
+                 detail=getattr(attempt, "detail", "")):
+        return
+    if not auth_url:
+        snapshot = attempt.poll()
+        if snapshot.get("status") == "approved":
+            tools, reg_err = _register_connected(runner, target, target.name, reconcile=reconcile)
+            _connect(operation, target, tools, reg_err, **(extra or {}))
+            return
+    runner.work[target.name] = _Work(attempt=attempt)
+
+
 def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
     actor = _actor(target)
     try:
@@ -384,16 +413,7 @@ def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target
     except Exception as exc:
         _fail(operation, target, _detail(exc, runner, target))
         return
-    runner.work[target.name] = _Work(attempt=attempt)
-    if not getattr(attempt, "auth_url", ""):
-        snapshot = attempt.poll()
-        if snapshot.get("status") == "approved":
-            runner.work.pop(target.name, None)
-            tools, reg_err = _register_connected(runner, target, target.name)
-            _connect(operation, target, tools, reg_err)
-            return
-    _move(operation, target, TargetState.initiated, actor, connect_url=attempt.auth_url,
-          detail=getattr(attempt, "detail", ""))
+    _begin_oauth_attempt(runner, operation, target, attempt, actor)
 
 
 def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
@@ -401,30 +421,30 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
     if plan is None:
         _fail(operation, target, f"missing install plan for '{target.name}'")
         return
-    submitted = dict(runner.submitted_env.get(target.name) or {})
-    missing = [f["name"] for f in plan.required_env if f.get("required") and not submitted.get(f["name"], "").strip()]
+    raw_submitted = runner.submitted_env.get(target.name) or {}
+    # Filter blank submitted values once so both plain and OAuth updates honor "leave blank to keep".
+    submitted = {k: v for k, v in raw_submitted.items() if isinstance(v, str) and v.strip()}
+    missing = [f["name"] for f in plan.required_env if f.get("required") and f["name"] not in submitted]
     if missing:
         _fail(operation, target, f"Missing required credential(s): {', '.join(missing)}")
         return
+    try:
+        submitted = validate_env_writable(submitted)
+    except Exception as exc:
+        logger.debug("MCP env write preflight rejected for %s", target.name, exc_info=True)
+        _fail(operation, target, _detail(exc, runner, target))
+        return
     actor = _actor(target)
+    extra = {"update": True} if plan.is_update else {}
     if plan.needs_oauth:
         on_commit = (lambda env=submitted: commit_env_secrets(env)) if submitted else None
         try:
-            attempt = _call_start_oauth(runner, target.name, cfg=plan.cfg, env=submitted, on_commit=on_commit)
+            attempt = _call_start_oauth(runner, target.name, cfg=plan.cfg, env=submitted or None, on_commit=on_commit)
         except Exception as exc:
             logger.debug("MCP OAuth install start failed for %s", target.name, exc_info=True)
             _fail(operation, target, _detail(exc, runner, target))
             return
-        runner.work[target.name] = _Work(attempt=attempt)
-        if not getattr(attempt, "auth_url", ""):
-            snapshot = attempt.poll()
-            if snapshot.get("status") == "approved":
-                runner.work.pop(target.name, None)
-                tools, reg_err = _register_connected(runner, target, target.name)
-                _connect(operation, target, tools, reg_err, **({"update": True} if plan.is_update else {}))
-                return
-        _move(operation, target, TargetState.initiated, actor, connect_url=attempt.auth_url,
-              detail=getattr(attempt, "detail", ""))
+        _begin_oauth_attempt(runner, operation, target, attempt, actor, reconcile=True, extra=extra)
         return
     if not _move(operation, target, TargetState.initiated, actor, detail=""):
         return
@@ -434,9 +454,17 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
         logger.debug("MCP plain install probe failed for %s", target.name, exc_info=True)
         _fail(operation, target, _detail(exc, runner, target))
         return
-    registered = _registered_tool_names(target.name, wait_seconds=5.0)
-    tools = registered or list(probed_tools or [])
-    _connect(operation, target, tools, "", **({"update": True} if plan.is_update else {}))
+    registered = _registered_tool_names(target.name, wait_seconds=10.0)
+    if not registered and probed_tools:
+        _connect(
+            operation,
+            target,
+            [],
+            "Live MCP tool registration did not complete after saving configuration; retry enable to reload tools.",
+            **extra,
+        )
+        return
+    _connect(operation, target, registered, "", **extra)
 
 
 def _do_enable(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
@@ -495,7 +523,7 @@ def _observe_oauth(runner: _Runner, operation: ConnectionOperation, target: Targ
         if discovery_error:
             _connect(operation, target, [], _detail(discovery_error, runner, target), **extra)
         else:
-            tools, registration_error = _register_connected(runner, target, target.name)
+            tools, registration_error = _register_connected(runner, target, target.name, reconcile=plan is not None)
             _connect(operation, target, tools, registration_error, **extra)
         return
     error = snapshot.get("error") or "the authorization flow failed"

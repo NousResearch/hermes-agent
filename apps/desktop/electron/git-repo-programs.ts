@@ -11,6 +11,42 @@ import path from 'node:path'
 
 import { execGit } from './no-console-git'
 
+// The rail runs `status`/`diff` on whatever project is open, unprompted: a repo's own config must not
+// make that run its fsmonitor, pager or editor. The program pins of
+// hermes_cli/_subprocess_compat.py::_GIT_CONFIG_OVERRIDES; its prompt pins (credential.helper,
+// core.askPass, core.sshCommand) stay out because a push here authenticates through the user's helper.
+// External diff and textconv programs are refused per diff by NO_DRIVER_DIFF_FLAGS, as `harden_git_argv`
+// does there (an empty diff.external alone makes every patch diff fail).
+export const REPO_PROGRAM_GIT_CONFIG = [
+  'core.fsmonitor=false',
+  'core.untrackedCache=false',
+  'core.pager=cat',
+  'core.editor=true',
+  'sequence.editor=true',
+  'core.alternateRefsCommand=true'
+]
+
+export const NO_DRIVER_DIFF_FLAGS = ['--no-ext-diff', '--no-textconv']
+
+// simple-git refuses `-c` on these keys unless the category is enabled; the values are the pins above.
+export const REPO_PROGRAM_GIT_CONFIG_UNSAFE = {
+  allowUnsafeEditor: true,
+  allowUnsafeFsMonitor: true,
+  allowUnsafeHooksPath: true,
+  allowUnsafePager: true
+}
+
+// Hooks are pinned off for the automatic reads only: a commit or push the user clicks keeps running
+// the repository's pre-commit/pre-push hooks (linters, Git LFS uploads) as a terminal git would.
+// The reads also carry repoProgramEnv's per-repository filter and configured-hook pins. An inline
+// submodule diff (diff.submodule=diff) renders through a child `git diff` that gets neither
+// --no-ext-diff nor --no-textconv, so the reads keep the one-line form. The read config is these
+// pins followed by the rail's shared ones (git-review-ops.ts READ_GIT_CONFIG).
+export const READ_ONLY_GIT_CONFIG = [`core.hooksPath=${os.devNull}`, 'diff.submodule=short']
+
+// repoProgramEnv's pins are GIT_CONFIG_* entries naming filter drivers.
+export const READ_GIT_UNSAFE = { allowUnsafeConfigEnvCount: true, allowUnsafeFilter: true }
+
 // Subsection names may be empty (`[filter ""]`, `[hook ""]`): git loads and runs those too.
 const FILTER_COMMAND_KEY = /^filter\..*\.(?:clean|smudge|process)$/is
 // Any repository key of a hook names it: a local `hook.<name>.command` replaces the program of a

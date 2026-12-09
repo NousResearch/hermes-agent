@@ -1,5 +1,4 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
-
+import { type BundledLocale, useI18n } from '@/i18n'
 /** Every destination row on the full-page Settings home (HADESK-440), keyed by destination. */
 export type SettingsHomeRowId =
   | 'billing'
@@ -41,7 +40,61 @@ export interface SettingsHomeCopy {
   rows: Record<SettingsHomeRowId, string>
 }
 
-const COPY: Record<BundledLocale, SettingsHomeCopy> = {
+const pt: SettingsHomeCopy = {
+  description: {
+    firstVisit:
+      'Como o Hermes trabalha para você, em todos os agentes. As configurações de um único agente ficam na página desse agente.',
+    dismissed:
+      'Estes ajustes se aplicam a todos os seus agentes. Cada agente tem seus próprios ajustes para o modelo que usa e os provedores aos quais se conecta.'
+  },
+  agentSettingsLink: 'Vá para as configurações do agente',
+  banner: {
+    title: 'Estes ajustes se aplicam a todos os agentes',
+    body: 'Cada agente também tem suas próprias configurações: modelo de IA, instruções, ferramentas e quando ele pergunta antes. Altere-as na página do agente.',
+    dismiss: 'Entendi',
+    agentSettings: 'Vá para as configurações do agente'
+  },
+  sections: {
+    account: {
+      title: 'Sua conta e dados',
+      description: 'Quem está conectado, seu plano, o que você usou e seus chats anteriores.'
+    },
+    models: {
+      title: 'Modelos de IA',
+      description: 'As contas e chaves que este agente usa para acessar modelos de IA.'
+    },
+    look: {
+      title: 'Aparência',
+      description: 'Como o Hermes aparece e como chama sua atenção.'
+    },
+    computers: {
+      title: 'Seus computadores',
+      description: 'Onde seus agentes são executados e se o Hermes está funcionando bem lá.'
+    },
+    help: {
+      title: 'Ajuda e avançado',
+      description:
+        'Atualizações, guias e opções para usuários avançados. A maioria das pessoas nunca precisa de Avançado.'
+    }
+  },
+  rows: {
+    billing: 'Sua conta do Nous, plano e cobrança',
+    usage: 'Quanto de IA você usou, por modelo e por agente',
+    sessions: 'Arquivar chats antigos e onde os novos chats começam',
+    providers: 'Gerencie as contas e chaves de API que o agente ativo usa para acessar modelos de IA.',
+    appearance: 'Claro ou escuro, tamanho do texto, idioma e plano de fundo',
+    notifications: 'Alertas quando o Hermes precisar de você e seus sons',
+    keybinds: 'Teclas para ações comuns e como alterá-las',
+    gateway: 'Computadores onde seus agentes rodam e como conectar mais',
+    system: 'Verifique se o Hermes está funcionando bem neste computador e corrija problemas',
+    about: 'Sua versão e como obter a mais recente',
+    documentation: 'Guias e respostas no site do Hermes',
+    advanced: 'Inicialização, limites, importação e exportação e outras opções técnicas'
+  }
+}
+
+const COPY: Record<BundledLocale | 'pt', SettingsHomeCopy> = {
+  pt,
   en: {
     description: {
       firstVisit:
@@ -482,8 +535,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       },
       help: {
         title: 'المساعدة والخيارات المتقدمة',
-        description:
-          'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
+        description: 'التحديثات والأدلة والخيارات للمستخدمين المتقدمين. معظم الناس لا يحتاجون إلى الخيارات المتقدمة أبدًا.'
       }
     },
     rows: {
@@ -504,7 +556,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
 }
 
 export function settingsHomeCopy(locale: string): SettingsHomeCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useSettingsHomeCopy(): SettingsHomeCopy {

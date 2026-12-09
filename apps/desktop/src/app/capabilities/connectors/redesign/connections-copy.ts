@@ -295,7 +295,8 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
-    subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
+    subtitle:
+      'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
   removeAccount: {
@@ -319,7 +320,8 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
+    availableSubtitle:
+      "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
     availableToAgents: 'Available to agents',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
@@ -414,8 +416,7 @@ export const en: ConnectionsCopy = {
     noResultsTitle: 'No tools match',
     off: 'Off',
     on: 'On',
-    pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+    pageSummary: (on, total, app) => `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,
@@ -430,17 +431,254 @@ export const en: ConnectionsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, ConnectionsCopy> = {
-  ar,
-  de,
-  en,
-  es,
-  fr,
-  ja,
-  ru,
-  zh,
-  'zh-hant': zhHant
+const pt: ConnectionsCopy = {
+  badges: { destructive: 'Destrutivo', off: 'Desativado', read: 'Ler', write: 'Escrever' },
+  bulk: {
+    someOn: 'Alguns ativados',
+    turnAllOff: 'Desativar tudo',
+    turnAllOn: 'Ativar tudo',
+    undo: 'Desfazer'
+  },
+  card: {
+    add: 'Adicionar',
+    connect: 'Conectar',
+    connected: 'Conectado',
+    disconnect: 'Desconectar',
+    manage: 'Gerenciar',
+    menu: 'Mais opções',
+    notConnected: 'Não conectado',
+    reconnect: 'Reconectar',
+    refreshTools: 'Atualizar lista de ferramentas',
+    remove: 'Remover',
+    rename: 'Renomear',
+    toolsOff: count => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'} desativada(s)`,
+    toolsOn: count => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'} ativada(s)`,
+    toolsSomeOn: (on, total) => `${on} de ${total} ferramentas ativadas`,
+    waiting: 'Aguardando login'
+  },
+  categories: {
+    'customers-growth': {
+      name: 'Clientes e crescimento',
+      subtitle: 'Marketing, vendas e suporte.'
+    },
+    'data-analytics': {
+      name: 'Dados e análise',
+      subtitle: 'Entenda seu produto e seus dados.'
+    },
+    'design-content': {
+      name: 'Design e conteúdo',
+      subtitle: 'Crie, projete e publique.'
+    },
+    engineering: {
+      name: 'Engenharia',
+      subtitle: 'Crie, hospede e monitore.'
+    },
+    money: {
+      name: 'Dinheiro',
+      subtitle: 'Pagamentos, bancos e investimentos.'
+    },
+    reference: {
+      name: 'Referência',
+      subtitle: 'Pesquise coisas sem sair do chat.'
+    },
+    'travel-fitness': {
+      name: 'Viagem e fitness',
+      subtitle: 'Planeje viagens e acompanhe seu treinamento.'
+    },
+    'work-productivity': {
+      name: 'Trabalho e produtividade',
+      subtitle: 'Docs, projetos, reuniões e os apps que sua equipe usa no dia a dia.'
+    }
+  },
+  disconnect: {
+    body: name => `Cada agente perde acesso a ${name}. Você pode conectar novamente a qualquer momento.`,
+    cancel: 'Cancelar',
+    confirm: 'Desconectar',
+    title: name => `Desconectar ${name}?`
+  },
+  errors: {
+    connectBody: 'Verifique se você concluiu o login e tente novamente.',
+    connectTitle: name => `Não foi possível conectar ${name}`,
+    dismiss: 'Dispensar',
+    loadBody: 'Não foi possível verificar seus apps. O que foi carregado antes ainda está aqui.',
+    loadTitle: 'Não foi possível carregar as conexões',
+    tryAgain: 'Tentar novamente'
+  },
+  facetTooltips: {
+    destructive: 'Destrutivo: pode excluir dados ou desfazer trabalho.',
+    read: 'Ler: pode ver seus dados, mas não pode alterá-los.',
+    write: 'Escrever: pode criar e alterar dados.'
+  },
+  filters: {
+    activeFilters: count => `${count} ${count === 1 ? 'filtro' : 'filtros'}`,
+    addMcpServer: 'Adicionar servidor MCP',
+    all: 'Todos',
+    allCategories: 'Todas as categorias',
+    apply: 'Mostrar resultados',
+    backToConnections: 'Conexões',
+    button: 'Filtros',
+    categories: 'Categorias',
+    categoryChipLabel: 'Categoria',
+    chooseOne: 'Escolha um',
+    clear: 'Limpar tudo',
+    close: 'Fechar',
+    findCategory: 'Buscar uma categoria',
+    noResultsBody: 'Nada corresponde a estes filtros. Limpe-os para ver todos os apps.',
+    noResultsQuery: query => `Nada corresponde a “${query}”. Tente outra pesquisa ou limpe seus filtros.`,
+    noResultsTitle: 'Nenhuma conexão corresponde',
+    resultCount: count => `${count} ${count === 1 ? 'conexão' : 'conexões'}`,
+    searchCategory: name => `Pesquisar ${name}`,
+    selectedCount: count => `${count} selecionado(s)`,
+    showConnections: count => `Mostrar ${count} conexões`,
+    status: 'Status',
+    statusAny: 'Todos',
+    statusChipLabel: 'Status',
+    statusConnected: 'Conectado',
+    statusNotConnected: 'Não conectado',
+    title: 'Filtros'
+  },
+  page: {
+    appsTab: 'Apps',
+    subtitle:
+      'Conecte os aplicativos que você já usa. As conexões acompanham sua conta; escolha quais agentes usam cada uma nas configurações do agente.',
+    title: 'Conexões'
+  },
+  removeAccount: {
+    body: name => `${name} será removida desta conexão. O app permanece conectado com suas outras contas.`,
+    cancel: 'Cancelar',
+    confirm: 'Remover',
+    title: 'Remover esta conta?'
+  },
+  search: { clear: 'Limpar busca', placeholder: 'Pesquisar por apps e palavras-chave' },
+  sections: {
+    connected: 'Conectado',
+    other: 'Outros apps',
+    seeAll: count => `Ver todos os ${count}`,
+    shownAbove: 'Já listado acima',
+    suggested: 'Sugerido para você'
+  },
+  sheet: {
+    account: 'Conta',
+    accounts: 'Contas',
+    addAnAccount: '+ Adicionar uma conta',
+    addAnotherAccount: '+ Adicionar outra conta',
+    availableLocalSubtitle:
+      'Quando desativado, este agente deixa de ver as ferramentas do servidor. Ele continua instalado e configurado.',
+    availableLocalTitle: 'Disponível para este agente',
+    availableSubtitle:
+      'Quando desativado, os agentes conectados a esta conta deixam de ver as ferramentas do app. A conta continua conectada.',
+    availableToAgents: 'Disponível para agentes',
+    cancelConnection: 'Cancelar conexão',
+    changeAfterConnect: 'Você pode alterar isso depois de conectar.',
+    close: 'Fechar',
+    connected: 'Conectado',
+    connectedOn: date => `Conectado ${date}`,
+    disconnectFailed: app => `Não foi possível desconectar ${app}. Verifique sua conexão e `,
+    facetDescriptions: {
+      destructive: 'Exclusão permanente',
+      read: 'Somente visualização',
+      write: 'Criar e editar'
+    },
+    finishSignIn: 'Concluir login',
+    finishSignInBody: app => `Aprove o acesso na página ${app} no seu navegador e depois volte aqui.`,
+    notConnected: 'Não conectado',
+    permissionsTooltip: app =>
+      `${app} decide se cada ferramenta é de Leitura, Escrita ou Destrutiva. Você escolhe quais estão ativadas.`,
+    previewAll: count => `Visualizar todos ${count}`,
+    removeAccountBody: app =>
+      `Os agentes não podem mais usar esta conta do ${app}. As outras contas permanecem conectadas.`,
+    removeAccountTitle: alias => `Remover “${alias}”?`,
+    removeFailed: alias => `Não foi possível remover “${alias}”. Verifique sua conexão e `,
+    removedSuccess: alias => `“${alias}” removido com sucesso`,
+    renamePlaceholder: 'Nome da conta',
+    reopenSignIn: 'Reabrir página de login',
+    reviewAll: count => `Revisar todos os ${count}`,
+    reviewTools: 'Revisar todas as ferramentas',
+    signInBody: app => `Abre ${app} no seu navegador. O Hermes nunca vê sua senha.`,
+    signInWith: app => `Entrar com ${app}`,
+    startsOff: 'Começa desativado',
+    startsOn: 'Começa ativado',
+    toolPermissions: 'Permissões de ferramentas',
+    tools: 'Ferramentas',
+    toolsCount: count => `${count} ferramentas`,
+    waiting: 'Aguardando login',
+    waitingFor: app => `Aguardando ${app}…`
+  },
+  subgroups: {
+    'ai-media-presentations': 'IA, mídia e apresentações',
+    'automation-ai-apis': 'Automação, IA e APIs',
+    'bi-search-warehouses': 'BI, busca e data warehouses',
+    'code-review-ci': 'Revisão de código e CI',
+    communication: 'Comunicação',
+    'customer-support': 'Suporte ao cliente',
+    'design-whiteboards': 'Design e quadros brancos',
+    'docs-files': 'Docs e arquivos',
+    'docs-knowledge': 'Docs e conhecimento',
+    'hiring-people': 'Contratação e pessoas',
+    'hosting-databases': 'Hospedagem e bancos de dados',
+    'marketing-seo': 'Marketing e SEO',
+    'meetings-scheduling': 'Reuniões e agendamento',
+    'monitoring-incidents': 'Monitoramento e incidentes',
+    'outdoors-fitness': 'Atividades ao ar livre e fitness',
+    'payments-commerce': 'Pagamentos e comércio',
+    'product-analytics': 'Análises de produto',
+    'projects-tasks': 'Projetos e tarefas',
+    'sales-crm': 'Vendas e CRM',
+    'spend-investing-crypto': 'Gastos, investimentos e cripto',
+    travel: 'Viagem',
+    'websites-assets': 'Sites e assets'
+  },
+  toast: {
+    connected: name => `${name} está conectada.`,
+    disconnected: name => `${name} está desconectada.`,
+    removed: name => `${name} foi removida.`,
+    renamed: name => `Renomeado para ${name}.`,
+    toolsOff: count => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'} desativada(s).`,
+    toolsOn: count => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'} ativada(s).`
+  },
+  toolFilters: {
+    all: 'Todos',
+    apply: 'Mostrar resultados',
+    areas: 'Áreas',
+    behavior: 'Comportamento',
+    clear: 'Limpar tudo',
+    close: 'Fechar',
+    status: 'Status',
+    title: 'Filtrar ferramentas',
+    uncategorised: 'Sem categoria'
+  },
+  tools: {
+    allAreas: 'Todas as áreas',
+    areaChipLabel: 'Área',
+    emptyBody: 'Este app não compartilhou nenhuma ferramenta.',
+    emptyTitle: 'Ainda não há ferramentas',
+    errorBody: 'Não foi possível ler a lista de ferramentas. Tente novamente.',
+    errorTitle: 'Não foi possível carregar as ferramentas',
+    filter: 'Filtros',
+    findArea: 'Buscar uma área',
+    loading: 'Carregando ferramentas',
+    lockedByOrg: 'Desativado pela sua organização',
+    noResultsBody: 'Nada corresponde a esta pesquisa ou a estes filtros.',
+    noResultsTitle: 'Nenhuma ferramenta corresponde',
+    off: 'Desativado',
+    on: 'Ativado',
+    pageSummary: (on, total, app) =>
+      `${on} de ${total} ferramentas ativadas. As alterações se aplicam a todos os agentes que usam ${app}.`,
+    pageTitle: app => `Ferramentas do ${app}`,
+    permissionChipLabel: 'Permissão',
+    searchAppTools: app => `Pesquisar ferramentas de ${app}`,
+    searchPlaceholder: 'Pesquisar ferramentas',
+    showTools: count => `Mostrar ${count} ferramentas`,
+    subtitle: name => `Escolha o que ${name} pode fazer.`,
+    summary: (on, total) => `${on} de ${total} ativados`,
+    title: 'Todas as ferramentas',
+    toolNamePrefix: 'Nome da ferramenta:',
+    whatItDoes: 'O que ele faz',
+    whatItDoesHint: 'Escolha um ou mais. Todos limpa as outras escolhas.'
+  }
 }
+
+const COPY: Record<BundledLocale | 'pt', ConnectionsCopy> = { pt, ar, de, en, es, fr, ja, ru, zh, 'zh-hant': zhHant }
 
 /** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. */
 function bundledLocaleOf(locale: string): BundledLocale {

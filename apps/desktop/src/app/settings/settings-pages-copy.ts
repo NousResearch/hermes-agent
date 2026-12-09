@@ -1,4 +1,4 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
+import { type BundledLocale, useI18n } from '@/i18n'
 import { RU_PLURAL } from '@/i18n/ru_plural'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -72,7 +72,96 @@ export function forHost(wording: HostWording): string {
   return hostHas('webappCopy') ? wording.browser : wording.device
 }
 
-const COPY: Record<BundledLocale, SettingsPagesCopy> = {
+const pt: SettingsPagesCopy = {
+  archive: 'Arquivar',
+  newSessions: 'Novas conversas',
+  version: 'Versão',
+  hostIntro: {
+    notifications: {
+      browser: 'Alertas deste navegador quando o Hermes precisar de você enquanto a aba estiver em segundo plano.',
+      device: 'Alertas deste computador quando o Hermes precisar de você enquanto o app estiver em segundo plano.'
+    },
+    keybinds: {
+      browser: 'Atalhos de teclado para este navegador. Clique em um atalho para alterá-lo.',
+      device: 'Atalhos de teclado para este computador. Clique em um atalho para alterá-lo.'
+    }
+  },
+  savedHere: { browser: 'Salvo neste navegador', device: 'Salvo neste computador' },
+  archiveChats: {
+    period: 'Arquivar após',
+    off: 'Nunca',
+    afterDays: days => (days === 1 ? 'Após 1 dia' : `Após ${days} dias`),
+    archived: 'Conversas arquivadas',
+    archivedDesc: 'Desarquive conversas ou exclua-as permanentemente.',
+    view: 'Ver arquivo',
+    hide: 'Ocultar arquivo'
+  },
+  intro: {
+    account: 'Sua conta Nous: plano, créditos e pagamento. O mesmo em todos os dispositivos em que você entrar.',
+    gateways:
+      'Onde seus agentes são executados e quais máquinas o Hermes consegue alcançar. Os agentes são descobertos a partir das máquinas que você conecta.',
+    sessions: 'Histórico do chat e onde novos chats começam, em todos os agentes.',
+    about: 'Detalhes de versão deste app e das suas máquinas.'
+  },
+  gateway: {
+    connectionMode: 'Modo de conexão',
+    thisHost: 'Esta máquina',
+    saved: 'Conexões salvas',
+    savedDesc: 'Todas as máquinas executando o Hermes que este app consegue alcançar.',
+    manage: 'Gerenciar',
+    advancedDesc: 'Atualizações remotas, inicialização e diagnóstico',
+    agents: count => (count === 1 ? '1 agente' : `${count} agents`)
+  },
+  about: {
+    app: 'App para desktop',
+    agentThisComputer: 'Agente Hermes (este computador)',
+    connectedMachine: 'Máquina conectada',
+    whatsNew: 'Novidades',
+    checkForUpdates: 'Verificar atualizações',
+    detailsDesc: 'Detalhes de build, execução e instalação'
+  },
+  keybinds: {
+    bindings: 'Atalhos de teclado',
+    all: 'Todos os atalhos',
+    allDesc: 'A lista completa e editável de atalhos de teclado.',
+    reset: 'Redefinir atalhos para os padrões'
+  },
+  notifications: {
+    advancedDesc: 'Alertas menos comuns',
+    browserAlerts: 'Notificações do navegador',
+    completionSound: 'Som de conclusão'
+  },
+  account: { planCredits: 'Plano e créditos' },
+  schedules: { scheduled: 'Agendado', scheduledDesc: 'Cada execução começa do zero e publica onde você escolher.' },
+  model: { fallbacks: 'Fallbacks', fallbacksDesc: 'Tentados em ordem se o modelo principal falhar.' },
+  providers: { addKey: 'Adicionar chave' },
+  messaging: {
+    channels: 'Canais',
+    channelsDesc: 'Mensagens enviadas aqui chegam a este agente.',
+    addChannel: 'Adicionar canal',
+    manage: 'Gerenciar',
+    reconnect: 'Reconectar'
+  },
+  vault: {
+    credentials: 'Credenciais salvas',
+    credentialsDesc: 'Logins, cartões e endereços, armazenados criptografados. O modelo nunca vê a senha.',
+    managers: 'Gerenciadores de senhas',
+    managersDesc: 'Desbloqueie uma vez por sessão para permitir que o agente as use.',
+    offline: 'O Hermes está offline. As credenciais salvas aparecem assim que ele se reconectar.'
+  },
+  configuration: {
+    title: 'Configuração',
+    exportDesc: 'Baixe as configurações deste agente como um arquivo JSON.',
+    importDesc: 'Substituir as configurações por um arquivo JSON exportado anteriormente.',
+    resetDesc: 'Restaura todas as configurações para os padrões do Hermes. Não pode ser desfeito.',
+    export: 'Exportar',
+    import: 'Importar',
+    reset: 'Redefinir…'
+  }
+}
+
+const COPY: Record<BundledLocale | 'pt', SettingsPagesCopy> = {
+  pt,
   en: {
     archive: 'Archive',
     newSessions: 'New chats',
@@ -451,8 +540,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     },
     intro: {
       account: 'Nous アカウント：プラン、クレジット、支払い。サインインしたどのデバイスでも同じです。',
-      gateways:
-        'エージェントが動く場所と、Hermes が接続できるマシン。エージェントは接続したマシンから検出されます。',
+      gateways: 'エージェントが動く場所と、Hermes が接続できるマシン。エージェントは接続したマシンから検出されます。',
       sessions: 'すべてのエージェントのチャット履歴と、新しいチャットの開始場所。',
       about: 'このアプリとマシンのバージョン情報。'
     },
@@ -698,7 +786,8 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     },
     intro: {
       account: 'Ваш аккаунт Nous: тариф, кредиты и оплата. Одинаков на всех устройствах, где вы вошли.',
-      gateways: 'Где работают ваши агенты и какие компьютеры доступны Hermes. Агенты обнаруживаются на подключённых вами компьютерах.',
+      gateways:
+        'Где работают ваши агенты и какие компьютеры доступны Hermes. Агенты обнаруживаются на подключённых вами компьютерах.',
       sessions: 'История чатов и место, где начинаются новые чаты, для всех агентов.',
       about: 'Версии этого приложения и ваших компьютеров.'
     },
@@ -850,7 +939,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
 }
 
 export function settingsPagesCopy(locale: string): SettingsPagesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useSettingsPagesCopy(): SettingsPagesCopy {

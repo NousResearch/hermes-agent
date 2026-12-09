@@ -1,4 +1,4 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 type Row = readonly [title: string, description: string]
@@ -14,7 +14,49 @@ export interface AgentSettingsLayoutCopy {
   rows: Record<string, Row>
 }
 
-const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
+const pt: AgentSettingsLayoutCopy = {
+  groups: {
+    responses: 'Respostas',
+    memory: 'Memória',
+    longChats: 'Chats longos',
+    project: 'Projeto',
+    execution: 'Execução'
+  },
+  summaries: {
+    model: 'Janela de contexto, subagentes e configurações com vários modelos',
+    chat: 'Anexos e fuso horário',
+    memory: 'Orçamentos e ajuste de compactação',
+    workspace: 'Descoberta de repositórios, ambiente de shell e limites de arquivos',
+    limits: 'Novas tentativas, tempos limite e limites de saída',
+    safety: 'Tempos limite, listas de permissão e recuperação',
+    browser: 'Perfil do navegador e acesso à rede privada',
+    providers: 'Endpoints personalizados e variáveis de ambiente',
+    tools: 'Chaves de API e endpoints dos serviços chamados por alguns conjuntos de ferramentas'
+  },
+  rows: {
+    'display.personality': [
+      'Personalidade',
+      'O estilo padrão para novos chats. Você ainda pode ajustar o tom em qualquer chat.'
+    ],
+    'display.show_reasoning': ['Mostrar raciocínio', 'Como o raciocínio do modelo aparece, quando ele o compartilha.'],
+    'memory.memory_enabled': ['Memória persistente', 'Salve memórias duradouras que ajudam em chats futuros.'],
+    'memory.user_profile_enabled': ['Perfil do usuário', 'Mantenha um perfil compacto das suas preferências.'],
+    'memory.provider': ['Provedor de memória', 'Onde as memórias são armazenadas.'],
+    'compression.enabled': ['Autocompressão', 'Resumir o contexto mais antigo quando um chat ficar longo.'],
+    'stt.enabled': ['Fala para texto', 'Transforma suas mensagens de voz em texto.'],
+    'stt.provider': ['Provedor de fala para texto', 'Transcreve o que você diz.'],
+    'voice.auto_tts': ['Ler respostas em voz alta', 'Falar as respostas deste agente automaticamente.'],
+    'tts.provider': ['Provedor de conversão de texto em fala', 'Transforma as respostas em fala.'],
+    'terminal.cwd': ['Diretório de trabalho', 'Pasta padrão para o trabalho de ferramentas e terminal deste agente.'],
+    'code_execution.mode': ['Modo de execução de código', 'Quão estritamente o código fica dentro do projeto atual.'],
+    'terminal.backend': ['Backend de execução', 'Onde os comandos de terminal são executados.'],
+    'agent.max_turns': ['Máximo de etapas do agente', 'Máximo de turnos com ferramentas antes de uma execução parar.'],
+    vault: ['Senhas e logins', 'Credenciais que o agente do navegador pode usar.']
+  }
+}
+
+const COPY: Record<BundledLocale | 'pt', AgentSettingsLayoutCopy> = {
+  pt,
   en: {
     groups: {
       responses: 'Responses',
@@ -368,5 +410,5 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
 export function useAgentSettingsLayoutCopy(): AgentSettingsLayoutCopy {
   const { locale } = useI18n()
 
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }

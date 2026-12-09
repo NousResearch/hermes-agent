@@ -1,4 +1,4 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 import type { OldNameAlias } from '@/lib/old-name-aliases'
 
@@ -544,10 +544,64 @@ const ar: DiscoveryCopy = {
   formerlyLine: classic => `سابقًا ${classic}`
 }
 
-const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: DiscoveryCopy = {
+  classicNames: {
+    sessions: 'Sessões',
+    profiles: 'Perfis',
+    artifacts: 'Artefatos',
+    cron: 'Tarefas cron',
+    gateways: 'Gateways'
+  },
+  tray: {
+    title: 'Notificações',
+    heading: 'Notificações e atualizações',
+    unseen: 'Algo novo',
+    empty: 'Nada de novo no momento.',
+    newBadge: 'Novo',
+    markAllRead: 'Marcar tudo como lido',
+    dismiss: 'Dispensar',
+    footnote: 'As atualizações ficam aqui até você limpá-las.',
+    openIntroduction: 'Abrir introdução'
+  },
+  renameItem: {
+    title: 'O Hermes ganhou uma nova cara',
+    description: 'Veja os novos nomes e onde seu trabalho fica',
+    action: 'Abrir'
+  },
+  updateItem: { title: 'Atualização disponível', description: 'Instale quando quiser', action: 'Atualizar' },
+  routineResult: { description: (agent, when) => `${agent} · finalizado ${when}`, action: 'Abrir' },
+  newVersion: {
+    eyebrow: 'Atualização pronta',
+    title: 'Uma nova versão do Hermes está pronta',
+    description: 'Ele carrega quando você inicia um novo chat. Nada do que você está fazendo é perdido.',
+    notice: 'Um novo Hermes está pronto. Ele é carregado quando você inicia um novo chat.',
+    refresh: 'Atualizar agora',
+    later: 'Mais tarde'
+  },
+  renameSplash: {
+    eyebrow: 'Bem-vindo de volta / O que mudou',
+    title: 'O Hermes ganhou uma nova cara',
+    subtitle: 'Novos nomes, conceitos familiares. Selecione uma linha para encontrar seu novo lugar.',
+    listLabel: 'O que foi renomeado',
+    renamed: (classic, current) => `${classic}, agora ${current}`,
+    lines: {
+      chats: 'Cada chat fica sob o agente que o executou',
+      agents: 'Seus especialistas, com suas configurações e memória',
+      library: 'Tudo o que seus agentes criam',
+      routines: 'Tarefas que continuam em execução conforme uma programação',
+      machines: 'Onde seus agentes são executados'
+    },
+    atLeast: count => `${count}+`,
+    footnote: 'Clique em um item de navegação ou pressione Esc para fechar. Reabra em Notificações.',
+    done: 'Vamos ao trabalho'
+  },
+  formerlyLine: classic => `Anteriormente ${classic}`
+}
+
+const COPY: Record<BundledLocale | 'pt', DiscoveryCopy> = { pt, en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function discoveryCopy(locale: string): DiscoveryCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useDiscoveryCopy(): DiscoveryCopy {

@@ -15,7 +15,16 @@ export interface PortalBranchCopy {
   untitledChat: string
 }
 
-const COPY: Record<BundledLocale, PortalBranchCopy> = {
+const pt: PortalBranchCopy = {
+  moreBranches: count => (count === 1 ? 'mais 1 branch' : `${count} branches a mais`),
+  branchOf: parentTitle => `ramificação de ${parentTitle}`,
+  branchedFrom: { before: 'Derivado de ', after: '' },
+  openParentChat: parentTitle => `Abrir chat pai: ${parentTitle}`,
+  untitledChat: 'Chat sem título'
+}
+
+const COPY: Record<BundledLocale | 'pt', PortalBranchCopy> = {
+  pt,
   en: {
     moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
     branchOf: parentTitle => `branch of ${parentTitle}`,

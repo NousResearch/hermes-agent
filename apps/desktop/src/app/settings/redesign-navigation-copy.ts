@@ -1,5 +1,4 @@
-import { type BundledLocale, isBundledLocale } from '@/i18n'
-
+import { type BundledLocale } from '@/i18n'
 /** Destination names of the redesigned global Settings rail (Figma 856:1834). Classic keeps its own. */
 export interface RedesignNavigationCopy {
   accountPlan: string
@@ -10,7 +9,17 @@ export interface RedesignNavigationCopy {
   agentSettingsDescription: string
 }
 
-const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
+const pt: RedesignNavigationCopy = {
+  accountPlan: 'Conta e plano',
+  gateways: 'Máquinas',
+  sessions: 'Chats & Histórico',
+  about: 'Sobre e atualizações',
+  agentSettings: 'Configurações do agente',
+  agentSettingsDescription: 'Modelo, segurança, memória e mais, por agente'
+}
+
+const COPY: Record<BundledLocale | 'pt', RedesignNavigationCopy> = {
+  pt,
   en: {
     accountPlan: 'Account & Plan',
     gateways: 'Machines',
@@ -86,5 +95,5 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
 }
 
 export function redesignNavigationCopy(locale: string): RedesignNavigationCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }

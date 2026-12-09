@@ -22,7 +22,39 @@ export interface AppearanceAdvancedCopy {
   welcome: Row
 }
 
-const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
+const pt: AppearanceAdvancedCopy = {
+  groups: { text: 'Texto', chat: 'Chat', layout: 'Layout', device: 'Este dispositivo' },
+  interfaceScale: ['Escala da interface', 'Redimensiona menus e controles. Ctrl/Cmd + e − também funcionam.'],
+  chatFont: ['Fonte do chat', 'Substitua por uma fonte de leitura como OpenDyslexic.'],
+  textDirection: [
+    'Direção do texto',
+    'Segue automaticamente a primeira letra de cada parágrafo. O código permanece da esquerda para a direita.'
+  ],
+  toolCalls: [
+    'Chamadas de ferramentas',
+    'Simples oculta payloads brutos; Técnico mostra a entrada e a saída completas.'
+  ],
+  hideCodeDiffs: [
+    'Ocultar diffs de código',
+    'Mostrar edições de arquivos como um resumo de uma linha das linhas adicionadas e removidas.'
+  ],
+  linkPreviews: ['Prévias de links', 'Embeds avançados de sites como YouTube e X.'],
+  reactions: ['Reações de mensagem', 'Tapbacks de emoji nas mensagens, nos dois sentidos.'],
+  vibeHearts: ['Corações de vibe', 'Corações flutuantes quando você agradece.'],
+  bubble: ['Transparência do balão de mensagem', 'Sólido em 0%; apenas contorno em 100%.'],
+  collapseThinking: ['Recolher raciocínio', 'Mantenha o raciocínio do Hermes guardado até você abri-lo.'],
+  density: ['Espaçamento', 'Quanto espaço as linhas ocupam em listas e na barra lateral.'],
+  readingWidth: [
+    'Largura de leitura',
+    'Quão largas as mensagens do chat e o campo de composição se estendem em monitores grandes.'
+  ],
+  timeline: ['Linha do tempo da conversa', 'Barras de navegação ao longo da borda direita de uma conversa.'],
+  pricing: ['Preços do modelo', 'Mostrar preços por milhão de tokens no seletor de modelo.'],
+  welcome: ['Tela de boas-vindas', 'Marca nominal e prompt em um chat vazio.']
+}
+
+const COPY: Record<BundledLocale | 'pt', AppearanceAdvancedCopy> = {
+  pt,
   en: {
     groups: { text: 'Text', chat: 'Chat', layout: 'Layout', device: 'This device' },
     interfaceScale: ['Interface scale', 'Sizes menus and controls. Ctrl/Cmd + and − work too.'],
@@ -215,7 +247,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
 }
 
 export function appearanceAdvancedCopy(locale: string): AppearanceAdvancedCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {

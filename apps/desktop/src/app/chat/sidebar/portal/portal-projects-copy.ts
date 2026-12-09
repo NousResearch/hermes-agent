@@ -1,5 +1,4 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
-
+import { type BundledLocale, useI18n } from '@/i18n'
 /** Redesigned sidebar projects copy (portal-agent-projects.tsx & portal-create-project-dialog.tsx). */
 export interface PortalProjectsCopy {
   newChat: string
@@ -40,7 +39,47 @@ export interface PortalProjectsCopy {
   importNothing: string
 }
 
-const COPY: Record<BundledLocale, PortalProjectsCopy> = {
+const pt: PortalProjectsCopy = {
+  newChat: 'Nova conversa',
+  newChatIn: project => `Nova conversa em ${project}`,
+  projectActions: project => `Ações do projeto: ${project}`,
+  renameLabel: project => `Renomear ${project}`,
+  addFolder: 'Adicionar pasta…',
+  attachFolder: 'Anexar pasta…',
+  choosingFolder: 'Selecionando pasta…',
+  removeFolder: 'Remover pasta',
+  deleteProject: 'Excluir projeto',
+  deleteConfirmTitle: project => `Excluir “${project}”?`,
+  attachedFolderToast: project => `Pasta anexada a ${project}.`,
+  deletedToast: project => `${project} excluído.`,
+  createdToast: project => `${project} criado.`,
+  createTitle: 'Criar um novo projeto',
+  createForAgent: agent => `Criar um projeto para ${agent}.`,
+  createForAgentAndMove: (agent, session) => `Criar um projeto para ${agent} e mover ${session}.`,
+  nameLabel: 'Nome',
+  namePlaceholder: 'Preparação de lançamento',
+  nameTooLong: max => `Use ${max} caracteres ou menos para que o nome caiba na barra lateral.`,
+  nameDuplicate: name => `Um projeto chamado “${name}” já existe para este agente.`,
+  undo: 'Desfazer',
+  folderLabel: 'Pasta',
+  optionalLabel: 'Opcional',
+  folderHint: 'Novas conversas neste projeto começam nesta pasta com Git e ferramentas de arquivos anexados.',
+  creating: 'Criando…',
+  createAndMove: 'Criar e mover',
+  createProject: 'Criar projeto',
+  importPrompt: count => `Sincronizar ${count} arquivamento${count === 1 ? '' : 's'} de projeto local com este Hermes?`,
+  importSync: 'Sincronizar',
+  importSyncing: 'Sincronizando…',
+  importDismiss: 'Dispensar',
+  importRetry: count => `Sincronizando ${count} arquivamento${count === 1 ? '' : 's'} de projeto local…`,
+  importPartial: (imported, failed) =>
+    `Sincronização concluída: ${imported} chat${imported === 1 ? '' : 's'}; ${failed} com falha e possível nova tentativa.`,
+  importDone: count => `Sincronizado: ${count} arquivamento${count === 1 ? '' : 's'} de projeto local com este Hermes.`,
+  importNothing: 'Todos os registros locais do projeto já estavam sincronizados ou não se aplicam mais.'
+}
+
+const COPY: Record<BundledLocale | 'pt', PortalProjectsCopy> = {
+  pt,
   en: {
     newChat: 'New chat',
     newChatIn: project => `New chat in ${project}`,
@@ -385,7 +424,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
 }
 
 export function portalProjectsCopy(locale: string): PortalProjectsCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function usePortalProjectsCopy(): PortalProjectsCopy {

@@ -403,3 +403,23 @@ class TestSkillsCatalogMode:
         # Empty platform is in INTERACTIVE_CODING_PLATFORMS → full default.
         assert cc.resolve_skills_catalog_compaction(platform="", config={}) == frozenset()
         assert cc.resolve_skills_catalog_compaction(platform=None, config={}) == frozenset()
+
+
+class TestSkillsCatalogModeConfigDefault:
+    """The documented key is part of the config schema, so readers resolve it."""
+
+    def test_default_config_registers_key_and_resolves_per_surface(self):
+        from hermes_cli.config import DEFAULT_CONFIG
+
+        assert DEFAULT_CONFIG["agent"]["skills_catalog_mode"] == ""
+        cfg = {"agent": {"skills_catalog_mode": DEFAULT_CONFIG["agent"]["skills_catalog_mode"]}}
+        assert cc._skills_catalog_mode(cfg, "mattermost") == "compact"
+        assert cc._skills_catalog_mode(cfg, "cli") == "full"
+
+    def test_config_set_accepts_key_without_unknown_warning(self):
+        from hermes_cli.config import DEFAULT_CONFIG, validate_config_structure
+
+        cfg = {"agent": {"skills_catalog_mode": "compact"}}
+        # Key must be recognised by the schema the validator derives from.
+        assert "skills_catalog_mode" in DEFAULT_CONFIG["agent"]
+        assert not [i for i in validate_config_structure(cfg) if "skills_catalog_mode" in str(i)]

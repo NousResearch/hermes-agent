@@ -957,6 +957,22 @@ skills:
 
 Longer rows cost prompt tokens on every session (about one token per four extra characters, per skill whose description is longer than 60). `skill_manage`, `/learn` and the curator use the same width, so the agent may write descriptions up to it. Bundled skills still follow the 60-character authoring standard. Applies to new sessions; agent-scoped.
 
+### Skills catalog mode
+
+`agent.skills_catalog_mode` controls how much of the `<available_skills>` block in the system prompt is spent on descriptions. A skill's name is never hidden: demoted categories keep every name visible and loadable via `skill_view`.
+
+```yaml
+agent:
+  skills_catalog_mode: ""   # "" | full | compact | names-only
+```
+
+- `full`: every category keeps its descriptions (default on interactive coding surfaces: CLI, TUI, ACP, desktop).
+- `compact`: non-coding categories are shown as names only (default on messaging and chat surfaces). The saving varies with the category mix.
+- `names-only`: every category is shown as names only.
+- `""` (default): use the per-surface default above.
+
+Applies to new sessions, so the cached prompt prefix is never changed mid-conversation.
+
 ### Guard on agent-created skill writes
 
 When the agent uses `skill_manage` to create, edit, patch, or delete a skill, Hermes can optionally scan the new/updated content for dangerous keyword patterns (credential harvesting, obvious prompt injection, exfil instructions). The scanner is **off by default** — real agent workflows that legitimately touch `~/.ssh/` or mention `$OPENAI_API_KEY` were tripping the heuristic too often. Turn it back on if you want the scanner to prompt you before the agent's skill writes land:

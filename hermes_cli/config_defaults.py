@@ -280,6 +280,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # timeout_s <= 0 disables; poll_s = sampling interval. Invalid values (NaN, Inf,
         # non-positive poll) warn and fall back to defaults. See agent/turn_liveness.py.
         "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0},
+        # <available_skills> catalog rendering: "full" | "compact" | "names-only". "" = per-surface
+        # default (compact on messaging/chat, full on interactive coding surfaces). Names are never hidden.
+        "skills_catalog_mode": "",
     },
 
     "terminal": {

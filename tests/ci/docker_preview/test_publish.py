@@ -16,9 +16,10 @@ from scripts.ci.docker_preview import github, publish, registry
 from tests.ci.docker_preview.fakes import read_outputs
 
 HEAD = "1a2b3c4" + "d" * 33
-HOST = "hermesagentpreviews.azurecr.io"
-ORIGIN = f"https://{HOST}"
-TOKEN_URL = f"{ORIGIN}/oauth2/token?service={HOST}&scope=repository:hermes-agent:pull"
+HOST = "docker.io"
+ORIGIN = "https://registry-1.docker.io"
+TOKEN_URL = "https://auth.docker.io/token?service=registry.docker.io&scope=repository:nousresearch/hermes-agent:pull"
+DESTINATION = "docker://docker.io/nousresearch/hermes-agent"
 SLIM = "v0.23.3-pr1234-1a2b3c4"
 TAGS = {"slim": SLIM, "desktop": f"{SLIM}-desktop"}
 PASSWORD = "acr-secret-password"
@@ -56,7 +57,7 @@ def remote_image(which, **changes):
 
 
 class Registry:
-    """The preview registry: ``tags[tag]`` is None (absent), ``(manifest, config)`` (present) or an
+    """Docker Hub: ``tags[tag]`` is None (absent), ``(manifest, config)`` (present) or an
     exception; ``served[tag]`` overrides the digest a HEAD reports after a copy."""
 
     def __init__(self):
@@ -66,12 +67,12 @@ class Registry:
 
     def __call__(self, method, url, headers, max_bytes):
         self.calls.append((method, url))
-        assert url.startswith(ORIGIN + "/"), url
+        assert url == TOKEN_URL or url.startswith(ORIGIN + "/"), url
         if url == TOKEN_URL:
             assert "Authorization" not in headers
             return registry.Response(200, {}, b'{"access_token": "anon"}')
         assert headers.get("Authorization") == "Bearer anon"
-        kind, _, ref = url.removeprefix(f"{ORIGIN}/v2/hermes-agent/").partition("/")
+        kind, _, ref = url.removeprefix(f"{ORIGIN}/v2/nousresearch/hermes-agent/").partition("/")
         if kind == "manifests":
             state = self.tags[ref]
             if isinstance(state, BaseException):
@@ -233,10 +234,10 @@ def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
         ["skopeo", "--version"],
         ["skopeo", "login", "--authfile", auth, "--username", "acr-user", "--password-stdin", HOST],
         ["skopeo", "copy", "--authfile", auth, "--preserve-digests", "--digestfile", str(temp / "digest-slim"),
-         f"oci-archive:{temp / 'in' / 'preview-image-slim' / 'slim.oci.tar'}", f"docker://{HOST}/hermes-agent:{SLIM}"],
+         f"oci-archive:{temp / 'in' / 'preview-image-slim' / 'slim.oci.tar'}", f"{DESTINATION}:{SLIM}"],
         ["skopeo", "logout", "--authfile", auth, HOST],
     ]
-    assert argvs[6][-1] == f"docker://{HOST}/hermes-agent:{SLIM}-desktop"
+    assert argvs[6][-1] == f"{DESTINATION}:{SLIM}-desktop"
     assert [call[1] for call in world["skopeo"].calls if call[0][1] == "login"] == [PASSWORD.encode()] * 2
     copy_env = next(call[2] for call in world["skopeo"].calls if call[0][1] == "copy")
     assert copy_env["TMPDIR"] == str(temp / "skopeo-tmp")

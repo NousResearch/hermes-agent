@@ -1,12 +1,13 @@
-"""Anonymous reads of the preview registry, for the plan and publish steps.
+"""Anonymous reads of Docker Hub's ``nousresearch/hermes-agent`` repository, for the plan and
+publish steps.
 
-Host and repository are constants; no environment variable names them. Every request goes over
-``https`` to ``REGISTRY_HOST`` with a pull token fetched for that one request (no credentials:
-the registry allows anonymous pull). No request carrying ``Authorization`` follows a redirect.
-A blob answered with a 307 to another origin (the registry's storage) is fetched once more from
-there without ``Authorization``, and every blob is checked against its digest, so whichever host
-serves the bytes cannot substitute them. Credentials for writes never pass through here; only
-skopeo holds them.
+Hosts and repository are constants; no environment variable names them. Every request goes over
+``https`` to the registry API (``ORIGIN``) with a pull token fetched for that one request from
+Docker Hub's token service (no credentials: the repository is public). No request carrying
+``Authorization`` follows a redirect. A blob answered with a 307 to another host (Docker Hub's
+storage) is fetched once more from there without ``Authorization``, and every blob is checked
+against its digest, so whichever host serves the bytes cannot substitute them. Credentials for
+writes never pass through here; only skopeo holds them.
 """
 from __future__ import annotations
 
@@ -23,12 +24,11 @@ from urllib.parse import urlsplit
 from scripts.ci.docker_preview import tags
 from scripts.ci.docker_preview.github import no_redirect_opener
 
-REGISTRY_HOST = "hermesagentpreviews.azurecr.io"
-REPOSITORY = "hermes-agent"
-ORIGIN = f"https://{REGISTRY_HOST}"
-TOKEN_URL = f"{ORIGIN}/oauth2/token?service={REGISTRY_HOST}&scope=repository:{REPOSITORY}:pull"
-REGISTRY = REGISTRY_HOST
+REGISTRY = "docker.io"
+REPOSITORY = "nousresearch/hermes-agent"
 IMAGE = f"{REGISTRY}/{REPOSITORY}"
+ORIGIN = "https://registry-1.docker.io"
+TOKEN_URL = f"https://auth.docker.io/token?service=registry.docker.io&scope=repository:{REPOSITORY}:pull"
 MANIFEST_ACCEPT = ", ".join((
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.oci.image.index.v1+json",
@@ -152,7 +152,7 @@ def get_blob(transport: Transport, digest: str, max_bytes: int) -> bytes:
     if answer.status != 307:
         raise RegistryError(f"blob {digest}: HTTP {answer.status}")
     location = urlsplit(answer.headers.get("location", ""))
-    if location.scheme != "https" or not location.netloc or location.netloc == REGISTRY_HOST:
+    if location.scheme != "https" or not location.netloc or location.netloc == urlsplit(ORIGIN).netloc:
         raise RegistryError(f"blob {digest}: redirect to an unexpected location")
     answer = transport("GET", location.geturl(), {}, max_bytes)
     if answer.status != 200:

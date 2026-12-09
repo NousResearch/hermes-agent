@@ -18,12 +18,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from scripts.ci.docker_preview import tags
+from scripts.ci.docker_preview import registry, tags
 from scripts.ci.docker_preview.github import Fetch
 
 REPOSITORY = "NousResearch/hermes-agent"
 RUN_URL_PREFIX = f"https://github.com/{REPOSITORY}/actions/runs/"
-IMAGE = "hermesagentpreviews.azurecr.io/hermes-agent"
+IMAGE = registry.IMAGE
 # The same literal as the gate's: a GitHub login, which cannot open Markdown, HTML or a mention.
 LOGIN_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 # Run and comment ids travel as JSON numbers; beyond 2^53 - 1 they are not exact.

@@ -25,7 +25,7 @@ from tests.ci.docker_preview.comment_fakes import (
     Canned,
 )
 
-IMAGE = "hermesagentpreviews.azurecr.io/hermes-agent"
+IMAGE = "docker.io/nousresearch/hermes-agent"
 POST_PATH = f"/repos/NousResearch/hermes-agent/issues/{PR}/comments"
 COMMENT_ID = 987
 PATCH_PATH = f"/repos/NousResearch/hermes-agent/issues/comments/{COMMENT_ID}"
@@ -308,7 +308,7 @@ def test_image_refs_and_digests_only_in_success_bodies():
         if key.startswith("success:"):
             assert IMAGE in body and "sha256:" in body, key
         else:
-            assert "hermesagentpreviews" not in body and "sha256:" not in body and LONG_SLIM not in body, key
+            assert IMAGE not in body and "sha256:" not in body and LONG_SLIM not in body, key
 
 
 # ── CM-ack ───────────────────────────────────────────────────────────────────

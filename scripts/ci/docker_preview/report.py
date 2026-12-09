@@ -95,7 +95,7 @@ def _variants(env: Mapping[str, str], slim: str | None) -> dict:
             outcome = "unknown"
         result[variant] = {
             "tag": tag,
-            "ref": None if tag is None else f"{registry.REGISTRY_HOST}/{registry.REPOSITORY}:{tag}",
+            "ref": None if tag is None else f"{registry.IMAGE}:{tag}",
             "outcome": outcome,
             "digest": _match(registry.DIGEST_PATTERN, env.get(f"{upper}_DIGEST")),
             "detail": _match(_DETAIL, env.get(f"{upper}_DETAIL")),
@@ -150,7 +150,7 @@ def build_result(env: Mapping[str, str]) -> dict:
         "request": request,
         "base": base,
         "version": _match(stamp.VERSION_PATTERN, env.get("VERSION")),
-        "registry": registry.REGISTRY_HOST,
+        "registry": registry.REGISTRY,
         "imageRepository": registry.REPOSITORY,
         "platform": "linux/amd64",
         "variants": variants,

@@ -32,7 +32,7 @@ from pathlib import Path
 from scripts.ci.docker_preview import actions, gate, github, oci, pr, registry, stamp, tags
 
 API = "https://api.github.com"
-DESTINATION = f"docker://{registry.REGISTRY_HOST}/{registry.REPOSITORY}"
+DESTINATION = f"docker://{registry.IMAGE}"
 VARIANTS = ("slim", "desktop")
 MAX_CONFIG_BYTES = 1024 * 1024
 DISK_MARGIN_BYTES = 1024**3
@@ -159,7 +159,7 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
         auth_dir.mkdir(mode=0o700, exist_ok=True)
         scratch.mkdir(mode=0o700, exist_ok=True)
         login = ["skopeo", "login", "--authfile", str(auth), "--username", ctx.env["ACR_USERNAME"], "--password-stdin",
-                 registry.REGISTRY_HOST]
+                 registry.REGISTRY]
         if ctx.run(login, ctx.env["ACR_PASSWORD"].encode("utf-8"), ctx.child_env())[0] != 0:
             return Outcome("error", "", "registry login failed")
         argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile", str(digest_file),
@@ -170,7 +170,7 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
             return Outcome("error", "", "skopeo copy failed")
     finally:
         try:
-            ctx.run(["skopeo", "logout", "--authfile", str(auth), registry.REGISTRY_HOST], None, ctx.child_env())
+            ctx.run(["skopeo", "logout", "--authfile", str(auth), registry.REGISTRY], None, ctx.child_env())
         finally:
             auth.unlink(missing_ok=True)
             shutil.rmtree(auth_dir, ignore_errors=True)

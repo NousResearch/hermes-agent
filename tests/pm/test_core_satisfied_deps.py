@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -1244,3 +1245,41 @@ def test_unreadable_core_extras_keep_optional_dependencies_conservative(tmp_path
     assessment = assess_workspace_membership(decl, project_root=core)
     assert assessment.needs_member is True
     assert any("[project.optional-dependencies]" in reason for reason in assessment.reasons)
+
+
+def test_core_closure_does_not_depend_on_how_artifact_entries_are_laid_out(tmp_path):
+    """The closure walk reads the dependency graph, never sdist/wheel URLs: a lock whose artifact
+    entries uv's writer would not produce (one line, or none at all) yields the same closure."""
+    from pm.plugin_declarations import read_core_base_closure
+
+    text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
+    one_line = tmp_path / "one-line"
+    no_artifacts = tmp_path / "no-artifacts"
+    for root in (one_line, no_artifacts):
+        root.mkdir()
+        shutil.copy2(REPO_ROOT / "pyproject.toml", root / "pyproject.toml")
+    lines = []
+    for line in text.splitlines(keepends=True):
+        lines.append(line.rstrip("\n").rstrip(",") + ",\n" if line.startswith("    { url = ") else line)
+    (one_line / "uv.lock").write_text(
+        re.sub(r"wheels = \[\n(.*?)\n\]", lambda m: "wheels = [" + m.group(1).replace("\n", " ") + "]",
+               "".join(lines), flags=re.DOTALL), encoding="utf-8")
+    (no_artifacts / "uv.lock").write_text(
+        re.sub(r"(?m)^sdist = .*\n|^wheels = \[\n(?:    .*\n)*\]\n", "", text), encoding="utf-8")
+
+    expected = read_core_base_closure(REPO_ROOT, root_extras=["all"])
+    assert expected is not None and expected.versions
+    for root in (one_line, no_artifacts):
+        assert read_core_base_closure(root, root_extras=["all"]) == expected
+
+
+def test_marker_environment_of_this_interpreter_needs_no_child(monkeypatch):
+    """Every launch asked its own interpreter for its PEP 508 environment through a child Python."""
+    import subprocess as real_subprocess
+
+    expected = json.loads(real_subprocess.run(
+        [sys.executable, "-I", "-c", ws._MARKER_ENVIRONMENT_PROBE],
+        capture_output=True, text=True, check=True, timeout=60).stdout)
+    monkeypatch.setattr(ws, "_TARGET_ENVIRONMENTS", {})
+    monkeypatch.setattr(real_subprocess, "run", lambda *a, **k: pytest.fail("probed this interpreter in a child"))
+    assert ws._target_environment(Path(sys.executable)) == expected

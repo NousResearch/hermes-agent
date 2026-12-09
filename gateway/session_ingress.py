@@ -14,6 +14,7 @@ from hermes_cli.observability.shared_metrics_busy import (
 from gateway.session_persistence import authority_persistence
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
+from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger(__name__)
 
@@ -427,7 +428,6 @@ def _launch_body_if_launch_owner(authority):
     profile switching this gateway to multiplexing mid-turn must not fail its later credential reads
     closed. Any other owner (a hosted named profile) stays unmarked, never reading the launch env."""
     from pathlib import Path
-    from agent.secret_scope import is_process_home
     owner = Path(str(authority.profile_id))
     if not owner.is_absolute() or not is_process_home(owner):
         return nullcontext()

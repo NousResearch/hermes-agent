@@ -1,6 +1,6 @@
 """Launch-home identity must not pay a Path.resolve() syscall per comparison.
 
-The gateway calls agent.secret_scope.is_process_home on the event loop for every admitted
+The gateway calls hermes_cli.profile_env.is_process_home on the event loop for every admitted
 turn (gateway/session_ingress.py::_launch_body_if_launch_owner); an uncached resolve there is a
 filesystem round-trip on the loop — the second stall site reported in #145022. The comparison
 goes through hermes_constants.hermes_home_key, whose resolved-key cache the repo already trusts
@@ -10,7 +10,7 @@ import pathlib
 
 import pytest
 
-from agent.secret_scope import is_process_home
+from hermes_cli.profile_env import is_process_home
 from hermes_constants import reset_hermes_home_key_cache
 
 

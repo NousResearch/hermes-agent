@@ -38,6 +38,7 @@ Code that fails a test has an owner elsewhere:
 | Hermes home and paths | `hermes_constants.py` |
 | Host facts, executable lookup | `hermes_platform/` |
 | Secrets and credentials | `agent/secret_scope.py` |
+| `.env` file contents, process-global env names, the process's own home | `hermes_cli/profile_env.py` |
 | Config reads and writes | `hermes_cli/config.py`, `hermes_cli/config_backend.py` |
 | YAML parsing policy | `hermes_yaml.py` |
 

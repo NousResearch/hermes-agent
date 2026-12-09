@@ -36,6 +36,7 @@ from tools.mcp.models import (
 )
 from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -132,7 +133,7 @@ def _owner_secret_mapping(home: Path) -> dict[str, str]:
         env_loader.hydrate_profile_secret_sources(home)
         if key not in env_loader._APPLIED_HOMES:
             _hydrate_retry_after[key] = time.monotonic() + _HYDRATE_RETRY_INTERVAL_SEC
-    if secret_scope.is_process_home(home):
+    if is_process_home(home):
         from tui_gateway.launch_profile_policy import launch_secret_scope
         return launch_secret_scope(home)
     return secret_scope.build_profile_secret_scope(home)

@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.run_shutdown import _log_suppressed
+from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,6 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     config = _digest([settings, registered, owner])
     if home is None:
         return BuildPrint(config)
-    from agent.secret_scope import load_env_file
     from hermes_cli.profile_channels import platform_env_prefixes
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
@@ -247,7 +247,6 @@ def publish_runner_owned_settings(live_platforms: dict, fresh_platforms: dict) -
 
 
 def _read_dotenv(home: Path) -> dict:
-    from agent.secret_scope import load_env_file
     return load_env_file(home / ".env")
 
 
@@ -652,7 +651,6 @@ class GatewayPlatformReconcileMixin:
     def _read_primary_platforms(self, home: Path, installed: list) -> tuple:
         from gateway.run import _profile_runtime_scope
         if self._multiplex_on():
-            from agent.secret_scope import invalidate_env_file_cache
             invalidate_env_file_cache(home / ".env")
             with _profile_runtime_scope(home):
                 fresh = load_platform_config_strict()

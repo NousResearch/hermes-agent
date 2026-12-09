@@ -10,6 +10,7 @@ from pathlib import Path
 import os
 import sys
 from typing import NoReturn, Optional
+from hermes_cli.profile_env import load_env_file
 
 
 def _die(msg: str, code: int = 1, *, err: bool = False) -> NoReturn:
@@ -32,7 +33,6 @@ def _is_active(p, active: str) -> bool:
 
 def _env_file_has_key(env_path: Path, key: str) -> bool:
     """True when *key* is assigned in *env_path* (unreadable/mis-encoded file → False, never aborts)."""
-    from agent.secret_scope import load_env_file
 
     return key in load_env_file(env_path)
 

@@ -41,6 +41,17 @@ vi.mock('node:child_process', async importOriginal => {
 
 const tempDirs: string[] = []
 
+// Configured hooks (`hook.<name>.event` / `.command`) exist from git 2.54. On an older git the plain
+// `git` control in a configured-hook test never runs the hook, so those tests are skipped there.
+function gitHasConfiguredHooks() {
+  const match = /^git version (\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' }))
+
+  return Boolean(match) && (Number(match?.[1]) > 2 || (Number(match?.[1]) === 2 && Number(match?.[2]) >= 54))
+}
+
+// Read once at load; never spawned on Windows, where these tests are skipped anyway.
+const configuredHooksSupported = process.platform !== 'win32' && gitHasConfiguredHooks()
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { force: true, recursive: true })
@@ -175,7 +186,7 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
-test.skipIf(process.platform === 'win32')(
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
   "the automatic reads run none of the repository's configured hooks",
   async () => {
     const dir = makeRepo()
@@ -201,7 +212,7 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
-test.skipIf(process.platform === 'win32')(
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
   'an automatic read is refused when a configured hook name is not valid UTF-8',
   async () => {
     const dir = makeRepo()
@@ -327,7 +338,7 @@ function keepIndexRefreshing(dir: string) {
   fs.utimesSync(path.join(dir, 'tracked.txt'), future, future)
 }
 
-test.skipIf(process.platform === 'win32')(
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
   "the automatic reads do not run a repository command given to a hook the user's global config declares",
   async () => {
     const dir = makeRepo()
@@ -353,7 +364,7 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
-test.skipIf(process.platform === 'win32')(
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
   'the automatic reads run no filter or configured hook with an empty name',
   async () => {
     const dir = makeRepo()

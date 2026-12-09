@@ -192,7 +192,7 @@ def _print_mirrored(mirrored: dict, launch: str, auth_label: str, *, isolate_hin
         hint = " (--isolated-auth copies them)" if isolate_hint else ""
         print(f"Logins and subscriptions are shared with the default profile{hint}.")
     elif mirrored.get("auth"):
-        print(f"Copied logins from '{auth_label}' (single-use OAuth logins are still read from the default profile).")
+        print(f"Copied logins from '{auth_label}' (single-use OAuth logins are not copied).")
     if mirrored.get("model_inherited"):
         print(f"Model inherited from '{launch}'.")
 

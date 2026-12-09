@@ -534,14 +534,13 @@ class WebhookAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _profile_scope(profile: Optional[str]):
-        """Runtime scope for a resolved ``/p/<profile>/`` prefix. A bare route is the default profile's
-        (multi-profile-gateways § HTTP-inbound): under multiplex it binds that scope, since an unscoped
+        """Runtime scope for a resolved ``/p/<profile>/`` prefix. A bare route has no routed profile: it
+        is the gateway's own (the default profile on a multiplexing gateway, the launch profile on a
+        standalone one), so it binds the LAUNCH scope once the process multiplexes, since an unscoped
         secret read fails closed there; a single-profile gateway keeps the no-op."""
         if not profile or not isinstance(profile, str):
-            from agent.secret_scope import is_multiplex_active
-            if not is_multiplex_active():
-                return nullcontext()
-            profile = "default"
+            from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
+            return launch_profile_scope_if_multiplexed()
         from gateway.run import _profile_runtime_scope
         from hermes_cli.profiles import get_profile_dir
         return _profile_runtime_scope(get_profile_dir(profile))

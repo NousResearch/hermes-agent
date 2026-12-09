@@ -135,7 +135,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     def _adapter_disconnect_timeout_secs() -> float:
         """Return the per-adapter disconnect timeout (shutdown and unused-adapter disposal)."""
         from gateway.run import _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
-        override = GatewayAdapterLifecycleMixin._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT")
+        override = GatewayAdapterLifecycleMixin._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", finite=True)
         return _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT if override is None else override
 
     def _platform_connect_timeout_secs(self, platform=None, *, initial: bool = False) -> float:

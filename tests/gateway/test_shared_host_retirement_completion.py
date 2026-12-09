@@ -565,5 +565,5 @@ def test_nonfinite_disconnect_timeout_uses_finite_default(monkeypatch, raw):
 
     monkeypatch.setenv("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", raw)
     runner = object.__new__(GatewayRunner)
-    assert runner._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT") is None
+    assert runner._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", finite=True) is None
     assert runner._adapter_disconnect_timeout_secs() == _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT

@@ -170,14 +170,14 @@ class GatewaySecondaryReconnectMixin:
     that both reconnect lanes (launch profile and secondaries) share."""
 
     @staticmethod
-    def _env_timeout_override(name: str) -> Optional[float]:
-        """Finite non-negative env timeout; invalid values warn and use the caller's default."""
+    def _env_timeout_override(name: str, *, finite: bool = False) -> Optional[float]:
+        """Non-negative env timeout; invalid (with ``finite``, also non-finite) values warn and use the default."""
         raw = os.getenv(name, "").strip()
         if not raw:
             return None
         try:
             value = float(raw)
-            if not math.isfinite(value):
+            if finite and not math.isfinite(value):
                 raise ValueError("non-finite timeout")
             return max(0.0, value)
         except ValueError:

@@ -18,6 +18,8 @@ function compilerPreset() {
 }
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const configDir: string = fileURLToPath(new URL(".", import.meta.url));
@@ -27,11 +29,8 @@ const BACKEND = process.env.HERMES_DASHBOARD_URL ?? "http://127.0.0.1:9119";
 /**
  * The Vite dev server serves its own `index.html`, which carries no session
  * token: no page may, since any local process can fetch it. A dev tab signs in
- * like a dashboard tab: open the one-use link `hermes dashboard` prints with this
- * dev server's origin in place of the backend's (`/webapp` is proxied below), and
- * the launch page leaves the credential in this origin's sessionStorage. This
- * plugin forwards the backend's other bootstrap values (no credential among
- * them). No-op in production builds.
+ * through `hermesDevLaunch()` below. This plugin forwards the backend's other
+ * bootstrap values (no credential among them). No-op in production builds.
  */
 function hermesDevToken(): Plugin {
   const EMBEDDED_RE =
@@ -70,6 +69,100 @@ function hermesDevToken(): Plugin {
   };
 }
 
+/** The backend's session token as the developer provisioned it (`HERMES_DASHBOARD_SESSION_TOKEN`). */
+function devSessionToken(): string {
+  const value = process.env.HERMES_DASHBOARD_SESSION_TOKEN ?? "";
+  if (!value.startsWith("file:")) return value;
+  try {
+    return readFileSync(value.slice("file:".length), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+const DEV_LAUNCH_PATH = "/__hermes/dev-launch";
+const DEV_SESSION_PATH = "/__hermes/dev-session";
+const DEV_TICKET_TTL_MS = 60_000;
+
+// The launch page: it reads the ticket from the fragment (never sent to a server or kept in
+// history), exchanges it once, and leaves the token where launch-session.ts reads it.
+const DEV_LAUNCH_PAGE =
+  '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">' +
+  '<title>Opening Hermes</title><p id="status">Opening Hermes…</p><script>' +
+  "const ticket=new URLSearchParams(location.hash.slice(1)).get('ticket')||'';" +
+  "history.replaceState(null,'',location.pathname);" +
+  `fetch(${JSON.stringify(DEV_SESSION_PATH)},{method:'POST',headers:{'X-Hermes-Dev-Ticket':ticket}})` +
+  ".then(r=>r.ok?r.json():Promise.reject()).then(({token})=>{" +
+  "sessionStorage.setItem('hermes.webapp.session.v1:'+JSON.stringify([location.origin,'']),token);" +
+  "location.replace('/');}).catch(()=>{document.getElementById('status').textContent=" +
+  "'This dev link was already used or has expired. Restart the dev server for a new one.';});" +
+  "</script>";
+
+/**
+ * Signs a dev tab in without putting the backend's token in any page or URL. At startup the dev
+ * server mints a random one-use ticket and prints a launch link to the developer's terminal only
+ * (never to piped output). The link's page exchanges the ticket once, within 60 seconds and from
+ * this origin, for the token (`HERMES_DASHBOARD_SESSION_TOKEN`, the value the backend was started
+ * with), stores it in this origin's sessionStorage and opens `/`. Restart the dev server for a new
+ * link. Dev server only.
+ */
+function hermesDevLaunch(): Plugin {
+  return {
+    name: "hermes:dev-launch",
+    apply: "serve",
+    configureServer(server) {
+      const token = devSessionToken();
+      const ticket = randomBytes(32).toString("base64url");
+      const expires = Date.now() + DEV_TICKET_TTL_MS;
+      let spent = !token;
+
+      server.httpServer?.once("listening", () => {
+        const logger = server.config.logger;
+        if (!token) {
+          logger.warn("[hermes] HERMES_DASHBOARD_SESSION_TOKEN is not set: start the backend and this dev " +
+            "server with the same value to sign a dev tab in.");
+          return;
+        }
+        if (!process.stdout.isTTY) {
+          logger.info("[hermes] Run the dev server in a terminal for a one-use sign-in link.");
+          return;
+        }
+        const address = server.httpServer?.address();
+        const port = typeof address === "object" && address ? address.port : server.config.server.port;
+        const configured = server.config.server.host;
+        const host = typeof configured === "string" && !["0.0.0.0", "::"].includes(configured) ? configured : "localhost";
+        logger.info(`[hermes] Sign the dev tab in with this one-use link (valid for 60 seconds):\n` +
+          `  http://${host.includes(":") ? `[${host}]` : host}:${port}${DEV_LAUNCH_PATH}#ticket=${ticket}`);
+      });
+
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? "").split("?")[0];
+        if (pathname === DEV_LAUNCH_PATH && req.method === "GET") {
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(DEV_LAUNCH_PAGE);
+          return;
+        }
+        if (pathname !== DEV_SESSION_PATH) return next();
+        const presented = Buffer.from(String(req.headers["x-hermes-dev-ticket"] ?? ""));
+        const expected = Buffer.from(ticket);
+        const sameOrigin = req.headers.origin === `http://${req.headers.host}`;
+        const valid = req.method === "POST" && sameOrigin && !spent && Date.now() < expires
+          && presented.length === expected.length && timingSafeEqual(presented, expected);
+        res.setHeader("Cache-Control", "no-store");
+        if (!valid) {
+          res.statusCode = 403;
+          res.end();
+          return;
+        }
+        spent = true;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ token }));
+      });
+    },
+  };
+}
+
 export default defineConfig({
   css: {
     // Tailwind runs through its Vite plugin. Keep unrelated ancestor PostCSS
@@ -83,6 +176,7 @@ export default defineConfig({
     babel({ cwd: configDir, presets: [compilerPreset()] }),
     tailwindcss(),
     hermesDevToken(),
+    hermesDevLaunch(),
   ],
   resolve: {
     alias: {
@@ -175,9 +269,6 @@ export default defineConfig({
       // dashboard-plugins/* files, so without this, plugin scripts 404
       // or receive index.html in dev.
       "/dashboard-plugins": BACKEND,
-      // The launch-link handoff (`/webapp/launch`, `/webapp/window-session`):
-      // the dev tab signs in through the backend's printed link on this origin.
-      "/webapp": BACKEND,
     },
   },
 });

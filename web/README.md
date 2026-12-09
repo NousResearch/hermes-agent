@@ -11,21 +11,24 @@ Browser-based dashboard for managing Hermes Agent configuration, API keys, and m
 ## Development
 
 ```bash
+# Pick a session token both processes share (no page carries it)
+export HERMES_DASHBOARD_SESSION_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
 # Start the backend API server
 cd ../
 python -m hermes_cli.main web --no-open
 
-# In another terminal, start the Vite dev server (with HMR + API proxy)
+# In another terminal (with the same HERMES_DASHBOARD_SESSION_TOKEN), start the Vite dev server
 cd web/
 pnpm install
 pnpm run dev
 ```
 
-To sign the dev tab in, take the one-use link the backend prints (`http://127.0.0.1:9119/webapp/launch#ticket=…`), replace `http://127.0.0.1:9119` with the **Vite URL** printed in the terminal (usually `http://localhost:5173`), and open it within 60 seconds. That is the live-reload UI; reloads keep the sign-in. No page carries the session token, so opening the Vite URL directly shows "run `hermes dashboard`". For a new link, run `hermes dashboard` again in a terminal.
+The Vite dev server prints a one-use sign-in link (`http://localhost:5173/__hermes/dev-launch#ticket=…`) to its terminal. Open it within 60 seconds: it signs that tab in (the token goes to the tab's sessionStorage, never into a page or URL) and opens the live-reload UI. Reloads keep the sign-in. The link works once; restart the dev server (`r` + Enter) for a new one. Run `pnpm run dev` in a terminal: with piped output it prints no link.
 
 `hermes dashboard` on port 9119 serves the **built** bundle from `hermes_cli/web_dist/`, not the Vite dev server — changes in `web/src/` will not appear there until you run `pnpm run build` and restart the dashboard (or use `web --no-open` + Vite as above).
 
-The Vite dev server proxies `/api`, `/dashboard-plugins` and `/webapp` (the launch-link handoff) to `http://127.0.0.1:9119` (the FastAPI backend).
+The Vite dev server proxies `/api` and `/dashboard-plugins` to `http://127.0.0.1:9119` (the FastAPI backend).
 
 ## Build
 

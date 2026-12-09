@@ -589,8 +589,10 @@ def _cleanup_worktree(info: dict[str, str] | None = None) -> None:
     _git_quiet(["worktree", "unlock", wt_path], repo_root, log="git worktree unlock failed (non-fatal)")
     _git_quiet(["worktree", "remove", wt_path, "--force"], repo_root, timeout=15, log="Failed to remove worktree")
     # `branch -D` runs the repository's reference-transaction hook under a plain environment.
-    from hermes_cli._subprocess_compat import noninteractive_git_env
-    _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}", env=noninteractive_git_env())
+    from hermes_cli._subprocess_compat import workspace_git
+    if (guarded := workspace_git(repo_root)) is not None:
+        _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}", env=guarded[1],
+                   executable=guarded[0])
     _cprint(f"\033[32m{_t('cli.worktree.cleaned_up', path=wt_path)}\033[0m")
 
 

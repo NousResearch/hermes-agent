@@ -70,6 +70,8 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
 
     pool = load_pool(provider)
     picked = choose_pool_key(pool, provider, mode=mode)
+    if picked is None and pool.entries() and revive_signed_back_in(pool, provider):
+        picked = choose_pool_key(pool, provider, mode=mode)
     if picked is not None or not refuse or not pool.entries():
         return picked
     cooldown = pool_cooldown_message(provider)
@@ -78,6 +80,46 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     raise AuthError(f"Every login in this profile's '{provider}' credential pool is signed out or out of rotation. "
                     f"Sign one in again (see `hermes auth list {provider}`), then `hermes auth reset {provider}`.",
                     provider=provider, code="pool_signed_out", relogin_required=True)
+
+
+_RECHECK_INTERVAL_S = 300.0
+_LAST_RECHECK: dict[tuple[str, str], float] = {}
+
+
+def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
+    """Put back in rotation every signed-out (DEAD) row the provider says is signed in again; True when one rejoined.
+
+    A DEAD row of an ``external_process`` provider only names a login the agent CLI keeps (a config directory), so
+    the user can fix it outside Hermes (``claude auth login``). Without this, the row stayed out until a manual
+    ``hermes auth status``/``reset``, and a scheduled job failed "signed out" on a login that was already fixed.
+    Asks the profile's optional ``recheck_signed_out(entry)``; each row is asked at most once per
+    ``_RECHECK_INTERVAL_S`` per process, since the check spawns the CLI. A raising hook means "still out".
+    """
+    from agent.credential_pool import STATUS_DEAD
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    recheck = getattr(profile, "recheck_signed_out", None) if profile is not None else None
+    if not callable(recheck):
+        return False
+    revived = False
+    now = time.monotonic()
+    for entry in pool.entries():
+        if entry.last_status != STATUS_DEAD:
+            continue
+        key = (provider, entry.id)
+        if now - _LAST_RECHECK.get(key, -_RECHECK_INTERVAL_S) < _RECHECK_INTERVAL_S:
+            continue
+        _LAST_RECHECK[key] = now
+        try:
+            signed_in = bool(recheck(entry))
+        except Exception as exc:  # a broken check must not turn "signed out" into a crash
+            logger.info("%s: re-check of signed-out login %s failed: %s", provider, entry.label, exc, exc_info=True)
+            continue
+        if signed_in and pool.reset_status(entry.id) is not None:
+            logger.warning("%s: login %r is signed in again; it is back in rotation", provider, entry.label)
+            revived = True
+    return revived
 
 
 def external_process_client_credentials(provider: str, main_runtime: Optional[Mapping[str, Any]] = None

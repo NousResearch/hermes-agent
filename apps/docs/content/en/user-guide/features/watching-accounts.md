@@ -186,8 +186,10 @@ status` lists the people Hermes treats as important and why ("Dana Lee (you repl
 
 Where it speaks, checked in this order each time a message goes out:
 
-1. **A Bot Mode bot's Bot Chat.** When the watched profile has a canonical Bot Chat, every wake,
-   digest and broken-watcher notice is posted there as the bot's own message. Posting it starts no
+1. **A Bot Mode bot's Bot Chat.** When the watched profile is a Bot Mode bot (a named profile, never
+   your default one) with a canonical Bot Chat, every wake, digest and broken-watcher notice is posted
+   there as the bot's own message. Your default profile, your main Hermes, always uses the Inbox or
+   the home channel below, even when Bot Mode has given it a Bot Chat. Posting it starts no
    turn: the text was written from mail someone else sent, so the bot never runs tools over it. Your
    reply there is an ordinary Bot Chat turn, in your own words. If the bot's gateway does not run in
    the process that runs the tick, the message goes to the bot's Inbox instead.

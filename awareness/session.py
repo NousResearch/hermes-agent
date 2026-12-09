@@ -4,8 +4,9 @@ Every wake resumes the same conversation (root id ``awareness``, titled ``Awaren
 moves it onto a continuation, so the live tip is read each time). Its own history is its memory of
 what it already told the user and what they declined.
 
-Where it speaks: a Bot Mode bot's canonical Bot Chat (the ``bot-chat`` delivery cron uses, so the bot
-says it in its own chat); else the profile's Inbox when it has an Inbox client (a Desktop/Web session,
+Where it speaks: a named profile that is a Bot Mode bot posts into its canonical Bot Chat as its own
+message (never the default profile, the user's main Hermes, even when Bot Mode gave it a Bot Chat);
+else the profile's Inbox when it has an Inbox client (a Desktop/Web session,
 or an Inbox item already filed); else the first platform with a home channel; else the Inbox anyway
 (Desktop and the Web app list it whenever they connect). Filing marks the awareness session itself as
 the unread Inbox item, so the user opens one thread, not one item per wake.
@@ -149,12 +150,14 @@ def _home_platform() -> Optional[str]:
         return None
 
 
-def _has_bot_chat(store: Any) -> bool:
-    """Whether this profile is a Bot Mode bot: it has the canonical Bot Chat (titled exactly
-    ``Bot Chat``; ``get_by_title`` skips a retired one)."""
-    from bots.roster_probe import BOT_CHAT_TITLE
+def _speaks_in_bot_chat(store: Any) -> bool:
+    """A named profile that is a Bot Mode bot and has its canonical Bot Chat (titled exactly ``Bot
+    Chat``; ``get_by_title`` skips a retired one). The default profile, the user's main Hermes, never
+    does: it speaks in the Inbox even when Bot Mode gave it a Bot Chat."""
+    from bots.roster_probe import BOT_CHAT_TITLE, is_bot_profile
+    from hermes_constants import get_hermes_home
 
-    return store.sessions.get_by_title(BOT_CHAT_TITLE) is not None
+    return is_bot_profile(get_hermes_home()) and store.sessions.get_by_title(BOT_CHAT_TITLE) is not None
 
 
 def post_to_bot_chat(store: Any, text: str) -> Optional[str]:
@@ -172,11 +175,12 @@ def post_to_bot_chat(store: Any, text: str) -> Optional[str]:
 
 
 def resolve_target(store: Any) -> Target:
-    """Bot Chat for a Bot Mode bot, else the Inbox when a client reads it, else the first home
-    channel, else the Inbox anyway."""
+    """Bot Chat for a named profile that is a Bot Mode bot, else the Inbox when a client reads it (the
+    default profile always lands here or below, Bot Chat or not), else the first home channel, else
+    the Inbox anyway."""
     from cron.scheduler_delivery import BOT_CHAT_PLATFORM
 
-    if _has_bot_chat(store):
+    if _speaks_in_bot_chat(store):
         return Target(platform=BOT_CHAT_PLATFORM)
     if _has_inbox_client(store):
         return Target()

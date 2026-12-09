@@ -34,20 +34,30 @@ def _desktop_chat(store, session_id: str, title: str = "") -> None:
 
 
 def _profile(monkeypatch, branch: str) -> None:
-    """``bot_chat``: a Bot Mode bot that Desktop also talks to and that has a home channel (Bot Chat
-    wins over both); ``inbox``: a profile chatted with from Desktop that also has a home channel;
-    ``home``: a home channel and a CLI chat; ``none``: neither."""
+    """``bot_chat``: a named Bot Mode bot that Desktop also talks to and that has a home channel (Bot
+    Chat wins over both); ``default_bot_chat``: the default profile with the same Bot Chat (Bot Mode
+    gave the main Hermes one) and a Desktop chat; ``named_not_bot``: a named profile with a chat titled
+    Bot Chat that Bot Mode does not manage; ``inbox``: a profile chatted with from Desktop that also
+    has a home channel; ``home``: a home channel and a CLI chat; ``none``: neither."""
+    from hermes_constants import get_hermes_home
+
     monkeypatch.delenv("TELEGRAM_HOME_CHANNEL", raising=False)
-    if branch in ("bot_chat", "inbox", "home"):
+    if branch in ("bot_chat", "named_not_bot"):
+        named = get_hermes_home() / "profiles" / "botty"
+        named.mkdir(parents=True)
+        if branch == "bot_chat":
+            (named / "profile.yaml").write_text("name: botty\nui_meta:\n  hermes-bots:\n    title: Botty\n")
+        monkeypatch.setenv("HERMES_HOME", str(named))
+    if branch in ("bot_chat", "default_bot_chat", "inbox", "home"):
         monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
         monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "4242")
     store = open_store()
     try:
-        if branch in ("bot_chat", "inbox"):
+        if branch in ("bot_chat", "default_bot_chat", "named_not_bot", "inbox"):
             _desktop_chat(store, "desktop-chat")
         if branch == "home":
             _session(store, "cli-chat", "cli")
-        if branch == "bot_chat":
+        if branch in ("bot_chat", "default_bot_chat", "named_not_bot"):
             _desktop_chat(store, "bot-chat-1", "Bot Chat")
     finally:
         store.close()
@@ -115,6 +125,8 @@ def _bot_posts(monkeypatch, error=None) -> list:
 # branch -> (job output, scheduler targets, filed to the Inbox)
 EXPECTED = {
     "bot_chat": (False, [], False),
+    "default_bot_chat": (False, [], True),
+    "named_not_bot": (False, [], True),
     "inbox": (False, [], True),
     "home": (True, [("telegram", "4242")], False),
     "none": (False, [], True),

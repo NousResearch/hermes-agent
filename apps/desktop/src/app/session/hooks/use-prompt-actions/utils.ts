@@ -542,6 +542,22 @@ export async function readImageForRemoteAttach(
 // when the desktop bridge can't read the file (e.g. it was moved/deleted).
 // Prefer the attach-specific IPC (256 MiB) so remote uploads are not stuck on
 // the preview/Settings default; fall back for older Electron shells.
+export function isLocalFilePathReadFallbackError(err: unknown): boolean {
+  if (!(err instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  const data = err.data as { field?: unknown; reason?: unknown } | undefined
+
+  if (data?.reason === 'permission_denied' && data.field === 'path') {
+    return true
+  }
+
+  // Older gateways (<= v1.0.0) mapped source-file EPERM/PermissionError in
+  // gateway/session_ancillary.py::attach_file to storage_unavailable (#149139).
+  return data?.reason === 'storage_unavailable' || err.message === 'storage_unavailable'
+}
+
 export async function readFileDataUrlForAttach(filePath: string): Promise<string | null> {
   const reader = window.hermesDesktop?.readFileDataUrlForAttach ?? window.hermesDesktop?.readFileDataUrl
 

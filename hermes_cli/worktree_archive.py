@@ -103,7 +103,11 @@ def _raw_attrs(args, cwd, env, empty_tree: str, **kw) -> str:
 
 
 def _run_bytes(args, cwd, env, data: bytes, timeout: float = 300) -> bytes:
-    result = subprocess.run(["git", *args], cwd=str(cwd), env=env, capture_output=True, input=data,
+    from hermes_cli._subprocess_compat import workspace_git_executable
+    git = workspace_git_executable(env)  # every env here comes from _env: the gated binary
+    if git is None:
+        raise ArchiveError("git is no longer available")
+    result = subprocess.run([git, *args], cwd=str(cwd), env=env, capture_output=True, input=data,
                             timeout=timeout, check=False)
     if result.returncode != 0:
         raise ArchiveError(f"git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()[-300:]}")

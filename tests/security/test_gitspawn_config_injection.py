@@ -872,8 +872,10 @@ def test_guarded_workspace_git_spawns_the_binary_the_gate_checked(tmp_path, monk
     from hermes_cli.worktree_archive import snapshot_worktree
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    (repo / "tracked.txt").write_text("tracked\n")  # the archive re-hashes tracked bytes (hash-object)
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True, env=_CLEAN_GIT_ENV)
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
-                    "--allow-empty", "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
+                    "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
     gated = workspace_git(repo)
     assert gated is not None and os.path.isabs(gated[0])
     spawned: list[tuple[str, str | None]] = []

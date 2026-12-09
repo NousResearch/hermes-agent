@@ -5,7 +5,7 @@
  * and BEFORE ensureLocalGateway(). Strictly scoped to Stable bundled artifacts — never
  * Canary, commit builds, channel builds, Light, Nix/Docker/APT stewards, dev, or CI.
  *
- * Wire contract matches `hermes_cli/source_migration/models.py` (`SourceInstallInspection.to_dict()`
+ * Wire contract matches `hermes_cli/bundle_migration/models.py` (`SourceInstallInspection.to_dict()`
  * and `MigrationResult.to_dict()`).
  *
  * User data (~/.hermes/, %LOCALAPPDATA%\hermes\data, Electron userData) is NEVER deleted.
@@ -154,7 +154,7 @@ export interface SourceMigrationGuardDeps {
     bundleCommit: string | null
     bundleCommitDate: number | null
   }) => Promise<SourceInspectionReport | null>
-  /** Execute the migration via the bundled payload's hermes_cli.source_migration module. */
+  /** Execute the migration via the bundled payload's hermes_cli.bundle_migration module. */
   migrateSource: (opts: {
     sourceRoot: string | null
     hermesHome: string

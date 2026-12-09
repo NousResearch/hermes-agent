@@ -2,29 +2,33 @@
 
 Modules:
 - ``models``: frozen inspection/result dataclasses.
-- ``inspect``: read-only source checkout discovery, git safety checks, and downgrade/schema risk checks.
+- ``_paths``: shared path, profile-home, and source-reference helpers.
+- ``git_safety``: git cleanliness, official-origin, SemVer, and downgrade/schema risk checks.
+- ``launchers``: CLI shim, active-gateway, GUI-leftover, and stale-config discovery.
+- ``services``: systemd, launchd, and Windows Task Scheduler / Startup readers.
+- ``inspect``: read-only assembly of source-install inspection snapshots.
 - ``cleanup``: scoped service/shim/leftover/checkout cleanup and bundled gateway re-registration.
 """
 
 from __future__ import annotations
 
-from hermes_cli.source_migration.cleanup import cleanup_source_install_cli, migrate_from_source
-from hermes_cli.source_migration.inspect import (
+from hermes_cli.bundle_migration.cleanup import cleanup_source_install_cli, migrate_from_source
+from hermes_cli.bundle_migration.git_safety import (
     assess_downgrade_risk,
     compare_versions,
-    detect_source_root,
-    discover_source_services,
-    find_source_cli_shims,
-    find_source_gui_leftovers,
-    find_stale_install_keys,
     inspect_git_state,
-    inspect_source_install,
     is_official_origin_url,
-    is_valid_source_checkout,
     parse_semver,
     read_checkout_version,
 )
-from hermes_cli.source_migration.models import (
+from hermes_cli.bundle_migration.inspect import detect_source_root, inspect_source_install
+from hermes_cli.bundle_migration.launchers import (
+    find_source_cli_shims,
+    find_source_gui_leftovers,
+    find_stale_install_keys,
+    is_valid_source_checkout,
+)
+from hermes_cli.bundle_migration.models import (
     DowngradeRisk,
     MigrationResult,
     MigrationStatus,
@@ -33,6 +37,7 @@ from hermes_cli.source_migration.models import (
     SourceInstallInspection,
     SourceServiceRef,
 )
+from hermes_cli.bundle_migration.services import discover_source_services
 
 __all__ = [
     "DowngradeRisk",

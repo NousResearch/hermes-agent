@@ -1,11 +1,11 @@
-"""CLI entrypoint: ``python -m hermes_cli.source_migration inspect|migrate ...``."""
+"""CLI entrypoint: ``python -m hermes_cli.bundle_migration inspect|migrate ...``."""
 
 from __future__ import annotations
 
 import argparse
 import sys
 
-from hermes_cli.source_migration.cleanup import cleanup_source_install_cli
+from hermes_cli.bundle_migration.cleanup import cleanup_source_install_cli
 
 
 def _add_shared_args(parser: argparse.ArgumentParser) -> None:
@@ -18,7 +18,7 @@ def _add_shared_args(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m hermes_cli.source_migration")
+    parser = argparse.ArgumentParser(prog="python -m hermes_cli.bundle_migration")
     sub = parser.add_subparsers(dest="command", required=True)
 
     inspect_p = sub.add_parser("inspect", help="Read-only inspection of managed source installs")
@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Do not re-register gateway service against the bundled runtime",
     )
     migrate_p.add_argument("-y", "--yes", action="store_true", help="Non-interactive confirmation")
+    migrate_p.add_argument("--dry-run", action="store_true", help="Inspect without changing anything")
 
     args = parser.parse_args(argv)
     return cleanup_source_install_cli(args)

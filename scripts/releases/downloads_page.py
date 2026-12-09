@@ -345,3 +345,90 @@ def supersedes(existing_page: str | None, tag: str) -> bool:
         return semver.compare(recorded.lstrip("v"), tag.lstrip("v")) <= 0
     except ValueError:
         return True
+
+
+_DESKTOP_TBODY_RE = re.compile(
+    r"(<h2>Hermes Desktop</h2>(?:(?!<h2\b|</table>).)*?<tbody>)(.*?)(</tbody>)",
+    re.DOTALL,
+)
+
+
+def _validated_linux_rows(
+    linux_keys: list[str] | tuple[str, ...],
+    *,
+    tag: str,
+    base_url: str,
+) -> list[tuple[str, str]] | None:
+    from hermes_cli.update_channel import release_version
+
+    version = release_version(tag)
+    if not version:
+        return None
+    keys = list(linux_keys)
+    try:
+        for key in keys:
+            r2.relative_artifact_path(key)
+    except ValueError:
+        return None
+    matched = filter_names_for_version(keys, version)
+    if len(matched) != len(keys):
+        return None
+    assets = parse_assets(matched)
+    bundled = assets["HermesBundled"]
+    if (
+        len(keys) != 2
+        or assets["HermesLight"]
+        or set(bundled) != {("linux", "x64"), ("linux", "arm64")}
+        or bundled[("linux", "x64")][1] != "AppImage"
+        or bundled[("linux", "arm64")][1] != "AppImage"
+    ):
+        return None
+    sections = table_rows(assets)
+    if len(sections) != 1 or sections[0][0] != "Hermes Desktop":
+        return None
+    return [
+        (
+            _link(r2.public_url_for(base_url, key)),
+            "<tr>"
+            + f"<td>{html.escape(os_name)}</td>"
+            + f"<td>{html.escape(arch)}</td>"
+            + f"<td>{_link(r2.public_url_for(base_url, key))}{html.escape(kind)}</a></td>"
+            + "</tr>",
+        )
+        for os_name, arch, kind, key in sections[0][1]
+    ]
+
+
+def insert_linux_rows_into_channel_page(
+    html_text: str,
+    *,
+    tag: str,
+    linux_keys: list[str] | tuple[str, ...],
+    base_url: str,
+) -> str | None:
+    """Idempotently splice verified Linux x86_64 and arm64 AppImage rows into a channel page."""
+    if not tag or not base_url or not base_url.strip():
+        return None
+    if len(_BUILD_META_RE.findall(html_text)) != 1 or recorded_build(html_text) != tag:
+        return None
+    rendered_rows = _validated_linux_rows(linux_keys, tag=tag, base_url=base_url)
+    if rendered_rows is None:
+        return None
+    match = _DESKTOP_TBODY_RE.search(html_text)
+    if match is None:
+        return None
+    tbody_inner = match.group(2)
+    missing_rows = [row for href_tag, row in rendered_rows if href_tag not in tbody_inner]
+    if not missing_rows:
+        return html_text
+    marker = "<!-- hermes-linux-rows -->"
+    marker_count = tbody_inner.count(marker)
+    if marker_count > 1:
+        return None
+    block = "\n".join(missing_rows)
+    if marker_count == 1:
+        updated_tbody = tbody_inner.replace(marker, block, 1)
+    else:
+        prefix = "" if (not tbody_inner or tbody_inner.endswith("\n")) else "\n"
+        updated_tbody = f"{tbody_inner}{prefix}{block}\n"
+    return html_text[:match.start(2)] + updated_tbody + html_text[match.end(2):]

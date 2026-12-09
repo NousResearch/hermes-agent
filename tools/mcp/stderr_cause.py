@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass
 from typing import Optional
 
 from agent.redact import redact_sensitive_text
 from tools.mcp.transport import server_stderr
 
-__all__ = ["BARE_TOOL_ERROR", "logged_cause", "stderr_mark"]
+__all__ = ["BARE_TOOL_ERROR", "StderrMark", "logged_cause", "stderr_mark"]
 
 # The whole text of a crash the SDK reports: no reason follows the tool name.
 BARE_TOOL_ERROR = re.compile(r"^Error executing tool \S+$")
@@ -28,10 +29,19 @@ _WRAPPERS = frozenset({"UnexpectedToolError", "ToolError", "mcp.server.mcpserver
 _MAX_CHARS = 400
 
 
-def stderr_mark(server: str) -> int:
-    """How much stdio server ``server`` has written to its stderr so far (0 when it has no tee)."""
+@dataclass(frozen=True)
+class StderrMark:
+    """Where ``server``'s stderr stood: which capture (one per server process) and how far into it."""
+
+    server: str
+    capture: Optional[object]
+    received: int
+
+
+def stderr_mark(server: str) -> StderrMark:
+    """A mark on stdio server ``server``'s stderr before a call."""
     tee = server_stderr(server)
-    return tee.received if tee is not None else 0
+    return StderrMark(server, tee, tee.received if tee is not None else 0)
 
 
 def _cause(text: str) -> Optional[str]:
@@ -51,15 +61,17 @@ def _cause(text: str) -> Optional[str]:
     return found
 
 
-def logged_cause(server: str, mark: int, *, wait_s: float = 0.5) -> Optional[str]:
-    """The last exception ``server`` logged after ``mark`` (the SDK's wrappers skipped), redacted;
-    None when it logged nothing. Read from that server's own stderr, never the shared log another
-    server writes into too. Waits up to ``wait_s`` for its stderr copy to catch up."""
-    tee = server_stderr(server)
+def logged_cause(mark: StderrMark, *, wait_s: float = 0.5) -> Optional[str]:
+    """The last exception the marked server logged after ``mark`` (the SDK's wrappers skipped),
+    redacted; None when it logged nothing. Read from that server's own stderr, never the shared log
+    another server writes into too; a server restarted during the call (a new capture) is read from
+    its start. Waits up to ``wait_s`` for its stderr copy to catch up."""
+    tee = server_stderr(mark.server)
     if tee is None:
         return None
+    start = mark.received if tee is mark.capture else 0
     deadline = time.monotonic() + wait_s
-    while not (cause := _cause(tee.since(mark))) and time.monotonic() < deadline:
+    while not (cause := _cause(tee.since(start))) and time.monotonic() < deadline:
         time.sleep(0.05)
     if not cause:
         return None

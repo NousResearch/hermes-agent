@@ -28,7 +28,7 @@ from tools.connectors.read_allowlist import READ_ALLOWLIST
 from tools.connectors.read_request import ACCOUNT_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.mcp import manager as mcp_manager
 from tools.mcp.policy import READ_ONLY_REFUSED, read_only_call
-from tools.mcp.stderr_cause import BARE_TOOL_ERROR, logged_cause, stderr_mark
+from tools.mcp.stderr_cause import BARE_TOOL_ERROR, StderrMark, logged_cause, stderr_mark
 from tools.registry import registry
 
 __all__ = ["connector_read", "rpc_read"]
@@ -140,15 +140,15 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
     if "error" in value:
         failure = (Failure.refused if value.get(READ_ONLY_REFUSED) else
                    Failure.not_signed_in if value.get("needs_reauth") else Failure.failed)
-        raise_failure(failure, _with_logged_cause(str(value["error"]), request.app, mark))
+        raise_failure(failure, _with_logged_cause(str(value["error"]), mark))
     return {"response": _mcp_response(value)}
 
 
-def _with_logged_cause(error: str, server: str, mark: int) -> str:
+def _with_logged_cause(error: str, mark: StderrMark) -> str:
     """A crash the SDK reported as only "Error executing tool X", with the reason its server logged."""
     if not BARE_TOOL_ERROR.match(error.strip()):
         return error
-    cause = logged_cause(server, mark)
+    cause = logged_cause(mark)
     return f"{error}: {cause}" if cause else error
 
 

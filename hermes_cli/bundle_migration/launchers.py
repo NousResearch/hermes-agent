@@ -89,21 +89,27 @@ def _source_root_from_shim(shim: Path, hermes_home: Path) -> tuple[Path | None, 
 
     if not shim.is_file():
         return None, False
-    if shim.suffix.lower() == ".exe":
-        from hermes_cli._launchers import _launcher_python
+    suffix = shim.suffix.lower()
+    if suffix in {".exe", ".cmd"}:
+        from hermes_cli._launchers import _launcher_checkout, _launcher_python
 
-        py = _launcher_python(shim)
-        if py is None:
+        checkout = _launcher_checkout(shim)
+        if checkout is not None:
+            if _is_bundle_path_text(str(checkout)):
+                return None, False
+            return checkout, not checkout.is_dir()
+
+        if suffix == ".exe":
+            py = _launcher_python(shim)
+            if py is None or _is_bundle_path_text(str(py)):
+                return None, False
+            root_from_zip = _source_root_from_distlib_exe(shim, hermes_home)
+            if root_from_zip is not None:
+                return root_from_zip, not root_from_zip.is_dir()
+            for parent in py.parents:
+                if parent.name in {"venv", ".venv"}:
+                    return parent.parent, not parent.parent.is_dir()
             return None, False
-        if _is_bundle_path_text(str(py)):
-            return None, False
-        root_from_zip = _source_root_from_distlib_exe(shim, hermes_home)
-        if root_from_zip is not None:
-            return root_from_zip, not root_from_zip.is_dir()
-        for parent in py.parents:
-            if parent.name in {"venv", ".venv"}:
-                return parent.parent, not parent.parent.is_dir()
-        return None, False
 
     try:
         text = shim.read_text(encoding="utf-8-sig", errors="replace")
@@ -347,27 +353,60 @@ def find_stale_install_keys(source_root: Path, hermes_home: Path) -> list[str]:
     return matches
 
 
+def _linux_pid_hermes_home(pid: int) -> Path | None:
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    home_val: str | None = None
+    for entry in raw.split(b"\0"):
+        if entry.startswith(b"HERMES_HOME="):
+            val = entry[len(b"HERMES_HOME=") :].decode("utf-8", errors="replace").strip()
+            if val:
+                return Path(os.path.expanduser(val))
+        elif entry.startswith(b"HOME="):
+            val = entry[len(b"HOME=") :].decode("utf-8", errors="replace").strip()
+            if val:
+                home_val = val
+    return Path(os.path.expanduser(home_val)) / ".hermes" if home_val else None
+
+
+def _lexical_path_key(path: Path) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
+
+
 def find_running_source_gateway_pids(
     source_root: Path,
     hermes_home: Path,
     *,
     platform: str | None = None,
 ) -> list[int]:
-    """PIDs of live gateway processes running from *source_root* (never bundled gateways)."""
+    """PIDs of live gateway processes running from *source_root* for *hermes_home* only."""
     plat = platform or sys.platform
+    allowed_homes = {
+        _norm_path_key(hermes_home),
+        _lexical_path_key(hermes_home),
+        *(_norm_path_key(h) for _, h in _profile_homes(hermes_home)),
+        *(_lexical_path_key(h) for _, h in _profile_homes(hermes_home)),
+    }
     _, identify_pids = _source_root_from_active_gateways(hermes_home, plat)
     matched: set[int] = set()
     for pid in identify_pids:
         cmd = _process_cmdline(pid, plat)
-        if _text_references_source(cmd, source_root, hermes_home):
+        if _text_references_source(cmd, source_root, hermes_home, platform=plat):
             matched.add(pid)
     with suppress(ImportError, OSError):
         from hermes_cli.gateway import find_gateway_pids
 
         for pid in find_gateway_pids(all_profiles=True):
             cmd = _process_cmdline(pid, plat)
-            if _text_references_source(cmd, source_root, hermes_home, platform=plat):
-                matched.add(pid)
+            if not _text_references_source(cmd, source_root, hermes_home, platform=plat):
+                continue
+            if plat == "linux":
+                proc_home = _linux_pid_hermes_home(pid)
+                if proc_home is not None and _lexical_path_key(proc_home) not in allowed_homes:
+                    continue
+            matched.add(pid)
     return sorted(matched)
 
 

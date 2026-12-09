@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 
@@ -19,7 +20,10 @@ from hermes_cli.bundle_migration.launchers import (
     is_valid_source_checkout,
 )
 from hermes_cli.bundle_migration.models import SourceInstallInspection
-from hermes_cli.bundle_migration.services import discover_source_services
+from hermes_cli.bundle_migration.services import (
+    discover_dangling_source_services,
+    discover_source_services_with_foreign,
+)
 
 
 def detect_source_root(
@@ -105,6 +109,9 @@ def inspect_source_install(
     )
 
     if source_root is None:
+        dangling_services = (
+            tuple(discover_dangling_source_services(home, platform=plat)) if explicit_source_root is None else ()
+        )
         risk = assess_downgrade_risk(
             None,
             home,
@@ -123,7 +130,7 @@ def inspect_source_install(
             downgrade_risk=risk,
             running_gateway_pids=(),
             live_work_units=(),
-            services=(),
+            services=dangling_services,
             cli_shims=(),
             dangling_shims=tuple(str(p) for p in dangling_shims),
             gui_leftovers=(),
@@ -141,7 +148,11 @@ def inspect_source_install(
         bundle_commit_date=bundle_commit_date,
         git_cmd=git_cmd,
     )
-    services = tuple(discover_source_services(source_root, home, platform=plat))
+    owned_services, has_foreign_services = discover_source_services_with_foreign(source_root, home, platform=plat)
+    services = tuple(owned_services)
+    if has_foreign_services:
+        reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
+        git_state = replace(git_state, safe_to_delete=False, keep_reasons=reasons)
     running_pids = tuple(find_running_source_gateway_pids(source_root, home, platform=plat))
     live_units = tuple(collect_live_work_units(home)) if running_pids else ()
     cli_shims = tuple(str(p) for p in find_source_cli_shims(source_root, home, platform=plat))

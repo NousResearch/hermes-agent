@@ -248,30 +248,106 @@ def _remove_source_shims(shim_paths: tuple[str, ...], *, platform: str, warnings
     return removed
 
 
-def _strip_source_only_shell_path_lines(source_root: Path, hermes_home: Path, warnings: list[str]) -> list[str]:
-    """Remove shell rc lines that explicitly add *source_root* or legacy ``<home>/node`` to PATH.
+def _source_path_prefixes(source_root: Path, hermes_home: Path) -> set[str]:
+    raw_targets = {
+        str(source_root).rstrip("/"),
+        str(source_root.resolve()).rstrip("/"),
+        str((hermes_home / "node").resolve()).rstrip("/"),
+    }
+    home_str = str(Path.home().resolve()).rstrip("/")
+    expanded: set[str] = set()
+    for target in raw_targets:
+        if not target:
+            continue
+        expanded.add(target)
+        if target.startswith(home_str + "/"):
+            suffix = target[len(home_str) :]
+            expanded.add(f"~{suffix}")
+            expanded.add(f"$HOME{suffix}")
+            expanded.add(f"${{HOME}}{suffix}")
+    return {os.path.normcase(p.rstrip("/")) for p in expanded if p}
 
-    NEVER removes ``~/.local/bin`` PATH entries required by the bundled app's CLI links.
+
+def _entry_matches_source_prefix(entry: str, prefixes: set[str]) -> bool:
+    cleaned = entry.strip().strip("\"'").rstrip("/")
+    if not cleaned:
+        return False
+    norm = os.path.normcase(cleaned)
+    return any(norm == p or norm.startswith(p + "/") for p in prefixes)
+
+
+def _rewrite_posix_path_line(line: str, prefixes: set[str]) -> str | None:
+    """Remove only source-owned entries from an ``export PATH=...`` / ``PATH=...`` line.
+
+    Returns the rewritten line, the original line if unchanged, or ``None`` if the whole line
+    only added source-owned entries and can be dropped cleanly.
+    """
+    import re
+
+    match = re.match(r'^(\s*(?:export\s+)?PATH=)(["\']?)(.*?)(\2)(\s*(?:#.*)?)$', line)
+    if not match:
+        return line
+    prefix_decl, quote, rhs, _, trailing = match.groups()
+    segments = rhs.split(":")
+    kept: list[str] = []
+    removed_any = False
+    for seg in segments:
+        if _entry_matches_source_prefix(seg, prefixes):
+            removed_any = True
+        else:
+            kept.append(seg)
+    if not removed_any:
+        return line
+    non_path_refs = [seg for seg in kept if seg.strip() not in {"", "$PATH", "${PATH}"}]
+    if not non_path_refs:
+        return None
+    return f"{prefix_decl}{quote}{':'.join(kept)}{quote}{trailing}"
+
+
+def _rewrite_fish_path_line(line: str, prefixes: set[str]) -> str | None:
+    """Remove only source-owned entries from ``fish_add_path`` or ``set -gx PATH`` lines."""
+    import shlex
+
+    stripped = line.strip()
+    lowered = stripped.lower()
+    if not (lowered.startswith("fish_add_path ") or lowered.startswith("set -gx path ") or lowered.startswith("set -x path ")):
+        return line
+    try:
+        tokens = shlex.split(stripped)
+    except ValueError:
+        return line
+    indent = line[: len(line) - len(line.lstrip())]
+    header_end = 1 if tokens[0].lower() == "fish_add_path" else 3
+    header = tokens[:header_end]
+    rest = tokens[header_end:]
+    kept: list[str] = []
+    removed_any = False
+    for tok in rest:
+        if not tok.startswith("-") and _entry_matches_source_prefix(tok, prefixes):
+            removed_any = True
+        else:
+            kept.append(tok)
+    if not removed_any:
+        return line
+    remaining_paths = [tok for tok in kept if not tok.startswith("-") and tok not in {"$PATH", "$fish_user_paths"}]
+    if not remaining_paths:
+        return None
+    return indent + " ".join(shlex.quote(t) if " " in t else t for t in (*header, *kept))
+
+
+def _strip_source_only_shell_path_lines(source_root: Path, hermes_home: Path, warnings: list[str]) -> list[str]:
+    """Strip only *source_root* and legacy ``<home>/node`` entries from shell rc PATH lines.
+
+    Preserves sibling entries on shared PATH lines and NEVER removes ``~/.local/bin``.
     """
     from hermes_cli.uninstall import find_shell_configs
     from utils import atomic_write_text
 
-    markers = {
-        str(source_root).rstrip("/"),
-        str(source_root.resolve()).rstrip("/"),
-        str((hermes_home / "node").resolve()).rstrip("/"),
-        "hermes-agent",
-    }
-    home_str = str(Path.home().resolve()).rstrip("/")
-    tilde_markers = {
-        m.replace(home_str, "~", 1) for m in markers if m.startswith(home_str + "/")
-    } | {m.replace(home_str, "$HOME", 1) for m in markers if m.startswith(home_str + "/")}
-    all_markers = {m.lower() for m in (*markers, *tilde_markers) if m}
-
+    prefixes = _source_path_prefixes(source_root, hermes_home)
     updated: list[str] = []
     configs = [*find_shell_configs()]
     fish_cfg = Path.home() / ".config" / "fish" / "config.fish"
-    if fish_cfg.is_file():
+    if fish_cfg.is_file() and fish_cfg not in configs:
         configs.append(fish_cfg)
 
     for cfg_path in configs:
@@ -282,15 +358,15 @@ def _strip_source_only_shell_path_lines(source_root: Path, hermes_home: Path, wa
             continue
         new_lines: list[str] = []
         changed = False
+        is_fish = cfg_path.suffix == ".fish"
         for line in original.splitlines():
-            lowered = line.lower()
-            is_path_line = "path=" in lowered or "fish_add_path" in lowered
-            keeps_local_bin = ".local/bin" in lowered
-            mentions_source = any(marker in lowered for marker in all_markers)
-            if is_path_line and mentions_source and not keeps_local_bin:
+            rewritten = (
+                _rewrite_fish_path_line(line, prefixes) if is_fish else _rewrite_posix_path_line(line, prefixes)
+            )
+            if rewritten != line:
                 changed = True
-                continue
-            new_lines.append(line)
+            if rewritten is not None:
+                new_lines.append(rewritten)
         if not changed:
             continue
         new_content = "\n".join(new_lines) + ("\n" if original.endswith("\n") else "")
@@ -503,14 +579,17 @@ def _reregister_bundled_services(
     return reregistered
 
 
-def _cleanup_dangling_shims_only(
+def _cleanup_dangling_artifacts_only(
     inspection: SourceInstallInspection,
     *,
     home: Path,
     platform: str,
+    re_register_service: bool,
+    remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None,
+    reregister_service_fn: Callable[[str, bool, Path], bool] | None,
     warnings: list[str],
 ) -> MigrationResult:
-    if not inspection.dangling_shims:
+    if not inspection.dangling_shims and not inspection.services:
         return MigrationResult(
             ok=True,
             status="nothing_to_migrate",
@@ -518,6 +597,16 @@ def _cleanup_dangling_shims_only(
             deleted_checkout=False,
             warnings=tuple(warnings),
         )
+    removed_services, services_to_reregister = _remove_source_services(
+        inspection.services, platform=platform, remove_service_fn=remove_service_fn, warnings=warnings
+    )
+    reregistered = _reregister_bundled_services(
+        services_to_reregister,
+        home=home,
+        re_register_service=re_register_service,
+        reregister_service_fn=reregister_service_fn,
+        warnings=warnings,
+    )
     removed_shims = _remove_source_shims(inspection.dangling_shims, platform=platform, warnings=warnings)
     cleaned_path = (
         _clean_windows_source_env(home, removed_managed_bin=True, removed_portable_git=False)
@@ -529,10 +618,33 @@ def _cleanup_dangling_shims_only(
         status="cleaned_dangling_shims",
         source_root=None,
         deleted_checkout=False,
+        removed_services=tuple(removed_services),
+        reregistered_services=tuple(reregistered),
         removed_shims=tuple(removed_shims),
         cleaned_path_entries=tuple(cleaned_path),
         warnings=tuple(warnings),
     )
+
+
+def _collect_handoff_failures(
+    *,
+    inspection: SourceInstallInspection,
+    removed_services: list[str],
+    stopped_pids: list[int],
+    services_to_reregister: list[tuple[str, bool]],
+    reregistered: list[str],
+    re_register_service: bool,
+) -> list[str]:
+    """Return handoff failures that must block deleting the source checkout fallback."""
+    failures: list[str] = []
+    if len(removed_services) < len(inspection.services):
+        failures.append("could not remove all source gateway services")
+    remaining_pids = [pid for pid in inspection.running_gateway_pids if pid not in stopped_pids]
+    if remaining_pids:
+        failures.append(f"could not stop source gateway PID(s): {', '.join(str(p) for p in remaining_pids)}")
+    if re_register_service and len(reregistered) < len(services_to_reregister):
+        failures.append("could not re-register bundled gateway service")
+    return failures
 
 
 def migrate_from_source(
@@ -579,7 +691,15 @@ def migrate_from_source(
                 error=f"Refusing to migrate {source_root}: not a valid git source checkout.",
                 warnings=tuple(warnings),
             )
-        return _cleanup_dangling_shims_only(inspection, home=home, platform=plat, warnings=warnings)
+        return _cleanup_dangling_artifacts_only(
+            inspection,
+            home=home,
+            platform=plat,
+            re_register_service=re_register_service,
+            remove_service_fn=remove_service_fn,
+            reregister_service_fn=reregister_service_fn,
+            warnings=warnings,
+        )
 
     assert inspection.source_root is not None
     target_root = Path(inspection.source_root)
@@ -623,19 +743,49 @@ def migrate_from_source(
     stopper = stop_pids_fn or _stop_source_gateway_pids
     stopped_pids = stopper(inspection.running_gateway_pids, home, warnings)
 
-    # 2. Remove source-owned CLI shims & source-only PATH entries (keeping ~/.local/bin intact).
+    # 2. Re-register gateway service against the bundled runtime BEFORE removing the source checkout.
+    reregistered = _reregister_bundled_services(
+        services_to_reregister,
+        home=home,
+        re_register_service=re_register_service,
+        reregister_service_fn=reregister_service_fn,
+        warnings=warnings,
+    )
+
+    handoff_failures = _collect_handoff_failures(
+        inspection=inspection,
+        removed_services=removed_services,
+        stopped_pids=stopped_pids,
+        services_to_reregister=services_to_reregister,
+        reregistered=reregistered,
+        re_register_service=re_register_service,
+    )
+    if handoff_failures:
+        return MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=str(target_root),
+            deleted_checkout=False,
+            stopped_pids=tuple(stopped_pids),
+            removed_services=tuple(removed_services),
+            reregistered_services=tuple(reregistered),
+            warnings=tuple(warnings),
+            error="Preserved source checkout because handoff did not complete: " + "; ".join(handoff_failures),
+        )
+
+    # 3. Remove source-owned CLI shims & source-only PATH entries (keeping ~/.local/bin intact).
     all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
     removed_shims = _remove_source_shims(all_shims, platform=plat, warnings=warnings)
     cleaned_path_entries: list[str] = []
     if plat != "win32":
         cleaned_path_entries.extend(_strip_source_only_shell_path_lines(target_root, home, warnings))
 
-    # 3. Remove source-built GUI leftovers (never Electron userData or running bundled app).
+    # 4. Remove source-built GUI leftovers (never Electron userData or running bundled app).
     removed_gui = _remove_gui_leftovers(
         inspection.gui_leftovers, running_app_path=running_app_path, warnings=warnings
     )
 
-    # 4. Delete checkout + source-only runtimes (only when clean & confirmed), and prune config.yaml.
+    # 5. Delete checkout + source-only runtimes (only when clean, confirmed, and handoff succeeded).
     deleted_checkout = False
     removed_runtimes: list[str] = []
     if delete_checkout and inspection.can_delete_checkout:
@@ -654,15 +804,6 @@ def migrate_from_source(
         )
 
     pruned_keys = _prune_stale_update_installs(home, inspection.stale_install_keys, warnings)
-
-    # 5. Re-register gateway service against the bundled runtime if source had one enabled.
-    reregistered = _reregister_bundled_services(
-        services_to_reregister,
-        home=home,
-        re_register_service=re_register_service,
-        reregister_service_fn=reregister_service_fn,
-        warnings=warnings,
-    )
 
     return MigrationResult(
         ok=True,

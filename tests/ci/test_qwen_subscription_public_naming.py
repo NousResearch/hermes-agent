@@ -133,7 +133,7 @@ def _github_slug(text: str) -> str:
 
 
 def _heading_ids(markdown: str) -> set[str]:
-    """Every anchor a heading in this document answers to, by the rule the docs app implements.
+    r"""Every anchor a heading in this document answers to, by the rule the docs app implements.
 
     fumadocs' `remarkHeading` (fumadocs-core 16.17.2, `headingIdRegex = /\s*\[#(?<slug>[^]+?)]\s*$/`)
     takes a trailing `[#id]` on the heading text as a custom anchor, verbatim, and strips it from

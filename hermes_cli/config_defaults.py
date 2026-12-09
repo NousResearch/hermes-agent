@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only the HERMES_QWEN_SUBSCRIPTION_BASE_URL registry row (3 lines) in the flat OPTIONAL_ENV_VARS data table; the provider logic lives in hermes_cli/auth_qwen_subscription.py
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing

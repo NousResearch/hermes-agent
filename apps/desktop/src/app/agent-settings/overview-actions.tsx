@@ -12,7 +12,7 @@ import {
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
-import { $fleetRoster } from '@/store/fleet-roster'
+import { $fleetRoster, agentBackendProfile } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { canOpenNewWindow, openNewWindow } from '@/store/windows'
@@ -46,9 +46,7 @@ export function AgentOverviewActions({ owner, profile }: AgentOverviewActionsPro
 
   const sidebarOwner = {
     ...route,
-    profile:
-      roster?.agents.find(agent => agent.connectionId === route.connectionId && agent.profile === owner.profile)
-        ?.targetProfile || owner.profile
+    profile: agentBackendProfile(owner, roster)
   }
 
   const hidden = hiddenAgents.includes(agentSidebarKey(sidebarOwner))

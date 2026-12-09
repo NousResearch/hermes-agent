@@ -452,6 +452,18 @@ class TestChromiumPostSetup:
         with patch("hermes_cli.tools_config_post_setup._ensure_browser_use_cli") as stub:
             yield stub
 
+    def test_enforced_sac_reports_missing_browser_without_acquiring_chromium(self, tmp_path):
+        """Smart App Control blocks PM's unsigned Chromium: setup names the policy instead of downloading it."""
+        with patch("hermes_platform.host.facts.windows_smart_app_control_enforced", return_value=True), patch(
+            "hermes_cli.browser_runtime.chromium_executable", return_value=None
+        ), patch("hermes_cli.browser_runtime.BAKED_EXECUTABLE_FILE", tmp_path / "absent"), patch(
+            "hermes_constants.is_termux", return_value=False
+        ), patch("pm.ensure") as ensure, patch("hermes_cli.tools_config_post_setup._print_warning") as warn:
+            _run_post_setup("chromium")
+
+        ensure.assert_not_called()
+        assert "Smart App Control" in warn.call_args.args[0]
+
     @pytest.mark.parametrize("failure", ["pm", "worker"])
     def test_install_failure_reports_error(self, failure, tmp_path):
         import pm

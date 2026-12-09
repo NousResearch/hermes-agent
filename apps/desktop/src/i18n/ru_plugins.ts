@@ -92,8 +92,7 @@ export const ruPluginSettings = {
 
 /** Russian copy for the Capabilities ▸ Plugins tab: the page blurb and a plugin's folder access. */
 export const ruPluginsTab = {
-  pageBlurb:
-    'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
+  pageBlurb: 'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
   restartRequired: 'Нужен перезапуск',
   restartRequiredTip: 'Перезапустите Hermes, чтобы этот плагин начал действовать.',
   restartRequiredToast: (name: string) => `Плагин ${name} включён. Перезапустите Hermes, чтобы он начал действовать.`,

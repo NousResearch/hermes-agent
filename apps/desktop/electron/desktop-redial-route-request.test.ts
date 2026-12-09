@@ -113,13 +113,19 @@ test('stale-ticket redial preserves original method/path/body routing inputs and
   const rawPath = '/api/not-a-real-route/destroy'
   const payload = { confirm: true, target: 'work-only' }
 
-  const fetch = vi.fn(async (connection: FakeDescriptor, requestPath: string, opts: { body?: unknown; method?: string; timeoutMs: number }) => {
-    if (connection.gatewayEndpoint?.instance_id === 'pool-work-1') {
-      throw new Error('Gateway ticket bootstrap failed')
-    }
+  const fetch = vi.fn(
+    async (
+      connection: FakeDescriptor,
+      requestPath: string,
+      opts: { body?: unknown; method?: string; timeoutMs: number }
+    ) => {
+      if (connection.gatewayEndpoint?.instance_id === 'pool-work-1') {
+        throw new Error('Gateway ticket bootstrap failed')
+      }
 
-    return { instance: connection.gatewayEndpoint?.instance_id, opts, requestPath }
-  })
+      return { instance: connection.gatewayEndpoint?.instance_id, opts, requestPath }
+    }
+  )
 
   const sent = await sendProfileApiRequest({
     body: payload,

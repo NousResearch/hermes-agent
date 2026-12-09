@@ -157,7 +157,9 @@ function renderEnteredProjectWithLiveWorktree() {
   return render(
     <>
       <EnteredProjectContent
-        project={project({ repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }] })}
+        project={project({
+          repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }]
+        })}
         renderRows={() => null}
         repoWorktrees={{
           '/repo': [

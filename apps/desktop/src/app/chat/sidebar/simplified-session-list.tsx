@@ -34,7 +34,7 @@ import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
-import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
+import { Archive, ArchiveOff, CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
@@ -590,6 +590,30 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
+/** Archive is a chat's most common cleanup, so it sits one click away beside the … menu and runs the
+ *  menu's own verb: on an archived row it restores, as the menu item does there. */
+function RowArchiveAction({ archived, onArchive, title }: { archived: boolean; onArchive: () => void; title: string }) {
+  const { t } = useI18n()
+  const label = archived ? t.sidebar.row.unarchive : t.sidebar.row.archive
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          aria-label={`${label}: ${title}`}
+          className="portal-row-archive"
+          onClick={onArchive}
+          size="icon-xs"
+          variant="ghost"
+        >
+          {archived ? <ArchiveOff aria-hidden /> : <Archive aria-hidden />}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 function StoredSessionRow({
   row,
   selected,
@@ -824,22 +848,25 @@ function StoredSessionRow({
     >
       {button}
       {!ambiguous && (
-        <Tooltip>
-          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
-                className="portal-row-action"
-                ref={menu.triggerRef}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <MoreHorizontal aria-hidden />
-              </Button>
-            </TooltipTrigger>
-          </SessionActionsMenu>
-          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
-        </Tooltip>
+        <>
+          <RowArchiveAction archived={actions.archived} onArchive={actions.onArchive} title={title} />
+          <Tooltip>
+            <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+                  className="portal-row-action"
+                  ref={menu.triggerRef}
+                  size="icon-xs"
+                  variant="ghost"
+                >
+                  <MoreHorizontal aria-hidden />
+                </Button>
+              </TooltipTrigger>
+            </SessionActionsMenu>
+            <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+          </Tooltip>
+        </>
       )}
     </div>
   )

@@ -1045,8 +1045,9 @@ button.portal-section-title:hover {
 
 /* Trailing actions take the meta label's place on hover, keyboard focus or an open menu. The box is a
    pointer's 28px square on the row's end inset; the row keeps its height (30px at the tightest, the
-   compact density), and the touch target below still replaces it wholesale. */
-.portal-sidebar .portal-row-action {
+   compact density), and the touch target below still replaces it wholesale. A chat row's Archive
+   shortcut is the same box one slot further in, 2px clear of the menu. */
+.portal-sidebar :is(.portal-row-action, .portal-row-archive) {
   position: absolute;
   inset-inline-end: 0.375rem;
   top: 50%;
@@ -1058,12 +1059,17 @@ button.portal-section-title:hover {
   transform: translateY(-50%);
 }
 
-.portal-row-action svg {
+.portal-sidebar .portal-row-archive {
+  inset-inline-end: 2.25rem;
+}
+
+:is(.portal-row-action, .portal-row-archive) svg {
   width: 0.875rem;
   height: 0.875rem;
 }
 
 .portal-sidebar .portal-row-action:hover,
+.portal-sidebar .portal-row-archive:hover,
 .portal-sidebar .portal-row-action[data-state='open'] {
   background: var(--portal-sidebar-press);
   color: var(--ui-text-primary);
@@ -1072,14 +1078,28 @@ button.portal-section-title:hover {
 .portal-session-item:is(:hover, :has(:focus-visible), [data-state='open'], :has(.portal-row-action[data-state='open'])):not(
     :has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']))
   )
-  > .portal-row-action {
+  > :is(.portal-row-action, .portal-row-archive) {
   opacity: 1;
 }
 
 .portal-session-item:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']))
-  > .portal-row-action {
+  > :is(.portal-row-action, .portal-row-archive) {
   opacity: 0;
   pointer-events: none;
+}
+
+/* With both actions out, the row's content ends clear of Archive (its far edge is 4rem in), so the
+   title ellipsizes before it instead of running under it, and a source badge stays reachable. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-session-item[data-actions]:has(> .portal-row-archive):is(
+      :hover,
+      :has(:focus-visible),
+      [data-state='open'],
+      :has(.portal-row-action[data-state='open'])
+    )
+    > .portal-session-row {
+    padding-inline-end: 4.25rem;
+  }
 }
 
 .portal-session-item[data-actions]:is(
@@ -1099,6 +1119,11 @@ button.portal-section-title:hover {
 @media (hover: none), (pointer: coarse) {
   .portal-sidebar .portal-row-action {
     opacity: 1;
+  }
+
+  /* No hover to reveal it: a touch keeps the one always-shown menu, which carries Archive. */
+  .portal-sidebar .portal-row-archive {
+    display: none;
   }
 
   .portal-session-item[data-actions] :is(.portal-session-row, [data-slot='canonical-group-row']) {
@@ -1837,6 +1862,7 @@ button.portal-section-title:hover {
       [data-slot='gateway-heading'],
       .portal-machine-status,
       .portal-row-action,
+      .portal-row-archive,
       .portal-session-meta,
       .portal-section-chevron,
       .portal-agent-collapse,

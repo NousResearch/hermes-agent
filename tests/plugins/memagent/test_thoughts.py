@@ -151,3 +151,35 @@ def test_from_dict_survives_bad_types() -> None:
 
 def test_next_id_ignores_foreign_ids() -> None:
     assert next_id([_thought("t3"), _thought("p-abc"), _thought("summary")]) == "t4"
+
+
+def test_coerce_thought_drops_placeholder_refs() -> None:
+    thought = coerce_thought(
+        {"subproblem": "Fix the parser", "outcome": "done",
+         "refs": ["path:line", "plugins/memagent/store.py:12"]},
+        turn=1,
+        now=0.0,
+        max_chars=320,
+    )
+
+    assert thought is not None
+    assert thought.refs == ("plugins/memagent/store.py:12",)
+
+
+def test_fold_leaves_open_work_untouched() -> None:
+    thoughts = [
+        _thought("t1", status=STATUS_RESOLVED),
+        _thought("t2", status=STATUS_OPEN, outcome="", action="still trying"),
+    ]
+
+    updated, stats = apply_operations(
+        thoughts,
+        {"fold": [{"ids": ["t1", "t2"], "subproblem": "Parser work", "summary": "Done"}]},
+        turn=4,
+        now=1000.0,
+        max_chars=320,
+    )
+
+    assert stats["folded"] == 0
+    assert {thought.id for thought in updated} == {"t1", "t2"}
+    assert next(thought for thought in updated if thought.id == "t2").status == STATUS_OPEN

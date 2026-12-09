@@ -74,3 +74,19 @@ def test_digest_history_truncates_each_message() -> None:
 
     assert digest.startswith("tool: ")
     assert len(digest) < 80
+
+
+def test_normalize_drops_placeholders_small_models_copy() -> None:
+    result = curator.normalize({
+        "goal": "one line, or empty",
+        "add": [{"subproblem": "...", "outcome": "x"},
+                {"subproblem": "Fix the parser", "outcome": "green"}],
+        "project": [{"kind": "fact", "text": "..."},
+                    {"kind": "fact", "text": "Tests use pytest"}],
+        "global": [{"kind": "fact", "text": "   "}],
+    })
+
+    assert result["goal"] == ""
+    assert [item["subproblem"] for item in result["add"]] == ["Fix the parser"]
+    assert [item["text"] for item in result["project"]] == ["Tests use pytest"]
+    assert result["global"] == []

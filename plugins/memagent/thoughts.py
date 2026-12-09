@@ -35,6 +35,9 @@ def _clean(value: Any, limit: int) -> str:
     return text[:limit].rstrip()
 
 
+_REF_PLACEHOLDERS = frozenset({"path:line", "...", "…"})
+
+
 def _refs(value: Any, limit: int = 4) -> tuple[str, ...]:
     if isinstance(value, str):
         value = [value]
@@ -43,7 +46,7 @@ def _refs(value: Any, limit: int = 4) -> tuple[str, ...]:
     cleaned: list[str] = []
     for item in value:
         text = _clean(item, 100)
-        if text and text not in cleaned:
+        if text and text not in cleaned and text.lower() not in _REF_PLACEHOLDERS:
             cleaned.append(text)
     return tuple(cleaned[:limit])
 
@@ -227,7 +230,10 @@ def _fold(
 ) -> int:
     if not isinstance(raw, Mapping):
         return 0
-    ids = [item for item in _refs(raw.get("ids"), limit=8) if item in current]
+    ids = [
+        item for item in _refs(raw.get("ids"), limit=8)
+        if item in current and current[item].status == STATUS_RESOLVED
+    ]
     if len(ids) < 2:
         return 0
     children = [current.pop(thought_id) for thought_id in ids]

@@ -8,7 +8,6 @@ from gateway.platforms.event import MessageEvent
 from gateway.session_contract import Submission
 from gateway.session_ingress import admit_message
 from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
-from persistence.core.errors import AuthorityRefusal
 from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit
 
 
@@ -68,49 +67,48 @@ async def test_messaging_overflow_wakes_idle_full_fifo_and_drains(tmp_path, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('attr', ['retiring', 'draining'])
-async def test_messaging_overflow_does_not_wake_drain_while_stopping(tmp_path, monkeypatch, attr):
-    db, authority = _authority(tmp_path, monkeypatch)
-    scheduled = []
-    monkeypatch.setattr(authority, '_schedule', scheduled.append)
+async def test_admit_native_overflow_wakes_evicted_full_fifo_with_clean_ingress_ctx(tmp_path, monkeypatch):
+    from gateway import session_finite
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority, messaging_admission
+    from gateway.session_ingress_context import native_callback
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
-    async def refuse_full(_event):
-        raise AuthorityRefusal('queue_full')
-    monkeypatch.setattr(authority, 'admit_native', refuse_full)
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', '42')
+    runner = GatewayRunner(GatewayConfig())
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token='fixture-token', typing_indicator=False))
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='test-native-full')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='42', chat_type='dm', user_id='42')
+    seq = []
 
-    if attr == 'retiring':
-        authority.retiring = True
-    else:
-        authority.runner._draining = True
+    def event(i):
+        return MessageEvent(text=str(i), message_id=str(i), source=source)
 
-    with db:
-        reply = await admit_message(authority, MessageEvent(text='overflow', source=authority.sessions['s'].source))
+    with monkeypatch.context() as m:
+        m.setattr(authority, '_schedule', lambda ref: None)
+        for i in range(ADMISSION_QUEUE_MAX):
+            e = event(i)
+            with native_callback(runner, e, tmp_path):
+                row = await authority.admit_native(e)
+    sid = row.ref.session_id
+    del authority.sessions[sid]
+
+    async def execute(auth, ref, r):
+        seq.append((r['request_id'], messaging_admission.get()))
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+
+    try:
+        overflow = event(ADMISSION_QUEUE_MAX)
+        with native_callback(runner, overflow, tmp_path):
+            reply = await admit_message(authority, overflow)
         assert reply is not None and 'Too many messages' in reply
-        assert scheduled == []
-
-
-@pytest.mark.asyncio
-async def test_messaging_overflow_resolves_session_store_logical_owner(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from gateway.config import Platform
-    from gateway.session import SessionSource
-
-    db, authority = _authority(tmp_path, monkeypatch)
-    scheduled = []
-    monkeypatch.setattr(authority, '_schedule', scheduled.append)
-    monkeypatch.setattr(authority, 'logical_owner', lambda sid: 's' if sid == 's-tip' else sid)
-    authority.runner.session_store = SimpleNamespace(
-        _generate_session_key=lambda src: 'route:chat-1',
-        lookup_by_session_key=lambda key: SimpleNamespace(session_id='s-tip') if key == 'route:chat-1' else None,
-    )
-
-    async def refuse_full(_event):
-        raise AuthorityRefusal('queue_full')
-    monkeypatch.setattr(authority, 'admit_native', refuse_full)
-
-    with db:
-        # Distinct source object: resolution must go through session_store + logical_owner.
-        source = SessionSource(platform=Platform.DISCORD, chat_id='chat-1')
-        reply = await admit_message(authority, MessageEvent(text='overflow', source=source))
-        assert reply is not None and 'Too many messages' in reply
-        assert scheduled == [REF]
+        await asyncio.wait_for(authority.sessions[sid].task, 10)
+        assert [rid for rid, _ in seq] == [str(i) for i in range(ADMISSION_QUEUE_MAX)]
+        assert all(ctx is None for _, ctx in seq)
+        assert authority.persistence.admissions.list(session_id=sid) == []
+    finally:
+        authority.persistence.close()

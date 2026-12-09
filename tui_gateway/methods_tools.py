@@ -1123,11 +1123,13 @@ def _(rid, params: dict) -> dict:
     # ``profile`` selects that profile's store; the launch handle is never the fallback for a
     # scoped call (a foreign first touch used to pin the process-wide handle, #102526).
     from persistence.conversation.sessions import SessionQuery, SessionWindow
+    from persistence_assembly import open_long_read
     with _profile_db(params) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return _db_unavailable_error(rid, code=5017)
         cutoff = time.time() - days * 86400
-        entries = persistence.sessions.list_sessions(SessionQuery(), SessionWindow(limit=500), compact_rows=True)
+        with open_long_read(persistence) as reader:
+            entries = reader.sessions.list_sessions(SessionQuery(), SessionWindow(limit=500), compact_rows=True)
         rows = [e.session for e in entries if (e.session.started_at or 0) >= cutoff]
     return _ok(rid, {"days": days, "sessions": len(rows), "messages": sum(s.message_count for s in rows)})
 

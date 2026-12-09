@@ -34,7 +34,6 @@ from __future__ import annotations
 
 from pm.environments import install_key, installs_root
 from hermes_cli.release_channels import validate_name
-from hermes_cli.steward import STEWARD_DESKTOP
 from contextlib import contextmanager
 import logging
 import os
@@ -54,6 +53,7 @@ _DESKTOP_STORE_CANARY_DOCS_URL = "https://hermesagent.com/docs/getting-started/u
 _DESKTOP_STABLE_DOWNLOADS_URL = "https://hermesagent.com/"
 _DESKTOP_PACKAGE_MECHANISMS = frozenset(("electron-updater", "app-installer", "microsoft-store"))
 _DESKTOP_PACKAGE_PAYLOADS = frozenset(("bundled", "light"))
+_STEWARD_DESKTOP = "desktop-app"
 
 
 # A canary tag: the build kind as a prefix, then a full UTC build timestamp, then the exact stable
@@ -269,7 +269,7 @@ def _is_packaged_desktop(stamp: dict) -> bool:
     if stamp.get("payload") not in _DESKTOP_PACKAGE_PAYLOADS:
         return False
     distribution = stamp.get("distribution")
-    return not isinstance(distribution, str) or not distribution or distribution == STEWARD_DESKTOP
+    return not isinstance(distribution, str) or not distribution or distribution == _STEWARD_DESKTOP
 
 
 def _packaged_channel_from_stamp(stamp: dict) -> str | None:

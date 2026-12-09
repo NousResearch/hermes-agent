@@ -482,8 +482,14 @@ def stamp_owner(context_id: str, owner: str) -> None:
     carries the exact ``context_id`` because ``_conv_path`` folds some ids onto one file."""
     path = _conv_path(context_id)
     mkdir_under_hermes_home(path.parent)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"ts": time.time(), "owner": owner, "context_id": context_id}, ensure_ascii=False) + "\n")
+    line = (json.dumps({"ts": time.time(), "owner": owner, "context_id": context_id}, ensure_ascii=False) + "\n").encode("utf-8")
+    with path.open("a+b") as fh:
+        # A log cut off mid-record would otherwise swallow the owner line into that record.
+        if fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                line = b"\n" + line
+        fh.write(line)
         fh.flush()
         os.fsync(fh.fileno())
 

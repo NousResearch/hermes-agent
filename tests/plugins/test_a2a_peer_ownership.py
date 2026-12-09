@@ -311,3 +311,20 @@ def test_secondary_listener_keeps_conversations_in_its_own_home(monkeypatch, tmp
     assert _serve(adapter, scenario) == protocol.STATE_COMPLETED
     assert (secondary / "a2a_conversations" / "sec-ctx.jsonl").is_file()
     assert not (launch_logs / "sec-ctx.jsonl").exists()
+
+
+def test_owner_is_readable_after_a_log_that_ends_mid_line(monkeypatch):
+    """A log whose last record lacks its newline (an interrupted write) must not swallow the owner
+    line appended after it: the claim is readable once the first message is admitted."""
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    logs = get_hermes_home() / "a2a_conversations"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "cut-ctx.jsonl").write_text(json.dumps({"ts": 0, "role": "user", "text": "earlier", "task_id": "t"}), encoding="utf-8")
+
+    def scenario():
+        return _rpc(base, _ALICE, "SendMessage", _send_body("hi", ctx="cut-ctx")["params"])["result"]["task"]["status"]["state"]
+
+    assert _serve(adapter, scenario) == protocol.STATE_COMPLETED
+    assert protocol.context_owner("cut-ctx") == "alice"
+    assert [m["text"] for m in protocol.load_conversation("cut-ctx")] == ["earlier", "hi", "ok"]

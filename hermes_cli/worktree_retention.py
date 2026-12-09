@@ -161,7 +161,7 @@ def hidden_index_edits(wt_path, env=None) -> list[str]:
 
 def _hash(wt: Path, env, data: bytes, rel: str, *, raw: bool) -> str:
     args = ["hash-object", "--stdin"] + (["--no-filters"] if raw else [f"--path={rel}"])
-    result = subprocess.run(["git", *args], cwd=str(wt), env=env, input=data, capture_output=True,
+    result = subprocess.run([env.git, *args], cwd=str(wt), env=env, input=data, capture_output=True,
                             timeout=60, check=False)
     return result.stdout.decode("ascii", "replace").strip() if result.returncode == 0 else ""
 

@@ -953,6 +953,8 @@ def test_guarded_workspace_git_spawns_the_binary_the_gate_checked(tmp_path, monk
     from hermes_cli import kanban_db_workspace as kw
     from hermes_cli import web_git, worktree_gc, worktree_ops
     from hermes_cli.worktree_archive import snapshot_worktree
+    from hermes_cli import tui_worktree_resume, worktree_sweep
+    from hermes_cli.worktree_retention import hidden_index_edits, private_worktree_refs, scan_tree
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
     (repo / "tracked.txt").write_text("tracked\n")  # the archive re-hashes tracked bytes (hash-object)
@@ -986,6 +988,15 @@ def test_guarded_workspace_git_spawns_the_binary_the_gate_checked(tmp_path, monk
     worktree_gc._git(["status", "--porcelain"], cwd=str(repo))
     kw._git(repo, "rev-parse", "HEAD", timeout=10)
     snapshot_worktree(str(repo), tmp_path / "wt", reason="test")
+    # Retention's hidden-edit check hashes a skip-worktree file whose bytes differ from the index.
+    real_popen(["git", "-C", str(tmp_path / "wt"), "update-index", "--skip-worktree", "tracked.txt"],
+               env=_CLEAN_GIT_ENV).wait()
+    (tmp_path / "wt" / "tracked.txt").write_text("edited behind the index\n")
+    assert hidden_index_edits(tmp_path / "wt") == ["tracked.txt"]
+    private_worktree_refs(tmp_path / "wt")
+    scan_tree(tmp_path / "wt")
+    worktree_sweep._last_activity(str(tmp_path / "wt"))
+    tui_worktree_resume._registered_branch(repo, tmp_path / "wt")
     worktree_ops._cleanup_failed_worktree_add(str(repo), tmp_path / "wt", "hermes/abs")
     assert len(spawned) > 10
     assert [s for s in spawned if not os.path.isabs(s[1] or s[0])] == []

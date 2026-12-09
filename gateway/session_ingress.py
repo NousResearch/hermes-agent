@@ -48,7 +48,6 @@ async def admit_message(authority, event):
     busy_acceptance.set(None)  # the drain task this schedules must not inherit the busy caller's future
     busy_commit.set(None)
     ingress = messaging_admission.set(True if accepted is None else accepted)
-    wake_full = False
     try:
         receipt = await authority.admit_native(event)
         if committed is not None and not committed.done():
@@ -77,14 +76,10 @@ async def admit_message(authority, event):
             return ALREADY_ADMITTED_REPLY
         if exc.reason != 'queue_full':
             raise
-        # Nothing was committed (main's busy-queue cap): wake an idle FIFO after resetting ingress
-        # context so a full queue cannot livelock permanently un-drainable (#166476).
-        wake_full = True
+        # Nothing was committed (main's busy-queue cap): say so instead of a generic turn error.
+        return QUEUE_FULL_REPLY
     finally:
         messaging_admission.reset(ingress)
-    if wake_full:
-        await _wake_full_fifo(authority, event)
-        return QUEUE_FULL_REPLY
     if receipt.status == 'terminal':
         return None
     # Only the delivery waiter is process-local; execution reads the committed snapshot.
@@ -124,41 +119,6 @@ async def admit_message(authority, event):
     finally:
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-
-
-async def _queue_full_ref(authority, event):
-    from gateway.session_contract import SessionRef
-    sessions = getattr(authority, 'sessions', None)
-    source = getattr(event, 'source', None)
-    if not sessions or source is None:
-        return None
-    store = getattr(getattr(authority, 'runner', None), 'session_store', None)
-    key = None
-    if store is not None:
-        try:
-            key = store._generate_session_key(source)
-            entry = store.lookup_by_session_key(key)
-        except AttributeError:
-            entry = None
-        if entry is not None:
-            sid = entry.session_id if entry.session_id in sessions else await asyncio.to_thread(
-                authority.logical_owner, entry.session_id)
-            if sid in sessions:
-                return SessionRef(authority.profile_id, sid)
-    for sid, live in sessions.items():
-        if (key is not None and live.route == key) or live.source is source or live.source == source:
-            return SessionRef(authority.profile_id, sid)
-    return None
-
-
-async def _wake_full_fifo(authority, event):
-    """Schedule a drain when a full FIFO refused new input and no drain is running (#166476)."""
-    if getattr(authority, 'retiring', False) or getattr(getattr(authority, 'runner', None), '_draining', False):
-        return
-    ref = await _queue_full_ref(authority, event)
-    schedule = getattr(authority, '_schedule', None)
-    if ref is not None and callable(schedule):
-        schedule(ref)
 
 
 def _marker_adopters(authority):

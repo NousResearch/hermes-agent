@@ -600,6 +600,29 @@ describe('PortalAgentProjects reordering', () => {
     expect((await screen.findByRole('menuitem', { name: 'Move down' })).getAttribute('aria-disabled')).toBe('true')
   })
 
+  it('leaves an Enter that confirms an IME candidate to the composition, and commits the rename on a real Enter', async () => {
+    const [alphaId] = seedProjects('Alpha', 'Beta')
+    const storedName = () =>
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+
+    renderProjectList({ agent: localAgent, owner: localOwner })
+    openMenu('Alpha')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+
+    fireEvent.change(input, { target: { value: '東京' } })
+    fireEvent.keyDown(input, { isComposing: true, key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+
+    expect(input.isConnected).toBe(true)
+    expect(storedName()).toBe('Alpha')
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(storedName()).toBe('東京'))
+  })
+
   it('leaves a lone project out of the reorder affordances', () => {
     seedProjects('Solo')
 

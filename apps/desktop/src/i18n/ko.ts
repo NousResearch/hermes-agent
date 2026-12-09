@@ -678,7 +678,7 @@ export const koOverrides = {
       remoteDescription:
         '원격 게이트웨이 세션이 만료되었습니다. 다시 로그인하면 연결됩니다. 여기서 대화나 설정이 삭제되는 일은 없습니다.',
       webappTitle: 'Hermes에 로그인',
-      webappDescription: '이 브라우저를 로그인시키려면 이 컴퓨터에서 hermes webapp을 실행하세요.',
+      webappDescription: '이 브라우저에서 로그인하려면 이 컴퓨터에서 hermes webapp을 실행하세요.',
       retry: '재시도',
       repairInstall: '설치 복구',
       useLocalGateway: '로컬 게이트웨이 사용',

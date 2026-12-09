@@ -9,8 +9,8 @@ import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
 import { frConnectorCard } from './fr_connector_card'
 import { frCronControl } from './fr_cron_control'
+import { frErrorCard } from './fr_error_card'
 import { frErrorCodes } from './fr_error_codes'
-import { frErrorLayers } from './fr_error_layers'
 import { frFirstRun } from './fr_first_run'
 import { frGatewayHost } from './fr_gateway_host'
 import { frInbox } from './fr_inbox'
@@ -3784,6 +3784,9 @@ export const frOverrides = {
       profile: 'Profil',
       project: 'Projet',
       archived: 'Archivées',
+      source: 'Source',
+      hideMessagingChats: 'Masquer les discussions de messagerie',
+      messagingChatsHidden: 'Discussions de messagerie masquées',
       resetToDefaults: 'Rétablir les valeurs par défaut',
       expandAll: 'Tout déplier',
       collapseAll: 'Tout replier',
@@ -5169,7 +5172,7 @@ export const frOverrides = {
       dismissError: "Ignorer l'erreur",
       responseContinuing: 'Reprise en cours…',
       responseStopped: 'Réponse interrompue',
-      ...frErrorLayers,
+      ...frErrorCard,
       errorCodes: {
         ...frErrorCodes,
         auth: {

@@ -9,8 +9,8 @@ import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
 import { esConnectorCard } from './es_connector_card'
 import { esCronControl } from './es_cron_control'
+import { esErrorCard } from './es_error_card'
 import { esErrorCodes } from './es_error_codes'
-import { esErrorLayers } from './es_error_layers'
 import { esFirstRun } from './es_first_run'
 import { esGatewayHost } from './es_gateway_host'
 import { esInbox } from './es_inbox'
@@ -3768,6 +3768,9 @@ export const esOverrides = {
       profile: 'Perfil',
       project: 'Proyecto',
       archived: 'Archivados',
+      source: 'Origen',
+      hideMessagingChats: 'Ocultar chats de mensajería',
+      messagingChatsHidden: 'Chats de mensajería ocultos',
       resetToDefaults: 'Restablecer valores predeterminados',
       expandAll: 'Expandir todo',
       collapseAll: 'Contraer todo',
@@ -5143,7 +5146,7 @@ export const esOverrides = {
       dismissError: 'Descartar error',
       responseContinuing: 'Continuando…',
       responseStopped: 'Respuesta detenida',
-      ...esErrorLayers,
+      ...esErrorCard,
       errorCodes: {
         ...esErrorCodes,
         auth: {

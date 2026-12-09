@@ -255,10 +255,10 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "models with /model."
     ),
     FailoverReason.data_policy_denied.value: (
-        "This conversation holds a result from a connected app that may only go to a model that "
-        "does not train on your data, and '{model}' on {label} can't promise that. Switch models "
-        "with /model, or start fresh with /new. If you are on the free tier, no free model can take "
-        "this content: upgrade, or start fresh with /new."
+        "This chat holds a result from a connected app, and Hermes only sends that to models that "
+        "do not train on your data. '{model}' on {label} may train on it, so nothing was sent. Switch "
+        "to a no-training model with /model, or start a new chat with /new; retrying here is refused "
+        "the same way."
     ),
     FailoverReason.upstream_blocked.value: (
         "A firewall/CDN in front of {label} blocked the request before it reached the model, so "
@@ -278,6 +278,18 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "Privacy; the matched pattern names are in the error details."
     ),
 }
+DATA_POLICY_FREE_MODEL_COPY = (
+    "This chat holds a result from a connected app, and Hermes only sends that to models that do not "
+    "train on your data. Free models like '{model}' may train on what they receive, so no free model "
+    "can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat "
+    "with /new."
+)
+
+
+def is_free_model(model: Any) -> bool:
+    return str(model or "").strip().endswith(":free")
+
+
 _NONRETRYABLE_DEFAULT_COPY = (
     "{label} rejected the request and retrying won't help. Pick another model with /model, "
     "or check the details in `{home}/logs/agent.log`."
@@ -596,6 +608,8 @@ def nonretryable_copy(
         template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
+        if classified.reason is FailoverReason.data_policy_denied and is_free_model(model):
+            template = DATA_POLICY_FREE_MODEL_COPY
     prefix_hint = (
         f" If you typed the name yourself it may be missing its vendor prefix — did you mean "
         f"'{prefix_suggestion}'?"

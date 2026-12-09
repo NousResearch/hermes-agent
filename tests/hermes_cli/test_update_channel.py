@@ -413,3 +413,14 @@ def test_facts_json_is_the_live_install_marker(tmp_path, monkeypatch):
 
     (state / 'facts.json').write_text(json.dumps({'root': str(root)}), encoding='utf-8')
     assert stale_channel_records(config) == []
+
+
+@pytest.mark.parametrize('version,expected', [
+    ('1.0.0', '1.0.0'),
+    ('0.23.6+canary.20261208T031250Z', '0.23.6_canary.20261208T031250Z'),
+    ('0.23.6+commit.20261208T031250Z', '0.23.6_commit.20261208T031250Z'),
+])
+def test_artifact_version_sanitizes_semver_plus_for_filenames(version, expected):
+    from hermes_cli.update_channel import artifact_version
+
+    assert artifact_version(version) == expected

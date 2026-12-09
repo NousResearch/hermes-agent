@@ -9,8 +9,8 @@ import { jaCatalog, jaSkillDeepLink } from './ja_catalog'
 import { jaClarify } from './ja_clarify'
 import { jaConnectors } from './ja_connectors'
 import { jaCronControl } from './ja_cron_control'
+import { jaErrorCard } from './ja_error_card'
 import { jaErrorCodes } from './ja_error_codes'
-import { jaErrorLayers } from './ja_error_layers'
 import { jaFirstRun } from './ja_first_run'
 import { jaGatewayHost } from './ja_gateway_host'
 import { jaInbox } from './ja_inbox'
@@ -2354,6 +2354,9 @@ export const jaOverrides = {
       profile: 'プロファイル',
       project: 'プロジェクト',
       archived: 'アーカイブ',
+      source: 'ソース',
+      hideMessagingChats: 'メッセージングチャットを非表示',
+      messagingChatsHidden: 'メッセージングチャットを非表示中',
       resetToDefaults: 'デフォルトに戻す',
       expandAll: 'すべて展開',
       collapseAll: 'すべて折りたたむ',
@@ -3609,7 +3612,7 @@ export const jaOverrides = {
       react: 'リアクション',
       dismissError: 'エラーを閉じる',
       errorGenericProvider: 'AI サービス',
-      ...jaErrorLayers,
+      ...jaErrorCard,
       errorCodes: {
         ...jaErrorCodes,
         provider_policy_blocked: {

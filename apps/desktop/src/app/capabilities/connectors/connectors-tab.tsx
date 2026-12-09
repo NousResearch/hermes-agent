@@ -286,6 +286,7 @@ export function ConnectorsTab({
           onRenameAccount={renamer.rename}
           onRenameOpened={renameOpened}
           onRetryHosted={hosted.refetch}
+          onRetrySignIn={retry}
           onStopWaiting={card => {
             void hostedActions.runHostedVerb({ ...card, verb: 'stopWaiting' })
           }}

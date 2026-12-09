@@ -36,6 +36,10 @@ const providerAppsQueryKey = (scope: ProfileScope) =>
 
 export interface ProviderAppsView {
   cards: ConnectorCardModel[]
+  /** Enabled and not answered yet (or answered with an error), for a count that must wait or fail. */
+  failed: boolean
+  pending: boolean
+  refetch: () => void
   /** The provider rows behind `cards`, by provider id. */
   providers: ReadonlyMap<string, OAuthProvider>
 }
@@ -75,7 +79,6 @@ export function providerAppCard(app: ProviderApp, provider: OAuthProvider | unde
         accountLabel: providerAccountLabel(provider),
         accounts: [],
         connected,
-        connectedAt: connected ? (provider?.status?.last_refresh ?? undefined) : undefined,
         retiredAccounts: [],
         state,
         verb: connected ? undefined : 'connect'
@@ -92,10 +95,14 @@ export function useProviderApps(scope: ProfileScope, enabled: boolean): Provider
     {
       enabled,
       queryFn: () => listOAuthProviders(scope),
-      queryKey: providerAppsQueryKey(scope)
+      queryKey: providerAppsQueryKey(scope),
+      // The Providers page signs in and out through its own list: a page that opens re-reads.
+      refetchOnMount: 'always'
     },
     queryClient
   )
+
+  const { refetch } = query
 
   useEffect(() => {
     let open = $desktopOnboarding.get().manual
@@ -120,8 +127,14 @@ export function useProviderApps(scope: ProfileScope, enabled: boolean): Provider
         )
       : []
 
-    return { cards, providers }
-  }, [enabled, query.data])
+    return {
+      cards,
+      failed: enabled && !query.data && query.isError,
+      pending: enabled && !query.data && !query.isError,
+      providers,
+      refetch: () => void refetch()
+    }
+  }, [enabled, query.data, query.isError, refetch])
 }
 
 /** Connect opens the same sign-in the Providers page runs for this provider. */

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '@/hermes'
@@ -79,12 +79,19 @@ function Harness({ card, onVerb, row }: { card: ConnectorCardModel; onVerb: (car
   )
 }
 
+function LocationProbe() {
+  const { pathname, search } = useLocation()
+
+  return <output data-testid="location">{`${pathname}${search}`}</output>
+}
+
 function renderApp(loggedIn: boolean, onVerb = vi.fn()) {
   const row = codexRow(loggedIn)
   render(
     <MemoryRouter>
       <I18nProvider>
         <Harness card={providerAppCard(CHATGPT, row)} onVerb={onVerb} row={row} />
+        <LocationProbe />
       </I18nProvider>
     </MemoryRouter>
   )
@@ -113,7 +120,7 @@ describe('a model provider listed as an app', () => {
     expect(onVerb).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openai-codex', verb: 'connect' }))
   })
 
-  it('opens the app drawer on Manage, with models instead of tools, and disconnects the provider login', async () => {
+  it('opens the app drawer on Manage, with models instead of tools, linked to this agent', async () => {
     renderApp(true)
     const connected = screen.getByRole('heading', { level: 2, name: 'Connected' }).closest('section') as HTMLElement
 
@@ -121,10 +128,22 @@ describe('a model provider listed as an app', () => {
 
     const drawer = await screen.findByRole('dialog', { name: 'ChatGPT' })
     expect(within(drawer).getByText('ChatGPT account')).toBeTruthy()
-    expect(within(drawer).getByText(/^Connected .*2026/)).toBeTruthy()
     expect(within(drawer).getByText('Models')).toBeTruthy()
     expect(within(drawer).queryByText('Tool permissions')).toBeNull()
 
+    // The Models link opens the Models settings of the agent this drawer is for, not the active one.
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Choose main model' }))
+    expect(screen.getByTestId('location').textContent).toContain('agentProfile=work')
+    expect(screen.getByTestId('location').textContent).toContain('tab=config%3Amodel')
+  })
+
+  it('disconnects the provider login from the drawer menu', async () => {
+    renderApp(true)
+    const connected = screen.getByRole('heading', { level: 2, name: 'Connected' }).closest('section') as HTMLElement
+
+    fireEvent.click(within(connected).getByRole('button', { name: 'Manage' }))
+
+    const drawer = await screen.findByRole('dialog', { name: 'ChatGPT' })
     fireEvent.pointerDown(within(drawer).getByRole('button', { name: 'More options' }), { button: 0 })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Disconnect' }))
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))

@@ -46,7 +46,7 @@ export function AgentOverviewActions({ owner, profile }: AgentOverviewActionsPro
 
   const sidebarOwner = {
     ...route,
-    profile: agentBackendProfile(owner, roster)
+    profile: agentBackendProfile(owner, roster) ?? owner.profile
   }
 
   const hidden = hiddenAgents.includes(agentSidebarKey(sidebarOwner))

@@ -8,6 +8,7 @@ import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { AlertCircle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster, agentBackendProfile, refreshFleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -79,9 +80,11 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
   const state = useStore($userDevice)
   const primary = useStore($connection)
   const roster = useStore($fleetRoster)
+  const registry = useStore($connectionsRegistry)
   const available = Boolean(userDeviceBridge()) && agentOnAnotherMachine(owner, primary)
-  // Keyed by the profile the backend names on its requests, not the Desktop name an SSH alias routes by.
-  const agent = { connectionId: owner.connectionId, profile: agentBackendProfile(owner, roster) }
+  // Keyed by the profile the backend names on its requests, not the Desktop name an SSH alias routes by;
+  // unknown (null) until the connection registry loads, and nothing is saved until then.
+  const agent = { connectionId: owner.connectionId, profile: agentBackendProfile(owner, roster, registry) }
 
   useEffect(() => {
     if (available) {
@@ -102,6 +105,7 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
         <ListRow
           action={
             <Select
+              disabled={agent.profile === null}
               onValueChange={value =>
                 void setUserDeviceMode(agent, value as UserDeviceMode).catch(error => notifyError(error, copy.failed))
               }

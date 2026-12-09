@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import sys
 import threading
 from contextlib import contextmanager
@@ -1694,25 +1695,35 @@ def test_symlinked_rollback_leaves_neighbor_backup_names_untouched(tmp_path):
 def test_profiles_sharing_a_symlinked_skill_serialize_on_one_lock(tmp_path):
     """Two profiles whose skills roots symlink the same shared skill must contend on one lock,
     or one profile's batch rollback can overwrite the other's committed edit."""
-    from tools.skill_manager_tool import _skill_mutation_locks
+    from tools.skill_manager_tool import _skill_mutation_locks, _skill_target_lock_path
     _, (root_a, root_b) = _shared_skill_link(tmp_path, "profile-a", "profile-b")
-    acquired = threading.Event()
+    with _skill_dir(root_a):
+        lock_a = _skill_target_lock_path("jc-context")
+    with _skill_dir(root_b):
+        lock_b = _skill_target_lock_path("jc-context")
+    assert lock_a is not None and lock_a == lock_b
+    attempting, released, acquired = threading.Event(), threading.Event(), threading.Event()
+    entered_while_held = []
 
     def profile_b_writer():
-        with _skill_mutation_locks(["jc-context"]):
-            acquired.set()
+        with _skill_dir(root_b):
+            attempting.set()  # about to contend for the lock profile A holds
+            with _skill_mutation_locks(["jc-context"]):
+                entered_while_held.append(not released.is_set())
+                acquired.set()
 
     with _skill_dir(root_a):
         held = _skill_mutation_locks(["jc-context"])
+    writer = threading.Thread(target=profile_b_writer)
     try:
-        with _skill_dir(root_b):
-            writer = threading.Thread(target=profile_b_writer)
-            writer.start()
-            assert not acquired.wait(0.5), "profile B entered while profile A held the shared skill"
+        writer.start()
+        assert attempting.wait(timeout=5.0)
     finally:
+        released.set()  # set BEFORE release: B seeing it unset means it got in while A held
         held.close()
-    writer.join(5)
+    writer.join(5.0)
     assert acquired.is_set()
+    assert entered_while_held == [False], "profile B entered while profile A held the shared skill"
 
 
 @pytest.mark.require_symlinks
@@ -1735,3 +1746,72 @@ def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path):
     assert external.read_bytes() == original
     assert (skill / "SKILL.md").is_symlink()
     assert (skill / "SKILL.md").read_bytes() == original
+
+
+def _external_skill_with_linked_note(tmp_path):
+    """Skill whose SKILL.md and references/note.md are symlinks to files outside the skill."""
+    outside = tmp_path / "external"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    (outside / "note.md").write_text("note v1", encoding="utf-8")
+    skills = tmp_path / "skills"
+    skill = skills / "jc-context"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").symlink_to(outside / "SKILL.md")
+    (skill / "references" / "note.md").symlink_to(outside / "note.md")
+    return outside, skills
+
+
+@pytest.mark.require_symlinks
+def test_failed_batch_leaves_unrelated_external_links_and_unwritten_skill_md_alone(tmp_path, monkeypatch):
+    """Rollback only restores an external SKILL.md the batch wrote: a concurrent edit to an
+    unrelated linked asset (or to SKILL.md when no op wrote it) survives, and an unreadable linked
+    asset never blocks the batch's snapshot."""
+    import tools.skill_manager_tool as smt
+    outside, skills = _external_skill_with_linked_note(tmp_path)
+    (outside / "locked.bin").write_bytes(b"x")
+    (skills / "jc-context" / "references" / "locked.bin").symlink_to(outside / "locked.bin")
+    (outside / "locked.bin").chmod(0o000)
+    real_op = smt._skill_manage_from
+
+    def op_then_concurrent_edit(*args, **kwargs):
+        out = real_op(*args, **kwargs)
+        (outside / "note.md").write_text("note v2 (concurrent)", encoding="utf-8")
+        (outside / "SKILL.md").write_text(VALID_SKILL_CONTENT + "\nConcurrent.\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(smt, "_skill_manage_from", op_then_concurrent_edit)
+    ops = [{"name": "jc-context", "action": "write_file", "file_path": "references/ok.md", "file_content": "ok"},
+           {"name": "jc-context", "action": "write_file", "file_path": "bad/nope.md", "file_content": "x"}]
+    try:
+        with _skill_dir(skills):
+            failed = json.loads(skill_manage(action="", name="", operations=ops))
+    finally:
+        (outside / "locked.bin").chmod(0o600)
+    assert failed["success"] is False and "rolled back" in failed["error"], failed
+    assert (outside / "note.md").read_text(encoding="utf-8") == "note v2 (concurrent)"
+    assert (outside / "SKILL.md").read_text(encoding="utf-8").endswith("Concurrent.\n")
+    assert not (skills / "jc-context" / "references" / "ok.md").exists()
+
+
+@pytest.mark.require_symlinks
+def test_external_skill_md_rollback_preserves_mode_and_owner(tmp_path, monkeypatch):
+    """Rollback rewrites an external SKILL.md the way the forward edit did: mode and owner kept."""
+    import tools.skill_manager_batch as batch
+    outside, skills = _external_skill_with_linked_note(tmp_path)
+    (outside / "SKILL.md").chmod(0o640)
+    original = (outside / "SKILL.md").read_bytes()
+    calls = []
+    real_write = batch.atomic_write_bytes
+
+    def spy(path, data, **kwargs):
+        calls.append(kwargs)
+        real_write(path, data, **kwargs)
+
+    monkeypatch.setattr(batch, "atomic_write_bytes", spy)
+    with _skill_dir(skills):
+        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+    assert failed["success"] is False and "rolled back" in failed["error"], failed
+    assert calls == [{"preserve_owner": True}]
+    assert (outside / "SKILL.md").read_bytes() == original
+    assert stat.S_IMODE((outside / "SKILL.md").stat().st_mode) == 0o640

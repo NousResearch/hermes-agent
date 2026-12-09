@@ -874,8 +874,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         transport.host_scoped = bool(getattr(authority_connection, "host_scoped", False))
         # resolve_skin() is sync I/O + CPU; pooled so the read loop can drain the frontend's initial RPC burst.
         # Published onto server by change_watcher's bind_module at import, which ty cannot see.
-        skin_payload, transport.skin_etag = await asyncio.to_thread(
-            server.resolve_skin_with_etag)  # ty: ignore[missing-attribute]
+        skin_payload, transport.skin_etag, skin_sig = await asyncio.to_thread(
+            server.resolve_skin_snapshot)  # ty: ignore[missing-attribute]
         # change_events: this backend broadcasts pet/cron/sessions.changed, so clients can demote legacy
         # polls to backstops. replay_epoch lets reconnecting clients detect a backend restart and reset
         # their per-session seq watermarks (event_replay). resumed_handshake: this socket's authority
@@ -890,9 +890,11 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             ready_payload["skin_profile"] = server._profile_name_for_watched_home(  # ty: ignore[missing-attribute]
                 server._watcher_home(), server._launch_home())  # ty: ignore[missing-attribute]
             # Always sent, even empty: it is the complete set, so a reconnecting client forgets the skin
-            # of a sibling that went back to the stock one while it was away.
+            # of a sibling that went back to the stock one while it was away. ``skin_sig`` seeds this
+            # scope home's watcher baseline from the same snapshot as ``skin``: a switch after it is
+            # sent on the next tick, and one it already carries is never repeated.
             ready_payload["profile_skins"] = await asyncio.to_thread(
-                server.resolve_served_profile_skins)  # ty: ignore[missing-attribute]
+                server.resolve_served_profile_skins, skin_sig)  # ty: ignore[missing-attribute]
         ready_ok = await transport.write_async({
             "jsonrpc": "2.0", "method": "event",
             "params": {"type": "gateway.ready", "payload": ready_payload},

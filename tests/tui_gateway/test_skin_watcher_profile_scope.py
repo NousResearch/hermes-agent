@@ -489,6 +489,7 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
     _write_custom_skin(work, "synthwave-84")
     _write_skin(work, "synthwave-84")
     _cold_multiplexed_gateway(server, monkeypatch, default, work)
+    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)  # the test ticks by hand
 
     def connect(profile_scope, home=default):
         transports = []
@@ -553,3 +554,38 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
     tab_ready, _transport = connect("host", home=work)
     assert tab_ready.get("skin_profile") == "work"
     assert {name: skin["name"] for name, skin in tab_ready["profile_skins"].items()} == {"default": "slate"}
+
+    # Work switches skin while a work tab's handshake reads it (inside the snapshot, between its
+    # signature and the skin read; right after the snapshot; inside the served-profile scan): the tab
+    # ends on the new skin and hears it once, either in its ready (no repeat) or from the next tick
+    # after a ready that had the old one.
+    for race_point, switch_first in (("resolve_skin", True), ("resolve_skin_snapshot", False),
+                                     ("resolve_skin_with_etag", False)):
+        server._live_transports.clear()
+        server._skin_sig_by_home.clear()
+        _write_skin(work, "mono")
+        server._broadcast_skin_if_changed()  # settle the launch home
+        real_resolve = getattr(server, race_point)
+        switched = []
+
+        def switch_once(switched=switched):
+            if not switched and str(server._watcher_home()) == str(work):
+                switched.append(True)
+                _write_skin(work, "slate")
+
+        def raced(*args, real_resolve=real_resolve, switch_first=switch_first, switch_once=switch_once):
+            if switch_first:
+                switch_once()
+            snapshot = real_resolve(*args)
+            switch_once()
+            return snapshot
+
+        with monkeypatch.context() as race:
+            race.setattr(server, race_point, raced)
+            raced_ready, _transport = connect("host", home=work)
+        tab = _Peer(skin_home=str(work), host_scoped=True)  # the connected tab, as the watcher sees it
+        server.register_live_transport(tab)
+        server._broadcast_skin_if_changed()
+        pushed = [(p["profile"], p["name"]) for p in _skin_events(tab)]
+        assert switched, race_point
+        assert (raced_ready["skin"]["name"], pushed) in [("mono", [("work", "slate")]), ("slate", [])], race_point

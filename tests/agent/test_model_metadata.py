@@ -1461,8 +1461,7 @@ class TestStripProviderPrefix:
 class TestFetchModelMetadata:
     def _reset_cache(self):
         import agent.model_metadata as mm
-        mm._model_metadata_cache = {}
-        mm._model_metadata_cache_time = 0
+        mm._model_metadata_cache, mm._model_metadata_cache_time, mm._model_metadata_retry_after = {}, 0, 0
 
     def _isolate_disk_cache(self, monkeypatch, tmp_path):
         import agent.model_metadata as mm

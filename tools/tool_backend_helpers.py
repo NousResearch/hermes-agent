@@ -183,6 +183,35 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
                 return key
     except Exception as exc:
         logger.debug("Could not read %s credential pool for %s: %s", provider_id, env_var, exc)
+    return _named_provider_env_secret(provider_id, env_getter)
+
+
+def _named_provider_env_secret(provider_id: str, env_getter=None) -> str:
+    """Key held in the env var a ``providers.<name>`` entry declares (``key_env``/``api_key_env``).
+
+    The Add-provider screen stores a key under ``HERMES_PROVIDER_<NAME>_<HASH>_API_KEY`` and
+    records that name on the entry, so the canonical variable (``GROQ_API_KEY``) stays unset and
+    voice calls found no key although chat used it (#166980). Read through the same secret scope
+    and ``.env`` path as the canonical variable."""
+    try:
+        # health: allow PLC0415 -- credential_pool pulls in hermes_cli.config/auth; tool registration imports this module
+        from agent.credential_pool import _custom_entry_name_aliases, _iter_custom_providers
+        wanted = provider_id.strip().lower()
+        for norm_name, entry in _iter_custom_providers():
+            if wanted not in _custom_entry_name_aliases(norm_name, entry):
+                continue
+            for field in ("key_env", "api_key_env"):
+                name = str(entry.get(field) or "").strip()
+                if not name:
+                    continue
+                if key := _scoped_credential(name):
+                    return key
+                if not is_multiplex_active():
+                    key = str(env_getter(name) or "").strip() if env_getter else _dotenv_value(name)
+                    if key:
+                        return key
+    except Exception as exc:
+        logger.debug("Could not read the declared key_env of provider %s: %s", provider_id, exc)
     return ""
 
 

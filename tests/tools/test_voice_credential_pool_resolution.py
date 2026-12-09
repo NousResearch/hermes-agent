@@ -236,3 +236,42 @@ class TestToolWiring:
 
         with patch("agent.credential_pool.load_pool", side_effect=fake_load_pool):
             assert resolve_openai_audio_api_key() == "oai-pool-key"
+
+
+class TestNamedProviderKeyEnv:
+    """A key the Add-provider screen stored under the entry's own ``key_env`` is found (#166980)."""
+
+    KEY_ENV = "HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY"
+
+    @staticmethod
+    def _entries(*pairs):
+        return patch("agent.credential_pool._iter_custom_providers", return_value=iter(pairs))
+
+    @staticmethod
+    def _empty_pool():
+        return patch("agent.credential_pool.load_pool", return_value=_fake_pool(""))
+
+    def test_key_env_of_matching_entry_resolves(self, monkeypatch):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-from-key-env")
+        with self._empty_pool(), self._entries(("groq", {"name": "Groq", "key_env": self.KEY_ENV})):
+            assert resolve_provider_secret("GROQ_API_KEY", "groq") == "gsk-from-key-env"
+
+    def test_api_key_env_spelling_resolves(self, monkeypatch):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-api-key-env")
+        with self._empty_pool(), self._entries(("groq", {"name": "Groq", "api_key_env": self.KEY_ENV})):
+            assert resolve_provider_secret("GROQ_API_KEY", "groq") == "gsk-api-key-env"
+
+    def test_canonical_variable_still_wins(self, monkeypatch):
+        monkeypatch.setenv("GROQ_API_KEY", "canonical")
+        monkeypatch.setenv(self.KEY_ENV, "from-key-env")
+        with self._empty_pool(), self._entries(("groq", {"name": "Groq", "key_env": self.KEY_ENV})):
+            assert resolve_provider_secret("GROQ_API_KEY", "groq") == "canonical"
+
+    def test_other_providers_key_env_is_not_borrowed(self, monkeypatch):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-groq-only")
+        with self._empty_pool(), self._entries(("groq", {"name": "Groq", "key_env": self.KEY_ENV})):
+            assert resolve_provider_secret("MISTRAL_API_KEY", "mistral") == ""
+
+    def test_entry_without_a_value_resolves_to_nothing(self):
+        with self._empty_pool(), self._entries(("groq", {"name": "Groq", "key_env": self.KEY_ENV})):
+            assert resolve_provider_secret("GROQ_API_KEY", "groq") == ""

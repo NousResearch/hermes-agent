@@ -160,7 +160,7 @@ def test_session_state_feeds_chrome_listeners_on_every_frame_even_between_turns(
     state.apply_event("plugin.pantheon.terminal", {"frames": ["⚒✦"]})
     state.apply_event("plugin.pantheon.scene", {"frames": ["x"]})  # not chrome
     state.apply_event("message.delta", {"text": "hi"})
-    assert seen == [("pantheon", {"frames": ["⚒✦"]})]
+    assert seen == [("pantheon", sanitize({"frames": ["⚒✦"]}))]
     agent.terminal_chrome_callback = lambda *a: 1 / 0
     state.apply_event("plugin.pantheon.terminal", {})  # a failing callback never reaches the reader
 
@@ -174,7 +174,7 @@ def test_a_viewer_attaching_later_starts_from_each_plugins_latest_chrome():
     state.apply_event("plugin.gone.terminal", {"clear": True})
     state.apply_event("plugin.a.terminal", {"label": "a2"})  # now the newest
     _agent(connection, seen=seen)
-    assert seen == [("b", {"label": "b1"}), ("a", {"label": "a2"})]
+    assert seen == [("b", sanitize({"label": "b1"})), ("a", sanitize({"label": "a2"}))]
 
 
 def test_a_rebuilt_agent_takes_over_without_a_frozen_tab_or_a_second_listener():
@@ -206,10 +206,10 @@ def test_switching_session_resets_the_tab_and_replays_the_new_sessions_chrome():
     connection.state("s1").apply_event("plugin.p.terminal", {"label": "old"})
     connection.state("s2").apply_event("plugin.p.terminal", {"label": "new"})
     agent.session_id = "s2"
-    assert seen[-2:] == [(None, None), ("p", {"label": "new"})]
+    assert seen[-2:] == [(None, None), ("p", sanitize({"label": "new"}))]
     assert connection.state("s1").chrome_listeners == []
     connection.state("s1").apply_event("plugin.p.terminal", {"label": "stale"})
-    assert seen[-1] == ("p", {"label": "new"})
+    assert seen[-1] == ("p", sanitize({"label": "new"}))
 
 
 def test_frames_from_a_session_the_agent_left_are_dropped():
@@ -220,7 +220,7 @@ def test_frames_from_a_session_the_agent_left_are_dropped():
     agent._session_id = "s2"
     in_flight("s1", "p", {"label": "stale-old-session"})
     agent._show_chrome(reset=True)
-    assert seen == [(None, None), ("p", {"label": "new"})]
+    assert seen == [(None, None), ("p", sanitize({"label": "new"}))]
 
 
 def test_untrusted_text_is_bounded_before_escapes_are_stripped(monkeypatch):
@@ -262,21 +262,64 @@ def test_classic_status_bar_shows_plugin_segments_in_skin_classes():
     assert bar._plugin_status_segments(None, styled=True) == []
 
 
-def test_console_title_is_read_on_windows_only(monkeypatch):
+@pytest.mark.platforms("windows")
+def test_console_title_is_read_back_on_windows():
     import ctypes
+    kernel32 = ctypes.windll.kernel32
+    if not kernel32.GetConsoleWindow():
+        pytest.skip("no console attached to this test process")
+    buf = ctypes.create_unicode_buffer(1024)
+    kernel32.GetConsoleTitleW(buf, len(buf))
+    try:
+        kernel32.SetConsoleTitleW("hermes chrome test")
+        assert chrome_mod._console_title() == "hermes chrome test"
+    finally:
+        kernel32.SetConsoleTitleW(buf.value)
 
-    class Kernel32:
-        def GetConsoleTitleW(self, buf, size):
-            buf.value = "PowerShell"
-            return len(buf.value)
 
-    monkeypatch.setattr(chrome_mod.os, "name", "nt")
-    monkeypatch.setattr(ctypes, "windll", type("WinDLL", (), {"kernel32": Kernel32()})(), raising=False)
-    assert chrome_mod._console_title() == "PowerShell"
-    monkeypatch.setattr(ctypes, "windll", None, raising=False)
+@pytest.mark.platforms("posix")
+def test_console_title_is_unknown_off_windows():
     assert chrome_mod._console_title() is None
-    monkeypatch.setattr(chrome_mod.os, "name", "posix")
-    assert chrome_mod._console_title() is None
+
+
+def test_a_malformed_tone_neither_wedges_the_plugin_nor_is_kept_to_fail_again():
+    connection, seen = _Connection(), []
+    _agent(connection, seen=seen)
+    state = connection.state("s1")
+    state.apply_event("plugin.p.terminal", {"label": "old"})
+    state.apply_event("plugin.p.terminal", {"label": "new", "tone": ["warn"]})
+    bar = _status_bar()
+    for plugin_id, payload in seen:
+        bar._on_terminal_chrome(plugin_id, payload)
+    assert bar._terminal_chrome().title() == "new"
+    assert state.chrome == {"p": sanitize({"label": "new"})}
+    assert sanitize({"tone": {"warn": 1}})["tone"] == ""
+
+
+def test_a_whole_float_interval_still_animates():
+    assert sanitize({"interval_ms": 220.0})["interval_ms"] == 220
+    assert sanitize({"interval_ms": float("nan")})["interval_ms"] == 0
+    chrome = TerminalChrome(clock=lambda: 0.0)
+    chrome.update("p", {"frames": ["a", "b"], "interval_ms": 220.0})
+    assert chrome.next_change() == pytest.approx(0.22)
+
+
+def test_joined_emoji_frames_stay_joined_and_text_stays_clean():
+    coder = "\U0001F469\u200d\U0001F4BB"  # woman technologist: two emoji and a joiner
+    entry = sanitize({"frames": [coder], "label": "a\u200db"})
+    assert entry["frames"] == [coder]
+    assert entry["label"] == "a b"  # outside a frame the joiner folds like any invisible character
+
+
+def test_a_replay_gap_drops_chrome_that_may_be_stale():
+    """A "clear" may sit in the frames the gap lost: the animation must not spin on until the next event."""
+    connection, seen = _Connection(), []
+    _agent(connection, seen=seen)
+    state = connection.state("s1")
+    state.apply_event("plugin.p.terminal", {"frames": ["a", "b"], "interval_ms": 200})
+    state.apply_event("session.replay_gap", {})
+    assert state.chrome == {}
+    assert seen[-1] == (None, None)
 
 
 class _RunningApp:

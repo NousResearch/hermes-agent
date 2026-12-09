@@ -16,7 +16,7 @@ import queue
 import threading
 import time
 
-from hermes_cli.gateway_chat_chrome import plugin_of
+from hermes_cli.gateway_chat_chrome import plugin_of, sanitize
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NOT_SENT, RESUME_KEY_MISMATCH,
                                        GatewayClientError, GatewayRPCError)
 
@@ -126,9 +126,10 @@ class SessionState:
         # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
         # modal answering that very request (another viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
-        # Each plugin's latest ``plugin.<id>.terminal`` payload (tab title / status chrome,
-        # ``gateway_chat_chrome``), newest last, for viewers that attach later; and the listeners called
-        # (loop thread) with ``(session_id, plugin_id, payload)`` for each such frame, idle ones too.
+        # Each plugin's latest ``plugin.<id>.terminal`` payload, sanitized (tab title / status chrome,
+        # ``gateway_chat_chrome``), newest last, for an agent that takes over this session later; and the
+        # listeners called (loop thread) with ``(session_id, plugin_id, payload)`` for each such frame,
+        # idle ones too. ``(session_id, None, None)`` means: forget it all (frames were missed).
         self.chrome: dict = {}
         self.chrome_listeners: list = []
         # A gateway-admitted notification turn the idle CLI queued a header for (gateway_tools_notify).
@@ -223,12 +224,20 @@ class SessionState:
                 listener(payload)
         elif kind == "session.replay_gap":
             self.gaps += 1
+            self.forget_chrome()  # a "clear" may be in the hole: a stale animation must not spin on
         elif (plugin_id := plugin_of(kind)) is not None:
+            entry = sanitize(payload)  # None clears; a malformed payload is never kept to fail again
             self.chrome.pop(plugin_id, None)
-            if not (isinstance(payload, dict) and payload.get("clear") is True):
-                self.chrome[plugin_id] = payload
+            if entry is not None:
+                self.chrome[plugin_id] = entry
             for listener in list(self.chrome_listeners):
-                listener(self.session_id, plugin_id, payload)
+                listener(self.session_id, plugin_id, entry)
+
+    def forget_chrome(self):
+        """Drop every plugin's chrome and tell the listeners: frames were missed, so it may be stale."""
+        self.chrome.clear()
+        for listener in list(self.chrome_listeners):
+            listener(self.session_id, None, None)
 
     def apply_usage(self, usage):
         """One session-cumulative usage dict (``session.usage`` payload or ``session.stats`` result)."""
@@ -390,6 +399,7 @@ class GatewayConnection:
         for session_id, state in list(self.states.items()):
             if state.subscription_id is None:
                 continue
+            state.forget_chrome()  # frames sent while the socket was down are gone
             try:
                 state.adopt_snapshot(await self._resume(client, session_id))
             except GatewayClientError as exc:

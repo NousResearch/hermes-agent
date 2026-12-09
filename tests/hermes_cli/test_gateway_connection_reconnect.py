@@ -116,6 +116,17 @@ def test_the_next_call_after_a_restart_reconnects_and_resubscribes(gateway, conn
     assert isinstance(lost, GatewayClientError) and lost_before(lost, conn.epoch)
 
 
+def test_a_reconnect_drops_plugin_chrome_sent_while_the_socket_was_down(gateway, conn):
+    state, heard = conn.state(SID), []
+    state.chrome_listeners.append(lambda *args: heard.append(args))
+    state.apply_event("plugin.p.terminal", {"frames": ["working"]})
+    gateway.hang_up(conn)
+
+    conn.call("status")
+    assert state.chrome == {}
+    assert heard[-1] == (SID, None, None)
+
+
 def test_close_ends_the_viewer_for_good(gateway, conn):
     conn.close()
     with pytest.raises(GatewayClientError, match="disconnected"):

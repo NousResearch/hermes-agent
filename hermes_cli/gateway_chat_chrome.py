@@ -3,8 +3,10 @@
 The classic CLI runs no plugin code (plugins live in the gateway), so a plugin that wants to show
 something in the user's terminal pushes ``plugin.<plugin_id>.terminal`` to the session's viewers with
 ``ctx.emit_to_session(session_id, "terminal", payload)``. Every payload field is optional; the latest
-event from a plugin replaces its previous one, and ``SessionState`` keeps it for viewers that attach
-later, so a replayed stream settles on the current state:
+event from a plugin replaces its previous one. ``SessionState`` keeps the latest of each that this
+connection received, so an agent rebuilt or switched back to within the same CLI starts from it; a new
+CLI process, or one that missed frames (a replay gap, a reconnect), starts blank until the plugin's
+next event:
 
     frames       list[str]  title prefixes shown in turn (at most 16, each at most 8 characters)
     interval_ms  int        time per frame; 0 or a single frame is static (100 ms to 60 s)
@@ -14,7 +16,8 @@ later, so a replayed stream settles on the current state:
     clear        bool       drop this plugin's chrome
 
 The payload is untrusted plugin text: each string is cut to a bounded length, escape sequences are
-removed and every other non-printable character folds to a space before anything reaches the terminal.
+removed and every other non-printable character (bar the zero-width joiner inside a frame, which emoji
+sequences need) folds to a space before anything reaches the terminal.
 Each plugin animates on its own clock. Events may arrive on any thread; the title is written only from
 the prompt_toolkit application's own event loop (an OSC title sequence through ``app.output``, like
 every other write the app makes). When the chat ends the title is restored on Windows, where the
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import re
 import threading
@@ -56,10 +60,14 @@ def plugin_of(kind) -> str | None:
     return plugin_id if _PLUGIN_ID_RE.fullmatch(plugin_id) else None
 
 
+_ZWJ = "\u200d"  # joins emoji sequences (👩‍💻) in frames; invisible on its own, so harmless in a title
+
+
 def _clean(text, limit: int, *, keep_edges: bool = False) -> str:
     if not isinstance(text, str):
         return ""
-    folded = "".join(ch if ch.isprintable() else " " for ch in strip_ansi(text[:MAX_RAW_CHARS]))
+    keep = _ZWJ if keep_edges else ""
+    folded = "".join(ch if ch.isprintable() or ch in keep else " " for ch in strip_ansi(text[:MAX_RAW_CHARS]))
     line = folded if keep_edges else " ".join(folded.split())
     return line[:limit - 1] + "…" if len(line) > limit else line
 
@@ -72,8 +80,12 @@ def sanitize(payload) -> dict | None:
     frames = [f for f in (_clean(f, MAX_FRAME_CHARS, keep_edges=True)
                           for f in (raw_frames if isinstance(raw_frames, list) else [])[:MAX_FRAMES]) if f.strip()]
     interval = payload.get("interval_ms")
-    interval = interval if isinstance(interval, int) and not isinstance(interval, bool) else 0
-    tone = payload.get("tone") if payload.get("tone") in TONES else ""
+    if isinstance(interval, float):  # JSON may carry 220 as 220.0
+        interval = int(interval) if math.isfinite(interval) else 0
+    elif not isinstance(interval, int) or isinstance(interval, bool):
+        interval = 0
+    tone = payload.get("tone")
+    tone = tone if isinstance(tone, str) and tone in TONES else ""
     interval = min(max(MIN_INTERVAL_MS, interval), MAX_INTERVAL_MS) if interval > 0 else 0
     return {"frames": frames, "interval_ms": interval,
             "label": _clean(payload.get("label"), MAX_TEXT_CHARS),

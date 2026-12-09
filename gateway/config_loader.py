@@ -546,6 +546,26 @@ def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[],
         return fallback()
 
 
+def read_systemd_watchdog_setting(home: Path) -> Any:
+    """``systemd_watchdog_seconds`` as ``load_gateway_config`` would resolve it for *home*, uncoerced.
+
+    Read-only: a root ``gateway install --system`` reads the service user's home here, so this must
+    not discover that home's plugins, bridge its settings into this process's env, back up its
+    config.yaml or create its directory skeleton — the full loader does all four.
+    """
+    key = "systemd_watchdog_seconds"
+    gw_data = _coerce_dict(load_legacy_gateway_json(home))
+
+    def overlay() -> dict:
+        layered = dict(gw_data)
+        yaml_cfg = read_yaml_layers(home)
+        bridge_toplevel_keys(yaml_cfg, yaml_cfg.get("gateway"), layered)
+        return layered
+
+    data = with_yaml_fallback(home, overlay, lambda: gw_data)
+    return data[key] if key in data else _coerce_dict(data.get("gateway")).get(key)
+
+
 def load_yaml_layer(home: Path, gw_data: dict) -> None:
     """Overlay YAML and retract missing bridge-owned settings only after a successful load."""
     from gateway.platforms._shared import yaml_env_refresh

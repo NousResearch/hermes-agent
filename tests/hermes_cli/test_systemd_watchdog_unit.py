@@ -2,25 +2,31 @@
 
 from __future__ import annotations
 
-from gateway.config import GatewayConfig
+import json
+import os
+
 from hermes_cli import gateway as gateway_cli
 
 
 
 
-def test_positive_watchdog_config_generates_notify_unit(monkeypatch):
-    monkeypatch.setattr(
-        gateway_cli,
-        "load_gateway_config",
-        lambda: GatewayConfig.from_dict({"systemd_watchdog_seconds": 120}),
-        raising=False,
-    )
+def test_positive_watchdog_config_generates_notify_unit(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("gateway:\n  systemd_watchdog_seconds: 120\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     unit = gateway_cli.generate_systemd_unit(system=False)
 
     assert "Type=notify" in unit
     assert "NotifyAccess=main" in unit
     assert "WatchdogSec=120s" in unit
+
+
+def test_watchdog_falls_back_to_legacy_gateway_json(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("model: {default: x}\n", encoding="utf-8")
+    (tmp_path / "gateway.json").write_text(json.dumps({"systemd_watchdog_seconds": 90}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    assert "WatchdogSec=90s" in gateway_cli.generate_systemd_unit(system=False)
 
 
 
@@ -58,3 +64,30 @@ def test_system_unit_reads_watchdog_from_target_home(tmp_path, monkeypatch):
     assert "WatchdogSec=75s" in unit
 
 
+def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkeypatch):
+    """A system unit reads the service user's config without backing it up through their
+    ``backups/config`` (here a symlink to another directory) or creating their home skeleton."""
+    caller_home = tmp_path / "root" / ".hermes"
+    account = tmp_path / "account"
+    target_home = account / ".hermes"
+    elsewhere = tmp_path / "elsewhere"
+    caller_home.mkdir(parents=True)
+    (target_home / "backups").mkdir(parents=True)
+    elsewhere.mkdir()
+    (target_home / "config.yaml").write_text(
+        "gateway:\n  systemd_watchdog_seconds: 60\nmarker: benign\n", encoding="utf-8")
+    os.symlink(elsewhere, target_home / "backups" / "config")
+    before = sorted(p.relative_to(account) for p in account.rglob("*"))
+    monkeypatch.setenv("HOME", str(caller_home.parent))
+    monkeypatch.setenv("HERMES_HOME", str(caller_home))
+    monkeypatch.setattr(
+        gateway_cli,
+        "_system_service_identity",
+        lambda _user: ("service", "service", str(account), 1001),
+    )
+
+    unit = gateway_cli.generate_systemd_unit(system=True, run_as_user="service")
+
+    assert "WatchdogSec=60s" in unit
+    assert list(elsewhere.iterdir()) == []
+    assert sorted(p.relative_to(account) for p in account.rglob("*")) == before

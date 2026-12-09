@@ -32,6 +32,7 @@ if os.name == "posix":
 PROJECT_ROOT = Path(_startup_fast.project_root_str())
 
 from gateway.config import coerce_systemd_watchdog_seconds, load_gateway_config
+from gateway.config_loader import read_systemd_watchdog_setting
 from gateway.status import terminate_pid
 from agent.deadline import poll_until
 from gateway.restart import (
@@ -2929,22 +2930,13 @@ def _stable_service_working_dir() -> str:
     return str(PROJECT_ROOT)
 
 
-def _systemd_watchdog_seconds(hermes_home: str | Path | None = None) -> int:
-    """Resolve the managed-overlay-aware watchdog setting for a service home."""
-    override_token = reset_home_override = None
-    if hermes_home is not None:
-        from hermes_constants import (reset_hermes_home_override, set_hermes_home_override)
-        override_token = set_hermes_home_override(hermes_home)
-        reset_home_override = reset_hermes_home_override
+def _systemd_watchdog_seconds(hermes_home: str | Path) -> int:
+    """Resolve the managed-overlay-aware watchdog setting for a service home, writing nothing there."""
     try:
-        config = load_gateway_config()
-        return coerce_systemd_watchdog_seconds(getattr(config, "systemd_watchdog_seconds", 0))
+        return coerce_systemd_watchdog_seconds(read_systemd_watchdog_setting(Path(hermes_home)))
     except Exception:
         logger.debug("Could not resolve effective systemd watchdog configuration", exc_info=True)
         return 0
-    finally:
-        if override_token is not None and reset_home_override is not None:
-            reset_home_override(override_token)
 
 
 def _pm_managed_node_dirs(home: Path) -> list[str]:

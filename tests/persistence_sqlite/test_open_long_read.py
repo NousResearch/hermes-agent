@@ -172,3 +172,15 @@ def test_a_long_read_skips_the_schema_drift_probe(store, monkeypatch):
         assert side._check_drift is False
         assert side._record_init_error is False
     assert probes == []
+
+
+@pytest.mark.requires_wal
+def test_an_error_raised_in_the_long_read_body_propagates_and_frees_the_reader_and_slot(store, monkeypatch):
+    opens = _count_reader_opens(monkeypatch)
+    with pytest.raises(sqlite3.OperationalError, match="caller body failed"), open_long_read(store) as reader:
+        assert reader is not store
+        side = raw_holder(reader)
+        raise sqlite3.OperationalError("caller body failed")
+    assert len(opens) == 1
+    assert side._conn is None
+    assert _long_reads_held(store) == 0

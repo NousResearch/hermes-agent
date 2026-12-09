@@ -350,15 +350,16 @@ class _PathReadBudget:
         """Yield True while one of the file's ``_LONG_READS_PER_PATH`` side-reader slots is held and the process can
         spare that reader a descriptor (one beyond the reserve, after closing an idle pooled connection when it cannot);
         False, holding nothing, otherwise. Takes no pooled permit; the slot frees when the block exits."""
-        with self._lock:
-            granted = self._long_reads < _LONG_READS_PER_PATH
-            if granted:
-                self._long_reads += 1
-        if granted and not (_fd_headroom_ok(spare=1) or (
-                _reclaim_idle_read_conn_anywhere() and _fd_headroom_ok(spare=1, fresh=True))):
-            self._release_long_read()
-            granted = False
+        granted = False
         try:
+            with self._lock:
+                granted = self._long_reads < _LONG_READS_PER_PATH
+                if granted:
+                    self._long_reads += 1
+            if granted and not (_fd_headroom_ok(spare=1) or (
+                    _reclaim_idle_read_conn_anywhere() and _fd_headroom_ok(spare=1, fresh=True))):
+                self._release_long_read()
+                granted = False
             yield granted
         finally:
             if granted:

@@ -425,11 +425,101 @@ export function actInPageCore(
 
   const fail = (error: string) => answer({ error, success: false })
 
-  /** Center of `el` in viewport coords, for pointer events that read position. */
+  /** Where to aim at `el`, in viewport coords: the middle of the part of it a
+   *  person can actually see, not the middle of its box.
+   *
+   *  The two differ for anything wider or taller than the window can show.
+   *  A full-width text field on a page laid out wider than the preview pane
+   *  (developers.facebook.com's app form) gets scrolled to its leading edge by
+   *  `scrollIntoView`, and its box centre lands past the right edge of the
+   *  viewport — so the field read as off-screen while the small buttons around
+   *  it were fine. The same goes for a field half-clipped by an `overflow`
+   *  container. Intersect the box with the viewport and with every clipping
+   *  ancestor, then aim at what is left. Nothing left means it really is out
+   *  of sight, and the raw centre is returned for the caller to refuse. */
   const pointAt = (el: Element) => {
     const rect = el.getBoundingClientRect()
+    const centre = { clientX: Math.round(rect.left + rect.width / 2), clientY: Math.round(rect.top + rect.height / 2) }
 
-    return { clientX: Math.round(rect.left + rect.width / 2), clientY: Math.round(rect.top + rect.height / 2) }
+    if (!win) {
+      return centre
+    }
+
+    const under = (doc as Document & { elementFromPoint?: (x: number, y: number) => Element | null }).elementFromPoint
+    const canHitTest = typeof under === 'function'
+
+    const lands = (x: number, y: number) => {
+      const over = canHitTest ? under.call(doc, x, y) : null
+
+      return !!over && (over === el || el.contains(over))
+    }
+
+    const inView = (x: number, y: number) => x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight
+
+    // The ordinary case, unchanged: the box centre is on screen and is the
+    // element. Everything below is only for targets where it is not.
+    if (inView(centre.clientX, centre.clientY) && (!canHitTest || lands(centre.clientX, centre.clientY))) {
+      return centre
+    }
+
+    let left = Math.max(rect.left, 0)
+    let top = Math.max(rect.top, 0)
+    let right = Math.min(rect.right, win.innerWidth)
+    let bottom = Math.min(rect.bottom, win.innerHeight)
+
+    for (let up = el.parentElement; up && up !== doc.body && up !== doc.documentElement; up = up.parentElement) {
+      const style = win.getComputedStyle(up)
+
+      if (style.position === 'fixed') {
+        break
+      }
+
+      const clipsX = (style.overflowX || style.overflow || 'visible') !== 'visible'
+      const clipsY = (style.overflowY || style.overflow || 'visible') !== 'visible'
+
+      if (!clipsX && !clipsY) {
+        continue
+      }
+
+      const box = up.getBoundingClientRect()
+
+      if (clipsX) {
+        left = Math.max(left, box.left)
+        right = Math.min(right, box.right)
+      }
+
+      if (clipsY) {
+        top = Math.max(top, box.top)
+        bottom = Math.min(bottom, box.bottom)
+      }
+    }
+
+    if (right - left < 1 || bottom - top < 1) {
+      return centre
+    }
+
+    const seen = { clientX: Math.round((left + right) / 2), clientY: Math.round((top + bottom) / 2) }
+
+    if (!canHitTest) {
+      return seen
+    }
+
+    // The middle of the visible part can still be covered — a counter badge,
+    // a clear button, an icon laid over one end of the field. Try a few spots
+    // across it, middle first, and keep the first one that lands on the
+    // element itself (or something inside it).
+    for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+      for (const fy of [0.5, 0.3, 0.7]) {
+        const x = Math.round(left + (right - left) * fx)
+        const y = Math.round(top + (bottom - top) * fy)
+
+        if (lands(x, y)) {
+          return { clientX: x, clientY: y }
+        }
+      }
+    }
+
+    return seen
   }
 
   if (action.kind === 'elements') {

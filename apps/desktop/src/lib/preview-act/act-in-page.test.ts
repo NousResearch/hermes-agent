@@ -549,6 +549,53 @@ describe('click', () => {
   })
 })
 
+describe('locate aims at the part of the target that is on screen', () => {
+  // A full-width field on a page laid out wider than the pane: scrollIntoView
+  // brings its leading edge in, and its box centre sits past the right edge.
+  it('aims a field wider than the viewport inside the viewport', () => {
+    const holder = page('<label for="name">App name</label><input id="name" style="width: 3000px">')
+    inventory(holder)
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#name' })
+
+    expect(found.success).toBe(true)
+    expect(found.point!.x).toBeGreaterThanOrEqual(0)
+    expect(found.point!.x).toBeLessThan(window.innerWidth)
+  })
+
+  it('aims inside the clipping container rather than at the hidden half', () => {
+    const holder = page(
+      '<div style="overflow: hidden; width: 300px"><input id="name" style="left: 200px; width: 400px"></div>'
+    )
+    const field = document.getElementById('name')!
+    // jsdom cannot hit-test; stand in a page where only the visible slice of
+    // the field (x 200-300) is the field, and the rest belongs to the page.
+    ;(document as unknown as { elementFromPoint: (x: number) => Element }).elementFromPoint = (x: number) =>
+      x >= 200 && x < 300 ? field : document.body
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#name' })
+
+    expect(found.point!.x).toBeGreaterThanOrEqual(200)
+    expect(found.point!.x).toBeLessThan(300)
+  })
+
+  it('still reports a target with nothing on screen as off-screen', () => {
+    const holder = page('<input id="name" style="left: 5000px; width: 200px">')
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#name' })
+
+    expect(found.point!.x).toBeGreaterThan(window.innerWidth)
+  })
+
+  it('leaves an ordinary on-screen target aimed at its centre', () => {
+    const holder = page('<button id="save" style="left: 100px; width: 80px">Save</button>')
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#save' })
+
+    expect(found.point).toEqual({ x: 140, y: 20 })
+  })
+})
+
 describe('stale refs', () => {
   it('names an unknown ref rather than acting on whatever is nearby', () => {
     const holder = page('<button>Only</button>')

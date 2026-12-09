@@ -32,12 +32,18 @@ def test_selected_interpreter_environment_and_real_rpc(child_env, project_python
     monkeypatch.setenv("OPENAI_API_KEY", "fake-provider-secret")
     before = dict(os.environ)
     result = run_code(f'''
-import importlib.util, json, os, sys
+import importlib.util, json, os, subprocess, sys
 import hermes_tools, user_probe
 from hermes_tools import read_file
+child_pythonpath = subprocess.check_output(
+    [sys.executable, "-c", "import os; print(os.environ.get('PYTHONPATH', ''))"],
+    text=True,
+).strip()
 print(json.dumps({{
     "executable": sys.executable, "prefix": sys.prefix, "cwd": os.getcwd(),
-    "pythonpath": os.environ["PYTHONPATH"].split(os.pathsep),
+    "pythonpath": os.environ.get("PYTHONPATH", "").split(os.pathsep),
+    "child_pythonpath": child_pythonpath.split(os.pathsep),
+    "kernel_marker": os.environ.get("HERMES_KERNEL_SUBPROCESS_PYTHONPATH"),
     "sys_path": sys.path,
     "staging": os.path.dirname(hermes_tools.__file__),
     "encoding": [os.environ.get("PYTHONIOENCODING"), os.environ.get("PYTHONUTF8")],
@@ -68,7 +74,10 @@ print(json.dumps({{
     # `hermes_tools.__file__` reports the resolved path, so compare realpaths.
     def _canon(path: str) -> str:
         return os.path.normcase(os.path.realpath(path))
-    assert list(map(_canon, result["pythonpath"])) == list(map(_canon, controlled + [str(user_lib)] * 2))
+    assert list(map(_canon, result["pythonpath"])) == list(map(_canon, [str(user_lib)] * 2))
+    assert list(map(_canon, result["child_pythonpath"])) == list(map(_canon, [str(user_lib)] * 2))
+    assert result["kernel_marker"] is None
+    assert all(_canon(path) in list(map(_canon, result["sys_path"])) for path in controlled)
     assert dict(os.environ) == before
 
 

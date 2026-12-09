@@ -206,6 +206,10 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
                     "environment; hermes root omitted from PYTHONPATH", child_python)
     if _existing_pp:
         _pp_parts.append(_existing_pp)
+    # The kernel needs the controlled paths at interpreter startup, but its
+    # subprocesses must inherit only the caller's unrelated PYTHONPATH entries.
+    # The runner consumes this one-use value before executing any cell code.
+    child_env["HERMES_KERNEL_SUBPROCESS_PYTHONPATH"] = _existing_pp
     child_env["PYTHONPATH"] = os.pathsep.join(_pp_parts)
     return child_env
 

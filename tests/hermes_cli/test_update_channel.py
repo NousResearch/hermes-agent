@@ -614,6 +614,40 @@ class TestSetChannel:
         assert cfg.read_bytes() == before
 
     @pytest.mark.parametrize(
+        "tag",
+        ["v1.0.0", "canary.20261208T064730Z-v1.0.0"],
+        ids=["light-stable", "light-canary"],
+    )
+    def test_light_desktop_payload_keeps_plain_refusal_without_bundled_app_names(
+        self, tmp_path, monkeypatch, tag
+    ):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "desktop-light"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "payload": "light",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "tag": tag,
+                    "source": "ci",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("canary", root)
+
+        assert str(exc.value) == "channels don't apply here; updates are owned by desktop-app"
+        assert cfg.read_bytes() == before
+
+    @pytest.mark.parametrize(
         "stamp,expected_default,expected_refusal",
         [
             (

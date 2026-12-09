@@ -531,6 +531,12 @@ class FileSyncManager:
             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
             return 0
 
+        mapped_host_paths = [entry.host_path for entry in file_mapping
+                             if not self._is_upload_only_host_path(entry.host_path, upload_only_host_paths)]
+        if not self._stays_in_mapped_dir(host_path, mapped_host_paths):
+            logger.warning("sync_back: skipping %s (host path %s leaves its mapped directory)", remote_path, host_path)
+            return 0
+
         if pushed_hash is not None and os.path.exists(host_path) and _sha256_file(host_path) != pushed_hash:
             logger.warning(
                 "sync_back: conflict on %s — host modified "
@@ -566,3 +572,21 @@ class FileSyncManager:
     @staticmethod
     def _is_upload_only_host_path(host_path: str, upload_only_host_paths: set[str]) -> bool:
         return _resolve_host_path_str(host_path) in upload_only_host_paths
+
+    @staticmethod
+    def _stays_in_mapped_dir(host_path: str, mapped_host_paths: list[str]) -> bool:
+        """True when *host_path*, with ``..`` and every symlink resolved (a directory on the way or
+        the file itself), still lies under the directory of the mapped host file it sits in.
+
+        The upload walk never descends a symlinked directory or reads a symlinked file, so a link
+        under a mapped directory was never part of the synced tree: ``makedirs``/``copy2`` would
+        follow it and write wherever it points. The deepest mapped directory lexically containing
+        *host_path* is the anchor, resolved too, so a mapped tree that itself lives behind a link
+        still receives writes. Resolving (not ``is_symlink`` per component) also covers Windows
+        junctions.
+        """
+        target = Path(host_path)
+        anchors = [Path(mapped).parent for mapped in mapped_host_paths]
+        anchor = max((path for path in anchors if target.is_relative_to(path)),
+                     key=lambda path: len(path.parts), default=None)
+        return anchor is not None and target.resolve().is_relative_to(anchor.resolve())

@@ -47,6 +47,30 @@ class TestSentenceChunker:
             "A paragraph without punctuation\n\n"
         ]
 
+    def test_abbreviation_is_not_a_sentence_end(self):
+        c = ts.SentenceChunker()
+        out = c.feed("Use a smaller model, e.g. Qwen, for this. Giant breeds (Mastiffs, St. Bernards) live "
+                     "shortest. Compare THC vs. other cannabinoids first. ")
+        assert out == ["Use a smaller model, e.g. Qwen, for this. ",
+                       "Giant breeds (Mastiffs, St. Bernards) live shortest. ",
+                       "Compare THC vs. other cannabinoids first. "]
+
+    def test_initial_is_not_a_sentence_end(self):
+        c = ts.SentenceChunker()
+        assert c.feed("The Hobbit was written by J. R. R. Tolkien in 1937. Then") == [
+            "The Hobbit was written by J. R. R. Tolkien in 1937. "
+        ]
+
+    def test_real_sentence_ends_still_cut(self):
+        c = ts.SentenceChunker()
+        assert c.feed("The answer is no. The other answer is 4. That one is done with now! ") == [
+            "The answer is no. The other answer is 4. ", "That one is done with now! "
+        ]
+        # a blank line after an abbreviation still ends the paragraph
+        assert ts.SentenceChunker().feed("We checked them all, etc.\n\nNext paragraph ") == [
+            "We checked them all, etc.\n"
+        ]
+
 
 # ── Interruption latch ───────────────────────────────────────────────────
 

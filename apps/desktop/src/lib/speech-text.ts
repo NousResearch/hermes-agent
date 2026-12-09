@@ -251,6 +251,21 @@ function normalizeLineBreaks(text: string): string {
 const SENTENCE_CUT_RE = /[.!?…。！？]+["'”’)\]]*\s+/g
 const MIN_SENTENCE_CHARS = 24
 
+// A "." that ends a common abbreviation ("e.g. ", "vs. ", "Dr. ", "Dec. ") or a single
+// initial ("J. Smith") is not a sentence end: each cut is voiced as its own clip, so a
+// cut there makes the voice close the sentence and pause mid-way. Mirrors
+// _is_abbreviation_boundary in speech/synthesis/streaming.py.
+const ABBREVIATION_END_RE =
+  /(?:^|[\s.([{"'“‘/—–-])(?:e\.g|i\.e|etc|vs|approx|incl|excl|esp|cf|al|aka|a\.k\.a|w\.r\.t|n\.b|mr|mrs|ms|dr|prof|sr|jr|st|mt|no|nos|fig|figs|eq|vol|ch|sec|pp|ca|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$/i
+
+const INITIAL_END_RE = /(?:^|[\s.(])[A-Z]\.$/
+
+function isAbbreviationEnd(head: string): boolean {
+  const tail = head.slice(-13)
+
+  return ABBREVIATION_END_RE.test(tail) || INITIAL_END_RE.test(tail)
+}
+
 export function cutSentences(
   buffer: string,
   flush: boolean,
@@ -270,10 +285,11 @@ export function cutSentences(
   while (match) {
     const end = match.index + match[0].length
     const candidate = buffer.slice(start, end).trim()
+    const abbreviation = match[0].trimEnd() === '.' && isAbbreviationEnd(buffer.slice(0, match.index + 1))
 
     // Too-short fragments ("e.g. ", "1. ") stay buffered so we don't fire a
     // provider call per abbreviation — unless a later boundary extends them.
-    if (candidate.length >= minChars) {
+    if (candidate.length >= minChars && !abbreviation) {
       sentences.push(candidate)
       start = end
     }

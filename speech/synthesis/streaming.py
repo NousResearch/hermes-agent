@@ -65,6 +65,26 @@ def take_speech_interrupted() -> bool:
 
 # Sentence boundary: after .!? followed by whitespace, or a blank line.
 SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])(?:\s|\n)|(?:\n\n)")
+# A "." that ends a common abbreviation ("e.g. ", "vs. ", "Dr. ", "Dec. ") or a single initial ("J. Smith") is not
+# a sentence end. Every cut is voiced as its own clip, so a cut there makes the voice close the sentence and pause
+# mid-way ("... Mastiffs, St." / "Bernards"); a missed cut only makes one clip longer. Mirrored by
+# apps/desktop/src/lib/speech-text.ts (isAbbreviationEnd).
+_ABBREVIATION_END_RE = re.compile(
+    r"(?:^|[\s.(\[{\"'\u201c\u2018/\u2014\u2013-])(?:e\.g|i\.e|etc|vs|approx|incl|excl|esp|cf|al|aka|a\.k\.a|w\.r\.t|"
+    r"n\.b|mr|mrs|ms|dr|prof|sr|jr|st|mt|no|nos|fig|figs|eq|vol|ch|sec|pp|ca|"
+    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$", re.IGNORECASE)
+_INITIAL_END_RE = re.compile(r"(?:^|[\s.(])[A-Z]\.$")
+
+
+def _is_abbreviation_boundary(buf: str, m: re.Match[str]) -> bool:
+    """True when the SENTENCE_BOUNDARY_RE match *m* in *buf* follows an abbreviation, not a sentence end.
+    "!", "?" and blank lines always end a sentence."""
+    if m.start() == 0 or buf[m.start() - 1] != "." or buf[m.start():m.start() + 2] == "\n\n":
+        return False
+    lo = max(0, m.start() - 12)
+    return bool(_ABBREVIATION_END_RE.search(buf, lo, m.start()) or _INITIAL_END_RE.search(buf, lo, m.start()))
+
+
 # Reasoning tags come from the one canonical list (agent.think_scrubber), matched case-insensitively,
 # so feed() and flush() strip/cut exactly the tags every other reasoning-hiding surface does.
 _THINK_NAMES = "|".join(re.escape(name) for name in THINK_TAG_NAMES)
@@ -100,7 +120,7 @@ class SentenceChunker:
         start = 0  # skip boundaries that would leave the head too short
         while m := SENTENCE_BOUNDARY_RE.search(self.buf, start):
             head = self.buf[: m.end()]
-            if len(head.strip()) < self.min_len:
+            if len(head.strip()) < self.min_len or _is_abbreviation_boundary(self.buf, m):
                 start = m.end()
                 continue
             out.append(head)

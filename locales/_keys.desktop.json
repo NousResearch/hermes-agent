@@ -4322,6 +4322,7 @@
     "settings.searchPlaceholder.sessions",
     "settings.sections.advanced",
     "settings.sections.appearance",
+    "settings.sections.browser",
     "settings.sections.chat",
     "settings.sections.memory",
     "settings.sections.model",

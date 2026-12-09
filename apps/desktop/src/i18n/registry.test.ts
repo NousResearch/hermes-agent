@@ -72,6 +72,24 @@ describe('registerAppLocale', () => {
     expect(de.common.cancel).not.toBe(TRANSLATIONS.en.common.cancel)
   })
 
+  it('lists bundled Korean once and restores the bundled copy when its pack is removed', () => {
+    const dispose = registerAppLocale(
+      'ko',
+      { endonym: '한국어', translations: { 'common.save': '변경 사항 저장' } },
+      'backend'
+    )
+
+    expect(languageOptions().filter(option => option.id === 'ko')).toMatchObject([
+      { endonym: '한국어', source: 'bundled' }
+    ])
+    expect(resolveTranslations('ko').common.save).toBe('변경 사항 저장')
+    expect(resolveTranslations('ko').common.cancel).toBe(TRANSLATIONS.ko.common.cancel)
+
+    dispose()
+
+    expect(resolveTranslations('ko').common.save).toBe('저장')
+  })
+
   it('lets a later source win per key and drops exactly its own layer on dispose', () => {
     const disposeBackend = registerAppLocale(
       'pl',

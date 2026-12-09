@@ -698,11 +698,15 @@ def named_harness_daemons(name: str, home_key: Optional[str] = None) -> list[tup
         return [d for d, home in _driven_daemons.items() if d and d[-1] == name and home_key in (None, "", home)]
 
 
+def forget_driven_daemons(daemons) -> list[tuple[str, ...]]:
+    """Untrack these driven harness daemons; returns the ones that were still tracked."""
+    with _driven_daemons_lock:
+        return [d for d in daemons if _driven_daemons.pop(d, None) is not None]
+
+
 def stop_driven_daemons(daemons) -> None:
     """Forget and ``--reload``-stop these driven harness daemons."""
-    with _driven_daemons_lock:
-        for daemon in daemons:
-            _driven_daemons.pop(daemon, None)
+    forget_driven_daemons(daemons)
     _reload_daemons(daemons)
 
 

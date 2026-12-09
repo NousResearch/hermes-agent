@@ -479,10 +479,10 @@ class SessionPersistenceMixin:
                 parsed_entries.append(durable_entry)
         self._heal_missing_origins(parsed_entries)
         with self._lock:
-            missing_refs = [(k, e.session_id) for k, e in self._entries.items() if e.origin is None]
+            missing_entries = [(k, e.session_id, e) for k, e in self._entries.items() if e.origin is None]
         healed_fallback: dict[str, tuple[str, Any]] = {}
-        for key, sid in missing_refs:
-            origin = self._stored_origin(key, sid)
+        for key, sid, entry in missing_entries:
+            origin = self._stored_origin(entry)
             if origin is not None:
                 healed_fallback[key] = (sid, origin)
         with self._lock:

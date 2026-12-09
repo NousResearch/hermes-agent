@@ -396,15 +396,16 @@ class GatewayStartupMixin:
                 return []
             # Claim only rows whose exact transport owner is connected: platform-only filtering would spend
             # a disconnected bot's retry budget because another bot on that platform is online.
+            _adapters_map = getattr(self, "adapters", None) or {}
             _profile_adapters = getattr(self, "_profile_adapters", None) or {}
             _pval = lambda p: getattr(p, "value", str(p))
-            _deliverable_targets: set[tuple[str, str | None]] = {(_pval(p), "default") for p in self.adapters}
-            _relay_targets = {str(p.value) for p in relay_fronted_platforms(self.adapters.get(Platform.RELAY))
+            _deliverable_targets: set[tuple[str, str | None]] = {(_pval(p), "default") for p in _adapters_map}
+            _relay_targets = {str(p.value) for p in relay_fronted_platforms(_adapters_map.get(Platform.RELAY))
                               if relay_obligation_adapter(self, p) is not None}
             _deliverable_targets.update((p, "default") for p in _relay_targets)
             # Legacy rows (no adapter_profile) are unambiguous only without multiplexing; else fail closed.
             if not _profile_adapters:
-                _deliverable_targets.update((_pval(p), None) for p in self.adapters)
+                _deliverable_targets.update((_pval(p), None) for p in _adapters_map)
                 _deliverable_targets.update((p, None) for p in _relay_targets)
             for _profile, _adapters in _profile_adapters.items():
                 _deliverable_targets.update((_pval(p), _profile) for p in _adapters)

@@ -36,3 +36,15 @@ def test_suppression_requires_reason(tmp_path):
     with_reason = tmp_path / "with_reason.py"
     with_reason.write_text("import dotenv  # dotenv-reader: ok — test sentinel\n", encoding="utf-8")
     assert _MOD.scan_file(with_reason) == []
+
+
+def test_ignores_unrelated_parse_stream_and_catches_dynamic_import_and_missing_target(tmp_path):
+    unrelated = tmp_path / "unrelated.py"
+    unrelated.write_text("result = decoder.parse_stream(payload)\n", encoding="utf-8")
+    assert _MOD.scan_file(unrelated) == []
+
+    dyn = tmp_path / "dyn.py"
+    dyn.write_text("vals = __import__('dotenv').dotenv_values('.env')\n", encoding="utf-8")
+    assert len(_MOD.scan_file(dyn)) == 1
+
+    assert _MOD.main([str(tmp_path / "does_not_exist.py")]) == 1

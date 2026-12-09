@@ -765,8 +765,8 @@ def launcher_template_blocker(host, launcher: Optional[dict], env_line_names: fr
         return None
     managed = host.managed_env()
     outside = outside_env_reads(assignments)
-    reads = {name: outside[name] for name, _value in assignments
-             if name in _SIGN_IN_KEYS and name not in managed and outside[name]}
+    reads = {name: outside[name] for name, value in assignments
+             if value is not None and name in _SIGN_IN_KEYS and name not in managed and outside.get(name)}
     if not reads:
         return None
     gateway_env, why = host.gateway_environment()

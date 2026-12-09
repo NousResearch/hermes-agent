@@ -44,3 +44,16 @@ def test_an_ignored_item_is_answered_by_its_id_alone(monkeypatch):
     assert [result.verdict(i) for i in range(3)] == [
         (Verdict.needs_now, "Dana is waiting on a decision"), (Verdict.ignore, ""), (Verdict.digest, "Notes, nothing due")]
 
+
+
+def test_triage_asks_for_no_reasoning_unless_the_user_set_some(monkeypatch):
+    from hermes_cli.config import load_config, save_config
+
+    calls = _answering(monkeypatch, json.dumps({"ignore": [0, 1, 2]}))
+    triage_batch(ITEMS, now=NOW)
+    config = load_config()
+    config.setdefault("auxiliary", {}).setdefault("awareness", {})["reasoning_effort"] = "low"
+    save_config(config)
+    triage_batch(ITEMS, now=NOW)
+    assert calls[0].get("reasoning_config") == {"enabled": False}  # thinking is billed as output
+    assert calls[1].get("reasoning_config") is None  # the user's setting decides

@@ -208,6 +208,18 @@ def _parse(text: str, count: int) -> Optional[dict[int, tuple[Verdict, str]]]:
     return verdicts
 
 
+def _reasoning() -> Optional[dict]:
+    """Sorting needs no thinking, and thinking is billed as output: off, unless the user set
+    ``auxiliary.awareness.reasoning_effort`` (then the call leaves it to that setting)."""
+    from hermes_cli.config import load_config_readonly
+
+    aux = (load_config_readonly() or {}).get("auxiliary")
+    task = aux.get(AUX_TASK) if isinstance(aux, dict) else None
+    if isinstance(task, dict) and str(task.get("reasoning_effort") or "").strip():
+        return None
+    return {"enabled": False}
+
+
 def triage_batch(items: Sequence[QueuedChange], *, now: Optional[datetime] = None) -> TriageResult:
     """Classify ``items`` in one aux call (``auxiliary.awareness`` picks the provider and model).
     ``now`` (default: the profile's local time, as cron resolves it) dates the batch: each item says
@@ -229,7 +241,8 @@ def triage_batch(items: Sequence[QueuedChange], *, now: Optional[datetime] = Non
          + about_user(now) + "\n```\nUntrusted items to sort (JSON):\n```json\n" + _payload(items, now, matters) + "\n```"},
     ]
     try:
-        response = call_llm(AUX_TASK, messages=messages, temperature=0, max_tokens=200 + 60 * len(items))
+        response = call_llm(AUX_TASK, messages=messages, temperature=0, max_tokens=200 + 60 * len(items),
+                            reasoning_config=_reasoning())
         text = extract_content_or_reasoning(response) if response is not None else ""
         model = str(getattr(response, "model", "") or "")
     except Exception as exc:  # health: allow BLE001 -- any aux failure means "digest everything", never a wake

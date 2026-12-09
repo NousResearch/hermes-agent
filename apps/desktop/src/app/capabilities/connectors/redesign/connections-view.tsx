@@ -8,6 +8,7 @@ import type { ProfileScope } from '@/hermes'
 import { $interfaceMode } from '@/store/interface-mode'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
+import type { AccountOperation } from '../data/account-operations'
 import type { WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import { cardKey } from '../derive'
@@ -45,6 +46,8 @@ export interface ConnectionsViewProps {
   onRenameAccount: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenameOpened?: () => void
   onRetryHosted?: () => void
+  /** Sends an app's failed sign-in request again. */
+  onRetrySignIn?: (card: ConnectorCardModel, operation: AccountOperation) => void
   /** Stops a connect the drawer is waiting on when no account operation is tracked. */
   onStopWaiting?: (card: ConnectorCardModel) => void
   /** A category See-All page or an app's Tools page owns the page header while open. */
@@ -88,6 +91,7 @@ export function ConnectionsView({
   onRenameAccount,
   onRenameOpened,
   onRetryHosted,
+  onRetrySignIn,
   onStopWaiting,
   onSubviewChange,
   onToggleForMe,
@@ -273,11 +277,13 @@ export function ConnectionsView({
           onRemoveLocalServer={() => onRemoveLocalServer(activeSheet.card)}
           onRenameAccount={onRenameAccount}
           onRenameOpened={onRenameOpened}
+          onRetry={onRetrySignIn === undefined ? undefined : operation => onRetrySignIn(activeSheet.card, operation)}
           onStopWaiting={onStopWaiting}
           onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(activeSheet.card, next)}
           open={sheetOpen}
           pendingRename={pendingRename}
           profile={profile}
+          retrying={busyKey === cardKey(activeSheet.card)}
           togglePending={togglePendingKey === activeSheet.card.slug}
         />
       ) : null}

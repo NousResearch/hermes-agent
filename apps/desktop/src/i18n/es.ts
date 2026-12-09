@@ -374,6 +374,50 @@ export const esOverrides = {
     continue: 'Continuar en Hermes',
     importError: 'No se pudo importar esta conversación.'
   },
+  presetLabels: {
+    layouts: {
+      'sidebar-left': 'Barra lateral izquierda',
+      'sidebar-right': 'Barra lateral derecha',
+      default: 'Predeterminada',
+      basic: 'Básica',
+      focus: 'Concentración',
+      'terminal-deck': 'Con terminal',
+      quad: 'Cuatro paneles'
+    },
+    sounds: {
+      0: 'Sin sonido',
+      1: 'Dos notas suaves',
+      2: 'Tintineo de cristal',
+      3: 'Marimba suave',
+      4: 'Tres tonos',
+      5: 'Soplo de aire',
+      6: 'Acorde de descubrimiento',
+      7: 'Sistemas activos',
+      8: 'Terminal IBM',
+      9: 'Chirrido de módem',
+      10: 'Campanillas de viento',
+      11: 'Cuenco tibetano',
+      12: 'Arpegio de arpa',
+      13: 'Pulso de sonar',
+      14: 'Caja de música'
+    },
+    themes: {
+      portal: 'Tipografía de Portal y nueva interfaz de Hermes',
+      noir: 'Negro puro y grafito neutro',
+      github: 'Temas claro y oscuro predeterminados de GitHub',
+      nous: 'Interfaz de GitHub con detalles en azul Nous',
+      catppuccin: 'Tonos pastel relajantes Latte y Mocha',
+      everforest: 'Verdes cálidos de bosque con poco contraste',
+      solarized: 'Claro y oscuro con contraste fijo',
+      'nous-alt': 'Efecto cristal y crema sobre azul',
+      classic: 'Dorado sobre azul marino como en la terminal original',
+      midnight: 'Violeta azulado intenso con acentos fríos',
+      ember: 'Carmesí y bronce cálidos',
+      mono: 'Escala de grises minimalista',
+      cyberpunk: 'Verde neón sobre negro al estilo Matrix',
+      slate: 'Azul pizarra para desarrollo'
+    }
+  },
   common: {
     apply: 'Aplicar',
     back: 'Atrás',

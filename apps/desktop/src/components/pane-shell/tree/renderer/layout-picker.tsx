@@ -111,7 +111,7 @@ function PresetCard({ preset }: { preset: Contribution }) {
         <span
           className={cn('truncate text-[0.68rem] font-medium', active ? 'text-foreground' : 'text-muted-foreground/80')}
         >
-          {preset.title ?? preset.id}
+          {(preset.source == null || preset.source === 'core' ? t.presetLabels.layouts[preset.id] : undefined) ?? preset.title ?? preset.id}
         </span>
       </button>
       {isUserPreset(preset.id) && (

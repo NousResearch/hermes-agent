@@ -371,6 +371,50 @@ export const deOverrides = {
     continue: 'In Hermes fortfahren',
     importError: 'Diese Konversation konnte nicht importiert werden.'
   },
+  presetLabels: {
+    layouts: {
+      'sidebar-left': 'Seitenleiste links',
+      'sidebar-right': 'Seitenleiste rechts',
+      default: 'Standard',
+      basic: 'Einfach',
+      focus: 'Fokus',
+      'terminal-deck': 'Mit Terminal',
+      quad: 'Vier Bereiche'
+    },
+    sounds: {
+      0: 'Kein Ton',
+      1: 'Sanfter Zweiklang',
+      2: 'Glasklang',
+      3: 'Sanfte Marimba',
+      4: 'Dreiklang',
+      5: 'Luftzug',
+      6: 'Entdeckungsakkord',
+      7: 'Systeme bereit',
+      8: 'IBM-Terminal',
+      9: 'Modemzirpen',
+      10: 'Windspiel',
+      11: 'Klangschale',
+      12: 'Harfenlauf',
+      13: 'Sonarping',
+      14: 'Spieluhr'
+    },
+    themes: {
+      portal: 'Portal-Schriften und neues Hermes-Design',
+      noir: 'Reines Schwarz und neutrales Graphit',
+      github: 'GitHub-Standard in Hell und Dunkel',
+      nous: 'GitHub mit blauen Nous-Akzenten',
+      catppuccin: 'Sanfte Pastelltöne in Latte und Mocha',
+      everforest: 'Warme Waldgrüntöne mit wenig Kontrast',
+      solarized: 'Hell und dunkel mit festem Kontrast',
+      'nous-alt': 'Glasoptik und Creme auf Blau',
+      classic: 'Gold auf Marineblau wie im ursprünglichen CLI',
+      midnight: 'Tiefes Blauviolett mit kühlen Akzenten',
+      ember: 'Warme Rot- und Bronzetöne',
+      mono: 'Schlichte Graustufen',
+      cyberpunk: 'Neongrün auf Schwarz im Matrix-Stil',
+      slate: 'Kühles Schieferblau für die Entwicklung'
+    }
+  },
   common: {
     apply: 'Übernehmen',
     back: 'Zurück',

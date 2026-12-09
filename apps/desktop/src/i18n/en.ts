@@ -329,6 +329,50 @@ export const en: Translations = {
     continue: 'Continue in Hermes',
     importError: 'Could not import this conversation.'
   },
+  presetLabels: {
+    layouts: {
+      'sidebar-left': 'Sidebar left',
+      'sidebar-right': 'Sidebar right',
+      default: 'Default',
+      basic: 'Basic',
+      focus: 'Focus',
+      'terminal-deck': 'Terminal deck',
+      quad: 'Quad'
+    },
+    sounds: {
+      0: 'None',
+      1: 'Two-note comfort',
+      2: 'Glass ping',
+      3: 'Soft marimba',
+      4: 'Tri-tone message',
+      5: 'Airy whoosh',
+      6: 'Discovery cluster',
+      7: 'Systems online',
+      8: 'IBM terminal',
+      9: 'Modem chirp',
+      10: 'Wind chimes',
+      11: 'Singing bowl',
+      12: 'Harp lift',
+      13: 'Sonar ping',
+      14: 'Music box'
+    },
+    themes: {
+      portal: 'Portal typography and the new Hermes desktop surfaces',
+      noir: 'Pure black and graphite — a true neutral, zero tint',
+      github: 'GitHub Light Default and Dark Default',
+      nous: 'GitHub chrome, Nous blue accent',
+      catppuccin: 'Soothing pastels — Latte and Mocha',
+      everforest: 'Warm, low-contrast forest greens',
+      solarized: 'Fixed-contrast light and dark',
+      'nous-alt': 'Glass neutrals, cream on mission-blue',
+      classic: 'Gold on navy, the CLI\'s original look',
+      midnight: 'Deep blue-violet with cool accents',
+      ember: 'Warm crimson and bronze — forge vibes',
+      mono: 'Clean grayscale — minimal and focused',
+      cyberpunk: 'Neon green on black — matrix terminal',
+      slate: 'Cool slate blue — focused developer theme'
+    }
+  },
   common: {
     apply: 'Apply',
     back: 'Back',

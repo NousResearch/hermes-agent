@@ -372,6 +372,50 @@ export const frOverrides = {
     continue: 'Continuer dans Hermes',
     importError: "Impossible d'importer cette conversation."
   },
+  presetLabels: {
+    layouts: {
+      'sidebar-left': 'Barre latérale à gauche',
+      'sidebar-right': 'Barre latérale à droite',
+      default: 'Par défaut',
+      basic: 'Simple',
+      focus: 'Concentration',
+      'terminal-deck': 'Avec terminal',
+      quad: 'Quatre volets'
+    },
+    sounds: {
+      0: 'Aucun son',
+      1: 'Deux notes douces',
+      2: 'Tintement de verre',
+      3: 'Marimba doux',
+      4: 'Trois notes',
+      5: 'Souffle léger',
+      6: 'Accord de découverte',
+      7: 'Systèmes prêts',
+      8: 'Terminal IBM',
+      9: 'Bip de modem',
+      10: 'Carillon à vent',
+      11: 'Bol chantant',
+      12: 'Arpège de harpe',
+      13: 'Écho sonar',
+      14: 'Boîte à musique'
+    },
+    themes: {
+      portal: 'Typographie Portal et nouvelle interface Hermes',
+      noir: 'Noir pur et graphite neutre',
+      github: 'Thèmes clair et sombre par défaut de GitHub',
+      nous: 'Interface GitHub avec touches de bleu Nous',
+      catppuccin: 'Pastels apaisants Latte et Mocha',
+      everforest: 'Verts forestiers chauds et peu contrastés',
+      solarized: 'Clair et sombre à contraste fixe',
+      'nous-alt': 'Effet verre et crème sur fond bleu',
+      classic: 'Or sur bleu marine comme dans le terminal d’origine',
+      midnight: 'Bleu violet profond aux accents froids',
+      ember: 'Cramoisi et bronze chaleureux',
+      mono: 'Niveaux de gris épurés',
+      cyberpunk: 'Vert néon sur noir façon Matrix',
+      slate: 'Bleu ardoise pour le développement'
+    }
+  },
   common: {
     apply: 'Appliquer',
     back: 'Retour',

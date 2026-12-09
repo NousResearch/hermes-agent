@@ -80,6 +80,50 @@ export const jaOverrides = {
   firstRun: jaFirstRun,
   intro: introJa,
   sessionImport: jaConnectors.sessionImport,
+  presetLabels: {
+    layouts: {
+      'sidebar-left': '左サイドバー',
+      'sidebar-right': '右サイドバー',
+      default: '標準',
+      basic: '基本',
+      focus: '集中',
+      'terminal-deck': 'ターミナル付き',
+      quad: '4分割'
+    },
+    sounds: {
+      0: 'なし',
+      1: '優しい2音',
+      2: 'ガラスの音',
+      3: '柔らかなマリンバ',
+      4: '3音の通知',
+      5: '風の音',
+      6: '発見の和音',
+      7: 'システム起動',
+      8: 'IBM 端末',
+      9: 'モデム音',
+      10: '風鈴',
+      11: 'シンギングボウル',
+      12: 'ハープの上昇音',
+      13: 'ソナー音',
+      14: 'オルゴール'
+    },
+    themes: {
+      portal: 'Portal の書体と新しい Hermes のデザイン',
+      noir: '純黒と無彩色のグラファイト',
+      github: 'GitHub 標準のライトとダーク',
+      nous: 'GitHub の外観に Nous ブルーのアクセント',
+      catppuccin: 'Latte と Mocha の優しいパステルカラー',
+      everforest: 'コントラストを抑えた温かい森の緑',
+      solarized: 'コントラストを統一したライトとダーク',
+      'nous-alt': 'ガラス調の中間色と青地にクリーム色',
+      classic: '初代 CLI の紺地に金色',
+      midnight: '寒色を効かせた深い青紫',
+      ember: '温かい深紅とブロンズ',
+      mono: 'シンプルなグレースケール',
+      cyberpunk: '黒地にネオングリーンのマトリックス風端末',
+      slate: '開発向けの落ち着いたスレートブルー'
+    }
+  },
   common: {
     apply: '適用',
     back: '戻る',

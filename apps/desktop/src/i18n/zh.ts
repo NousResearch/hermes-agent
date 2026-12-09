@@ -108,6 +108,50 @@ export const zhOverrides = {
     continue: '在 Hermes 中继续',
     importError: '无法导入此对话。'
   },
+  presetLabels: {
+    layouts: {
+      'sidebar-left': '左侧边栏',
+      'sidebar-right': '右侧边栏',
+      default: '默认',
+      basic: '基础',
+      focus: '专注',
+      'terminal-deck': '终端布局',
+      quad: '四分屏'
+    },
+    sounds: {
+      0: '无声',
+      1: '舒缓双音',
+      2: '玻璃轻响',
+      3: '轻柔马林巴琴',
+      4: '三音提示',
+      5: '轻风声',
+      6: '发现和弦',
+      7: '系统就绪',
+      8: 'IBM 终端',
+      9: '调制解调器声',
+      10: '风铃',
+      11: '颂钵',
+      12: '竖琴上行音',
+      13: '声呐提示音',
+      14: '音乐盒'
+    },
+    themes: {
+      portal: 'Portal 字体和全新 Hermes 界面',
+      noir: '纯黑与中性石墨灰',
+      github: 'GitHub 默认浅色与深色主题',
+      nous: 'GitHub 界面搭配 Nous 蓝色点缀',
+      catppuccin: '柔和的 Latte 与 Mocha 粉彩色调',
+      everforest: '温暖低对比度的森林绿',
+      solarized: '对比度固定的浅色与深色主题',
+      'nous-alt': '玻璃质感中性色与蓝底奶油色文字',
+      classic: '原版命令行的深蓝底金字',
+      midnight: '深蓝紫色搭配冷色点缀',
+      ember: '温暖的深红与古铜色',
+      mono: '简约灰阶',
+      cyberpunk: '黑底霓虹绿的矩阵风格终端',
+      slate: '适合开发的冷调岩蓝色'
+    }
+  },
   common: {
     apply: '应用',
     back: '返回',

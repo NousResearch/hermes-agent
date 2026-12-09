@@ -482,7 +482,7 @@ function AppearanceThemeSettings({
         !needle ||
         theme.label.toLowerCase().includes(needle) ||
         theme.name.toLowerCase().includes(needle) ||
-        theme.description.toLowerCase().includes(needle)
+        (!isUserTheme(theme.name) ? (t.presetLabels.themes[theme.name] ?? theme.description) : theme.description).toLowerCase().includes(needle)
     )
     // Active theme first; stable sort keeps the rest in their original order.
     .sort((a, b) => Number(b.name === themeName) - Number(a.name === themeName))
@@ -572,7 +572,7 @@ function AppearanceThemeSettings({
                             </div>
                           )}
                           <div className="mt-0.5 line-clamp-2 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-                            {theme.description}
+                            {!removable ? (t.presetLabels.themes[theme.name] ?? theme.description) : theme.description}
                           </div>
                         </div>
                       </button>

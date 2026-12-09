@@ -270,6 +270,23 @@ class TestSyncBackNewRemoteFile:
 
         assert sorted(p.name for p in (skills / "tool").iterdir()) == ["SKILL.md"]
 
+    def test_sync_back_skips_files_named_like_pruned_trees(self, tmp_path):
+        """A regular file named ``.git`` is a gitdir pointer: repository metadata, never written back."""
+        skills = tmp_path / "host" / "skills"
+        skill = _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
+        mapping = [(skill, "/root/.hermes/skills/tool/SKILL.md")]
+        download_fn = _make_download_fn({
+            "root/.hermes/skills/tool/.git": b"gitdir: elsewhere\n",
+            "root/.hermes/skills/tool/sub/.Git": b"gitdir: elsewhere\n",
+            "root/.hermes/skills/tool/sub/notes.md": b"notes",
+        })
+
+        _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn).sync_back(
+            hermes_home=tmp_path / ".hermes")
+
+        assert sorted(p.name for p in (skills / "tool").iterdir()) == ["SKILL.md", "sub"]
+        assert sorted(p.name for p in (skills / "tool" / "sub").iterdir()) == ["notes.md"]
+
 
 class TestSyncBackConflict:
     """Host AND remote both changed since push -- warning logged, remote wins."""

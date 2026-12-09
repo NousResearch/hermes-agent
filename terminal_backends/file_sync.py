@@ -518,7 +518,8 @@ class FileSyncManager:
                 relative = remote_path[len(remote_dir) + 1:]
                 # The upload prunes these trees, so a remote copy was never the host's: writing it back
                 # would let the sandbox plant host state such as a skill's .git/config or .hub/lock.json.
-                if any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in relative.split("/")[:-1]):
+                # The last component counts too: a regular file named .git is a gitdir pointer.
+                if any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in relative.split("/")):
                     continue
                 return str(Path(host).parent / relative)
         return None

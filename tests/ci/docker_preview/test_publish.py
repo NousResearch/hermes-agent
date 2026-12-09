@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -98,12 +99,15 @@ class Skopeo:
         self.world = world
         self.calls: list = []
         self.fail: set = set()
+        self.raises: dict = {}
         self.digestfile: dict = {}
         self.serves: dict = {}
 
     def __call__(self, argv, stdin, env):
         self.calls.append((list(argv), stdin, dict(env)))
         command = argv[1]
+        if command in self.raises:
+            raise self.raises[command]
         if command in self.fail:
             return 1, f"skopeo {command} failed"
         if command == "copy":
@@ -268,6 +272,18 @@ def test_a_copy_that_cannot_be_confirmed_is_an_error_and_logs_out(world, case, s
     assert not (world["temp"] / "auth" / "auth.json").exists()
     if case == "login-fails":
         assert "copy" not in commands(world)
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired(["skopeo", "logout"], 3600), OSError("gone")],
+                         ids=["timeout", "oserror"])
+def test_the_credential_file_is_removed_even_when_logout_raises(world, error):
+    world["skopeo"].raises["logout"] = error
+
+    with pytest.raises(type(error)):
+        run(world)
+    assert "login" in commands(world)
+    assert not (world["temp"] / "auth" / "auth.json").exists()
+    assert not (world["temp"] / "auth").exists()
 
 
 @pytest.mark.parametrize("failing", ["--version", "disk"])

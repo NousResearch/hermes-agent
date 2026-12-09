@@ -169,10 +169,12 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
         if code != 0:
             return Outcome("error", "", "skopeo copy failed")
     finally:
-        ctx.run(["skopeo", "logout", "--authfile", str(auth), registry.REGISTRY_HOST], None, ctx.child_env())
-        auth.unlink(missing_ok=True)
-        shutil.rmtree(auth_dir, ignore_errors=True)
-        os.umask(old_umask)
+        try:
+            ctx.run(["skopeo", "logout", "--authfile", str(auth), registry.REGISTRY_HOST], None, ctx.child_env())
+        finally:
+            auth.unlink(missing_ok=True)
+            shutil.rmtree(auth_dir, ignore_errors=True)
+            os.umask(old_umask)
     written = digest_file.read_text(encoding="utf-8-sig").strip() if digest_file.exists() else ""
     if written != entry["manifestDigest"]:
         return Outcome("error", "", f"skopeo wrote digest {written or 'nothing'}, not {entry['manifestDigest']}")

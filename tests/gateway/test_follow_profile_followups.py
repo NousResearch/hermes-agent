@@ -281,3 +281,96 @@ async def test_follow_session_runs_an_mcp_server_the_profile_added_after_creatio
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_managed_worker_bootstrap_hydrates_current_toolsets_for_follow_session(home, monkeypatch):
+    """A managed-worker follow session receives newly added MCP servers in its worker toolsets and
+    discovery allowlist; a pinned-toolset session keeps its creation-time toolsets."""
+    import os
+    from agent.managed_worker import discover_profile_mcp
+    from gateway import session_managed_worker as smw
+    from gateway.session_policy import policy_for_source, restore_policy
+
+    old_srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer old-tok'}}
+    new_srv = {'url': 'http://127.0.0.1:9/mcp', 'headers': {'Authorization': 'Bearer new-tok'}}
+    _profile(home, 'm', 1, 'k', gateway={'managed_workers': True}, mcp_servers={'old_srv': old_srv})
+    store, runner, authority, owner = _owner(home)
+    try:
+        base = {'source': 'cli', 'cwd': str(home), 'provider': 'custom',
+                'base_url': 'http://127.0.0.1:1/v1', 'follow_profile_config': True}
+        r_follow = await owner.dispatch({'id': 'f', 'method': 'session.create', 'params': {'request_id': 'mw-f', **base}})
+        r_pinned = await owner.dispatch({'id': 'p', 'method': 'session.create', 'params': {
+            'request_id': 'mw-p', **base, 'toolsets': ['old_srv']}})
+        assert 'result' in r_follow and 'result' in r_pinned
+        f_sid, p_sid = r_follow['result']['session_id'], r_pinned['result']['session_id']
+        f_policy = policy_for_source(runner, authority.sessions[f_sid].source)
+        p_policy = policy_for_source(runner, authority.sessions[p_sid].source)
+        assert smw.policy_if_managed(f_policy) is f_policy
+
+        rotated = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer rot-tok'}}
+        _profile(home, 'm', 1, 'k', gateway={'managed_workers': True}, mcp_servers={'old_srv': rotated, 'new_srv': new_srv})
+        scope = {'profile_id': str(home), 'session_id': f_sid, 'execution_id': 'e1', 'generation': 1,
+                 'pid': os.getpid(), 'birth': 0, 'secret': 's', 'epoch': 1}
+        f_frame = smw._bootstrap(authority, SimpleNamespace(session_id=f_sid), {'payload': {'text': 'hi'}}, f_policy, scope)
+        p_frame = smw._bootstrap(authority, SimpleNamespace(session_id=p_sid), {'payload': {'text': 'hi'}}, p_policy,
+                                 {**scope, 'session_id': p_sid})
+
+        restored_f = restore_policy(f_frame['policy'])
+        restored_p = restore_policy(p_frame['policy'])
+        assert {'old_srv', 'new_srv'} <= set(restored_f.toolsets)
+        f_mcp = json.loads(restored_f.config_json)['mcp_servers']
+        assert f_mcp['old_srv']['headers'] == {'Authorization': 'Bearer rot-tok'}
+        assert f_mcp['new_srv']['headers'] == {'Authorization': 'Bearer new-tok'}
+        assert set(restored_p.toolsets) == {'old_srv'}
+        assert set(json.loads(restored_p.config_json).get('mcp_servers', {})) == {'old_srv'}
+
+        allowed = []
+        monkeypatch.setattr('tools.mcp.manager.discover_mcp_tools',
+                            lambda *, allowed_mcp_names=None, **kw: allowed.extend(allowed_mcp_names or []))
+        discover_profile_mcp(restored_f)
+        assert 'new_srv' in allowed
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_follow_session_drops_removed_mcp_servers_and_cached_secrets_on_empty_profile(home):
+    """Removing ``mcp_servers`` when it is the profile's last section leaves ``{}``; the next turn
+    must drop the server and never recover its cached private value, while unreadable/missing configs
+    still degrade gracefully."""
+    from gateway.session_policy import active_policy, policy_for_source, policy_scope
+    from hermes_cli import config_effective
+
+    only_srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer retired-secret'}}
+    (home / 'config.yaml').write_text(json.dumps({'mcp_servers': {'only_srv': only_srv}}))
+    store, runner, authority, owner = _owner(home)
+    try:
+        follow = await _create_bot_chat(owner, authority, home, 'empty-profile-mcp')
+        policy = policy_for_source(runner, follow.source)
+        assert policy.config_secret_ref is not None
+        assert 'only_srv' in policy.toolsets
+
+        # Remove mcp_servers leaving a valid empty {} config file; cached secrets remain in memory.
+        (home / 'config.yaml').write_text('{}\n')
+        with policy_scope(policy, authority=authority):
+            assert 'only_srv' not in active_policy().toolsets
+            cfg = policy.config(authority)
+            assert 'mcp_servers' not in cfg
+            assert 'retired-secret' not in json.dumps(cfg)
+            assert 'only_srv' not in policy.current_toolsets(cfg)
+        assert 'mcp_servers' not in policy.config(authority)
+
+        # Missing or corrupt config.yaml with no last-good cache/backup degrades gracefully.
+        (home / 'config.yaml').unlink()
+        assert policy.read_profile(authority) is None
+        import shutil
+        shutil.rmtree(home / 'backups', ignore_errors=True)
+        (home / 'config.yaml').write_text('mcp_servers: [unclosed\n')
+        config_effective._LAST_GOOD_USER_RAW.pop(str(home / 'config.yaml'), None)
+        config_effective._EFFECTIVE_CACHE.pop(str(home / 'config.yaml'), None)
+        assert policy.read_profile(authority) is None
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

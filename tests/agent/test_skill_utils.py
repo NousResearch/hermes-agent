@@ -151,9 +151,9 @@ class TestMultiprofileSkillConfigCache:
         assert parse_count == 3
 
 
-class TestUnparsableConfigFailsClosed:
+class TestUnparsableConfigKeepsLastGood:
     """#148812: a config.yaml caught mid-write (truncate-then-write, half-synced file) used to
-    read as ``{}``, so every disabled skill came back and untrusted project dirs looked trusted
+    read as ``{}``, so every disabled skill came back and trusted project dirs looked untrusted
     until the next good parse. The skill readers now keep the last good config."""
 
     BROKEN = "skills:\n  disabled: [airtable,\n"

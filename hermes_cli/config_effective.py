@@ -10,6 +10,8 @@ Order matches ``_load_config_impl``: the user layer is expanded BEFORE the manag
 managed ``${VAR}`` resolves against the process environment only (``apply_managed_overlay``
 expands it) and can never be re-resolved through a profile's secret scope
 (docs/design/managed-scope.md §4.1). ``read_user_config_raw`` stays the write-back primitive.
+``load_user_config_raw_last_good()`` is the raw sibling for read-only callers that expand values
+themselves: the user file as written, with the same last-good recovery.
 
 :func:`load_root_config` is the published read of the ROOT home's config (``plugin_api.json``):
 settings that describe the machine, not a profile (a host's public callback URL, its identity to a
@@ -181,7 +183,8 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
 def load_user_config_raw_last_good() -> dict[str, Any]:
     """The user ``config.yaml`` as written (no defaults, managed overlay or ``${VAR}`` expansion),
     from the shared raw-read cache. While the file cannot be read or parsed: the last good parse
-    instead (this process's, then the newest ``backups/config/*.good`` copy, else ``{}``), warned
+    instead (this process's, then the newest ``backups/config/*.good`` copy a ``load_config()`` or
+    effective load left, else ``{}``), warned
     once per file signature, so a torn write never reads as "nothing configured". For read-only
     callers that expand values themselves (skill paths expand against the tool HOME, #12260).
     The result may be the shared cached object: never mutate it."""

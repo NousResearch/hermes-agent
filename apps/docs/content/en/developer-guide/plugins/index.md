@@ -2220,9 +2220,28 @@ After registration, users can type `/mystatus` in any session. The command appea
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `name` | `str` | Command name without the leading slash (e.g. `"lcm"`, `"mystatus"`) |
-| `handler` | `Callable[[str], str \| None]` | Called with the raw argument string, plus any calling-session keywords it declares (see below). May also be `async`. |
+| `handler` | `Callable[[str], str \| CommandReply \| None]` | Called with the raw argument string, plus any calling-session keywords it declares (see below). May also be `async`. |
 | `description` | `str` | Shown in `/help`, autocomplete, and Telegram bot menu |
 | `busy_policy` | `str \| None` | `"dispatch"` runs the command while the session's turn is still running, as built-in `/btw` does. By default the classic CLI holds a plugin command until the turn ends and a messaging chat treats it like a follow-up message. The TUI and Desktop already run every plugin command at once. A handler that opts in must return promptly and leave the running turn alone (start a [session fork](../plugin-llm-access.md#from-a-slash-command), post a status). On the classic CLI and messaging chats a `quick_commands` entry of the same name owns the name mid-turn as it does between turns, and waits for the turn. |
+
+For a report that should render as Markdown in Desktop and Webapp, return a
+[`CommandReply`](./public-api.md) from `hermes_cli.slash_exec`. The hint applies
+to that response only. A string or `CommandReply` with the default
+`format="plain"` keeps the usual plain-text display there. Other clients still
+receive the text and apply their existing formatting rules. Desktop and Webapp
+display raw HTML literally for these reports and do not activate interactive artifacts.
+
+```python
+from hermes_cli.slash_exec import CommandReply
+
+def register(ctx):
+    def report(args):
+        if args:
+            return "Usage: /myreport"
+        return CommandReply("**Build:** passing\nChecks: 12", format="markdown")
+
+    ctx.register_command("myreport", report, description="Show a build report")
+```
 
 **Key differences from `register_cli_command()`:**
 

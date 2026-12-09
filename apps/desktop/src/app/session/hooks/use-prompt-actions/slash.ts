@@ -159,7 +159,8 @@ interface SlashCommandDeps {
     sessionId: string,
     role: ChatMessage['role'],
     text: string,
-    storedSessionId?: string | null
+    storedSessionId?: string | null,
+    options?: { slashMarkdown?: ChatMessage['slashMarkdown'] }
   ) => void
   // Forks the chat the command resolved against, never the foreground one.
   branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
@@ -322,7 +323,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // build-renderSlashOutput boilerplate every exec-style handler repeats.
       const withSlashOutput = async (
         ctx: SlashActionCtx
-      ): Promise<{ render: (text: string) => void; sessionId: string; storedSessionId: string | null } | null> => {
+      ): Promise<{
+        render: (text: string, format?: SlashExecResponse['format']) => void
+        sessionId: string
+        storedSessionId: string | null
+      } | null> => {
         // A slash on a fresh draft creates the backend session; seed the
         // sidebar preview with the typed command so the row doesn't sit as
         // "Untitled session" (auto-title only fires after a full exchange,
@@ -351,13 +356,22 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Header carries the command token only. The full invocation would
         // duplicate long args — `/goal <prose>` echoed the whole goal in the
         // mono header, then again in the backend notice right under it.
-        const render = (text: string) =>
+        const render = (text: string, format?: SlashExecResponse['format']) => {
+          const command = ctx.recordInput ? `/${ctx.name}` : undefined
+
+          if (format === 'markdown') {
+            appendSessionTextMessage(sessionId, 'system', text, storedSessionId, { slashMarkdown: { command } })
+
+            return
+          }
+
           appendSessionTextMessage(
             sessionId,
             'system',
-            ctx.recordInput ? slashStatusText(`/${ctx.name}`, text) : text,
+            command ? slashStatusText(command, text) : text,
             storedSessionId
           )
+        }
 
         return { render, sessionId, storedSessionId }
       }
@@ -442,7 +456,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               applyGoalStatusText(sessionId, dispatch.output)
             }
 
-            renderSlashOutput(dispatch.output ?? '(no output)')
+            renderSlashOutput(dispatch.output ?? '(no output)', dispatch.format)
 
             return
           }
@@ -571,7 +585,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             applyGoalStatusText(sessionId, output.output)
           }
 
-          renderSlashOutput(output?.warning ? `warning: ${output.warning}\n${body}` : body)
+          if (output?.warning) {
+            renderSlashOutput(`warning: ${output.warning}\n${body}`)
+          } else {
+            renderSlashOutput(body, output?.format)
+          }
 
           return
         } catch (error) {

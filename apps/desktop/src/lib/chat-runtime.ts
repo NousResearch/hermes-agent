@@ -429,6 +429,10 @@ function pluginCardMeta(message: ChatMessage): { pluginCard?: ChatMessage['plugi
   return message.pluginCard ? { pluginCard: message.pluginCard } : {}
 }
 
+function slashMarkdownMeta(message: ChatMessage): { slashMarkdown?: ChatMessage['slashMarkdown'] } {
+  return message.slashMarkdown ? { slashMarkdown: message.slashMarkdown } : {}
+}
+
 // The safety-refused notice rides metadata.custom on the system row, like
 // asyncResult — extracted so toRuntimeMessage keeps its complexity in budget.
 function contentRefusedMeta(
@@ -509,6 +513,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           ...timelineMeta,
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+          ...slashMarkdownMeta(message),
           ...pluginCardMeta(message),
           ...contentRefusedMeta(message),
           ...failedTurnRetryMeta(message)

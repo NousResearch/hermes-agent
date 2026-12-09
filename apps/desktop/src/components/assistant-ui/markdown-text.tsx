@@ -55,7 +55,7 @@ import {
   validImageDimensions
 } from '@/lib/media'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
-import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
+import { type MdastNode, remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
 import { TOOL_MEDIA_RENDERER_AREA } from '@/lib/tool-media-renderers'
@@ -127,6 +127,28 @@ const REMARK_PLUGINS = [
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
+
+// Command reports can contain user input. Make raw HTML literal without touching code spans/fences
+// or re-escaping the entities that the Markdown preprocessor has already handled.
+function remarkLiteralHtml() {
+  function visit(node: MdastNode) {
+    node.children = node.children?.map(child => {
+      if (child.type === 'html') {
+        const text = { type: 'text', value: child.value }
+
+        return node.type === 'root' ? { type: 'paragraph', children: [text] } : text
+      }
+
+      visit(child)
+
+      return child
+    })
+  }
+
+  return visit
+}
+
+const REMARK_LITERAL_HTML_PLUGINS = [remarkLiteralHtml, ...REMARK_PLUGINS]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
@@ -508,6 +530,8 @@ interface MarkdownTextSurfaceProps {
   /** Disable artifact-card promotion for fenced blocks (reasoning text — a
    *  model's scratchpad draft must not register artifact versions). */
   disableArtifacts?: boolean
+  /** Show raw HTML as text on command-result surfaces. */
+  escapeHtml?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
   /** Re-render the direct text nodes of paragraph-level containers (p / li /
@@ -693,6 +717,7 @@ function MarkdownTextSurface({
   containerProps,
   decorateText,
   disableArtifacts,
+  escapeHtml,
   previewOnly,
   scratchpad,
   textDirection
@@ -872,7 +897,7 @@ function MarkdownTextSurface({
             }
             plugins={plugins}
             preprocess={preprocessWithTailRepair}
-            remarkPlugins={REMARK_PLUGINS}
+            remarkPlugins={escapeHtml ? REMARK_LITERAL_HTML_PLUGINS : REMARK_PLUGINS}
           />
         </TextMessagePartProvider>
       </MarkdownStreamingContext>

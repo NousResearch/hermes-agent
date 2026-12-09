@@ -4152,6 +4152,7 @@ export interface CommandDispatchParams {
 export interface CommandDispatchResult {
   type: DispatchType
   output?: string | null
+  format?: 'markdown' | null
   target?: string | null
   message?: string | null
   notice?: string | null
@@ -4170,6 +4171,7 @@ export interface SlashExecParams {
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
   output?: string | null
+  format?: 'markdown' | null
   warning?: string | null
   type?: DispatchType | null
   target?: string | null

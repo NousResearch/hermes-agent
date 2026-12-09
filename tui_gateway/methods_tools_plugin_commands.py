@@ -5,6 +5,8 @@ Bodies are rebound onto server.py's globals (method_ctx.bind_module) and referen
 
 from __future__ import annotations
 
+from hermes_cli.slash_exec import CommandReply, as_command_reply as _as_plugin_command_reply
+
 from .method_ctx import bind_module
 
 
@@ -15,7 +17,7 @@ def _plugin_command_handler(name: str):
         return None
 
 
-def _run_plugin_command(handler, arg: str, session=None, sid: str = "") -> str:
+def _run_plugin_command(handler, arg: str, session=None, sid: str = "") -> CommandReply:
     """Run a plugin slash-command handler under the session's ``HERMES_SESSION_*`` binding.
 
     Plugin handlers read ``get_session_env()`` for the chat/session they serve; these RPCs run on
@@ -33,12 +35,15 @@ def _run_plugin_command(handler, arg: str, session=None, sid: str = "") -> str:
     choices = _tools_mod("hermes_cli.plugin_choices")
     try:
         with choices.bind_asker(choices.clarify_asker(lambda questions: _clarify_block(sid, questions))):
-            return str(plugins.resolve_plugin_command_result(invoke(handler, arg, **context)) or "")
+            reply = plugins.resolve_plugin_command_result(invoke(handler, arg, **context))
+            return _as_plugin_command_reply(reply)
     finally:
         _clear_session_context(tokens)
 
 
-def _dispatch_plugin_in_profile_scope(name: str, arg: str, session, sid: str = "", profile: str | None = None) -> str | None:
+def _dispatch_plugin_in_profile_scope(
+    name: str, arg: str, session, sid: str = "", profile: str | None = None,
+) -> CommandReply | None:
     """Run plugin command *name* of the chat's (sessionless: the named) profile with its secrets; None
     when it has none (#133244). Discovery runs ``register()``, so it stays in the secret scope; a loaded
     registry without *name* skips the bind, and a failing bind never fails a built-in."""

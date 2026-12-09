@@ -19,6 +19,54 @@ from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_plugin_slash_reply_format_is_opt_in(tmp_path, isolation):
+    from tests.gateway.test_cli_plugin_command_in_gateway import _plugin_home
+
+    text = "    indented code\n\n**Status**\nNext line\n"
+    source = f"""\
+from dataclasses import dataclass
+from hermes_cli.slash_exec import CommandReply
+
+@dataclass
+class OtherReply:
+    text: str
+    format: str = "markdown"
+
+def register(ctx):
+    def report(args):
+        if args == "other":
+            return OtherReply({text!r})
+        return CommandReply({text!r}, format="markdown") if args == "markdown" else {text!r}
+    ctx.register_command("probe-report", report)
+"""
+    with _plugin_home(tmp_path, source) as (root, home, env):
+        path = home / "config.yaml"
+        config = json.loads(path.read_text())
+        config["plugins"]["isolation"] = isolation
+        path.write_text(json.dumps(config))
+
+        async def probe(desc):
+            async with websocket(home, desc) as ws:
+                created = await rpc(ws, "session.create", request_id="plugin-report", source="gui", toolsets=[])
+                sid = created["result"]["session_id"]
+                for arg, fields in [("markdown", {"format": "markdown"}), ("plain", {})]:
+                    for method, params in [
+                        ("slash.exec", {"command": f"probe-report {arg}"}),
+                        ("command.dispatch", {"name": "probe-report", "arg": arg}),
+                    ]:
+                        reply = await rpc(ws, method, session_id=sid, **params)
+                        assert reply.get("result") == {"type": "exec", "output": text, **fields}, reply
+                other = await rpc(ws, "slash.exec", session_id=sid, command="probe-report other")
+                assert "format" not in other["result"], other
+                transcript = await rpc(ws, "session.transcript", session_id=sid)
+                assert transcript["result"]["rows"] == [], transcript
+
+        with daemon(root, home, env, barrier=True, fixture="plugin_mcp_daemon.py") as (_proc, desc):
+            asyncio.run(probe(desc))
+
+
+@pytest.mark.platforms("linux")
 def test_ordinary_daemon_slash_skill_uses_durable_fifo(tmp_path):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'

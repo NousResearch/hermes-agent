@@ -31,6 +31,7 @@ const COMPARED_FIELDS = [
   'asyncResult',
   'asyncResultKind',
   'pluginCard',
+  'slashMarkdown',
   'id',
   'role',
   'pending',
@@ -177,17 +178,17 @@ const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
 
 // Structured display descriptors — the error card (errorSurface) and the
-// safety-refused notice (contentRefused) each arrive as a fresh object per
-// resume/replay, so identity comparison would repaint forever; both need a
-// structural compare of their rendered fields. Kept out of the host comparator
-// so its branch count stays within the ratchet.
+// safety-refused notice (contentRefused) can arrive as fresh objects during
+// resume/replay. Compare the rendered fields rather than object identity.
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
   (a.errorSurface?.layer ?? null) !== (b.errorSurface?.layer ?? null) ||
   (a.errorSurface?.code ?? null) !== (b.errorSurface?.code ?? null) ||
   (a.errorSurface?.retryable ?? null) !== (b.errorSurface?.retryable ?? null) ||
   // Safety-refused block: compare presence and notice.
   Boolean(a.contentRefused) !== Boolean(b.contentRefused) ||
-  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null)
+  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null) ||
+  Boolean(a.slashMarkdown) !== Boolean(b.slashMarkdown) ||
+  a.slashMarkdown?.command !== b.slashMarkdown?.command
 
 export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (

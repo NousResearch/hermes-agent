@@ -90,6 +90,7 @@ export function parseSlashCommand(command: string): ParsedSlashCommand {
 }
 
 export interface ExecCommandDispatchResponse {
+  format?: 'markdown'
   output?: string
   type: 'exec' | 'plugin'
 }
@@ -147,7 +148,11 @@ export function parseCommandDispatch(raw: unknown): CommandDispatchResponse | nu
     case 'exec':
 
     case 'plugin':
-      return { output: str(row.output), type: row.type }
+      return {
+        output: str(row.output),
+        type: row.type,
+        ...(row.format === 'markdown' ? { format: row.format } : {})
+      }
 
     case 'prefill':
       return typeof row.message === 'string' ? { message: row.message, notice: str(row.notice), type: 'prefill' } : null

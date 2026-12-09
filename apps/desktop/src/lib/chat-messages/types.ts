@@ -71,6 +71,8 @@ export type ChatMessage = {
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
   asyncResultKind?: 'process'
+  /** Opt-in display format for a live slash result; its text part is the untrimmed body. */
+  slashMarkdown?: { command?: string }
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number

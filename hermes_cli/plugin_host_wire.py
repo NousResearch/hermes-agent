@@ -9,7 +9,8 @@ nested request in the caller's contextvars (profile home, secret scope, session)
 reader thread's bare context.
 
 Values cross as JSON. Callables and provider objects travel as references the other side turns
-back into proxies; dataclasses become :class:`Record` (dict + attribute access); anything else
+back into proxies; dataclasses become :class:`Record` (dict + attribute access), except for the
+explicitly tagged :class:`CommandReply` used by slash commands; anything else
 becomes an :class:`Opaque` placeholder naming its type, so a plugin that touches a live handle it
 cannot have fails with a readable error rather than a pickle surprise. Where a core ABC declares
 the type (``SecretSource.fetch -> FetchResult``, ``home_path: Path``), :func:`restore` rebuilds it.
@@ -34,9 +35,12 @@ from concurrent.futures import Future
 from pathlib import PurePath
 from typing import Any, BinaryIO, Callable, Dict, Optional
 
+from hermes_cli.slash_exec import CommandReply
+
 logger = logging.getLogger("hermes_cli.plugins")
 
 PROTOCOL_VERSION = 1
+_COMMAND_REPLY_RECORD = "hermes_cli.slash_exec.CommandReply"
 
 
 class PluginHostError(RuntimeError):
@@ -149,7 +153,8 @@ def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _
             return ref
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         fields = {f.name: getattr(value, f.name, None) for f in dataclasses.fields(value)}
-        return {"__record__": type(value).__name__, "fields": encode(fields, refs, _depth + 1)}
+        record_type = _COMMAND_REPLY_RECORD if isinstance(value, CommandReply) else type(value).__name__
+        return {"__record__": record_type, "fields": encode(fields, refs, _depth + 1)}
     dump = getattr(value, "model_dump", None)  # pydantic models
     if callable(dump) and not isinstance(value, type):
         try:
@@ -170,7 +175,8 @@ def decode(value: Any, resolve: Optional[Callable[[dict], Any]] = None) -> Any:
     if not isinstance(value, dict):
         return value
     if "__record__" in value:
-        return Record(decode(value.get("fields") or {}, resolve))
+        record = Record(decode(value.get("fields") or {}, resolve))
+        return restore(record, CommandReply) if value["__record__"] == _COMMAND_REPLY_RECORD else record
     if "__bytes__" in value:
         return base64.b64decode(value["__bytes__"])
     if "__opaque__" in value:

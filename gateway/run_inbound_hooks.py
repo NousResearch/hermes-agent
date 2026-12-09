@@ -23,6 +23,7 @@ from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import hold_for_inflight_compression
 from gateway.session import SessionSource, build_session_context
+from hermes_cli.slash_exec import CommandReply
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -367,15 +368,16 @@ class GatewayInboundHooksMixin:
                     # The early gate only knows exact names: gate the registered one `/my-tool` resolved to.
                     if (denied := self._check_slash_access(source, registered)) is not None:
                         return True, denied, command
-                    return True, await self._hm_run_plugin_handler(plugin_handler, event, source), command
+                    reply = await self._hm_run_plugin_handler(plugin_handler, event, source)
+                    return True, str(reply or "") or None, command
             except Exception as e:
                 logger.warning("Plugin command dispatch failed: %s", e, exc_info=True)
         return False, None, command
 
     async def _hm_run_plugin_handler(
         self, plugin_handler, event: MessageEvent, source: SessionSource, session_entry=None, args=None
-    ) -> Optional[str]:
-        """Run a resolved plugin command handler for *source* → its reply text or None; raises what
+    ) -> CommandReply | str | None:
+        """Run a resolved plugin command handler for *source* → its reply or None; raises what
         the handler raises (``gateway/session_commands.py`` resolves the exact registered name).
         *args* is the argument as typed (a local session's command); otherwise the message's
         command arguments, with the messaging dash repair of ``get_command_args``."""
@@ -417,4 +419,6 @@ class GatewayInboundHooksMixin:
                 result = await self._run_in_executor_with_context(call)
                 if inspect.isawaitable(result):
                     result = await result
+        if isinstance(result, CommandReply):
+            return result
         return str(result) if result else None

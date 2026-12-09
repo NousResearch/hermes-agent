@@ -57,6 +57,7 @@ with a name allows that one name only.
 | `hermes_cli.config` | whole module | developer-guide / plugins docs |
 | `hermes_cli.plugin_events` | whole module | developer-guide / plugins docs |
 | `hermes_cli.plugin_provider_requests` | whole module | developer-guide / plugins docs |
+| `hermes_cli.slash_exec` | `CommandReply` | developer-guide / plugins docs |
 | `hermes_constants` | whole module | developer-guide / plugins docs |
 | `hermes_platform` | whole module | developer-guide / plugins docs |
 | `hermes_state` | `AsyncSessionDB` | developer-guide / plugins docs |

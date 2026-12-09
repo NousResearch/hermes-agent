@@ -981,20 +981,30 @@ def test_plugin_slash_command_runs_under_the_session_env(monkeypatch):
     # thread with no HERMES_SESSION_* binding, so a handler reading get_session_env() saw "" (or the
     # launch process's inherited values) instead of the session it was invoked from.
     from gateway.session_context import get_session_env
+    from hermes_cli.slash_exec import CommandReply
 
     seen = {}
 
     def handler(arg):
         seen["key"] = get_session_env("HERMES_SESSION_KEY")
+        if arg == "markdown":
+            return CommandReply("    indented\n\n**Status**\n", format="markdown")
         return f"ok:{arg}"
 
     monkeypatch.setattr("hermes_cli.plugins.get_plugin_command_handler",
-                        lambda name: handler if name == "whoami" else None)
+                        lambda name: handler if name == "probe-report" else None)
+    monkeypatch.setattr("hermes_cli.plugins.plugin_command_absent_nowait", lambda name: name != "probe-report")
     monkeypatch.setattr(server, "_sessions", {"sid-p": {"session_key": "agent:tui:key-p", "cwd": ""}})
 
-    res = server._methods["command.dispatch"]("d", {"name": "whoami", "arg": "x", "session_id": "sid-p"})
+    res = server._methods["command.dispatch"]("d", {"name": "probe-report", "arg": "x", "session_id": "sid-p"})
 
     assert res["result"] == {"type": "plugin", "output": "ok:x"}
+    for method, params, fields in [
+        ("command.dispatch", {"name": "probe-report", "arg": "markdown"}, {"type": "plugin"}),
+        ("slash.exec", {"command": "/probe-report markdown"}, {}),
+    ]:
+        res = server._methods[method]("d", {"session_id": "sid-p", **params})
+        assert res["result"] == {**fields, "output": "    indented\n\n**Status**\n", "format": "markdown"}
     assert seen["key"] == "agent:tui:key-p"
     # Nothing leaks past the RPC.
     assert get_session_env("HERMES_SESSION_KEY") in ("", None)

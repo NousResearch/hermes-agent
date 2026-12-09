@@ -1555,6 +1555,19 @@ def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any
     return cooldown is not None and cooldown > LIVE_RETRY_WAIT_CAP_S
 
 
+def long_rate_limit_skips_wait(agent: Any, api_error: Exception, classified: Any) -> bool:
+    """True when a rate limit's ``Retry-After`` outlasts ``LIVE_RETRY_WAIT_CAP_S`` and a fallback
+    leg is pending: the caller ends the attempt cycle so the chain runs instead of the wait. A plan
+    limit (``usage_window``) or a provider hook that declined fallback keeps waiting, as does a
+    session with no chain."""
+    from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S, provider_retry_after_seconds
+    err_ctx = getattr(classified, "error_context", None) or {}
+    if err_ctx.get("usage_window") or err_ctx.get("hook_declines_fallback"):
+        return False
+    cooldown = provider_retry_after_seconds(api_error)
+    return cooldown is not None and cooldown > LIVE_RETRY_WAIT_CAP_S and agent._has_pending_fallback()
+
+
 def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]:
     """Validate the raw provider response via the transport; ``(response_invalid,
     error_details)``. A Codex ``failed``/``cancelled`` status (e.g. quota exhaustion) is

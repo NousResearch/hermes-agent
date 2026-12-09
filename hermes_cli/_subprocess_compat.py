@@ -41,8 +41,8 @@ __all__ = [
     "windows_detach_flags_without_breakaway",
     "windows_detach_popen_kwargs",
     "windows_hide_flags",
+    "workspace_git",
     "workspace_git_requirement",
-    "worktree_add_git_env",
 ]
 
 # Flags that neutralize *attribute-scoped* diff drivers on any diff-rendering git command. A
@@ -654,22 +654,23 @@ def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, st
     """The git upgrade :func:`noninteractive_repo_git_env` needs for *cwd*, as user-facing text, or
     None when the git version is not why it refuses."""
     env = _workspace_base_env(base)
-    version = _workspace_git_version(env)
-    if version is None or version < _MIN_WORKSPACE_GIT:
+    resolved = _workspace_git(env)
+    if resolved is None or resolved[1] < _MIN_WORKSPACE_GIT:
         return "git 2.31 or newer"
+    git, version = resolved
     if _honours_no_lazy_fetch(version):
         return None
-    probe = _discovery_probe(["git", "-C", str(cwd), "config", "--get-regexp",
+    probe = _discovery_probe(git, ["-C", str(cwd), "config", "--get-regexp",
                               r"^(extensions\.partialclone|remote\..*\.promisor)$"], env)
     if probe is not None and probe.returncode == 1:
         return None
     return "git 2.45.1 or newer (or 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1) for a partial clone"
 
 
-def _discovery_probe(argv: Sequence[str], env: Mapping[str, str], timeout: float = 2):
-    """:func:`bounded_probe_run` for discovery: byte locale, and stdout read as bytes and decoded
-    here, because text mode translates a carriage return inside a config name or path."""
-    proc = bounded_probe_run(argv, timeout=timeout, env={**env, **_DISCOVERY_LOCALE}, text=False)
+def _discovery_probe(git: str, args: Sequence[str], env: Mapping[str, str], timeout: float = 2):
+    """:func:`bounded_probe_run` of ``git *args`` for discovery: byte locale, and stdout read as bytes
+    and decoded here, because text mode translates a carriage return inside a config name or path."""
+    proc = bounded_probe_run([git, *args], timeout=timeout, env={**env, **_DISCOVERY_LOCALE}, text=False)
     if proc is None:
         return None
     return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode("utf-8", _DISCOVERY_DECODE), "")
@@ -683,7 +684,7 @@ def _round_trips(text: str) -> bool:
         return False
 
 
-def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[str] | None:
+def _repo_filter_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[str] | None:
     """Filter-command and include keys git would load for the repository at *cwd*, or None when
     discovery cannot be trusted (see :func:`noninteractive_repo_git_env`)."""
     # bounded_probe_run, not subprocess.run: Windows' post-timeout communicate() can deadlock and
@@ -691,7 +692,7 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
     # One probe lists the filter keys and the include paths with their origin file: -z --show-origin
     # yields "file:<origin>", "<key>\n<value>" pairs.
     proc = _discovery_probe(
-        ["git", "-C", str(cwd), "config", "--includes", "--show-origin", "-z", "--get-regexp",
+        git, ["-C", str(cwd), "config", "--includes", "--show-origin", "-z", "--get-regexp",
          _DISCOVERY_KEYS_REGEXP],
         env,
     )
@@ -713,7 +714,7 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
         if not origin_path.is_absolute():
             # git prints repo-local origins relative to the worktree top level, not to *cwd*.
             if toplevel is None:
-                top = _discovery_probe(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], env)
+                top = _discovery_probe(git, ["-C", str(cwd), "rev-parse", "--show-toplevel"], env)
                 if top is None or top.returncode != 0:
                     return None
                 toplevel = Path(top.stdout.removesuffix("\n"))  # a checkout path may end in a space
@@ -726,7 +727,7 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
             return None  # a FIFO/device/directory, or too many targets to read on every call
         targets.add(target)
         probe = _discovery_probe(
-            ["git", "config", "--file", str(target), "--name-only", "-z", "--get-regexp", _DISCOVERY_KEYS_REGEXP],
+            git, ["config", "--file", str(target), "--name-only", "-z", "--get-regexp", _DISCOVERY_KEYS_REGEXP],
             env,
         )
         if probe is None or probe.returncode not in (0, 1):
@@ -740,12 +741,12 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
     return names
 
 
-def _initialized_submodules(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[Path] | None:
+def _initialized_submodules(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[Path] | None:
     """Checked-out submodule roots (gitlinks with a ``.git`` entry) of the repository at *cwd*."""
     # ``:/`` lists the whole index from any subdirectory; paths stay relative to *cwd*. A non-zero
     # exit (not a repository, unreadable index) is "no submodules": status would die on the same
     # index read. Only a timeout is untrusted.
-    proc = _discovery_probe(["git", "-C", str(cwd), "ls-files", "--stage", "-z", ":/"], env, timeout=5)
+    proc = _discovery_probe(git, ["-C", str(cwd), "ls-files", "--stage", "-z", ":/"], env, timeout=5)
     if proc is None:
         return None
     if proc.returncode != 0:
@@ -768,9 +769,9 @@ def _read_git_version(git: str, env: Mapping[str, str]) -> tuple[int, int, int] 
 _GIT_VERSIONS: dict[tuple, tuple[int, int, int]] = {}
 
 
-def _workspace_git_version(env: Mapping[str, str]) -> tuple[int, int, int] | None:
-    """Version of the ``git`` that *env* resolves, which is the one every automatic call made with
-    *env* runs (its PATH holds only absolute entries, see :func:`_workspace_base_env`)."""
+def _workspace_git(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int]] | None:
+    """Absolute path and version of the ``git`` that *env* resolves. Guarded calls spawn that path
+    (Windows' CreateProcess search would not follow *env*'s PATH for a bare ``git``)."""
     resolver = _git_resolver()
     git = resolver.inspect_git(env).executable if resolver else shutil.which("git", path=env.get("PATH", os.defpath))
     if git is None:
@@ -783,14 +784,15 @@ def _workspace_git_version(env: Mapping[str, str]) -> tuple[int, int, int] | Non
     developer_dir = env.get("DEVELOPER_DIR", "")
     # macOS's /usr/bin/git shim follows xcode-select, which can change without touching the shim.
     if resolver and not developer_dir and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB):
-        return _read_git_version(git, env)
+        version = _read_git_version(git, env)
+        return (git, version) if version else None
     key = (git, stat.st_mtime_ns, stat.st_ino, developer_dir)
     if key not in _GIT_VERSIONS:
         version = _read_git_version(git, env)
         if version is None:
             return None
         _GIT_VERSIONS[key] = version
-    return _GIT_VERSIONS[key]
+    return git, _GIT_VERSIONS[key]
 
 
 def _workspace_base_env(base: Mapping[str, str] | None) -> dict[str, str]:
@@ -824,9 +826,10 @@ def noninteractive_repo_git_env(
         return None
     env = _workspace_base_env(base)
     # Every pin travels in GIT_CONFIG_COUNT/KEY/VALUE, which git before 2.31 ignores.
-    version = _workspace_git_version(env)
-    if version is None or version < _MIN_WORKSPACE_GIT:
+    resolved = _workspace_git(env)
+    if resolved is None or resolved[1] < _MIN_WORKSPACE_GIT:
         return None
+    git, version = resolved
     # Transport of a workspace Hermes did not create (its automatic fetch/ls-remote, a lazy fetch): an
     # empty GIT_PROXY_COMMAND skips the repository's ``core.gitProxy``, and GIT_ALLOW_PROTOCOL overrides
     # its ``protocol.*.allow`` for ``ext::`` URLs and ``remote.<name>.vcs`` helpers. A caller's own
@@ -844,8 +847,8 @@ def noninteractive_repo_git_env(
     while pending:
         repo = pending.pop()
         visited += 1
-        found = _repo_filter_names(repo, env) if visited <= _MAX_SUBMODULE_REPOS else None
-        subs = _initialized_submodules(repo, env) if found is not None else None
+        found = _repo_filter_names(git, repo, env) if visited <= _MAX_SUBMODULE_REPOS else None
+        subs = _initialized_submodules(git, repo, env) if found is not None else None
         if found is None or subs is None:
             return None
         names.extend(found)
@@ -896,36 +899,51 @@ def noninteractive_repo_git_env(
     return env
 
 
-def worktree_add_git_env(
+def workspace_git(
     cwd: str | os.PathLike[str],
     base: Mapping[str, str] | None = None,
-) -> dict[str, str] | None:
-    """:func:`noninteractive_repo_git_env` for an automatic ``git worktree add`` from *cwd*.
+    *,
+    worktree_add: bool = False,
+) -> tuple[str, dict[str, str]] | None:
+    """``(git, env)`` for an automatic git call on the workspace *cwd*: the absolute ``git`` the
+    version gate checked, which the call must spawn instead of a bare ``git`` (Windows'
+    CreateProcess search does not follow *env*'s PATH), and :func:`noninteractive_repo_git_env`.
 
-    ``worktree add`` copies the current worktree's ``config.worktree`` into the new tree's git dir
-    and checks out under it, so a relative include in that file resolves to a different file than
-    the one discovery read. Refuse (None) when the file names such an include, as for any other
-    untrusted discovery.
+    *worktree_add*: ``worktree add`` copies the current worktree's ``config.worktree`` into the new
+    tree's git dir and checks out under it, so a relative include in that file resolves to a
+    different file than the one discovery read. Refuse (None) when the file names such an include,
+    as for any other untrusted discovery.
     """
     env = noninteractive_repo_git_env(cwd, base)
-    if env is None:
+    resolved = _workspace_git(env) if env is not None else None
+    if env is None or resolved is None:
         return None
-    path = _discovery_probe(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-path",
-                             "config.worktree"], env)
+    git = resolved[0]
+    if not worktree_add:
+        return git, env
+    path = _discovery_probe(git, ["-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-path",
+                                  "config.worktree"], env)
     if path is None or path.returncode != 0:
         return None
     copied = Path(path.stdout.removesuffix("\n"))
     if not copied.exists():
-        return env
+        return git, env
     proc = _discovery_probe(
-        ["git", "config", "--file", str(copied), "-z", "--get-regexp", r"^include(if\..*)?\.path$"], env)
+        git, ["config", "--file", str(copied), "-z", "--get-regexp", r"^include(if\..*)?\.path$"], env)
     if proc is None or proc.returncode not in (0, 1):
         return None
     for entry in filter(None, proc.stdout.split("\0")):
         value = entry.partition("\n")[2]
         if value.startswith("%(prefix)/") or not os.path.isabs(os.path.expanduser(value)):
             return None
-    return env
+    return git, env
+
+
+def workspace_git_executable(env: Mapping[str, str]) -> str | None:
+    """The absolute ``git`` :func:`workspace_git` returns with *env* (an env it returned), for call
+    sites that keep only the env; None when that binary no longer resolves."""
+    resolved = _workspace_git(env)
+    return resolved[0] if resolved else None
 
 
 def posix_is_zombie(pid: int) -> bool:

@@ -74,7 +74,11 @@ def _env(cwd, index: Optional[str] = None) -> dict:
 
 
 def _run(args, cwd, env, timeout: float = 300, stdin_text: Optional[str] = None):
-    return subprocess.run(["git", *args], cwd=str(cwd), env=env, capture_output=True, text=True,  # windows-footgun: ok -- encoding passed on the next line
+    from hermes_cli._subprocess_compat import workspace_git_executable
+    git = workspace_git_executable(env)  # every env here comes from _env: the gated binary
+    if git is None:
+        raise ArchiveError("git is no longer available")
+    return subprocess.run([git, *args], cwd=str(cwd), env=env, capture_output=True, text=True,  # windows-footgun: ok -- encoding passed on the next line
                           encoding="utf-8", errors="surrogateescape", timeout=timeout,
                           input=stdin_text, stdin=None if stdin_text is not None else subprocess.DEVNULL,
                           check=False)

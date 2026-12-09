@@ -22,7 +22,7 @@ from hermes_cli._subprocess_compat import (
     UPLOAD_PACK_ARGS,
     _git_argv0_unusable,
     noninteractive_git_env,
-    noninteractive_repo_git_env,
+    workspace_git,
 )
 from hermes_cli.git_commit_graph import (
     claim_commit_graph_refresh,
@@ -121,9 +121,10 @@ def _cleanup_failed_worktree_add(repo_root: str, wt_path: Path, branch_name: str
         _git_quiet(["worktree", "prune"], repo_root, timeout=15,
                    stdin=subprocess.DEVNULL, env=noninteractive_git_env())
         # A ref update runs the repository's reference-transaction hooks (core.hooksPath, hook.*).
-        env = noninteractive_repo_git_env(repo_root)
+        git, env = workspace_git(repo_root) or (None, None)
         if env is not None:
-            _git_quiet(["branch", "-D", branch_name], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
+            _git_quiet(["branch", "-D", branch_name], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env,
+                       executable=git)
     except Exception as e:
         logger.debug("cleanup after failed worktree add: %s", e)
 
@@ -187,12 +188,12 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
     from hermes_cli.update_cmd_check import tracking_refspec
 
     # A fetch updates refs, which runs the repository's configured hooks: discover them first.
-    env = noninteractive_repo_git_env(repo_root)
+    git, env = workspace_git(repo_root) or (None, None)
     if env is None:
         return "HEAD", "HEAD (local — could not read the repository's git config)"
 
     def _run(args, timeout: float = 20):
-        return _git(args, repo_root, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+        return _git(args, repo_root, timeout=timeout, stdin=subprocess.DEVNULL, env=env, executable=git)
 
     def _ref_exists(ref: str) -> bool:
         try:
@@ -351,10 +352,10 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
 
     Every failed attempt is swept with ``_cleanup_failed_worktree_add`` so the retry is not poisoned.
     """
-    from hermes_cli._subprocess_compat import workspace_git_requirement, worktree_add_git_env
+    from hermes_cli._subprocess_compat import workspace_git_requirement
 
     # The checkout runs repo-named smudge filters too; refuse when they cannot be neutralized.
-    env = worktree_add_git_env(repo_root)
+    git, env = workspace_git(repo_root, worktree_add=True) or (None, None)
     if env is None:
         need = workspace_git_requirement(repo_root)
         reason = f"{need} is required" if need else "could not read the repository's filter config"
@@ -364,7 +365,7 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
     def _add(cfg):
         # 120s: on a multi-agent box the ~10k-file checkout contends for disk (113s measured under load).
         return _git([*cfg, "worktree", "add", str(wt_path), "-b", branch_name, base_ref], repo_root,
-                    timeout=120, stdin=subprocess.DEVNULL, env=env)
+                    timeout=120, stdin=subprocess.DEVNULL, env=env, executable=git)
 
     # checkout.workers parallelizes materialization; older git ignores unknown -c keys.
     try:
@@ -561,14 +562,13 @@ def _worktree_is_dirty(worktree_path: str, repo_root, timeout: int = 10) -> bool
     skip-worktree / assume-unchanged files whose bytes differ from the index count as changes
     (``git status`` trusts both flags).
     """
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
     try:
         # Reclaimers run this unattended; status reads the index (core.fsmonitor, clean filters).
-        env = noninteractive_repo_git_env(worktree_path)
+        git, env = workspace_git(worktree_path) or (None, None)
         if env is None:
             return True
         result = _git(["status", "--porcelain", "-z", "--untracked-files=normal"], worktree_path,
-                      timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+                      timeout=timeout, stdin=subprocess.DEVNULL, env=env, executable=git)
         if result.returncode != 0:
             return True
         entries = [e for e in result.stdout.split("\0") if e]
@@ -603,7 +603,7 @@ def _deepen_shallow_repo(repo_root: str, timeout: int = 600) -> bool:
         return True
     try:
         remotes = _git_out(["remote"], repo_root)
-        env = noninteractive_repo_git_env(repo_root)
+        git, env = workspace_git(repo_root) or (None, None)
         if not remotes or env is None:
             return False
         names = [r.strip() for r in remotes.splitlines() if r.strip()]
@@ -615,7 +615,7 @@ def _deepen_shallow_repo(repo_root: str, timeout: int = 600) -> bool:
                     # Unattended fetch: a repo-level core.sshCommand / credential.helper must not run.
                     result = _git(["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, "--unshallow",
                                    *extra], repo_root,
-                                  timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+                                  timeout=timeout, stdin=subprocess.DEVNULL, env=env, executable=git)
                 except subprocess.TimeoutExpired:
                     return False
                 if result.returncode == 0:
@@ -707,10 +707,11 @@ def _worktree_commits_all_merged_upstream(
 
         # Patch IDs read blobs: in a partial clone a missing one would start a lazy fetch, so this
         # runs under the workspace env (no lazy fetch) and a refused or failed probe reads as False.
-        env = noninteractive_repo_git_env(worktree_path)
+        git, env = workspace_git(worktree_path) or (None, None)
         if env is None:
             return False
-        cherry = _git(["cherry", base, "HEAD"], worktree_path, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+        cherry = _git(["cherry", base, "HEAD"], worktree_path, timeout=timeout, stdin=subprocess.DEVNULL, env=env,
+                      executable=git)
         if cherry.returncode != 0:
             return False
         lines = [ln for ln in cherry.stdout.splitlines() if ln.strip()]
@@ -771,11 +772,11 @@ def _fetch_remote_branch_heads(repo_root: str, timeout: int = 20) -> Optional[di
     """
     try:
         # Runs from the reclaim sweep, unattended: same transport pins as the base fetch.
-        env = noninteractive_repo_git_env(repo_root)
+        git, env = workspace_git(repo_root) or (None, None)
         if env is None:
             return None
         result = _git(["ls-remote", *UPLOAD_PACK_ARGS, "--heads", "origin"], repo_root, timeout=timeout,
-                      stdin=subprocess.DEVNULL, env=env)
+                      stdin=subprocess.DEVNULL, env=env, executable=git)
         if result.returncode != 0:
             return None
         pairs = (line.split("\t", 1) for line in result.stdout.splitlines())
@@ -1156,9 +1157,10 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
                 continue
             if branch and verdict == "reap-keep-branch":
                 kept_branches.add(branch)
-            elif branch and (env := noninteractive_repo_git_env(repo_root)) is not None:
+            elif branch and (guarded := workspace_git(repo_root)) is not None:
+                git, env = guarded
                 # Unattended sweep: the repository's reference-transaction hooks must not run.
-                _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env)
+                _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env, executable=git)
             logger.debug("Pruned stale worktree: %s (force=%s)", entry.name, force)
         except Exception as e:
             logger.debug("Failed to prune worktree %s: %s", entry.name, e)
@@ -1401,11 +1403,11 @@ def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None,
     if kept:
         logger.debug("Keeping %d orphaned branch(es) holding commits no remote or trunk has", len(kept))
     reapable = [b for b in stale if b not in kept]
-    env = noninteractive_repo_git_env(repo_root) if reapable else None
+    git, env = (workspace_git(repo_root) if reapable else None) or (None, None)
     if env is None:
         return
     for i in range(0, len(reapable), 50):
         _git_quiet(["branch", "-D"] + reapable[i:i + 50], repo_root, timeout=30,
-                   log="Failed to prune orphaned branches", stdin=subprocess.DEVNULL, env=env)
+                   log="Failed to prune orphaned branches", stdin=subprocess.DEVNULL, env=env, executable=git)
     if reapable:
         logger.debug("Pruned %d orphaned branch(es)", len(reapable))

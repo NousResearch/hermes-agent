@@ -29,6 +29,7 @@ from hermes_cli._subprocess_compat import (
     harden_git_argv,
     noninteractive_git_env,
     noninteractive_repo_git_env,
+    workspace_git,
 )
 
 _HAS_GIT = shutil.which("git") is not None
@@ -838,6 +839,55 @@ def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     assert env is not None  # the gate read the PATH's real git
     assert worktree_ops._git(["status", "--porcelain"], str(repo), env=env).returncode == 0
     assert not marker.exists()
+
+
+def test_guarded_workspace_git_spawns_the_binary_the_gate_checked(tmp_path, monkeypatch):
+    """A bare ``git`` with the workspace env could be a different binary than the one the version
+    gate approved (Windows' CreateProcess searches the parent's directories before PATH). Every
+    spawn made with the workspace env names the absolute git the gate resolved, across the
+    automatic paths: session-start status, worktree setup and reclaim probes, the dashboard and
+    context-reference reads, subagent/kanban helpers, archives."""
+    from agent.coding_context import build_coding_workspace_block
+    from agent.context_references import _GIT_REFERENCE_ARGS, ContextReference, _expand_git_reference
+    from agent.subagents.recovery_hints import git_state_hint
+    from agent.subagents.resumable import _worktrees_of
+    from hermes_cli import kanban_db_workspace as kw
+    from hermes_cli import web_git, worktree_gc, worktree_ops
+    from hermes_cli.worktree_archive import snapshot_worktree
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
+    gated = workspace_git(repo)
+    assert gated is not None and os.path.isabs(gated[0])
+    spawned: list[tuple[str, str | None]] = []
+    real_popen = subprocess.Popen
+
+    class Recording(real_popen):  # type: ignore[misc,valid-type]
+        def __init__(self, args, *a, **kw):
+            env = kw.get("env") or {}
+            if env.get("GIT_ALLOW_PROTOCOL") == gated[1]["GIT_ALLOW_PROTOCOL"] and "--version" not in args:
+                spawned.append((str(args[0]), kw.get("executable")))
+            super().__init__(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "Popen", Recording)
+    build_coding_workspace_block(repo)
+    assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/abs", "HEAD", "HEAD")
+    worktree_ops._worktree_is_dirty(str(tmp_path / "wt"), str(repo))
+    real_popen(["git", "-C", str(tmp_path / "wt"), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                "--allow-empty", "-m", "ahead"], env=_CLEAN_GIT_ENV).wait()  # so the reclaim probe runs `cherry`
+    worktree_ops._worktree_commits_all_merged_upstream(str(tmp_path / "wt"))
+    web_git._git(str(repo), ["status", "--porcelain"])
+    ref = ContextReference("@diff", "diff", "", 0, 5)
+    _expand_git_reference(ref, repo, _GIT_REFERENCE_ARGS["diff"](ref), "git diff")
+    git_state_hint(str(repo))
+    _worktrees_of(str(repo))
+    worktree_gc._git(["status", "--porcelain"], cwd=str(repo))
+    kw._git(repo, "rev-parse", "HEAD", timeout=10)
+    snapshot_worktree(str(repo), tmp_path / "wt", reason="test")
+    worktree_ops._cleanup_failed_worktree_add(str(repo), tmp_path / "wt", "hermes/abs")
+    assert len(spawned) > 10
+    assert [s for s in spawned if not os.path.isabs(s[1] or s[0])] == []
 
 
 def test_noninteractive_env_pins_fsmonitor_and_hooks():

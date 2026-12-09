@@ -43,11 +43,6 @@ on:
         required: false
         type: boolean
         default: false
-      artifact-retention-days:
-        description: "Release test phase only: days the tested image archives are kept."
-        required: false
-        type: number
-        default: 7
     outputs:
       manifest-digest:
         description: "Immutable digest of the published versioned multi-arch manifest."
@@ -230,21 +225,19 @@ jobs:
         continue-on-error: true
         uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184  # v2
         with:
-          # Standalone PR builds only. Blacksmith commits a sticky disk from any job unless its
-          # branch protection is on, so a trusted build must not read a cache a PR can write; the
-          # empty key keeps main and every release phase (even one a PR run calls) on the local
-          # fallback builder until it is.
-          cache-key: ${{ github.event_name == 'pull_request' && inputs.release-phase == '' && format('hermes-agent/pr-{0}-{1}', matrix.variant, matrix.arch) || '' }}
+          # PR builds only. Blacksmith commits a sticky disk from any job unless its branch
+          # protection is on, so a trusted build must not read a cache a PR can write; the
+          # empty key keeps main/release builds on the local fallback builder until it is.
+          cache-key: ${{ github.event_name == 'pull_request' && format('hermes-agent/pr-{0}-{1}', matrix.variant, matrix.arch) || '' }}
 
       - name: Set up Docker Buildx (retry)
         if: steps.buildx.outcome == 'failure'
         uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184  # v2
         with:
-          # Standalone PR builds only. Blacksmith commits a sticky disk from any job unless its
-          # branch protection is on, so a trusted build must not read a cache a PR can write; the
-          # empty key keeps main and every release phase (even one a PR run calls) on the local
-          # fallback builder until it is.
-          cache-key: ${{ github.event_name == 'pull_request' && inputs.release-phase == '' && format('hermes-agent/pr-{0}-{1}', matrix.variant, matrix.arch) || '' }}
+          # PR builds only. Blacksmith commits a sticky disk from any job unless its branch
+          # protection is on, so a trusted build must not read a cache a PR can write; the
+          # empty key keeps main/release builds on the local fallback builder until it is.
+          cache-key: ${{ github.event_name == 'pull_request' && format('hermes-agent/pr-{0}-{1}', matrix.variant, matrix.arch) || '' }}
 
       # Build once, load into the local daemon for testing.  Cached
       # per-arch; the push step below reuses every layer from this build.
@@ -350,7 +343,7 @@ jobs:
             /tmp/image-artifacts/image-${{ matrix.arch }}.tar.sha256
             /tmp/image-artifacts/identity.json
           if-no-files-found: error
-          retention-days: ${{ inputs.artifact-retention-days }}
+          retention-days: 7
           compression-level: 0
 
   # ---------------------------------------------------------------------------

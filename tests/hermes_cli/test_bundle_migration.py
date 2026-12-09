@@ -652,3 +652,179 @@ def test_gitignored_local_files_block_deletion_while_disposable_caches_allow_it(
     dirty_ignored = inspect_git_state(source_root, hermes_home=hermes_home)
     assert dirty_ignored.safe_to_delete is False
     assert "ignored_local_files" in dirty_ignored.keep_reasons
+
+
+def test_failed_service_removal_or_reregister_preserves_checkout_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    unit_file = unit_dir / "hermes-gateway.service"
+    unit_file.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={source_root}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    # 1. Service removal fails -> checkout MUST be preserved.
+    res_rm_fail = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=True,
+        platform="linux",
+        remove_service_fn=lambda _svc, _plat, _w: False,
+    )
+    assert res_rm_fail.ok is False
+    assert res_rm_fail.status == "refused"
+    assert res_rm_fail.deleted_checkout is False
+    assert source_root.exists()
+
+    # 2. Replacement service re-registration fails -> checkout MUST still be preserved.
+    res_rereg_fail = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=True,
+        platform="linux",
+        remove_service_fn=lambda _svc, _plat, _w: True,
+        reregister_service_fn=lambda _prof, _sys, _h: False,
+    )
+    assert res_rereg_fail.ok is False
+    assert res_rereg_fail.status == "refused"
+    assert res_rereg_fail.deleted_checkout is False
+    assert source_root.exists()
+
+
+def test_foreign_hermes_home_service_is_not_stopped_and_blocks_checkout_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    other_home = tmp_path / "other-hermes-home"
+    other_home.mkdir()
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    foreign_unit = unit_dir / "hermes-gateway-other.service"
+    foreign_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={other_home}\nExecStart={source_root}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+    own_unit = unit_dir / "hermes-gateway.service"
+    own_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={source_root}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert [s.identifier for s in insp.services] == ["hermes-gateway"]
+    assert insp.can_delete_checkout is False
+    assert insp.git is not None
+    assert "foreign_home_service" in insp.git.keep_reasons
+
+
+def test_windows_base64_cmd_launcher_is_detected_and_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    bin_dir = hermes_home / "bin"
+    bin_dir.mkdir()
+    script_body = f"import sys\nsys.path.insert(0, {str(source_root)!r})\nfrom hermes_cli.main import main\nmain()\n"
+    b64 = base64.b64encode(script_body.encode("utf-8")).decode("ascii")
+    cmd_shim = bin_dir / "hermes.cmd"
+    cmd_shim.write_text(
+        f'@echo off\r\n"C:\\hermes\\tools\\python.exe" -I -c "import base64;exec(base64.b64decode(\'{b64}\'))" %*\r\n',
+        encoding="utf-8",
+    )
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="win32")
+    assert str(cmd_shim) in insp.cli_shims
+
+    res = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=False,
+        platform="win32",
+    )
+    assert res.ok is True
+    assert str(cmd_shim) in res.removed_shims
+    assert not cmd_shim.exists()
+
+
+def test_dangling_source_service_detected_and_cleaned_after_checkout_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    missing_checkout = hermes_home / "hermes-agent"
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    stale_unit = unit_dir / "hermes-gateway.service"
+    stale_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert insp.found is False
+    assert [s.identifier for s in insp.services] == ["hermes-gateway"]
+
+    removed: list[str] = []
+    reregistered: list[str] = []
+    res = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+        remove_service_fn=lambda svc, _plat, _w: (removed.append(svc.identifier) or True),
+        reregister_service_fn=lambda prof, _sys, _h: (reregistered.append(prof) or True),
+    )
+    assert res.ok is True
+    assert res.status == "cleaned_dangling_shims"
+    assert removed == ["hermes-gateway"]
+    assert reregistered == ["default"]
+
+
+def test_shell_path_cleanup_preserves_sibling_dirs_and_unrelated_hermes_agent_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    bashrc = fake_home / ".bashrc"
+    bashrc.write_text(
+        "\n".join(
+            [
+                f'export PATH="$HOME/.local/bin:{source_root}/venv/bin:/opt/custom/bin:$PATH"',
+                f'export PATH="{source_root}/venv/bin:$PATH"',
+                'export PATH="/opt/my-hermes-agent-tools/bin:$PATH"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    res = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=False,
+        platform="linux",
+    )
+    assert res.ok is True
+    after = bashrc.read_text(encoding="utf-8")
+    assert "$HOME/.local/bin:/opt/custom/bin:$PATH" in after
+    assert "/opt/my-hermes-agent-tools/bin:$PATH" in after
+    assert str(source_root) not in after

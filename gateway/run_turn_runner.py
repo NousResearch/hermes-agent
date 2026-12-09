@@ -369,7 +369,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             try:
                 from gateway.stream_consumer import GatewayStreamConsumer
                 adapter = self._runner._delivery_adapter_for(ctx.source)
-                if adapter:
+                # A whole-message policy cannot check an incomplete link or a split identifier.
+                if getattr(adapter, "requires_buffered_outbound_text", False) is True:
+                    want_interim_messages = False
+                elif adapter:
                     supports_incremental_stream = (
                         getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
                         or bool(getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))

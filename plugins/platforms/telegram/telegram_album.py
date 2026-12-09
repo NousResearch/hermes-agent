@@ -135,7 +135,7 @@ def _open_chunk(adapter: Any, stack: contextlib.ExitStack, chunk: list[tuple], i
                 failed.append((_local_path(image_url), redact(exc)))
                 continue
             opened.append(source)
-        media.append(input_media(media=source, caption=adapter._caption_1024(alt_text)))
+        media.append(input_media(media=source, caption=adapter._outbound_caption(alt_text)))
         sent.append((image_url, alt_text))
     return media, opened, sent
 

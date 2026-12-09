@@ -575,7 +575,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         try:
             from gateway.stream_consumer import GatewayStreamConsumer
             _adapter = self._delivery_adapter_for(source)
-            if not _adapter:
+            if not _adapter or getattr(_adapter, "requires_buffered_outbound_text", False) is True:
                 return None
             _consumer_cfg, _pause_typing_before_finalize = self._build_stream_consumer_config(
                 source, _scfg, _adapter, on_missing_cursor="fallback",

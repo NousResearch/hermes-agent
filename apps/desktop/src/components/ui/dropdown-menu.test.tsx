@@ -409,4 +409,50 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
     expect(content.style.left).toBe('40px')
     expect(content.className).toContain('max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)]')
   })
+
+  it('restores caller-owned style.left on unclamp and forwards React 19 callback ref cleanup', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 410 })
+    const refCleanup = vi.fn()
+    const contentRef = { current: null as HTMLDivElement | null }
+
+    const { unmount } = render(
+      <DropdownMenu open>
+        <DropdownMenuContent ref={contentRef}>
+          <DropdownMenuSub open>
+            <DropdownMenuSubTrigger>Effort</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent
+              ref={node => {
+                if (node) {
+                  return refCleanup
+                }
+              }}
+              style={{ left: 5 }}
+            >
+              <DropdownMenuItem>High</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    const sub = screen.getByRole('menuitem', { name: 'High' }).closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+    expect(contentRef.current).toBeInstanceOf(HTMLDivElement)
+
+    stubWrapperRect(sub, { left: 398, width: 208 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(sub.style.left).toBe('-204px')
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    stubWrapperRect(sub, { left: 400, width: 208 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(sub.style.left).toBe('5px')
+
+    unmount()
+    expect(refCleanup).toHaveBeenCalledTimes(1)
+    expect(contentRef.current).toBeNull()
+  })
 })

@@ -229,6 +229,22 @@ function AgentCard({
   // The disclosure is offered only when folding would hide something: chats or plugin chrome.
   const foldable = listed || headerItems.length > 0
 
+  const startNewChat = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
+    clearPendingPortalProjectNewChat()
+    recordAction('session.new', 'click')
+    recordIaAction('ia.new_session.agent_row')
+
+    // Classic's rule: once main holds a chat, the card's "+" stacks a fresh tab
+    // instead of replacing it; ⌘/⌃-click always stacks (HADESK-437).
+    if (newChatOpensNewTab(event) && onNewSessionSplit) {
+      onNewSessionSplit('center', newSessionSplitTarget(agent))
+
+      return
+    }
+
+    startSimplifiedAgentSession(agent)
+  }
+
   return (
     <div
       aria-current={selected ? 'true' : undefined}
@@ -242,6 +258,7 @@ function AgentCard({
         moveDownDisabled={order.moveDownDisabled}
         moveUpDisabled={order.moveUpDisabled}
         onMove={order.onMove}
+        onNewChat={() => startNewChat()}
         onOpen={() => onOpenAgent(agent)}
         pending={pending !== null}
       >
@@ -275,6 +292,7 @@ function AgentCard({
             moveDownDisabled={order.moveDownDisabled}
             moveUpDisabled={order.moveUpDisabled}
             onMove={order.onMove}
+            onNewChat={() => startNewChat()}
             onOpen={() => onOpenAgent(agent)}
             pending={pending !== null}
           />
@@ -282,21 +300,7 @@ function AgentCard({
             <Button
               aria-label={`${c.newChat}: ${agent.label}`}
               className="portal-agent-new"
-              onClick={event => {
-                clearPendingPortalProjectNewChat()
-                recordAction('session.new', 'click')
-                recordIaAction('ia.new_session.agent_row')
-
-                // Classic's rule: once main holds a chat, the card's "+" stacks a fresh tab
-                // instead of replacing it; ⌘/⌃-click always stacks (HADESK-437).
-                if (newChatOpensNewTab(event) && onNewSessionSplit) {
-                  onNewSessionSplit('center', newSessionSplitTarget(agent))
-
-                  return
-                }
-
-                startSimplifiedAgentSession(agent)
-              }}
+              onClick={startNewChat}
               size="icon-xs"
               variant="ghost"
             >

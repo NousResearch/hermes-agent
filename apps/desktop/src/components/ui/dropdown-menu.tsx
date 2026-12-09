@@ -294,7 +294,14 @@ function useComposedElementRef(
       onNode(node)
 
       if (typeof externalRef === 'function') {
-        externalRef(node)
+        const cleanup = externalRef(node)
+
+        if (typeof cleanup === 'function') {
+          return () => {
+            onNode(null)
+            cleanup()
+          }
+        }
       } else if (externalRef) {
         externalRef.current = node
       }
@@ -306,7 +313,8 @@ function useComposedElementRef(
 function useViewportHorizontalClamp(
   node: HTMLDivElement | null,
   collisionPadding: CollisionPadding,
-  enabled: boolean
+  enabled: boolean,
+  callerLeft: React.CSSProperties['left']
 ) {
   const { left: padLeft, right: padRight } = resolveHorizontalPadding(collisionPadding)
 
@@ -323,8 +331,19 @@ function useViewportHorizontalClamp(
     }
 
     let clampedShift = false
+    let savedLeft = ''
+    let appliedLeft: string | null = null
     let clampedWidth = false
     let lastAvailable = -1
+
+    const restoreLeft = () => {
+      if (clampedShift && node.style.left === appliedLeft) {
+        node.style.left = savedLeft
+      }
+
+      clampedShift = false
+      appliedLeft = null
+    }
 
     const update = () => {
       // Before Floating UI positions the popper, Radix parks the wrapper at `translate(0, -200%)`.
@@ -363,16 +382,20 @@ function useViewportHorizontalClamp(
       const dx = clampHorizontalShift(box, viewportWidth, { left: padLeft, right: padRight })
 
       if (Math.abs(dx) > 0.5) {
+        if (!clampedShift) {
+          savedLeft = node.style.left
+        }
+
         const nextLeft = `${dx}px`
 
         if (node.style.left !== nextLeft) {
           node.style.left = nextLeft
         }
 
+        appliedLeft = node.style.left
         clampedShift = true
       } else if (clampedShift) {
-        node.style.left = ''
-        clampedShift = false
+        restoreLeft()
       }
     }
 
@@ -389,16 +412,14 @@ function useViewportHorizontalClamp(
       mo.disconnect()
       ro?.disconnect()
       win.removeEventListener('resize', update)
-      if (clampedShift) {
-        node.style.left = ''
-      }
+      restoreLeft()
 
       if (clampedWidth) {
         node.style.removeProperty('max-width')
         node.style.removeProperty('min-width')
       }
     }
-  }, [enabled, node, padLeft, padRight])
+  }, [callerLeft, enabled, node, padLeft, padRight])
 }
 
 function DropdownMenuContent({
@@ -412,6 +433,7 @@ function DropdownMenuContent({
   ref,
   sideOffset = 4,
   sticky = 'always',
+  style,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
   portalContainer?: HTMLElement | null
@@ -425,7 +447,7 @@ function DropdownMenuContent({
   const attachRef = useComposedElementRef(ref, setContentNode)
 
   React.useEffect(() => hoverSubmenus.dispose, [hoverSubmenus])
-  useViewportHorizontalClamp(contentNode, collisionPadding, avoidCollisions !== false)
+  useViewportHorizontalClamp(contentNode, collisionPadding, avoidCollisions !== false, style?.left)
 
   return (
     <DropdownMenuPrimitive.Portal container={container}>
@@ -473,6 +495,7 @@ function DropdownMenuContent({
             ref={attachRef}
             sideOffset={sideOffset}
             sticky={sticky}
+            style={style}
             {...props}
           />
         </HoverSubmenusContext.Provider>
@@ -733,7 +756,7 @@ function DropdownMenuSubContent({
   const [subNode, setSubNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setSubNode)
 
-  useViewportHorizontalClamp(subNode, collisionPadding, avoidCollisions !== false)
+  useViewportHorizontalClamp(subNode, collisionPadding, avoidCollisions !== false, style?.left)
 
   return (
     // Portal the submenu out of the parent Content so it escapes that Content's

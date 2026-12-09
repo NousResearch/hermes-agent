@@ -180,8 +180,8 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     jobs a stable release with those lanes runs, except the other policy's publication job."""
     jobs = workflow("stable-release.yml")["jobs"]
     # The canary app cannot upgrade a stable install; install-e2e tests old stable -> this commit.
-    # Termux stays opt-in via --with termux, matching DEFAULT.
-    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade", "termux"}
+    # Termux and Microsoft Store stay opt-in via --with termux / --with windows-store.
+    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade", "termux", "windows-store"}
     canary = lane_set.jobs_to_run(lane_set.CANARY, "canary")
     assert set(canary) <= set(jobs)
     upgrade = {job for job, needs in lane_set.JOB_LANES.items() if "upgrade" in needs}

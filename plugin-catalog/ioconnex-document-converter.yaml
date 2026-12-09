@@ -1,0 +1,19 @@
+name: ioconnex-document-converter
+title: IOConnex Document Converter
+repo: https://github.com/Anon2052/ioconnex-hermes-plugins
+sha: 2fa580f2073d53440a978baf4d69cb620cdb1b74
+subdir: ioconnex-document-converter
+description: "Convert PDFs, images (OCR), spreadsheets, and office documents to clean Markdown or text through IOConnex's hosted MCP server. Agent Plugins v1 package (plugin.json + mcp.json + one workflow skill), configuration only. Disclosure — every tool call goes to IOConnex's hosted server (convert.ioconnex.dev); documents are sent there base64-encoded and processed on that server, so users should not convert documents they are unwilling to transmit to a third-party service; the tool set is served by that server at runtime, not covered by the pinned sha. No account or API key: a free tier covers 50 calls per IP per month, then calls cost $0.008 USDC via x402 (Base, Solana, Arbitrum, Polygon) — the live price is always in the server's 402 challenge, and paying requires an x402-capable wallet Hermes does not provide. The package marks the server untrusted, so Hermes asks before any tool the server does not mark read-only (all five tools are marked read-only) and refuses them in unattended runs."
+maintainer: Anon2052
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Anon2052/ioconnex-hermes-plugins/tree/main/ioconnex-document-converter#readme
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

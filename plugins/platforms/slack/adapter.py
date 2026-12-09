@@ -2836,6 +2836,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return "none"
         return value
 
+    def _slack_allowed_bots(self) -> frozenset:
+        """Exact Slack bot *user* IDs (``extra.allowed_bots`` / ``SLACK_ALLOWED_BOTS``) accepted
+        whatever ``allow_bots`` says. They stay bots (loop guard, labels) and are gated like a
+        human sender (mentions, channels). No wildcard, and never this bot's own user IDs."""
+        own = {self._bot_user_id, *getattr(self, "_team_bot_user_ids", {}).values()}
+        return frozenset(self._extra_or_env_channel_set("allowed_bots", "SLACK_ALLOWED_BOTS") - own - {"*"})
+
     def _slack_api_human_users(self) -> frozenset:
         """User IDs whose Web-API posts count as human (``extra.api_human_users`` /
         ``SLACK_API_HUMAN_USERS``): ``xoxp-`` posts carry ``app_id`` and no ``client_msg_id`` so
@@ -4514,6 +4521,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 team_id=str(event.get("team") or event.get("team_id") or ""))
         if not sender_is_bot:
             return False
+        if msg_user and msg_user in self._slack_allowed_bots():
+            return False
         allow_bots = self._slack_allow_bots()
         if allow_bots == "none":
             return True
@@ -4627,7 +4636,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not sender_is_bot_user:
             sender_is_bot_user = await self._resolve_user_is_bot(
                 user_id, chat_id=channel_id, team_id=team_id)
-        if not sender_is_bot_user:
+        if not sender_is_bot_user or user_id in self._slack_allowed_bots():
             return False
         allow_bots = self._slack_allow_bots()
         return allow_bots == "none" or (allow_bots == "mentions" and not is_mentioned)

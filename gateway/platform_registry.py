@@ -146,6 +146,10 @@ class PlatformEntry:
     # ``<PLATFORM>_ALLOW_BOTS`` (YAML ``allow_bots`` wins): bot senders it admits ("mentions"/"all")
     # bypass the human allowlist, checked before the no-user-id guard. "" = bots get no bypass.
     allow_bots_env: str = ""
+    # ``<PLATFORM>_ALLOWED_BOTS`` (else YAML ``allowed_bots``): exact bot sender user IDs admitted
+    # even when ``allow_bots`` is "none". Narrower than ``allow_bots``: one named bot, not the class.
+    # "" = the platform has no per-bot allowlist.
+    allowed_bots_env: str = ""
     # (dm_policy_env, group_policy_env) of a platform with its own dm/group policy: when enabled and
     # either resolves "open" without ``allow_all_env`` / GATEWAY_ALLOW_ALL_USERS, startup is refused.
     # A "" member = that policy is YAML-only (QQ Bot). None = no own policy, never checked.

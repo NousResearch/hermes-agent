@@ -1554,6 +1554,9 @@ platform_toolsets:
 #       # dashboard/mobile front-end) count as human instead of being dropped
 #       # as app traffic. Narrower than allow_bots: all. Users only — never apps.
 #       api_human_users: ["U0AAAAAAA", "U0BBBBBBB"]
+#       # Exact bot user IDs (U…, not B…/A…) accepted even with allow_bots: none.
+#       # Trusts one peer agent instead of every bot. Env: SLACK_ALLOWED_BOTS.
+#       allowed_bots: ["U0CCCCCCC"]
 #       # Suppress automatic link-preview cards without removing clickable links.
 #       # Omit either key to preserve Slack's default for that preview type.
 #       unfurl_links: false

@@ -781,6 +781,19 @@ class GatewayAuthorizationMixin:
                 mode = str(_extra_or_secret(extra, "allow_bots", allow_bots_var, "none")).lower().strip()
                 if mode in {"mentions", "all"}:
                     return True
+            # ``allowed_bots`` admits exact bot user IDs only, never the class and never a missing ID.
+            allowed_bots_var = authz_field(source.platform.value, "allowed_bots_env", _registry_entry(source.platform)) or ""
+            if allowed_bots_var and source.user_id:
+                extra = {}
+                with contextlib.suppress(Exception):
+                    extra = self._adapter_extra_for_source(source)
+                allowed = _extra_or_secret(extra, "allowed_bots", allowed_bots_var, "", blank_is_unset=False)
+                adapter = None
+                with contextlib.suppress(Exception):
+                    adapter = self._delivery_adapter_for(source)
+                own = {getattr(adapter, "_bot_user_id", None), *(getattr(adapter, "_team_bot_user_ids", None) or {}).values()}
+                if str(source.user_id) in _coerce_allow_set(allowed or "") - {"*"} - own:
+                    return True
         return False
 
     def _legacy_telegram_chat_grant(self, source, group_user_allowlist: str) -> bool:

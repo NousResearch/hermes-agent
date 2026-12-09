@@ -94,7 +94,8 @@ def _runner_read_env(entry: Any) -> frozenset:
     """Env names the RUNNER reads per message/delivery (the entry's declared gates, its home channel):
     a change there applies without rebuilding the adapter, so it is not build material."""
     names = {getattr(entry, attr, "") for attr in (
-        "allowed_users_env", "allow_all_env", "group_allowed_chats_env", "allow_bots_env", "cron_deliver_env_var")}
+        "allowed_users_env", "allow_all_env", "group_allowed_chats_env", "allow_bots_env", "allowed_bots_env",
+        "cron_deliver_env_var")}
     return frozenset(n for n in names if n)
 
 

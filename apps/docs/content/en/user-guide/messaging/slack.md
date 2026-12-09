@@ -477,6 +477,7 @@ platforms:
 | `platforms.slack.extra.suggested_prompts` | `[]` | Up to four `{title, message}` prompts for Agent/Assistant DM entry points; accepts either a list or `{title, prompts}`. |
 | `platforms.slack.extra.assistant_thread_titles` | `true` | When `true`, names Agent/Assistant DM threads from the first user message. |
 | `platforms.slack.extra.allow_bots` | `"none"` | Controls messages from other Slack bots: `"none"` ignores them, `"mentions"` accepts a bot message only when **that message itself** @mentions Hermes, and `"all"` accepts all of them. Use `"mentions"` for the safest bot-to-bot collaboration mode. See [Accepting messages from other bots](#accepting-messages-from-other-bots-allow_bots). |
+| `platforms.slack.extra.allowed_bots` | `[]` | Exact Slack bot **user** IDs accepted regardless of `allow_bots`, for trusting one peer agent without admitting every bot. Env: `SLACK_ALLOWED_BOTS`. See [Admitting specific bots only](#admitting-specific-bots-only-allowed_bots). |
 | `platforms.slack.extra.api_human_users` | `[]` | Slack user IDs whose **Web-API (user-token) posts count as human**. Such posts carry the posting `app_id` and no `client_msg_id`, so by default they are dropped as app traffic; allowlist your own front-end's users here instead of `allow_bots: all`. See [Treating your own app's user-token posts as human](#treating-your-own-apps-user-token-posts-as-human-api_human_users). |
 | `platforms.slack.extra.cron_continuable_surface` | `"thread"` | Delivery surface for [continuable cron jobs](../features/cron.md#flat-in-channel-continuation-slack). `"thread"` opens a dedicated thread per delivery (default); `"in_channel"` delivers flat into the channel timeline. Pair `in_channel` with `reply_in_thread: false` (and `require_mention: false`) so a plain channel reply continues the job. |
 
@@ -734,6 +735,19 @@ How `mentions` mode gates:
 `mentions` is the recommended mode for bot-to-bot collaboration: each agent must explicitly summon the other per turn. Avoid `all` unless every peer bot's own reply policy is loop-safe — two bots that answer everything will answer each other forever. Detection covers labeled bot messages (`bot_id`, `subtype: bot_message`), app-originated events, and unlabeled bot *users* (probed via `users.info`), so peer Hermes agents are filtered consistently across workspaces.
 
 For strict multi-bot deployments, pair with `require_mention: true` and `strict_mention: true` — see the smoke-check profile below.
+
+#### Admitting specific bots only (`allowed_bots`)
+
+`allow_bots` admits bots as a class: under `mentions`, *any* bot in the workspace that @mentions Hermes gets through. To trust one known peer agent and nobody else, list its Slack **user ID** (the `U…` ID of the bot user, not its `B…` bot ID or `A…` app ID) and leave `allow_bots` at `none`:
+
+```yaml
+platforms:
+  slack:
+    extra:
+      allowed_bots: ["U0AAAAAAA"]
+```
+
+Env equivalent: `SLACK_ALLOWED_BOTS` (comma-separated). A listed bot passes both the bot filter and the sender allowlist, so it does not also need to be in `SLACK_ALLOWED_USERS`. It is still treated as a bot: normal mention, channel and DM gating apply to it as they do to a human, and the bot loop guard still counts its turns. Hermes's own user ID is never admitted, even if listed. Unlisted bots follow `allow_bots` as before.
 
 ### Treating your own app's user-token posts as human (`api_human_users`)
 

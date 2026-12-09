@@ -802,6 +802,24 @@ def test_worktree_add_names_the_git_upgrade_it_needs(tmp_path, monkeypatch, vers
     assert needed in "".join(printed) and "filter config" not in "".join(printed)
 
 
+@pytest.mark.platforms("posix")  # the stand-in git is a shebang script
+def test_inherited_git_config_does_not_hide_repository_config_from_discovery(tmp_path, monkeypatch):
+    """``git config`` reads an inherited GIT_CONFIG instead of the repository's config, while the
+    guarded command ignores it: discovery must see what the command will load."""
+    from hermes_cli import worktree_ops
+    repo, marker = _hook_repo(tmp_path)
+    with open(repo / ".git" / "config", "a") as fh:
+        fh.write(f'[hook "hidden"]\n\tevent = post-checkout\n\tcommand = touch \'{marker.as_posix()}\'\n')
+    inert = tmp_path / "inert.config"
+    inert.write_text("")
+    monkeypatch.setenv("GIT_CONFIG", str(inert))
+    assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/inert", "HEAD", "HEAD")
+    assert not marker.exists()
+    subprocess.run(["git", "-C", str(repo), "config", "remote.origin.promisor", "true"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    assert noninteractive_repo_git_env(repo, {**os.environ, "PATH": _git_reporting(tmp_path, "2.44.0")}) is None
+
+
 @pytest.mark.platforms("posix")  # PATH lookup after chdir is the POSIX spawn rule
 def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     """A relative PATH entry resolves against each call's own cwd, so the repository's own ``git``

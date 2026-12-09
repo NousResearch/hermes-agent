@@ -795,6 +795,9 @@ def _workspace_git_version(env: Mapping[str, str]) -> tuple[int, int, int] | Non
 
 def _workspace_base_env(base: Mapping[str, str] | None) -> dict[str, str]:
     env = noninteractive_git_env(base)
+    # ``git config`` reads GIT_CONFIG as its only file, other commands ignore it: discovery would
+    # read a different config than the guarded command runs with.
+    env.pop("GIT_CONFIG", None)
     # POSIX resolves a bare ``git`` from this PATH after chdir to the call's own cwd, so a relative
     # entry could select a repository's own ``git`` and a different binary per call site. Only
     # absolute entries are kept: the version gate then checks the binary every automatic call runs.

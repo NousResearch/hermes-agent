@@ -476,7 +476,7 @@ def inherit_launch_model(path: Path) -> bool:
     from tui_gateway.launch_profile_policy import profile_config_scope
     with CONFIG_MUTATION_LOCK:
         with profile_config_scope(path):
-            cfg = _normalize_root_model_keys(read_user_config_raw() or {})
+            cfg = _normalize_root_model_keys(read_user_config_raw())
         dst_model = cfg.get("model") or {}
         if dst_model.get("provider") and dst_model.get("default"):
             return False

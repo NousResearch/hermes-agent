@@ -38,21 +38,32 @@ Successful receipts now include the source pointer, check timestamp, and
 can only return a non-ok receipt; the existing completion boundary then leaves
 the task non-terminal. There is no `unverified, continue` path.
 
+## Round 2 corrections
+
+- An `Unverified` final PR read is now a pure stop before every database
+  mutation. PR URL binding was moved from `prepare_acceptance()` into the
+  terminal write transaction, after the stop check. The unverified path does
+  not bind `completion_contract`, append a `pr_acceptance` event, change
+  `last_failure_error`, complete the task, or alter any other SQLite record.
+- Source authorization failures have a typed pass-through
+  (`ReadGateAuthError`). The GitHub integration's `_GateAuthError` retains its
+  existing `auth` classification and recovery diagnostics even when the error
+  occurs during the final re-fetch; other read failures remain fail-closed
+  `source_unavailable` results.
+- The integration test compares the complete SQLite dump before and after a
+  stale/unverified completion attempt, in addition to asserting each named
+  invariant. A separate test covers an authorization failure on the final PR
+  re-fetch.
+
 ## Verification
 
 - Targeted test command:
-  `scripts/run_tests.sh tests/hermes_cli/test_read_gate.py tests/hermes_cli/test_kanban_status_provenance.py tests/hermes_cli/test_kanban_pr_acceptance.py`
-- Exact result: **3 files, 23 tests passed, 0 failed (100% complete)**.
-- Ruff on all changed Python files: **All checks passed**.
+  `scripts/run_tests.sh tests/hermes_cli/test_read_gate.py tests/hermes_cli/test_kanban_status_provenance.py tests/hermes_cli/test_kanban_pr_acceptance.py tests/hermes_cli/test_kanban_completion_evidence_gate.py`
+- Exact Round 2 result: **4 files, 34 tests passed, 0 failed (100% complete) in 13.1s (4 workers)**.
+- The pinned Ruff 0.15.22 pre-commit check on all changed Python files:
+  **All checks passed**.
 - `git diff --check`: passed.
-- Full `python scripts/check`: not green because the checkout already has four
-  out-of-scope health/ruff findings not introduced by this change:
-  `agent/chat_completion_helpers.py` (file-size ratchet),
-  `gateway/session_recovery.py` (two BLE001 findings), and
-  `tests/gateway/test_buzz_adapter.py` (file-size ratchet). A focused health run
-  lists the new `GateRecord.verify` catch-all as allowed by its reviewed inline
-  reason: an injected source reader may fail with arbitrary exception types and
-  every such failure must stop the action.
+- The staged-file `scripts/check` pre-commit lane passed its selected check.
 
 ## Phase 2
 

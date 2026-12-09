@@ -48,7 +48,7 @@ class DeviceBackendSocket extends EventTarget {
         this.frame({
           id: frame.id,
           jsonrpc: '2.0',
-          result: { device_bridge: true, device_bridge_profiles: true, server_requests: [] }
+          result: { device_bridge: true, device_bridge_connections: true, device_bridge_profiles: true, server_requests: [] }
         })
       )
     } else if (frame.method === 'ping' || frame.method === 'gateway.ping') {

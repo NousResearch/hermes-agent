@@ -12983,6 +12983,11 @@
             "default": false,
             "title": "Device Bridge Profiles",
             "type": "boolean"
+          },
+          "device_bridge_connections": {
+            "default": false,
+            "title": "Device Bridge Connections",
+            "type": "boolean"
           }
         },
         "required": [

@@ -72,7 +72,11 @@ async function dialWith(target: Pick<HermesConnection, 'connectionId' | 'launche
 
   const probe = socket.requests().find(r => r.params.server_requests)!
 
-  socket.frame({ id: probe.id, jsonrpc: '2.0', result: { device_bridge: true, device_bridge_profiles: true, server_requests: [] } })
+  socket.frame({
+    id: probe.id,
+    jsonrpc: '2.0',
+    result: { device_bridge: true, device_bridge_connections: true, device_bridge_profiles: true, server_requests: [] }
+  })
   void dial
 
   return socket

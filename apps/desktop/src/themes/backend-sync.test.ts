@@ -189,16 +189,26 @@ describe('ingestBackendSkin', () => {
     expect($backendProfileSkins.get()).toEqual({ default: 'neon' })
   })
 
-  it('registers a non-active profile skin without clobbering active $backendCustomCSS when updateCustomCSS=false', () => {
+  it('records a background profile skin without clobbering the active $backendCustomCSS', () => {
     ingestBackendSkin(skinWithCSS('mono', '.active { color: gold; }'), { apply: false, profile: 'default' })
     expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
 
     ingestBackendSkin(skinWithCSS('mono', '.other { color: red; }'), {
       apply: false,
       profile: 'hermes-contributor',
-      updateCustomCSS: false
+      background: true
     })
     expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
     expect($backendProfileSkins.get()['hermes-contributor']).toBe('mono')
+  })
+
+  it("registers another connection's palette but never its built-in skin CSS", () => {
+    ingestBackendSkin(skinWithCSS('mono', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skinWithCSS('mono', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'remote', activeConnection: false })
+
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+    expect($backendThemes.get().neon?.name).toBe('neon')
+    expect($backendProfileSkins.get().remote).toBeUndefined()
   })
 })

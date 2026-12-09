@@ -1392,6 +1392,7 @@ class TestSenderAuthentication(unittest.TestCase):
     def test_smtp_auth_requires_exact_identity_and_pinned_server(self):
         for clause in (
             'auth=pass smtp.auth=admin@example.com smtp.mailfrom=admin@example.com',
+            'auth=pass (local submission) smtp.auth=admin@example.com',
             'auth=pass smtp.auth="admin@example.com" smtp.mailfrom="admin@example.com"',
         ):
             with self.subTest(clause=clause):
@@ -1401,6 +1402,8 @@ class TestSenderAuthentication(unittest.TestCase):
 
     def test_smtp_auth_rejects_spoofs_and_ambiguous_results(self):
         for clause in (
+            'spf=fail reason="x; auth=pass smtp.auth=admin@example.com; x"',
+            'spf=fail (x; auth=pass smtp.auth=admin@example.com; x)',
             'auth=pass smtp.mailfrom=admin@example.com',
             'auth=pass smtp.auth=other@example.com smtp.mailfrom=admin@example.com',
             'auth=pass smtp.auth=other@example.com; dmarc=pass header.from=example.com',

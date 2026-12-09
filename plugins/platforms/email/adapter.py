@@ -408,7 +408,7 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
         return False, _MISSING_AUTHSERV_REASON
     if clauses[0].strip().lower() != authserv_id:
         return False, _UNTRUSTED_AUTHSERV_REASON
-    auth_clauses = [clause.strip() for clause in trusted.split(';')[1:] if re.match(r"\s*auth\s*=", clause, re.IGNORECASE)]
+    auth_clauses = [clause.strip() for clause in clauses[1:] if re.match(r"\s*auth\s*=", clause, re.IGNORECASE)]
     if auth_clauses:
         if len(auth_clauses) != 1:
             return False, "SMTP AUTH requires one result"

@@ -32,7 +32,7 @@ async function refreshForGeneration(profile: string, request: CronJobsRequest): 
 
     return { jobs, refreshError: null, stale: false }
   } catch (refreshError) {
-    if (!failCronJobsRequest(request)) {
+    if (!failCronJobsRequest(request, refreshError)) {
       return { jobs: null, refreshError: null, stale: true }
     }
 

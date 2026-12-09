@@ -3,7 +3,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { $cronJobs, getCronJobsSnapshotScope, invalidateCronJobsRequests } from '@/store/cron'
+import {
+  $cronJobs,
+  $cronJobsFailedError,
+  $cronJobsFailedScope,
+  $cronJobsSnapshotScope,
+  invalidateCronJobsRequests
+} from '@/store/cron'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
@@ -66,9 +72,15 @@ export function useRailRoutineSource(): RoutineSource {
 function useWindowRoutineSource(): RoutineSource {
   const { t } = useI18n()
   const jobs = useStore($cronJobs)
+  const snapshotScope = useStore($cronJobsSnapshotScope)
+  const failedScope = useStore($cronJobsFailedScope)
+  const failedError = useStore($cronJobsFailedError)
   const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
+  const requestScope = cronRequestScope(listProfile)
+  const hasSnapshot = snapshotScope === requestScope
+  const storeFailed = failedScope === requestScope
   // A snapshot taken for another scope (or wiped by a switch) is no answer for this one.
-  const [answered, setAnswered] = useState(() => getCronJobsSnapshotScope() === cronRequestScope(listProfile))
+  const [answered, setAnswered] = useState(() => hasSnapshot)
   const [error, setError] = useState<unknown>(null)
 
   const refresh = useCallback(async () => {
@@ -111,9 +123,9 @@ function useWindowRoutineSource(): RoutineSource {
   return {
     connectionId: null,
     createScope: profile => ({ profile }),
-    error,
+    error: hasSnapshot && !storeFailed ? null : (error ?? (storeFailed ? (failedError ?? new Error(t.cron.failedLoad)) : null)),
     jobs,
-    loading: !answered && jobs.length === 0,
+    loading: !answered && !hasSnapshot && !storeFailed && jobs.length === 0,
     mutate,
     refresh,
     scopeFor: job => ({ profile: job.profile ?? null })

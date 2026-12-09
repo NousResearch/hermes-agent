@@ -19,6 +19,7 @@ import {
   settleMetrics,
   storedMetricsRecords
 } from '@/store/desktop-metrics-test-locks'
+import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
@@ -320,6 +321,41 @@ describe('the Routines page', () => {
 
     expect(await screen.findByText(en.cron.emptyTitleNew)).toBeTruthy()
     expect(screen.getByText(copy.emptyDescription)).toBeTruthy()
+  })
+
+  it('surfaces a 401 on /api/cron/jobs with Reconnect instead of the empty state, then reloads', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: {"detail":"Unauthorized"}'))
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      renderPage()
+
+      expect(await screen.findByText(en.boot.failure.remoteTitle)).toBeTruthy()
+      expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+      api.getCronJobs.mockResolvedValueOnce([brief])
+      fireEvent.click(screen.getByRole('button', { name: en.prompts.reconnect }))
+
+      await waitFor(() => expect(reconnect).toHaveBeenCalledOnce())
+      expect(await screen.findByText('Daily brief')).toBeTruthy()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('surfaces a non-auth cron load failure with Retry instead of the empty state', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('backend unavailable'))
+    renderPage()
+
+    expect(await screen.findByText(en.cron.failedLoad)).toBeTruthy()
+    expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+    api.getCronJobs.mockResolvedValueOnce([brief])
+    fireEvent.click(screen.getByRole('button', { name: en.common.retry }))
+    expect(await screen.findByText('Daily brief')).toBeTruthy()
   })
 
   it('offers Run now and Pause on a routine that is on, Run routine and Resume on a paused one', async () => {

@@ -76,6 +76,7 @@ DENIALS = {
     "team-timeout": {TEAM: github.FetchError("TimeoutError")},
     "team-not-json": {TEAM: github.FetchError("body is not JSON")},
     "user-404": {USER: (404, None)},
+    "user-201": {USER: (201, {"login": "octocat", "id": 583231})},
     "user-500": {USER: (500, None)},
     "user-timeout": {USER: github.FetchError("TimeoutError")},
     "user-renamed": {USER: (200, {"login": "octocat", "id": 1})},

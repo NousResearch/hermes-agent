@@ -293,10 +293,11 @@ def test_an_artifact_for_an_unplanned_variant_refuses(tmp_path):
 
 
 def test_an_archive_over_12_gib_is_refused_before_reading(tmp_path):
+    """A valid archive padded (sparsely) past 12 GiB: only the size check can refuse it."""
     root = tmp_path / "in"
     path = root / "preview-image-slim" / "slim.oci.tar"
-    path.parent.mkdir(parents=True)
-    with open(path, "wb") as handle:
+    build(path)
+    with open(path, "r+b") as handle:
         handle.truncate(12 * 1024**3 + 1)
 
     with pytest.raises(oci.ArchiveRefused):

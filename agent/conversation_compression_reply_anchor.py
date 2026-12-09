@@ -36,7 +36,7 @@ def _latest_reply_region(
     original_messages: list, compressed: list, span_end: int, *, reused_ids: frozenset,
 ) -> tuple[int, int]:
     """Bounds ``[start, end)`` in ``compressed`` where surviving rows of the latest reply may sit."""
-    from agent.conversation_compression import _is_real_user_message
+    from agent.conversation_compression import _is_real_user_message, _message_text
 
     followers = original_messages[span_end + 1:]
     summary_floor = 0
@@ -57,6 +57,12 @@ def _latest_reply_region(
         and region_end > summary_floor
         and isinstance(compressed[region_end - 1], dict)
         and compressed[region_end - 1].get("role") == "user"
+        # A user row from before the reply (its own prompt) is a boundary, not a trailing row.
+        and not any(
+            isinstance(o, dict) and o.get("role") == "user"
+            and _same_visible_content(compressed[region_end - 1], o, _message_text(o).strip())
+            for o in original_messages[:span_end]
+        )
     ):
         region_end -= 1
     while (

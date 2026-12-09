@@ -429,3 +429,23 @@ def test_responses_api_tool_call_id_variant_pairs_in_reply_slice():
         "summary", "Checking current task", "ok", "Done.", "Next question",
     ]
     _assert_no_same_role_adjacency(compressed)
+
+
+def test_no_follower_reply_restored_after_current_prompt_not_older_twin():
+    """Idle compaction (no followers): the trailing prompt that preceded the reply is a boundary, so
+    an older identical 'Done.' does not count as the reply and the round lands after 'Current'."""
+    lead = {
+        "role": "assistant", "content": "Checking",
+        "tool_calls": [{"id": "c", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+    }
+    original = [
+        {"role": "user", "content": "Old"}, {"role": "assistant", "content": "Done."},
+        {"role": "user", "content": "omitted " + "x" * 2000}, {"role": "assistant", "content": "omitted"},
+        {"role": "user", "content": "Current"}, lead,
+        {"role": "tool", "content": "ok", "tool_call_id": "c"}, {"role": "assistant", "content": "Done."},
+    ]
+    compressed = [{"role": "user", "content": "Old"}, {"role": "assistant", "content": "Done."},
+                  {"role": "user", "content": "Current"}]
+
+    assert _ensure_compressed_keeps_last_assistant_reply(original, compressed) is not None
+    assert [m["content"] for m in compressed] == ["Old", "Done.", "Current", "Checking", "ok", "Done."]

@@ -57,3 +57,18 @@ def test_triage_asks_for_no_reasoning_unless_the_user_set_some(monkeypatch):
     triage_batch(ITEMS, now=NOW)
     assert calls[0].get("reasoning_config") == {"enabled": False}  # thinking is billed as output
     assert calls[1].get("reasoning_config") is None  # the user's setting decides
+
+
+def test_fields_only_hermes_reads_stay_out_of_the_items_sent(monkeypatch):
+    calls = _answering(monkeypatch, json.dumps({"ignore": [0, 1]}))
+    triage_batch([_item("a", **{"from": "Dana <dana@acme.example>", "subject": "Q", "snippet": "s", "thread": "t9",
+                                "labels": "INBOX,UNREAD,CATEGORY_UPDATES", "dmarc_pass": "acme.example"}),
+                  QueuedChange(account="slack", app="slack", item_id="b", kind="dm",
+                               summary={"from": "dana", "user_id": "U123", "channel": "D1", "text": "hi"},
+                               received_at=NOW.isoformat(), source=ChangeSource.pull, state=ChangeState.drained)],
+                 now=NOW)
+    sent = json.loads(calls[0]["messages"][1]["content"].rsplit("```json\n", 1)[1].split("\n```", 1)[0])
+    mail, dm = ({k: v for k, v in row.items() if k not in ("id", "account", "app", "kind", "arrived")} for row in sent)
+    assert mail == {"from": "Dana <dana@acme.example>", "subject": "Q", "snippet": "s", "labels": "CATEGORY_UPDATES",
+                    "dmarc_pass": "acme.example"}
+    assert dm == {"from": "dana", "channel": "D1", "text": "hi"}

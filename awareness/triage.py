@@ -16,7 +16,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Callable, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 from awareness import queue
 from awareness.consent import account_labels
@@ -101,10 +101,24 @@ def _timing(item: QueuedChange, now: datetime) -> dict[str, str]:
     return timing
 
 
+# Summary fields only Hermes's code reads (threading, the sender's id: the model gets the verified
+# ``from_person_who_matters`` mark instead), and Gmail labels every inbox mail carries.
+_CODE_ONLY = frozenset({"thread", "user_id"})
+_PLAIN_LABELS = frozenset({"INBOX", "UNREAD"})
+
+
+def _fields(summary: Mapping[str, str]) -> dict[str, str]:
+    fields = {key: str(value)[:200] for key, value in summary.items() if key not in _CODE_ONLY}
+    if "labels" in fields:
+        kept = ",".join(label for label in fields.pop("labels").split(",") if label.strip() not in _PLAIN_LABELS)
+        fields.update({"labels": kept} if kept else {})
+    return fields
+
+
 def _payload(items: Sequence[QueuedChange], now: datetime, matters: Callable[[QueuedChange], bool]) -> str:
     labels = account_labels()
     rows = [{"id": index, "account": labels.get(item.account, item.account), "app": item.app, "kind": item.kind,
-             **{key: str(value)[:200] for key, value in item.summary.items()}, **_timing(item, now),
+             **_fields(item.summary), **_timing(item, now),
              **({"from_person_who_matters": True} if matters(item) else {})}
             for index, item in enumerate(items)]
     return json.dumps(rows, ensure_ascii=False)

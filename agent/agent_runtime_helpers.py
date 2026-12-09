@@ -12,9 +12,11 @@ import logging
 import re
 import threading
 import time
+import hermes_time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from hermes_cli.timeouts import get_provider_request_timeout
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
@@ -27,12 +29,16 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
-    credential_pool_matches_provider,
 )
+from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
-from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
+from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
+from agent.provider_error_resets import (
+    metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
+)
+from agent.retry_utils import reset_delay_from_message
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 from session_rules.turns import _msg_has_payload, repair_message_sequence
 logger = logging.getLogger(__name__)
@@ -459,8 +465,6 @@ _STATUS_TO_FAILOVER_REASON = {
     402: FailoverReason.billing, 429: FailoverReason.rate_limit, 401: FailoverReason.auth,
     403: FailoverReason.auth,
 }
-_USAGE_LIMIT_REASON_TOKENS = ("usage_limit_reached", "gousagelimit")
-_USAGE_LIMIT_MESSAGE_TOKENS = ("usage limit reached", "usage limit has been reached")
 
 
 def _failed_credential_identity(agent, pool) -> tuple[Optional[str], Optional[str]]:
@@ -524,7 +528,7 @@ def _recover_auth_failure(agent, pool, **kwargs):
     return recover_auth_failure(agent, pool, **kwargs)
 
 
-def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap):
+def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model):
     # Already-exhausted credential: rotate immediately. Avoids the "cancel-between-429s" trap where
     # the local has_retried_429 resets per prompt and retries forever.
     current_entry = None
@@ -543,14 +547,7 @@ def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, c
             current_last_status,
         )
         return (True, False) if rotate_and_swap(429, "rate limit, pre-exhausted") else (False, True)
-    usage_limit_reached = False
-    if error_context:
-        context_reason = str(error_context.get("reason") or "").lower()
-        context_message = str(error_context.get("message") or "").lower()
-        usage_limit_reached = any(t in context_reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(
-            t in context_message for t in _USAGE_LIMIT_MESSAGE_TOKENS
-        )
-    if not has_retried_429 and not usage_limit_reached:
+    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model):
         return False, True
     return (True, False) if rotate_and_swap(429, "rate limit") else (False, True)
 
@@ -577,8 +574,8 @@ def recover_with_credential_pool(
     # #33163). The pool should only act when the agent is still on the same provider that seeded the pool.
     current_provider = (getattr(agent, "provider", "") or "").strip().lower()
     pool_provider = (getattr(pool, "provider", "") or "").strip().lower()
-    if pool_provider and not credential_pool_matches_provider(
-        pool, current_provider, base_url=getattr(agent, "base_url", None)
+    if pool_provider and not pool_matches_runtime(
+        pool, current_provider, getattr(agent, "requested_provider", None), getattr(agent, "base_url", None)
     ):
         # Same fail-closed boundary predicate as runtime binding.
         _ra().logger.warning(
@@ -592,16 +589,16 @@ def recover_with_credential_pool(
     if effective_reason is None:
         effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
 
-    def _rotate_and_swap(default_status: int, label: str) -> bool:
+    def _rotate_and_swap(default_status: int, label: str, *, bench: bool = False) -> bool:
         """Rotate away from the failed credential; True when a new entry was swapped in."""
         rotate_status = status_code if status_code is not None else default_status
         kwargs = {
             "status_code": rotate_status,
             "error_context": error_context,
             "api_key_hint": api_key_hint,
+            **({"credential_id": credential_id} if credential_id else {}),
+            **({"bench": True} if bench else {}),
         }
-        if credential_id:
-            kwargs["credential_id"] = credential_id
         # Pass classified semantics, not just the status: a billing 403 and an edge-throttle 403
         # need opposite cooldowns.
         if effective_reason is not None:
@@ -664,7 +661,7 @@ def recover_with_credential_pool(
         return (True, False) if _rotate_and_swap(402, "billing") else (False, has_retried_429)
     if effective_reason == FailoverReason.rate_limit:
         return _recover_rate_limit(
-            pool, has_retried_429=has_retried_429, error_context=error_context,
+            pool, has_retried_429=has_retried_429, error_context=error_context, model=getattr(agent, "model", None),
             api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap,
         )
     if effective_reason == FailoverReason.model_entitlement:
@@ -704,8 +701,8 @@ def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
     agent._anthropic_api_key = rt["anthropic_api_key"]
     agent._anthropic_base_url = rt["anthropic_base_url"]
     agent._anthropic_client = build_anthropic_client(
-        rt["anthropic_api_key"], rt["anthropic_base_url"],
-        timeout=get_provider_request_timeout(agent.provider, agent.model),
+        rt["anthropic_api_key"], rt["anthropic_base_url"], requested_provider=agent.requested_provider,
+        timeout=get_provider_request_timeout(agent.provider, agent.model), provider=agent.provider,
     )
     agent._is_anthropic_oauth = rt["is_anthropic_oauth"]
     agent.client = None
@@ -748,20 +745,20 @@ def try_recover_primary_transport(
     ):
         return False
     try:
-        # Never hard-close the shared client here: stale streaming workers may still be unwinding on
-        # the old pool; _retire_shared_openai_client defers FD release to GC.
         # Retire the existing client to release stale connections. #70773: never hard-close the shared
-        # client here — this runs on the conversation-loop thread while workers from stale-killed streaming
-        # attempts may still be unwinding their SSL BIOs on the old pool. ``_retire_shared_openai_client``
-        # shuts the sockets down (FD-safe from any thread) and defers the FD release to GC, which cannot
-        # complete until every borrowing thread has unwound.
+        # client here: workers from stale-killed streaming attempts may still be unwinding their SSL BIOs
+        # on the old pool. ``_retire_shared_openai_client`` shuts the sockets down (FD-safe from any thread)
+        # and defers the FD release to GC, which cannot complete until every borrowing thread has unwound.
         if getattr(agent, "client", None) is not None:
             with contextlib.suppress(Exception):
                 agent._retire_shared_openai_client(agent.client, reason="primary_recovery")
         rt, prior_base_url = agent._primary_runtime, agent.base_url
+        live_entry = live_pool_entry(agent, rt)  # before the snapshot's (maybe rotated-out) key lands
         _apply_primary_runtime_fields(agent, rt)
         reset_route_verdicts_if_moved(agent, prior_base_url)  # a pool rotation may have moved off rt's URL
         _rebuild_primary_client(agent, rt, reason="primary_recovery")
+        if live_entry is not None:
+            agent._swap_credential(live_entry)
         wait_time = min(3 + retry_count, 8)
         agent._vprint(
             f"{agent.log_prefix}🔁 Transient {error_type} on {agent.provider} — "
@@ -910,33 +907,6 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
         )
 
 
-def _revert_credential_rotation(agent) -> None:
-    """Move a live session back onto the credential a quota bench rotated it off, once the bench
-    lifts. New sessions already do this through ``select()``; without it a long-lived (gateway)
-    session keeps billing the fallback for its whole life (#114501). Credential-only: the
-    model/base_url/compressor restore stays gated on ``_fallback_activated``."""
-    revert_id = getattr(agent, "_credential_pool_revert_id", None)
-    if not revert_id:
-        return
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is None or getattr(agent, "_credential_pool_entry_id", None) == revert_id:
-        agent._credential_pool_revert_id = None
-        return
-    try:
-        entry = pool.reclaim(revert_id, model=getattr(agent, "model", None))
-    except Exception as exc:
-        logger.warning("Credential revert check failed: %s", exc)
-        return
-    if entry is None:
-        return  # still cooling down; check again next turn
-    if agent._swap_credential(entry) is not False:
-        logger.info(
-            "Credential %s (%s) available again — reverted pool rotation",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-        )
-    agent._credential_pool_revert_id = None
-
-
 def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool) -> bool:
     """True when a Codex quota window that the primary pool still has benched has reopened.
 
@@ -980,6 +950,7 @@ def restore_primary_runtime(agent) -> bool:
         # Reset the index even without activation: a failed _try_activate_fallback() can strand
         # _fallback_index past the chain end and silently block future fallbacks (#20465).
         agent._fallback_index = 0
+        from agent.agent_runtime_credentials import _revert_credential_rotation
         _revert_credential_rotation(agent)
         return False
     rt = agent._primary_runtime
@@ -997,7 +968,7 @@ def restore_primary_runtime(agent) -> bool:
     primary_runtime_base_url = str((rt or {}).get("base_url") or "")
 
     def _matches_primary(candidate) -> bool:
-        return credential_pool_matches_provider(candidate, primary_provider, base_url=primary_runtime_base_url)
+        return snapshot_pool_matches(candidate, rt)
 
     def _load_primary_pool():
         """The primary's pool (entry-scoped for a custom entry); None when absent or provider-mismatched."""
@@ -1006,7 +977,7 @@ def restore_primary_runtime(agent) -> bool:
         return loaded if loaded is not None and _matches_primary(loaded) else None
     if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool):
         agent._rate_limited_until = 0
-    if getattr(agent, "_rate_limited_until", 0) > time.monotonic():
+    if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
         return False  # primary still in rate-limit cooldown, stay on fallback
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
@@ -1748,7 +1719,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         agent._anthropic_base_url = base_url or getattr(agent, "_anthropic_base_url", None)
         agent._anthropic_client = build_anthropic_client(
             effective_key, agent._anthropic_base_url,
-            timeout=get_provider_request_timeout(agent.provider, agent.model),
+            timeout=get_provider_request_timeout(agent.provider, agent.model), provider=new_provider,
         )
         agent._is_anthropic_oauth = anthropic_route_is_oauth(agent._anthropic_base_url, effective_key, provider=new_provider)
         agent.client = None
@@ -1791,7 +1762,8 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     # Empty base_url while the provider changes means upstream resolution failed; falling back to
     # the old provider's URL pairs the wrong host and persists via _primary_runtime. Fail loud.
-    # Same-provider re-select (credential refresh) may keep the URL.
+    # Same-provider re-select (credential refresh) may keep the URL. A moved route never keeps its old key.
+    agent.api_key = api_key or (NO_KEY_PLACEHOLDER if old_norm != new_norm or (base_url or agent.base_url or "").rstrip("/") != (agent.base_url or "").rstrip("/") else agent.api_key)
     if base_url:
         agent.base_url = base_url
     elif old_norm != new_norm:
@@ -1805,8 +1777,6 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
-    if api_key:
-        agent.api_key = api_key
     # Reload the credential pool on provider change: a pool with a mismatched provider makes
     # recover_with_credential_pool short-circuit. Reload failure is non-fatal.
     if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:
@@ -1829,21 +1799,15 @@ def _resolve_switch_context_length(agent, snapshot):
     """Resolve the destination context length (LM Studio preload first); returns ``(custom_providers, effective_len)``."""
     custom_providers = None
     try:
-        from hermes_cli.config import (
-            get_compatible_custom_providers, get_custom_provider_context_length, load_config
-        )
-        from agent.agent_init import config_context_length_for_runtime
+        from hermes_cli.config import get_compatible_custom_providers, load_config
+        from agent.context_pin import configured_context_length_for_runtime
         switch_cfg = load_config()
         custom_providers = get_compatible_custom_providers(switch_cfg)
         # The durable ``model.context_length`` pin is re-read from live config (never carried over
         # blindly, never simply dropped): the destination IS the configured default route -> keep the
         # ceiling; it is some other route -> the scoping inside returns None. Same precedence as
         # construction, where the pin outranks custom_providers metadata (#116467).
-        intent = config_context_length_for_runtime(agent, switch_cfg)
-        if intent is None:
-            intent = get_custom_provider_context_length(
-                model=agent.model, base_url=agent.base_url, custom_providers=custom_providers
-            )
+        intent = configured_context_length_for_runtime(agent, switch_cfg)
     except Exception:
         intent = None
     from agent.agent_init import set_config_context_length
@@ -1905,7 +1869,7 @@ def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
     agent._fallback_activated = False
     agent._provider_fallback_active = False
-    agent._provider_fallback_route = None
+    agent._provider_fallback_route = agent._explicit_route_api_key = None
     agent._fallback_index = 0
     agent._credential_pool_revert_id = None
     # On a deliberate provider swap, prune fallback entries targeting the OLD or NEW primary;
@@ -2000,10 +1964,8 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
-    logger.info(
-        "Model switched in-place: %s (%s) -> %s (%s)",
-        old_model, old_provider, new_model, new_provider,
-    )
+    agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
+    logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)
     _persist_switch_billing_route(agent)
 
 
@@ -2033,8 +1995,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     no display logic. Used by the concurrent path; the sequential path keeps its own inline
     invocation for display."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_terminal_post_tool_call,
-        resolve_invoke_tool_executor, tool_hook_ids
+        InlineToolContext, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call,
+        resolve_invoke_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
@@ -2044,8 +2006,7 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         from hermes_cli.middleware import apply_tool_request_middleware
         if not skip_tool_request_middleware:
             _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
-            function_args = _tool_request_mw.payload
-            _tool_middleware_trace = _tool_request_mw.trace
+            function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
@@ -2058,20 +2019,21 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         emit_terminal_post_tool_call(
             agent, function_name=function_name, function_args=function_args, result=result,
             effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",
-            error_type="plugin_block", error_message=block_message,
-            middleware_trace=_tool_middleware_trace,
+            error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
         )
         return result
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:
-        inline_ctx = InlineToolContext(
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages
-        )
+        inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
 
         def _execute(next_args: dict) -> Any:
-            result = inline_executor(agent, next_args, inline_ctx)
             call_args = next_args if isinstance(next_args, dict) else function_args
+            if not pre_tool_block_checked:
+                emit_on_tool_start(agent, function_name=function_name, function_args=call_args,
+                                   effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+                                   middleware_trace=_tool_middleware_trace)
+            result = inline_executor(agent, next_args, inline_ctx)
             duration_ms = int((time.monotonic() - tool_start_time) * 1000)
             emit_terminal_post_tool_call(
                 agent, function_name=function_name, function_args=call_args,
@@ -2096,8 +2058,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             )
             if skip_tool_execution_middleware:
                 dispatch_kwargs["skip_tool_execution_middleware"] = True
-            import model_tools
-            return model_tools.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
+            from tools import calls as call_path
+            return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
     if skip_tool_execution_middleware:
         return _execute(function_args)
     from hermes_cli.middleware import run_tool_execution_middleware
@@ -2110,9 +2072,10 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
 
 def repair_tool_call(agent, tool_name: str) -> str | None:
     """Repair a mismatched tool name (case, separators, CamelCase, ``_tool`` suffixes twice so
-    ``TodoTool_tool`` reduces fully, then fuzzy match) before aborting. Returns the repaired
-    name if in valid_tool_names, else None."""
-    from difflib import get_close_matches
+    ``TodoTool_tool`` reduces fully) before aborting. Returns the repaired name if in
+    valid_tool_names, else None. Only spellings of the SAME name are repaired; a merely
+    similar name is never run on the model's behalf (it can be a different, even opposite,
+    operation) -- ``_invalid_tool_name_error_content`` offers it as a "Did you mean" hint."""
     if not tool_name:
         return None
     # VolcEngine api/plan leaks XML attribute fragments into tool_use.name (`terminal"
@@ -2120,7 +2083,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     # "write file" must reach ``_norm`` -> ``write_file``.
     # `terminal" parameter="command" string="true` `execute_code" parameter="code" string="true`
     # `session_search" parameter="session_id" string="true` We trim at the first unambiguous XML/quote
-    # character so the rest of the repair pipeline (lowercase / snake_case / fuzzy match) can resolve the
+    # character so the rest of the repair pipeline (lowercase / snake_case / suffix strip) can resolve the
     # cleaned name to a real tool. Crucially we DO NOT split on whitespace: legitimate inputs like "write
     # file" must keep flowing through ``_norm`` -> ``write_file`` (covered by test_space_to_underscore in
     # tests/agent/test_repair_tool_call_name.py). See #33007.
@@ -2154,8 +2117,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     for c in cands:
         if c and c in agent.valid_tool_names:
             return c
-    matches = get_close_matches(lowered, agent.valid_tool_names, n=1, cutoff=0.7)
-    return matches[0] if matches else None
+    return None
 
 
 # Escalate repeated heals once per session window, then stay quiet: repeated heals of the same poisoned
@@ -3100,54 +3062,6 @@ def _iter_pool_sockets(client: Any):
                     yield sock
 
 
-def _set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> None:
-    if "reset_at" in context:
-        return
-    seconds = parse_retry_after_seconds(retry_after)
-    if seconds is not None:
-        context["reset_at"] = time.time() + seconds
-
-
-# OpenAI-style relative windows: "6m0s", "1.5s", "20ms", "1h2m3s" (also a bare number of seconds).
-_DURATION_COMPONENT_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
-_DURATION_UNIT_SECONDS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
-# Lowest-priority reset sources, after Retry-After and x-ratelimit-reset: OpenAI's per-bucket
-# durations and Anthropic's per-bucket ISO-8601 timestamps. Plain OpenAI/Anthropic 429s often
-# carry only these, and without them the retry status never names the reset window.
-_VENDOR_RESET_HEADERS = (
-    "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens",
-    "anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset",
-)
-
-
-def _duration_string_seconds(text: str) -> Optional[float]:
-    raw = text.strip().lower()
-    if not raw:
-        return None
-    try:
-        return float(raw)
-    except ValueError:
-        pass
-    parts = _DURATION_COMPONENT_RE.findall(raw)
-    if not parts or "".join(n + u for n, u in parts) != raw:
-        return None
-    return sum(float(n) * _DURATION_UNIT_SECONDS[u] for n, u in parts)
-
-
-def _set_reset_from_vendor_headers(context: dict[str, Any], headers: Any) -> None:
-    for name in _VENDOR_RESET_HEADERS:
-        value = headers.get(name)
-        if not isinstance(value, str) or not value.strip():
-            continue
-        seconds = _duration_string_seconds(value)
-        if seconds is None:
-            absolute = _parse_absolute_timestamp(value)
-            seconds = None if absolute is None else absolute - time.time()
-        if seconds is not None and seconds > 0:
-            context["reset_at"] = time.time() + seconds
-            return
-
-
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
     context: dict[str, Any] = {}
@@ -3163,21 +3077,28 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
             message = payload.get("error")
         if isinstance(message, str) and message.strip():
             context["message"] = message.strip()
-        reset = next((payload.get(k) for k in ("resets_at", "reset_at") if payload.get(k) not in {None, ""}), None)
+        reset = next((payload.get(k) for k in ("resets_at", "reset_at") if payload.get(k) not in (None, "")), None)
         if reset is not None:
             context["reset_at"] = reset
         elif isinstance(payload.get("resets_in_seconds"), (int, float)):
             # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
             context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
-        _set_reset_from_retry_after(context, payload.get("retry_after"))
+        elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
+            # OpenRouter echoes its limiter's headers inside the body (``metadata.headers``, epoch ms).
+            context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
+    for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
+        set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
-        _set_reset_from_retry_after(context, headers)
         ratelimit_reset = headers.get("x-ratelimit-reset")
         if ratelimit_reset and "reset_at" not in context:
             context["reset_at"] = ratelimit_reset
+        record_plan_window(context, headers)
         if "reset_at" not in context:
-            _set_reset_from_vendor_headers(context, headers)
+            set_reset_from_vendor_headers(context, headers)
+        # Unconditional: the unified status says whether the account windows are even
+        # blocking, which matters to the pool whatever window another header named.
+        set_reset_from_unified_headers(context, headers)
     if "message" not in context and str(error).strip():
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):

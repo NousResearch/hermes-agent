@@ -1,5 +1,6 @@
 """Session /model OAuth credentials follow the owning auth store, not a switch-time snapshot."""
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -230,3 +231,42 @@ def test_secondary_profile_scoped_codex_host_follows_its_auth_store(tmp_path, mo
             assert (model, runtime["base_url"], runtime["api_key"]) == ("selected-model", secondary_host, account)
     finally:
         reset_secret_scope(token)
+
+
+def test_anthropic_oauth_session_override_follows_the_pool_across_refresh_and_backup(tmp_path, monkeypatch):
+    """A refresh revokes the switch-time OAuth token (#158799); a turn on the pool's Console-key
+    backup must not pin the chat to that paid key once the subscription row recovers."""
+    runner = _runner(monkeypatch, tmp_path)
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.yaml").write_text("model:\n  provider: openrouter\n  default: default-model\n", encoding="utf-8")
+    endpoint = PROVIDER_REGISTRY["anthropic"].inference_base_url
+    console = "sk-ant-api03-fixture-console"
+
+    def write_pool(token, *, benched=False):
+        oauth = {"id": "oauth", "label": "subscription", "auth_type": "oauth", "priority": 0,
+                 "source": "manual:hermes_pkce", "access_token": token, "base_url": endpoint,
+                 "refresh_token": "sk-ant-ort01-fixture-refresh", "expires_at_ms": int((time.time() + 6 * 3600) * 1000)}
+        if benched:
+            oauth.update(last_status="exhausted", last_status_at=time.time(), last_error_code=429)
+        backup = {"id": "console", "label": "console", "auth_type": "api_key", "priority": 1,
+                  "source": "manual", "access_token": console, "base_url": endpoint}
+        (tmp_path / "auth.json").write_text(json.dumps(
+            {"version": 1, "providers": {}, "credential_pool": {"anthropic": [oauth, backup]}}), encoding="utf-8")
+
+    runner._session_model_overrides["session"] = {
+        "model": "claude-fixture", "provider": "anthropic", "api_key": "sk-ant-oat01-fixture-A", "base_url": endpoint,
+        "api_mode": "anthropic_messages", "owns_credentials": False, "request_overrides": {}, "capabilities": {}}
+    signatures = set()
+    for token, benched, expected, entry in (
+        ("sk-ant-oat01-fixture-A", False, "sk-ant-oat01-fixture-A", "oauth"),
+        ("sk-ant-oat01-fixture-B", False, "sk-ant-oat01-fixture-B", "oauth"),
+        ("sk-ant-oat01-fixture-B", True, console, "console"),
+        ("sk-ant-oat01-fixture-C", False, "sk-ant-oat01-fixture-C", "oauth"),
+    ):
+        write_pool(token, benched=benched)
+        model, runtime = runner._resolve_session_agent_runtime(session_key="session")
+        assert (model, runtime["provider"], runtime["api_key"]) == ("claude-fixture", "anthropic", expected)
+        assert runtime["credential_pool"].entry_id_for_api_key(expected) == entry
+        signatures.add(runner._agent_config_signature(model, runtime, [], ""))
+    assert len(signatures) == 4, "each new credential must rebuild the cached agent"

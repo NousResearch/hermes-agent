@@ -536,6 +536,10 @@ jobs:
             transitions-win32, windows-packaged, macos-packaged-arm64,
             bootstrap-version]
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # actions: read lists the run's jobs when a waiver is recorded (scripts/releases/waiver.py).
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -543,11 +547,16 @@ jobs:
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: false
-      - run: python -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
+      # A stable claim's gate also reads the waivers recorded on the claim for this run
+      # (`release.py waive`, scripts/releases/waiver.py): a waived red test job reads as passed.
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
           POLICY: ${{ needs.admit.outputs.policy }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
 
   publish-docker:
     name: Publish tested Docker image
@@ -664,6 +673,93 @@ jobs:
             --candidate-manifest-sha256 "$CANDIDATE_MANIFEST_SHA256" --candidate-commit "$RELEASE_COMMIT" \
             "${args[@]}"
 
+  publish-linux-updater:
+    name: Publish diagnostic Linux AppImage updater feeds
+    # Diagnostic only: strictly one-way downstream of publish-canary and both single-arch
+    # diagnostic Linux candidate calls. Never listed in acceptance, publish-canary,
+    # publish-bundles, publication, complete, or track-canary-red.
+    needs: [admit, candidates-linux-x64, candidates-linux-arm64, publish-canary]
+    if: >-
+      always() && !cancelled()
+      && needs.admit.result == 'success'
+      && needs.admit.outputs.policy == 'canary'
+      && needs.publish-canary.result == 'success'
+    continue-on-error: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+      RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+      LINUX_X64_STAGED: ${{ needs.candidates-linux-x64.outputs.linux-x64-staged }}
+      LINUX_X64_SMOKE_PASSED: ${{ needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
+      LINUX_ARM64_STAGED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
+      LINUX_ARM64_SMOKE_PASSED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
+      PUBLISH_CANARY_RESULT: ${{ needs.publish-canary.result }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Publish Linux canary updater feeds when both arches passed
+        # Feed parsing/rewriting uses hermes_yaml (ruamel); bootstrap Python has none.
+        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux publish
+
+  stage-linux-evidence:
+    name: Record diagnostic Linux AppImage smoke evidence
+    # Diagnostic only: strictly one-way downstream of both single-arch diagnostic Linux
+    # candidate calls for opt-in stable claims (--with linux). Persists an immutable
+    # archive-scoped receipt (releases/tag/<claim>/linux-evidence.json) so a separate
+    # stable-release-publication.yml run can promote releases/linux/stable/ feeds only
+    # after scripts/releases/sequencer.py publishes the release. Never touches live feeds
+    # and never listed in acceptance, publish-bundles, publication, complete, or track-canary-red.
+    needs: [admit, candidates-linux-x64, candidates-linux-arm64]
+    if: >-
+      always() && !cancelled()
+      && needs.admit.result == 'success'
+      && needs.admit.outputs.policy == 'stable'
+      && needs.candidates-linux-x64.outputs.linux-x64-staged == 'true'
+      && needs.candidates-linux-x64.outputs.linux-x64-smoke-passed == 'true'
+      && needs.candidates-linux-arm64.outputs.linux-arm64-staged == 'true'
+      && needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed == 'true'
+    continue-on-error: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+      RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+      LINUX_X64_STAGED: ${{ needs.candidates-linux-x64.outputs.linux-x64-staged }}
+      LINUX_X64_SMOKE_PASSED: ${{ needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
+      LINUX_ARM64_STAGED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
+      LINUX_ARM64_SMOKE_PASSED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Record Linux stable smoke evidence receipt
+        # Feed validation uses hermes_yaml (ruamel); bootstrap Python has none.
+        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux record-evidence
+
   publish-commit:
     name: Render the commit build's page
     # Commit policy only (lanes.POLICY_JOBS). A commit build publishes to no channel, feed,
@@ -718,7 +814,7 @@ jobs:
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: false
-      - run: python -m scripts.releases.stable gate acceptance publish-docker publish-bundles publish-canary publish-commit
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate acceptance publish-docker publish-bundles publish-canary publish-commit
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
@@ -781,11 +877,15 @@ jobs:
         env:
           DOCKER_TAG: ${{ needs.admit.outputs.claim-tag }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-      - run: python -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker
+      # Reads the same waivers as acceptance: a waived Full CI pipeline red is required here too.
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
           POLICY: ${{ needs.admit.outputs.policy }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
       - name: Validate the accepted candidate archive
         if: fromJSON(needs.admit.outputs.lanes).bundles
         run: python -m scripts.releases.stable complete
@@ -860,6 +960,66 @@ jobs:
           MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
           # Repository variable; 'true' commits the draft held for Publish now.
           MS_STORE_HOLD: ${{ vars.MS_STORE_HOLD }}
+
+  purge-cdn:
+    name: Purge CDN77 for the files this release updated
+    # Stable and canary only (a commit build writes only its own never-served archive). Strictly
+    # downstream of every job that writes the public R2 objects: publish-bundles and
+    # publish-canary and the ordered publication pass in complete (which also waits for
+    # publication, publish-docker and the packaged smokes), plus the Linux feed and evidence
+    # jobs. always() so a red run still purges what it did overwrite. A stable run purges when
+    # a bundle publication ran (even red: it may have overwritten objects) or when complete went
+    # green: its sequencer pass also finishes older releases and repairs Linux feeds on runs
+    # that publish no bundles (Docker-only). A canary publishes only through publish-canary.
+    # Otherwise nothing was published and nothing is purged.
+    needs: [admit, publish-bundles, publish-canary, publish-linux-updater, stage-linux-evidence,
+            complete]
+    if: >-
+      always() && !cancelled()
+      && needs.admit.result == 'success'
+      && (needs.admit.outputs.policy == 'canary'
+          && contains(fromJSON('["success", "failure"]'), needs.publish-canary.result)
+          || needs.admit.outputs.policy == 'stable'
+          && (contains(fromJSON('["success", "failure"]'), needs.publish-bundles.result)
+              || needs.complete.result == 'success'))
+    # A purge failure must not redden the release: the sequencer reads this run's conclusion
+    # to decide whether to rerun it, and the published bytes are already correct in R2.
+    continue-on-error: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read  # the run's creation time
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CDN77_API_TOKEN: ${{ secrets.CDN77_API_TOKEN }}
+      CDN77_CDN_ID: ${{ vars.CDN77_CDN_ID }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Purge the CDN77 cache of every R2 object this run wrote
+        # Step-level, so a failed purge leaves the JOB green: job-level continue-on-error only
+        # spares the run's conclusion, while the job still lists as `failure`, which the
+        # waived-release check (waiver.waived_green: a red job outside every test caller keeps
+        # the run red) and the canary red tracker both read. The job-level flag below still
+        # covers a setup-step failure.
+        continue-on-error: true
+        # created_at is the run's, not the attempt's: a rerun of failed jobs still purges what an
+        # earlier attempt published before it failed.
+        run: |
+          since="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+          python -m scripts.releases.cdn77 purge --since "$since"
 
   track-canary-red:
     name: Update the install-e2e-red tracker

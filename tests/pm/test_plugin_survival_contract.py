@@ -534,6 +534,60 @@ def test_update_sync_disables_later_plugin_of_unresolvable_union(admission_env):
 
 
 @pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
+def test_identical_buildable_clone_in_two_homes_builds_and_stays_enabled_in_both(admission_env):
+    """A cloned profile holds a byte-identical copy of the default home's buildable plugin (only
+    its install record differs). Both homes enabling it declared one package name twice, so
+    every real ``uv lock`` failed and the update had to disable a copy (#142712). The copies
+    are one package: the sync builds, both homes keep the plugin, and the environment is current."""
+    from pm.environments import selected_venv
+    from pm.install import sync_venv, venv_is_current
+
+    tmp_path, home = admission_env
+    core = tmp_path / "core"
+    backend = (
+        "import zipfile\nfrom pathlib import Path\n\n"
+        "def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):\n"
+        "    name = 'hermes_custodian_plugin-1-py3-none-any.whl'\n"
+        "    dist = 'hermes_custodian_plugin-1.dist-info'\n"
+        "    entries = {\n"
+        "        'custodian_plugin.py': 'VALUE = 1\\n',\n"
+        "        dist + '/METADATA': 'Metadata-Version: 2.1\\nName: hermes-custodian-plugin\\nVersion: 1\\n',\n"
+        "        dist + '/WHEEL': 'Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n',\n"
+        "    }\n"
+        "    entries[dist + '/RECORD'] = ''.join(path + ',,\\n' for path in entries)\n"
+        "    with zipfile.ZipFile(Path(wheel_directory) / name, 'w') as archive:\n"
+        "        for path, body in entries.items():\n"
+        "            info = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))\n"
+        "            info.external_attr = 0o644 << 16\n"
+        "            archive.writestr(info, body)\n"
+        "    return name\n\n"
+        "def build_editable(wheel_directory, config_settings=None, metadata_directory=None):\n"
+        "    return build_wheel(wheel_directory, config_settings, metadata_directory)\n"
+    )
+    for tree, installed_at in ((home / "plugins" / "custodian", "2026-11-01"),
+                               (home / "profiles" / "bones" / "plugins" / "custodian", "2026-11-20")):
+        tree.mkdir(parents=True)
+        (tree / "plugin.yaml").write_text("name: custodian\n", encoding="utf-8")
+        (tree / "pyproject.toml").write_text(
+            '[project]\nname="hermes-custodian-plugin"\nversion="1"\nrequires-python=">=3.11"\n'
+            '[build-system]\nrequires=[]\nbuild-backend="local_backend"\nbackend-path=["."]\n',
+            encoding="utf-8")
+        (tree / "local_backend.py").write_text(backend, encoding="utf-8")
+        (tree / ".hermes-catalog.json").write_text(f'{{"installed_at": "{installed_at}"}}', encoding="utf-8")
+    _write_enabled(home, ["custodian"])
+    _write_enabled(home / "profiles" / "bones", ["custodian"])
+
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+
+    for config in (home / "config.yaml", home / "profiles" / "bones" / "config.yaml"):
+        cfg = yaml.safe_load(config.read_text(encoding="utf-8-sig"))
+        assert cfg["plugins"] == {"enabled": ["custodian"]}, cfg
+    members = list((selected_venv(core).parent / "workspace" / "plugin-sources").iterdir())
+    assert len(members) == 1, members
+    assert venv_is_current(project_root=core) is True
+
+
+@pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
 def test_update_sync_survives_unreadable_secondary_profile(admission_env):
     """A secondary profile's broken config.yaml cannot fail an update: its plugins sit out
     (reported), the rest build, and the next boot sees a current venv."""
@@ -730,9 +784,116 @@ def test_update_sync_retries_a_fetch_failure_once_before_disabling(admission_env
     assert venv_is_current(project_root=tmp_path / "core") is True
 
 
+@pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
+def test_update_disables_a_shared_metadata_only_plugin_in_every_profile(admission_env):
+    """Profiles carrying the same metadata-only plugin share one workspace member. When it no
+    longer resolves, the update disables it in BOTH profiles (each copy is tried, and fails,
+    on its own), keeps the shared plugin that still builds, and the next update is a no-op."""
+    import tomllib
+
+    from pm.environments import runtime_facts_path
+    from pm.install import sync_venv, venv_is_current
+    from pm.lock import Facts
+
+    tmp_path, home = admission_env
+    core = tmp_path / "core"
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _fixtures._wheel(wheels, "member_dep")
+    manifest = core / "pyproject.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8")
+                        + f'[tool.uv]\nno-index = true\nfind-links = [{json.dumps(wheels.as_posix())}]\n',
+                        encoding="utf-8")
+    subprocess.run([shutil.which("uv"), "lock"], cwd=core, check=True, capture_output=True, timeout=120)
+    profile = home / "profiles" / "work"
+    for root in (home, profile):
+        ok, broken = root / "plugins" / "shared-ok", root / "plugins" / "shared-broken"
+        ok.mkdir(parents=True)
+        broken.mkdir(parents=True)
+        (ok / "plugin.yaml").write_text("name: shared-ok\npip_dependencies: ['member-dep==1.0']\n", encoding="utf-8")
+        (broken / "plugin.yaml").write_text("name: shared-broken\n", encoding="utf-8")
+        (broken / "pyproject.toml").write_text(
+            '[project]\nname="shared-broken"\nversion="1"\nrequires-python=">=3.11"\n'
+            'dependencies=["member-dep==9.9"]\n', encoding="utf-8")
+        _write_enabled(root, ["shared-ok", "shared-broken"])
+
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+
+    for root in (home, profile):
+        plugins = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))["plugins"]
+        assert plugins["enabled"] == ["shared-ok"], root
+        assert plugins["disabled"] == ["shared-broken"], root
+        assert "shared-broken" in plugins["disabled_by_update"], root
+    workspace = Path(Facts(runtime_facts_path(core), strict=True).get("venv")["resolved_lock"]).parent
+    members = tomllib.loads((workspace / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["workspace"]["members"]
+    assert [Path(member).name.rsplit("-", 1)[0] for member in members] == ["shared-ok"]
+    assert venv_is_current(project_root=core) is True
+
+    configs = [(root / "config.yaml").read_bytes() for root in (home, profile)]
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+    assert [(root / "config.yaml").read_bytes() for root in (home, profile)] == configs
+    assert venv_is_current(project_root=core) is True
+
+
+@pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
+def test_shared_plugin_one_profile_re_enables_is_retried_in_the_other(admission_env, capsys):
+    """An update disabled a shared metadata-only plugin in two profiles. Once its dependency is
+    published and the user re-enables it in one profile, the next update retries (and re-enables)
+    the other profile's copy too: the member stamp counts the shared member once, so that copy's
+    fingerprint equals the failed attempt's, yet the member it builds as now builds."""
+    from pm.install import sync_venv, venv_is_current
+
+    tmp_path, home = admission_env
+    core = tmp_path / "core"
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _fixtures._wheel(wheels, "member_dep")
+    manifest = core / "pyproject.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8")
+                        + f'[tool.uv]\nno-index = true\nfind-links = [{json.dumps(wheels.as_posix())}]\n',
+                        encoding="utf-8")
+    subprocess.run([shutil.which("uv"), "lock"], cwd=core, check=True, capture_output=True, timeout=120)
+    profile = home / "profiles" / "work"
+    for root in (home, profile):
+        ok, broken = root / "plugins" / "shared-ok", root / "plugins" / "shared-broken"
+        ok.mkdir(parents=True)
+        broken.mkdir(parents=True)
+        (ok / "plugin.yaml").write_text("name: shared-ok\npip_dependencies: ['member-dep==1.0']\n", encoding="utf-8")
+        (broken / "plugin.yaml").write_text("name: shared-broken\n", encoding="utf-8")
+        (broken / "pyproject.toml").write_text(
+            '[project]\nname="shared-broken"\nversion="1"\nrequires-python=">=3.11"\n'
+            'dependencies=["other-dep==9.9"]\n', encoding="utf-8")
+        _write_enabled(root, ["shared-ok", "shared-broken"])
+
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+    for root in (home, profile):
+        plugins = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))["plugins"]
+        assert plugins["disabled"] == ["shared-broken"], root
+        assert "tried" in plugins["disabled_by_update"]["shared-broken"], root
+
+    _fixtures._wheel(wheels, "other_dep", "9.9")
+    config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    config["plugins"]["enabled"] = ["shared-ok", "shared-broken"]
+    config["plugins"]["disabled"] = []
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    capsys.readouterr()
+
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+
+    for root in (home, profile):
+        plugins = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))["plugins"]
+        assert plugins["enabled"] == ["shared-ok", "shared-broken"], (root, plugins)
+        assert not plugins.get("disabled"), (root, plugins)
+    # The update's own edit to the other profile undoes its record (the hand-edited home's stale
+    # record is ignored: it no longer names a disabled plugin).
+    assert "disabled_by_update" not in yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))["plugins"]
+    assert "still disabled" not in capsys.readouterr().err
+    assert venv_is_current(project_root=core) is True
+
+
 def test_active_context_home_exported_to_wrapper_subprocess(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "ambient"))
     active = tmp_path / "custom-root/profiles/worker"

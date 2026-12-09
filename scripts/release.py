@@ -3,7 +3,7 @@
 
 Stable releases use the ``release``, ``publish``, and ``abandon`` subcommands.
 Canary, commit, and dynamic-channel operations retain their top-level flags.
-See ``website/docs/developer-guide/stable-releases.md`` for the operator flow.
+See ``apps/docs/content/en/developer-guide/stable-releases.md`` for the operator flow.
 """
 
 import argparse
@@ -806,15 +806,24 @@ def main():
         "abandon", help="Clear the outstanding attempt, keeping its attempt ref and writing an abandon marker")
     abandon_cmd.add_argument("--version", required=True)
     abandon_cmd.add_argument("--remote", type=str)
+    waive_cmd = subcommands.add_parser(
+        "waive", help="Publish past a flaky test: record a waiver for failed test jobs of the finished "
+                      "outstanding attempt, then rerun its failed jobs")
+    waive_cmd.add_argument("--version", required=True)
+    waive_cmd.add_argument("--job", action="append", required=True, metavar="NAME",
+                           help="Exact name of a failed test job in the run's latest attempt (repeatable). "
+                                "Builds, signing, staging, Docker and publication jobs are never waivable.")
+    waive_cmd.add_argument("--reason", required=True, help="Why the red is a flake; published in the notes")
+    waive_cmd.add_argument("--remote", type=str)
     from scripts.releases.channel_build import add_arguments, validate_arguments, cmd_channel
 
     add_arguments(parser)
     args = parser.parse_args()
 
-    from scripts.releases.entrypoint import cmd_abandon, cmd_changelog, cmd_publish, cmd_release
+    from scripts.releases.entrypoint import cmd_abandon, cmd_changelog, cmd_publish, cmd_release, cmd_waive
 
     stable_commands = {"release": cmd_release, "publish": cmd_publish, "abandon": cmd_abandon,
-                       "changelog": cmd_changelog}
+                       "changelog": cmd_changelog, "waive": cmd_waive}
     if args.command:
         if not args.require_green:
             parser.error("stable releases always require green; --no-require-green is for --canary")
@@ -849,7 +858,7 @@ def main():
         if selected:
             handler(args)
             return
-    parser.error("select release, publish, abandon, changelog, --canary, --build-commit, or a channel operation")
+    parser.error("select release, publish, abandon, waive, changelog, --canary, --build-commit, or a channel operation")
 
 
 if __name__ == "__main__":

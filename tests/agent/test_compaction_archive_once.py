@@ -87,7 +87,7 @@ def test_planning_and_the_prepared_pass_write_nothing_and_the_splice_archives_ea
 def test_the_committed_summary_names_every_archive_the_generated_text_omits_and_the_sweep_keeps_them(home):
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_messages, seed_session
-    from tools.tool_result_storage import cleanup_spillover_cache
+    from tools.results import cleanup_spillover_cache
 
     msgs = _transcript()
     c = _compressor()
@@ -131,7 +131,7 @@ def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home
     (before the fix each compaction re-listed every earlier path and the summary grew without bound). With no
     session store the old summary is the list's only copy, so its paths carry forward instead of vanishing."""
     from session_rules.turns import _DB_PERSISTED_MARKER
-    from tools.tool_result_storage import ARCHIVE_LIST_HEADING, pruned_archive_refs
+    from tools.results import ARCHIVE_LIST_HEADING, pruned_archive_refs
     msgs = _transcript()
     previous: set[str] = set()
     for rnd in range(3):
@@ -153,7 +153,7 @@ def test_an_unstored_handoff_in_the_protected_head_keeps_its_archives_listed():
     """Assembly drops a standalone handoff from the protected head; its archive paths must then move into
     the new list rather than be counted as "kept" by a row the committed transcript no longer has."""
     from agent.context_compressor import _HandoffScan
-    from tools.tool_result_storage import ARCHIVE_LIST_HEADING, pruned_archive_refs
+    from tools.results import ARCHIVE_LIST_HEADING, pruned_archive_refs
     c = _compressor()
     old = {"role": "user", COMPRESSED_SUMMARY_METADATA_KEY: True, "content": c._with_summary_prefix("old")
            + f"\n\n{ARCHIVE_LIST_HEADING}\n- ~/.hermes/cache/pruned/old.txt"}
@@ -165,7 +165,7 @@ def test_an_unstored_handoff_in_the_protected_head_keeps_its_archives_listed():
 
 
 def test_stripping_removes_only_generated_list_blocks_not_a_quoted_heading():
-    from tools.tool_result_storage import ARCHIVE_LIST_HEADING, strip_archive_list
+    from tools.results import ARCHIVE_LIST_HEADING, strip_archive_list
     block = f"\n\n{ARCHIVE_LIST_HEADING}\n- ~/.hermes/cache/pruned/a.txt\n- ~/.hermes/cache/pruned/b.json"
     quoted = f'## User said\n"why does {ARCHIVE_LIST_HEADING} keep growing?"\n## Recovery\nread_file the paths'
     assert strip_archive_list(quoted + block + block) == quoted

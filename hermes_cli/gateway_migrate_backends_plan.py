@@ -53,6 +53,9 @@ _UNSUPPORTED = {
     "systemd-system": "The backend is a systemd SYSTEM unit: this command changes no system unit, and "
                       "hermes cannot run as root on a per-user install. Run the steps below as yourself; only "
                       "the one `sudo systemctl` line needs root.",
+    "launchd-system": "The backend is a system-wide launchd LaunchDaemon: this command changes no system "
+                      "daemon, and hermes cannot run as root on a per-user install. Run the steps below as "
+                      "yourself; only the one `sudo launchctl` line needs root.",
     "windows": "Automatic migration is not available on Windows. Run the steps below in PowerShell or Command "
                "Prompt, one line at a time; `hermes gateway install` asks how to start the gateway.",
     "unknown": "Its supervisor could not be identified, so it cannot be stopped safely. Stop it yourself, "
@@ -450,6 +453,33 @@ def _profile_flag(argv: list[str]) -> bool:
     return any(a in ("-p", "--profile") or a.startswith("--profile=") for a in argv or [])
 
 
+_SYSTEM_LAUNCHD_DIRS = ("/Library/LaunchDaemons/", "/System/Library/LaunchDaemons/")
+
+
+def is_system_launchd(scope: Optional[str], unit_path: Optional[str]) -> bool:
+    """Whether a launchd target is a system-domain LaunchDaemon rather than a per-user LaunchAgent."""
+    if (unit_path or "").strip().startswith(_SYSTEM_LAUNCHD_DIRS):
+        return True
+    return not (scope or "").strip().startswith(("gui/", "user/"))
+
+
+def _is_system_launchd(item: BackendItem) -> bool:
+    """Whether a launchd backend is a system-domain LaunchDaemon rather than a per-user LaunchAgent."""
+    return is_system_launchd(getattr(item, "scope", None), getattr(item, "unit_path", None))
+
+
+def _launchd_manual_stop(item: Optional[BackendItem]) -> Optional[str]:
+    """The stop+disable shell line for a launchd backend (with ``sudo`` for a system LaunchDaemon)."""
+    if not item or item.supervisor != "launchd" or not item.unit:
+        return None
+    is_system = _is_system_launchd(item)
+    domain = (getattr(item, "scope", None) or "system") if is_system else item.scope
+    prefix = ["sudo"] if is_system else []
+    target = f"{domain}/{item.unit}"
+    return (f"{shlex.join([*prefix, 'launchctl', 'bootout', target])}; "
+            f"{shlex.join([*prefix, 'launchctl', 'disable', target])}")
+
+
 def _supervisor_kind(item: BackendItem, host) -> str:
     """``systemd`` / ``launchd`` / ``manual`` when this command drives it, else an _UNSUPPORTED key."""
     if host.os_family() == "win32":
@@ -458,9 +488,13 @@ def _supervisor_kind(item: BackendItem, host) -> str:
         # A system unit is never driven, root or not: `sudo hermes` refuses a per-user checkout, and
         # the gateway would have to become a system service of the unit's User= (not this caller's).
         return "systemd" if item.scope == "user" else "systemd-system"
+    if item.supervisor == "launchd":
+        # A system LaunchDaemon (/Library/LaunchDaemons, domain `system`) needs root to bootout/disable;
+        # hermes cannot run as root on a per-user install, and the gateway is a per-user LaunchAgent.
+        return "launchd-system" if _is_system_launchd(item) else "launchd"
     if item.supervisor in ("manual", "detached"):
         return "manual"
-    return item.supervisor if item.supervisor in ("launchd", *_UNSUPPORTED) else "unknown"
+    return item.supervisor if item.supervisor in _UNSUPPORTED else "unknown"
 
 
 # What `hermes gateway status` prints for each case, quoted from its output (systemd and launchd here,
@@ -561,8 +595,7 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item: Optiona
                         f"systemctl is-active {item.unit}  # must print inactive (or failed) before the next line",
                         *gateway_tail(hermes)]
     stop = {"systemd": f"systemctl --user disable --now {item.unit}" if item and item.unit else None,
-            "launchd": (f"launchctl bootout {item.scope}/{item.unit}; launchctl disable {item.scope}/{item.unit}"
-                        if item and item.unit else None)}
+            "launchd": _launchd_manual_stop(item)}
     steps.append(stop.get(item.supervisor if item else "", None)
                  or "# stop the old backend through its supervisor and keep it from starting at boot")
     if no_service:
@@ -578,7 +611,9 @@ def _unsupported_entry(item: Optional[BackendItem], kind: str, host) -> tuple:
     why = _UNSUPPORTED[kind] if address or item is None else _UNSUPPORTED[kind] + " " + _UNSUPPORTED["unknown-address"]
     env = _manual_launcher_env(item, kind, host)  # names only leave this function
     keys: list[str] = []
-    if kind == "windows" or (item is not None and item.supervisor == "systemd" and item.unit and item.scope):
+    if kind in ("windows", "launchd-system") or (
+        item is not None and item.supervisor == "systemd" and item.unit and item.scope
+    ):
         keys = list(_keys_to_copy({k: v for k, v in env.items() if k.startswith(_AUTH_PREFIX) and v}, host.dotenv()))
     url = resolve_public_url(host.effective_config(), backend_url_env(host, env))
     if kind == "windows":
@@ -589,12 +624,16 @@ def _unsupported_entry(item: Optional[BackendItem], kind: str, host) -> tuple:
 
 def _manual_launcher_env(item: Optional[BackendItem], kind: str, host) -> dict:
     """The environment a by-hand backend was launched with (in memory only): a systemd unit's own,
-    else its process's; empty when neither can be read."""
+    else its process's (falling back to a launchd plist's EnvironmentVariables); empty when neither can be read."""
     if item is None:
         return {}
     if kind != "windows" and item.supervisor == "systemd" and item.unit and item.scope:
         return host.unit_launcher_env(item.unit, item.scope) or {}
-    return (host.process_env(item.pid) if item.pid else None) or {}
+    env = (host.process_env(item.pid) if item.pid else None) or {}
+    if not env and item.supervisor == "launchd" and (plist_path := getattr(item, "unit_path", None)):
+        from hermes_cli.gateway_migrate_backends_host import plist_environment
+        env = plist_environment(plist_path)
+    return env
 
 
 def _manual_public_url(plan: BackendPlan, host) -> None:
@@ -719,20 +758,20 @@ def launcher_template_blocker(host, launcher: Optional[dict], env_line_names: fr
     launcher sets (*env_line_names*) has a value not read here, so a template reading one is refused too, and
     one with a -u/-C/-S option (*env_line_opaque*) leaves no outside variable knowable, so every such
     template is refused."""
-    from hermes_cli.env_loader import _parse_dotenv_file, _resolve_dotenv_assignments
+    from hermes_cli.dotenv_parser import outside_env_reads, parse_dotenv_file, resolve_dotenv_assignments
     try:
-        assignments = _parse_dotenv_file(host.home / ".env")
+        assignments = parse_dotenv_file(host.home / ".env")
     except OSError:
         return None
     managed = host.managed_env()
-    outside = _outside_reads(assignments)
-    reads = {name: outside[name] for name, _value in assignments
-             if name in _SIGN_IN_KEYS and name not in managed and outside[name]}
+    outside = outside_env_reads(assignments)
+    reads = {name: outside[name] for name, value in assignments
+             if value is not None and name in _SIGN_IN_KEYS and name not in managed and outside.get(name)}
     if not reads:
         return None
     gateway_env, why = host.gateway_environment()
-    old = _resolve_dotenv_assignments(assignments, launcher, override=True) if launcher is not None else {}
-    new = _resolve_dotenv_assignments(assignments, gateway_env, override=True)
+    old = resolve_dotenv_assignments(assignments, launcher, override=True) if launcher is not None else {}
+    new = resolve_dotenv_assignments(assignments, gateway_env, override=True)
     keys = sorted(k for k in reads if launcher is None or why is not None or env_line_opaque
                   or reads[k] & env_line_names or old.get(k) != new.get(k))
     if not keys:
@@ -752,22 +791,6 @@ def launcher_template_blocker(host, launcher: Optional[dict], env_line_names: fr
             f"{reason}: after the move it would resolve differently, and the Webapp's sign-in would not take the "
             f"old credential. Put the literal value in {env_file} (chmod 600), or set {', '.join(variables)} where "
             f"the gateway runs (its service's environment), then re-run. Nothing changed.")
-
-
-def _outside_reads(assignments: list) -> dict[str, set[str]]:
-    """For each name the ``.env`` *assignments* set, the variables from outside the file its final value reads,
-    followed the way the loader resolves them (``env_loader._resolve_dotenv_assignments`` with override): a
-    line sees the lines before it, which win over the environment, so ``${VAR}`` or ``${VAR:-default}`` of a
-    name set earlier reads only what that line read; any other name comes from the environment."""
-    from dotenv.variables import Variable, parse_variables
-    outside: dict[str, set[str]] = {}
-    for name, value in assignments:
-        reads: set[str] = set()
-        for atom in parse_variables(value or ""):
-            if isinstance(atom, Variable):
-                reads |= outside.get(atom.name, {atom.name})
-        outside[name] = reads
-    return outside
 
 
 def resolve_public_url(cfg: dict, env: Optional[dict]) -> tuple[Optional[str], Optional[str]]:
@@ -1020,15 +1043,22 @@ def _forceable(plan: BackendPlan, blocker: str, consent: str, force_interrupt: b
 
 
 def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> None:
-    """A gateway of this home running outside its service: one the dashboard's chat started (it ends itself
-    when idle) or one started by hand, which may run messaging bots. With consent the move stops it right after
-    the old backend, so the gateway service can take over; a legacy ``hermes.service`` is replaced instead."""
+    """A gateway of this home running outside its service. One started to end itself when idle (an old backend's
+    relay, a chat window's own) with no work running is stopped with the old backend: that interrupts nobody.
+    One with work running or unreadable, and one started by hand, which may run messaging bots, is stopped only
+    with consent, right after the old backend. A legacy ``hermes.service`` is replaced instead."""
     stray = host.stray_gateway(pid)
     if any(u.get("main_pid") == pid or u["unit"] == stray.get("unit") for u in plan.legacy_units):
         return  # the legacy unit's own gateway: replaced, not stopped by hand
+    if idle_gateway(stray):
+        who = "started by the old backend for its chats" if relay_gateway_of(plan.rec, stray) else "started by a chat window"
+        plan.takes_over.append(f"Stops the gateway outside its service (pid {pid}, {who}; nothing is running on it): "
+                               f"stopped with the old backend; the gateway service takes over.")
+        plan.stray_gateway = stray
+        return
     what = ("started by a chat window; it ends by itself when idle" if stray["idle_exit"]
             else "started by hand or by another program")
-    chats = {None: "; its chats cannot be read", 0: ""}.get(stray["chats"], f"; {stray['chats']} chat(s) running on it")
+    chats = {None: "; its chats cannot be read", 0: ""}.get(stray["chats"], f"; {running_on(stray)} running on it")
     stop = f"{hermes_command(plan.home, powershell=plan.powershell)} gateway stop"
     _forceable(plan, f"A gateway for this home runs outside its service (pid {pid}, {what}{chats}). The move stops "
                      f"it and runs the gateway as a service in its place; re-run with --force-interrupt to allow that "
@@ -1037,6 +1067,28 @@ def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> 
                f"takes over its chats and messaging bots.", force_interrupt)
     if force_interrupt:
         plan.stray_gateway = stray
+
+
+def idle_gateway(stray: dict) -> bool:
+    """May the move stop this gateway outside its service without consent? It was started to end itself when
+    idle and it says, live, that it is running nothing: no chat, cron job or background work. Unreadable work
+    (``chats`` None) is not idle."""
+    return bool(stray.get("idle_exit")) and stray.get("chats") == 0
+
+
+def running_on(stray: dict) -> str:
+    """``N chat(s)``, or ``N task(s) (cron, ...)`` when some of what the gateway runs is not a chat."""
+    kinds = stray.get("kinds") or []
+    return f"{stray['chats']} task(s) ({', '.join(kinds)})" if kinds else f"{stray['chats']} chat(s)"
+
+
+def relay_gateway_of(rec: Optional[dict], stray: dict) -> bool:
+    """For the plan's wording only: did the old backend *rec* start *stray* for its own chats? Its parent is the
+    old backend's live process and it started after it. Not so after that backend restarted (it reattaches to
+    the same gateway) nor on macOS, where the gateway is never the backend's child."""
+    pid, born, started = (rec or {}).get("pid"), (rec or {}).get("start_time"), stray.get("start_time")
+    return bool(pid and stray.get("idle_exit") and stray.get("parent") == pid
+                and (born is None or started is None or started >= born))
 
 
 _LEGACY_ENV_DROPIN = "hermes-legacy-environment.conf"
@@ -1088,7 +1140,8 @@ def _restart_hint(plan: BackendPlan) -> str:
         user = " --user" if rec.get("scope") == "user" else ""
         return f"{'sudo ' if not user else ''}systemctl{user} restart {rec['unit']}"
     if rec.get("supervisor") == "launchd" and rec.get("unit") and rec.get("scope"):
-        return f"launchctl kickstart -k {rec['scope']}/{rec['unit']}"
+        prefix = ["sudo"] if is_system_launchd(rec.get("scope"), rec.get("unit_path")) else []
+        return shlex.join([*prefix, "launchctl", "kickstart", "-k", f"{rec['scope']}/{rec['unit']}"])
     return "stop it and start it again the way it was started"
 
 
@@ -1161,6 +1214,11 @@ def _own_cgroup_inside(plan: BackendPlan) -> bool:
     return _inside(_pid_cgroup(), plan.rec.get("control_group"))
 
 
+#: Why an agent the Hermes Cloud Portal runs is never moved (``hosting.hosted_by_nous_cloud``).
+HERMES_CLOUD_REFUSAL = ("This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to "
+                        "the gateway here.")
+
+
 def build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) -> BackendPlan:
     plan = _build_plan(host, address=address, keep_webapp=keep_webapp, force_interrupt=force_interrupt)
     if plan.no_service:  # built last, from the selected target, once every check has run
@@ -1206,6 +1264,13 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         # here or by hand.
         plan.blockers.append(f"{elsewhere} Nothing changed.")
         plan.unsupported, plan.candidates = [], []
+        return plan
+    from hermes_cli.hosting import hosted_by_nous_cloud
+    if (plan.unsupported or plan.candidates) and hosted_by_nous_cloud():
+        # Listed as not moved here, with the reason and no step to follow by hand: every entry point
+        # (--apply in any form, the dry run, the dashboard's routes, the update's dry run) refuses on it.
+        found = [entry[0] for entry in plan.unsupported] + plan.candidates
+        plan.unsupported, plan.candidates = [(item, HERMES_CLOUD_REFUSAL, []) for item in found], []
         return plan
     if (plan.unsupported or plan.candidates) and (problem := _owner_problem(host)):
         plan.blockers.append(problem)
@@ -1271,9 +1336,9 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
         return lines + ["  ✓ No old backend (hermes dashboard / serve) serves this home: nothing to migrate."]
     for item, text, steps in plan.unsupported:
         where = f"{item.supervisor} {item.unit or ''}".strip() if item else "gateway service"
-        lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}",
-                  "    Steps, in this order (one command per line):"]
-        lines += [f"      {s}" for s in steps]
+        lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}"]
+        if steps:
+            lines += ["    Steps, in this order (one command per line):", *[f"      {s}" for s in steps]]
     if plan.rec:
         lines += _plan_body(plan)
     if plan.takes_over:
@@ -1315,7 +1380,7 @@ def _plan_body(plan: BackendPlan) -> list[str]:
     if plan.shows_steps:
         steps = [s["title"] for s in plan.step_titles() if s["name"] != "preflight"]
         lines += ["", "  Steps:", *[f"    {n}. {s}" for n, s in enumerate(steps, 1)]]
-    lines += ["  Any failure after step 1 undoes what was changed and verifies the old backend answers again.",
-              "  After a move, clients notice: one re-sign-in (new cookies); the browser gets the Webapp instead of the old "
-              "dashboard UI; old-protocol WebSocket clients and loopback page-token clients stop working."]
-    return lines
+    from hermes_cli.gateway_migrate_backends_browser import after_move_lines
+    new = format_address(plan.new_host, plan.new_port) if plan.new_host is not None else "its address"
+    return lines + ["  Any failure after step 1 undoes what was changed and verifies the old backend answers again.",
+                    *after_move_lines(plan, hermes_command(plan.home, powershell=plan.powershell), old, new)]

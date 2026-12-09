@@ -22,7 +22,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Generator, Mapping, Optional
 
 from persistence.sqlite._state.errors import (
     _DISK_IO_ERROR_MARKER, DeletedWalGenerationError, StateDbCorruptError, StateDbReplacedError, _is_no_more_rows,
@@ -40,6 +40,7 @@ from ._holder import StoreHolder
 
 if TYPE_CHECKING:
     from .admin import SQLiteProfileRepairAdmin, SQLiteStoreAdmin
+    from .conversation.sessions import SQLiteSessionRepository
 
 __all__ = [
     "CAPABILITY_ATTRIBUTES",
@@ -133,7 +134,7 @@ def _store_error(exc: sqlite3.Error) -> PersistenceError:
 
 
 @contextmanager
-def translated() -> Iterator[None]:
+def translated() -> Generator[None, None, None]:
     """Raise the store's failures as the contract's error family, chaining the original."""
     try:
         yield
@@ -164,7 +165,7 @@ def _store_executor() -> ThreadPoolExecutor:
 
 
 @contextmanager
-def _home_bound(home: Path) -> Iterator[None]:
+def _home_bound(home: Path) -> Generator[None, None, None]:
     """``home`` as the current Hermes home while a store opens, so the opening reads that profile's configuration
     (``database.*`` connection settings among it), as main's open under the served profile's scope does. A folder
     without a ``config.yaml`` has no settings of its own and is left unbound: reading the configuration under a
@@ -315,6 +316,9 @@ class SQLiteBackend:
 
 class SQLiteStore:
     """One store handle bound to one profile: its repositories, capability facts and awaitable view ``aio``."""
+
+    if TYPE_CHECKING:
+        sessions: SQLiteSessionRepository
 
     def __init__(self, backend: SQLiteBackend, scope: ProfileScope, store_path: Path) -> None:
         self.scope = scope

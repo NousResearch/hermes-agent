@@ -1,10 +1,30 @@
 """Keyword/value connection-string password masking for agent.redact.
 
-ADO.NET / ODBC / JDBC ``Host=db;Password=…`` and libpq ``host=db password=…`` conninfo; the
-URL form (``scheme://user:pass@host``) stays in agent/redact.py.
+ADO.NET / ODBC / JDBC ``Host=db;Password=…`` and libpq ``host=db password=…`` conninfo, and the
+Azure ``AccountKey=``/``SharedAccessSignature=`` rule; the URL form (``scheme://user:pass@host``)
+stays in agent/redact.py.
 """
 
 import re
+
+
+# Azure connection-string keys. They are ``Name=value`` inside a quoted string, so
+# every ENV pass declines them: the name is mixed case and carries no underscore boundary.
+# The key must open a connection-string segment (start, ``;``, ``,``, a URL ``?``/``&``, a quote or whitespace before
+# it, no space around ``=``): ``this.accountKey = x`` / ``dt.PrimaryKey = new …`` in source
+# read through read_file or a terminal stays byte-identical, or the agent cannot patch it.
+# A spaced ``AccountKey = …`` (ini files, PowerShell) only counts when the value is a
+# 16+ char base64 run carrying a digit, which an identifier like ``config.Key`` or
+# ``StorageAccountKeyFromVault`` is not.
+_CONNSTR_SECRET_KEY_RE = re.compile(
+    r"(?P<flag>(?<![^;,?&'\"\s])(?:AccountKey|SharedAccessKey|(?P<sas>SharedAccessSignature))"
+    r"(?:=|[ \t]*+=[ \t]*+(?=[A-Za-z+/]*[0-9])(?=[A-Za-z0-9+/]{16,}={0,2}(?![\w.(]))))"
+    # A SAS value is itself a query string (``sv=…&sig=…``): it runs through the ``sig=``
+    # parameter and stops there, or at a ``;`` / ``)`` / ``,`` / ``|`` / backtick delimiter.
+    r"(?P<value>(?(sas)(?:(?!sig=)[^;\s'\"&),`|]++&)*+(?:sig=)?[^;\s'\"&),`|]*+|[^;\s'\"&]+))",
+    re.IGNORECASE,
+)
+_CONNSTR_GATE = re.compile(r"(?:AccountKey|SharedAccessKey|SharedAccessSignature)", re.IGNORECASE)
 
 
 # Keyword/value connection strings (ADO.NET, Npgsql, ODBC, JDBC SQL Server):

@@ -27,6 +27,7 @@ export const zhDesktopCommands = {
   historyYou: '你',
   historyHermes: 'Hermes',
   saveUsage: '用法：/save [json|md|html] [filename] [redact]',
+  backupUsage: '用法：/backup export [profile] | /backup import — /backup snapshot 需在终端中运行',
   saveLegacyRefused:
     '未保存：此网关无法导出脱敏、指定文件名或非 JSON 的副本。请更新网关，或不带选项运行 /save，在网关主机上写入原始 JSON。',
   savedOnHost: (path: string) => `已保存到网关主机：${path}`,

@@ -4,7 +4,8 @@ Mounted at root (no prefix) by ``web_server.py``; ``gated_auth_middleware``
 allowlists the public ones.
 
   GET  /login                  server-rendered login page
-  GET  /auth/login?provider=N  302 to IDP, sets PKCE cookie
+  GET  /auth/login?provider=N  302 to IDP, sets PKCE cookie (started on another host than
+                                the public URL's: 302 to the same start there first)
   GET  /auth/native/authorize  RFC 8252 native-app (desktop) login start
   GET  /auth/callback          completes login, sets session cookies
   POST /auth/password-login    username/password login (JSON)
@@ -23,7 +24,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from typing import Any, Deque, Dict
-from urllib.parse import quote, unquote, urlencode, urlparse, urlunparse
+from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -32,8 +33,8 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
-    get_provider, list_interactive_providers, list_providers, list_session_providers,
-    native_flow)
+    completed_callbacks, get_provider, list_interactive_providers, list_providers,
+    list_session_providers, native_flow)
 from hermes_cli.dashboard_auth import prefix as _prefix_mod
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import (
@@ -43,7 +44,8 @@ from hermes_cli.dashboard_auth.cookies import (
     parse_pkce_payload, read_pkce_cookie, read_session_cookies, set_pkce_cookie,
     set_session_cookies)
 from hermes_cli.dashboard_auth.login_page import (
-    render_login_html, render_native_provider_choice_html, render_private_launch_html)
+    render_login_html, render_native_provider_choice_html, render_native_sign_in_done_html,
+    render_private_launch_html)
 from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh, refresh_session_coalesced
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path)
@@ -115,6 +117,37 @@ def _redirect_uri(request: Request) -> str:
         return base
     parsed = urlparse(base)
     return urlunparse(parsed._replace(path=f"{prefix}{parsed.path}"))
+
+
+#: Marks a sign-in start already sent to the public URL's host, so a proxy that hides the
+#: browser's host (rewrites Host, sends no X-Forwarded-Host) costs one extra hop, never a loop.
+_PUBLIC_HOST_HOP = "public_host_hop"
+
+
+def _browser_hostname(request: Request) -> str:
+    """The hostname the browser addressed: the first ``X-Forwarded-Host`` (a proxy that rewrites
+    Host, like the agent router in front of Azure, keeps the browser's there), else ``Host``."""
+    forwarded = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    try:
+        return urlsplit(f"//{forwarded or request.headers.get('host', '')}").hostname or ""
+    except ValueError:
+        return ""
+
+
+def _public_host_redirect(request: Request) -> RedirectResponse | None:
+    """302 to this same sign-in start on the public URL's host, or ``None``.
+
+    The PKCE cookie belongs to the host that set it and the IDP returns to
+    ``{public_url}/auth/callback``, so a sign-in started on any other name for this listener (an
+    alias the operator still routes here) would end in "Missing PKCE state cookie". Moving the
+    start keeps the cookie and the callback on one host; the user lands signed in there."""
+    public_url = _prefix_mod.resolve_public_url(request.app.state)
+    if not public_url or request.query_params.get(_PUBLIC_HOST_HOP):
+        return None
+    if urlsplit(public_url).hostname == _browser_hostname(request):
+        return None
+    query = urlencode([*request.query_params.multi_items(), (_PUBLIC_HOST_HOP, "1")])
+    return RedirectResponse(url=f"{public_url}{request.url.path}?{query}", status_code=302)
 
 
 def _provider_pkce_segments(cookie_payload: dict[str, str]) -> dict[str, str]:
@@ -269,6 +302,8 @@ async def api_auth_providers(request: Request = None) -> Any:  # type: ignore[as
 @router.get("/auth/login", name="auth_login")
 async def auth_login(request: Request, provider: str, next: str = ""):
     _refuse_private_launch_browser_login(request)
+    if (moved := _public_host_redirect(request)) is not None:
+        return moved
     p = get_provider(provider)
     if p is None:
         raise _http(404, f"Unknown provider: {provider!r}")
@@ -351,6 +386,8 @@ async def auth_native_authorize(
     opaque ``broker_state`` riding in the gateway's own PKCE cookie (the desktop's
     challenge/state never touch it), then run the normal upstream round trip. Password providers
     go to the ``/login`` form instead."""
+    if (moved := _public_host_redirect(request)) is not None:
+        return moved
     if code_challenge_method.upper() != "S256":
         raise _http(400, "code_challenge_method must be S256")
     if not code_challenge:
@@ -394,10 +431,34 @@ async def auth_native_authorize(
     return resp
 
 
+def _repeated_callback(request: Request, state: str):
+    """The answer to a callback whose sign-in already completed (``completed_callbacks``), or
+    ``None``. Recognised by the server-minted *state* alone: the first callback's response
+    deleted the PKCE cookie, so a browser honouring that sends none. Never redeems the
+    provider's single-use code again and sets no session: a native sign-in's tab points back to
+    the app, a browser's goes to the landing page the first callback chose. Checked before the
+    loopback Webapp's refusal, whose native exemption needs the broker the first callback used up."""
+    done = completed_callbacks.completed(state) if state else None
+    if done is None:
+        return None
+    _log.info("dashboard-auth: repeated /auth/callback for a completed sign-in; not redeemed again")
+    if done.native:
+        resp = HTMLResponse(render_native_sign_in_done_html(), headers=_NO_STORE)
+    else:
+        resp = RedirectResponse(url=done.landing, status_code=302)
+    # Clear only this sign-in's PKCE cookie: one holding another state is a newer sign-in in progress.
+    pkce_raw = read_pkce_cookie(request, webapp_sign_in.cookie_gateway(request))
+    if pkce_raw and parse_pkce_payload(pkce_raw).get("state", "") == state:
+        _clear_pkce(resp, request)
+    return resp
+
+
 @router.get("/auth/callback", name="auth_callback")
 async def auth_callback(
     request: Request, code: str = "", state: str = "", error: str = "",
     error_description: str = ""):
+    if (repeat := _repeated_callback(request, state)) is not None:
+        return repeat
     _refuse_private_launch_browser_login(request, allow_native=True)
     pkce_raw = read_pkce_cookie(request, webapp_sign_in.cookie_gateway(request))
     if not pkce_raw:
@@ -435,6 +496,7 @@ async def auth_callback(
     _clear_pkce(resp, request)
     # Clear the one-shot auto-SSO loop-guard so it never suppresses a future silent attempt.
     clear_sso_attempt_cookie(resp, prefix=_prefix(request), gateway=webapp_sign_in.cookie_gateway(request))
+    completed_callbacks.record(state, completed_callbacks.CompletedSignIn(native=native, landing="" if native else target))
     return resp
 
 
@@ -677,12 +739,19 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         return JSONResponse(
             {"error": "session_expired",
              "detail": "Refresh token expired or invalid; start a new sign-in."}, status_code=401)
+
+    def _audit_unreachable(provider) -> None:
+        # Same audit record the cookie gate writes (``middleware._attempt_refresh``): without it
+        # an IdP outage on this route reached only agent.log and the audit trail showed nothing.
+        _audit(request, AuditEvent.REFRESH_FAILURE, provider=provider.name,
+               reason="provider_unreachable")
+
     try:
         # Off the event loop: the provider call is synchronous network I/O and a slow IdP
         # otherwise wedges every public endpoint (/api/status) behind it.
         refreshed = await run_in_threadpool(
             refresh_session_coalesced, body.refresh_token, body.provider,
-            phase="native refresh", log=_log)
+            phase="native refresh", log=_log, on_unreachable=_audit_unreachable)
     except ProviderError as e:
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:

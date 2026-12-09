@@ -37,22 +37,24 @@ def bootstrap(start: bool, recover: bool = False) -> dict:
     try:
         activate_dependencies(python_root())
     except NoCommittedEnvironment as exc:
-        # Only a missing generation is terminal. An I/O error reading the install state (OSError)
+        # Only a missing or unloadable generation is terminal. An I/O error reading the install state (OSError)
         # or a damaged record (RuntimeError) reaches the ordinary failure path below, which the
         # client retries: a one-off read error must not end the TUI's gateway for its lifetime.
         raise ImportError(f"dependency environment unavailable: {exc}") from exc
     from hermes_constants import get_hermes_home
     from hermes_cli.gateway_client import gateway_ws_target
-    from hermes_cli.gateway_runtime import GatewayDiscovery
+    from hermes_cli.gateway_runtime import DEFAULT_ENSURE_TIMEOUT, GatewayDiscovery
     from hermes_cli.gateway_runtime_attach import (GatewayAttach, TicketUnavailable, attach_gateway,
                                                    failure_message, scrub_client_launch_env)
 
     scrub_client_launch_env()
-    # The same attach `hermes gateway attach` runs; Ink keeps its own 30 s start budget. The home goes in
-    # as the environment names it: attach asks whether a plugin runs the profile elsewhere before it
-    # resolves the path, and resolving a link can lead out of the Hermes root, past its marker.
+    # The same attach `hermes gateway attach` runs, with the cold-boot budget every client gets. Explicit,
+    # so it stays hard: Ink kills this helper at a fixed time (localGatewayBootstrap.ts) and needs the
+    # verdict before then. The home goes in as the environment names it: attach asks whether a plugin
+    # runs the profile elsewhere before it resolves the path, and resolving a link can lead out of the
+    # Hermes root, past its marker.
     try:
-        attached = attach_gateway(get_hermes_home(), start=start, recover=recover, timeout=30)
+        attached = attach_gateway(get_hermes_home(), start=start, recover=recover, timeout=DEFAULT_ENSURE_TIMEOUT)
     except TicketUnavailable as exc:
         # Attachable, then no ticket: the verdict `hermes gateway attach` reports. Ink echoes only its
         # `gateway inaccessible:` lines inline, the refusal's repair command among them.

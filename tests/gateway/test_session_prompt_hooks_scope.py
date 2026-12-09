@@ -18,8 +18,8 @@ from hermes_constants import get_hermes_home
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.gateway.test_session_prompt_hooks import OPENED, SETTLED, Recorder, _Peer, register
-from tools import approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval
+from approval.gateway_wait import _ApprovalEntry
 
 
 class _HomeRecorder(Recorder):

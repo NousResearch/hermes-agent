@@ -1,0 +1,17 @@
+name: ace
+repo: https://github.com/ace-market-map/ace-agent
+sha: a096bb3fc2cc3bf8161a2c1e63388c38d04f3614
+subdir: hermes
+description: "Stock market research from annual reports through the hosted ACE Streamable HTTP MCP server, plus one skill: find the listed companies in a theme, walk a supply chain (customers, suppliers, partners, competitors as the reports name them), read how a company earns and the share of revenue of each activity, and compare similar companies, with the report's own figures and words. Portable Agent Plugins v1 package (mcp.json + skills/), no plugin code. Requires a Google sign-in in the browser (add the server with auth: oauth, then hermes mcp login ace); no API key or client secret is stored in the plugin. Free to use today. Disclosure — hosted-only connector; your queries (themes, company names, filters) go to api.acemarketmap.com, and the Google sign-in gives ACE your basic profile (name, email address, picture); all nine tools are read-only, so nothing is written, sent, deleted or spent; ACE returns information from public annual reports, not investment advice."
+maintainer: ace-market-map
+tier: community
+category: tools
+docs_url: https://www.acemarketmap.com/connect/
+version: "1.0.1"
+image: https://raw.githubusercontent.com/ace-market-map/ace-agent/cb89f18c09800f1409419318a51ba04ef6505fb8/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

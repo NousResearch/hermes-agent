@@ -357,7 +357,11 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
                  for platform, arch, kind, key in rows],
             ))
     else:
-        effective_appinstaller_key = None if (commit_page or attempt is not None) else windows_appinstaller_key
+        effective_appinstaller_key = (
+            windows_appinstaller_key
+            if channel_page and not commit_page and attempt is None
+            else None
+        )
         sections = table_rows(
             assets_by_app,
             windows_autoupdate_verified=windows_autoupdate_verified,

@@ -292,6 +292,31 @@ _UNPROJECTABLE_DISABLE_WARNED: set[str] = set()
 _PROMPT_CACHE_OPTIONS_DROP_WARNED = False
 
 
+def _supported_efforts_for_request(
+    model: str,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    is_codex_backend: bool = False,
+    is_xai_responses: bool = False,
+) -> tuple[str, ...]:
+    """Wire reasoning-effort vocabulary for a Responses request (shared by main transport and aux adapter)."""
+    if is_xai_responses:
+        from agent.model_metadata import is_grok_46_family
+
+        # Grok 4.6 accepts xhigh; older Grok tops out at high.
+        return XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
+    # OpenAI's own origins have a known per-model ladder; a profile declaration speaks for
+    # endpoints the transport cannot know (a custom relay, a catalog-driven router), never
+    # for a ``custom:`` entry that merely points at api.openai.com.
+    declared = None
+    if not (is_codex_backend or _is_openai_api_origin(base_url)):
+        declared = _profile_declared_efforts(provider, model, base_url)
+    if declared is not None:
+        return declared
+    return _codex_efforts_for_route(model, base_url, is_codex_backend=is_codex_backend)
+
+
 def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     """``(effort, enabled)`` for the request, effort clamped (never escalated) to the endpoint's vocabulary.
 
@@ -313,24 +338,15 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     # supported level, never escalate, never invert the ladder) replaces the per-backend hand maps that
     # repeatedly leaked internal levels like "ultra" to the wire (#89503 class) or clamped one rung below a
     # model's real ceiling (#87279).
-    if params.get("is_xai_responses", False):
-        from agent.model_metadata import is_grok_46_family
-
-        # Grok 4.6 accepts xhigh; older Grok tops out at high.
-        supported = XAI_GROK46_EFFORTS if is_grok_46_family(model) else XAI_LEGACY_EFFORTS
-    else:
-        base_url = params.get("base_url")
-        is_codex_backend = params.get("is_codex_backend") is True
-        # OpenAI's own origins have a known per-model ladder; a profile declaration speaks for
-        # endpoints the transport cannot know (a custom relay, a catalog-driven router), never
-        # for a ``custom:`` entry that merely points at api.openai.com.
-        declared = None
-        if not (is_codex_backend or _is_openai_api_origin(base_url)):
-            declared = _profile_declared_efforts(params.get("provider"), model, base_url)
-        supported = declared if declared is not None else _codex_efforts_for_route(
-            model, base_url, is_codex_backend=is_codex_backend)
-        if not supported:
-            return None, False
+    supported = _supported_efforts_for_request(
+        model,
+        provider=params.get("provider"),
+        base_url=params.get("base_url"),
+        is_codex_backend=params.get("is_codex_backend") is True,
+        is_xai_responses=params.get("is_xai_responses", False),
+    )
+    if not supported:
+        return None, False
     if not reasoning_enabled:
         has_none = any(str(level).strip().lower() == "none" for level in supported)
         if not has_none and model not in _UNPROJECTABLE_DISABLE_WARNED:
@@ -343,6 +359,57 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
             )
         return ("none" if has_none else None), False
     return clamp_effort(reasoning_effort, supported), reasoning_enabled
+
+
+def _responses_fields_from_extra_body(
+    extra_body: Any,
+    model: str,
+    host: str,
+    route: Any,
+    is_xai: bool,
+    *,
+    provider: Optional[str] = None,
+) -> dict[str, Any]:
+    """Responses fields carried by chat ``extra_body`` for the auxiliary Responses adapter.
+
+    Shares ``_supported_efforts_for_request`` with ``_resolve_reasoning`` so custom profiles
+    (#114249), per-model ``reasoning_efforts`` (#164122), provider catalogs, and xAI Grok
+    ceilings (#87279) behave identically across main and auxiliary calls. Codex rejects
+    ``max_output_tokens``/``temperature`` (400), so neither maps.
+    """
+    if not isinstance(extra_body, dict):
+        return {}
+    fields: dict[str, Any] = {}
+    # service_tier (fast mode) is a top-level Responses field; xAI's endpoint rejects it.
+    service_tier = extra_body.get("service_tier")
+    if isinstance(service_tier, str) and service_tier.strip() and not is_xai:
+        fields["service_tier"] = service_tier.strip()
+    if isinstance(extra_body.get("provider"), dict):
+        fields["extra_body"] = {"provider": dict(extra_body["provider"])}
+    reasoning_cfg = extra_body.get("reasoning")
+    if isinstance(reasoning_cfg, dict):
+        supported = _supported_efforts_for_request(
+            model,
+            provider=provider,
+            base_url=host,
+            is_codex_backend=route.is_codex_backend,
+            is_xai_responses=is_xai,
+        )
+        if supported and reasoning_cfg.get("enabled") is not False:
+            # Truthy-only: Codex 400s on e.g. {"effort": null}, so falsy -> default.
+            effort = clamp_effort(reasoning_cfg.get("effort") or "medium", supported)
+            if is_xai:
+                from agent.model_metadata import grok_supports_reasoning_effort
+
+                if grok_supports_reasoning_effort(model):
+                    fields["reasoning"] = {"effort": effort}
+                fields["include"] = ["reasoning.encrypted_content"]
+            else:
+                fields["reasoning"] = {"effort": effort, "summary": "auto"}
+                fields["include"] = ["reasoning.encrypted_content"]
+        elif not is_xai and any(str(level).strip().lower() == "none" for level in supported):
+            fields["reasoning"] = {"effort": "none"}
+    return fields
 
 
 _EXTENDED_PROMPT_CACHE_MODELS = (

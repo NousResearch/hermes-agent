@@ -1315,34 +1315,6 @@ class _CodexStreamGuard:
             _close_quietly(self._client, "owner-thread close after timeout failed")
 
 
-def _responses_fields_from_extra_body(extra_body: Any, model: str, host: str, route: Any, is_xai: bool) -> dict[str, Any]:
-    """Responses fields carried by chat ``extra_body``; Codex rejects max_output_tokens/temperature (400), so neither maps."""
-    if not isinstance(extra_body, dict):
-        return {}
-    fields: dict[str, Any] = {}
-    # service_tier (fast mode) is a top-level Responses field; xAI's endpoint rejects it.
-    service_tier = extra_body.get("service_tier")
-    if isinstance(service_tier, str) and service_tier.strip() and not is_xai:
-        fields["service_tier"] = service_tier.strip()
-    if isinstance(extra_body.get("provider"), dict):
-        fields["extra_body"] = {"provider": dict(extra_body["provider"])}
-    reasoning_cfg = extra_body.get("reasoning")
-    if isinstance(reasoning_cfg, dict):
-        # Shared per-model vocabulary with the main transport ("minimal"/"ultra" clamp to a listed level; ``()`` = no
-        # ``reasoning`` field at all, #76255); ``enabled: False`` is ``effort: none`` where listed (#75227).
-        from agent.reasoning_effort import clamp_effort
-        from agent.transports.codex import _codex_efforts_for_route
-        supported = _codex_efforts_for_route(model, host, is_codex_backend=route.is_codex_backend)
-        if supported and reasoning_cfg.get("enabled") is not False:
-            # Truthy-only: Codex 400s on e.g. {"effort": null}, so falsy → default.
-            effort = clamp_effort(reasoning_cfg.get("effort") or "medium", supported)
-            fields["reasoning"] = {"effort": effort, "summary": "auto"}
-            fields["include"] = ["reasoning.encrypted_content"]
-        elif "none" in supported and not is_xai:
-            fields["reasoning"] = {"effort": "none"}
-    return fields
-
-
 class _CodexCompletionsAdapter:
     """Drop-in shim routing chat.completions.create() kwargs through Codex Responses streaming."""
 
@@ -1360,12 +1332,14 @@ class _CodexCompletionsAdapter:
             _wire_model_identity,
             apply_developer_instructions_if_needed, classify_responses_route,
         )
-        from agent.transports.codex import _alias_wire_tools
+        from agent.transports.codex import _alias_wire_tools, _responses_fields_from_extra_body
         model = kwargs.get("model", self._model)
         wire_model = _wire_model_identity(model)
         host = str(getattr(self._client, "base_url", "") or "")
+        raw_provider = getattr(self._client, "_hermes_aux_effective_provider", "")
+        provider = raw_provider if isinstance(raw_provider, str) and raw_provider else None
         # Same route classifier as the main transport, so the issuer stamp matches what it minted.
-        route = classify_responses_route(SimpleNamespace(provider=None, base_url=host))
+        route = classify_responses_route(SimpleNamespace(provider=provider, base_url=host))
         is_xai = route.is_xai_responses
         tools = kwargs.get("tools")
         if tools:
@@ -1390,7 +1364,7 @@ class _CodexCompletionsAdapter:
         # (``_wire_aliases``, popped in ``create()``), never on the instance — aux adapters are shared.
         wire_tools, wire_aliases = _alias_wire_tools(
             _responses_tools(tools),
-            {"provider": getattr(self._client, "_hermes_aux_effective_provider", "") or None, "base_url": host},
+            {"provider": provider, "base_url": host},
             is_xai,
         )
         renamed = {original: alias for alias, original in wire_aliases.items()}
@@ -1433,7 +1407,9 @@ class _CodexCompletionsAdapter:
             resp_kwargs["timeout"] = timeout
         if isinstance(kwargs.get("extra_headers"), dict) and kwargs["extra_headers"]:
             resp_kwargs["extra_headers"] = dict(kwargs["extra_headers"])
-        resp_kwargs.update(_responses_fields_from_extra_body(kwargs.get("extra_body"), model, host, route, is_xai))
+        resp_kwargs.update(_responses_fields_from_extra_body(
+            kwargs.get("extra_body"), model, host, route, is_xai, provider=provider,
+        ))
         if wire_tools:
             resp_kwargs["tools"] = wire_tools
         if wire_aliases:
@@ -1576,6 +1552,7 @@ class _AsyncAuxiliaryClientBase:
             # reusing the closed transport, failing every subsequent async aux call with 'Connection error'
             # until the gateway restarts.
             self._real_client = sync_wrapper._real_client
+        _tag_effective_provider(self, getattr(sync_wrapper, "_hermes_aux_effective_provider", ""), overwrite=False)
 
 
 class CodexAuxiliaryClient:
@@ -1586,6 +1563,7 @@ class CodexAuxiliaryClient:
         self.chat = _ChatShim(_CodexCompletionsAdapter(real_client, model))
         self.api_key = real_client.api_key
         self.base_url = real_client.base_url
+        _tag_effective_provider(self, getattr(real_client, "_hermes_aux_effective_provider", ""), overwrite=False)
 
     def close(self):
         self._real_client.close()
@@ -2147,6 +2125,22 @@ def _tag_backend(client: Any, provider: str) -> Any:
     keeps the route label's wire shape (``_hermes_aux_effective_provider`` stays the label)."""
     if client is not None and isinstance(provider, str) and provider:
         client._hermes_aux_backend_provider = provider
+    return client
+
+
+def _tag_effective_provider(client: Any, provider: Optional[str], *, overwrite: bool = True) -> Any:
+    """Stamp ``_hermes_aux_effective_provider`` on *client* and any wrapped ``_real_client``."""
+    if client is None or not isinstance(provider, str) or not provider or provider == "auto":
+        return client
+    real = getattr(client, "_real_client", None)
+    for target in (client, real) if real is not None and real is not client else (client,):
+        existing = getattr(target, "_hermes_aux_effective_provider", "")
+        if not overwrite and isinstance(existing, str) and existing:
+            continue
+        try:
+            target._hermes_aux_effective_provider = provider
+        except (AttributeError, TypeError):
+            logger.debug("Auxiliary client %s cannot retain effective provider %s", type(target).__name__, provider)
     return client
 
 
@@ -4729,13 +4723,13 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
         model = None
     routed_client, routed_model = _route_client(req, client, model or resolved)
     if routed_client is not None and effective_provider:
-        try:
-            routed_client._hermes_aux_effective_provider = effective_provider
-            if routed_client is not client:  # the async rebuild keeps the provider discovery built the client for
+        _tag_effective_provider(routed_client, effective_provider, overwrite=True)
+        if routed_client is not client:  # the async rebuild keeps the provider discovery built the client for
+            try:
                 _tag_backend(routed_client, getattr(client, "_hermes_aux_backend_provider", None))
-        except (AttributeError, TypeError):
-            logger.debug("Auxiliary client %s cannot retain effective provider %s",
-                         type(routed_client).__name__, effective_provider)
+            except (AttributeError, TypeError):
+                logger.debug("Auxiliary client %s cannot retain backend provider for %s",
+                             type(routed_client).__name__, effective_provider)
     return routed_client, routed_model
 
 
@@ -4966,7 +4960,10 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         client = CodexAuxiliaryClient(client, final_model)
     else:
         client = _wrap_transport(req, client, final_model, custom_base, custom_key)
-    return _route_client(req, client, final_model)
+    routed_client, routed_model = _route_client(req, client, final_model)
+    custom_tag = str(custom_entry.get("provider_key") or custom_entry.get("name") or req.original_provider or "").strip().lower()
+    _tag_effective_provider(routed_client, custom_tag, overwrite=False)
+    return routed_client, routed_model
 
 
 def _resolve_azure_foundry_branch(req: _ResolveRequest) -> _ResolveResult:
@@ -5226,18 +5223,21 @@ def resolve_provider_client(
     # A configured provider whose name collides with a local-server alias is still a named
     # provider. Resolve it before the alias's generic ``custom`` branch, which otherwise loses
     # the configured base_url and can fall through to an unrelated credentialed provider.
+    result: Optional[_ResolveResult] = None
     if branch is None or alias_identity in _LOCAL_SERVER_ALIASES:
         try:
             result = _resolve_named_custom_branch(req)
         except ImportError:
             result = None
-        if result is not None:
-            return result
-    if branch is not None:
-        return branch(req)
-    if provider == "azure-foundry":
-        return _resolve_azure_foundry_branch(req)
-    return _resolve_registry_branch(req)
+    if result is None:
+        if branch is not None:
+            result = branch(req)
+        elif provider == "azure-foundry":
+            result = _resolve_azure_foundry_branch(req)
+        else:
+            result = _resolve_registry_branch(req)
+    _tag_effective_provider(result[0], provider, overwrite=False)
+    return result
 
 
 # ── Public API ──────────────────────────────────────────────────────────────

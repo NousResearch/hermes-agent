@@ -10,12 +10,13 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 
-from scripts.ci.docker_preview import gate
+from scripts.ci.docker_preview import gate, membership
 
 Handler = Callable[[Mapping[str, str]], int]
 
 COMMANDS: dict[str, Handler] = {
     "gate": gate.main,
+    "membership": membership.main,
 }
 
 

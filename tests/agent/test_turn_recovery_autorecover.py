@@ -157,3 +157,47 @@ def test_interrupt_during_ladder_wait_returns_interrupted_result():
     verdict, retry = _settle(agent, _Err(503, "down"))
     assert verdict.action == "return" and verdict.result["interrupted"] is True
     assert retry.auto_recovery_cycles_used == 1
+
+
+def _reserved_err(retry_after=None):
+    err = _Err(503, "The GPU is in use by run_h3_batch.py.",
+               {"Retry-After": str(retry_after)} if retry_after is not None else None)
+    err.body = {"message": "The GPU is in use by run_h3_batch.py.", "type": "server_error", "code": "gpu_reserved"}
+    if retry_after is not None:
+        err.body["retry_after"] = retry_after
+    return err
+
+
+def test_reserved_provider_waits_without_spending_cycles():
+    """A local gateway's 503 gpu_reserved (a render holds the GPU) parks the turn on the provider's
+    Retry-After and never spends a recovery cycle, so a long render cannot end the turn."""
+    agent = _Agent()
+    agent._reserved_wait_max_seconds = 3600
+    retry = TurnRetryState(primary_recovery_attempted=True, auto_recovery_cycles_used=5)
+    for _ in range(3):
+        verdict, retry = _settle(agent, _reserved_err(retry_after=60), retry=retry)
+        assert (verdict.action, verdict.retry_count) == ("continue", 0)
+    assert retry.auto_recovery_cycles_used == 5 and retry.reserved_wait_started > 0
+    assert len(agent.statuses) == 3 and "reserved" in agent.statuses[0] and "60s" in agent.statuses[0]
+
+
+def test_reserved_wait_is_bounded_and_can_be_disabled():
+    # Past reserved_wait_max_seconds the ordinary ladder takes over.
+    agent = _Agent()
+    agent._reserved_wait_max_seconds = 3600
+    expired = TurnRetryState(primary_recovery_attempted=True, reserved_wait_started=1.0)
+    with patch("agent.turn_recovery_autorecover.time.monotonic", lambda: 1.0 + 3601):
+        verdict, retry = _settle(agent, _reserved_err(), retry=expired)
+    assert (verdict.action, retry.auto_recovery_cycles_used) == ("continue", 1)
+    assert "(cycle 1/5)" in agent.statuses[0]
+
+    off = _Agent()
+    off._reserved_wait_max_seconds = 0
+    verdict, retry = _settle(off, _reserved_err())
+    assert retry.auto_recovery_cycles_used == 1 and retry.reserved_wait_started == 0.0
+
+    # Only 503s with a *_reserved code qualify; a plain 503 still walks the ladder.
+    plain = _Agent()
+    plain._reserved_wait_max_seconds = 3600
+    verdict, retry = _settle(plain, _Err(503, "down"))
+    assert retry.auto_recovery_cycles_used == 1 and retry.reserved_wait_started == 0.0

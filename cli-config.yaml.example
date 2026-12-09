@@ -1342,6 +1342,14 @@ agent:
   # Set 0 to disable (default 5).
   # auto_recovery_cycles: 5
 
+  # A 503 whose error code ends in "_reserved" (e.g. "gpu_reserved" from a local
+  # model gateway while another job holds the GPU) means the provider is busy on
+  # purpose and will come back. The turn waits it out, honouring Retry-After
+  # (default 60s per wait), for up to this many seconds without spending
+  # auto_recovery_cycles; after that the ordinary ladder takes over.
+  # Set 0 to treat it like any other outage (default 21600 = 6 h).
+  # reserved_wait_max_seconds: 21600
+
   # After the agent edits code without fresh passing verification, nudge it to
   # verify before finishing. Off by default (false). Set true to force it on
   # everywhere, or "auto" for the surface-aware mode: on for interactive

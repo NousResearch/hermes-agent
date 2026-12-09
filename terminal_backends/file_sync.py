@@ -28,6 +28,7 @@ import psutil
 
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
 from hermes_constants import get_hermes_home
+from terminal_backends.credential_files import _skill_dir_roots
 from terminal_backends.environment import _file_mtime_key
 from terminal_backends.teardown_scope import profile_home_scope, teardown_in_progress
 from utils import mtime_is_racy
@@ -146,6 +147,11 @@ def iter_sync_files(container_base: str = "/root/.hermes") -> list[tuple[str, st
         for entry in (*iter_skills_files(container_base=container_base),
                       *iter_cache_files(container_base=container_base))]
     return files
+
+
+def _skill_host_roots() -> list[Path]:
+    """Host skill directories of the profile in effect: the mappings whose upload prunes EXCLUDED_SKILL_DIRS."""
+    return [root for root, _container_root in _skill_dir_roots("")]
 
 
 def _resolve_host_path_str(host_path: str) -> str:
@@ -519,7 +525,9 @@ class FileSyncManager:
                 # The upload prunes these trees, so a remote copy was never the host's: writing it back
                 # would let the sandbox plant host state such as a skill's .git/config or .hub/lock.json.
                 # The last component counts too: a regular file named .git is a gitdir pointer.
-                if any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in relative.split("/")):
+                # Only skill trees are pruned on upload; cache and attachment mappings keep every name.
+                if (any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in relative.split("/"))
+                        and any(Path(host).is_relative_to(root) for root in _skill_host_roots())):
                     continue
                 return str(Path(host).parent / relative)
         return None

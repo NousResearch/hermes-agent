@@ -63,6 +63,12 @@ def _write_file(path: Path, content: bytes) -> str:
     return str(path)
 
 
+def _skills_dir(tmp_path: Path, monkeypatch) -> Path:
+    """The host skills dir of a test profile home: sync-back recognises skill mappings by it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    return tmp_path / ".hermes" / "skills"
+
+
 def _make_manager(
     tmp_path: Path,
     file_mapping: list[tuple[str, str]] | None = None,
@@ -225,10 +231,10 @@ class TestSyncBackNewRemoteFile:
         assert expected_host_path.exists()
         assert expected_host_path.read_bytes() == new_remote_content
 
-    def test_sync_back_skips_trees_the_upload_never_sends(self, tmp_path):
+    def test_sync_back_skips_trees_the_upload_never_sends(self, tmp_path, monkeypatch):
         """The push prunes EXCLUDED_SKILL_DIRS, so remote copies of them never reach the host;
         ordinary new files in the same skill still come back."""
-        skills = tmp_path / "host" / "skills"
+        skills = _skills_dir(tmp_path, monkeypatch)
         manifest = skills / ".bundled_manifest"
         skill = skills / "tool" / "SKILL.md"
         git_config = skills / "tool" / ".git" / "config"
@@ -255,9 +261,9 @@ class TestSyncBackNewRemoteFile:
         assert not (skills / "tool" / "node_modules").exists()
         assert (skills / "tool" / "scripts" / "new.py").read_bytes() == b"print('new')"
 
-    def test_sync_back_skips_case_variants_of_pruned_trees(self, tmp_path):
+    def test_sync_back_skips_case_variants_of_pruned_trees(self, tmp_path, monkeypatch):
         """A case-insensitive host filesystem resolves ``.GIT`` to ``.git``, so the match ignores case."""
-        skills = tmp_path / "host" / "skills"
+        skills = _skills_dir(tmp_path, monkeypatch)
         skill = _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
         mapping = [(skill, "/root/.hermes/skills/tool/SKILL.md")]
         download_fn = _make_download_fn({
@@ -270,9 +276,9 @@ class TestSyncBackNewRemoteFile:
 
         assert sorted(p.name for p in (skills / "tool").iterdir()) == ["SKILL.md"]
 
-    def test_sync_back_skips_files_named_like_pruned_trees(self, tmp_path):
+    def test_sync_back_skips_files_named_like_pruned_trees(self, tmp_path, monkeypatch):
         """A regular file named ``.git`` is a gitdir pointer: repository metadata, never written back."""
-        skills = tmp_path / "host" / "skills"
+        skills = _skills_dir(tmp_path, monkeypatch)
         skill = _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
         mapping = [(skill, "/root/.hermes/skills/tool/SKILL.md")]
         download_fn = _make_download_fn({
@@ -286,6 +292,24 @@ class TestSyncBackNewRemoteFile:
 
         assert sorted(p.name for p in (skills / "tool").iterdir()) == ["SKILL.md", "sub"]
         assert sorted(p.name for p in (skills / "tool" / "sub").iterdir()) == ["notes.md"]
+
+    def test_sync_back_keeps_every_name_under_non_skill_mappings(self, tmp_path, monkeypatch):
+        """Cache and attachment uploads do not prune skill bookkeeping names, so their new remote
+        files come back whatever they are called."""
+        _skills_dir(tmp_path, monkeypatch).mkdir(parents=True)
+        docs = tmp_path / ".hermes" / "cache" / "documents"
+        doc = _write_file(docs / "a.txt", b"a")
+        mapping = [(doc, "/root/.hermes/cache/documents/a.txt")]
+        download_fn = _make_download_fn({
+            "root/.hermes/cache/documents/node_modules/pkg.zip": b"zip",
+            "root/.hermes/cache/documents/.git": b"file",
+        })
+
+        _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn).sync_back(
+            hermes_home=tmp_path / ".hermes")
+
+        assert (docs / "node_modules" / "pkg.zip").read_bytes() == b"zip"
+        assert (docs / ".git").read_bytes() == b"file"
 
 
 class TestSyncBackConflict:

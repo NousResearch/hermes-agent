@@ -130,6 +130,7 @@ def _install_modal_test_modules(
         get_credential_file_mounts=list,
         iter_skills_files=lambda **kw: [],
         iter_cache_files=lambda **kw: [],
+        _skill_dir_roots=lambda container_base: iter(()),
     )
 
     from_id_calls: list[str] = []

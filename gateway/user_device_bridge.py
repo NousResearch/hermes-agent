@@ -39,6 +39,8 @@ from tools.user_device.routes import DeviceRequestError, GrantBook, forget_route
 class SessionDeviceRoute:
     """One session's user device: the ``tools.user_device.DeviceRoute`` the tools talk to."""
 
+    names_owner = True  # every request names the session's profile (``request``)
+
     def __init__(self, authority, session_id: str, descriptor: Mapping[str, Any], transport) -> None:
         self.authority = authority
         self.session_id = session_id
@@ -107,8 +109,11 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
             elif off or not (mine or (same and route.withdrawn)):
                 continue
             elif same:
-                # Its grants stay: the app revoked only the changed agent's, and a revoked one is refused
-                # (4403) and asked for again (terminal_backends/device.py).
+                # A route naming its agent keeps its grants: the app revoked only the changed agent's, and a
+                # revoked one is refused (4403) and asked for again (terminal_backends/device.py). One that
+                # cannot name it (the legacy sidecar) cannot tell, so it forgets them as before.
+                if not route.names_owner:
+                    route.grants.drop()
                 route.redeclare(device, transport)
             else:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)

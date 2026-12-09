@@ -13,7 +13,8 @@ Order, per variant (slim, then desktop), each ending in one outcome written to
 3. The registry is read anonymously: an existing tag is never overwritten; its manifest and
    config must be exactly this PR head's image of this variant (``existing``), anything else is
    ``conflict``. A read error is ``error``. An absent tag this run did not build is ``missing``.
-4. An absent built variant is copied by skopeo with ``--preserve-digests``; the digest skopeo
+4. An absent built variant is read once more right before the copy (after login; Docker Hub has
+   no conditional push), then copied by skopeo with ``--preserve-digests``; the digest skopeo
    wrote and the digest the registry then serves must both equal the validated one
    (``published``), else ``error``. The token reaches skopeo only on stdin; skopeo's auth
    file is removed and skopeo logged out whatever happens.
@@ -166,7 +167,8 @@ def _write_refusal(inputs: Inputs, variant: str, tag: str, destination: str) -> 
 
 def copy(ctx: Context, variant: str, tag: str) -> Outcome:
     """skopeo copy of the validated archive to ``tag``, verified twice; logs out in any case.
-    Anything but this run's preview of ``variant`` is refused before any command or request."""
+    Anything but this run's preview of ``variant`` is refused before any command or request. A
+    tag that appeared since ``decide`` read it is never copied over: ``existing`` or ``conflict``."""
     destination = f"{DESTINATION}:{tag}"
     refusal = _write_refusal(ctx.inputs, variant, tag, destination)
     if refusal is not None:
@@ -189,12 +191,15 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
                  "--password-stdin", registry.REGISTRY]
         if ctx.run(login, ctx.env["DOCKERHUB_TOKEN"].encode("utf-8"), ctx.child_env())[0] != 0:
             return Outcome("error", "", "registry login failed")
-        argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile", str(digest_file),
-                f"oci-archive:{entry['path']}", destination]
-        code, output = ctx.run(argv, None, ctx.child_env(TMPDIR=str(scratch)))
-        print(output)
-        if code != 0:
-            return Outcome("error", "", "skopeo copy failed")
+        # Docker Hub has no conditional push: the tag must still be absent right before the copy.
+        present = registry.head_manifest(ctx.transport, tag)
+        if present is None:
+            argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile",
+                    str(digest_file), f"oci-archive:{entry['path']}", destination]
+            code, output = ctx.run(argv, None, ctx.child_env(TMPDIR=str(scratch)))
+            print(output)
+            if code != 0:
+                return Outcome("error", "", "skopeo copy failed")
     finally:
         try:
             ctx.run(["skopeo", "logout", "--authfile", str(auth), registry.REGISTRY], None, ctx.child_env())
@@ -202,6 +207,8 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
             auth.unlink(missing_ok=True)
             shutil.rmtree(auth_dir, ignore_errors=True)
             os.umask(old_umask)
+    if present is not None:
+        return identity(ctx.transport, tag, variant, inputs)
     written = digest_file.read_text(encoding="utf-8-sig").strip() if digest_file.exists() else ""
     if written != entry["manifestDigest"]:
         return Outcome("error", "", f"skopeo wrote digest {written or 'nothing'}, not {entry['manifestDigest']}")

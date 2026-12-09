@@ -57,25 +57,35 @@ def remote_image(which, **changes):
     return json.dumps(manifest).encode(), config_bytes
 
 
-class Registry:
-    """Docker Hub: ``tags[tag]`` is None (absent), ``(manifest, config)`` (present) or an
-    exception; ``served[tag]`` overrides the digest a HEAD reports after a copy."""
+class Queue(list):
+    """The states of one tag, one per manifest request; the last one stays."""
 
-    def __init__(self):
+
+class Registry:
+    """Docker Hub: ``tags[tag]`` is None (absent), ``(manifest, config)`` (present), a digest, an
+    exception or a ``Queue`` of those; ``header_digest[tag]`` overrides the digest it reports.
+    Each request is also logged to the shared ``events`` as ``("registry", method, kind)``."""
+
+    def __init__(self, events=None):
         self.tags: dict = {tag: None for tag in TAGS.values()}
         self.header_digest: dict = {}
         self.calls: list = []
+        self.events: list = [] if events is None else events
 
     def __call__(self, method, url, headers, max_bytes):
         self.calls.append((method, url))
         assert url == TOKEN_URL or url.startswith(ORIGIN + "/"), url
         if url == TOKEN_URL:
+            self.events.append(("registry", method, "token"))
             assert "Authorization" not in headers
             return registry.Response(200, {}, b'{"access_token": "anon"}')
         assert headers.get("Authorization") == "Bearer anon"
         kind, _, ref = url.removeprefix(f"{ORIGIN}/v2/nousresearch/hermes-agent/").partition("/")
+        self.events.append(("registry", method, kind))
         if kind == "manifests":
             state = self.tags[ref]
+            if isinstance(state, Queue):
+                state = state.pop(0) if len(state) > 1 else state[0]
             if isinstance(state, BaseException):
                 raise state
             if state is None:
@@ -87,7 +97,8 @@ class Registry:
             return registry.Response(200, {"docker-content-digest": digest, "content-type": OCI_MANIFEST},
                                      manifest if method == "GET" else b"")
         if kind == "blobs":
-            for state in self.tags.values():
+            states = [s for v in self.tags.values() for s in (v if isinstance(v, Queue) else [v])]
+            for state in states:
                 if isinstance(state, tuple) and sha(state[1]) == ref:
                     return registry.Response(200, {}, state[1])
         raise AssertionError(f"unexpected registry request {method} {url}")
@@ -108,6 +119,7 @@ class Skopeo:
     def __call__(self, argv, stdin, env):
         self.calls.append((list(argv), stdin, dict(env)))
         command = argv[1]
+        self.world["events"].append(("skopeo", command))
         if command in self.raises:
             raise self.raises[command]
         if command in self.fail:
@@ -156,8 +168,9 @@ def world(tmp_path):
            "HEAD_SHA": HEAD, "BASE": "0.23.3", "VERSION": "0.23.3+12.g1a2b3c4", "VARIANTS": '["slim","desktop"]',
            "RUNNER_TEMP": str(temp), "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "NousResearch/hermes-agent",
            "GITHUB_OUTPUT": str(tmp_path / "out"), "PATH": "/usr/bin:/bin"}
-    state = {"temp": temp, "env": env, "registry": Registry(), "pulls": Pulls(pull()), "free": 10 * 1024**3,
-             "out": tmp_path / "out"}
+    events: list = []
+    state = {"temp": temp, "env": env, "registry": Registry(events), "pulls": Pulls(pull()), "free": 10 * 1024**3,
+             "out": tmp_path / "out", "events": events}
     state["skopeo"] = Skopeo(state)
     return state
 
@@ -249,6 +262,10 @@ def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
     assert PASSWORD not in capsys.readouterr().out
     assert not (temp / "auth" / "auth.json").exists()
     assert world["pulls"].calls == [("GET", PULL)] * 2
+    # The tag is checked absent again after login, immediately before the copy.
+    events = [event for event in world["events"] if event[2:] != ("token",)]
+    login, first_copy = events.index(("skopeo", "login")), events.index(("skopeo", "copy"))
+    assert events[login + 1:first_copy] == [("registry", "HEAD", "manifests")]
 
 
 def fail_after(world, command):
@@ -396,6 +413,28 @@ def test_slim_outputs_survive_a_crash_on_desktop(world, capsys):
     assert outputs.get("slim-outcome") == "published"
     assert "desktop-outcome" not in outputs
     assert "::error " in capsys.readouterr().out
+    assert not (world["temp"] / "auth" / "auth.json").exists()
+
+
+# --- a tag that appears after the first check -----------------------------------------------
+
+def slim_copies(world):
+    return [argv for argv, _, _ in world["skopeo"].calls if argv[1] == "copy" and argv[-1].endswith(f":{SLIM}")]
+
+
+@pytest.mark.parametrize(("second", "expected"), [
+    (remote_image("slim"), "existing"),
+    (remote_image("slim", **CONFLICTS["pr"]), "conflict"),
+    (registry.RegistryError("HTTP 429"), "error"),
+], ids=["w1-identical", "w2-different", "w3-registry-error"])
+def test_a_tag_written_after_the_first_check_is_never_copied_over(world, second, expected):
+    world["registry"].tags[SLIM] = Queue([None, second])
+
+    assert run(world) == 0
+
+    assert outcomes(world)["slim"] == expected
+    assert slim_copies(world) == []
+    assert commands(world).count("logout") == commands(world).count("login")
     assert not (world["temp"] / "auth" / "auth.json").exists()
 
 

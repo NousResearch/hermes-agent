@@ -83,6 +83,14 @@ def _read_profile_config(authority):
     return {}
 
 
+def secret_skip(policy, live):
+    """The sections whose frozen secrets a read of *live* replaces. With no readable profile (None) the frozen
+    ``mcp_servers`` run as created, so their cached secrets are recovered; a valid ``{}`` drops them."""
+    if live is not None:
+        return policy.followed_sections
+    return FOLLOW_SECTIONS if policy.follows_profile else ()
+
+
 def unpin_reasoning(config, profile):
     """``/reasoning reset``: the level is *profile*'s (its current config) again, re-read every turn by a
     following session and on each resume by any other; a create-time ``reasoning`` included."""
@@ -210,7 +218,7 @@ class LocalSessionPolicy:
         live = self.read_profile(authority)
         if self.config_secret_ref is not None and authority is not None and secrets:
             from gateway.session_policy_credentials import disable_dropped_secrets, recover_config_secrets
-            recovered = recover_config_secrets(authority, self, skip=self.followed_sections if live is not None else None)
+            recovered = recover_config_secrets(authority, self, skip=secret_skip(self, live))
             for path, value in recovered.items():
                 if path[0] is None:  # private terminal projection, not config
                     continue
@@ -1386,8 +1394,7 @@ def policy_scope(policy, *, authority=None, home=None):
     live = policy.read_profile(authority, for_turn=True)
     if policy.config_secret_ref is not None:
         from gateway.session_policy_credentials import recover_config_secrets
-        for path, value in recover_config_secrets(
-                authority, policy, skip=policy.followed_sections if live is not None else None).items():
+        for path, value in recover_config_secrets(authority, policy, skip=secret_skip(policy, live)).items():
             if path[0] is None:
                 terminal[path[1]] = value
     # A following session's turn reads its profile once; every resolution in the turn uses that read.

@@ -9,17 +9,23 @@ A run B is the active admitted run of PR N, seen from this run S, when all of: (
 workflow (other events) can carry any title and job names, ``issue_comment`` always runs the
 default-branch file; (d) B's title is ``RUN_NAME_FORMAT`` for N; (e) B is on attempt 1; (f) B's
 attempt-1 jobs hold exactly one ``ADMIT_JOB_FORMAT`` job for N, completed with ``success``;
-(g) a re-read of B immediately before deciding still shows (b) and (e).
+(g) a re-read of B immediately before deciding still shows (b) and (e). While this run holds the
+PR's admit group no other admit of the PR can be running, so another run's admit job listed as
+running (or in a state GitHub does not document) is a stale or inconsistent view: unavailable.
 
 Before trusting the list, the check requires it to show S itself, titled for N on attempt 1 with
 its own admit job in progress (a self-check on every request). Anything it cannot establish —
 an HTTP error, a malformed answer, a bound exceeded, the deadline passed — is "unavailable",
 never "proceed". Only ``GET`` requests are made, through the injected ``Fetch``.
+
+No text from an API answer is ever printed or written: the per-run diagnostic lines and the
+error detail carry only validated ints, module constants and enum words that matched the
+documented set exactly (anything else prints as ``invalid``).
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from scripts.ci.docker_preview.comments import (
@@ -38,10 +44,14 @@ ADMIT_JOB_FORMAT = "Admit PR #{pr}"
 WORKFLOW_FILE = "docker-preview.yml"
 # Every unfinished status the run list can be filtered by, in the order they are read.
 UNFINISHED = ("in_progress", "queued", "waiting", "pending", "requested")
+RUN_STATUSES = (*UNFINISHED, "completed")
+JOB_WAITING = ("queued", "waiting", "pending", "requested")
+JOB_STATUSES = (*JOB_WAITING, "in_progress", "completed")
+CONCLUSIONS = ("success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale")
 PER_PAGE = 100
 MAX_PAGES = 3
 MAX_LISTED = 300  # unfinished runs per status
-MAX_CANDIDATES = 100
+MAX_CANDIDATES = 30  # each costs a jobs request on the repository's shared GITHUB_TOKEN budget
 MAX_JOBS = 100
 DEADLINE_SECONDS = 120.0
 
@@ -56,6 +66,7 @@ class Decision:
     kind: Literal["proceed", "busy", "unavailable"]
     active_run_id: int | None = None
     detail: str = ""
+    examined: tuple[str, ...] = ()  # one diagnostic line per listed run other than this one
 
 
 class _Unavailable(Exception):
@@ -76,6 +87,33 @@ class _Job:
     name: str
     status: str
     conclusion: Any
+
+
+@dataclass
+class _Seen:
+    """What the check saw, for the diagnostic lines: runs by id (re-read state replaces the
+    listed one) and the admit job of each candidate whose jobs were fetched (None: none)."""
+
+    runs: dict[int, _Run] = field(default_factory=dict)
+    admit_jobs: dict[int, _Job | None] = field(default_factory=dict)
+
+    def lines(self, own_id: int) -> tuple[str, ...]:
+        return tuple(self._line(run) for run_id, run in sorted(self.runs.items()) if run_id != own_id)
+
+    def _line(self, run: _Run) -> str:
+        if run.id not in self.admit_jobs:
+            admit = "-"
+        elif (job := self.admit_jobs[run.id]) is None:
+            admit = "absent"
+        else:
+            conclusion = "-" if job.conclusion is None else _word(job.conclusion, CONCLUSIONS)
+            admit = f"{_word(job.status, JOB_STATUSES)}/{conclusion}"
+        return (f"candidate run {run.id}: attempt {run.run_attempt}, run status {_word(run.status, RUN_STATUSES)}, "
+                f"admit job {admit}")
+
+
+def _word(value: Any, allowed: tuple[str, ...]) -> str:
+    return value if isinstance(value, str) and value in allowed else "invalid"
 
 
 class _Api:
@@ -113,9 +151,9 @@ def _run(item: Any, where: str) -> _Run:
     return _Run(item["id"], item["status"], item["event"], item["display_title"], item["run_attempt"])
 
 
-def _unfinished_runs(api: _Api) -> dict[int, _Run]:
-    """Every unfinished ``issue_comment`` run of this workflow, by id; the first listing wins."""
-    runs: dict[int, _Run] = {}
+def _unfinished_runs(api: _Api, runs: dict[int, _Run]) -> None:
+    """Fill ``runs`` with every unfinished ``issue_comment`` run of this workflow, by id; the
+    first listing wins."""
     for status in UNFINISHED:
         for page in range(1, MAX_PAGES + 1):
             path = _LIST.format(status=status, page=page)
@@ -130,7 +168,6 @@ def _unfinished_runs(api: _Api) -> dict[int, _Run]:
                 runs.setdefault(run.id, run)
             if len(batch) < PER_PAGE:
                 break
-    return runs
 
 
 def _admit_job(api: _Api, run_id: int, pr: int) -> _Job | None:
@@ -173,40 +210,46 @@ def _candidate(run: _Run, pr: int, run_id: int) -> bool:
             and run.run_attempt == 1)  # (e)
 
 
-def _admitted(api: _Api, run_id: int, pr: int) -> bool:
+def _admitted(api: _Api, run_id: int, pr: int, seen: _Seen) -> bool:
     job = _admit_job(api, run_id, pr)  # (f)
-    if job is None or job.status != "completed":
+    seen.admit_jobs[run_id] = job
+    if job is None or job.status in JOB_WAITING:
         return False
+    if job.status != "completed":
+        raise _Unavailable(f"run {run_id}: its admit job is listed as running or in an unknown state")
     if not isinstance(job.conclusion, str):
         raise _Unavailable(f"run {run_id}: its admit job completed without a conclusion")
     return job.conclusion == "success"
 
 
-def _still_active(api: _Api, run_id: int) -> bool:
+def _still_active(api: _Api, run_id: int, seen: _Seen) -> bool:
     path = _RUN.format(run_id=run_id)
     latest = _run(api.get(path), path)  # (g)
+    seen.runs[run_id] = latest
     return latest.status in UNFINISHED and latest.run_attempt == 1
 
 
-def _decide(api: _Api, pr: int, run_id: int) -> Decision:
-    runs = _unfinished_runs(api)
-    _self_check(api, runs.get(run_id), pr)
-    candidates = sorted((run for run in runs.values() if _candidate(run, pr, run_id)), key=lambda run: run.id)
+def _decide(api: _Api, pr: int, run_id: int, seen: _Seen) -> Decision:
+    _unfinished_runs(api, seen.runs)
+    _self_check(api, seen.runs.get(run_id), pr)
+    candidates = sorted((run for run in seen.runs.values() if _candidate(run, pr, run_id)), key=lambda run: run.id)
     if len(candidates) > MAX_CANDIDATES:
         raise _Unavailable(f"more than {MAX_CANDIDATES} unfinished runs of this PR")
     for run in candidates:
-        if _admitted(api, run.id, pr) and _still_active(api, run.id):
+        if _admitted(api, run.id, pr, seen) and _still_active(api, run.id, seen):
             return Decision("busy", run.id, f"run {run.id} is the active preview of PR #{pr}")
     return Decision("proceed")
 
 
 def decide(*, pr: int, run_id: int, fetch: Fetch, clock: Callable[[], float]) -> Decision:
+    seen = _Seen()
     try:
-        return _decide(_Api(fetch, clock), pr, run_id)
+        decision = _decide(_Api(fetch, clock), pr, run_id, seen)
     except _Unavailable as error:
-        return Decision("unavailable", None, str(error))
+        decision = Decision("unavailable", None, str(error))
     except Exception as error:  # a transport failure or anything unforeseen: never proceed on doubt
-        return Decision("unavailable", None, f"the check failed: {type(error).__name__}")
+        decision = Decision("unavailable", None, f"the check failed: {type(error).__name__}")
+    return replace(decision, examined=seen.lines(run_id))
 
 
 def main(env: Mapping[str, str], fetch: Fetch, clock: Callable[[], float]) -> int:
@@ -224,6 +267,8 @@ def main(env: Mapping[str, str], fetch: Fetch, clock: Callable[[], float]) -> in
     if not env.get("GH_TOKEN"):
         return refuse("GH_TOKEN is empty", title)
     decision = decide(pr=pr, run_id=run_id, fetch=fetch, clock=clock)
+    for line in decision.examined:
+        print(line)
     if decision.kind == "proceed":
         append_to(env, "GITHUB_OUTPUT", "decision=proceed\n")
         return 0

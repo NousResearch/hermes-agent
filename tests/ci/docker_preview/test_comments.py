@@ -548,3 +548,24 @@ def test_finish_api_failure_warns_and_exits_zero(tmp_path, capsys, answer):
     assert line in out and line in fakes.summary(env)
     if isinstance(answer, tuple):
         assert f"(HTTP {answer[0]})" in out
+
+
+# ── no API text in any log or summary ────────────────────────────────────────
+
+MARKER = "FORGED-MARKER"
+FORGED_BODY = {"message": f"\n::notice::{MARKER}", "documentation_url": f"\n::error::{MARKER}"}
+
+
+@pytest.mark.parametrize(("main", "env_of", "route"), [
+    (comments.main_ack, fakes.base_env, ("POST", POST_PATH)),
+    (comments.main_notify, notify_env, ("POST", POST_PATH)),
+    (comments.main_finish, finish_env, ("PATCH", PATCH_PATH)),
+])
+def test_error_body_is_never_printed(tmp_path, capsys, main, env_of, route):
+    env = env_of(tmp_path)
+    fetch = Canned({route: (422, FORGED_BODY)})
+    assert main(env, fetch) == 0
+    streams = capsys.readouterr()
+    text = streams.out + streams.err + fakes.summary(env) + open(env["GITHUB_OUTPUT"], encoding="utf-8").read()
+    assert MARKER not in text
+    assert "(HTTP 422)" in streams.out

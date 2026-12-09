@@ -31,6 +31,8 @@ OTHER_URL = f"https://github.com/NousResearch/hermes-agent/actions/runs/{OTHER}"
 LISTS = [list_path(status) for status in STATUSES]
 SELF_ONLY = [*LISTS, jobs_path(RUN_ID)]
 BUSY_NOTICE = (f"::notice title=Preview ignored::another preview run for PR #{PR} is in progress: {OTHER_URL}")
+MARKER = "FORGED-MARKER"
+FORGED = f"\n::notice::{MARKER}"
 ERROR = "::error title=Preview not started::"
 
 
@@ -121,7 +123,9 @@ def test_busy_when_another_admitted_run_is_active(tmp_path, capsys):
     fetch = active_world()
     code, outputs, _ = run_admit(tmp_path, fetch)
     assert (code, outputs) == (1, {"decision": "busy", "active-run-id": str(OTHER)})
-    assert BUSY_NOTICE in capsys.readouterr().out.splitlines()
+    lines = capsys.readouterr().out.splitlines()
+    assert BUSY_NOTICE in lines
+    assert f"candidate run {OTHER}: attempt 1, run status in_progress, admit job completed/success" in lines
     assert fetch.paths == [*SELF_ONLY, jobs_path(OTHER), run_path(OTHER)]
 
 
@@ -162,8 +166,10 @@ def test_listing_conjuncts(tmp_path, capsys, candidate):
     pytest.param([job("auth"), admit(conclusion="failure")], id="failure"),
     pytest.param([job("auth"), admit(conclusion="skipped")], id="skipped"),
     pytest.param([job("auth"), admit(conclusion="cancelled")], id="cancelled"),
-    pytest.param([job("auth"), admit(status="in_progress", conclusion=None)], id="admit-in-progress"),
     pytest.param([job("auth"), admit(status="queued", conclusion=None)], id="admit-queued"),
+    pytest.param([job("auth"), admit(status="waiting", conclusion=None)], id="admit-waiting"),
+    pytest.param([job("auth"), admit(status="pending", conclusion=None)], id="admit-pending"),
+    pytest.param([job("auth"), admit(status="requested", conclusion=None)], id="admit-requested"),
     pytest.param([job("auth"), admit(pr=4321)], id="admit-of-another-pr"),
     pytest.param([job("auth"), job("plan")], id="no-admit-job"),
     pytest.param([], id="no-jobs"),
@@ -173,6 +179,18 @@ def test_admit_job_conjunct(tmp_path, capsys, jobs):
     code, outputs, _ = run_admit(tmp_path, fetch)
     assert_proceed(code, outputs, capsys)
     assert fetch.paths == [*SELF_ONLY, jobs_path(OTHER)]
+
+
+@pytest.mark.parametrize("admit_job", [
+    pytest.param(admit(status="in_progress", conclusion=None), id="in_progress"),
+    pytest.param(admit(status="running", conclusion=None), id="unknown-status"),
+    pytest.param(admit(status=None, conclusion=None), id="status-null"),
+])
+def test_candidate_admit_job_running_or_unknown_fails_closed(tmp_path, capsys, admit_job):
+    fetch = active_world(jobs=[job("auth"), admit_job])
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+    assert run_path(OTHER) not in fetch.paths
 
 
 @pytest.mark.parametrize("reread", [
@@ -306,20 +324,21 @@ def test_at_the_deadline_still_decides(tmp_path, capsys):
     assert_proceed(code, outputs, capsys)
 
 
-def test_more_than_100_candidates(tmp_path, capsys):
-    candidates = [run(1000 + index) for index in range(101)]
+def test_more_than_30_candidates(tmp_path, capsys):
+    candidates = [run(1000 + index) for index in range(31)]
     fetch = world({"in_progress": [run(RUN_ID), *candidates]})
     code, outputs, env = run_admit(tmp_path, fetch)
     assert_unavailable(code, outputs, env, capsys)
-    assert all("/attempts/" not in path or path == jobs_path(RUN_ID) for path in fetch.paths)
+    assert fetch.paths == SELF_ONLY
 
 
-def test_100_candidates_are_checked(tmp_path, capsys):
-    candidates = [run(1000 + index) for index in range(100)]
+def test_30_candidates_are_checked(tmp_path, capsys):
+    candidates = [run(1000 + index) for index in range(30)]
     fetch = world({"in_progress": [run(RUN_ID), *candidates]},
-                  jobs={1000 + index: [job("auth"), admit(conclusion="failure")] for index in range(100)})
+                  jobs={1000 + index: [job("auth"), admit(conclusion="failure")] for index in range(30)})
     code, outputs, _ = run_admit(tmp_path, fetch)
     assert_proceed(code, outputs, capsys)
+    assert fetch.paths == [*SELF_ONLY, *(jobs_path(1000 + index) for index in range(30))]
 
 
 # ── AD-self ──────────────────────────────────────────────────────────────────
@@ -419,3 +438,39 @@ def test_a_finished_candidate_does_not_hide_a_later_active_one(tmp_path):
                   rereads={OTHER: run(OTHER), OTHER - 1: run(OTHER - 1, status="completed")})
     code, outputs, _ = run_admit(tmp_path, fetch)
     assert (code, outputs) == (1, {"decision": "busy", "active-run-id": str(OTHER)})
+
+
+# ── no API text in any log, output or summary ───────────────────────────────
+
+
+def captured(capsys, env) -> str:
+    streams = capsys.readouterr()
+    return streams.out + streams.err + fakes.summary(env) + open(env["GITHUB_OUTPUT"], encoding="utf-8").read()
+
+
+def test_forged_run_of_another_event_leaves_no_text_behind(tmp_path, capsys):
+    forged = run(OTHER, event="pull_request", status=f"in_progress{FORGED}", title=f"Docker preview PR #{PR}{FORGED}")
+    fetch = world({"in_progress": [run(RUN_ID), forged]},
+                  jobs={OTHER: [job(f"Admit PR #{PR}{FORGED}", conclusion=FORGED)]}, rereads={OTHER: forged})
+    code, outputs, env = run_admit(tmp_path, fetch)
+    text = captured(capsys, env)
+    assert (code, outputs) == (0, {"decision": "proceed"})
+    assert MARKER not in text
+    assert f"candidate run {OTHER}: attempt 1, run status invalid, admit job -" in text.splitlines()
+
+
+def test_admit_conclusion_text_is_never_printed(tmp_path, capsys):
+    fetch = active_world(jobs=[admit(conclusion=FORGED)])
+    code, outputs, env = run_admit(tmp_path, fetch)
+    text = captured(capsys, env)
+    assert (code, outputs) == (0, {"decision": "proceed"})
+    assert MARKER not in text
+    assert f"candidate run {OTHER}: attempt 1, run status in_progress, admit job completed/invalid" in text.splitlines()
+
+
+def test_unavailable_detail_carries_no_api_text(tmp_path, capsys):
+    fetch = world(extra={("GET", LISTS[0]): (200, {"total_count": FORGED, "workflow_runs": [FORGED]})})
+    code, outputs, env = run_admit(tmp_path, fetch)
+    text = captured(capsys, env)
+    assert (code, outputs) == (1, {"decision": "unavailable"})
+    assert MARKER not in text

@@ -105,6 +105,7 @@ import {
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
+  $unlistedSessionOwnerRows,
   $yoloActive,
   ownerLookupSessionRows,
   sessionMatchesStoredId
@@ -626,6 +627,11 @@ $sessions.listen(syncWorkspaceTitle)
 // whatever it resolved at register time — "New session" for a gateway chat.
 $cronSessions.listen(syncWorkspaceTitle)
 $messagingSessions.listen(syncWorkspaceTitle)
+// Resolved hidden/archived rows park on the off-list owner atom (they are in
+// no listed slice), and it is the ONLY place a main-tab archived chat's row
+// can appear — without this listen the tab keeps whatever it resolved at
+// register time, i.e. the placeholder, even after the resolve landed.
+$unlistedSessionOwnerRows.listen(syncWorkspaceTitle)
 $botChatScopes.listen(syncWorkspaceTitle)
 // The tab lead is Portal-only chrome: Classic keeps the status dot, the redesign
 // puts the bot's face in the tab. A runtime shell flip must re-register now.

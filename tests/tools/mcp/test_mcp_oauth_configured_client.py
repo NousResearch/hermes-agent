@@ -571,7 +571,7 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
 
             held.context.redirect_handler = no_browser
         srv.prm_plan, srv.metadata_5xx = [tenant_a], {tenant_b}  # the prefetch sees /tenant-a, the sign-in /tenant-b
-        with pytest.raises(Exception):  # noqa: B017 -- /tenant-b's metadata is unavailable: no sign-in completes
+        with pytest.raises(Exception):  # /tenant-b's metadata is unavailable: no sign-in completes
             srv.connect(held)
         srv.metadata_5xx = set()
         srv.connect()  # another process signs in at /tenant-b again

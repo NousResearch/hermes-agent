@@ -1028,6 +1028,12 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
 
     def _add(text) -> None:
         text = flatten_message_text(text, sep="")
+        # OpenRouter-compatible gateways can expose encrypted reasoning replay tokens
+        # (for example, rt1.0.*) through the plain reasoning fields. They are transport
+        # state, not readable thoughts. Keep the original message fields untouched for
+        # provider replay; only exclude these values from the user-facing display.
+        if text and re.match(r"^\\s*rt1\\.0\\.", text):
+            return
         if text and text not in parts:
             parts.append(text)
     _add(getattr(assistant_message, "reasoning", None))

@@ -1145,7 +1145,7 @@ class RelaySessionCoordinator:
                     **{"hermes.execution_surface": lease.platform or "unknown"},
                 )
             )
-            if lease.session.session_id and "session_id" not in turn_metadata:
+            if lease.session is not None and lease.session.session_id and "session_id" not in turn_metadata:
                 turn_metadata["session_id"] = lease.session.session_id
             if "user_id" not in turn_metadata:
                 try:

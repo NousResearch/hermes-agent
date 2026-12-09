@@ -9,7 +9,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
+import { ChevronDown, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -390,14 +390,16 @@ function ProjectRowHeader({
       ) : (
         labelSpan
       )}
-      <PortalCollapsedRollup
-        align="end"
-        className="portal-collapsed-rollup--project"
-        slotKey={`project:${project.id}`}
-        summary={collapsedLive.summary}
-      />
-      <span className="portal-project-count">{count}</span>
-      <ChevronRight aria-hidden className="portal-project-chevron" />
+      <span className="portal-project-meta">
+        <PortalCollapsedRollup
+          align="end"
+          className="portal-collapsed-rollup--project"
+          slotKey={`project:${project.id}`}
+          summary={collapsedLive.summary}
+        />
+        <span className="portal-project-count">{count}</span>
+      </span>
+      <ChevronDown aria-hidden className="portal-project-chevron" />
     </button>
   )
 }

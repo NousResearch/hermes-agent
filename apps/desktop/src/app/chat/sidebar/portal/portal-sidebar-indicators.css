@@ -236,7 +236,7 @@
 
 /* A collapsed project's roll-up gives way to its name below this floor and clips at its end, where
    the least urgent part sits ("1 needs you" leads); the row's accessible name carries all of it. */
-.portal-project-row:has(> .portal-collapsed-rollup--project) > .portal-project-name {
+.portal-project-row:has(.portal-collapsed-rollup--project) > .portal-project-name {
   min-width: 3rem;
 }
 

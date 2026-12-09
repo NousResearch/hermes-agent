@@ -11,6 +11,7 @@ import type { SettingsView } from './types'
 export const REDESIGN_SETTINGS_SECTIONS = [
   'billing',
   'usage',
+  'config:model',
   'config:appearance',
   'notifications',
   'keybinds',
@@ -37,6 +38,7 @@ export function redesignSettingsLabels(
   return {
     billing: copy.accountPlan,
     usage: t.commandCenter.sections.usage,
+    'config:model': copy.models,
     'config:appearance': configSectionLabel(t, 'appearance'),
     notifications: t.settings.nav.notifications,
     keybinds: t.settings.nav.keybinds,
@@ -131,6 +133,7 @@ export function redesignSettingsNavigation(
 }
 
 const REDESIGN_LANDING_PAGES: Partial<Record<SettingsView, string>> = {
+  'config:model': 'main',
   'config:appearance': 'general',
   billing: 'overview',
   notifications: 'alerts',

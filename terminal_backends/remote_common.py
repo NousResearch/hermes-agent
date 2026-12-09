@@ -51,13 +51,14 @@ def resolve_passthrough_env(explicit_forward: Iterable[str] = (),
     except Exception:
         pass
     implicit_forward = {k for k in passthrough_keys if not _is_hermes_internal_secret(k)}
-    forward_keys = set(explicit_forward) | {
+    explicit = set(explicit_forward)
+    forward_keys = explicit | {
         k for k in implicit_forward if not _is_provider_env_blocklisted(k)}
     # A plugin-declared credential name never rides implicit passthrough, as on the local terminal.
     # It stays a scoped name with no value: under multiplex it is unset like one the routed profile
     # lacks, so the remote shell's own (or an earlier profile's) value cannot answer for it.
     strip = _plugin_terminal_env_strip_folded()
-    withheld = {k for k in forward_keys - set(explicit_forward) if k.upper() in strip}
+    withheld = {k for k in forward_keys - explicit if k.upper() in strip}
     hermes_env = hermes_env_loader() if forward_keys - withheld else {}
     exec_env: dict[str, str] = {}
     unset_names: set[str] = set()

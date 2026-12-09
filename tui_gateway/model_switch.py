@@ -239,9 +239,10 @@ def _expensive_model_confirm(result, current_base_url: str, current_api_key, age
     try:
         from hermes_cli.model_selection_guards import (
             combined_selection_warning, selection_context_for_agent)
+        from hermes_cli.runtime_provider_missing_key import switch_probe_key
         warning = combined_selection_warning(
             result.new_model, provider=result.target_provider, base_url=result.base_url or current_base_url,
-            api_key=result.api_key or current_api_key, model_info=result.model_info,
+            api_key=switch_probe_key(result, current_api_key, current_base_url), model_info=result.model_info,
             selection_context=selection_context_for_agent(agent))
     except Exception:
         warning = None

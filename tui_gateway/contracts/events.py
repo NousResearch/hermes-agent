@@ -68,7 +68,8 @@ class GatewayReadyPayload(Payload):
     skin_etag: str = ""
     #: Owning profile of ``skin`` on host-scoped multiplexed connections (e.g. ``'default'``).
     skin_profile: str | None = None
-    #: Active non-default skins for served sibling profiles on host-scoped multiplexed connections.
+    #: Active non-default skins for served sibling profiles on host-scoped multiplexed connections:
+    #: the complete set, so a sibling missing here is on the stock skin.
     profile_skins: dict[str, SkinPayload] | None = None
     #: This connection serves ``client.hello``: the client may fold its first frame into ONE
     #: round trip (capabilities + every session's replay + ``open_requests``) instead of a

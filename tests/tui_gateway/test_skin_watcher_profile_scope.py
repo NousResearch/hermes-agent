@@ -394,3 +394,9 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
     assert profile_transport.host_scoped is False
     assert "profile_skins" not in profile_ready
     assert "skin_profile" not in profile_ready
+
+    # The host-scoped list is the complete set: once work is back on the stock skin, a reconnect
+    # says so with an empty map, so the client drops the skin it remembered for work.
+    _write_skin(work, "default")
+    stock_ready, _transport = connect("host")
+    assert stock_ready.get("profile_skins") == {}

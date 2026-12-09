@@ -889,10 +889,10 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             launch_home = server._watcher_home()  # ty: ignore[missing-attribute]
             ready_payload["skin_profile"] = server._profile_name_for_watched_home(  # ty: ignore[missing-attribute]
                 launch_home, launch_home)
-            profile_skins = await asyncio.to_thread(
+            # Always sent, even empty: it is the complete set, so a reconnecting client forgets the skin
+            # of a sibling that went back to the stock one while it was away.
+            ready_payload["profile_skins"] = await asyncio.to_thread(
                 server.resolve_served_profile_skins)  # ty: ignore[missing-attribute]
-            if profile_skins:
-                ready_payload["profile_skins"] = profile_skins
         ready_ok = await transport.write_async({
             "jsonrpc": "2.0", "method": "event",
             "params": {"type": "gateway.ready", "payload": ready_payload},

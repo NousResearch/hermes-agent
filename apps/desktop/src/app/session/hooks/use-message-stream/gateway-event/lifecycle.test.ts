@@ -250,6 +250,25 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     expect(background()).toBe('#101010')
   })
 
+  it('drops the backend skin of a profile a reconnect reports back on the stock skin', () => {
+    const ready = (profileSkins?: Record<string, unknown>) =>
+      skinEventCtx(
+        'gateway.ready',
+        { skin: { name: 'default' }, skin_profile: 'default', ...(profileSkins && { profile_skins: profileSkins }) },
+        { eventProfile: 'hermes-contributor' }
+      )
+
+    handleLifecycleEvent(ready({ 'hermes-contributor': synthwave }))
+    expect($backendProfileSkins.get()['hermes-contributor']).toBe('synthwave-84')
+
+    // A ready without the host-scoped list (a profile-bound socket, an older backend) says nothing.
+    handleLifecycleEvent(ready())
+    expect($backendProfileSkins.get()['hermes-contributor']).toBe('synthwave-84')
+
+    handleLifecycleEvent(ready({}))
+    expect($backendProfileSkins.get()['hermes-contributor']).toBeUndefined()
+  })
+
   it("keeps a background profile's built-in skin CSS and paints it when that profile becomes active", () => {
     $activeGatewayProfile.set('default')
 

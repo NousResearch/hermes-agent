@@ -252,9 +252,13 @@ def webhook(monkeypatch):
 
     tenants = {}
 
+    cache_size = 100
+
     def entra_validator(tenant):
         if tenant not in tenants:
             tenants[tenant] = key_validator(tenant)
+            if len(tenants) > cache_size:
+                tenants.pop(next(iter(tenants)))
         return tenants[tenant]
 
     sdk_validator = SimpleNamespace(
@@ -293,9 +297,9 @@ def webhook(monkeypatch):
     monkeypatch.setattr(_teams_mod, "App", SdkApp)
     monkeypatch.setattr("gateway.platforms.shared_ingress.bind_listener", listener)
 
-    async def open_webhook(*, check_jwks=False):
-        nonlocal check_keys
-        check_keys = check_jwks
+    async def open_webhook(*, check_jwks=False, tenant_capacity=100):
+        nonlocal check_keys, cache_size
+        check_keys, cache_size = check_jwks, tenant_capacity
         if check_keys:
             monkeypatch.setattr("jwt.PyJWKClient.fetch_data", lambda client: fetch(client.uri))
         adapter = TeamsAdapter(_make_config(client_id=_APP_ID, client_secret="fixture", tenant_id=_TENANT))
@@ -458,6 +462,27 @@ async def test_webhook_limits_cold_key_lookups_without_blocking_a_cached_key(web
     now += 9.9
     assert (await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))).status == 401
     assert fetch.call_count == 4
+
+
+@pytest.mark.asyncio
+async def test_webhook_refused_cold_tenant_does_not_displace_warm_tenant(webhook, monkeypatch):
+    monkeypatch.setattr(_teams_mod, "monotonic", lambda: 100.0)
+    post, fetch, _ = await webhook(check_jwks=True, tenant_capacity=1)
+    key = RSAAlgorithm.to_jwk(rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key(), as_dict=True)
+    fetch.return_value = {"keys": [dict(key, kid="fixture", use="sig")]}
+
+    def entra(tenant):
+        return _fixture_token({"aud": _APP_ID, "iss": f"https://sts.windows.net/{tenant}/", "tid": tenant})
+
+    connector = {"aud": _APP_ID, "iss": _BOT_ISSUER}
+    assert (await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))).status == 401
+    assert (await post(_fixture_token(connector))).status == 200
+    assert (await post(entra(_TENANT))).status == 200
+    assert fetch.call_count == 3
+
+    assert (await post(entra(_OTHER_TENANT))).status == 503
+    assert (await post(entra(_TENANT))).status == 200
+    assert fetch.call_count == 3
 
 
 # ---------------------------------------------------------------------------

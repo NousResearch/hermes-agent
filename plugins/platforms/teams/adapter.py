@@ -183,14 +183,16 @@ def _offload_webhook_validation(app: Any) -> None:
 
     # Wrap actual fetches, not token validation, so cached keys need no budget and
     # both the initial lookup and PyJWT's refresh-on-miss are counted.
-    def guard_fetch(target: Any) -> Any:
+    def guard_fetch(target: Any, *, reserved: bool = False) -> Any:
         client = target._jwks_client
         if client not in budgeted_clients:
             fetch = client.fetch_data
 
             def fetch_with_budget() -> Any:
-                if not _check_key_lookup():
+                nonlocal reserved
+                if not reserved and not _check_key_lookup():
                     raise jwt.PyJWKClientError("Teams signing-key refresh budget exhausted")
+                reserved = False
                 return fetch()
 
             client.fetch_data = fetch_with_budget
@@ -200,7 +202,12 @@ def _offload_webhook_validation(app: Any) -> None:
     get_entra_validator = validator._get_entra_validator
 
     def entra_validator(tenant: str) -> Any:
-        return guard_fetch(get_entra_validator(tenant))
+        # A new client always fetches. Reserve that first fetch before the SDK
+        # inserts the validator and potentially evicts a warm tenant.
+        cold = tenant not in validator._entra_validators_by_tenant
+        if cold and not _check_key_lookup():
+            raise jwt.PyJWKClientError("Teams signing-key refresh budget exhausted")
+        return guard_fetch(get_entra_validator(tenant), reserved=cold)
 
     guard_fetch(validator._service_validator)
     validator._get_entra_validator = entra_validator

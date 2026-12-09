@@ -993,14 +993,14 @@ def _which_with_config_pathext(command: str, path_arg, env: dict):
     if not candidates or any(command.lower().endswith(ext.lower()) for ext in exts):
         candidates = [command]
     directories = str(path_arg or "").split(os.pathsep)
-    # Mirror CreateProcess: cwd first, unless the child's env carries the opt-out
-    # (``NoDefaultCurrentDirectoryInExePath``; the OS checks only that the name exists).
+    # Resolver policy (it cannot change the parent's own CreateProcess lookup): search the cwd first
+    # unless the child env carries ``NoDefaultCurrentDirectoryInExePath`` (only the name counts).
     no_cwd = any(key.upper() == "NODEFAULTCURRENTDIRECTORYINEXEPATH" for key in env)
     if sys.platform == "win32" and not no_cwd and os.curdir not in directories:
         directories.insert(0, os.curdir)
     for raw in directories:
         if not raw and no_cwd:
-            continue  # an empty component is the implicit cwd; an explicit "." stays the user's choice
+            continue  # resolver policy: with the switch an empty component is not the cwd; "." still is
         directory = raw or os.curdir  # POSIX: an empty PATH component means the cwd
         if not os.path.isdir(directory):
             continue

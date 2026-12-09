@@ -183,13 +183,13 @@ Idempotent. No-op on non-Windows.
 
 **Opt out:** `HERMES_DISABLE_WINDOWS_UTF8=1` in the environment falls back to the legacy cp1252 stdio path. Useful for bisecting an encoding bug; unlikely to be the right setting in normal operation.
 
-## Bare program names never resolve through the working directory
+## No implicit current-folder search for bare program names
 
 Windows looks for a bare program name (`git`, `rg`, `node`, `powershell`) in the **parent process's current directory before `PATH`** — both `CreateProcess` and `cmd.exe` do. Hermes's working directory is the repository it is working in, so a `git.exe` committed to that repo's root would run as you on the next `git status`.
 
-Hermes's entry points (the CLI, gateway, TUI, desktop backend and the update check) import `hermes_bootstrap` first, which defines `NoDefaultCurrentDirectoryInExePath` in the process environment (the OS checks only that the variable exists, not its value). That removes only the **implicit** current-directory lookup: an explicit path (`.\tools\foo.exe`) and a relative entry you put on `PATH` yourself (`.`) still work. On Python 3.11, `shutil.which()` skips the implicit entry the same way Python 3.12+ does when the variable is set.
+Hermes's entry points (the CLI, gateway, TUI and desktop backend) import `hermes_bootstrap` first, which defines `NoDefaultCurrentDirectoryInExePath` in the process environment; the standalone update check sets the same variable (the OS checks only that the variable exists, not its value). That removes only the **implicit** current-directory lookup: an explicit path (`.\tools\foo.exe`) and a relative entry you put on `PATH` yourself (`.`) still work. On Python 3.11, `shutil.which()` skips the implicit entry the same way Python 3.12+ does when the variable is set.
 
-Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
+Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder for its own lookups, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`, if its folder is not already on `PATH`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
 
 ## The editor (`Ctrl-X Ctrl-E`, `/edit`)
 

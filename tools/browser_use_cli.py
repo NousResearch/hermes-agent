@@ -336,62 +336,197 @@ def _find_screenshot(stdout: str, since: float, *, stderr: str = "",
     return None
 
 
-_WORKSPACE_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>()[\]{},;]+")
+_WORKSPACE_URL_RE = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>{},;()]+")
 _WORKSPACE_ASSIGNMENT_RE = re.compile(
-    r'''(?<![A-Za-z0-9_./-])(?P<key_quote>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)'''
-    r'''(?P<separator>[ \t]*[:=][ \t]*)(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)'''
+    r'''(?<![A-Za-z0-9_.])(?P<prefix>[A-Za-z_][A-Za-z0-9_.-]*:)?(?P<key_quote>["']?)'''
+    r'''(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)'''
+    # ``:` and ``=`` are excluded from an unquoted value so a value cannot swallow the next pair.
+    r'''(?P<separator>[ \t]*[:=][ \t]*)(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]":=]+)'''
 )
 _WORKSPACE_SECRET_KEY_RE = re.compile(
-    r"(?:^|[_ .-])(?:api[_ .-]?key|key|token|secret|password|passwd|credential|auth)(?:$|[_ .-])",
+    r"(?:^|[_ .-])(?:api[_ .-]?key|key|token|secret|password|passwd|passphrase|pass|pw|pwd|"
+    r"credential|credentials|creds|auth|cookie)(?:s)?(?:$|[_ .-])",
     re.IGNORECASE,
 )
-_WORKSPACE_NETRC_LINE_RE = re.compile(
-    r"^[ \t]*machine\s+\S+.*\blogin\s+\S+.*\bpassword\s+\S+", re.IGNORECASE
+# camelCase and ALLCAPS keys need a suffix test: ``accessToken`` and ``PGPASSWORD`` carry no
+# separator before the credential word. Counters are excluded first so ``max_tokens`` stays legible.
+_WORKSPACE_NON_SECRET_KEY_RE = re.compile(
+    r"(?i)(?:^|[_.-])(?:max|min|num|total|input|output|completion|prompt|reasoning|context|budget)"
+    r"[_.-]?tokens?$|tokeni[sz]er$"
+    r"|(?:^|[_.-])tokens?[_.-](?:count|limit|size|budget|len|length|max|min|total|used|remaining)$"
+)
+_WORKSPACE_SECRET_KEY_SUFFIX_RE = re.compile(
+    r"(?i)(?:apikey|token|secret|password|passwd|passphrase|credential|cookie|authkey|accesskey|"
+    r"privatekey|secretkey|pass|pwd|pw)$"
 )
 # A .pgpass record is hostname:port:database:username:password; the port field is digits or ``*``.
 # Requiring that keeps arbitrary five-field diagnostics (``WARN:ws:retry:attempt:3``) out.
-_WORKSPACE_PGPASS_LINE_RE = re.compile(
-    r"^[^:\s=#]+:(?:\d{1,5}|\*):[^:\s=#]+:[^:\s=#]+:\S+\s*$"
+_WORKSPACE_PGPASS_PORT_RE = re.compile(r"(?:\d{1,5}|\*)")
+_WORKSPACE_PGPASS_SPLIT_RE = re.compile(r"(?<!\\):")
+# A dated or leveled log line is not a .pgpass record even when it happens to have five
+# colon-separated fields (``2026-12-07T11:41:10Z:ERROR:browser:failed to connect``).
+_WORKSPACE_PGPASS_NOT_A_RECORD_RE = re.compile(
+    r"^\s*(?:\d{4}[-/]\d{2}[-/]\d{2}|(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|CRITICAL|FATAL)\b)",
+    re.IGNORECASE,
 )
-_WORKSPACE_AUTH_HEADER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)(\S+)")
-_WORKSPACE_JSON_AUTH_RE = re.compile(
-    r'(?i)("(?:proxy-)?authorization"\s*:\s*")((?:bearer|basic|token|oauth)\s+)?([^"\\]+)(")'
+# Header-shaped keys carry a scheme or several fields, so the whole value is masked: masking only
+# the first token (``Bearer``) left the credential itself in the clear and made the central header
+# pass believe the line was already masked.
+_WORKSPACE_SECRET_HEADER_RE = re.compile(
+    r"(?im)^(?P<indent>[ \t]*)(?P<name>(?:proxy-)?authorization|(?:x[-_]?)?api[-_]?key|"
+    r"x[-_]?api[-_]?token|x[-_]?auth[-_]?token|x[-_]?auth|cookie|set[-_]?cookie)"
+    r"(?P<separator>[ \t]*[:=][ \t]*)(?P<value>.+?)[ \t]*$"
+)
+# JSON keeps its quotes: the value is masked inside them so the document stays parseable, and the
+# value pattern accepts backslash escapes that the old ``[^"\\]+`` rejected outright.
+_WORKSPACE_JSON_SECRET_RE = re.compile(
+    r'(?i)(?P<name>["\'](?:proxy-)?authorization["\']|["\'](?:x[-_]?)?api[-_]?key["\']|'
+    r'["\']x[-_]?api[-_]?token["\']|["\']x[-_]?auth[-_]?token["\']|["\']x[-_]?auth["\']|'
+    r'["\']cookie["\']|["\']set[-_]?cookie["\'])\s*:\s*'
+    r'(?P<quote>["\'])(?P<value>(?:\\.|(?!(?P=quote)).)*)(?P=quote)'
+)
+# Multiline secret blocks (PEM, OpenSSH, PGP, PuTTY) and the sentinel-awareness that goes with them
+# only match when the whole block is in one string, which is why the block pass below runs before
+# the text is split into lines.
+_WORKSPACE_SECRET_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|PRIVATE KEY BLOCK)-----|PuTTY-User-Key-File-|"
+    r"BEGIN OPENSSH PRIVATE KEY"
+)
+# A netrc file may spread one record over several lines, and its fields may come in any order;
+# any line that opens a record (``machine …`` or a bare ``default``) marks the whole text.
+_WORKSPACE_NETRC_OPEN_RE = re.compile(
+    # ``m`` so the anchor sees every line: the pre-pass searches the whole text.
+    r"(?im)^[ \t]*(?:[A-Za-z]{3,}[ \t]*:[ \t]*)?"
+    r"(?:machine[ \t]+\S+|default[ \t]+(?:login|password)\b|login[ \t]+\S+[ \t]*$)"
+)
+_WORKSPACE_NETRC_PASSWORD_RE = re.compile(r"(?i)(\bpassword[ \t]+)(\"[^\"\r\n]*\"|'[^'\r\n]*'|\S+)")
+_WORKSPACE_JSON_SECRET_UNTERMINATED_RE = re.compile(
+    r'(?i)(?P<name>["\'](?:proxy-)?authorization["\']|["\'](?:x[-_]?)?api[-_]?key["\']|'
+    r'["\']x[-_]?api[-_]?token["\']|["\']x[-_]?auth[-_]?token["\']|["\']x[-_]?auth["\']|'
+    r'["\']cookie["\']|["\']set[-_]?cookie["\'])\s*:\s*(?P<quote>["\'])'
+    r'(?P<value>[^"\'\r\n]+)$'
+)
+# ``?token=…`` inside a URL survives the central URL pass when the URL nests another URL in a
+# query parameter; masking the parameter directly closes that.
+_WORKSPACE_URL_SECRET_PARAM_RE = re.compile(
+    r"(?i)([?&](?:access_?token|refresh_?token|id_?token|auth_?token|api_?key|apikey|token|key|"
+    r"secret|password|passwd|sig|signature|credential|code)=)([^&#\s]+)"
 )
 _WORKSPACE_REDACTED_VALUE = "«redacted-secret»"
+_WORKSPACE_REDACTION_MARKER_RE = re.compile(r"«redacted(?::[^»\s]+|-secret)»")
+
+
+def _workspace_secret_key(key: str) -> bool:
+    """True when ``key`` names a credential, including camelCase and ALLCAPS spellings."""
+    if _WORKSPACE_NON_SECRET_KEY_RE.search(key) or key.lower().endswith("url"):
+        return False
+    return bool(_WORKSPACE_SECRET_KEY_RE.search(key) or _WORKSPACE_SECRET_KEY_SUFFIX_RE.search(key))
 
 
 def _redact_workspace_log(text: str) -> str:
     """Redact mixed workspace logs without treating arbitrary diagnostics as credential stores."""
+    if not text:
+        return text
+    # Blocks (PEM/OpenSSH/PGP/PuTTY) and control-split tokens only exist as a whole string, so the
+    # canonical secret-file pass runs before the text is split into lines. It is limited to text
+    # that carries a block header: otherwise it would also mask ordinary five-field diagnostics
+    # such as ``WARN:ws:retry:attempt:3``, and this path exists to keep those readable.
+    if _WORKSPACE_SECRET_BLOCK_RE.search(text):
+        text = redact_sensitive_text(text, force=True, file_read=True, secret_file=True,
+                                     redact_url_credentials=True)
+
+    def _mask_url_params(value: str) -> str:
+        return _WORKSPACE_URL_SECRET_PARAM_RE.sub(
+            lambda match: match.group(1) + _mask_opaque_value(match.group(2)), value)
+
+    def _mask_netrc_block(lines: list[str]) -> list[str]:
+        """Mask ``password <value>`` inside a record that a ``machine``/``default`` line opens.
+
+        The record may span lines and its fields may come in any order, so the context is carried
+        a couple of lines past the opener instead of matching the whole text.
+        """
+        masked: list[str] = []
+        context = 0
+        for line in lines:
+            if _WORKSPACE_NETRC_OPEN_RE.match(line):
+                context = 3
+            elif context:
+                context -= 1
+            if context and "password" in line.lower():
+                def _mask(match: re.Match) -> str:
+                    raw = match.group(2)
+                    quote = raw[0] if raw[:1] in {"\"", "'"} else ""
+                    body = raw[1:-1] if quote and raw.endswith(quote) else raw
+                    if not body:
+                        return match.group(0)
+                    return match.group(1) + f"{quote}{_WORKSPACE_REDACTED_VALUE}{quote}"
+                line = _WORKSPACE_NETRC_PASSWORD_RE.sub(_mask, line)
+            masked.append(line)
+        return masked
+
+
+    if _WORKSPACE_NETRC_OPEN_RE.search(text):
+        text = "".join(_mask_netrc_block(text.splitlines(keepends=True)))
+
     def _redact_url(url: str) -> str:
         redacted = redact_sensitive_text(url, force=True, file_read=True, redact_url_credentials=True)
-        return mask_cdp_path_tokens(redacted)
+        return _mask_url_params(mask_cdp_path_tokens(redacted))
 
     def _mask_opaque_value(value: str) -> str:
         """Return an unmistakably non-reusable mask even for opaque, unprefixed credentials."""
-        if not value or value in {"***", _WORKSPACE_REDACTED_VALUE} or value.startswith("«redacted:"):
+        if not value or value == "***" or _WORKSPACE_REDACTION_MARKER_RE.fullmatch(value):
             return value
         return _WORKSPACE_REDACTED_VALUE
+
+    def _mask_pgpass(segment: str) -> Optional[str]:
+        """Mask the password field of a .pgpass record, keeping its line ending."""
+        body = segment.rstrip("\r\n")
+        ending = segment[len(body):]
+        if _WORKSPACE_PGPASS_NOT_A_RECORD_RE.match(body):
+            return None
+        rest, host = body, ""
+        if body.startswith("["):
+            # An IPv6 host is bracketed and carries the only colons that are not separators.
+            close = body.find("]")
+            if close < 0 or body[close + 1:close + 2] != ":":
+                return None
+            host, rest = body[:close + 1] + ":", body[close + 2:]
+        parts = _WORKSPACE_PGPASS_SPLIT_RE.split(rest, maxsplit=(3 if host else 4))
+        if len(parts) < 4:
+            return None
+        port_index = 0 if host else 1
+        if not _WORKSPACE_PGPASS_PORT_RE.fullmatch(parts[port_index]):
+            return None
+        # The password is everything after the last separator: it may hold spaces, and an escaped
+        # ``\:`` inside it stays part of the value.
+        parts[-1] = _mask_opaque_value(parts[-1])
+        return host + ":".join(parts) + ending
 
     def _redact_plain_segment(segment: str) -> str:
         if not segment:
             return segment
-        # netrc has no assignment syntax. Classify only a complete credential record, not any line
-        # whose prose happens to start with words such as ``default``, ``login" or ``password".
-        if _WORKSPACE_NETRC_LINE_RE.search(segment):
-            segment = re.sub(
-                r"(?i)(\bpassword\s+)(\S+)",
-                lambda match: match.group(1) + _mask_opaque_value(match.group(2)),
-                segment,
-            )
-        if _WORKSPACE_PGPASS_LINE_RE.fullmatch(segment.strip()):
-            fields = segment.strip().split(":", maxsplit=4)
-            fields[-1] = _mask_opaque_value(fields[-1])
-            return segment[:len(segment) - len(segment.lstrip())] + ":".join(fields)
+        if ":" in segment:
+            masked_pgpass = _mask_pgpass(segment)
+            if masked_pgpass is not None:
+                return masked_pgpass
+
+        # Headers first: a scheme or multi-field value must be masked whole, before the generic
+        # assignment pass reads only its first word.
+        segment = _WORKSPACE_SECRET_HEADER_RE.sub(
+            lambda match: f"{match.group('indent')}{match.group('name')}{match.group('separator')}"
+            + _mask_opaque_value(match.group("value")), segment)
+        segment = _mask_url_params(segment)
+        segment = _WORKSPACE_JSON_SECRET_UNTERMINATED_RE.sub(
+            lambda match: f"{match.group('name')}: {match.group('quote')}"
+            f"{_mask_opaque_value(match.group('value'))}", segment)
+        segment = _WORKSPACE_JSON_SECRET_RE.sub(
+            lambda match: f"{match.group('name')}: {match.group('quote')}"
+            f"{_mask_opaque_value(match.group('value'))}{match.group('quote')}", segment)
 
         def _redact_assignment(match: re.Match) -> str:
             key = match.group("key")
             # Metadata such as token_url/auth_url names an endpoint, not a credential value.
-            if not _WORKSPACE_SECRET_KEY_RE.search(key) or key.lower().endswith("url"):
+            if not _workspace_secret_key(key):
                 return match.group(0)
             raw_value = match.group("value")
             quote = raw_value[0] if raw_value[:1] in {"\"", "'"} else ""
@@ -401,24 +536,44 @@ def _redact_workspace_log(text: str) -> str:
             masked_value = _mask_opaque_value(bare_value)
             if quote and masked_value != bare_value:
                 masked_value = f"{quote}{masked_value}{quote}"
-            return (f"{match.group('key_quote')}{key}{match.group('key_quote')}"
-                    f"{match.group('separator')}{masked_value}")
+            return (f"{match.group('prefix') or ''}{match.group('key_quote')}{key}"
+                    f"{match.group('key_quote')}{match.group('separator')}{masked_value}")
 
-        redacted = _WORKSPACE_ASSIGNMENT_RE.sub(_redact_assignment, segment)
-        redacted = _WORKSPACE_AUTH_HEADER_RE.sub(
-            lambda match: match.group(1) + _mask_opaque_value(match.group(2)), redacted)
-        redacted = _WORKSPACE_JSON_AUTH_RE.sub(
-            lambda match: match.group(1) + (match.group(2) or "") + _mask_opaque_value(match.group(3))
-            + match.group(4), redacted)
+        # An unquoted credential runs to the end of the line (``DB_PASSWORD=my secret pw``), which
+        # the tight value pattern below cannot express without swallowing the next pair. Masked
+        # once, here, so the generic pass never re-reads the remainder.
+        def _mask_unquoted_secret_to_eol(value: str) -> str:
+            parts: list[str] = []
+            cursor = 0
+            for found in _WORKSPACE_ASSIGNMENT_RE.finditer(value):
+                if not _workspace_secret_key(found.group("key")):
+                    continue
+                if found.group("value")[:1] in {"\"", "'"}:
+                    continue
+                parts.append(value[cursor:found.start()])
+                parts.append(f"{found.group('prefix') or ''}{found.group('key')}"
+                             f"{found.group('separator')}{_WORKSPACE_REDACTED_VALUE}")
+                newline = value.find("\n", found.end())
+                cursor = len(value) if newline < 0 else newline
+            parts.append(value[cursor:])
+            return "".join(parts)
+
+        segment = _mask_unquoted_secret_to_eol(segment)
+        # A prefix such as ``env:`` makes the first pass read ``API_KEY`` as that key's value;
+        # repeat until the text stops changing so the real pair is judged on its own.
+        redacted = segment
+        for _ in range(4):
+            updated = _WORKSPACE_ASSIGNMENT_RE.sub(_redact_assignment, redacted)
+            if updated == redacted:
+                break
+            redacted = updated
         return redact_sensitive_text(redacted, force=True, file_read=True, redact_url_credentials=True)
 
     pieces: list[str] = []
     for line in text.splitlines(keepends=True):
-        # A netrc record whose machine is a URL must be masked before the line is split around that
-        # URL, or the password after it is no longer part of a netrc-shaped segment.
-        if _WORKSPACE_NETRC_LINE_RE.search(line):
-            line = re.sub(r"(?i)(\bpassword\s+)(\S+)",
-                          lambda match: match.group(1) + _mask_opaque_value(match.group(2)), line)
+        if "://" not in line:  # every URL alternative requires it; skips the scan on base64 dumps
+            pieces.append(_redact_plain_segment(line))
+            continue
         cursor = 0
         for match in _WORKSPACE_URL_RE.finditer(line):
             pieces.append(_redact_plain_segment(line[cursor:match.start()]))
@@ -434,36 +589,47 @@ def _workspace_failure_diagnostic(workspace: Optional[str], since: float) -> str
         return ""
     try:
         root = Path(workspace).resolve()
-        candidates = sorted((p for p in root.rglob("*") if not p.is_symlink() and p.is_file() and
-                             p.resolve().is_relative_to(root) and
-                             ("stderr" in p.name.lower() or p.suffix.lower() == ".log") and
-                             p.stat().st_mtime >= since - 1),
-                            key=lambda p: p.stat().st_mtime, reverse=True)
-        for path in candidates:
-            try:
-                with path.open("rb") as stream:
-                    stream.seek(0, os.SEEK_END)
-                    end = stream.tell()
-                    start = max(0, end - _STDERR_CAP_CHARS * 4)
-                    # If the bounded read begins inside a line, discard that partial first line;
-                    # otherwise an assignment key just before the seek could be dropped while its
-                    # secret value remains visible as an unlabelled token.
-                    if start:
-                        stream.seek(start - 1)
-                        if stream.read(1) != b"\n":
-                            stream.readline()
-                    else:
-                        stream.seek(0)
-                    raw = stream.read(end - stream.tell()).decode("utf-8", errors="replace")
-                if raw.strip():
-                    # Redact before taking the display tail: slicing first can cut off the key or
-                    # token name at the boundary and leave its remaining credential bytes unmatched.
-                    diagnostic = _redact_workspace_log(raw.strip())
-                    return diagnostic[-_STDERR_CAP_CHARS:]
-            except OSError:
-                continue
     except OSError:
         return ""
+    candidates: list[tuple[float, Path]] = []
+    for path in root.rglob("*"):
+        try:
+            # One unreadable entry (a transient OSError on a directory or a vanished file) must not
+            # abort the whole search: skip it and keep the remaining candidates.
+            if path.is_symlink() or not path.is_file():
+                continue
+            if "stderr" not in path.name.lower() and path.suffix.lower() != ".log":
+                continue
+            if not path.resolve().is_relative_to(root):
+                continue
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime >= since - 1:
+            candidates.append((mtime, path))
+    for _, path in sorted(candidates, key=lambda item: item[0], reverse=True):
+        try:
+            with path.open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                end = stream.tell()
+                start = max(0, end - _STDERR_CAP_CHARS * 4)
+                stream.seek(start)
+                raw_bytes = stream.read(end - start)
+        except OSError:
+            continue
+        # If the bounded read begins inside a line, discard that partial first line; otherwise an
+        # assignment key just before the seek could be dropped while its secret value remains
+        # visible as an unlabelled token. Done on the bytes already read, so a final line longer
+        # than the window cannot consume the read the way ``readline()`` did.
+        if start:
+            first_newline = raw_bytes.find(b"\n")
+            raw_bytes = raw_bytes[first_newline + 1:] if first_newline >= 0 else b""
+        raw = raw_bytes.decode("utf-8", errors="replace")
+        if raw.strip():
+            # Redact before taking the display tail: slicing first can cut off the key or
+            # token name at the boundary and leave its remaining credential bytes unmatched.
+            diagnostic = _redact_workspace_log(raw.strip())
+            return diagnostic[-_STDERR_CAP_CHARS:]
     return ""
 
 
@@ -1089,10 +1255,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                                  scan_workspace=proc.returncode != 0 and not proc.stdout.strip())
     if screenshot:
         result["screenshot_path"] = screenshot
-        native = _native_screenshot_result(result, screenshot)
-        if native is not None:
-            return native
+    # The diagnostic is applied before the native-screenshot fast path returns, or a vision model
+    # gets the image and loses the log tail that explains why the run failed.
     _apply_failure_diagnostic(result, proc, workspace, started)
+    native = _native_screenshot_result(result, screenshot) if screenshot else None
+    if native is not None:
+        return native
     return tool_result(result)
 
 

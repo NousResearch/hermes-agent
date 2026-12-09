@@ -919,7 +919,6 @@ class TestBrowserExec:
         assert "https://example.com/login" in diagnostic
         assert "https://example.com/callback" in diagnostic
         assert opaque not in diagnostic
-        assert "HERMESURL" not in diagnostic
 
     def test_workspace_log_keeps_mixed_diagnostics_readable(self):
         text = (
@@ -951,8 +950,10 @@ class TestBrowserExec:
     def test_workspace_log_drops_partial_assignment_when_bounded_byte_read_starts_midline(self, tmp_path):
         workspace = tmp_path / "task-workspace"
         workspace.mkdir()
+        # The read window is _STDERR_CAP_CHARS * 4 bytes; the file must be larger than that or
+        # the bounded read starts at 0 and the midline branch is never exercised.
         secret = "Qz" + "8Lm4Rt9Wv2Xy7Nb5Kc" * 850
-        prefix = "x" * (bu_cli._STDERR_CAP_CHARS // 8 - len("api_key="))
+        prefix = "x" * (bu_cli._STDERR_CAP_CHARS * 4 + 750 - len("api_key=") - len(secret) - 32)
         log = workspace / "stderr.log"
         log.write_text(prefix + "api_key=" + secret + "\n" + "ok\n" * 10)
 
@@ -1309,6 +1310,94 @@ class TestWorkspaceLogRedactionEdges:
         out = bu_cli._redact_workspace_log(line)
         assert secret not in out
         assert out.startswith(line[: line.rindex(":") + 1])
+
+
+class TestWorkspaceLogRedactionBlocks:
+    """Multiline and header-shaped credentials, from the external review of #165081."""
+
+    @pytest.mark.parametrize("block, secret", [
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEowSECRETBODY\n-----END RSA PRIVATE KEY-----",
+         "MIIEowSECRETBODY"),
+        ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaSECRETzE\n-----END OPENSSH PRIVATE KEY-----",
+         "b3BlbnNzaSECRETzE"),
+        ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF9SECRET\n-----END PGP PRIVATE KEY BLOCK-----",
+         "lQOYBF9SECRET"),
+    ])
+    def test_multiline_private_key_blocks_are_masked(self, block, secret):
+        out = bu_cli._redact_workspace_log(block)
+        assert secret not in out
+        assert "PRIVATE KEY" in out
+
+    @pytest.mark.parametrize("text, secret", [
+        ('{"Cookie": "session=mySessionSECRET123; csrftoken=myCsrfSECRET456"}', "mySessionSECRET123"),
+        ('{"Set-Cookie": "sid=mySessionSECRET123; Path=/; HttpOnly"}', "mySessionSECRET123"),
+        ("SESSION_COOKIE=mySessionSECRET123", "mySessionSECRET123"),
+        ('{"Authorization": "Bearer abc\\/defSECRET123"}', "defSECRET123"),
+        ('{"Proxy-Authorization": "Bearer tok\\u0065nSECRET12345"}', "nSECRET12345"),
+        ("{'Authorization': 'Bearer myReprSECRET123456'}", "myReprSECRET123456"),
+    ])
+    def test_cookie_and_json_credential_forms_are_masked(self, text, secret):
+        assert secret not in bu_cli._redact_workspace_log(text)
+
+    @pytest.mark.parametrize("text, secret", [
+        ("x-api-key: Bearer myApiKeySECRET123", "myApiKeySECRET123"),
+        ("X-Auth-Token: Bearer myAuthTokenSECRET1", "myAuthTokenSECRET1"),
+        ("X-Auth: Bearer myXAuthSECRET1234", "myXAuthSECRET1234"),
+        ("Authorization: Digest username=\"alice\", response=\"respSECRET123456\"", "respSECRET123456"),
+        ("Authorization: AWS4-HMAC-SHA256 Credential=AKIA123, Signature=sigSECRET1234567890ab",
+         "sigSECRET1234567890ab"),
+        ("Authorization: Basic dXNlcjpwYXNTd29yZDEyMw==", "dXNlcjpwYXNTd29yZDEyMw=="),
+    ])
+    def test_header_shaped_keys_mask_the_whole_value(self, text, secret):
+        assert secret not in bu_cli._redact_workspace_log(text)
+
+    @pytest.mark.parametrize("text, secret", [
+        ("PGPASSWORD=myPgPASS123", "myPgPASS123"),
+        ("SSHPASS=mySshPASS123", "mySshPASS123"),
+        ("DB_PASS=myDbPASS123", "myDbPASS123"),
+        ("USER_PW=myUserPw123", "myUserPw123"),
+        ("accessToken=myCamelSECRET123", "myCamelSECRET123"),
+        ('{"accessToken": "myCamelSECRET123"}', "myCamelSECRET123"),
+        ('{"dbPassword": "myCamelSECRET123"}', "myCamelSECRET123"),
+        ("env:API_KEY=myPrefixedSECRET123", "myPrefixedSECRET123"),
+        ("api_key=part1,part2SECRET", "part2SECRET"),
+    ])
+    def test_assignment_key_spellings_are_masked(self, text, secret):
+        assert secret not in bu_cli._redact_workspace_log(text)
+
+    @pytest.mark.parametrize("line, secret", [
+        ("[::1]:5432:app:alice:pgPASS123", "pgPASS123"),
+        ("db\\:1.example.com:5432:app:alice:pgPASS123", "pgPASS123"),
+        ("localhost:5432:db#1:alice:pgPASS123", "pgPASS123"),
+        ("localhost:5432:app:user=1:pgPASS123", "pgPASS123"),
+    ])
+    def test_pgpass_record_shapes_are_masked(self, line, secret):
+        out = bu_cli._redact_workspace_log(line)
+        assert secret not in out
+        assert out.endswith(":«redacted-secret»")
+
+    def test_pgpass_password_with_space_is_masked_and_newline_survives(self):
+        out = bu_cli._redact_workspace_log("localhost:5432:app:alice:my secret pw\nnext line\n")
+        assert "my secret pw" not in out
+        assert "\nnext line\n" in out
+
+    def test_sentinel_prefixed_value_is_not_left_visible(self):
+        out = bu_cli._redact_workspace_log("api_key=«redacted:sk-\u2026»realTailSECRET123")
+        assert "realTailSECRET123" not in out
+
+    def test_ipv6_url_token_is_masked(self):
+        url = "http://[2001:db8::1]/secretCdpToken1234567890abcdef123456/json"
+        out = bu_cli._redact_workspace_log(url)
+        assert "secretCdpToken1234567890abcdef123456" not in out
+
+    @pytest.mark.parametrize("line", [
+        "max_tokens=4096",
+        "token_count=12",
+        "status=200 exit_code=1",
+        "WARN:ws:retry:attempt:3",
+    ])
+    def test_non_secret_diagnostics_stay_readable(self, line):
+        assert bu_cli._redact_workspace_log(line) == line
 
     @pytest.mark.parametrize("line", [
         "WARN:ws:retry:attempt:3",

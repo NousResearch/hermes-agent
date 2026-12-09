@@ -90,6 +90,13 @@ class TestMetadata:
 
 
 
+    def test_declares_background_as_creative_control(self, provider):
+        from tools.image_generation_tool import _CREATIVE_CONTROL_PARAMS
+
+        declared = provider.capabilities()["creative_controls"]
+        assert declared == ["background"]
+        assert _CREATIVE_CONTROL_PARAMS["background"]["enum"] == ["opaque", "transparent"]
+
     def test_setup_schema_has_no_required_env_vars(self, provider):
         """#102144: the keyless row must declare the shared Codex OAuth bootstrap hook (otherwise setup
         saves the backend without ever signing in) and its hint must name a command that exists."""
@@ -219,6 +226,36 @@ class TestGenerate:
         }
         # The whole point of the native route: nothing about a chat model in the request.
         assert not any(key in body for key in ("tools", "input", "instructions"))
+
+    @pytest.mark.parametrize("edit", [False, True])
+    def test_transparent_background_reaches_the_request(self, provider, codex_backend, edit):
+        """``background="transparent"`` replaces the hard-coded ``opaque`` on both endpoints; the
+        backend's echo travels separately from what we asked for."""
+        def respond(request):
+            return httpx.Response(200, json={
+                "data": [{"b64_json": _b64_png()}], "background": "transparent", "output_format": "png",
+            }, request=request)
+
+        codex_backend["respond"] = respond
+        kwargs = {"image_url": "data:image/png;base64," + _b64_png()} if edit else {}
+        result = provider.generate("a sticker of a cat", background="transparent", **kwargs)
+
+        assert result["success"] is True
+        assert result["background"] == "transparent"
+        assert result["reported_background"] == "transparent"
+        (request,) = codex_backend["requests"]
+        assert request.url.path.endswith("/images/edits" if edit else "/images/generations")
+        assert json.loads(request.content)["background"] == "transparent"
+
+    @pytest.mark.parametrize("value", [None, "opaque", "auto", "TRANSPARENT ", 1])
+    def test_other_background_values_keep_opaque(self, provider, codex_backend, value):
+        kwargs = {} if value is None else {"background": value}
+        result = provider.generate("a cat", **kwargs)
+
+        assert result["success"] is True
+        assert result["background"] == "opaque"
+        (request,) = codex_backend["requests"]
+        assert json.loads(request.content)["background"] == "opaque"
 
     def test_custom_codex_base_receives_the_image_request(self, provider, codex_backend, tmp_path, monkeypatch):
         """With ``HERMES_CODEX_BASE_URL`` set, image requests go to the gateway's base instead of

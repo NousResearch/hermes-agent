@@ -218,10 +218,10 @@ _OTHER_TENANT = "00000000-0000-4000-8000-000000000003"
 _BOT_ISSUER = "https://api.botframework.com"
 
 
-def _fixture_token(claims, alg="RS256"):
+def _fixture_token(claims, alg="RS256", *, headers=None):
     header, claims = (
         urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
-        for data in ({"alg": alg, "kid": "fixture"}, claims)
+        for data in ({"alg": alg, **({"kid": "fixture"} if headers is None else headers)}, claims)
     )
     return f"{header}.{claims}.Zml4dHVyZQ"
 
@@ -318,6 +318,16 @@ async def test_webhook_validates_plausible_tokens_off_gateway_loop(webhook, clai
     assert (await post(_fixture_token(claims))).status == 200
     fetch.assert_called_once_with(False)
     dispatch.assert_awaited_once_with({"type": "message"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [{}, {"kid": ""}, {"kid": 42}], ids=["missing", "empty", "non-string"])
+async def test_webhook_rejects_invalid_key_selector(webhook, headers):
+    post, fetch, dispatch = await webhook()
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER}, headers=headers)
+    assert (await post(token)).status == 401
+    fetch.assert_not_called()
+    dispatch.assert_not_called()
 
 
 @pytest.mark.asyncio

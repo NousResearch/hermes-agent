@@ -158,8 +158,12 @@ def _offload_webhook_validation(app: Any) -> None:
     async def precheck_and_validate(raw_token: str, service_url: Optional[str] = None) -> dict:
         # These unsigned claims only reject implausible input. The SDK still verifies
         # the signature and claims before any activity is dispatched.
-        if jwt.get_unverified_header(raw_token).get("alg") != "RS256":
+        header = jwt.get_unverified_header(raw_token)
+        if header.get("alg") != "RS256":
             raise jwt.InvalidTokenError("Unexpected Teams token algorithm")
+        kid = header.get("kid")
+        if not isinstance(kid, str) or not kid:
+            raise jwt.InvalidTokenError("Missing or invalid Teams token key ID")
         claims = jwt.decode(raw_token, algorithms=["RS256"], options={"verify_signature": False})
         aud = claims.get("aud")
         audiences = aud if isinstance(aud, list) else [aud]

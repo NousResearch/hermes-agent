@@ -497,6 +497,8 @@ class HermesTokenStorage:
         still carries the ``issuer`` a device login stamped on it. Keep that as evidence
         (``configured_client_evidence``) before a wipe or a rewrite loses it. Never touches an existing
         binding file: the check and the write happen under the binding lock."""
+        if self._client_binding_path().exists() or not self._tokens_path().exists():
+            return  # re-checked under the lock; nothing to record without a sign-in
         with self._binding_lock():
             self._record_configured_client_evidence_locked()
 
@@ -518,6 +520,8 @@ class HermesTokenStorage:
 
     def forget_configured_client(self) -> None:
         """Drop the configured-client binding (the server entry itself was removed)."""
+        if not self._client_binding_path().exists():
+            return  # a server that never bound a configured client: touch nothing
         with self._binding_lock():
             self._client_binding_path().unlink(missing_ok=True)
 

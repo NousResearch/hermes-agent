@@ -684,6 +684,15 @@ def test_configured_client_metadata_cached_before_its_server_was_recorded(hermes
         assert storage.loaded_metadata_server == (True, current), name
 
 
+def test_removing_a_server_that_never_signed_in_writes_nothing(hermes_home) -> None:
+    """`hermes mcp remove` forgets the configured-client binding of every server, stdio ones included:
+    one that never signed in leaves no token directory or lock behind."""
+    storage = HermesTokenStorage("never_signed_in")
+    storage.forget_configured_client()
+    storage.remove()
+    assert not storage._client_binding_path().parent.exists()
+
+
 def _without_redirect_iss(provider):
     """Entra's (and the origin-issued shape's) redirect carries no ``iss``: the sign-in then relies on the
     metadata issuer check alone."""

@@ -376,8 +376,9 @@ tags stay until someone deletes them; no job here deletes anything.
 
 ### Using it
 
-To request a preview, comment exactly `/preview` on an open PR (forks included). If you are an
-active `all-of-nous` member, the workflow replies once: "Preview build started …" with the commit
+To request a preview, comment exactly `/preview` on an open PR (forks included). The comment must
+be exactly `/preview`, with nothing else: no other text or link, no space or line break before or
+after it, and in lowercase. If you are an active `all-of-nous` member, the workflow replies once: "Preview build started …" with the commit
 and run link, and edits that same comment when the run ends (both image refs, a partial result,
 or failed/cancelled). Only one preview runs per PR at a time: a `/preview` while one is running is
 ignored with a short reply linking the running one; comment again after it finishes. Comments
@@ -465,6 +466,8 @@ merge:
 - `/preview` by a member on a small PR and on a fork PR: both tags published, and the
   `preview-result.json` digests equal an anonymous manifest HEAD on `registry-1.docker.io`.
 - A non-member's `/preview`, `/Preview`, `/preview please`, an edited comment: no reply, no build.
+- A comment with a link containing `/preview`, or `/preview please`: no run of this workflow
+  starts.
 - "Re-run all jobs", "Re-run failed jobs" and re-running one job: refused, nothing posted or
   edited.
 - Two members within seconds on one PR: one "started" comment and one build; the other gets one

@@ -2,8 +2,9 @@
 
 Reads only GitHub's event payload and run variables; makes no network request. Every condition
 refuses on its own. A refusal of something that is not a request at all (another event or
-action, another repository, an issue, any other comment text) is ``ignored``; a request this run
-must not act on (a re-run, a bot, a malformed author) is ``denied``.
+action, another repository, an issue, any comment other than exactly ``/preview`` with nothing
+around it) is ``ignored``; a request this run must not act on (a re-run, a bot, a malformed
+author) is ``denied``.
 """
 from __future__ import annotations
 
@@ -20,8 +21,6 @@ COMMAND = "/preview"
 # GitHub's login grammar: ASCII letters and digits, single inner hyphens, at most 39 characters.
 LOGIN_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 MAX_PR = 9_999_999
-# str.strip() would also remove Unicode spaces such as U+00A0; GitHub users can type those.
-_ASCII_WHITESPACE = " \t\n\r\x0b\x0c"
 
 
 @dataclass(frozen=True)
@@ -68,7 +67,8 @@ def check(*, event_name: str, event: object, repository: str, run_attempt: str) 
         raise Refused("ignored", "the pull request number is not valid")
     comment = as_object(event.get("comment"))
     body = comment.get("body")
-    if not isinstance(body, str) or body.strip(_ASCII_WHITESPACE) != COMMAND:
+    # The whole body, case-sensitive, nothing trimmed: a space or line break around it refuses.
+    if body != COMMAND:
         raise Refused("ignored", f"the comment is not exactly {COMMAND}")
     if run_attempt != "1":
         raise Refused("denied", "re-runs are refused; comment /preview again")

@@ -22,12 +22,14 @@ permissions: {}
 cache-mode: none
 
 jobs:
-  # Who asked, for which PR head. The prefilter only saves a runner for ordinary comments:
-  # `gate` decides the exact rule, and a re-run reaches it so it is refused loudly.
+  # Who asked, for which PR head. The prefilter starts no runner unless the whole comment is
+  # `/preview`, so a link or sentence that mentions it starts nothing. Expression `==` compares
+  # strings case-insensitively, so `/Preview` still starts `auth`; `gate` is case-sensitive and
+  # refuses it. `gate` decides the exact rule, and a re-run reaches it so it is refused loudly.
   auth:
     if: >-
       github.repository == 'NousResearch/hermes-agent' && github.event.issue.pull_request &&
-      contains(github.event.comment.body, '/preview')
+      github.event.comment.body == '/preview'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: trusted-automation

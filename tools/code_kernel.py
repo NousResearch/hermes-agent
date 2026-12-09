@@ -69,6 +69,14 @@ _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 RUNNER_CELL_SOURCE = '''\
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
 
+# Python has already loaded sys.path from the startup PYTHONPATH. Keep that import
+# path for hermes_tools, but do not pass it to programs launched by a cell.
+_child_pythonpath = os.environ.pop("HERMES_CHILD_PYTHONPATH", "")
+if _child_pythonpath:
+    os.environ["PYTHONPATH"] = _child_pythonpath
+else:
+    os.environ.pop("PYTHONPATH", None)
+
 
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)

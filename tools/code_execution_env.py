@@ -206,6 +206,9 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
                     "environment; hermes root omitted from PYTHONPATH", child_python)
     if _existing_pp:
         _pp_parts.append(_existing_pp)
+    # The kernel imports through PYTHONPATH at startup; its own child commands need only
+    # the caller's paths, not Hermes's staging dir or runtime packages.
+    child_env["HERMES_CHILD_PYTHONPATH"] = _existing_pp
     child_env["PYTHONPATH"] = os.pathsep.join(_pp_parts)
     return child_env
 

@@ -23,6 +23,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
 from threading import Lock
@@ -144,7 +145,13 @@ _jwks_misses: deque[float] = deque()
 _jwks_miss_lock = Lock()
 
 
-_key_retry_after: ContextVar[list[int] | None] = ContextVar("teams_key_retry_after", default=None)
+@dataclass
+class _WebhookAdmission:
+    release: Callable[[], None]
+    retry_after: int = 0
+
+
+_webhook_admission: ContextVar[_WebhookAdmission | None] = ContextVar("teams_webhook_admission", default=None)
 
 
 def _key_lookup_retry_after() -> int:
@@ -161,8 +168,8 @@ def _key_lookup_retry_after() -> int:
 
 def _check_key_lookup() -> bool:
     retry_after = _key_lookup_retry_after()
-    if retry_after and (result := _key_retry_after.get()) is not None:
-        result.append(retry_after)
+    if retry_after and (admission := _webhook_admission.get()) is not None:
+        admission.retry_after = retry_after
     return retry_after == 0
 
 
@@ -247,7 +254,10 @@ def _offload_webhook_validation(app: Any) -> None:
         await lock.acquire()
         worker = asyncio.create_task(asyncio.to_thread(validate_in_worker, raw_token, service_url))
         worker.add_done_callback(finished)
-        return await asyncio.shield(worker)
+        claims = await asyncio.shield(worker)
+        if (admission := _webhook_admission.get()) is not None:
+            admission.release()
+        return claims
 
     validator.validate_token = precheck_and_validate
 
@@ -275,18 +285,26 @@ class _AiohttpBridgeAdapter:
             if self._pending >= _WEBHOOK_MAX_PENDING:
                 return Response(status=503, headers={"Retry-After": "1"})
             self._pending += 1
+            held = True
+
+            def release() -> None:
+                nonlocal held
+                if held:
+                    held = False
+                    self._pending -= 1
+
             # The SDK maps validator exceptions to 401. Carry budget refusal separately
             # across the worker boundary so only that case becomes a retryable response.
-            retry_after: list[int] = []
-            token = _key_retry_after.set(retry_after)
+            admission = _WebhookAdmission(release)
+            token = _webhook_admission.set(admission)
             try:
                 response = await respond(request)
-                if retry_after:
-                    return Response(status=503, headers={"Retry-After": str(retry_after[0])})
+                if admission.retry_after:
+                    return Response(status=503, headers={"Retry-After": str(admission.retry_after)})
                 return response
             finally:
-                _key_retry_after.reset(token)
-                self._pending -= 1
+                _webhook_admission.reset(token)
+                release()
 
         self._aiohttp_app.router.add_route(method, path, admitted if path == _WEBHOOK_PATH else respond)
 

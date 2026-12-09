@@ -422,8 +422,11 @@ async def test_webhook_refuses_overflow_before_reading_body(webhook):
         assert unblock.wait(5)
 
     parsed = MagicMock()
-    fetch.side_effect = block_lookup
     token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    # Completed and rejected requests must neither leak nor double-release a slot.
+    assert (await post(token)).status == 200
+    assert (await post(_fixture_token({"aud": "other-app", "iss": _BOT_ISSUER}))).status == 401
+    fetch.side_effect = block_lookup
     requests = [asyncio.create_task(post(token))]
     try:
         await asyncio.wait_for(started.wait(), 2)
@@ -437,6 +440,31 @@ async def test_webhook_refuses_overflow_before_reading_body(webhook):
         unblock.set()
         await asyncio.gather(*requests, return_exceptions=True)
     assert (await post(token)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_webhook_activity_handling_does_not_hold_admission_slots(webhook):
+    post, _, dispatch = await webhook()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    count = 0
+
+    async def handle_activity(_body):
+        nonlocal count
+        count += 1
+        if count == 4:
+            entered.set()
+        if count <= 4:
+            await finish.wait()
+
+    dispatch.side_effect = handle_activity
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    requests = [asyncio.create_task(post(token)) for _ in range(4)]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await asyncio.wait_for(post(token), 2)).status == 200
+    finally:
+        finish.set()
+        await asyncio.gather(*requests)
 
 
 @pytest.mark.asyncio

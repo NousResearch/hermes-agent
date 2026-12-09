@@ -39,7 +39,10 @@ on:
         value: ${{ jobs.smoke-linux-arm64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
+  packages: write
+  id-token: write
 
 env:
   RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}

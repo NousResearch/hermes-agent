@@ -26,7 +26,10 @@ on:
         type: boolean
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
+  packages: write
+  id-token: write
 
 env:
   RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}

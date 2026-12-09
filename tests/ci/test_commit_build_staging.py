@@ -140,14 +140,13 @@ def test_commit_staging_and_summary_bind_every_produced_file_without_channels(tm
     legs = native_builds(jobs)
     gates = selection_gates(jobs)
     summary_job = commit_summary(jobs)
-    bundle_jobs = workflow_jobs('desktop-release-win32-bundle.yml')
     producers = [
         (jobs[legs[('win32-x64', 'commit')]], 'win32-x64', ['HermesBundled-0.33.0-win-x64.msix']),
         (jobs[legs[('win32-arm64', 'commit')]], 'win32-arm64', ['HermesBundled-0.33.0-win-arm64.msix']),
         (jobs[legs[('darwin-arm64', 'commit')]], 'darwin-arm64', [
             'HermesBundled-0.33.0-mac-arm64.dmg', 'HermesBundled-0.33.0-mac-arm64.zip',
             'HermesBundled-0.33.0-mac-arm64.zip.blockmap']),
-        (bundle_jobs[universal_assembler(bundle_jobs)], 'windows-universal', ['HermesBundled-0.33.0.0-win.msixbundle']),
+        (jobs[universal_assembler(jobs)], 'windows-universal', ['HermesBundled-0.33.0.0-win.msixbundle']),
     ]
     artifact_keys = set()
     for job, target, names in producers:

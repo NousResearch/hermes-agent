@@ -51,26 +51,6 @@ jobs:
     runs-on: ${{ inputs.bundle-arch == 'arm64' && 'windows-latest-32-arm-core' || 'blacksmith-32vcpu-windows-2025' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
-      - name: Exclude staging paths from Defender scanning
-        shell: powershell
-        run: |
-          $paths = @(
-            $env:GITHUB_WORKSPACE,
-            $env:RUNNER_TEMP
-          )
-          foreach ($p in $paths) {
-            try {
-              Add-MpPreference -ExclusionPath $p
-              Write-Host "Defender exclusion added for $p"
-            } catch {
-              Write-Host "Defender exclusion not applied for $p ($($_.Exception.Message)) - continuing"
-            }
-          }
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-          } catch {
-            Write-Host "Could not disable windows defender"
-          }
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}

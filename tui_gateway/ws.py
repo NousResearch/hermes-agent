@@ -886,9 +886,9 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             **({"session_authority": True} if authority_connection is not None else {}),
         }
         if transport.host_scoped:
-            launch_home = server._watcher_home()  # ty: ignore[missing-attribute]
+            # ``skin`` is the socket's own scope home: the launch home, or a Webapp ticket's profile.
             ready_payload["skin_profile"] = server._profile_name_for_watched_home(  # ty: ignore[missing-attribute]
-                launch_home, launch_home)
+                server._watcher_home(), server._launch_home())  # ty: ignore[missing-attribute]
             # Always sent, even empty: it is the complete set, so a reconnecting client forgets the skin
             # of a sibling that went back to the stock one while it was away.
             ready_payload["profile_skins"] = await asyncio.to_thread(

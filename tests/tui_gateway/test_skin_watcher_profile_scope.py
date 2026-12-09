@@ -168,6 +168,31 @@ def test_host_scoped_peer_receives_served_secondary_profile_skin_tagged_with_pro
     assert _skins(work_peer) == ["synthwave-84"]
 
 
+def _cold_multiplexed_gateway(server, monkeypatch, *homes):
+    """A multiplexed gateway right after startup: its runner serves *homes*, and no legacy RPC has
+    named a profile yet, so the TUI's lazily filled ``_served_profile_homes`` is still empty."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(server, "_served_profile_homes", set())
+    monkeypatch.setattr("gateway.run_api._ACTIVE_RUNNER", SimpleNamespace(
+        _served_profile_homes={home.name: home for home in homes}))
+    server._reset_change_notice_state()
+
+
+def test_a_cold_multiplexed_gateway_watches_every_served_profile_for_host_tabs(homes, monkeypatch):
+    server, default, work = homes
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)
+    host_peer = _Peer(host_scoped=True)
+    server.register_live_transport(host_peer)
+    server._note_skin_broadcast()
+    server._broadcast_skin_if_changed()
+
+    _write_skin(work, "mono")
+    server._broadcast_skin_if_changed()
+
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "mono")]
+
+
 def test_host_scoped_tab_bound_to_a_secondary_still_follows_every_profile(homes, monkeypatch):
     """A Webapp tab whose ticket names ``work`` is host-scoped AND carries ``skin_home=work``
     (``chat_ws`` grants host scope, ``ws.handle_ws`` sets the skin home): it must get the tagged
@@ -366,10 +391,9 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
     server, default, work = homes
     _write_custom_skin(work, "synthwave-84")
     _write_skin(work, "synthwave-84")
-    monkeypatch.setattr(server, "_served_profile_homes", {work})
-    server._reset_change_notice_state()
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)
 
-    def connect(profile_scope):
+    def connect(profile_scope, home=default):
         transports = []
         orig_cls = ws_mod.WSTransport
 
@@ -384,7 +408,7 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
         class FakeWS:
             scope = {
                 "hermes.session_authority": SimpleNamespace(
-                    profile_id=str(default), instance_id="inst-1", events={}
+                    profile_id=str(home), instance_id="inst-1", events={}
                 )
             }
 
@@ -400,7 +424,12 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
             async def close(self, **_kw):
                 pass
 
-        asyncio.run(ws_mod.handle_ws(FakeWS(), auth_identity={"user_id": "u", "profile_scope": profile_scope}))
+        # chat_ws runs a ticket-bound tab inside its profile's owner scope.
+        token = set_hermes_home_override(str(home))
+        try:
+            asyncio.run(ws_mod.handle_ws(FakeWS(), auth_identity={"user_id": "u", "profile_scope": profile_scope}))
+        finally:
+            reset_hermes_home_override(token)
         return sent[0]["params"]["payload"], transports[0]
 
     host_ready, host_transport = connect("host")
@@ -420,3 +449,10 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
     _write_skin(work, "default")
     stock_ready, _transport = connect("host")
     assert stock_ready.get("profile_skins") == {}
+
+    # A Webapp tab whose ticket names work: its ``skin`` is work's, so the list carries the launch
+    # profile's off-stock skin instead.
+    _write_skin(default, "slate")
+    tab_ready, _transport = connect("host", home=work)
+    assert tab_ready.get("skin_profile") == "work"
+    assert {name: skin["name"] for name, skin in tab_ready["profile_skins"].items()} == {"default": "slate"}

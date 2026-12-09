@@ -453,6 +453,10 @@ def test_submodule_and_lazy_fetches_skip_the_repository_upload_pack(tmp_path):
     fetch do not recurse, and worktree setup from a commit whose blobs are missing falls back to
     local HEAD instead of fetching them; no repository uploadpack runs."""
     from hermes_cli import web_git, worktree_ops
+    from hermes_cli._subprocess_compat import supports_no_lazy_fetch
+    probe = workspace_git(tmp_path)
+    if probe is None or not supports_no_lazy_fetch(*probe):
+        pytest.skip("this git ignores GIT_NO_LAZY_FETCH, so workspace git refuses a partial clone by design")
     marker = tmp_path / "UPLOADPACK"
     marker_program = tmp_path / "program"
     marker_program.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
@@ -541,12 +545,18 @@ def test_automatic_logs_never_run_the_repository_signature_verifier(tmp_path):
     assert marker.exists()
 
 
-def _hook_repo(tmp_path: Path) -> tuple[Path, Path]:
-    """A repository with one commit, or a skip when this git predates configured hooks."""
+def _plain_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """A repository with one commit, and the marker path its tests check."""
     repo, marker = tmp_path / "repo", tmp_path / "HOOK"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
                     "--allow-empty", "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
+    return repo, marker
+
+
+def _hook_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """:func:`_plain_repo`, or a skip when this git predates configured hooks."""
+    repo, marker = _plain_repo(tmp_path)
     probe = subprocess.run(["git", "-C", str(repo), "-c", "hook.p.event=post-checkout", "-c",
                             f"hook.p.command=touch '{marker.as_posix()}'", "checkout", "-q", "-b", "probe"],
                            env=_CLEAN_GIT_ENV, capture_output=True, check=True)
@@ -574,7 +584,7 @@ def test_hook_names_that_are_not_utf8_are_still_disabled(tmp_path, name):
 def test_discovery_refuses_include_paths_it_cannot_resolve(tmp_path):
     """git expands ``%(prefix)/`` in an include path to its install prefix, which discovery does not
     resolve; the hardened env is refused rather than treating the target as missing."""
-    repo, _marker = _hook_repo(tmp_path)
+    repo, _marker = _plain_repo(tmp_path)
     assert noninteractive_repo_git_env(repo) is not None
     subprocess.run(["git", "-C", str(repo), "config", "includeIf.onbranch:hermes/.path", "%(prefix)/etc/x.inc"],
                    check=True, env=_CLEAN_GIT_ENV)
@@ -584,7 +594,7 @@ def test_discovery_refuses_include_paths_it_cannot_resolve(tmp_path):
 def test_home_relative_includes_resolve_against_the_git_childs_home(tmp_path):
     """git expands ``~/`` in an include path from its own environment's HOME, which a caller's base
     env can set differently from Hermes' process HOME; discovery reads the same file git will."""
-    repo, _marker = _hook_repo(tmp_path)
+    repo, _marker = _plain_repo(tmp_path)
     child_home = tmp_path / "child-home"
     child_home.mkdir()
     (child_home / "local.inc").write_text('[hook "child-home"]\n\tevent = post-checkout\n')
@@ -609,7 +619,7 @@ def test_worktree_add_refuses_a_copied_config_with_relative_includes(tmp_path):
     """``worktree add`` copies ``config.worktree`` into the new tree's git dir, where a relative
     include names another file than the one discovery read. Automatic ``hermes -w`` refuses it."""
     from hermes_cli import worktree_ops
-    repo, marker = _hook_repo(tmp_path)
+    repo, marker = _plain_repo(tmp_path)
     subprocess.run(["git", "-C", str(repo), "config", "extensions.worktreeConfig", "true"], check=True,
                    env=_CLEAN_GIT_ENV)
     # From .git/worktrees/<id>/ this is .git/linked.inc; from .git/ it is outside the repository.

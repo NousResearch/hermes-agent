@@ -19,7 +19,6 @@ function compilerPreset() {
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const configDir: string = fileURLToPath(new URL(".", import.meta.url));
@@ -69,15 +68,14 @@ function hermesDevToken(): Plugin {
   };
 }
 
-/** The backend's session token as the developer provisioned it (`HERMES_DASHBOARD_SESSION_TOKEN`). */
+/**
+ * The backend's session token as the developer exported it (`HERMES_DASHBOARD_SESSION_TOKEN`). A
+ * `file:<path>` value is not read: this server serves files from disk, and a token file under one of
+ * its roots would reach any caller without a ticket.
+ */
 function devSessionToken(): string {
   const value = process.env.HERMES_DASHBOARD_SESSION_TOKEN ?? "";
-  if (!value.startsWith("file:")) return value;
-  try {
-    return readFileSync(value.slice("file:".length), "utf8").trim();
-  } catch {
-    return "";
-  }
+  return value.startsWith("file:") ? "" : value;
 }
 
 const DEV_LAUNCH_PATH = "/__hermes/dev-launch";
@@ -119,8 +117,8 @@ function hermesDevLaunch(): Plugin {
       server.httpServer?.once("listening", () => {
         const logger = server.config.logger;
         if (!token) {
-          logger.warn("[hermes] HERMES_DASHBOARD_SESSION_TOKEN is not set: start the backend and this dev " +
-            "server with the same value to sign a dev tab in.");
+          logger.warn("[hermes] HERMES_DASHBOARD_SESSION_TOKEN is not set to a token (a file: value is not " +
+            "read here): start the backend and this dev server with the same token to sign a dev tab in.");
           return;
         }
         if (!process.stdout.isTTY) {

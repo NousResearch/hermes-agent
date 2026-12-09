@@ -24,7 +24,7 @@ pnpm install
 pnpm run dev
 ```
 
-The Vite dev server prints a one-use sign-in link (`http://localhost:5173/__hermes/dev-launch#ticket=…`) to its terminal. Open it within 60 seconds: it signs that tab in (the token goes to the tab's sessionStorage, never into a page or URL) and opens the live-reload UI. Reloads keep the sign-in. The link works once; restart the dev server (`r` + Enter) for a new one. Run `pnpm run dev` in a terminal: with piped output it prints no link.
+The Vite dev server prints a one-use sign-in link (`http://localhost:5173/__hermes/dev-launch#ticket=…`) to its terminal. Open it within 60 seconds: it signs that tab in (the token goes to the tab's sessionStorage, never into a page or URL) and opens the live-reload UI. Reloads keep the sign-in. The link works once; restart the dev server (`r` + Enter) for a new one. Run `pnpm run dev` in a terminal: with piped output it prints no link. Give the dev server the token itself: it does not read a `file:<path>` value, because it serves files from disk and a token file under one of its directories would be readable without a ticket.
 
 `hermes dashboard` on port 9119 serves the **built** bundle from `hermes_cli/web_dist/`, not the Vite dev server — changes in `web/src/` will not appear there until you run `pnpm run build` and restart the dashboard (or use `web --no-open` + Vite as above).
 

@@ -2,7 +2,7 @@
 // token. A dev tab signs in through a one-use link the dev server prints to the developer's terminal.
 import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,28 +15,39 @@ const MARKER = "dev-provisioned.session<marker>";
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 let backend: Server;
 
-async function startVite(terminal: boolean): Promise<{ vite: ViteDevServer; origin: string; printed: string[] }> {
+async function startVite(
+  terminal: boolean,
+  { host = "127.0.0.1", token = MARKER }: { host?: string; token?: string } = {},
+): Promise<{ vite: ViteDevServer; origin: string; printed: string[] }> {
   const printed: string[] = [];
   const logger = createLogger("info");
   logger.info = (msg) => void printed.push(msg);
   logger.warn = (msg) => void printed.push(msg);
   const wasTTY = process.stdout.isTTY;
   Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: terminal });
+  process.env.HERMES_DASHBOARD_SESSION_TOKEN = token;
   try {
     const vite = await createServer({
       root: webRoot,
       configFile: path.join(webRoot, "vite.config.ts"),
       cacheDir: mkdtempSync(path.join(tmpdir(), "vite-dev-launch-")),
       customLogger: logger,
-      server: { host: "127.0.0.1", port: 0, watch: null, ws: false },
+      server: { host, port: 0, watch: null, ws: false },
     });
     await vite.listen();
     const origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
     return { vite, origin, printed };
   } finally {
     Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: wasTTY });
+    process.env.HERMES_DASHBOARD_SESSION_TOKEN = MARKER;
   }
 }
+
+const printedTicket = (printed: string[]) =>
+  printed.join("\n").match(/\/__hermes\/dev-launch#ticket=([\w-]+)/)?.[1];
+
+const redeem = (origin: string, ticket: string) =>
+  fetch(`${origin}/__hermes/dev-session`, { method: "POST", headers: { Origin: origin, "X-Hermes-Dev-Ticket": ticket } });
 
 beforeAll(async () => {
   backend = createHttpServer((_req, res) => res.end("<head></head><body>backend</body>"));
@@ -106,5 +117,25 @@ it("prints no link when its output is not a terminal", async () => {
     expect(printed.join("\n")).toContain("terminal");
   } finally {
     await vite.close();
+  }
+}, 60_000);
+
+it("does not take a token file it may itself serve as the dev credential", async () => {
+  // A token file the developer kept under a directory the dev server serves from disk.
+  const tokenFile = path.join(webRoot, `dev-token-probe-${process.pid}.txt`);
+  writeFileSync(tokenFile, `${MARKER}\n`, { mode: 0o600 });
+  try {
+    const { vite, origin, printed } = await startVite(true, { token: `file:${tokenFile}` });
+    try {
+      expect(printedTicket(printed), printed.join("\n")).toBeUndefined();
+      expect(printed.join("\n")).toContain("file:");
+      const page = await (await fetch(`${origin}/__hermes/dev-launch`)).text();
+      expect(page).not.toContain(MARKER);
+      expect((await redeem(origin, "x".repeat(43))).status).toBe(403);
+    } finally {
+      await vite.close();
+    }
+  } finally {
+    rmSync(tokenFile, { force: true });
   }
 }, 60_000);

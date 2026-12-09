@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
-import sys
 import threading
 
 import hermes_yaml as yaml
@@ -293,7 +292,7 @@ def test_a_closed_handle_gets_no_side_reader_while_a_peer_holds_the_store_open(t
 
 
 @pytest.mark.requires_wal
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot replace a file another handle holds open")
+@pytest.mark.platforms("posix")
 def test_a_store_file_replaced_by_a_delete_journal_file_gets_no_side_reader(store, tmp_path, monkeypatch):
     path = persistence_assembly.store_location(store.scope)
     assert path is not None and _registry.wal_active(path)

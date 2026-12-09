@@ -420,10 +420,6 @@ class TestWsAuthOkGated:
     def test_session_token_audit_logs(self, gated_app, tmp_path, monkeypatch):
         """Accept and reject of a session token both audit."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from hermes_cli.dashboard_auth import audit as audit_mod
-
-        if hasattr(audit_mod, "_LOGGER"):
-            monkeypatch.setattr(audit_mod, "_LOGGER", None, raising=False)
 
         access_token = _sign({
             "sub": "remote-desktop-user",
@@ -439,32 +435,21 @@ class TestWsAuthOkGated:
         assert _web_server_chat._ws_auth_ok(ws_bad) is False
 
         log_file = tmp_path / "logs" / "dashboard-auth.log"
-        if log_file.exists():
-            content = log_file.read_text()
-            assert "token_auth_success" in content
-            assert "token_auth_failure" in content
+        assert log_file.exists()
+        content = log_file.read_text()
+        assert "token_auth_success" in content
+        assert "token_auth_failure" in content
 
     def test_rejection_audit_logs(self, gated_app, tmp_path, monkeypatch):
-        # Point the audit log at a tmp dir so we can read what got written.
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from hermes_cli.dashboard_auth import audit as audit_mod
-
-        # The log path is resolved lazily on the first audit_log() call;
-        # bust any cached handler so it re-resolves.
-        if hasattr(audit_mod, "_LOGGER"):
-            monkeypatch.setattr(audit_mod, "_LOGGER", None, raising=False)
 
         ws = _fake_ws(query={"ticket": "never-minted"})
         assert _web_server_chat._ws_auth_ok(ws) is False
 
         log_file = tmp_path / "logs" / "dashboard-auth.log"
-        # The audit module may write asynchronously through stdlib logging,
-        # but flush is synchronous. If the file doesn't exist yet, the
-        # logger may not have been initialized in this process — that's
-        # acceptable as long as the rejection path didn't crash.
-        if log_file.exists():
-            content = log_file.read_text()
-            assert "ws_ticket_rejected" in content
+        assert log_file.exists()
+        content = log_file.read_text()
+        assert "ws_ticket_rejected" in content
 
 
 class TestWsRequestIsAllowedGated:

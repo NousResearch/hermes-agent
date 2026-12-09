@@ -14,7 +14,7 @@ import time
 import pytest
 
 from tools import code_execution_tool, terminal_tool as tt
-from tools.terminal_tool_lifecycle import _cleanup_inactive_envs
+from terminal_backends.lifecycle import _cleanup_inactive_envs
 
 
 class _ReapingEnv:

@@ -123,6 +123,7 @@ function reset() {
   session._resetSessionOwnerHintsForTests()
   session.$selectedStoredSessionId.set(null)
   session.setActiveSessionId(null)
+  session.setMessages([])
   session.setSessions([])
   session.setConnection(null)
   clearSessionDraft(freshDraftScope())

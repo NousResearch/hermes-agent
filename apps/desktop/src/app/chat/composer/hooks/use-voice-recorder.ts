@@ -19,6 +19,9 @@ interface VoiceRecorderOptions {
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   focusInput: () => void
   onTranscript: (text: string) => void
+  /** Stop-and-send: the settled transcript goes straight out as the turn (empty text sends the
+   *  draft the user already typed). */
+  onTranscriptAndSend?: (text: string) => void
 }
 
 /**
@@ -42,11 +45,12 @@ export function useVoiceRecorder({
   maxRecordingSeconds,
   onTranscribeAudio,
   focusInput,
-  onTranscript
+  onTranscript,
+  onTranscriptAndSend
 }: VoiceRecorderOptions) {
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
-  const { handle, level, recording } = useMicRecorder(voiceCopy)
+  const { handle, levelStore, recording } = useMicRecorder(voiceCopy)
   // The scope's session owner (a Bot tile's own connection + profile); the
   // main composer leaves it unset and the ambient scope fills it at mic-open.
   const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
@@ -94,17 +98,32 @@ export function useVoiceRecorder({
     []
   )
 
-  const stop = async () => {
+  const stop = async (andSend = false) => {
     clearTimers()
     const dictation = dictationRef.current
     const result = await handle.stop()
     const live = () => dictation !== null && dictationRef.current === dictation
+    // An empty take never reaches the draft: `insertText('')` appends a stray newline in BOTH
+    // composers. Stop-and-send is the one path that still acts on an empty transcript (it sends
+    // whatever the person already typed); plain stop just closes silently.
+    const settle = (text: string) => {
+      if (andSend) {
+        onTranscriptAndSend?.(text)
+
+        return
+      }
+
+      if (text.trim()) {
+        onTranscript(text)
+      }
+    }
 
     if (!dictation || !live()) {
       return // unmounted (or never started) while the recorder stopped
     }
 
     if (!result || !onTranscribeAudio) {
+      settle('')
       finish(dictation)
       setVoiceStatus('idle')
 
@@ -140,9 +159,9 @@ export function useVoiceRecorder({
         notify({ kind: 'warning', title: voiceCopy.transcriptionFailed, message: voiceCopy.tryRecordingAgain })
       } else if (!transcript) {
         notify({ kind: 'warning', title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
-      } else {
-        onTranscript(transcript)
       }
+
+      settle(transcript)
     } catch (error) {
       if (live()) {
         notifyError(error, voiceCopy.transcriptionFailed)
@@ -288,6 +307,24 @@ export function useVoiceRecorder({
     return { open, push, session: () => opening ?? Promise.resolve(null) }
   }
 
+  // Dismiss a take without transcribing it (the strip's × and Esc). The mic closes, the audio is
+  // discarded, and the STT lease is released exactly as a normal finish would.
+  const cancel = () => {
+    clearTimers()
+    const dictation = dictationRef.current
+    dictationRef.current = null
+    setPartial('')
+    setVoiceStatus('idle')
+    // Synchronous teardown: the next dictation must not race the old MediaRecorder's onstop
+    // ("Capture already started" AbortError on a quick re-click).
+    handle.cancel()
+
+    if (dictation) {
+      void dictation.live?.().then(session => session?.cancel())
+      void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
+    }
+  }
+
   const dictate = () => {
     if (recording) {
       void stop()
@@ -296,12 +333,18 @@ export function useVoiceRecorder({
     }
   }
 
+  const stopAndSend = () => {
+    if (voiceStatus === 'recording') {
+      void stop(true)
+    }
+  }
+
   const voiceActivityState: VoiceActivityState = {
     elapsedSeconds,
-    level,
+    levelStore,
     partial,
     status: voiceStatus
   }
 
-  return { dictate, voiceActivityState, voiceStatus }
+  return { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus }
 }

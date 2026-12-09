@@ -25,7 +25,9 @@ import os
 import queue
 import secrets
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -33,14 +35,34 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
+
+from agent import deadline as agent_deadline
+from tools.code_execution_rpc import dispatch_sandbox_call
+from tools.context import prompt_callback_accessors
+from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
+
+
+class _IdentityKwargs(TypedDict, total=False):
+    session_id: str
+    turn_id: str
+    conversation_id: str
 
 _IS_WINDOWS = sys.platform == "win32"
 
 # Runner-side cap on captured python-level output; the host re-applies its own MAX_STDOUT cap.
 _RUNNER_CAPTURE_BYTES = 1_000_000
+
+# Runner-side cap on a cell's full-stdout spill, in characters (the runner slices str).
+_RUNNER_SPILL_CHARS = 5_000_000
+
+# Read bound for a cell spill file, in bytes: the runner writes at most _RUNNER_SPILL_CHARS
+# characters as UTF-8 (<= 4 bytes each) plus a short marker, so anything larger at that
+# name is a swapped-in file, not our spill. A char-count bound here would refuse genuine
+# multibyte (CJK, accented) spills and drop them to the clipped-head fallback.
+_CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 
 # Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
@@ -89,8 +111,17 @@ def _scan_edited_modules(report):
         return []
 
 
+def _starting_directory():
+    """Where this cell's relative paths resolve: an earlier cell may have moved or removed it."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return ""
+
+
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, FULL stdout text)."""
+    started_in = _starting_directory()
     out, err = io.StringIO(), io.StringIO()
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
@@ -111,7 +142,7 @@ def run_cell(request, execution_count):
         "id": request.get("id", ""), "status": status,
         "stdout": stdout_text, "stderr": stderr_text,
         "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
-        "traceback": trace, "execution_count": execution_count,
+        "traceback": trace, "execution_count": execution_count, "cwd": started_in,
     }, out.getvalue()
 '''
 
@@ -128,7 +159,7 @@ import traceback
 _SENTINEL = os.environ["HERMES_KERNEL_SENTINEL"]
 _CAPTURE_LIMIT = {_RUNNER_CAPTURE_BYTES}
 _SPILL_DIR = os.environ.get("HERMES_KERNEL_SPILL_DIR", "")
-_SPILL_CAP = {5_000_000}
+_SPILL_CAP = {_RUNNER_SPILL_CHARS}
 _PARENT_PROCESS_HANDLE = os.environ.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", "")
 
 
@@ -194,7 +225,16 @@ def _spill(text, spill_name):
         return ""
     try:
         spill_path = os.path.join(_SPILL_DIR, spill_name)
-        with open(spill_path, "w", encoding="utf-8", errors="replace") as f:
+        # Exclusive create: cell code shares this dir and could squat the spill name
+        # with a symlink; refuse to follow it onto a host file rather than overwrite.
+        fd = os.open(spill_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            f = os.fdopen(fd, "w", encoding="utf-8", errors="replace")
+        except Exception:
+            os.close(fd)
+            raise
+        with f:
             f.write(text[:_SPILL_CAP])
             if len(text) > _SPILL_CAP:
                 f.write("\\n\\n[... spill capped ...]")
@@ -246,16 +286,19 @@ class CellAuthority:
     refused instead of running under a stale approval/session/turn identity.
     """
 
-    def __init__(self, task_id: str):
+    def __init__(self, task_id: str, session_id: str | None = None, turn_id: str | None = None,
+                 conversation_id: str | None = None):
         import contextvars
         self.task_id = task_id
+        self.session_id = session_id
+        self.turn_id = turn_id
+        self.conversation_id = conversation_id
         self.ctx = contextvars.copy_context()
         self.active = True
         # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
         self._callbacks: list = []
         try:
-            from tools.thread_context import _callback_api
-            self._callbacks = [(pair, pair[0]()) for pair in _callback_api()]
+            self._callbacks = [(pair, pair[0]()) for pair in prompt_callback_accessors()]
         except Exception:
             # Fail-closed like propagate_context_to_thread: no callbacks → dangerous approvals deny.
             self._callbacks = []
@@ -272,8 +315,6 @@ class CellAuthority:
         return self.ctx.run(self._invoke, tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        from model_tools import handle_function_call
-        from tools.file_tools_read_tracking import programmatic_file_read
         previous = None
         if self._callbacks:
             try:
@@ -283,8 +324,14 @@ class CellAuthority:
             except Exception:
                 previous = None
         try:
-            with programmatic_file_read():
-                return handle_function_call(tool_name, tool_args, task_id=self.task_id)
+            identity: _IdentityKwargs = {}
+            if self.session_id is not None:
+                identity["session_id"] = self.session_id
+            if self.turn_id is not None:
+                identity["turn_id"] = self.turn_id
+            if self.conversation_id is not None:
+                identity["conversation_id"] = self.conversation_id
+            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
         finally:
             if previous is not None:
                 try:
@@ -310,6 +357,26 @@ class _BoundedBuffer:
     def drain(self) -> str:
         chunks, self.chunks, self.total = self.chunks, [], 0
         return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def _kill_process_group(proc) -> None:
+    """Kill the kernel and its whole process tree via agent.deadline.kill_process_tree: SIGTERM
+    (killpg + psutil descendant sweep; ``taskkill /T /F`` on Windows, where sig is ignored), then
+    wait 5s and SIGKILL survivors. Never raises: falls back to ``proc.kill()``."""
+    def _tree_signal(sig) -> None:
+        try:
+            agent_deadline.kill_process_tree(proc.pid, sig=sig)
+        except Exception as e:
+            logger.debug("Could not terminate process tree: %s", e, exc_info=True)
+            try:
+                proc.kill()
+            except Exception as e2:
+                logger.debug("Could not kill process: %s", e2, exc_info=True)
+    _tree_signal(getattr(signal, "SIGTERM", None))
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        _tree_signal(getattr(signal, "SIGKILL", None))
 
 
 class SessionKernel:
@@ -348,8 +415,7 @@ class SessionKernel:
     def teardown(self) -> None:
         self.stop_event.set()
         if self.alive():
-            from tools.code_execution_tool import _kill_process_group
-            _kill_process_group(self.proc, escalate=True)
+            _kill_process_group(self.proc)
         if self.proc is not None and not _IS_WINDOWS:
             from hermes_cli.process_identity import release_process_group_once_empty
             release_process_group_once_empty(self.proc.pid, proc=self.proc)
@@ -429,12 +495,12 @@ def _resolve_owner(task_id: str) -> str:
     (verified live, both directions). Children get their own kernels keyed by delegation session id.
     """
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         session_key = get_current_session_key(default="")
     except Exception:
         session_key = ""
     owner = session_key or (task_id or "")
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
         # Session keys are not unique across hosted agents; a kernel belongs to one agent's sandbox.
         owner = f"{sandbox}:{owner}"
@@ -460,14 +526,14 @@ def session_close_owner(owner: str) -> str:
     key (as ``_resolve_owner`` stamps it) and only the current agent's kernels match — never
     another agent's identically-keyed session. Locally there is no sandbox key and the bare
     session key is matched exactly, so an owner is never torn down as another's colon-suffix."""
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
         owner = f"{sandbox}:{owner}"
     return owner
 
 
 def shutdown_kernels_for_owner(owner: str) -> None:
-    """Dispose every kernel a session owns — wired into ``tools.approval.clear_session``
+    """Dispose every kernel a session owns — wired into ``approval.gate.clear_session``
     so kernels die at the same boundary that clears approval/yolo state (/new, session close).
 
     See #88637.
@@ -512,8 +578,11 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
         if authority is None:
             return tool_error("No active execute_code cell: this kernel has no cell authority installed.")
         return authority.dispatch(tool_name, tool_args)
+    sock = kernel.server_sock
+    if sock is None:
+        return
     while not kernel.stop_event.is_set():
-        _rpc_server_loop(kernel.server_sock, "", kernel.tool_call_log, kernel.tool_call_counter,
+        _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
                          max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
                          dispatch=_dispatch)
 
@@ -523,6 +592,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDOUT_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
+    read1 = getattr(stream, "read1", stream.read)
     marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
     def raw(data: bytes) -> None:
         kernel.raw.append(data, MAX_STDOUT_BYTES)
@@ -530,7 +600,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     while True:
         # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader
         # blocks until n bytes or EOF and would sit on a complete small frame forever.
-        chunk = stream.read1(4096)
+        chunk = read1(4096)
         if not chunk:
             if buf:
                 raw(buf)
@@ -562,7 +632,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
                 continue
             body = rest[newline + 1:]
             while len(body) < length:
-                more = stream.read1(length - len(body))
+                more = read1(length - len(body))
                 if not more:
                     kernel.response_q.put({"status": "kernel-eof"})
                     return
@@ -577,7 +647,8 @@ def _stdout_reader(kernel: SessionKernel) -> None:
 def _stderr_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
-    while chunk := kernel.proc.stderr.read1(4096):
+    read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
+    while chunk := read1(4096):
         kernel.stderr.append(chunk, MAX_STDERR_BYTES)
 
 
@@ -604,6 +675,8 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
 def _parent_process_handle(child_env: dict[str, str]):
     """Windows: open an inheritable SYNCHRONIZE handle to this process for the kernel's parent-death
     watchdog. Returns (handle, CloseHandle, startupinfo) or (None, None, None); fails open."""
+    if sys.platform != "win32":
+        return None, None, None
     handle = close = startupinfo = None
     try:
         import ctypes
@@ -812,15 +885,76 @@ def _with_stderr(stdout_text: str, stderr_text: str) -> str:
     return stdout_text + "\n--- stderr ---\n" + stderr_text
 
 
+def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
+    """Re-publish a runner-side stdout spill through the host spill writer: read the raw
+    file (confined to the kernel tmpdir, non-blocking, regular files only, size-capped),
+    hand it to ``_spill_full_stdout`` for the same ANSI-strip + redaction the inline
+    result gets plus a digest path under cache/exec, then drop the raw tmpdir copy on
+    every outcome so unredacted bytes do not linger for the kernel's remaining life.
+    Returns the published path, or "" on any failure.
+
+    Publishing under cache/exec instead of reusing the tmpdir path keeps the advertised
+    path valid after kernel teardown and out of the directory cells can write."""
+    try:
+        path = Path(cell_spill)
+        tmpdir = getattr(kernel, "tmpdir", "")
+        # Cell code runs arbitrary Python in this kernel and the reply frame itself is
+        # forgeable, so the leaf must RESOLVE to a direct child of the resolved tmpdir:
+        # '..' or a symlinked intermediate (tmpdir/link/../victim) must not redirect
+        # the open or the cleanup unlink onto a host file.
+        real_tmp = os.path.realpath(tmpdir) if tmpdir else ""
+        if not real_tmp or os.path.realpath(path) != os.path.join(real_tmp, path.name):
+            return ""
+        try:
+            dfd = os.open(real_tmp, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except (AttributeError, NotImplementedError, OSError):
+            dfd = -1  # Windows lacks dir_fd; the realpath gate above still applies
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(path.name, flags, dir_fd=dfd) if dfd >= 0 else os.open(path, flags)
+            try:
+                # This runs under kernel.lock outside the cell timeout: a swapped-in
+                # FIFO would park the tool thread at open/read forever, and a huge file
+                # would OOM the redaction regexes, so only a bounded regular file reads.
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > _CELL_SPILL_READ_CAP:
+                    return ""
+                fh = os.fdopen(fd, "r", encoding="utf-8-sig", errors="replace")
+                fd = -1  # fh owns the descriptor from here
+                with fh:
+                    raw = fh.read(_CELL_SPILL_READ_CAP + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            from tools.code_execution_tool import _spill_full_stdout
+            return _spill_full_stdout(raw) or ""
+        finally:
+            # Drop the raw tmpdir copy either way; through dir_fd when we have one so
+            # the unlink cannot escape tmpdir even if a cell replanted an intermediate
+            # link between the realpath check and now.
+            try:
+                if dfd >= 0:
+                    os.unlink(path.name, dir_fd=dfd)
+                else:
+                    os.unlink(path)
+            except OSError:
+                pass
+            if dfd >= 0:
+                os.close(dfd)
+    except Exception:
+        logger.debug("Failed to republish cell stdout spill %s", cell_spill, exc_info=True)
+        return ""
+
+
 def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[str, Any], *,
                  timeout: int, sandbox_tools: frozenset, reused: bool,
                  state_reset: bool, exec_start: float) -> dict[str, Any]:
     """Assemble the tool result for one settled cell (disposing the kernel where the contract says so)."""
-    from tools.code_execution_tool import _sandbox_failure_hint, _truncate_stdout_text
-    from agent.redact import redact_sensitive_text
-    from tools.ansi_strip import strip_ansi
+    from tools.code_execution_tool import (
+        _sandbox_failure_hint, _sanitize_output_text, _truncate_stdout_text,
+    )
     def clean(text: str) -> str:
-        return redact_sensitive_text(strip_ansi(text), code_file=True)
+        return _sanitize_output_text(text)
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
         _REGISTRY.discard(key, kernel)
@@ -841,15 +975,34 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     tool_errors = tool_errors_since(kernel.tool_call_log, kernel.cell_log_start)
     if tool_errors:
         result["tool_errors"] = tool_errors
-    # Cell-side spill (runner clipped before replying): same read_file recipe as the host-side spill.
+    # Cell-side spill (runner clipped before replying): the runner writes raw stdout, so
+    # _sanitize_cell_spill re-publishes it sanitized under cache/exec before the path is
+    # advertised. When it fails the host-side spill of the clipped head (set above by
+    # _truncate_stdout_text) is still a valid, sanitized page target; say so rather than
+    # leaving a path the warning never mentions.
     cell_spill = str(payload.get("stdout_spill_path", "") or "")
     if cell_spill and payload.get("stdout_clipped"):
-        result["stdout_spill_path"] = cell_spill
-        result["warning"] = (
-            f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {cell_spill} "
-            f'— page it with read_file(path="{cell_spill}", offset=...) instead of re-running. '
-            "(Kernel state persists: printing a narrower slice next call is often cheaper.)"
-        )
+        published = _sanitize_cell_spill(kernel, cell_spill)
+        if published:
+            result["stdout_spill_path"] = published
+            result["warning"] = (
+                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} "
+                f'; page it with read_file(path="{published}", offset=...) instead of re-running. '
+                "(Kernel state persists: printing a narrower slice next call is often cheaper.)"
+            )
+        elif result.get("stdout_spill_path"):
+            host_spill = result["stdout_spill_path"]
+            result["warning"] = (
+                "Cell stdout exceeded the inline cap; head shown. Only the first part of "
+                f'the output was saved to {host_spill}; page it with '
+                f'read_file(path="{host_spill}", offset=...) and re-run with a narrower '
+                "output slice for the omitted middle."
+            )
+        else:
+            result["warning"] = (
+                "Cell stdout exceeded the inline cap; head shown. "
+                "Re-run with a narrower output slice for the omitted middle."
+            )
     stale_warning = stale_modules_warning(payload)
     if stale_warning:
         result["warning"] = " ".join(filter(None, [result.get("warning"), stale_warning]))
@@ -884,9 +1037,23 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     return result
 
 
+def _cwd_fallback_fields(missing_cwd: str, *ran_in: Any) -> dict[str, str]:
+    """The terminal tool's ``cwd_fallback`` notice for a cell whose expected directory is gone:
+    without it a script's relative paths silently read and write somewhere else. It names the
+    first known directory of *ran_in*: the one the runner reported for this cell (a session
+    kernel keeps an earlier cell's ``os.chdir``), else where the kernel was started."""
+    if not missing_cwd:
+        return {}
+    used = next((str(directory) for directory in ran_in if directory), "")
+    note = _cwd_fallback_note({"requested": missing_cwd, "used": used}, ran="script")
+    return {"cwd_fallback": note} if note else {}
+
+
 def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
+    session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
+    missing_cwd: str = "",
 ) -> str:
     """Run one cell in the (owner, mode, python, cwd, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
@@ -897,7 +1064,9 @@ def execute_in_session_kernel(
     try:
         return _run_cell(kernel, key, code, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
                          sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
-                         is_interrupted=is_interrupted, exec_start=exec_start, state_reset=state_reset)
+                         is_interrupted=is_interrupted, exec_start=exec_start, state_reset=state_reset,
+                         session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+                         missing_cwd=missing_cwd)
     finally:
         with _REGISTRY.lock:
             kernel.attached -= 1
@@ -911,17 +1080,20 @@ def execute_in_session_kernel(
 
 def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, child_python: str,
               child_cwd: str, sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
-              is_interrupted, exec_start: float, state_reset: bool) -> str:
+              is_interrupted, exec_start: float, state_reset: bool,
+              session_id: str | None = None, turn_id: str | None = None,
+              conversation_id: str | None = None, missing_cwd: str = "") -> str:
     reused = kernel.proc is not None
     # Captured on the calling thread BEFORE the cell runs (the snapshot a per-call RPC thread
     # would get) and installed on the kernel so RPC dispatches under THIS cell's identity.
-    authority = CellAuthority(task_id)
+    authority = CellAuthority(task_id, session_id, turn_id, conversation_id)
     with kernel.lock:
         try:
             if kernel.proc is None:
                 _spawn(kernel, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
                        sandbox_tools=sandbox_tools, max_tool_calls=max_tool_calls)
             assert kernel.proc is not None and kernel.proc.stdin is not None
+            staging_dir = kernel.tmpdir  # read before the result is assembled: a timeout tears the kernel down
             # Per-cell tool budget: the RPC loop enforces counter < max; reset without restarting.
             kernel.tool_call_counter[0] = 0
             kernel.cell_log_start = len(kernel.tool_call_log)
@@ -935,6 +1107,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,
                 state_reset=state_reset, exec_start=exec_start,
             )
+            result.update(_cwd_fallback_fields(missing_cwd, payload.get("cwd"), child_cwd, staging_dir))
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:  # pragma: no cover - defensive parity with per-call
             from tools.code_execution_tool import _error_result

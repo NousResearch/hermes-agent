@@ -12,10 +12,15 @@ full credential environment. Two tiers:
 """
 
 import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
-from tools.environments.local import hermes_subprocess_env
-from tools.environments.local_env_policy import _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_FORCE_PREFIX
+import pytest
+
+from terminal_backends.local import build_subprocess_env, hermes_subprocess_env
+from terminal_backends.local_env_policy import _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_FORCE_PREFIX
 
 
 _TIER1_SAMPLE = {
@@ -24,6 +29,7 @@ _TIER1_SAMPLE = {
     "SLACK_APP_TOKEN": "xapp-secret",
     "MODAL_TOKEN_SECRET": "modal-secret",
     "HERMES_DASHBOARD_SESSION_TOKEN": "dash-secret",
+    "OSC7577_TOKEN": "dummy-token-replace-me",
 }
 
 _PROVIDER_SAMPLE = {
@@ -137,6 +143,50 @@ class TestTierInvariants:
                 "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET"} <= _ALWAYS_STRIP_KEYS
 
 
+_DASHBOARD_LOGIN = {
+    "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "admin",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "fake-password",
+    "HERMES_DASHBOARD_BASIC_AUTH_SECRET": "fake-signing-secret-0123456789abcdef",
+}
+_BASIC_AUTH_PROBE = """
+from plugins.dashboard_auth._shared import SkipRegistration
+from plugins.dashboard_auth.basic import _settings
+try:
+    _settings()
+except SkipRegistration as skip:
+    print(skip.level)
+"""
+
+
+@pytest.mark.parametrize("inherit_credentials", [False, True], ids=["scrubbed", "inherit-credentials"])
+def test_child_loading_basic_auth_plugin_sees_no_half_configured_login(tmp_path, inherit_credentials):
+    """Regression for #156922: the child got the dashboard username without its password, so every
+    plugin-loading child warned of a half-configured login the dashboard itself did not have."""
+    parent = {**_SAFE_SAMPLE, "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / "hermes"),
+              **_DASHBOARD_LOGIN}
+    with patch.dict(os.environ, parent, clear=True):
+        env = hermes_subprocess_env(inherit_credentials=inherit_credentials)
+    result = subprocess.run([sys.executable, "-c", _BASIC_AUTH_PROBE], env=env,
+                            cwd=Path(__file__).resolve().parents[2], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, check=True, timeout=60)
+    assert result.stdout.strip() == "debug"
+
+
+def test_launch_profile_gateway_restart_keeps_the_dashboard_login_name(tmp_path):
+    """The username is Tier 1, but a restart of the launch profile's own gateway keeps it: its
+    ``password_hash`` may sit in config.yaml while the name came only from the process env. A
+    gateway for another profile still never gets it."""
+    from terminal_backends.local import gateway_child_env, host_gateway_child_env
+    home = tmp_path / "hermes"
+    (home / "profiles" / "other").mkdir(parents=True)
+    parent = {**_SAFE_SAMPLE, "HOME": str(tmp_path), "HERMES_HOME": str(home),
+              "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "admin"}
+    with patch.dict(os.environ, parent, clear=True):
+        restart, other = host_gateway_child_env(), gateway_child_env(home / "profiles" / "other")
+    assert restart["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"] == "admin"
+    assert "HERMES_DASHBOARD_BASIC_AUTH_USERNAME" not in other
+
+
 class TestBrowserPassthroughPattern:
     def test_browser_keys_recoverable_after_strip(self):
         """browser_exec pattern: strip everything, then re-add only the key
@@ -237,3 +287,9 @@ class TestInternalDynamicSecrets:
         assert {
             "GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET", "GATEWAY_RELAY_DELIVERY_KEY",
         } <= _ALWAYS_STRIP_KEYS
+
+    def test_osc7577_token_scrubbed_from_subprocesses(self):
+        assert "OSC7577_TOKEN" in _ALWAYS_STRIP_KEYS
+        with patch.dict(os.environ, {**_SAFE_SAMPLE, "OSC7577_TOKEN": "dummy-token-replace-me"}, clear=True):
+            assert "OSC7577_TOKEN" not in build_subprocess_env(scrub_secrets=True)
+            assert "OSC7577_TOKEN" not in hermes_subprocess_env(inherit_credentials=True)

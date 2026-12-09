@@ -1,6 +1,6 @@
 # gateway/ — messaging gateway, adapters, delivery
 
-Applies on top of the root `AGENTS.md`. Long-form: `website/docs/developer-guide/gateway-internals.md`.
+Applies on top of the root `AGENTS.md`. Long-form: `apps/docs/content/en/developer-guide/gateway-internals.md`.
 New platform adapter: follow `gateway/platforms/ADDING_A_PLATFORM.md` step by step.
 
 ## Shape
@@ -67,7 +67,7 @@ value goes to DEBUG (HX017).
 (`run_notifications.py::arm_process_watcher`) that starts a new turn on completion; verbosity is
 `display.background_process_notifications`. Injection requires the `admit_internal_event` receipt
 (a handler returning None is not acceptance); refused admission refunds every claimed batch sibling
-without spending an attempt. Long form: `website/docs/developer-guide/gateway-internals.md`
+without spending an attempt. Long form: `apps/docs/content/en/developer-guide/gateway-internals.md`
 § Background process notifications.
 
 Canonical local CLI/TUI/Desktop sessions admit completion and watch events into the same durable
@@ -214,7 +214,7 @@ gateway under the backend, and do NOT "fix" update locks by widening the tree-ki
   set and cleared at the single writer (`_update_platform_runtime_status`) on the connect path.
 - **One launch-home identity.** "Does this task serve a routed profile?" compares the override
   with `hermes_constants.get_routing_process_hermes_home()` (`agent/secret_scope.py::
-  serves_routed_profile` and `_is_process_home`, `tools/environments/local.py::_is_routed_home`,
+  serves_routed_profile` and `_is_process_home`, `terminal_backends/local.py::_is_routed_home`,
   `hermes_cli/env_loader.py::_process_hermes_home`), never with `os.environ["HERMES_HOME"]` read
   live: an embedding host that mirrors the served profile into the env var per turn (Hermes
   WebUI) pins its own home with `pin_process_hermes_home()`, and without a pin the resolver is

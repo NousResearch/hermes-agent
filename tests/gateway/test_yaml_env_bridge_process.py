@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from gateway.platforms._shared import bridged_env_digest
+from tests.fixtures.child_env import hermes_child_env
 
 
 _BOOT = """
@@ -34,7 +35,7 @@ from pathlib import Path
 sys.path[:] = json.loads(sys.argv[2])
 from hermes_cli.env_loader import load_hermes_dotenv
 from gateway.config_loader import load_yaml_layer
-from tools.environments.local import served_profile_child_env
+from terminal_backends.local import served_profile_child_env
 home = Path(sys.argv[1])
 load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
 load_yaml_layer(home, {})
@@ -79,8 +80,7 @@ def test_fresh_process_refreshes_only_bridge_owned_values(tmp_path, source):
     home.mkdir()
     config = home / "config.yaml"
     config.write_text("telegram:\n  reactions: false\n", encoding="utf-8")
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_"))}
+    env = hermes_child_env(lambda key: not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_")))
     env.update({key: str(home) for key in ("HERMES_HOME", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
     first = _boot(home, env)
     assert first["value"] == "false"
@@ -93,7 +93,8 @@ def test_fresh_process_refreshes_only_bridge_owned_values(tmp_path, source):
 
     second = _boot(home, env)
 
-    assert second["value"] == ("true" if source == "bridge" else "false")
+    # An unmarked inherited export loses to the explicit YAML key too (#110295); only .env wins.
+    assert second["value"] == ("false" if source == "dotenv" else "true")
     if source == "bridge":
         assert second["marker"] == bridged_env_digest("true")
 
@@ -104,8 +105,7 @@ def test_fresh_process_retracts_inherited_value_when_yaml_key_is_removed(tmp_pat
     home.mkdir()
     config = home / "config.yaml"
     config.write_text("telegram:\n  reactions: false\n", encoding="utf-8")
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_"))}
+    env = hermes_child_env(lambda key: not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_")))
     env.update({key: str(home) for key in ("HERMES_HOME", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
     first = _boot(home, env)
     assert first["value"] == "false"
@@ -126,17 +126,19 @@ def test_real_child_env_builder_preserves_refresh_retraction_and_operator_preced
     home = tmp_path / "profile"
     home.mkdir()
     (home / "config.yaml").write_text("telegram:\n  reactions: false\n", encoding="utf-8")
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_"))}
+    env = hermes_child_env(lambda key: not key.startswith(("HERMES_", "TELEGRAM_", "DISCORD_")))
     env.update({key: str(home) for key in ("HERMES_HOME", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
 
     observed = _boot(home, env, replacement=replacement, source=source)
 
     assert observed["first"] == {"TELEGRAM_REACTIONS": "false", "HERMES_BRIDGED_TELEGRAM_REACTIONS": bridged_env_digest("false")}
     assert Path(observed["builder_module"]).resolve() == (
-        Path(__file__).resolve().parents[2] / "tools/environments/local.py"
+        Path(__file__).resolve().parents[2] / "terminal_backends/local.py"
     )
-    expected = "false" if source != "bridge" else (None if replacement == "{}\n" else "true")
+    if replacement == "{}\n":  # removed key: only the bridge's own marked value is retracted
+        expected = None if source == "bridge" else "false"
+    else:  # explicit YAML key: beats an unmarked inherited export, never .env (#110295, #109032)
+        expected = "false" if source == "dotenv" else "true"
     assert observed["value"] == expected
     if source == "bridge":
         assert observed["marker"] == bridged_env_digest(expected)

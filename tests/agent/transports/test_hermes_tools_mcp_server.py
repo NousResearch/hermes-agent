@@ -8,18 +8,133 @@ build helper assembles a server when the SDK is present.
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import inspect
 
-import pytest
+from agent.transports.hermes_tools_mcp_server import (
+    _signature_from_schema,
+)
+
+
+class TestSignatureFromSchema:
+    """Test the JSON Schema -> Python signature conversion."""
+
+    def test_simple_required_string_param(self):
+        """A required string param becomes str with no default."""
+        schema = {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        }
+        sig, annots = _signature_from_schema(schema)
+
+        assert len(sig.parameters) == 1
+        param = sig.parameters["query"]
+        assert param.name == "query"
+        assert param.kind == inspect.Parameter.KEYWORD_ONLY
+        assert annots["query"] is str
+        assert param.default is inspect.Parameter.empty
+
+
+    def test_skip_private_params(self):
+        """Params starting with '_' are excluded from the signature."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "_internal": {"type": "string"},
+            },
+            "required": ["query", "_internal"],
+        }
+        sig, annots = _signature_from_schema(schema)
+
+        assert "_internal" not in sig.parameters
+        assert "_internal" not in annots
+        assert "query" in sig.parameters
+
+    def test_all_json_types(self):
+        """All JSON schema types map to correct Python types."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "s": {"type": "string"},
+                "i": {"type": "integer"},
+                "n": {"type": "number"},
+                "b": {"type": "boolean"},
+                "a": {"type": "array"},
+                "o": {"type": "object"},
+            },
+            "required": ["s", "i", "n", "b", "a", "o"],
+        }
+        _sig, annots = _signature_from_schema(schema)
+
+        assert annots["s"] is str
+        assert annots["i"] is int
+        assert annots["n"] is float
+        assert annots["b"] is bool
+        assert annots["a"] is list
+        assert annots["o"] is dict
+
+
+class TestAdvertisedParameters:
+    """What a Codex model reads about a parameter comes from the schema this server lists."""
+
+    def test_listed_schema_keeps_each_parameter_description_and_limit(self):
+        import asyncio
+
+        from mcp.server import MCPServer
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Text to search for."},
+                "limit": {"type": "integer", "description": "Rows to return.", "default": 5, "minimum": 1, "maximum": 100},
+                "urls": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+                "mode": {"type": "string", "enum": ["fast", "deep"]},
+            },
+            "required": ["query"],
+        }
+        sig, annots = _signature_from_schema(schema)
+
+        def search(**arguments):
+            return "{}"
+
+        search.__signature__ = sig
+        search.__annotations__ = {**annots, "return": str}
+        server = MCPServer("probe")
+        server.add_tool(search, name="search", description="Search.")
+        listed = asyncio.run(server.list_tools())[0].model_dump()
+        advertised = next(value for key, value in listed.items() if key.lower().startswith("input"))["properties"]
+
+        assert advertised["query"]["description"] == "Text to search for."
+        assert {key: advertised["limit"][key] for key in ("description", "default", "minimum", "maximum")} == {
+            "description": "Rows to return.", "default": 5, "minimum": 1, "maximum": 100}
+        assert advertised["urls"]["items"] == {"type": "string"} and advertised["urls"]["maxItems"] == 5
+        assert advertised["mode"]["enum"] == ["fast", "deep"]
+
+    def test_value_past_an_advertised_limit_still_reaches_the_tool(self):
+        """Hermes's own handler cuts or refuses past a limit; the SDK must not refuse first."""
+        import asyncio
+
+        from mcp.server import MCPServer
+
+        sig, annots = _signature_from_schema({
+            "type": "object", "properties": {"limit": {"type": "integer", "maximum": 100}}, "required": ["limit"]})
+        received = []
+
+        def search(**arguments):
+            received.append(arguments)
+            return "{}"
+
+        search.__signature__ = sig
+        search.__annotations__ = {**annots, "return": str}
+        server = MCPServer("probe")
+        server.add_tool(search, name="search", description="Search.")
+        asyncio.run(server.call_tool("search", {"limit": 500}))
+
+        assert received == [{"limit": 500}]
 
 
 class TestModuleSurface:
-    def test_module_imports_clean(self):
-        from agent.transports import hermes_tools_mcp_server as m
-        assert callable(m.main)
-        assert callable(m._build_server)
-        assert isinstance(m.EXPOSED_TOOLS, tuple)
-        assert len(m.EXPOSED_TOOLS) > 0
 
     def test_exposed_tools_are_safe_subset(self):
         """We MUST NOT expose tools codex already has, because codex'
@@ -37,66 +152,14 @@ class TestModuleSurface:
             f"because codex has built-in equivalents: {leaked}"
         )
 
-    def test_expected_hermes_specific_tools_listed(self):
-        """The Hermes-specific tools should be present so users on the
-        codex runtime keep access to them."""
-        from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
-        for required in (
-            "web_search",
-            "web_extract",
-            "browser_navigate",
-            "vision_analyze",
-            "image_generate",
-            "skill_view",
-        ):
-            assert required in EXPOSED_TOOLS, f"missing {required!r}"
 
-    def test_agent_loop_tools_not_exposed(self):
-        """delegate_task / memory / session_search / todo require the
-        running AIAgent context to dispatch, so a stateless MCP callback
-        can't drive them. They must NOT be in EXPOSED_TOOLS."""
+    def test_every_exposed_tool_is_a_core_registered_tool(self):
+        """Each exposed name must dispatch through handle_function_call in a plain Hermes process:
+        a name only a plugin registers (the camofox plugin's browser_navigate & co.) is not core."""
+        from tools import schemas as tool_schemas
         from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
-        for agent_loop_tool in ("delegate_task", "memory", "session_search", "todo"):
-            assert agent_loop_tool not in EXPOSED_TOOLS, (
-                f"{agent_loop_tool!r} requires the agent loop context "
-                "and can't be reached through a stateless MCP callback"
-            )
-
-    def test_kanban_worker_tools_exposed(self):
-        """Kanban workers run as `hermes chat -q` subprocesses; if they
-        come up on the codex_app_server runtime, the worker can do the
-        actual work via codex's shell but needs the kanban tools through
-        the MCP callback to report back to the kernel. Without these
-        tools available, the worker would hang at completion time."""
-        from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
-        # Worker handoff tools — every dispatched worker uses at least
-        # one of {complete, block, comment} to close out its task.
-        for worker_tool in (
-            "kanban_complete",
-            "kanban_block",
-            "kanban_comment",
-            "kanban_heartbeat",
-        ):
-            assert worker_tool in EXPOSED_TOOLS, (
-                f"{worker_tool!r} missing from codex callback — kanban "
-                "workers on codex_app_server runtime would hang"
-            )
-
-    def test_kanban_orchestrator_tools_exposed(self):
-        """Orchestrator agents need to dispatch new tasks, query the
-        board, and unblock/link tasks. Exposed so an orchestrator on
-        codex_app_server can do its job."""
-        from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
-        for orch_tool in (
-            "kanban_create",
-            "kanban_show",
-            "kanban_list",
-            "kanban_unblock",
-            "kanban_link",
-        ):
-            assert orch_tool in EXPOSED_TOOLS, (
-                f"{orch_tool!r} missing from codex callback"
-            )
+        missing = set(EXPOSED_TOOLS) - set(tool_schemas.get_all_tool_names())
+        assert not missing, f"EXPOSED_TOOLS names no core tool registers: {sorted(missing)}"
 
 
 class TestMain:

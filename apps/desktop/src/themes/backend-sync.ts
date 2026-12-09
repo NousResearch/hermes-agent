@@ -1,0 +1,290 @@
+/**
+ * Live skin sync from the Hermes backend.
+ *
+ * The backend resolves the active skin (built-in or `$HERMES_HOME/skins/*.yaml`)
+ * and announces it on `gateway.ready` / `skin.changed`, and answers `config.get
+ * skin` with the same payload. `ingestBackendSkin` folds that into the desktop:
+ *
+ *   1. Registers the converted theme in `$backendThemes` so it appears wherever a
+ *      built-in does — Appearance, Cmd-K, `/skin` — with no per-surface wiring
+ *      (`listAllThemes` merges this store).
+ *   2. When asked to apply (an explicit change), requests the switch via
+ *      `$pendingSkinApply`, which the ThemeProvider drains through `setTheme`.
+ *
+ * `gateway.ready` seeds the baseline WITHOUT applying, so a fresh connect never
+ * stomps the user's persisted desktop theme; only a genuine name change (Hermes
+ * authoring/activating a skin from a prompt, or `/skin` elsewhere) repaints.
+ */
+
+import type { HermesSkin } from '@hermes/shared/skin'
+import { atom } from 'nanostores'
+
+import { readJson, writeJson } from '@/lib/storage'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+
+import { BUILTIN_THEMES, DEFAULT_SKIN_NAME, RETIRED_SKINS } from './presets'
+import { skinToDesktopTheme } from './skin'
+import { type DesktopTheme, isValidTheme } from './types'
+
+// Cached so the boot-time paint (which runs before the gateway connects) can
+// resolve a persisted skin pick synchronously, like a built-in or a user
+// install. Without it the stored name failed `resolveTheme` on every launch
+// and the app silently painted the default until the next `skin.changed`.
+const BACKEND_THEMES_KEY = 'hermes-desktop-backend-themes-v1'
+
+// Electron reads the active local `display.skin` before it creates the
+// renderer. Seed it alongside the existing cache so an unreachable primary
+// gateway cannot leave a first-time custom skin unknown to the theme registry.
+const localSkinPayload = typeof window === 'undefined' ? null : (window.hermesDesktop?.localSkin ?? null)
+const localSkin = localSkinPayload?.skin ?? null
+const localDisplaySkinName = (localSkin?.name ?? '').trim() || null
+export const localDisplaySkinProfile = localDisplaySkinName
+  ? (localSkinPayload?.profile ?? '').trim() || 'default'
+  : null
+
+// Built-in names keep their desktop palette and retired names resolve to the
+// default skin, so a cached theme under either is a shadow nothing should list.
+const cacheable = (name: string) => !BUILTIN_THEMES[name] && !RETIRED_SKINS.has(name)
+
+// Dropped entries are written back out, so a stale shadow (the reverted #130015
+// build cached the CLI `default` skin as a second "Classic Hermes") is gone from
+// disk on the first launch, not only hidden until the next registry change.
+const readCached = (): Record<string, DesktopTheme> => {
+  const stored = Object.entries(readJson<Record<string, unknown>>(BACKEND_THEMES_KEY) ?? {})
+
+  const kept = Object.fromEntries(
+    stored.filter((entry): entry is [string, DesktopTheme] => cacheable(entry[0]) && isValidTheme(entry[1]))
+  )
+
+  if (Object.keys(kept).length !== stored.length) {
+    writeJson(BACKEND_THEMES_KEY, kept)
+  }
+
+  return kept
+}
+
+/** Skins pushed by the backend, keyed by name. Merged by `listAllThemes`. */
+export const $backendThemes = atom<Record<string, DesktopTheme>>(typeof window === 'undefined' ? {} : readCached())
+
+$backendThemes.listen(themes => writeJson(BACKEND_THEMES_KEY, themes))
+
+/** Custom CSS carried by a user skin whose name is `default` or a desktop
+ *  built-in. The palette policy keeps built-in palettes (a user `mono.yaml`
+ *  must not shadow the desktop's hand-tuned mono), but the user's CSS is still
+ *  the skin file's truth — keyed by the name the desktop resolves the skin
+ *  under (`default` → `nous`). Merged into the active theme in context.tsx. */
+export const $backendCustomCSS = atom<Record<string, string>>({})
+
+/** Non-default backend skin name last reported per profile (seeded from
+ *  `gateway.ready.profile_skins` / `gateway.ready.skin` or `skin.changed`).
+ *  Used as a fallback by ThemeProvider when that profile has no explicit
+ *  Desktop-side theme pick of its own. */
+export const $backendProfileSkins = atom<Record<string, string>>({})
+
+/** One-shot skin name the ThemeProvider should switch to (it clears this). */
+export const $pendingSkinApply = atom<string | null>(null)
+
+// Per-profile last skin name synced from the backend + whether it was ever
+// APPLIED (vs merely seeded at connect). Keyed by profile so seeding or
+// applying one profile's skin on a multiplexed gateway never suppresses or
+// downgrades another profile's apply.
+const lastSyncedByProfile = new Map<string, { applied: boolean; name: string }>()
+
+// Every skin the active connection reported, by profile then name. `$backendThemes` and
+// `$backendCustomCSS` are keyed by skin name alone, and two profiles can each own a
+// `neon.yaml` (or a `mono` with its own CSS): a background profile's copy waits here and
+// replaces the shared entries only when that profile becomes the active one.
+const skinsByProfile = new Map<string, Map<string, HermesSkin>>()
+
+/** Test-only: reset the module's apply guard + registry between cases. */
+export function __resetBackendSkinSync(): void {
+  lastSyncedByProfile.clear()
+  skinsByProfile.clear()
+  $backendThemes.set({})
+  $backendProfileSkins.set({})
+  $pendingSkinApply.set(null)
+  $backendCustomCSS.set({})
+}
+
+export interface IngestBackendSkinOptions {
+  apply: boolean
+  /** Owning profile for this skin (falls back to `skin.profile`, then `'default'`). */
+  profile?: string | null
+  /** From the connection on screen (default true): only its skins are kept per profile and
+   *  fill `$backendProfileSkins`; another connection's skin registers its palette, never its CSS. */
+  activeConnection?: boolean
+  /** Belongs to a profile of the active connection other than the one on screen: kept for that
+   *  profile and published into the name-keyed stores when it becomes active (default false). */
+  background?: boolean
+}
+
+const cssKeyOf = (name: string) => (name === 'default' ? DEFAULT_SKIN_NAME : name)
+
+function syncBuiltInCustomCSS(name: string, rawCSS: string | undefined): void {
+  const css = rawCSS?.trim() ?? ''
+  const cssKey = cssKeyOf(name)
+  const current = $backendCustomCSS.get()
+
+  if (css) {
+    if (current[cssKey] !== css) {
+      $backendCustomCSS.set({ ...current, [cssKey]: css })
+    }
+  } else if (current[cssKey]) {
+    const next = { ...current }
+    delete next[cssKey]
+    $backendCustomCSS.set(next)
+  }
+}
+
+function recordBackendProfileSkin(profileKey: string, name: string): void {
+  const currentByProfile = $backendProfileSkins.get()
+
+  if (name === 'default' || RETIRED_SKINS.has(name)) {
+    if (profileKey in currentByProfile) {
+      const next = { ...currentByProfile }
+      delete next[profileKey]
+      $backendProfileSkins.set(next)
+    }
+  } else if (currentByProfile[profileKey] !== name) {
+    $backendProfileSkins.set({ ...currentByProfile, [profileKey]: name })
+  }
+}
+
+/** A host-scoped `gateway.ready` lists every served profile that is off the stock skin, so each
+ *  profile it leaves out reports the stock skin, exactly as a live switch to it would: its fallback
+ *  goes, the stylesheet on its `default` skin goes, its other remembered skins stay (they are skin
+ *  files it can switch back to), and a named-skin apply baseline turns into a stock one, so
+ *  switching back repaints while a later `default` report keeps its own baseline. */
+export function retainBackendProfileSkins(reported: ReadonlySet<string>): void {
+  const active = normalizeProfileKey($activeGatewayProfile.get())
+
+  // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin).
+  for (const profile of [...skinsByProfile.keys()]) {
+    if (!reported.has(profile)) {
+      ingestBackendSkin({ name: 'default' }, { apply: false, profile, background: profile !== active })
+    }
+  }
+}
+
+function publishSkin(name: string, theme: DesktopTheme | null, customCSS: string | undefined, css: boolean): void {
+  // `default` (like every retired name) is "no opinion" on the PALETTE — the desktop keeps its
+  // own default (nous), so a converted theme is never registered under `default`, and built-in
+  // names (mono/slate/…) keep their hand-tuned desktop palette. Both are still apply targets.
+  if (theme) {
+    const current = $backendThemes.get()
+
+    if (JSON.stringify(current[name]) !== JSON.stringify(theme)) {
+      $backendThemes.set({ ...current, [name]: theme })
+    }
+  } else if (css) {
+    // Built-in/default-named user skins never shadow the desktop palette, but their customCSS
+    // still belongs to the user's skin file. Carry it separately so applyTheme can inject it on
+    // top of the built-in palette; dropping the field from the YAML clears the entry.
+    syncBuiltInCustomCSS(name, customCSS)
+  }
+}
+
+/** Another connection's converted theme without its stylesheet: the name keeps whatever CSS the
+ *  active connection registered for it. */
+function paletteOnly(name: string, theme: DesktopTheme | null): DesktopTheme | null {
+  if (!theme) {
+    return null
+  }
+
+  const { customCSS: _remote, ...palette } = theme
+  const activeCSS = $backendThemes.get()[name]?.customCSS
+
+  return activeCSS ? { ...palette, customCSS: activeCSS } : palette
+}
+
+function rememberProfileSkin(profileKey: string, name: string, skin: HermesSkin): void {
+  const skins = skinsByProfile.get(profileKey) ?? new Map<string, HermesSkin>()
+  // Report order: `default` and `nous` share a stylesheet key, and the later report wins it.
+  skins.delete(name)
+  skins.set(name, skin)
+  skinsByProfile.set(profileKey, skins)
+}
+
+/** The active profile changed: its own copies of every skin it reported take the shared entries,
+ *  and the built-in-named CSS becomes exactly its own (a name it never reported carries none). */
+function publishProfileSkins(profile: string): void {
+  const css: Record<string, string> = {}
+
+  for (const [name, skin] of skinsByProfile.get(normalizeProfileKey(profile)) ?? []) {
+    const sheet = skin.customCSS?.trim()
+
+    if (cacheable(name)) {
+      publishSkin(name, skinToDesktopTheme(skin), undefined, false)
+    } else if (sheet) {
+      css[cssKeyOf(name)] = sheet
+    } else {
+      delete css[cssKeyOf(name)]
+    }
+  }
+
+  const current = $backendCustomCSS.get()
+
+  if (
+    Object.keys(css).length !== Object.keys(current).length ||
+    Object.keys(css).some(key => css[key] !== current[key])
+  ) {
+    $backendCustomCSS.set(css)
+  }
+}
+
+$activeGatewayProfile.listen(publishProfileSkins)
+
+/**
+ * Fold a resolved skin into the desktop. `apply: false` (connect-time seed) only
+ * records the baseline; `apply: true` (runtime change / poll) repaints on a name
+ * change. Built-in names keep the desktop's own palette but can still be applied.
+ */
+export function ingestBackendSkin(skin: HermesSkin | undefined | null, options: IngestBackendSkinOptions): void {
+  const { apply, activeConnection = true, background = false } = options
+  const name = (skin && typeof skin === 'object' ? (skin.name ?? '') : '').trim()
+
+  if (!name) {
+    return
+  }
+
+  const theme = cacheable(name) ? skinToDesktopTheme(skin as HermesSkin) : null
+
+  if (cacheable(name) && !theme) {
+    return
+  }
+
+  const profileKey = normalizeProfileKey(options.profile ?? skin?.profile ?? null)
+
+  if (activeConnection) {
+    rememberProfileSkin(profileKey, name, skin as HermesSkin)
+    recordBackendProfileSkin(profileKey, name)
+  }
+
+  if (!background) {
+    publishSkin(name, activeConnection ? theme : paletteOnly(name, theme), skin?.customCSS, activeConnection)
+  }
+
+  const lastSynced = lastSyncedByProfile.get(profileKey) ?? null
+
+  if (!apply) {
+    // Connect-time seed: record without painting. A reconnect re-seed keeps an
+    // earlier real apply's flag so repeat events can't override a manual switch.
+    if (lastSynced?.name !== name || !lastSynced.applied) {
+      lastSyncedByProfile.set(profileKey, { applied: false, name })
+    }
+
+    return
+  }
+
+  if (name !== lastSynced?.name || !lastSynced.applied) {
+    lastSyncedByProfile.set(profileKey, { applied: true, name })
+    $pendingSkinApply.set(name)
+  }
+}
+
+// This is a boot fallback, not a remote activation. ThemeProvider uses the
+// name only when the desktop has no saved appearance of its own, while this
+// registers the custom palette early enough for that first paint to resolve.
+if (localSkin) {
+  ingestBackendSkin(localSkin, { apply: false, profile: localDisplaySkinProfile })
+}

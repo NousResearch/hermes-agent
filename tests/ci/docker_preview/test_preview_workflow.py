@@ -851,8 +851,9 @@ SETUP_SENTENCES = [
     " (then the HEAD after the copy serves another digest and the variant ends `error`).",
     # Publish.
     "A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run"
-    " built, or, for a variant this run did not build, when its platform and six labels are this head's (a"
-    " metadata match, not a byte comparison); anything else is `conflict`.",
+    " built, or, for a variant this run did not build, when its platform and its six build metadata values"
+    " (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte"
+    " comparison); anything else is `conflict`.",
 ]
 
 

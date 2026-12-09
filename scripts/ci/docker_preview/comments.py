@@ -46,6 +46,8 @@ REASONS = {
     "error": "the registry or GitHub returned an error",
 }
 DEFAULT_REASON = "the run stopped before publishing it"
+# "existing" may be a metadata match (publish's detail says which): never claim the same bytes.
+EXISTING_NOTE = " (already published earlier; its platform and labels match this commit)"
 RESULT_JOBS = ("plan", "build", "publish", "report")
 
 
@@ -155,7 +157,7 @@ def render_ack(*, sha7: str, login: str, run_url: str) -> str:
 
 
 def _available_line(variant: Variant) -> str:
-    note = " (already published earlier)" if variant.outcome == "existing" else ""
+    note = EXISTING_NOTE if variant.outcome == "existing" else ""
     return f"- {variant.name}: `{variant.ref}`{note}"
 
 

@@ -177,11 +177,13 @@ def summary(data: dict) -> str:
         f"PR #{data['pr']} at {_code(data['headSha'])} from {_code(data['headRepo'])}, requested by "
         f"{_code(request['login'])} (id {request['userId']}, comment {request['commentId']}).",
         "",
-        "| variant | ref | outcome | digest |",
-        "|---|---|---|---|",
+        "| variant | ref | outcome | digest | detail |",
+        "|---|---|---|---|---|",
     ]
     for variant, value in data["variants"].items():
-        lines.append(f"| {variant} | {_code(value['ref'])} | {value['outcome']} | {_code(value['digest'])} |")
+        # The detail matched _DETAIL (no backtick or pipe); it says whether "existing" compared bytes.
+        lines.append(f"| {variant} | {_code(value['ref'])} | {value['outcome']} | {_code(value['digest'])} | "
+                     f"{value['detail'] or '–'} |")
     lines += ["", "```json", json.dumps(data, indent=2), "```", ""]
     return "\n".join(lines)
 

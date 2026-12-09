@@ -400,7 +400,7 @@ to free the PR.
 | `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored" or "could not start" reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
 | `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
 | `build` | nothing | Runs the release pipeline's profile-export check (`scripts/ci/check_profile_archive_boundary.py` of the trusted checkout) on the PR tree, then builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
-| `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head and copies only this run's preview tag, only while it is absent (read again right before the copy; `skopeo copy --preserve-digests`, digest verified), or confirms that an existing tag holds this exact image. |
+| `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head and copies only this run's preview tag, only while it is absent (read again right before the copy; `skopeo copy --preserve-digests`, digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |
 | `report` | `contents: read` | Job summary and the `preview-result` artifact; red unless both images are published. |
 
 Security notes:
@@ -477,7 +477,7 @@ merge:
   edited.
 - Two members within seconds on one PR: one "started" comment and one build; the other gets one
   "ignored" reply linking the first run.
-- A second `/preview` on the same head: already published, identity checked. Cancelling a run
+- A second `/preview` on the same head: already published, a metadata match. Cancelling a run
   during `build`: its comment is edited to "cancelled".
 
 ### Limitations

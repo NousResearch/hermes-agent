@@ -10,9 +10,12 @@ Order, per variant (slim, then desktop), each ending in one outcome written to
    is read from an artifact but the validated local path and manifest digest.
 2. The PR is rechecked: closed (``closed``) or a new head (``stale-head``) stops this and every
    later write; an unreadable answer is ``error``.
-3. The registry is read anonymously: an existing tag is never overwritten; its manifest and
-   config must be exactly this PR head's image of this variant (``existing``), anything else is
-   ``conflict``. A read error is ``error``. An absent tag this run did not build is ``missing``.
+3. The registry is read anonymously: an existing tag is never overwritten. For a variant this
+   run built, it is ``existing`` only when it serves the validated manifest digest (the same
+   bytes). For a variant this run did not build there are no bytes to compare: it is ``existing``
+   when its platform and all six labels are this head's (a metadata match, said so in the
+   detail). Anything else is ``conflict``; a read error is ``error``. An absent tag this run did
+   not build is ``missing``.
 4. An absent built variant is read once more right before the copy (after login; Docker Hub has
    no conditional push), then copied by skopeo with ``--preserve-digests``; the digest skopeo
    wrote and the digest the registry then serves must both equal the validated one
@@ -59,10 +62,16 @@ class Refused(Exception):
     """The step's inputs are not the trusted ones; nothing may be written."""
 
 
+SAME_BUILD = "the same manifest digest as this run's build"
+METADATA_MATCH = "metadata match: linux/amd64 and this head's six labels; the bytes were not compared"
+
+
 @dataclass(frozen=True)
 class Inputs:
     pr: int
     head_sha: str
+    base: str
+    version: str
     tags: dict[str, str]
     validated: dict[str, dict]
     temp: Path
@@ -99,14 +108,22 @@ def _inputs(env: Mapping[str, str]) -> Inputs:
                 or not gate.positive_int(value.get("size"), 2**63)):
             raise Refused(f"validated.json's {variant} entry is not the validate step's")
     names = {"slim": slim, "desktop": tags.require_preview(f"{slim}-desktop").tag}
-    return Inputs(pr=int(number), head_sha=head_sha, tags=names, validated=validated, temp=Path(temp))
+    return Inputs(pr=int(number), head_sha=head_sha, base=env["BASE"], version=env["VERSION"], tags=names,
+                  validated=validated, temp=Path(temp))
 
 
 def identity(transport: registry.Transport, tag: str, variant: str, inputs: Inputs) -> Outcome:
-    """``existing`` when the image under ``tag`` is exactly this head's ``variant``, else ``conflict``."""
+    """``existing`` when ``tag`` holds this run's validated build of ``variant`` (same manifest
+    digest) or, when this run built none, an image whose platform and six labels are this head's
+    (a metadata match); else ``conflict``."""
     body, digest, _ = registry.get_manifest(transport, tag)
     if f"sha256:{hashlib.sha256(body).hexdigest()}" != digest:
         return Outcome("conflict", "", "the registry's manifest does not match its digest")
+    built = inputs.validated.get(variant)
+    if built is not None:
+        if digest != built["manifestDigest"]:
+            return Outcome("conflict", digest, f"the tag holds {digest}, not this run's build {built['manifestDigest']}")
+        return Outcome("existing", digest, SAME_BUILD)
     try:
         manifest = json.loads(body)
         config_digest = manifest["config"]["digest"]
@@ -123,12 +140,11 @@ def identity(transport: registry.Transport, tag: str, variant: str, inputs: Inpu
         return Outcome("conflict", digest, "the existing image has no readable labels")
     if config.get("os") != "linux" or config.get("architecture") != "amd64" or "variant" in config:
         return Outcome("conflict", digest, "the existing image is not linux/amd64")
-    wanted = {oci.LABEL_REVISION: inputs.head_sha, oci.LABEL_PR: str(inputs.pr), oci.LABEL_VARIANT: variant,
-              oci.LABEL_SOURCE: oci.SOURCE_URL}
+    wanted = oci.expected_labels(oci.Expected(inputs.pr, inputs.head_sha, inputs.base, inputs.version, variant))
     for key, value in wanted.items():
         if labels.get(key) != value:
             return Outcome("conflict", digest, f"the existing image's {key} is not this run's")
-    return Outcome("existing", digest, "")
+    return Outcome("existing", digest, METADATA_MATCH)
 
 
 @dataclass

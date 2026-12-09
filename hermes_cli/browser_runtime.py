@@ -7,6 +7,7 @@ one-shot ``pm.ensure("chromium")``) does so itself and then asks again.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pm
@@ -36,6 +37,8 @@ def _pm_executable() -> str | None:
 
 
 def _baked_executable() -> str | None:
+    if sys.platform == "win32":  # Windows: no image bakes it, and any account may create <drive>:\etc\hermes
+        return None
     try:
         value = BAKED_EXECUTABLE_FILE.read_text(encoding="utf-8-sig").strip()
     except OSError:  # not a Hermes Docker image: nothing baked

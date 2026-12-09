@@ -88,6 +88,7 @@ def test_override_is_read_from_the_active_profile(homes):
             reset_hermes_home_override(token)
 
 
+@pytest.mark.platforms("posix")
 def test_baked_docker_path_after_pm(homes):
     baked_binary = homes / "opt" / "chrome"
     baked_binary.parent.mkdir()
@@ -98,6 +99,17 @@ def test_baked_docker_path_after_pm(homes):
 
     binary, _ = _fake_pm_chromium(homes / "tools")
     assert browser_runtime.chromium_executable() == str(binary)
+
+
+@pytest.mark.platforms("windows")
+def test_windows_ignores_a_baked_path_file(homes):
+    """No image bakes one on Windows, and any account may create ``<drive>:\\etc\\hermes``."""
+    baked_binary = homes / "opt" / "chrome.exe"
+    baked_binary.parent.mkdir()
+    baked_binary.write_bytes(b"x")
+    browser_runtime.BAKED_EXECUTABLE_FILE.parent.mkdir()
+    browser_runtime.BAKED_EXECUTABLE_FILE.write_text(f"{baked_binary}\n", encoding="utf-8")
+    assert browser_runtime.chromium_executable() is None
 
 
 def test_baked_path_to_a_missing_binary_is_ignored_and_hinted(homes):

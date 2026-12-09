@@ -273,3 +273,93 @@ def test_target_profile_narrows_using_real_config(tmp_path, isolated_home, monke
     assert child._delegate_max_spawn_depth == 1
     assert child._delegate_orchestrator_enabled is False
     assert child._delegate_role == "leaf"
+
+
+def test_profile_route_memory_write_targets_routed_profile_never_commissioner(isolated_home):
+    """Write-contract direction 1: a profile-routed subagent with the memory toolset active
+    binds its MemoryStore under delegated_profile_scope and writes exclusively to the target
+    profile's MEMORY.md inside child_profile_scope, never the commissioner's."""
+    import json
+    from types import SimpleNamespace
+    from agent.agent_init import _init_memory
+    from agent.subagents.routes import child_profile_scope, delegated_profile_scope
+    from agent.subagents.spawn import _attach_profile_memory
+    from tools.memory_tool import memory_tool
+
+    (isolated_home / "memories").mkdir(exist_ok=True)
+    caller_memory = isolated_home / "memories" / "MEMORY.md"
+    caller_memory.write_text("COMMISSIONER PRIVATE RECORD", encoding="utf-8")
+
+    target = isolated_home / "profiles" / "subconscious"
+    (target / "memories").mkdir(parents=True)
+    (target / "config.yaml").write_text("model:\n  default: target-model\n", encoding="utf-8")
+    target_memory = target / "memories" / "MEMORY.md"
+    target_memory.write_text("SUBCONSCIOUS INITIAL RECORD", encoding="utf-8")
+
+    child = SimpleNamespace(
+        enabled_toolsets=["memory"],
+        disabled_toolsets=[],
+        memory_agent_context="subagent",
+        _delegate_profile_home=target,
+        _memory_store=None,
+    )
+    with delegated_profile_scope(target):
+        _init_memory(child, _agent_cfg={}, skip_memory=True, platform="subagent")
+        initial_store = child._memory_store
+        assert initial_store is not None
+        _attach_profile_memory(child)  # must preserve the requested-toolset store without clobbering it
+        assert child._memory_store is initial_store
+
+    with child_profile_scope(child):
+        res = json.loads(memory_tool(
+            action="add", target="memory", content="Subconscious learned fact", store=child._memory_store,
+        ))
+    assert res["success"] is True
+    assert "Subconscious learned fact" in target_memory.read_text(encoding="utf-8")
+    assert "SUBCONSCIOUS INITIAL RECORD" in target_memory.read_text(encoding="utf-8")
+    assert caller_memory.read_text(encoding="utf-8") == "COMMISSIONER PRIVATE RECORD"
+
+
+def test_same_profile_child_stays_fork_muted_on_memory_writes(isolated_home):
+    """Write-contract direction 2: a same-profile (non-routed) child stays fork-muted on both
+    reads and writes even when memory is requested, leaving the commissioner's MEMORY.md untouched."""
+    import json
+    from agent.agent_init import _init_memory
+    from agent.subagents.spawn import _build_child_agent
+    from tools.memory_tool import memory_tool
+
+    (isolated_home / "memories").mkdir(exist_ok=True)
+    caller_memory = isolated_home / "memories" / "MEMORY.md"
+    caller_memory.write_text("COMMISSIONER PRIVATE RECORD", encoding="utf-8")
+
+    captured = {}
+
+    def mock_agent(**kwargs):
+        captured.clear()
+        captured.update(kwargs)
+        child = MagicMock()
+        child.session_id = "same-profile-child"
+        child.enabled_toolsets = kwargs["enabled_toolsets"]
+        child.disabled_toolsets = kwargs["disabled_toolsets"]
+        child.memory_agent_context = kwargs["memory_agent_context"]
+        _init_memory(child, _agent_cfg={}, skip_memory=kwargs["skip_memory"], platform=kwargs["platform"])
+        return child
+
+    parent = _parent()
+    parent.enabled_toolsets = ["terminal", "file", "memory"]
+    with patch("run_agent.AIAgent", side_effect=mock_agent):
+        child = _build_child_agent(
+            task_index=0, goal="same-profile fork", context="ctx", toolsets=["memory"], model="test-model",
+            max_iterations=5, task_count=1, parent_agent=parent, profile_home=None,
+        )
+
+    assert "memory" not in (captured["enabled_toolsets"] or [])
+    assert "memory" in (captured["disabled_toolsets"] or [])
+    assert child._memory_store is None
+    assert (child._memory_enabled, child._user_profile_enabled) == (False, False)
+
+    res = json.loads(memory_tool(
+        action="add", target="memory", content="Fork must not write", store=child._memory_store,
+    ))
+    assert res["success"] is False
+    assert caller_memory.read_text(encoding="utf-8") == "COMMISSIONER PRIVATE RECORD"

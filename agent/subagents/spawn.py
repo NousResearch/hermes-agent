@@ -422,8 +422,8 @@ def _build_child_agent(
     child._inherited_conversation_id = conversation_id(parent_agent)
     child._delegate_context = context  # rides the first user turn, not the system prompt
     child._inherited_cache_scope = sibling_cache_scope(parent_agent)
-    child._delegate_max_spawn_depth = effective_max_spawn
-    child._delegate_orchestrator_enabled = effective_orch
+    child._delegate_max_spawn_depth = effective_max_spawn  # ty: ignore[missing-attribute]
+    child._delegate_orchestrator_enabled = effective_orch  # ty: ignore[missing-attribute]
     child._subagent_id, child._parent_subagent_id = subagent_id, parent_subagent_id
     _apply_child_compression_cap(child, delegation_cfg)
     # Ownership chain for action=list/steer/stop; weakref so a finished parent
@@ -437,17 +437,18 @@ def _build_child_agent(
     # subagent_id lets a viewer find the stored transcript once the live registry
     # has forgotten the child (``sessions``).
     profile_name = _profile_id(profile_home)
-    if getattr(child, "_session_init_model_config", None) is not None:
+    init_model_cfg = getattr(child, "_session_init_model_config", None)
+    if init_model_cfg is not None:
         if parent_sid:
             from agent.subagents.sessions import SUBAGENT_ID_KEY
-            child._session_init_model_config["_delegate_from"] = parent_sid
-            child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
+            init_model_cfg["_delegate_from"] = parent_sid
+            init_model_cfg[SUBAGENT_ID_KEY] = subagent_id
         if profile_name is not None:
-            child._session_init_model_config["delegated_profile"] = profile_name
-            child._session_init_model_config["delegate_identity"] = f"profile:{profile_name}"
+            init_model_cfg["delegated_profile"] = profile_name
+            init_model_cfg["delegate_identity"] = f"profile:{profile_name}"
     if profile_name is not None:
-        child._delegated_profile = profile_name
-        child._delegate_identity = f"profile:{profile_name}"
+        child._delegated_profile = profile_name  # ty: ignore[missing-attribute]
+        child._delegate_identity = f"profile:{profile_name}"  # ty: ignore[missing-attribute]
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),

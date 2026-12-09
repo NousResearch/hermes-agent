@@ -212,6 +212,8 @@ class WebhookAdapter(BasePlatformAdapter):
     serves_profile_prefix: bool = True
 
     def __init__(self, config: PlatformConfig):
+        from hermes_constants import get_routing_process_hermes_home
+
         super().__init__(config, Platform.WEBHOOK)
         extra = config.extra
         # Empty string / null host normalises to None ("bind all families").
@@ -219,6 +221,9 @@ class WebhookAdapter(BasePlatformAdapter):
         self._port: int = int(extra.get("port", DEFAULT_PORT))
         self._global_secret: str = extra.get("secret", "")
         self._static_routes: dict[str, dict] = extra.get("routes", {})
+        # Durable admission reloads routes under the target profile, and an embedding host may
+        # mirror a served profile into HERMES_HOME; the store belongs to the launch listener.
+        self._subscriptions_path = get_routing_process_hermes_home() / _DYNAMIC_ROUTES_FILENAME
         self._dynamic_routes: dict[str, dict] = {}
         self._dynamic_routes_stat: Optional[tuple] = None
         self._routes: dict[str, dict] = dict(self._static_routes)
@@ -452,9 +457,8 @@ class WebhookAdapter(BasePlatformAdapter):
         atomic rename, which also gives the file a new inode, so a restored mtime cannot hide a change;
         ``file_cache_version`` also catches a same-tick same-size edit made in place (a hand edit).
         """
-        from hermes_constants import get_hermes_home
         from utils import file_cache_version
-        subs_path = get_hermes_home() / _DYNAMIC_ROUTES_FILENAME
+        subs_path = self._subscriptions_path
         try:
             stat_key = file_cache_version(subs_path)
         except FileNotFoundError:
@@ -826,6 +830,7 @@ class WebhookAdapter(BasePlatformAdapter):
         source = self._admission_source(route_name, profile, delivery_id)
         event = MessageEvent(text=prompt, message_type=MessageType.TEXT, source=source, raw_message=payload,
                              message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC))
+        event.set_webhook_delivery_platforms(route_config.get("deliver", "log"))
         from gateway.platforms.webhook_ingress import admit_producer
         try:
             receipt = await admit_producer(self, event)

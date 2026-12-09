@@ -62,7 +62,9 @@ class TestBuildSSHCommand:
         env = SSHEnvironment(host="h", user="u")
         cmd = " ".join(env._build_ssh_command())
         for flag in ("ControlMaster=auto", "ControlPersist=300",
-                      "BatchMode=yes", "StrictHostKeyChecking=accept-new"):
+                      "BatchMode=yes", "StrictHostKeyChecking=accept-new",
+                      # A silent peer drops the master instead of hanging every command.
+                      "ServerAliveInterval=15", "ServerAliveCountMax=3"):
             assert flag in cmd
 
     def test_controlmaster_gated_off_on_windows(self, monkeypatch):
@@ -79,6 +81,7 @@ class TestBuildSSHCommand:
         # just without connection pooling.
         assert "BatchMode=yes" in cmd
         assert "StrictHostKeyChecking=accept-new" in cmd
+        assert "ServerAliveInterval=15" in cmd
         assert env._build_ssh_command()[-1] == "u@h"
 
 

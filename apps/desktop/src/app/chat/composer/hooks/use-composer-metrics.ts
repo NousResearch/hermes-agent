@@ -159,11 +159,13 @@ export function useComposerMetrics({
       return
     }
 
-    const scale = browserUiScale(dock)
-    const height = dock.getBoundingClientRect().height / scale
-    const width = composer.getBoundingClientRect().width / browserUiScale(composer)
+    const dockBox = dock.getBoundingClientRect()
+    const height = dockBox.height / browserUiScale(dock, dockBox)
+    const composerBox = composer.getBoundingClientRect()
+    const width = composerBox.width / browserUiScale(composer, composerBox)
     const surface = composerSurfaceRef.current
-    const surfaceHeight = surface ? surface.getBoundingClientRect().height / browserUiScale(surface) : undefined
+    const surfaceBox = surface?.getBoundingClientRect()
+    const surfaceHeight = surface && surfaceBox ? surfaceBox.height / browserUiScale(surface, surfaceBox) : undefined
 
     if (width > 0) {
       const nextFit = composerFit(composer, width)
@@ -232,7 +234,7 @@ export function useComposerMetrics({
 
   useEffect(() => window.hermesDesktop?.zoom?.onChanged?.(syncComposerMetrics), [syncComposerMetrics])
 
-  // eslint-disable-next-line no-restricted-syntax -- resets a publish-dedupe cache in cleanup, not a mirrored atom
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- resets a publish-dedupe cache in cleanup, not a mirrored atom
   useEffect(() => {
     // Resolve the owning surface while the composer is still attached; the
     // unmount cleanup runs after React detached the node, where closest() can

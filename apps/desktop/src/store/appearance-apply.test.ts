@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { registerLayoutPresets } from '@/app/contrib/layout-presets'

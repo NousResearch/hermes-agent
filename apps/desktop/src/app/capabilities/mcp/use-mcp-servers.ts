@@ -1,20 +1,17 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
-  getMcpCatalog,
   type HermesGateway,
-  type McpCatalogEntry,
-  type McpCatalogResponse,
   type McpTestResult,
   type ProfileScope,
   profileScopeKey,
+  saveMcpServerEnabled,
   saveMcpServers,
   saveMcpServerTools
 } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
+import { completeMcpOAuth } from '@/lib/mcp-oauth-host'
 import { probeCache, probeKey } from '@/lib/mcp-probe-cache'
 import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
@@ -29,10 +26,9 @@ import { hermesConfigCacheWriter, useHermesConfigRecord } from '../../hooks/use-
 import { useOnProfileSwitch } from '../../hooks/use-on-profile-switch'
 import { useProfileSwitchLatch } from '../../hooks/use-profile-switch-latch'
 import { pluginServersQueryKey } from '../connectors/data/keys'
-import { seedOptions } from '../connectors/data/persist'
 
 import { parseServersDoc, withEnabled } from './mcp-doc'
-import { MCP_CATALOG_KEY, type ServerStatus, statusOf } from './mcp-status'
+import { type ServerStatus, statusOf } from './mcp-status'
 import { type McpDraft, useMcpDraft } from './use-mcp-draft'
 import { type McpProbes, useMcpProbes } from './use-mcp-probes'
 
@@ -42,16 +38,11 @@ export interface McpServersController extends McpDraft, PublishedProbes {
   addServerEntry: (name: string, entry: McpServerEntry) => Promise<boolean>
   authing: null | string
   authenticate: (name: string) => Promise<void>
-  availableCatalog: McpCatalogEntry[]
-  catalog: McpCatalogEntry[]
-  catalogLoading: boolean
   config: HermesConfigRecord | null
   configError: unknown
   configFailed: boolean
   configLoading: boolean
-  descriptionFor: (name: string, entry: McpServerEntry) => null | string
   names: string[]
-  onCatalogInstalled: () => Promise<void>
   profilePending: boolean
   refetchConfig: () => void
   removeServer: (name: string) => Promise<boolean>
@@ -109,33 +100,6 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
 
   const draft = useMcpDraft({ config, names, profilePending, servers, writable: !profilePending })
 
-  const catalogQuery = useQuery({
-    ...seedOptions<McpCatalogResponse>(scopeProfileKey, 'bundled'),
-    queryKey: [...MCP_CATALOG_KEY, scopeProfileKey],
-    queryFn: () => getMcpCatalog(profile ?? undefined),
-    staleTime: 5 * 60_000
-  })
-
-  const catalog = useMemo(() => catalogQuery.data?.entries ?? [], [catalogQuery.data])
-
-  const availableCatalog = useMemo(
-    () => catalog.filter((entry: McpCatalogEntry) => !entry.installed && !(entry.name in servers)),
-    [catalog, servers]
-  )
-
-  const descriptionFor = (serverName: string, server: McpServerEntry): null | string => {
-    const lower = serverName.toLowerCase()
-
-    const match = catalog.find(
-      entry =>
-        entry.name.toLowerCase() === lower ||
-        (entry.url && entry.url === server.url) ||
-        (entry.command && entry.command === server.command)
-    )
-
-    return match?.description ?? null
-  }
-
   const profileEpoch = useRef(0)
 
   useEffect(
@@ -173,7 +137,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     fleet.setProbe(serverName, 'probing')
 
     try {
-      const flow = await completeMcpDesktopOAuth({
+      const flow = await completeMcpOAuth({
         serverName,
         profile,
         cancelled: () => profileEpoch.current !== epoch
@@ -261,16 +225,6 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
   }
 
-  const onCatalogInstalled = async () => {
-    void catalogQuery.refetch()
-    const { data } = await refetchConfigQuery()
-    const nextServers = getServers(data ?? null)
-
-    mirror(nextServers, doc => ({ ...nextServers, ...doc }))
-
-    void silentReload()
-  }
-
   const writeEntry = async (
     serverName: string,
     transform: (entry: McpServerEntry) => McpServerEntry
@@ -328,8 +282,27 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const setServerEnabled = async (serverName: string, enabled: boolean) => {
-    if ((await writeEntry(serverName, entry => withEnabled(entry, enabled))) && enabled) {
-      void fleet.runProbe(serverName)
+    if (serverName in servers) {
+      if ((await writeEntry(serverName, entry => withEnabled(entry, enabled))) && enabled) {
+        void fleet.runProbe(serverName)
+      }
+
+      return
+    }
+
+    if (profilePending) {
+      return
+    }
+
+    try {
+      await saveMcpServerEnabled(serverName, enabled, profile ?? undefined)
+      void queryClient.invalidateQueries({ queryKey: pluginServersQueryKey(profile ?? null) })
+      void silentReload()
+      if (enabled) {
+        void fleet.runProbe(serverName)
+      }
+    } catch (err) {
+      notifyError(err, m.saveFailed)
     }
   }
 
@@ -390,7 +363,6 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
       })
 
       draft.setCursor(0)
-      void catalogQuery.refetch()
 
       return true
     } catch (err) {
@@ -441,17 +413,12 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     addServerEntry,
     authenticate,
     authing,
-    availableCatalog,
-    catalog,
-    catalogLoading: catalogQuery.isLoading,
     config: config ?? null,
     configError,
     configFailed,
     configLoading,
     costFor: fleet.costFor,
-    descriptionFor,
     names,
-    onCatalogInstalled,
     probes: fleet.probes,
     profilePending,
     refetchConfig: () => void refetchConfigQuery(),

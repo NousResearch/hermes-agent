@@ -1099,7 +1099,7 @@ def build_cache_parity_fork(
     # (_routed_reasoning_config).
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
-    review_agent = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg))
+    review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg))
     # A same-route fork shares the parent's warmed prefix; a routed fork's own prefix is never warmed.
     review_agent._skip_prompt_cache_warming = True
     if _routed and getattr(review_agent, "_cache_ttl", None) == "1h":
@@ -1141,6 +1141,10 @@ def build_cache_parity_fork(
     # routed fork build its own.
     if not _routed:
         review_agent._cached_system_prompt = agent._cached_system_prompt
+        review_agent._cached_system_prompt_static = getattr(agent, "_cached_system_prompt_static", None)
+        # A parent whose static rebuild already failed sends this prompt unsplit; keep the memo so
+        # the fork does not rebuild the tier and place a breakpoint the parent never sent.
+        review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
         # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
         # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and

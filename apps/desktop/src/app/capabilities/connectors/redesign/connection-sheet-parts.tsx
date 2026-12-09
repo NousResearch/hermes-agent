@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { SheetTitle } from '@/components/ui/sheet'
+import { SheetCloseButton, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import type { McpToolAnnotations, ProfileScope } from '@/hermes'
@@ -27,14 +27,13 @@ import { readableError } from '@/store/notifications'
 import { StatusLabel } from '../../../redesign/status-label'
 import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { type AccountOperation, syncAccountOperation } from '../data/account-operations'
+import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
 import { accountName, type ConnectorPolicyView, connectorToolRows, memberRevision } from '../data/join'
 import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
 import type { ConnectorToolsView } from '../data/queries'
 import { localServerName, localWord } from '../derive'
 import { facetSummary, toolDisplayName, toolRows } from '../derive-tools'
-import type { InstallField } from '../local-server-control'
 import type {
   AccountRow,
   ConnectorCardModel,
@@ -231,19 +230,15 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
   return (
     <header className="conn-sheet-header shrink-0 px-6 pt-4 pb-5">
       <div className="flex items-center justify-between">
-        <Button
+        <SheetCloseButton
           aria-label={copy.sheet.close}
           className="conn-sheet-close size-[1.875rem]"
           onClick={onClose}
-          size="icon-xs"
-          variant="ghost"
-        >
-          <Codicon name="close" size="1rem" />
-        </Button>
+        />
         {menu}
       </div>
 
-      <div className="mt-2 flex items-center gap-4">
+      <div className="mt-2 flex items-center gap-4" data-sheet-reveal="line">
         <span className="conn-sheet-logo">
           <ConnectorLogo
             className="conn-logo-mark"
@@ -257,7 +252,10 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
         <div className="conn-sheet-heading">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <SheetTitle asChild>
-              <h2 className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none font-light tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
+              <h2
+                className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)"
+                title={card.name}
+              >
                 {card.name}
               </h2>
             </SheetTitle>
@@ -334,29 +332,37 @@ export function HeaderMenu({
   )
 }
 
+// A hosted switch is a policy on the signed-in account; a local switch writes only this profile's
+// `mcp_servers.<name>.enabled`, so its copy must not claim every agent or a sign-in.
+type AvailabilityScope = 'account' | 'agent'
+
+const AVAILABILITY_COPY = {
+  account: { subtitle: 'availableSubtitle', title: 'availableToAgents' },
+  agent: { subtitle: 'availableLocalSubtitle', title: 'availableLocalTitle' }
+} as const satisfies Record<AvailabilityScope, { subtitle: string; title: string }>
+
 export function AvailabilityCard({
   checked,
   disabled,
-  onChange
+  onChange,
+  scope
 }: {
   checked: boolean
   disabled: boolean
   onChange: (next: boolean) => void
+  scope: AvailabilityScope
 }) {
   const copy = useConnectionsCopy()
+  const keys = AVAILABILITY_COPY[scope]
+  const title = copy.sheet[keys.title]
 
   return (
     <section className={cn(CARD, 'conn-card-availability flex items-center gap-4')}>
       <div className="min-w-0 flex-1">
-        <h3 className={CARD_TITLE}>{copy.sheet.availableToAgents}</h3>
-        <p className={CARD_BODY}>{copy.sheet.availableSubtitle}</p>
+        <h3 className={CARD_TITLE}>{title}</h3>
+        <p className={CARD_BODY}>{copy.sheet[keys.subtitle]}</p>
       </div>
-      <Switch
-        aria-label={copy.sheet.availableToAgents}
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={onChange}
-      />
+      <Switch aria-label={title} checked={checked} disabled={disabled} onCheckedChange={onChange} />
     </section>
   )
 }
@@ -482,17 +488,18 @@ export function AvailabilitySection({
         checked={hostedWay.state !== 'off'}
         disabled={hostedWay.offBy === 'org' || !agentControls || togglePending || !onToggleForMe}
         onChange={next => onToggleForMe?.(next)}
+        scope="account"
       />
     )
   }
 
-  // A plugin owns its server's enabled flag, so the sheet must never offer to pause it.
-  if (local?.installed === true && plugin === undefined) {
+  if (local !== null) {
     return (
       <AvailabilityCard
         checked={local.serverEnabled === true}
         disabled={!agentControls || togglePending}
         onChange={onServerEnabledChange}
+        scope="agent"
       />
     )
   }
@@ -854,9 +861,12 @@ export function WaitingCard({
       <div>
         <h3 className={CARD_TITLE}>{copy.sheet.finishSignIn}</h3>
         <p className={CARD_BODY}>{copy.sheet.finishSignInBody(appName)}</p>
-        <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
-          {copy.sheet.reopenSignIn}
-        </Button>
+        {/* A tracked sign-in reopens only its own link; with none yet there is nothing to reopen. */}
+        {operation === null || link !== null ? (
+          <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
+            {copy.sheet.reopenSignIn}
+          </Button>
+        ) : null}
       </div>
       <div className="conn-sheet-actions">
         <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled>
@@ -872,89 +882,70 @@ export function WaitingCard({
   )
 }
 
-function InstallForm({
-  fields,
-  installing,
-  onInstall
+/** The vendor's own reason a sign-in could not start or ran out, from the first failed or expired app that gave one. */
+export function signInFailure(operation: AccountOperation): null | string {
+  return (
+    operation.targets
+      .find(target => (target.state === 'failed' || target.state === 'expired') && target.detail.trim())
+      ?.detail.trim() ?? null
+  )
+}
+
+/** A sign-in that could not start (or whose link expired): no browser is waiting, so the card says why. */
+export function SignInFailedCard({
+  appName,
+  busy,
+  onCancel,
+  onRetry,
+  operation
 }: {
-  fields: readonly InstallField[]
-  installing: boolean
-  onInstall: (env: Record<string, string>) => void
+  appName: string
+  busy: boolean
+  onCancel: () => void
+  onRetry?: () => void
+  operation: AccountOperation
 }) {
   const copy = useConnectionsCopy()
   const { t } = useI18n()
-  const [draft, setDraft] = useState<Record<string, string>>({})
-  const missing = fields.some(field => field.required && !(draft[field.name] ?? '').trim())
 
   return (
-    <div className="grid gap-2">
-      {fields.length > 0 ? (
-        <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-          {t.settings.mcp.catalogEnvRequired}
-        </p>
-      ) : null}
-      {fields.map(field => (
-        <label className="grid gap-1" key={field.name}>
-          <span className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-secondary)">
-            {field.prompt || field.name}
-            {field.required ? ' *' : ''}
-          </span>
-          <Input
-            className="h-8 text-xs"
-            onChange={event => setDraft({ ...draft, [field.name]: event.currentTarget.value })}
-            type="password"
-            value={draft[field.name] ?? ''}
-          />
-        </label>
-      ))}
-      <Button
-        className={PRIMARY_BUTTON}
-        disabled={installing || missing}
-        loading={installing}
-        onClick={() => onInstall(draft)}
-      >
-        {copy.card.add}
-      </Button>
-    </div>
+    <section className={cn(CARD, 'conn-card-failed grid gap-3')} role="alert">
+      <div>
+        <h3 className={CARD_TITLE}>{copy.errors.connectTitle(appName)}</h3>
+        <p className={CARD_BODY}>{signInFailure(operation) ?? t.connectorsPage.dialog.connectEnded}</p>
+      </div>
+      <div className="conn-sheet-actions">
+        {onRetry ? (
+          <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled={busy} loading={busy} onClick={onRetry}>
+            {copy.errors.tryAgain}
+          </Button>
+        ) : null}
+        <Button onClick={onCancel} size="inline" variant="text">
+          {copy.sheet.cancelConnection}
+        </Button>
+      </div>
+    </section>
   )
 }
 
 export function LocalServerCard({
   card,
-  installing,
-  installFields = [],
   local,
   onAuthenticate,
-  onInstall,
   onOpenPlugins
 }: {
   card: ConnectorCardModel
-  installing: boolean
-  installFields?: readonly InstallField[]
   local: ConnectorWayLocal
   onAuthenticate: () => void
-  onInstall: (env: Record<string, string>) => void
   onOpenPlugins?: (plugin: string) => void
 }) {
   const copy = useConnectionsCopy()
   const { t } = useI18n()
-
-  if (local.installed !== true) {
-    const oauth = local.authType === 'oauth'
-
-    return (
-      <section className={cn(CARD, 'conn-card-local grid gap-3')}>
-        <h3 className={CARD_TITLE}>{oauth ? copy.sheet.signInWith(card.name) : `${copy.card.add} ${card.name}`}</h3>
-        <InstallForm fields={installFields} installing={installing} onInstall={onInstall} />
-      </section>
-    )
-  }
-
   const plugin = card.plugin
 
   return (
-    <section className={cn(CARD, 'conn-card-local grid gap-3')}>
-      <div>
+    <section className={cn(CARD, 'conn-card-local grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3')}>
+      <div className="min-w-0">
         <h3 className={CARD_TITLE}>
           {plugin ? t.connectorsPage.dialog.providedByPlugin(plugin) : t.connectorsPage.residencyLocal}
         </h3>
@@ -987,21 +978,22 @@ export interface AccountSectionProps {
   busy: boolean
   card: ConnectorCardModel
   hostedConnected: boolean
-  installFields?: readonly InstallField[]
-  installing: boolean
   local: ConnectorWayLocal | null
   localInstalled: boolean
   onAdd: (alias?: string) => Promise<WriteOutcome | void>
   onAuthenticate: () => void
   onGiveUp: (opId: string) => void
-  onInstall: (env: Record<string, string>) => void
   onOpenPlugins?: (plugin: string) => void
   onRemove: (account: AccountRow) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
+  /** Sends a failed sign-in's own request again; absent hides Try again. */
+  onRetry?: (operation: AccountOperation) => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   operation: AccountOperation | null
   renameAccountId: null | string
+  /** A sign-in request for this app is in flight, so Try again must not send a second one. */
+  retrying?: boolean
   waiting: boolean
 }
 
@@ -1011,21 +1003,20 @@ export function AccountSection({
   busy,
   card,
   hostedConnected,
-  installFields,
-  installing,
   local,
   localInstalled,
   onAdd,
   onAuthenticate,
   onGiveUp,
-  onInstall,
   onOpenPlugins,
   onRemove,
   onRename,
   onRenamed,
+  onRetry,
   onStopWaiting,
   operation,
   renameAccountId,
+  retrying = false,
   waiting
 }: AccountSectionProps) {
   const copy = useConnectionsCopy()
@@ -1035,32 +1026,70 @@ export function AccountSection({
     local && (localInstalled || card.ways.hosted === null) ? (
       <LocalServerCard
         card={card}
-        installFields={installFields}
-        installing={installing}
         local={local}
         onAuthenticate={onAuthenticate}
-        onInstall={onInstall}
         onOpenPlugins={onOpenPlugins}
       />
     ) : null
 
+  const failedCard = retryable(operation) ? (
+    <SignInFailedCard
+      appName={appName}
+      busy={busy || retrying}
+      onCancel={() => onGiveUp(operation.opId)}
+      onRetry={onRetry ? () => onRetry(operation) : undefined}
+      operation={operation}
+    />
+  ) : null
+
   if (hostedConnected) {
+    // A started sign-in lists its pending account at once, so a failed or expired first sign-in still marks the
+    // app connected. When that provisional row is all the app has, the failure replaces the account list; a failed
+    // reconnect repairs an account the user already has, so the failure sits above the list and its controls.
+    const hasActiveAccount =
+      accounts.length > 0
+        ? accounts.some(account => account.status === 'active')
+        : card.ways.hosted?.state === 'connected' || card.ways.hosted?.state === 'off'
+
+    const firstSignIn = !hasActiveAccount && accounts.length <= 1 && operation?.request.reconnect !== true
+
+    if (failedCard && firstSignIn) {
+      return (
+        <>
+          {localCard}
+          {failedCard}
+        </>
+      )
+    }
+
     return (
-      <HostedAccountsCard
-        accounts={accounts}
-        appName={appName}
-        busy={busy}
-        onAdd={onAdd}
-        onRemove={onRemove}
-        onRename={onRename}
-        onRenamed={onRenamed}
-        renameAccountId={renameAccountId}
-      />
+      <>
+        {failedCard}
+        <HostedAccountsCard
+          accounts={accounts}
+          appName={appName}
+          busy={busy}
+          onAdd={onAdd}
+          onRemove={onRemove}
+          onRename={onRename}
+          onRenamed={onRenamed}
+          renameAccountId={renameAccountId}
+        />
+      </>
     )
   }
 
   if (card.ways.hosted === null) {
     return localCard
+  }
+
+  if (failedCard) {
+    return (
+      <>
+        {localCard}
+        {failedCard}
+      </>
+    )
   }
 
   return (
@@ -1283,7 +1312,7 @@ export function DisconnectModal({
         className="conn-disconnect-modal relative flex h-full w-[25rem] max-w-full flex-col bg-(--portal-surface-elevated) p-6 shadow-2xl"
         role="alertdialog"
       >
-        <h2 className="[font-family:var(--portal-font-display)] text-[length:var(--portal-type-display-lg-size)] leading-tight font-light tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
+        <h2 className="[font-family:var(--portal-font-display)] text-[length:var(--portal-type-display-lg-size)] leading-tight [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
           {copy.disconnect.title(appName)}
         </h2>
         <p className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">

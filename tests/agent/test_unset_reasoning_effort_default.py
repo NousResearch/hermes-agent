@@ -31,6 +31,7 @@ class _Agent:
         self._fast_until = 0.0
         self._ephemeral_reasoning_off = False
         self._reasoning_effort_rejected = False
+        self._reasoning_effort_levels = ()
         self._reasoning_disable_rejected = False
         self._ollama_num_ctx: int | None = None
 

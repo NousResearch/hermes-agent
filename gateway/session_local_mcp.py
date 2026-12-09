@@ -167,15 +167,13 @@ def _viewed(authority, scope):
 
 
 def _connected(scope, names):
-    from tools.mcp.client import _servers
-    from tools.mcp.scope import _server_key
-    # Inside the scope the ledger keys are ``(scope, name)``, never bare names.
-    return [i for i, name in names.items()
-            if _server_key(name, scope) in _servers and _servers[_server_key(name, scope)].session]
+    from tools.mcp.runtime import live_mcp_server_names_in_scope
+    live = set(live_mcp_server_names_in_scope(names.values(), scope))
+    return [i for i, name in names.items() if name in live]
 
 
 def _disconnect(held, scope):
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers(scope=scope)
     held.fingerprint = None
 
@@ -186,7 +184,7 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
     selection being frozen) may leave a server out; an execution needs every server its manifest
     was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
     from tools.registry import registry, session_tool_scope
-    from tools.mcp.discovery import register_mcp_servers
+    from tools.mcp.manager import register_mcp_servers
     held = _held(authority, scope)
     # The cwd too: stdio servers run in it, so a committed workspace move respawns them there.
     wanted = fingerprint([servers, cwd])
@@ -350,15 +348,13 @@ def _live_tools_changed(scope, names):
     """Whether a held server's live ``tools/list`` differs from the tools its connection was
     discovered with. Editor servers ignore ``tools/list_changed`` (the manifest is frozen), so
     the admission start asks; an unanswered list (bounded) counts as unchanged."""
-    from tools.mcp import loop as mcp_tool_loop
-    from tools.mcp.client import _paginate_full_list, _servers
-    from tools.mcp.scope import _server_key
+    from tools.mcp import runtime as mcp_tool_loop
+    from tools.mcp.connection import _paginate_full_list
 
     def dump(tools):
         return _json([tool.model_dump(mode='json') for tool in tools])
 
-    held = [server for server in (_servers.get(_server_key(name, scope)) for name in names.values())
-            if server is not None]
+    held = mcp_tool_loop.live_mcp_servers_in_scope(names.values(), scope)
 
     async def relist(server):
         async with server._rpc_lock:

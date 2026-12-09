@@ -162,8 +162,10 @@ def test_launch_profile_work_on_a_standalone_host_binds_its_scope_once_a_second_
 @pytest.mark.platforms("linux")
 @pytest.mark.asyncio
 async def test_the_single_profile_switch_hashes_the_launch_profile_off_the_loop(standalone_host, monkeypatch):
-    """The switch hashes the launch profile before it arms multiplexing, off the loop (#153063)."""
+    """The switch hashes the launch profile before it arms multiplexing, off the loop (#153063), and
+    counts the profiles (a ``config.yaml`` stat each) off the loop too (#165417)."""
     from gateway import run_profile_reconcile as reconcile_mod
+    from hermes_cli import profiles
 
     runner, home, _restarts = standalone_host
     loop_thread = threading.get_ident()
@@ -175,9 +177,12 @@ async def test_the_single_profile_switch_hashes_the_launch_profile_off_the_loop(
         return real(profile_home)
 
     monkeypatch.setattr(reconcile_mod, 'profile_serve_signature', spy)
+    real_standalone = profiles.profile_is_standalone
+    monkeypatch.setattr(profiles, 'profile_is_standalone',
+                        lambda h: seen.append((threading.get_ident(), h)) or real_standalone(h))
     _mkprofile(home, 'daily-news-bot')
     result = await runner.reconcile_served_profiles(reason='control-socket')
 
     assert result.get('multiplex', True) and result['added'] == ['daily-news-bot'], result
     assert any(Path(h).resolve() == home.resolve() for _t, h in seen), 'the launch profile was not hashed'
-    assert all(t != loop_thread for t, _h in seen), 'a signature was hashed on the event loop thread'
+    assert all(t != loop_thread for t, _h in seen), 'a profile was hashed or stat()ed on the event loop thread'

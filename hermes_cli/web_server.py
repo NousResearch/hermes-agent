@@ -444,6 +444,9 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
         or _has_valid_session_token(request)
         or _has_valid_query_token(request, path)
     ):
+        # Reject ambiguous selectors before scope resolution and hosted query stripping.
+        if len(request.query_params.getlist("profile")) > 1:
+            return JSONResponse(status_code=400, content={"detail": "Ambiguous profile selector"})
         with plugin_request_scope(request.scope):  # a secondary profile's plugins run in its host
             if await _plugin_api_request_refused(plugin_name):
                 return JSONResponse(status_code=404, content={"detail": "Plugin not found"})

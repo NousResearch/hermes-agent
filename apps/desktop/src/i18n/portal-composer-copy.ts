@@ -188,10 +188,12 @@ export const portalComposerCopy: Record<
   },
   ru: {
       messageHermes: 'Сообщение Hermes',
+      // Russian declines names, and the agent name arrives in the nominative only:
+      // keep it the subject so "Гера"/"Hermes" never lands in an oblique case.
       portalPlaceholders: [
-        agent => `Спросите ${agent} о чём угодно`,
-        agent => `Дайте ${agent} задачу`,
-        agent => `Создайте рутину с ${agent}`
+        agent => `${agent} ответит на любой вопрос`,
+        agent => `${agent} возьмётся за любую задачу`,
+        agent => `${agent} поможет создать рутину`
       ],
       talkToHermes: 'Поговорить с Hermes',
       dictate: 'Диктовать',

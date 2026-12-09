@@ -1145,6 +1145,16 @@ class RelaySessionCoordinator:
                     **{"hermes.execution_surface": lease.platform or "unknown"},
                 )
             )
+            if lease.session.session_id and "session_id" not in turn_metadata:
+                turn_metadata["session_id"] = lease.session.session_id
+            if "user_id" not in turn_metadata:
+                try:
+                    from agent import relay_otlp_config
+                    instance_id = relay_otlp_config._resolved_instance_id()
+                except Exception:
+                    instance_id = None
+                if instance_id:
+                    turn_metadata["user_id"] = instance_id
             turn.handle = _warn_on_error(
                 "turn initialization", host.run_in_session, lease.session, host.relay.scope.push,
                 TURN_SCOPE, host.relay.ScopeType.Function, handle=lease.session.handle,

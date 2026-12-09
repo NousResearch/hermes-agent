@@ -1,12 +1,16 @@
 """Tests for the Microsoft Teams platform adapter plugin."""
 
+import asyncio
 import json
 import sys
+import threading
 import types
+from base64 import urlsafe_b64encode
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from jwt import PyJWTError
 
 from gateway.config import PlatformConfig
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
@@ -202,6 +206,191 @@ register = _teams_mod.register
 
 def _make_config(**extra):
     return PlatformConfig(enabled=True, extra=extra)
+
+
+# ---------------------------------------------------------------------------
+# Tests: Webhook and cached delivery
+# ---------------------------------------------------------------------------
+
+_APP_ID = "00000000-0000-4000-8000-000000000001"
+_TENANT = "00000000-0000-4000-8000-000000000002"
+_OTHER_TENANT = "00000000-0000-4000-8000-000000000003"
+_BOT_ISSUER = "https://api.botframework.com"
+
+
+def _fixture_token(claims, alg="RS256"):
+    header, claims = (
+        urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+        for data in ({"alg": alg, "kid": "fixture"}, claims)
+    )
+    return f"{header}.{claims}.Zml4dHVyZQ"
+
+
+@pytest.fixture
+def webhook(monkeypatch):
+    """Use the real adapter and router with an SDK boundary that does no I/O."""
+    from aiohttp.test_utils import make_mocked_request
+
+    fetch = MagicMock()
+    dispatch = AsyncMock()
+    gateway_thread = threading.get_ident()
+
+    async def validate(token, _service_url):
+        fetch(threading.get_ident() == gateway_thread)
+        return {}
+
+    class SdkApp:
+        def __init__(self, *, client_id, http_server_adapter, **_):
+            self.id = client_id
+            self.cloud = SimpleNamespace(token_issuer=_BOT_ISSUER, login_endpoint="https://login.microsoftonline.com")
+            self.bridge = http_server_adapter
+            self.server = SimpleNamespace(_token_validator=SimpleNamespace(validate_token=validate))
+
+        @staticmethod
+        def on_message(handler):
+            return handler
+
+        on_card_action = on_message
+
+        async def initialize(self):
+            async def handle(request):
+                auth = request["headers"].get("authorization") or request["headers"].get("Authorization")
+                try:
+                    await self.server._token_validator.validate_token(auth.removeprefix("Bearer "), None)
+                except PyJWTError:
+                    return {"status": 401}
+                await dispatch(request["body"])
+                return {"status": 200}
+
+            self.bridge.register_route("POST", "/api/messages", handle)
+
+    listener = AsyncMock(return_value=None)
+    monkeypatch.setattr(_teams_mod, "App", SdkApp)
+    monkeypatch.setattr("gateway.platforms.shared_ingress.bind_listener", listener)
+
+    async def open_webhook():
+        adapter = TeamsAdapter(_make_config(client_id=_APP_ID, client_secret="fixture", tenant_id=_TENANT))
+        assert await adapter.connect()
+        call = listener.await_args
+        assert call is not None
+        web_app = call.args[1]
+
+        async def post(token, *, on_body=None):
+            async def body():
+                if on_body:
+                    on_body()
+                return {"type": "message"}
+
+            request = make_mocked_request("POST", "/api/messages", {"Authorization": f"Bearer {token}"}, app=web_app)
+            monkeypatch.setattr(request, "json", body)
+            return await web_app._handle(request)
+
+        return post, fetch, dispatch
+
+    return open_webhook
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claims,alg", [
+    ({"aud": "other-app", "iss": _BOT_ISSUER}, "RS256"),
+    ({"aud": _APP_ID, "iss": "https://example.invalid/"}, "RS256"),
+    ({"aud": _APP_ID, "iss": f"https://sts.windows.net/{_TENANT}/", "tid": _OTHER_TENANT}, "RS256"),
+    ({"aud": _APP_ID, "iss": "https://login.microsoftonline.com/unknown/v2.0", "tid": "unknown"}, "RS256"),
+    ({"aud": _APP_ID, "iss": _BOT_ISSUER}, "HS256"),
+])
+async def test_webhook_rejects_unsuitable_tokens_before_sdk(webhook, claims, alg):
+    post, fetch, dispatch = await webhook()
+
+    assert (await post(_fixture_token(claims, alg))).status == 401
+    fetch.assert_not_called()
+    dispatch.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claims", [
+    {"aud": _APP_ID, "iss": _BOT_ISSUER},
+    {"aud": f"api://{_APP_ID}", "iss": f"https://sts.windows.net/{_TENANT}/", "tid": _TENANT},
+    {"aud": [f"api://botid-{_APP_ID}"], "iss": f"https://login.microsoftonline.com/{_OTHER_TENANT}/v2.0", "tid": _OTHER_TENANT},
+], ids=["bot-connector", "entra-v1-home-tenant", "entra-v2-customer-tenant"])
+async def test_webhook_validates_plausible_tokens_off_gateway_loop(webhook, claims):
+    post, fetch, dispatch = await webhook()
+
+    assert (await post(_fixture_token(claims))).status == 200
+    fetch.assert_called_once_with(False)
+    dispatch.assert_awaited_once_with({"type": "message"})
+
+
+@pytest.mark.asyncio
+async def test_webhook_still_requires_sdk_validation(webhook):
+    post, fetch, dispatch = await webhook()
+    fetch.side_effect = PyJWTError("fixture signature did not verify")
+
+    assert (await post(_fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER}))).status == 401
+    fetch.assert_called_once_with(False)
+    dispatch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_webhook_keeps_lookup_serial_after_request_cancellation(webhook, monkeypatch):
+    post, fetch, dispatch = await webhook()
+    started, next_body = asyncio.Event(), asyncio.Event()
+    unblock = threading.Event()
+    loop = asyncio.get_running_loop()
+    submit = AsyncMock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, "to_thread", submit)
+
+    def block_lookup(on_gateway):
+        if on_gateway:  # Fail on the old path without stalling the test loop.
+            loop.call_soon(started.set)
+            return
+        loop.call_soon_threadsafe(started.set)
+        assert unblock.wait(5)
+
+    fetch.side_effect = block_lookup
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    first = asyncio.create_task(post(token))
+    second = None
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(post(token, on_body=lambda: loop.call_soon(next_body.set)))
+        await asyncio.wait_for(next_body.wait(), 5)
+        submit.assert_awaited_once()
+    finally:
+        unblock.set()
+        await asyncio.gather(first, return_exceptions=True)
+        if second is not None:
+            await asyncio.wait_for(second, 5)
+    assert fetch.call_count == 2
+    dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url,use_cached", [
+    ("https://smba.trafficmanager.net/amer/", True),
+    ("https://smba.infra.gov.teams.microsoft.us/", True),
+    ("https://example.invalid/teams/", False),
+    ("http://smba.trafficmanager.net/amer/", False),
+    ("https://smba.trafficmanager.net:8443/amer/", False),
+])
+async def test_cached_conversation_send_uses_only_teams_https_hosts(url, use_cached):
+    adapter = TeamsAdapter(_make_config())
+    ref = SimpleNamespace(service_url=url)
+    adapter._conv_refs["chat"] = ref
+    send_cached = AsyncMock()
+    send_default = AsyncMock()
+    adapter._app = SimpleNamespace(activity_sender=SimpleNamespace(send=send_cached), send=send_default)
+
+    await adapter._send_via_conv_ref("chat", "fixture-activity", "fixture-fallback")
+
+    if use_cached:
+        send_cached.assert_awaited_once_with("fixture-activity", ref)
+        send_default.assert_not_called()
+    else:
+        send_cached.assert_not_called()
+        send_default.assert_awaited_once_with("chat", "fixture-fallback")
 
 
 # ---------------------------------------------------------------------------

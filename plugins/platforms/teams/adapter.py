@@ -23,7 +23,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Callable, Coroutine, Dict, Iterator, Optional
 from urllib.parse import urlparse
 
 try:
@@ -129,6 +129,58 @@ def _validate_teams_service_url(raw: str) -> Optional[str]:
     if not raw or not _is_allowed_https_host(raw):
         return None
     return raw if raw.endswith("/") else raw + "/"
+
+
+_ENTRA_TENANT_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def _offload_webhook_validation(app: Any) -> None:
+    # The Teams extra supplies PyJWT. SDK 2.1.1 does synchronous key lookup inside
+    # its async validator; move only validation, not activity dispatch, off-loop.
+    import jwt
+
+    validator = app.server._token_validator
+    if validator is None:  # The SDK permits an explicit local-development opt-out.
+        return
+    validate: Callable[[str, Optional[str]], Coroutine[Any, Any, dict]] = validator.validate_token
+    allowed_audiences = (app.id, f"api://{app.id}", f"api://botid-{app.id}")
+    bot_issuer, entra_login = app.cloud.token_issuer, app.cloud.login_endpoint
+    lock = asyncio.Lock()
+
+    def validate_in_worker(raw_token: str, service_url: Optional[str]) -> dict:
+        return asyncio.run(validate(raw_token, service_url))
+
+    def finished(task: asyncio.Task) -> None:
+        lock.release()
+        if not task.cancelled():
+            task.exception()  # Retrieve an error even if the request has gone away.
+
+    async def precheck_and_validate(raw_token: str, service_url: Optional[str] = None) -> dict:
+        # These unsigned claims only reject implausible input. The SDK still verifies
+        # the signature and claims before any activity is dispatched.
+        if jwt.get_unverified_header(raw_token).get("alg") != "RS256":
+            raise jwt.InvalidTokenError("Unexpected Teams token algorithm")
+        claims = jwt.decode(raw_token, algorithms=["RS256"], options={"verify_signature": False})
+        aud = claims.get("aud")
+        audiences = aud if isinstance(aud, list) else [aud]
+        if not any(value in allowed_audiences for value in audiences):
+            raise jwt.InvalidTokenError("Unexpected Teams token audience")
+        issuer, tenant = claims.get("iss"), claims.get("tid")
+        # Agent 365 can deliver from a customer tenant, not just the bot's home tenant.
+        if issuer != bot_issuer and not (
+            isinstance(tenant, str) and _ENTRA_TENANT_RE.fullmatch(tenant)
+            and issuer in (f"{entra_login}/{tenant}/v2.0", f"https://sts.windows.net/{tenant}/")
+        ):
+            raise jwt.InvalidTokenError("Unexpected Teams token issuer or tenant")
+
+        # The SDK mutates its key caches during validation. Keep one worker per adapter
+        # even if a caller disconnects during lookup.
+        await lock.acquire()
+        worker = asyncio.create_task(asyncio.to_thread(validate_in_worker, raw_token, service_url))
+        worker.add_done_callback(finished)
+        return await asyncio.shield(worker)
+
+    validator.validate_token = precheck_and_validate
 
 
 class _AiohttpBridgeAdapter:
@@ -443,6 +495,7 @@ class TeamsAdapter(BasePlatformAdapter):
 
             self._wire_plugin_handlers(self._app)
             await self._app.initialize()
+            _offload_webhook_validation(self._app)
             # Shared-listener mode (multiplex secondary): no bind; served at /p/<profile>/api/messages.
             from gateway.platforms.shared_ingress import bind_listener
             self._runner = await bind_listener(self, aiohttp_app, self._host, self._port, _WEBHOOK_PATH)
@@ -639,7 +692,7 @@ class TeamsAdapter(BasePlatformAdapter):
         if self._app is None:
             raise RuntimeError("Teams app not initialized")
         conv_ref = self._conv_refs.get(chat_id)
-        if conv_ref:
+        if conv_ref and _is_allowed_https_host(conv_ref.service_url, check_port=True):
             result = await self._app.activity_sender.send(activity, conv_ref)
         else:
             result = await self._app.send(chat_id, fallback)

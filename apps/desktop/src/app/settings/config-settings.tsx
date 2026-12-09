@@ -265,7 +265,9 @@ function isUnifiedGlobalModel(
   agentModel: boolean | undefined,
   subpage: string | undefined
 ): boolean {
-  return Boolean(redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined))
+  return Boolean(
+    redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined)
+  )
 }
 
 function filterConfigVisibleFields(
@@ -275,8 +277,7 @@ function filterConfigVisibleFields(
   agentModel: boolean | undefined,
   unifiedGlobalModel: boolean
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered =
-    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>

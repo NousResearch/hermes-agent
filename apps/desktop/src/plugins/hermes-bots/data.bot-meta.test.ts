@@ -351,9 +351,7 @@ describe('server metadata reconciliation', () => {
       } as RosterRow
     ])
 
-    await vi.waitFor(() =>
-      expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local')
-    )
+    await vi.waitFor(() => expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local'))
   })
 
   it('drops the legacy scalar when authoritative groups say the membership is gone', () => {

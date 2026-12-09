@@ -297,18 +297,22 @@ const ja: BotsWording = {
   },
   canonical: {
     roomDisbanded: 'グループチャットが削除されました',
-    disbandUnconfirmed: 'グループチャットの削除を確認できませんでした。エージェントのコンピューターがスリープ中かオフラインの可能性があります。復帰してからもう一度お試しください。',
-    disbandPeerUnreachable: '作業は停止しました。メンバーのコンピューターが応答していません。そのコンピューターに再接続してから、もう一度グループチャットを削除してください。',
+    disbandUnconfirmed:
+      'グループチャットの削除を確認できませんでした。エージェントのコンピューターがスリープ中かオフラインの可能性があります。復帰してからもう一度お試しください。',
+    disbandPeerUnreachable:
+      '作業は停止しました。メンバーのコンピューターが応答していません。そのコンピューターに再接続してから、もう一度グループチャットを削除してください。',
     disbandStopPending:
       'このグループチャットのすべてのエージェントから停止の確認が取れたわけではありません。全員の確認が取れたら、もう一度グループチャットを削除してください。保留中のターンには、グループチャットに再試行や破棄が表示されていれば、その操作を使えます。',
     disbandMemberHomeUnknown:
       'このグループチャットの処理はまだ続いている可能性がありますが、エージェントの一つがグループチャットを実行しているコンピューターの設定から外れています。そのエージェントを hosted_rooms.profiles に戻して停止を確認できるようにしてから、もう一度グループチャットを削除してください。',
-    disbandInProgress: 'グループチャットを削除できませんでした。少し待ってグループチャットを確認し、必要であればもう一度削除してください。',
+    disbandInProgress:
+      'グループチャットを削除できませんでした。少し待ってグループチャットを確認し、必要であればもう一度削除してください。',
     disbandRevokeUnsupported:
       '作業は停止しました。メンバーがこのグループチャットへのアクセス権を取り消せません。そのメンバーのコンピューターで Hermes を更新してから、もう一度グループチャットを削除してください。',
     disbandServiceRequired:
       'エージェントを停止してアクセスを解除するには、このグループチャットを実行するコンピューターで Hermes が動作している必要があります。そこで Hermes を起動するか再接続してから、もう一度グループチャットを削除してください。',
-    peerStartWithoutKept: '新しいグループチャットを作成しました。元のグループチャットも保持されています。{reason} 準備ができたら元のグループチャットを削除してください。',
+    peerStartWithoutKept:
+      '新しいグループチャットを作成しました。元のグループチャットも保持されています。{reason} 準備ができたら元のグループチャットを削除してください。',
     createDuplicateMember:
       'このマシンで運用されるグループチャットには、それぞれ固有のハンドルを持つ別々のエージェントが必要です。@all と @everyone は予約済みです。',
     createEnded:
@@ -415,7 +419,8 @@ const ja: BotsWording = {
     disbandDone: 'グループチャットを削除しました',
     disbanded: group => `グループチャット「${group}」を削除しました`,
     disbandDescPrefix: '「',
-    disbandDescSuffix: () => '」とその共有チャット履歴を削除します。エージェントとそれぞれの個別チャットは保持されます。',
+    disbandDescSuffix: () =>
+      '」とその共有チャット履歴を削除します。エージェントとそれぞれの個別チャットは保持されます。',
     activityBot: 'エージェント',
     activitySlotWait: '開始できませんでした — 実行中のエージェントが多すぎます',
     allHeldStatus: count => `すべてのエージェント（${count}体）が一時停止中`,
@@ -543,11 +548,15 @@ const zh: BotsWording = {
     roomDisbanded: '群聊已删除',
     disbandUnconfirmed: '无法确认群聊是否已删除。某个智能体的电脑可能处于休眠或离线状态。请在它恢复连接后重试。',
     disbandPeerUnreachable: '群聊中的工作已停止。某位成员所在的电脑没有响应。请重新连接该电脑，然后再次尝试删除群聊。',
-    disbandStopPending: '此群聊中的智能体尚未全部确认已停止。请在全部确认后再次尝试删除群聊。如果群聊中为等待处理的回合提供了重试或丢弃操作，可以使用这些操作。',
-    disbandMemberHomeUnknown: '群聊可能仍在运行，但其中一个智能体已不在运行群聊的电脑的配置中。请将该智能体重新加入 hosted_rooms.profiles，以便确认其已停止，然后再次尝试删除群聊。',
+    disbandStopPending:
+      '此群聊中的智能体尚未全部确认已停止。请在全部确认后再次尝试删除群聊。如果群聊中为等待处理的回合提供了重试或丢弃操作，可以使用这些操作。',
+    disbandMemberHomeUnknown:
+      '群聊可能仍在运行，但其中一个智能体已不在运行群聊的电脑的配置中。请将该智能体重新加入 hosted_rooms.profiles，以便确认其已停止，然后再次尝试删除群聊。',
     disbandInProgress: '暂时无法删除群聊。请稍等片刻，检查群聊状态，然后根据需要再次尝试删除。',
-    disbandRevokeUnsupported: '群聊中的工作已停止。某位成员无法撤销其对此群聊的访问权限。请在该成员所在的电脑上更新 Hermes，然后再次尝试删除群聊。',
-    disbandServiceRequired: '必须在运行此群聊的电脑上启动 Hermes，才能停止智能体并撤销其访问权限。请在那台电脑上启动或重新连接 Hermes，然后再次尝试删除群聊。',
+    disbandRevokeUnsupported:
+      '群聊中的工作已停止。某位成员无法撤销其对此群聊的访问权限。请在该成员所在的电脑上更新 Hermes，然后再次尝试删除群聊。',
+    disbandServiceRequired:
+      '必须在运行此群聊的电脑上启动 Hermes，才能停止智能体并撤销其访问权限。请在那台电脑上启动或重新连接 Hermes，然后再次尝试删除群聊。',
     peerStartWithoutKept: '已创建新群聊，原群聊已保留。{reason} 准备好后可删除原群聊。',
     createDuplicateMember: '在此机器上托管的群聊中的智能体需要使用不同的身份和名称标识；@all 和 @everyone 为保留名称。',
     createEnded: 'Hermes 拒绝了此群聊，它可能已在其他地方被更改或移除。请重试以新建一个。',
@@ -621,8 +630,7 @@ const zh: BotsWording = {
     gatewayDefault: '机器默认值',
     inheritLaunch: '继承（启动智能体）',
     inheritedModel: '继承启动时的智能体',
-    mcpHint:
-      '已配置的服务器从主智能体复制。可在“连接”页面或通过 `hermes mcp add` 添加其他服务器。',
+    mcpHint: '已配置的服务器从主智能体复制。可在“连接”页面或通过 `hermes mcp add` 添加其他服务器。',
     nameFirstHint: '请先为智能体命名，打开此标签页时将创建草稿智能体（取消时会丢弃）。',
     newerGateway: '能力目录需要更新版本的 Hermes（请更新 Hermes，然后重启 Hermes）。',
     noImageModel: '没有可用的图像模型。如果刚启用模型或更新了 Hermes，请重启 Hermes：Ctrl+K →“重启 Hermes”。',
@@ -753,13 +761,17 @@ const zhHant: BotsWording = {
   canonical: {
     roomDisbanded: '群組聊天已刪除',
     disbandUnconfirmed: '無法確認群組聊天是否已刪除。某個智慧體的電腦可能處於休眠或離線狀態。請在它恢復連線後重試。',
-    disbandPeerUnreachable: '群組聊天中的工作已停止。某位成員所在的電腦沒有回應。請重新連線至該電腦，然後再次嘗試刪除群組聊天。',
-    disbandStopPending: '此群組聊天中的智慧體尚未全部確認已停止。請在全部確認後再次嘗試刪除群組聊天。如果群組聊天中為等待處理的回合提供了重試或捨棄操作，可以使用這些操作。',
+    disbandPeerUnreachable:
+      '群組聊天中的工作已停止。某位成員所在的電腦沒有回應。請重新連線至該電腦，然後再次嘗試刪除群組聊天。',
+    disbandStopPending:
+      '此群組聊天中的智慧體尚未全部確認已停止。請在全部確認後再次嘗試刪除群組聊天。如果群組聊天中為等待處理的回合提供了重試或捨棄操作，可以使用這些操作。',
     disbandMemberHomeUnknown:
       '群組聊天可能仍在執行，但其中一個智慧體已不在執行群組聊天的電腦的設定中。請將該智慧體重新加入 hosted_rooms.profiles，以便確認其已停止，然後再次嘗試刪除群組聊天。',
     disbandInProgress: '暫時無法刪除群組聊天。請稍候片刻，檢查群組聊天狀態，再視需要再次嘗試刪除。',
-    disbandRevokeUnsupported: '群組聊天中的工作已停止。某位成員無法撤銷其對此群組聊天的存取權。請在該成員所在的電腦上更新 Hermes，然後再次嘗試刪除群組聊天。',
-    disbandServiceRequired: '必須在執行此群組聊天的電腦上啟動 Hermes，才能停止智慧體並撤銷其存取權。請在那台電腦上啟動或重新連線至 Hermes，再次嘗試刪除群組聊天。',
+    disbandRevokeUnsupported:
+      '群組聊天中的工作已停止。某位成員無法撤銷其對此群組聊天的存取權。請在該成員所在的電腦上更新 Hermes，然後再次嘗試刪除群組聊天。',
+    disbandServiceRequired:
+      '必須在執行此群組聊天的電腦上啟動 Hermes，才能停止智慧體並撤銷其存取權。請在那台電腦上啟動或重新連線至 Hermes，再次嘗試刪除群組聊天。',
     peerStartWithoutKept: '已建立新的群組聊天，原有的群組聊天也已保留。{reason} 準備好後可刪除原有的群組聊天。',
     createDuplicateMember: '在此機器上託管的群組聊天中的智慧體需要使用不同的身分和代稱；@all 與 @everyone 為保留名稱。',
     createEnded: 'Hermes 拒絕了此群組聊天，它可能已在其他地方被變更或移除。請再試一次以建立新的群組聊天。',
@@ -834,8 +846,7 @@ const zhHant: BotsWording = {
     gatewayDefault: '機器預設值',
     inheritLaunch: '繼承（啟動智慧體）',
     inheritedModel: '繼承啟動時的智慧體',
-    mcpHint:
-      '已設定的伺服器從主要智慧體複製。可在「連線」頁面或透過 `hermes mcp add` 新增其他伺服器。',
+    mcpHint: '已設定的伺服器從主要智慧體複製。可在「連線」頁面或透過 `hermes mcp add` 新增其他伺服器。',
     nameFirstHint: '請先為智慧體命名，開啟此分頁時將建立草稿智慧體（取消時會捨棄）。',
     nameTaken: name => `名為「${name}」的智慧體已存在。`,
     nameTakenOn: (name, target) => `${target} 上已存在名為「${name}」的智慧體。`,
@@ -961,8 +972,7 @@ const ar: BotsWording = {
       'لم تؤكد جميع الوكلاء في محادثة المجموعة هذه أنها توقفت. حاول حذف محادثة المجموعة مجددًا بعد تأكيدها جميعًا. للدور المنتظر، استخدم إعادة المحاولة أو التجاهل إذا كان الخيار متاحًا في محادثة المجموعة.',
     disbandMemberHomeUnknown:
       'قد يستمر العمل في محادثة المجموعة، لكن أحد الوكلاء لم يعد مضافًا إلى إعدادات الجهاز الذي يشغّل محادثة المجموعة. أعد إضافته إلى hosted_rooms.profiles حتى يمكن تأكيد توقفه، ثم حاول حذف محادثة المجموعة مجددًا.',
-    disbandInProgress:
-      'تعذّر حذف محادثة المجموعة حتى الآن. انتظر قليلًا وتحقّق منها، ثم حاول حذفها مجددًا إذا لزم الأمر.',
+    disbandInProgress: 'تعذّر حذف محادثة المجموعة حتى الآن. انتظر قليلًا وتحقّق منها، ثم حاول حذفها مجددًا إذا لزم الأمر.',
     disbandRevokeUnsupported:
       'توقف العمل فيها. لا يستطيع أحد الأعضاء إلغاء وصوله إلى محادثة المجموعة هذه. حدّث Hermes على جهاز ذلك العضو، ثم حاول حذف محادثة المجموعة مجددًا.',
     disbandServiceRequired:
@@ -975,15 +985,13 @@ const ar: BotsWording = {
     createEnded:
       'رفض Hermes محادثة المجموعة هذه، فربما تم تغييرها أو إزالتها في مكان آخر. أعد المحاولة لبدء محادثة جديدة.',
     createGroupSize: 'تحتاج محادثة المجموعة المستضافة على هذا الجهاز إلى ما بين اثنين وستة وكلاء.',
-    createOtherConnection:
-      'لا يمكن لمحادثة المجموعة المستضافة على هذا الجهاز أن تضم إلا الوكلاء الموجودة على هذا الاتصال.',
+    createOtherConnection: 'لا يمكن لمحادثة المجموعة المستضافة على هذا الجهاز أن تضم إلا الوكلاء الموجودة على هذا الاتصال.',
     createRefused: 'تعذّر على Hermes إنشاء محادثة المجموعة هذه.',
     createUncertain:
       'لم يستجب Hermes، لذا ربما تكون محادثة المجموعة هذه قد أُنشئت بالفعل. أعد المحاولة لفتحها، ولن تُنشأ مرتين.',
     discardWarning:
       'ربما حدثت تغييرات بالفعل. لن يؤدي تجاهل الدور إلى التراجع عنها. بالنسبة لوكيل على جهاز آخر، ينتظر التجاهل تأكيد ذلك الجهاز أن الدور توقف أو لم يبدأ أصلًا.',
-    driverUnavailable:
-      'محادثة المجموعة هذه غير متاحة. حدّث Hermes على الجهاز الذي يستضيفها أو أعد الاتصال بذلك الجهاز.',
+    driverUnavailable: 'محادثة المجموعة هذه غير متاحة. حدّث Hermes على الجهاز الذي يستضيفها أو أعد الاتصال بذلك الجهاز.',
     groupDriverStopped:
       'لا يمكن فتح محادثات المجموعات هنا الآن: محادثات المجموعات لا تعمل على الجهاز المرتبط بهذا الاتصال. أعد تشغيل Hermes على ذلك الجهاز أو حدّثه، ثم حاول مرة أخرى. لن يضيع شيء: تبقى الرسائل السابقة في مكانها.',
     groupsUnreachable:
@@ -1377,8 +1385,8 @@ const fr: BotsWording = {
     disbandDone: 'Discussion de groupe supprimée',
     disbanded: group => `Discussion de groupe « ${group} » supprimée`,
     disbandDescPrefix: 'Ceci supprime « ',
-    disbandDescSuffix:
-      () => ' » et son historique de discussion partagé. Vos agents et leurs discussions individuelles sont conservés.',
+    disbandDescSuffix: () =>
+      ' » et son historique de discussion partagé. Vos agents et leurs discussions individuelles sont conservés.',
     activityBot: 'Un agent',
     activitySlotWait: 'n’a pas pu démarrer — trop de agents en cours d’exécution',
     allHeldStatus: count => (count === 1 ? 'L’agent est en pause' : `Les ${count} agents sont tous en pause`),
@@ -1553,8 +1561,8 @@ const de: BotsWording = {
     disbandDone: 'Gruppenchat gelöscht',
     disbanded: group => `Gruppenchat „${group}“ gelöscht`,
     disbandDescPrefix: 'Dies löscht „',
-    disbandDescSuffix:
-      () => '“ und den gemeinsamen Chatverlauf. Ihre Agenten und deren einzelne Chats bleiben erhalten.',
+    disbandDescSuffix: () =>
+      '“ und den gemeinsamen Chatverlauf. Ihre Agenten und deren einzelne Chats bleiben erhalten.',
     activityBot: 'Ein Agent',
     activitySlotWait: 'konnte nicht starten — zu viele Agenten laufen',
     allHeldStatus: count => (count === 1 ? 'Der Agent ist pausiert' : `Alle ${count} Agenten sind pausiert`),

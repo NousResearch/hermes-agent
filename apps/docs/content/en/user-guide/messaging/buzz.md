@@ -122,6 +122,22 @@ gateway:
 
 The opt-out applies to **all** send paths — final answers, streamed updates, interim commentary, tool-progress bubbles, and out-of-process cron delivery (`deliver=buzz`).
 
+### One session per top-level message
+
+Messages written **inside** a thread already get that thread's own session. A top-level channel message does not: by default it runs in the sender's channel session, so two unrelated top-level requests from the same person share one history, and a follow-up written in the thread the agent opened starts a different session than the request that opened it.
+
+To scope a top-level message to the thread its reply opens, turn on `top_level_thread_sessions` (off by default):
+
+```yaml
+gateway:
+  platforms:
+    buzz:
+      extra:
+        top_level_thread_sessions: true   # env: BUZZ_TOP_LEVEL_THREAD_SESSIONS
+```
+
+With it on, each top-level message starts its own session and in-thread follow-ups continue it. The setting only takes effect while replies are threaded (it is ignored with `reply_to_mode: off` / `reply_in_thread: false`, where no thread is opened) and never applies to DMs.
+
 ## Access control
 
 By default the allow-list is empty, which means every community member who mentions the agent gets a response only if `BUZZ_ALLOW_ALL_USERS=true`; otherwise restrict access by listing npubs or hex pubkeys in `BUZZ_ALLOWED_USERS` (or `allowed_users` in config.yaml). Community membership itself is enforced by the relay — only members can post.

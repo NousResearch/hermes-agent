@@ -53,7 +53,7 @@ def _no_ambient_env(monkeypatch, tmp_path):
         "BUZZ_POLL_INTERVAL", "BUZZ_CLI_PATH", "BUZZ_CREDENTIALS_FILE",
         "BUZZ_ALLOWED_USERS", "BUZZ_ALLOW_ALL_USERS", "BUZZ_PRIVATE_KEY",
         "BUZZ_REQUIRE_MENTION", "BUZZ_REPLY_IN_THREAD", "BUZZ_REPLY_TO_MODE",
-        "BUZZ_TRANSPORT",
+        "BUZZ_TRANSPORT", "BUZZ_TOP_LEVEL_THREAD_SESSIONS",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(_buzz_mod, "_DEFAULT_CREDENTIALS_DIR", tmp_path / "no-creds")
@@ -194,6 +194,82 @@ class TestThreadRootAnchoring:
         await adapter.send_image(CHANNEL, str(img), caption="pic", reply_to="trigger-evt")
         args, _ = cli.calls[0]
         assert args[args.index("--reply-to") + 1] == ROOT_EVT
+
+
+# ── 1b. Opt-in: top-level messages scoped to the thread they open ─────────
+
+
+async def _dispatch_one(adapter, event, chat_type="group"):
+    """Run one inbound event through the adapter; return the dispatched source."""
+    adapter._channel_state[CHANNEL] = {"chat_type": chat_type, "last_ts": 0, "seen": {}}
+    dispatched = []
+
+    async def capture(evt):
+        dispatched.append(evt)
+
+    adapter._message_handler = AsyncMock()
+    adapter.handle_message = capture
+    adapter.send_reaction = AsyncMock(return_value=True)
+    adapter._run_cli = _stub_cli
+    await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
+    assert dispatched, "event was not dispatched"
+    return dispatched[0].source
+
+
+class TestTopLevelThreadSessions:
+    @pytest.mark.asyncio
+    async def test_default_keeps_top_level_in_channel_session(self):
+        source = await _dispatch_one(_make_adapter(), _top_level_event(ROOT_EVT))
+        assert source.thread_id is None
+
+    @pytest.mark.asyncio
+    async def test_opt_in_scopes_top_level_to_its_own_thread(self):
+        adapter = _make_adapter({"top_level_thread_sessions": True})
+        source = await _dispatch_one(adapter, _top_level_event(ROOT_EVT))
+        assert source.thread_id == ROOT_EVT
+
+    @pytest.mark.asyncio
+    async def test_opt_in_via_env(self, monkeypatch):
+        monkeypatch.setenv("BUZZ_TOP_LEVEL_THREAD_SESSIONS", "true")
+        source = await _dispatch_one(_make_adapter(), _top_level_event(ROOT_EVT))
+        assert source.thread_id == ROOT_EVT
+
+    @pytest.mark.asyncio
+    async def test_top_level_and_thread_follow_up_share_a_session(self):
+        from gateway.session import build_session_key
+
+        adapter = _make_adapter({"top_level_thread_sessions": True})
+        opener = await _dispatch_one(adapter, _top_level_event(ROOT_EVT))
+        follow_up = await _dispatch_one(
+            adapter, _nip10_reply_event("child-evt", root=ROOT_EVT, parent=MID_EVT, content="@Chip follow-up"))
+        other = await _dispatch_one(adapter, _top_level_event(MID_EVT, content="@Chip unrelated"))
+        assert build_session_key(opener) == build_session_key(follow_up)
+        assert build_session_key(other) != build_session_key(opener)
+
+    @pytest.mark.asyncio
+    async def test_in_thread_message_keeps_its_root(self):
+        adapter = _make_adapter({"top_level_thread_sessions": True})
+        source = await _dispatch_one(
+            adapter, _nip10_reply_event("child-evt", root=ROOT_EVT, parent=MID_EVT, content="@Chip follow-up"))
+        assert source.thread_id == ROOT_EVT
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("flat", [{"reply_in_thread": False}, {"reply_to_mode": "off"}])
+    async def test_ignored_when_replies_are_flat(self, flat):
+        extra = {"top_level_thread_sessions": True}
+        kwargs = {}
+        if "reply_to_mode" in flat:
+            kwargs["reply_to_mode"] = "off"
+        else:
+            extra.update(flat)
+        source = await _dispatch_one(_make_adapter(extra, **kwargs), _top_level_event(ROOT_EVT))
+        assert source.thread_id is None
+
+    @pytest.mark.asyncio
+    async def test_never_applies_to_dms(self):
+        adapter = _make_adapter({"top_level_thread_sessions": True})
+        source = await _dispatch_one(adapter, _top_level_event(ROOT_EVT), chat_type="dm")
+        assert source.thread_id is None
 
 
 # ── 2. Config honoring: reply_in_thread / reply_to_mode ─────────────────

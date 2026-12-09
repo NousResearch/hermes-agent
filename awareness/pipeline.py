@@ -4,7 +4,7 @@ Both are ``no_agent`` jobs dispatched in process by ``cron.builtin_jobs`` (no mo
 code below asks for one), created when the first account is watched and removed with the last:
 
 - ``Awareness`` (every 5 minutes): tell the user about broken watchers once, triage the queue in
-  batches (one aux call per batch), then let ``rationing.plan_wake`` decide whether the awareness
+  batches (one aux call per batch, once a batch is full or its oldest change waited the wake window), then let ``rationing.plan_wake`` decide whether the awareness
   session wakes. No change ever starts a turn by itself: only a needs_now verdict, past its window,
   inside the daily cap and outside quiet hours does.
 - ``Awareness digest`` (daily at ``awareness.digest_at``): one aux-composed message from everything
@@ -122,14 +122,27 @@ def _triage_calls_today(now: datetime) -> int:
     return len({e["ref"] for e in queue.events_since(local_day_start(now).isoformat()) if e["kind"] in _TRIAGE_KINDS})
 
 
+def _triage_due(now: datetime, wait: timedelta) -> bool:
+    """A batch is worth a call once it is full or its oldest row has waited ``wait`` (the wake window):
+    a trickle of mail is sorted once per window instead of once per tick, and nothing that waited is
+    later for it, since the wake window counts from when a row was queued."""
+    count, oldest = queue.waiting_for_triage()
+    return count >= _BATCH or (oldest is not None and now - datetime.fromisoformat(oldest) >= wait)
+
+
 def _triage_all(store: Any, session_id: str, now: datetime) -> None:
     """Triage up to the tick's and the day's call budget; whatever is left goes to the digest unsorted,
     so the number of paid triage calls never depends on how much mail arrives."""
     from awareness.settings import awareness_settings
     from awareness.triage import triage_batch
 
-    budget = awareness_settings().max_triage_calls_per_tick
-    while budget > 0 and (batch := queue.take_for_triage(limit=_BATCH)):
+    settings = awareness_settings()
+    budget, wait, limited = settings.max_triage_calls_per_tick, timedelta(minutes=settings.window_minutes), False
+    while _triage_due(now, wait):
+        if budget == 0:
+            limited = True
+            break
+        batch = queue.take_for_triage(limit=_BATCH)
         budget -= 1
         check_run()
         ref = uuid.uuid4().hex[:12]
@@ -137,6 +150,7 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
         # day's limit, so a stopped run can never buy the same batch again for free. The day's limit
         # is checked in the same transaction, never from a number read at the start of the tick.
         if not _reserve_call("triage", batch, ref, now):
+            limited = True
             break
         with _measured(store, session_id) as measured:
             result = triage_batch(batch, now=now)
@@ -153,6 +167,8 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
         # The paid result is saved even when the run was stopped meanwhile; the stop takes effect next.
         queue.set_states(changes, triaged=True)
         _record_split("triage_cost", batch, measured.usd, ref)
+    if not limited:
+        return
     over = queue.hold_untriaged(Held.triage_limit, "Not sorted: the triage limit was reached.")
     for account, n in over.items():
         queue.record_event("triage_limit", account=account, items=n)

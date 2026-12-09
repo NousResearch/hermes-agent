@@ -6,7 +6,8 @@ watching on per account (``tools.connectors.watch``), so these limits only shape
 account can cost.
 """
 
-# needs_now items wait this long so a burst of changes is ONE wake.
+# needs_now items wait this long (from when they were queued) so a burst of changes is ONE wake; triage
+# waits for it too (or for a full batch), so a trickle of mail is one triage call per window.
 WINDOW_MINUTES = 10
 # Wakes per local day (the profile's timezone); past it, items go to the digest instead.
 MAX_WAKES_PER_DAY = 12

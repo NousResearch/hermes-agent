@@ -278,7 +278,7 @@ def test_status_names_the_model_triage_ran_on(monkeypatch, capsys):
     reply.model = "google/gemini-3.6-flash"
     monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: reply)
     commit_tick("gmail", [Change(app="gmail", item_id="m1", kind="email", summary={"subject": "fyi"})], "1")
-    run_awareness_tick(now=datetime.now(UTC))
+    run_awareness_tick(now=datetime.now(UTC) + timedelta(minutes=15))  # past the window triage waits for
     assert status_report().triage_model == "google/gemini-3.6-flash"
     _status(SimpleNamespace(json=False))
     assert "Sorted by google/gemini-3.6-flash" in capsys.readouterr().out

@@ -118,8 +118,10 @@ Watching an account also creates two built-in jobs for the profile, removed agai
 watched account: **Awareness** (every 5 minutes) and **Awareness digest** (daily). Both are
 script-only jobs that run inside the scheduler; only the steps below call a model.
 
-1. **Triage, batched.** Each Awareness tick hands everything queued since the last tick to the
-   auxiliary model in ONE call (never one per item), which answers `needs_now`, `digest` or
+1. **Triage, batched.** Once the oldest queued change has waited the wake window
+   (`awareness.window_minutes`, below) or 50 are waiting, the Awareness tick hands everything queued to
+   the auxiliary model in ONE call (never one per item), so a steady trickle of mail costs one call per
+   window rather than one per 5-minute tick. The model answers `needs_now`, `digest` or
    `ignore`, with a short reason for each `needs_now` and `digest` item (the wake and the digest show
    it; an ignored item is answered by its id alone, which keeps the reply small). The call has no tools, and the items are passed as
    untrusted data (anyone can write a mail subject). The batch carries your local time (the
@@ -136,8 +138,9 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    tick and `awareness.max_triage_calls_per_day` (default 48) per local day. Whatever arrives past
    either limit goes to the digest as "not sorted (triage limit)", so a flood of mail costs at most
    the limit, never more calls.
-2. **A wake window.** `needs_now` items wait `awareness.window_minutes` (default 10), so a burst of
-   20 emails is one wake, not 20.
+2. **A wake window.** `needs_now` items wait `awareness.window_minutes` (default 10) from when they
+   were queued, so a burst of 20 emails is one wake, not 20. Triage already waited that window, so an
+   urgent mail still reaches you about one window (plus a tick) after Hermes saw it.
 3. **Quiet hours.** During quiet hours `needs_now` items keep waiting until the hours end, unless
    the sender is one of the [people who matter](#people-who-matter) to you. Quiet hours are learned
    from when you are usually active: the times of your own Hermes conversations, the mail you send
@@ -218,7 +221,7 @@ it never adds a second one.
 
 ```yaml
 awareness:
-  window_minutes: 10          # how long needs_now items wait, so a burst is one wake
+  window_minutes: 10          # how long needs_now items (and triage) wait, so a burst is one wake
   max_wakes_per_day: 12       # wakes per local day; past it, items go to the digest
   max_triage_calls_per_tick: 2   # triage calls (50 changes each) per 5-minute tick
   max_triage_calls_per_day: 48   # per local day; the rest goes to the digest unsorted

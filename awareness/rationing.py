@@ -2,8 +2,10 @@
 
 A pure decision over the waiting items, so the rules are testable without a model:
 
-- Coalescing window: nothing wakes until the oldest waiting item has waited ``window_minutes``; every
-  item that arrived meanwhile rides the same wake, so a burst is one wake.
+- Coalescing window: nothing wakes until the oldest waiting item has waited ``window_minutes`` since
+  it was queued; every item that arrived meanwhile rides the same wake, so a burst is one wake. Triage
+  itself waits for the same window (``pipeline._triage_due``), so counting from the queue, not from
+  triage, keeps a needs_now item's wait at one window.
 - Quiet hours: items wait out quiet hours unless their sender is one of the people who matter
   (``awareness.people``, derived from the accounts) or in the ``important_senders`` override.
 - The user's word: a sender they said "Don't interrupt me for" never wakes them; their items go to
@@ -33,8 +35,8 @@ class WakePlan:
     muted: tuple[QueuedChange, ...] = ()  # senders the user asked not to be interrupted for
 
 
-def _triaged(item: QueuedChange) -> datetime:
-    return datetime.fromisoformat(item.triaged_at or item.received_at)
+def _queued(item: QueuedChange) -> datetime:
+    return datetime.fromisoformat(item.received_at)
 
 
 def plan_wake(pending: Sequence[QueuedChange], *, now: datetime, settings: AwarenessSettings,
@@ -46,9 +48,9 @@ def plan_wake(pending: Sequence[QueuedChange], *, now: datetime, settings: Aware
            or people.breaks_quiet(item.sender_ids)]
     if not due:
         return WakePlan(waiting=len(pending), muted=muted)
-    # A zero window wakes in the tick that triaged the item: that tick's ``now`` was taken before the
-    # triage stamped ``triaged_at``, so the elapsed time is slightly negative, never "the window passed".
-    if settings.window_minutes > 0 and now - min(_triaged(item) for item in due) < timedelta(minutes=settings.window_minutes):
+    # A zero window wakes in the tick that triaged the item, even one queued after the tick's ``now``
+    # was read (a watcher running alongside), whose elapsed time is slightly negative.
+    if settings.window_minutes > 0 and now - min(_queued(item) for item in due) < timedelta(minutes=settings.window_minutes):
         return WakePlan(waiting=len(pending), muted=muted)
     rest = len(pending) - len(due)
     if wakes_today >= settings.max_wakes_per_day:

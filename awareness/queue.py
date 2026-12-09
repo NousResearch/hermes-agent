@@ -322,6 +322,15 @@ def drain_changes(*, limit: int = 100) -> list[QueuedChange]:
 
 
 
+def waiting_for_triage() -> tuple[int, Optional[str]]:
+    """How many rows wait for triage (``new``, or ``drained`` by a tick that crashed), and when the
+    oldest was queued (None: none wait)."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n, MIN(received_at) AS oldest FROM awareness_changes "
+                           "WHERE state IN ('drained', 'new')").fetchone()
+    return int(row["n"]), row["oldest"]
+
+
 def take_for_triage(*, limit: int = 50) -> list[QueuedChange]:
     """The next triage batch: rows a crashed earlier tick left ``drained``, then ``new`` ones (marked
     ``drained`` in the same transaction, so two ticks never triage the same row)."""
@@ -347,7 +356,7 @@ class StateChange:
 
 def set_states(changes: Sequence[StateChange], *, triaged: bool = False) -> None:
     """Move rows to their next state in one transaction; ``verdict``/``reason``/``held`` left None keep
-    the stored value. ``triaged`` stamps ``triaged_at`` (the start of a needs_now item's window)."""
+    the stored value. ``triaged`` stamps ``triaged_at``."""
     now = _hermes_now().isoformat()
     with _transaction() as conn:
         conn.executemany(

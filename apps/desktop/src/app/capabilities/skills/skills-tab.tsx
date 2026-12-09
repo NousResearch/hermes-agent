@@ -15,6 +15,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
 
 import { DetailPane, ListStripMenu, type ListStripMenuToggle } from '../../master-detail'
+import { PageStickyTabTrailing } from '../../page-search-shell'
 import { CatalogAlert } from '../catalog/catalog-alert'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 import { SkillCatalog } from '../catalog/skill-catalog'
@@ -300,7 +301,11 @@ function ScopedSkillsTab({
       <SkillCatalog
         actions={
           <>
-            <UpdateSkillsButton profile={profile} />
+            {/* HADESK-624: the redesigned tab row carries the Skills action; classic keeps it in
+                the Filters popover beside the list's own bulk menu. */}
+            <PageStickyTabTrailing>
+              <UpdateSkillsButton profile={profile} />
+            </PageStickyTabTrailing>
             {agentControls && (
               <ListStripMenu
                 items={[

@@ -40,7 +40,7 @@ def container_env(tmp_path, monkeypatch):
 
 def test_get_container_exec_info_returns_metadata(container_env):
     """Reads .container-mode and returns all fields including exec_user."""
-    with patch("hermes_constants.is_container", return_value=False):
+    with patch("hermes_platform.host.runtime._container_files_present", return_value=False, create=True):
         info = get_container_exec_info()
 
     assert info is not None
@@ -135,9 +135,13 @@ def entry(tmp_path, monkeypatch):
     (tmp_path / "bin").mkdir()
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
-    for name in ("HERMES_DEV", "HERMES_DISABLE_FAST_CHAT_LAUNCH", "HERMES_DISABLE_FAST_SERVE_LAUNCH", "DOCKER_HOST"):
+    for name in ("HERMES_DEV", "HERMES_DISABLE_FAST_CHAT_LAUNCH", "HERMES_DISABLE_FAST_SERVE_LAUNCH", "DOCKER_HOST",
+                 "KUBERNETES_SERVICE_HOST"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    # This host is not a container by its files (machine-specific evidence); variables decide the rest.
+    from hermes_platform.host import runtime
+    monkeypatch.setattr(runtime, "_container_files_present", lambda: False, raising=False)
+    monkeypatch.setattr(runtime, "_container_detected", None)
     monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
     monkeypatch.setattr(env_loader, "_LAUNCH_ENVIRON", None)
     monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set())
@@ -274,5 +278,24 @@ def test_container_routing_is_turned_off_by_hermes_dev_at_launch(entry, tmp_path
     """Started with ``HERMES_DEV=1``, ``hermes`` runs the local checkout and nothing is handed over."""
     _program, ran = _stand_in(tmp_path / "bin", "docker")
     monkeypatch.setenv("HERMES_DEV", "1")
+    code, handed_over, _err = entry(_MODULE_FILE, capsys)
+    assert code == 0 and not ran.exists() and handed_over == []
+
+
+@pytest.mark.platforms("posix")
+def test_a_container_marker_in_the_homes_dotenv_does_not_turn_routing_off(entry, tmp_path, capsys):
+    """Inside a container the host CLI does not route (it is already there). A container marker variable that
+    only the home's ``.env`` sets (KUBERNETES_SERVICE_HOST) does not make the host count as one."""
+    _program, ran = _stand_in(tmp_path / "bin", "docker")
+    _code, handed_over, _err = entry(_MODULE_FILE, capsys, dotenv="KUBERNETES_SERVICE_HOST=10.0.0.1\n")
+    assert ran.exists()
+    assert len(handed_over) == 1 and handed_over[0][0][-2:] == ["config", "path"]
+
+
+@pytest.mark.platforms("posix")
+def test_container_routing_is_turned_off_by_a_container_marker_at_launch(entry, tmp_path, capsys, monkeypatch):
+    """Started inside a container (here: KUBERNETES_SERVICE_HOST set at launch), ``hermes`` runs there."""
+    _program, ran = _stand_in(tmp_path / "bin", "docker")
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
     code, handed_over, _err = entry(_MODULE_FILE, capsys)
     assert code == 0 and not ran.exists() and handed_over == []

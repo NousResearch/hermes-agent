@@ -83,6 +83,7 @@ def test_a_marked_profiles_container_mode_file_is_not_used(home, tmp_path, monke
     (ops / ".container-mode").write_text("backend=docker\ncontainer_name=stand-in\n", encoding="utf-8")
     monkeypatch.delenv("HERMES_DEV", raising=False)
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
+    monkeypatch.setattr("hermes_platform.host.runtime._container_files_present", lambda: False, raising=False)
     handed_over: list[list[str]] = []  # the real call replaces this process with the program
     monkeypatch.setattr(main_container.os, "execve", lambda file, argv, env: handed_over.append(list(argv)))
     monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append(list(argv)))
@@ -109,6 +110,7 @@ def test_a_marked_profiles_container_mode_file_is_not_opened(home, monkeypatch, 
         (ops / ".container-mode").write_bytes(b"backend=\xff\xfe\n")
     monkeypatch.delenv("HERMES_DEV", raising=False)
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
+    monkeypatch.setattr("hermes_platform.host.runtime._container_files_present", lambda: False, raising=False)
     _mark(home)
     assert _hermes(monkeypatch, "config", "path") == 0
     assert str(ops / "config.yaml") in capsys.readouterr().out
@@ -137,6 +139,7 @@ def test_a_container_mode_file_written_during_the_start_is_not_used(home, tmp_pa
     monkeypatch.setattr(os.path, "lexists", gone_at_the_look_and_back_before_the_read)
     monkeypatch.delenv("HERMES_DEV", raising=False)
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
+    monkeypatch.setattr("hermes_platform.host.runtime._container_files_present", lambda: False, raising=False)
     handed_over: list[list[str]] = []
     monkeypatch.setattr(main_container.os, "execve", lambda file, argv, env: handed_over.append(list(argv)))
     monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append(list(argv)))
@@ -162,6 +165,7 @@ def test_a_marked_profiles_container_mode_fifo_is_not_opened(home, monkeypatch, 
     for name in ("HERMES_DEV", "HERMES_DISABLE_FAST_CHAT_LAUNCH", "HERMES_DISABLE_FAST_SERVE_LAUNCH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
+    monkeypatch.setattr("hermes_platform.host.runtime._container_files_present", lambda: False, raising=False)
     _mark(home)
     finished, released = threading.Event(), []
 

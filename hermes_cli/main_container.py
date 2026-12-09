@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from hermes_cli.env_loader import dotenv_lookup_from, dotenv_publication_lock, dotenv_publication_record
+from hermes_cli.env_loader import environ_before_dotenv_all
 
 # ``.container-mode`` lives in HERMES_HOME, which the container itself can write. Its values therefore only
 # select among runtimes the NixOS module offers (``container.backend``), resolved by bare name on the PATH
@@ -28,13 +28,6 @@ def _unusable_field(container_info: dict) -> str | None:
     if container_info["backend"] not in _RUNTIMES:
         return "backend"
     return next((key for key, shape in _FIELD_SHAPES.items() if not shape.fullmatch(container_info[key])), None)
-
-
-def _launch_environ() -> dict[str, str]:
-    """``os.environ`` with what this process's dotenv passes published peeled back (``environ_before_dotenv``
-    for every name at once)."""
-    with dotenv_publication_lock():
-        return dotenv_lookup_from(dict(os.environ), dotenv_publication_record())
 
 
 def _probe_container(cmd: list, backend: str, env: dict[str, str], via_sudo: bool = False):
@@ -103,7 +96,7 @@ def exec_in_container(container_info: dict, cli_args: list):
     container_name = container_info["container_name"]
     exec_user = container_info["exec_user"]
     hermes_bin = container_info["hermes_bin"]
-    launch_env = _launch_environ()
+    launch_env = environ_before_dotenv_all()
     launch_path = launch_env.get("PATH", os.defpath)
 
     runtime = shutil.which(backend, path=launch_path)

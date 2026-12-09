@@ -1,6 +1,6 @@
 import { execFile } from 'child_process'
 
-import { forceRedraw, onTerminalBackground, onTerminalForeground } from '@hermes/ink'
+import { forceRedraw, onTerminalBackground, onTerminalBackgroundChange, onTerminalForeground } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import { relativeLuminance } from '@hermes/shared/color'
 import type { MessageDeltaPayload, SubagentStatus, Usage } from '@hermes/shared/gateway-events'
@@ -363,6 +363,20 @@ export function syncThemeToTerminalBackground(): void {
         }, 250).unref?.()
       }
 
+      return
+    }
+
+    resolved = true
+    process.env.HERMES_TUI_BACKGROUND = hex
+    reapplyTheme()
+  })
+
+  // Mid-session theme switch: focus regain or a DEC 2031 color-scheme notice
+  // re-probes OSC 11, and a different trusted answer re-themes live. Explicit
+  // pins (HERMES_TUI_THEME / HERMES_TUI_LIGHT) still outrank it inside
+  // detectLightMode; the untrusted pure-black default is ignored as above.
+  onTerminalBackgroundChange(hex => {
+    if (hex === '#000000') {
       return
     }
 

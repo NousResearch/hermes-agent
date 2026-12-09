@@ -44,6 +44,10 @@ const DA2_RE = /^\x1b\[>([\d;]*)c$/
 // (private ? marker distinguishes from CSI u key events)
 // eslint-disable-next-line no-control-regex
 const KITTY_FLAGS_RE = /^\x1b\[\?(\d+)u$/
+// Color-scheme update notice: CSI ? 997 ; 1 (dark) | 2 (light) n — sent
+// unprompted while DEC mode 2031 is set, and as the answer to CSI ? 996 n.
+// eslint-disable-next-line no-control-regex
+const COLOR_SCHEME_RE = /^\x1b\[\?997;(\d+)n$/
 // Cursor position report: CSI [?] row ; col R
 // DECXCPR (CSI ? row;col R) is unambiguous and always matched.
 // Standard DSR (CSI row;col R, no ?) is also matched, but only when
@@ -105,6 +109,8 @@ export type TerminalResponse =
   | { type: 'da2'; params: number[] }
   /** Kitty keyboard protocol: current flags (answer to CSI ? u) */
   | { type: 'kittyKeyboard'; flags: number }
+  /** Color-scheme notice (DEC mode 2031): the terminal theme is now dark/light */
+  | { type: 'colorScheme'; dark: boolean }
   /** DSR: cursor position report (answer to CSI 6 n) */
   | { type: 'cursorPosition'; row: number; col: number }
   /** OSC response: generic operating-system-command reply (e.g. OSC 11 bg color) */
@@ -145,6 +151,10 @@ function parseTerminalResponse(s: string): TerminalResponse | null {
 
     if ((m = KITTY_FLAGS_RE.exec(s))) {
       return { type: 'kittyKeyboard', flags: parseInt(m[1]!, 10) }
+    }
+
+    if ((m = COLOR_SCHEME_RE.exec(s))) {
+      return { type: 'colorScheme', dark: m[1] === '1' }
     }
 
     if ((m = CURSOR_POSITION_RE.exec(s))) {

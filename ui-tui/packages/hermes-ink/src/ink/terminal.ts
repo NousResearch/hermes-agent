@@ -199,11 +199,16 @@ interface ReportedColorSlot {
   set(hex: string): void
   get(): string | undefined
   on(listener: (hex: string) => void): void
+  /** Re-probe answer: records a value that DIFFERS from the current one and
+   *  notifies `onChange` listeners (the terminal theme changed mid-session). */
+  update(hex: string): void
+  onChange(listener: (hex: string) => void): void
 }
 
 function reportedColorSlot(): ReportedColorSlot {
   let value: string | undefined
   const listeners = new Set<(hex: string) => void>()
+  const changeListeners = new Set<(hex: string) => void>()
 
   return {
     // First writer wins (defend against re-probe).
@@ -221,6 +226,26 @@ function reportedColorSlot(): ReportedColorSlot {
       listeners.clear()
     },
     get: () => value,
+    update(hex) {
+      if (value === undefined) {
+        this.set(hex)
+
+        return
+      }
+
+      if (hex === value) {
+        return
+      }
+
+      value = hex
+
+      for (const listener of changeListeners) {
+        listener(hex)
+      }
+    },
+    onChange(listener) {
+      changeListeners.add(listener)
+    },
     // Fires immediately when already known, otherwise once on the reply.
     on(listener) {
       if (value !== undefined) {
@@ -246,6 +271,12 @@ export const terminalBackgroundHex = (): string | undefined => background.get()
 
 /** Subscribe to the background color. */
 export const onTerminalBackground = (listener: (hex: string) => void): void => background.on(listener)
+
+/** Record a re-probed OSC 11 answer (focus regain / color-scheme notice). */
+export const updateTerminalBackgroundHex = (hex: string): void => background.update(hex)
+
+/** Subscribe to mid-session background changes (fires only on a change). */
+export const onTerminalBackgroundChange = (listener: (hex: string) => void): void => background.onChange(listener)
 
 /** Record the OSC 10 response. */
 export const setTerminalForegroundHex = (hex: string): void => foreground.set(hex)

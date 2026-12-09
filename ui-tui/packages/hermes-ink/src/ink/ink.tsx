@@ -96,7 +96,7 @@ import {
 } from './termio/csi.js'
 import {
   DBP,
-  DFE,
+  DISABLE_FOCUS_AND_SCHEME_REPORTS,
   DISABLE_MOUSE_TRACKING,
   enableMouseTrackingFor,
   ENTER_ALT_SCREEN,
@@ -2554,8 +2554,8 @@ export default class Ink {
       // Disable extended key reporting (both kitty and modifyOtherKeys)
       writeSync(1, DISABLE_MODIFY_OTHER_KEYS)
       writeSync(1, DISABLE_KITTY_KEYBOARD)
-      // Disable focus events (DECSET 1004)
-      writeSync(1, DFE)
+      // Disable focus events (DECSET 1004) and theme-change notices (DEC 2031)
+      writeSync(1, DISABLE_FOCUS_AND_SCHEME_REPORTS)
       // Disable bracketed paste mode
       writeSync(1, DBP)
       // Show cursor

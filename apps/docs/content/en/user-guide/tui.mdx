@@ -177,6 +177,8 @@ The TUI auto-detects light terminals and swaps to the light theme accordingly. D
 2. `COLORFGBG` env var — the classic "what's my background color?" hint used by xterm-derived terminals.
 3. Terminal background probe via OSC 11 — works on modern terminals (Ghostty, Warp, iTerm2, WezTerm, Kitty) that don't set `COLORFGBG`.
 
+The probe runs again when the terminal window regains focus, and whenever a terminal that supports color-scheme notifications (DEC mode 2031) reports a dark/light switch. If you change the terminal or system appearance mid-session, the TUI follows it without a restart. A `HERMES_TUI_THEME` / `display.tui_theme` pin still wins.
+
 If you want the light theme permanently regardless of terminal:
 
 ```bash

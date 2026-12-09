@@ -20,7 +20,7 @@ The Signal adapter uses `httpx` (already a core Hermes dependency) for all commu
 
 - **signal-cli** — Java-based Signal client ([GitHub](https://github.com/AsamK/signal-cli))
 - **Java 25+** runtime — required by current signal-cli 0.14.x releases
-- **A phone number** with Signal installed (for linking as a secondary device)
+- **A phone number** with Signal installed (for linking as a secondary device), or a numberless Signal account for the same linking flow
 
 ### Installing signal-cli
 
@@ -35,6 +35,11 @@ curl -L -O "https://github.com/AsamK/signal-cli/releases/download/v${VERSION}/si
 sudo tar xf "signal-cli-${VERSION}.tar.gz" -C /opt
 sudo ln -sf "/opt/signal-cli-${VERSION}/bin/signal-cli" /usr/local/bin/
 ```
+
+On Linux you can instead install the GraalVM native build
+(`signal-cli-${VERSION}-Linux-native.tar.gz` from the same release page),
+which needs no Java runtime at all. The JVM tarball above plus a Java 25+
+JRE remains the fallback when no native build exists for your architecture.
 
 :::caution
 signal-cli is **not** in apt or snap repositories. The Linux install above downloads directly from [GitHub releases](https://github.com/AsamK/signal-cli/releases).
@@ -89,6 +94,14 @@ signal-cli link -n "HermesAgent"
 3. Tap **Link New Device**
 4. Scan the QR code or enter the URI
 
+Linking works the same for a numberless (Signal Login) account as for a
+phone-number account: signal-cli becomes a secondary device and your phone
+stays primary. Registering standalone is the alternative only when the phone
+app is not needed anymore — `signal-cli -a ACCOUNT register` unregisters any
+existing client for that number, and recovering a numberless account as
+primary (`signal-cli -a ACI register --recovery-key RECOVERY_KEY`) unregisters
+the phone app.
+
 ---
 
 ## Step 2: Start the signal-cli Daemon
@@ -106,7 +119,7 @@ Verify it's running:
 
 ```bash
 curl http://127.0.0.1:8080/api/v1/check
-# Should return: {"versions":{"signal-cli":...}}
+# Expect HTTP 200; the body carries no version field — use `signal-cli --version` instead
 ```
 
 ---
@@ -163,6 +176,9 @@ DM access follows the same pattern as all other Hermes platforms:
 1. **`SIGNAL_ALLOWED_USERS` set** → only those users can message
 2. **No allowlist set** → unknown users get a DM pairing code (approve via `hermes pairing approve signal CODE`)
 3. **`SIGNAL_ALLOW_ALL_USERS=true`** → anyone can message (use with caution)
+
+With an allowlist set, DMs from unknown users are ignored by default — DM
+pairing codes are only issued when no allowlist is configured.
 
 Signal's Phone Number Privacy can expose inbound DMs by ACI UUID instead of by
 E.164 phone number. If a trusted sender is rejected with a log line such as
@@ -274,6 +290,8 @@ The adapter monitors the SSE connection and automatically reconnects if:
 | **`UnsupportedClassVersionError` on startup** | Install Java 25+ and set `JAVA_HOME` for the signal-cli daemon. |
 | **`Verify error: StatusCode: 499` / `DeprecatedVersionException`** | Upgrade to signal-cli 0.14.x or newer. Older clients are rejected by Signal's servers. |
 | **`409 AlreadyVerifiedException` during registration** | Complete and delete the Signal account once in the mobile app to clear the server-side registration state, then retry `signal-cli register --captcha`. |
+| **`RATE_LIMIT_EXCEEDED` during registration** | Wait and retry later; the rate limit is reported before any CAPTCHA challenge, so no CAPTCHA appears until registration is allowed again. |
+| **Allowlist updates seem ignored** | Verify with `signal-cli` account info that the registered account is the number in `SIGNAL_ALLOWED_USERS`; an `updateAccount` on a mismatched account (wrong number or ACI) changes nothing Hermes will ever match. |
 | **Connection keeps dropping** | Check signal-cli logs for errors. Ensure Java 25+ is installed. |
 | **Gateway starts before signal-cli after reboot** | Add a systemd drop-in that waits for `http://127.0.0.1:8080/api/v1/check`, or rely on the gateway reconnect watcher to recover after startup. |
 | **Group messages ignored** | Configure `SIGNAL_GROUP_ALLOWED_USERS` with specific group IDs, or `*` to allow all groups. |

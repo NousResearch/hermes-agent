@@ -20,7 +20,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+import hermes_yaml as yaml
 from evals.awareness_wake_voice.score import score
+from hermes_cli.config_backend import get_config_backend
 
 CASES = Path(__file__).with_name("cases.json")
 
@@ -46,12 +48,15 @@ print(json.dumps({"reply": result.reply, "silent": result.silent, "cost_usd": re
 
 
 def _home(template: Path, model: str, into: Path) -> Path:
-    for name in ("config.yaml", ".env", "auth.json"):
+    """A copy of the template home whose main model is ``model``; its config is read through the config
+    backend (the reader tests/hermes_cli/test_config_read_guard.py requires), never as raw YAML."""
+    for name in (".env", "auth.json"):
         if (template / name).exists():
             shutil.copy(template / name, into / name)
-    # The config owner writes the override (``hermes config set``), as a user would.
-    subprocess.run([sys.executable, "-m", "hermes_cli.main", "config", "set", "model.default", model],
-                   env={**os.environ, "HERMES_HOME": str(into)}, capture_output=True, text=True, timeout=120, check=True)
+    doc = dict(get_config_backend().read_user_doc(template) or {})
+    route = doc.get("model")
+    doc["model"] = {**(route if isinstance(route, dict) else {}), "default": model}
+    (into / "config.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     return into
 
 

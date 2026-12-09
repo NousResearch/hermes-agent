@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
+from persistence.conversation.sessions import INBOX_MARKER_KEY
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
@@ -149,6 +150,24 @@ _DELEGATE_CHILD_SQL = (f"((COALESCE({_sql_json_extract('{a}.model_config', '$._d
 # Picker-visible rows: roots + branch/reset children (not subagent runs or compression continuations).
 _LISTABLE_CHILD_SQL = (f"(s.parent_session_id IS NULL OR {_BRANCH_CHILD_SQL.format(a='s')}"
     f" OR {_RESET_CHILD_SQL.format(a='s')})")
+
+
+# Not an Inbox item (INBOX_MARKER_KEY): neither the row nor its live compression tip carries the marker.
+# Filing writes the tip only, so a lineage filed after it compressed is found by walking each live
+# keyed row back to its root; the seed predicate is idx_sessions_model_config_key_live's, so SQLite
+# reads the keyed rows only, once per query (the subquery is uncorrelated).
+_NOT_INBOX_ITEM_SQL = f"""({_sql_json_extract('s.model_config', '$.' + INBOX_MARKER_KEY)} IS NULL AND s.id NOT IN (
+    WITH RECURSIVE _inbox(id) AS (
+        SELECT id FROM sessions
+        WHERE {_sql_json_extract('model_config', '$.' + INBOX_MARKER_KEY)} IS NOT NULL
+          AND COALESCE(end_reason, '') != 'compression'
+        UNION
+        SELECT parent.id FROM _inbox
+        JOIN sessions child ON child.id = _inbox.id
+        JOIN sessions parent ON parent.id = child.parent_session_id
+        WHERE parent.end_reason = 'compression'
+{_non_continuation_child_sql('child.', 'parent.id')}    )
+    SELECT id FROM _inbox))"""
 
 
 _SQL_IN_WINDOW = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"

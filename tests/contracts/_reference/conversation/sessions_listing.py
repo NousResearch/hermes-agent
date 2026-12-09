@@ -16,6 +16,7 @@ from persistence.conversation.sessions import (
     BOUNDARY_END_REASONS,
     CANONICAL_BOT_CHAT_TITLE,
     END_REASON_COMPRESSION,
+    INBOX_MARKER_KEY,
     INTERNAL_LISTING_SOURCES,
     LOCAL_CHAT_PREFIX,
     SKILL_SCAFFOLD_PREFIX,
@@ -236,6 +237,13 @@ class SessionListingMixin:
             chain.append(child)
         return chain
 
+    @classmethod
+    def _inbox_item(cls, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any]) -> bool:
+        """The row, or a live (not compression-ended) row of its forward chain, carries the Inbox marker."""
+        return INBOX_MARKER_KEY in row["model_config"] or any(
+            INBOX_MARKER_KEY in table[sid]["model_config"] for sid in cls._chain_members(table, row["session_id"])
+            if table[sid]["end_reason"] != END_REASON_COMPRESSION)
+
     @staticmethod
     def _chain_members(table: Mapping[str, Mapping[str, Any]], session_id: str) -> list[str]:
         """The row and every row reachable forward over compression-continuation edges."""
@@ -337,12 +345,15 @@ class SessionListingMixin:
         superseded, heads = self._local_lineage_index(scope, table) if exclude_children else (set(), {})
         # The archived-only view is the recovery surface, so it admits hidden rows.
         hidden_ok = query.include_hidden or query.archived_only
+        # Inbox items live in the Inbox; a listing that names its sources still gets them.
+        inbox_ok = bool(query.sources)
 
         def admitted(filters: SessionQuery) -> list[dict[str, Any]]:
             return [
                 row
                 for sid, row in table.items()
-                if sid not in superseded and (hidden_ok or not row["hidden"]) and self._matches_filters(scope, table, row, filters, exclude_children)
+                if sid not in superseded and (hidden_ok or not row["hidden"]) and (inbox_ok or not self._inbox_item(table, row))
+                and self._matches_filters(scope, table, row, filters, exclude_children)
             ]
 
         rows = admitted(query)
@@ -426,7 +437,10 @@ class SessionListingMixin:
 
     def count_sessions(self, query: SessionCountQuery = SessionCountQuery()) -> int:
         scope = self._backend.scope
-        return len(self._counted(scope, query))
+        table = self._table(scope)
+        # Counted in the listing's shape, Inbox items are left out as the listing leaves them out.
+        inbox_ok = bool(query.sources) or not query.exclude_children
+        return len([row for row in self._counted(scope, query) if inbox_ok or not self._inbox_item(table, row)])
 
     def count_at_least(self, minimum: int = 1) -> bool:
         scope = self._backend.scope

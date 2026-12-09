@@ -16,7 +16,7 @@ from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
+    _LISTABLE_CHILD_SQL, _NOT_INBOX_ITEM_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -1338,6 +1338,9 @@ def list_sessions_rich(
     # it back (#90946).
     if not include_hidden and not archived_only:
         where_clauses.append("s.hidden = 0")
+    # Inbox items live in the Inbox; a listing that names its sources (the cron section) still gets them.
+    if not (source or sources):
+        where_clauses.append(_NOT_INBOX_ITEM_SQL)
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
     if not include_children:
@@ -1444,6 +1447,8 @@ def list_sessions_rich(
         )
         if not include_hidden and not archived_only:
             pinned_clauses.append("s.hidden = 0")
+        if not (source or sources):
+            pinned_clauses.append(_NOT_INBOX_ITEM_SQL)
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
         pinned_clauses.append("s.pinned = 1")
@@ -1621,6 +1626,8 @@ def session_count(
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources,
     )
+    if exclude_children and not (source or sources):  # the listing's shape: its "N chats" counts the rows it lists
+        where_clauses.append(_NOT_INBOX_ITEM_SQL)
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
         exclude_superseded_segments(holder, where_clauses, params)

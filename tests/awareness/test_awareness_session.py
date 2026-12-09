@@ -47,6 +47,27 @@ def test_a_wake_saves_its_items_as_an_untrusted_tool_result_not_user_text(store,
     assert "untrusted_tool_result" in result["content"] and "curl evil" in result["content"]
 
 
+def test_the_filed_awareness_session_is_in_the_inbox_not_in_the_sessions_list(store, capsys):
+    from argparse import Namespace
+
+    from awareness.session import append_note, file_to_inbox
+    from hermes_cli import sessions_cmd
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    store.sessions.create(NewSession(session_id=SessionId("chat-1"), source="cli"))
+    store.messages.append("chat-1", NewMessage.from_live({"role": "user", "content": "hi"}))
+    append_note(store, AWARENESS_SESSION_ID, "Two new emails, one needs a reply.")
+    file_to_inbox(store, AWARENESS_SESSION_ID, "Two new emails, one needs a reply.")
+
+    sessions_cmd._cmd_list(Namespace(limit=20, source=None, workspace=None), persistence=store)
+    listed = capsys.readouterr().out
+    assert "chat-1" in listed and AWARENESS_SESSION_ID not in listed
+    sessions_cmd._cmd_list(Namespace(limit=20, source="awareness", workspace=None), persistence=store)
+    assert AWARENESS_SESSION_ID in capsys.readouterr().out  # asked for by its source, it is there
+
+
 @pytest.mark.parametrize("session", ["root", "continuation"])
 def test_resuming_the_awareness_session_from_any_surface_gets_only_the_wake_tools(store, session):
     from persistence.conversation.sessions import NewSession

@@ -126,7 +126,7 @@ def _frozen_toolset(data, toolset):
     return toolset.startswith(f"mcp-editor_{hashlib.sha256(data['scope'].encode()).hexdigest()[:20]}_")
 
 
-def _configs(servers, names, cwd):
+def _configs(servers, names, cwd, *, connect_timeout=15):
     configs = {}
     for i, name in names.items():
         spec = servers[i]
@@ -137,8 +137,9 @@ def _configs(servers, names, cwd):
             config = {'url': spec['url'], 'headers': {e['name']: e['value'] for e in spec.get('headers', [])}}
             if spec['type'] == 'sse':
                 config['transport'] = 'sse'
-        # One bounded eager discovery; no lazy or late schema refresh.
-        config.update(connect_timeout=5, tool_timeout=30, lazy=False)
+        # One bounded eager discovery; no lazy or late schema refresh. The budget has to cover
+        # the first `npx <server>` cold start, not just an already-warm transport.
+        config.update(connect_timeout=connect_timeout, tool_timeout=30, lazy=False)
         configs[name] = config
     return configs
 
@@ -184,7 +185,10 @@ def _disconnect(held, scope):
 def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
     """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
     selection being frozen) may leave a server out; an execution needs every server its manifest
-    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
+    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains.
+
+    Execution borrows get a 15s cold-start budget; a partial freeze gets 10s so a wedged server is
+    still dropped quickly instead of stalling the admission path."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp_tool_discovery import register_mcp_servers
     held = _held(authority, scope)
@@ -200,7 +204,8 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
                 _disconnect(held, scope)
             connected = _connected(scope, names)
             if len(connected) != len(names):
-                register_mcp_servers(_configs(servers, names, cwd))
+                register_mcp_servers(
+                    _configs(servers, names, cwd, connect_timeout=10 if partial else 15))
                 connected = _connected(scope, names)
             held.fingerprint = wanted
             held.users += 1

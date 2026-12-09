@@ -802,3 +802,223 @@ def test_publication_uses_the_runtime_store_when_the_tree_records_none(tmp_path,
     assert len(written) == len(_launchers.WINDOWS_BIN_LAUNCHERS)
     for path in written:
         assert shlex.quote(str(python)) in Path(path).read_text(encoding="utf-8-sig")
+
+
+def test_harden_import_path_drops_zipapp_exe_before_metadata_scan(tmp_path, monkeypatch):
+    """A Windows distlib .exe zipapp left on sys.path causes importlib.metadata.FastPath
+    to cache an open ZipFile handle on the launcher for the rest of the process lifetime,
+    blocking in-place replacement with WinError 32 on Windows."""
+    import gc
+    import importlib.metadata
+    import types
+    import zipfile
+    import zipimport
+    import hermes_bootstrap
+
+    exe = tmp_path / "hermes.exe"
+    with zipfile.ZipFile(exe, "w") as archive:
+        archive.writestr("__main__.py", "pass\n")
+
+    fake_main = types.ModuleType("__main__")
+    fake_main.__loader__ = zipimport.zipimporter(str(exe))
+    monkeypatch.setitem(sys.modules, "__main__", fake_main)
+    monkeypatch.setattr(sys, "path", [str(exe), *sys.path])
+    monkeypatch.setitem(sys.path_importer_cache, str(exe), fake_main.__loader__)
+
+    fast_path = getattr(importlib.metadata, "FastPath", None)
+    try:
+        hermes_bootstrap.harden_import_path(str(tmp_path))
+
+        assert str(exe) not in sys.path
+        assert str(exe) not in sys.path_importer_cache
+
+        if fast_path is not None and hasattr(fast_path.__new__, "cache_clear"):
+            fast_path.__new__.cache_clear()
+        list(importlib.metadata.distributions())
+
+        target = os.path.normcase(os.path.abspath(str(exe)))
+        leaked = [
+            obj for obj in gc.get_objects()
+            if isinstance(obj, zipfile.ZipFile)
+            and obj.fp is not None
+            and isinstance(obj.filename, str)
+            and os.path.normcase(os.path.abspath(obj.filename)) == target
+        ]
+        assert leaked == [], f"importlib.metadata kept open ZipFile handle(s) on {exe}: {leaked}"
+    finally:
+        if fast_path is not None and hasattr(fast_path.__new__, "cache_clear"):
+            fast_path.__new__.cache_clear()
+        gc.collect()
+
+
+def _write_fake_distlib_exe(path: Path, python_exe: Path, script: str) -> Path:
+    """Build a minimal distlib-shaped .exe (PE stub placeholder + shebang + ZIP)."""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("__main__.py", script.encode())
+    path.write_bytes(b"MZ\x00\x00stub\x00" + f"#!{python_exe} -I\r\n".encode() + buf.getvalue())
+    return path
+
+
+def test_install_staged_exe_retires_mapped_target_and_surfaces_sharing_violation(tmp_path, monkeypatch):
+    """_install_staged_exe uses PID-unique .deleteme renames when direct replace fails
+    (never colliding with a lingering .deleteme) and surfaces WinError 32 sharing locks."""
+    out = tmp_path / "bin"
+    out.mkdir()
+    target = out / "hermes.exe"
+    target.write_bytes(b"old")
+    (out / f"hermes.exe.{os.getpid()}.deleteme").write_bytes(b"still-mapped-earlier")
+    candidate = tmp_path / "candidate.exe"
+    candidate.write_bytes(b"new")
+
+    real_replace = os.replace
+
+    def mapped_replace(src, dst):
+        if Path(src) == candidate and Path(dst) == target and target.exists():
+            raise PermissionError(13, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", mapped_replace)
+    installed, sharing = _launchers._install_staged_exe(candidate, target)
+    assert installed == target
+    assert sharing is False
+    assert target.read_bytes() == b"new"
+
+    candidate2 = tmp_path / "candidate2.exe"
+    candidate2.write_bytes(b"newer")
+
+    class _SharingViolation(PermissionError):
+        winerror = 32
+
+    def locked_replace(src, dst):
+        raise _SharingViolation(13, "The process cannot access the file because it is being used by another process")
+
+    monkeypatch.setattr(os, "replace", locked_replace)
+    installed2, sharing2 = _launchers._install_staged_exe(candidate2, target)
+    assert installed2 is None
+    assert sharing2 is True
+
+
+def test_compatible_locked_exe_accepts_same_python_and_rejects_repin_or_foreign_root(tmp_path, monkeypatch):
+    """Sharing-locked fallback accepts a same-Python/same-root older bootstrap script
+    and flags it as deferred for boot_bootstrap, but rejects a Python repin or foreign root."""
+    repo, home, interpreter = fixture_tree(tmp_path, monkeypatch)
+    local = repo / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    user_bin = home / "bin"
+    user_bin.mkdir(parents=True)
+
+    current_script = _launchers._launcher_script("hermes", repo, None)
+    older_script = current_script.replace("for name in list(sys.modules):", "for name in [n for n in sys.modules]:")
+    assert older_script != current_script
+
+    exe = _write_fake_distlib_exe(local / "hermes.exe", interpreter, older_script)
+    assert _launchers._is_compatible_locked_exe(exe, "hermes", repo, interpreter) is True
+    assert _launchers._has_deferred_windows_launcher(repo, user_bin) is True
+
+    repinned = tmp_path / "other-python" / "python.exe"
+    repinned.parent.mkdir()
+    repinned.touch()
+    assert _launchers._is_compatible_locked_exe(exe, "hermes", repo, repinned) is False
+
+    foreign = tmp_path / "other-checkout"
+    foreign.mkdir()
+    assert _launchers._is_compatible_locked_exe(exe, "hermes", foreign, interpreter) is False
+
+    # Once refreshed to the current script, boot_bootstrap no longer owes a retry.
+    _write_fake_distlib_exe(local / "hermes.exe", interpreter, current_script)
+    assert _launchers._has_deferred_windows_launcher(repo, user_bin) is False
+
+
+@pytest.mark.parametrize("owns_path", [True, False])
+def test_expose_windows_user_bin_marks_owed_when_deferred_exe_remains(tmp_path, monkeypatch, owns_path):
+    """_expose_windows_user_bin sets owed=True while a compatible locked .exe remains
+    deferred and omits it once refreshed, so boot_bootstrap retries expose_cli."""
+    repo, _home, interpreter = fixture_tree(tmp_path, monkeypatch)
+    local = repo / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    current_script = _launchers._launcher_script("hermes", repo, None)
+    older_script = current_script.replace("for name in list(sys.modules):", "for name in [n for n in sys.modules]:")
+    _write_fake_distlib_exe(local / "hermes.exe", interpreter, older_script)
+
+    monkeypatch.setattr(_launchers, "ensure_install_launchers",
+                        lambda root, out: [str(out / f"{name}.exe") for name in _launchers.WINDOWS_BIN_LAUNCHERS])
+    monkeypatch.setattr(_launchers, "owns_user_path", lambda _root: owns_path)
+    monkeypatch.setattr(_launchers, "_register_windows_user_path", lambda _entry: "present")
+
+    deferred = _launchers._expose_windows_user_bin(repo, create=True)
+    assert deferred["ok"] is True
+    assert deferred.get("owed") is True
+
+    _write_fake_distlib_exe(local / "hermes.exe", interpreter, current_script)
+    refreshed = _launchers._expose_windows_user_bin(repo, create=True)
+    assert refreshed["ok"] is True
+    assert "owed" not in refreshed
+
+
+@pytest.mark.platforms("windows")
+def test_running_native_launcher_republishes_after_importlib_metadata_scan(tmp_path, monkeypatch):
+    """A running Windows native hermes.exe that scans importlib.metadata.distributions()
+    must still be able to replace itself in place when its embedded script changes."""
+    repo, _home, _interpreter = fixture_tree(tmp_path, monkeypatch)
+    select_generation(repo, "selected", "ready")
+    (repo / "hermes_cli/main.py").write_text(
+        "import importlib.metadata\n"
+        "from pathlib import Path\n"
+        "from hermes_cli import _launchers\n"
+        "def main():\n"
+        "    list(importlib.metadata.distributions())\n"
+        "    root = Path(__file__).resolve().parents[1]\n"
+        "    orig = _launchers._launcher_script\n"
+        "    _launchers._launcher_script = lambda *a, **kw: orig(*a, **kw) + '# changed\\n'\n"
+        "    published = _launchers.stage_launcher('hermes', root, root / '.hermes/bin')\n"
+        "    print('published', published, flush=True)\n"
+        "    return 0 if published == root / '.hermes/bin/hermes.exe' else 1\n",
+        encoding="utf-8",
+    )
+    out = repo / ".hermes/bin"
+    launchers = _launchers.ensure_install_launchers(repo, out)
+    command = next(Path(p) for p in launchers if Path(p).stem == "hermes")
+    assert command.suffix == ".exe"
+
+    result = subprocess.run([str(command)], cwd=tmp_path, capture_output=True,
+                            text=True, encoding="utf-8", timeout=30, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (out / "hermes.cmd").exists()
+
+
+@pytest.mark.platforms("windows")
+def test_windows_sharing_locked_launcher_keeps_compatible_exe_without_stray_cmd(tmp_path, monkeypatch):
+    """When a pre-fix parent holds a non-FILE_SHARE_DELETE handle on hermes.exe (WinError 32),
+    stage_launcher keeps a compatible same-Python exe (marking expose_cli owed for next boot)
+    and rejects a repin without leaving a stray hermes.cmd behind."""
+    repo, home, interpreter = fixture_tree(tmp_path, monkeypatch)
+    local = repo / ".hermes/bin"
+    local.mkdir(parents=True)
+    current_script = _launchers._launcher_script("hermes", repo, None)
+    older_script = current_script.replace("for name in list(sys.modules):", "for name in [n for n in sys.modules]:")
+    assert older_script != current_script
+
+    # Mint real distlib launchers, then replace hermes.exe with an older-script zipapp
+    # carrying the exact same Python shebang, and hold an open handle (no FILE_SHARE_DELETE).
+    _launchers.ensure_install_launchers(repo, local)
+    exe = local / "hermes.exe"
+    _write_fake_distlib_exe(exe, interpreter, older_script)
+    with open(exe, "rb"):
+        kept = _launchers.stage_launcher("hermes", repo, local)
+        assert kept == exe
+        assert not (local / "hermes.cmd").exists()
+        assert _launchers._has_deferred_windows_launcher(repo, home / "bin") is True
+
+        # A Python repin under the same sharing lock must NOT keep the wrong-Python exe,
+        # and must not leave a stray hermes.cmd beside it.
+        repinned = home / "tools" / "repinned" / "python.exe"
+        repinned.parent.mkdir(parents=True)
+        repinned.touch()
+        (home / "tools/facts.json").write_text(
+            json.dumps({"packages": {"python": {"entry": "repinned"}}}), encoding="utf-8")
+        assert _launchers.stage_launcher("hermes", repo, local) is None
+        assert not (local / "hermes.cmd").exists()

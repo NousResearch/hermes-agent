@@ -18,11 +18,14 @@ from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
-from agent.tool_result_classification import (
+from agent.redact_secret_sources import redact_secret_source_values
+from tools.patch_parser import PatchShape, patch_shape
+from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
 )
-from tools.threat_patterns import scan_for_threats
+from approval.threat_patterns import scan_for_threats
+from session_rules.turns import _is_multimodal_tool_result, _is_text_part, _multimodal_text_summary
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +127,7 @@ def _requires_extended_tool_deadline(tool_name: str) -> bool:
 def _is_mcp_tool_parallel_safe(tool_name: str) -> bool:
     """Whether an MCP tool's server opted into parallel calls; False if MCP is unavailable."""
     try:
-        from tools.mcp_tool_discovery import is_mcp_tool_parallel_safe
+        from tools.mcp.manager import is_mcp_tool_parallel_safe
         return is_mcp_tool_parallel_safe(tool_name)
     except Exception:
         return False
@@ -149,7 +152,7 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
     bridge call stays a sequential barrier and fails at dispatch as before.
     """
     try:
-        from tools.tool_search import (
+        from tools.deferral import (
             CONNECTOR_BATCH_SENTINEL,
             TOOL_CALL_NAME,
             is_connector_name,
@@ -286,7 +289,7 @@ def _extract_parallel_scope_paths(
     if tool_name not in _PATH_SCOPED_TOOLS:
         return []
 
-    if tool_name == "patch" and (function_args.get("mode") or "replace") == "patch":
+    if tool_name == "patch" and patch_shape(function_args) is PatchShape.V4A:
         raw_paths = _extract_file_mutation_targets(tool_name, function_args)
     else:
         raw_path = function_args.get("path")
@@ -316,30 +319,6 @@ def _paths_overlap(left: Path, right: Path) -> bool:
     return left_parts[:common_len] == right_parts[:common_len]
 
 
-def _is_multimodal_tool_result(value: Any) -> bool:
-    """True for the multimodal envelope: dict with ``_multimodal=True`` and a ``content`` list."""
-    return isinstance(value, dict) and value.get("_multimodal") is True and isinstance(value.get("content"), list)
-
-
-def _is_text_part(p: Any) -> bool:
-    return isinstance(p, dict) and p.get("type") == "text"
-
-
-def _multimodal_text_summary(value: Any) -> str:
-    """Plain-text view of a tool result (logging, previews, string-only providers)."""
-    if isinstance(value, str):
-        return value
-    if _is_multimodal_tool_result(value):
-        if value.get("text_summary"):
-            return str(value["text_summary"])
-        parts = [str(p.get("text", "")) for p in value.get("content") or [] if _is_text_part(p)]
-        return "\n".join(parts) if parts else "[multimodal tool result]"
-    try:
-        return json.dumps(value, default=str)
-    except Exception:
-        return str(value)
-
-
 def _append_subdir_hint_to_multimodal(value: dict[str, Any], hint: str) -> None:
     """Append a subdir hint to the envelope's first text part (and ``text_summary``) in place."""
     if not _is_multimodal_tool_result(value):
@@ -363,19 +342,17 @@ _V4A_MOVE_HEADER = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$', re
 
 
 def _extract_file_mutation_targets(tool_name: str, args: dict[str, Any]) -> list[str]:
-    """File paths a ``write_file`` / ``patch`` call targets: ``args["path"]`` in replace mode,
-    every ``*** Update/Add/Delete/Move File:`` header in V4A patch mode."""
+    """File paths a ``write_file`` / ``patch`` call targets: ``args["path"]`` for a write or a
+    find-and-replace, every ``*** Update/Add/Delete/Move File:`` header in a V4A patch."""
     if tool_name not in _FILE_MUTATING_TOOLS:
         return []
-    mode = "replace" if tool_name == "write_file" else (args.get("mode") or "replace")
-    if mode == "replace":
+    shape = PatchShape.REPLACE if tool_name == "write_file" else patch_shape(args)
+    if shape is PatchShape.REPLACE:
         p = args.get("path")
         return [str(p)] if p else []
-    if mode != "patch":
+    if shape is None:
         return []
-    body = args.get("patch") or ""
-    if not isinstance(body, str) or not body:
-        return []
+    body = args["patch"]
     paths = [m.group(1).strip() for m in _V4A_FILE_HEADER.finditer(body)]
     for m in _V4A_MOVE_HEADER.finditer(body):
         paths.extend((m.group(1).strip(), m.group(2).strip()))
@@ -438,6 +415,17 @@ def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
+def _redact_secret_source_content(content: Any) -> Any:
+    """Scrub applied secret-source values from a result's text before it becomes provider context:
+    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools)."""
+    if isinstance(content, str):
+        return redact_secret_source_values(content)
+    if isinstance(content, list):
+        return [{**item, "text": redact_secret_source_values(item["text"])} if _is_text_item(item) else item
+                for item in content]
+    return content
+
+
 def _normalize_tool_call_id(tool_call_id: Any) -> Any:
     """Normalize a composite bridge id to its canonical call-id half."""
     if isinstance(tool_call_id, str) and "|" in tool_call_id:
@@ -460,6 +448,7 @@ def make_tool_result_message(
     tool_call_id = _normalize_tool_call_id(tool_call_id)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
+    content = _redact_secret_source_content(content)
     wrapped = _maybe_wrap_untrusted(name, _maybe_append_elision_notice(name, content))
     message = stamp_message_timestamp({
         "role": "tool",
@@ -616,9 +605,7 @@ __all__ = [
     "_extract_parallel_scope_path",
     "_extract_parallel_scope_paths",
     "_is_destructive_command",
-    "_is_multimodal_tool_result",
     "_maybe_append_elision_notice",
-    "_multimodal_text_summary",
     "_paths_overlap",
     "_plan_tool_batch_segments",
     "_should_parallelize_tool_batch",

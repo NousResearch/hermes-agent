@@ -44,8 +44,9 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
-from hermes_cli.config import _is_ssh_remote_tilde_cwd, cfg_get, config_exists
+from hermes_cli.config import _is_ssh_remote_tilde_cwd, config_exists
 from gateway.run_common import _csv_or_list_to_set
+from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import _UnboundedThreadExecutor
 
@@ -115,12 +116,6 @@ _HYGIENE_COOLDOWN_MAX_SECONDS = 3600.0
 _HYGIENE_TURNHOLD_RETRY_SECONDS = 60.0
 
 
-def _gateway_session_db_inner(gateway):
-    """The raw SessionDB behind ``gateway._session_db`` (unwrapping the async facade), or None."""
-    session_db = getattr(gateway, "_session_db", None)
-    return getattr(session_db, "_db", session_db)
-
-
 def _hygiene_cooldown_for_failure(gateway, session_key: str, base_cooldown_seconds: float) -> float:
     """Bump the hygiene failure streak and return the escalated cooldown (x1/x3/x9 over base, clamped).
 
@@ -140,10 +135,10 @@ def _hygiene_cooldown_for_failure(gateway, session_key: str, base_cooldown_secon
         state = gateway._session_state(session_key).persistent
     except Exception as exc:
         logger.debug("hygiene failure streak update failed: %s", exc)
-    increment = getattr(_gateway_session_db_inner(gateway), "increment_hygiene_failure_streak", None)
-    if callable(increment):
+    store = getattr(gateway, "persistence", None)
+    if store is not None:
         try:
-            streak = max(1, int(increment(session_key)))
+            streak = max(1, int(store.coordination.increment_hygiene_failure_streak(session_key=session_key)))
             if state is not None:
                 state.hygiene_failure_streak = streak
         except Exception as exc:
@@ -169,10 +164,10 @@ def _reset_hygiene_failure_streak(gateway, session_key: str) -> None:
             state.persistent.hygiene_failure_streak = 0
     except Exception as exc:
         logger.debug("hygiene failure streak reset failed: %s", exc)
-    reset = getattr(_gateway_session_db_inner(gateway), "reset_hygiene_failure_streak", None)
-    if callable(reset):
+    store = getattr(gateway, "persistence", None)
+    if store is not None:
         try:
-            reset(session_key)
+            store.coordination.reset_hygiene_failure_streak(session_key=session_key)
         except Exception as exc:
             logger.debug("hygiene failure streak persistent reset failed: %s", exc)
 
@@ -215,7 +210,7 @@ def _cached_agent_for_hygiene(gateway, session_key: str):
         return None
     lock = getattr(gateway, "_agent_cache_lock", None)
     try:
-        with (lock or suppress()):
+        with (lock or nullcontext()):
             entry = cache.get(session_key)
     except Exception:
         entry = None
@@ -304,15 +299,14 @@ def _record_hygiene_cooldown(
 
     ``error`` must be forwarded: the recorder writes compression_failure_error UNCONDITIONALLY (NULL clobber).
 
-    Uses the same ``compression_failure_cooldown_until`` column and ``record_compression_failure_cooldown``
-    method that the in-conversation compression path (``agent/context_compressor.py``) already uses, so the
-    cooldown survives gateway restarts (#74136).
+    Records the same compression-failure cooldown the in-conversation compression path
+    (``agent/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
     """
-    recorder = getattr(_gateway_session_db_inner(gateway), "record_compression_failure_cooldown", None)
-    if recorder is None:
+    store = getattr(gateway, "persistence", None)
+    if store is None:
         return
     try:
-        recorder(session_id, time.time() + cooldown_seconds, error)
+        store.messages.record_compression_cooldown(session_id, time.time() + cooldown_seconds, error)
     except Exception as exc:
         logger.debug("session hygiene cooldown persist failed: %s", exc)
 
@@ -562,10 +556,10 @@ def _gateway_loop_exception_handler(
 
 def _redact_gateway_user_facing_secrets(text: str) -> str:
     """Secret redaction before text can leave the gateway for a chat platform: the shared egress scrub
-    (``force=True`` holds even when ``security.redact_secrets`` is off; fails closed). See #23810."""
-    from agent.redact import redact_for_egress
+    (``force=True`` holds even when ``security.redact_secrets`` is off; fails closed; #23810, #68911)."""
+    from agent.redact_phone_policy import redact_for_chat_egress
 
-    return redact_for_egress(text)
+    return redact_for_chat_egress(text)
 
 
 def _redact_approval_command(cmd: str | None) -> str:
@@ -657,7 +651,7 @@ def _gateway_provider_error_reply(text: str) -> str:
 _PROVIDER_ERROR_MARKERS = (
     r"api\s+(?:call\s+)?failed", r"provider\s+authentication\s+failed", r"non-retryable\s+error",
     r"rate\s+limited\s+after\s+\d+\s+(?:retries|attempts?)\b", r"error\s+code\s*:", r"http\s*\d{3}\b",
-    r"incorrect\s+api\s+key", r"invalid\s+api\s+key")
+    r"incorrect\s+api\s+key", r"invalid\s+api\s+key", r"unexpected\s+status\s+\d{3}\s+(?:[A-Za-z][\w' -]{0,40}|<unknown status code>):")
 _GATEWAY_PROVIDER_ERROR_SHAPE_RE = re.compile(
     r"^\s*(\W*\s*)?("
     + "|".join(_PROVIDER_ERROR_MARKERS + _CONNECTION_ERROR_MARKERS[:8] + (r"all\s+connection\s+attempts\s+failed",))
@@ -958,7 +952,7 @@ def _warm_turn_machinery_sync() -> int:
     metadata (#105986) — a catalog HTTP probe that must not sit between the first inbound turn and its
     inference request. Context files remain lazy because they need the active turn's agent."""
     import run_agent  # heavy import graph, cached in sys.modules
-    import model_tools
+    from tools import schemas as tool_schemas
 
     # Warm the schemas the turn will actually build: the profile's own toolsets (`video`, `image_gen`
     # and friends rebuild their schema from a vendor catalog over the network; ``None`` = every
@@ -966,19 +960,19 @@ def _warm_turn_machinery_sync() -> int:
     enabled_toolsets = None
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         enabled_toolsets = sorted(_get_platform_tools(load_config_readonly(), "cli"))
     except Exception:
         logger.debug("platform toolset resolution failed; warming the full tool surface", exc_info=True)
-    tool_defs = model_tools.get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
+    tool_defs = tool_schemas.get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
     from hermes_cli.config import load_config_readonly
 
     agent_cfg = load_config_readonly().get("agent")
     if not isinstance(agent_cfg, dict) or agent_cfg.get("environment_probe", True):
         # The resolver owns remote-backend omission, the single worker, its cache and the bounded
         # wait; calling it here is what the first prompt build would otherwise do on the hot path.
-        from tools.env_probe import get_environment_probe_line
+        from agent.environment_probe import get_environment_probe_line
 
         get_environment_probe_line()
     try:
@@ -1033,51 +1027,50 @@ def _is_fresh_gateway_interruption(
     return current - timestamp <= window
 
 
-def build_resume_recovery_note(
-    reason: Optional[str], message: str = "", *, interactive: bool = True) -> str:
+def build_resume_recovery_note(reason: Optional[str], message: str = "", *, interactive: bool = True,
+                               history: Any = ()) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
-    Interactive platforms report the restore and ask what next; non-interactive ones finish the work.
-
-    On non-interactive event platforms (webhook, API server — adapters with ``interactive_resume = False``)
-    nobody can answer; the resumed turn must instead complete the interrupted work, or the task is silently
-    abandoned behind a "restored" acknowledgement that goes nowhere (#57056).
+    An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
+    ack; non-interactive platforms (``interactive_resume = False``) also stay silent (#57056). A real new
+    message comes first, but a "continue" or a correction resumes the task (the restart notice promises
+    that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
+    ``history`` names the calls sequence repair drops unseen; who can be asked is ``interactive``, never message text.
     """
     reason_phrase = (
         "a gateway restart" if reason == "restart_timeout"
         else "a gateway shutdown" if reason == "shutdown_timeout" else "a gateway interruption")
     if message:
         resume_guidance = (
-            "Address the user's NEW message below FIRST and focus on what the user is asking now.")
-        tail_guidance = (
-            "Do NOT re-execute old tool calls — skip any unfinished work from the conversation history."
-        )
+            "The user's NEW message below comes first. If it asks to continue, or steers or corrects the "
+            "interrupted task, carry on with that task from the preserved conversation history. If it cancels "
+            "the task or asks about something else, follow the new message instead and do not resume the "
+            "old task unasked.")
     elif interactive:
         resume_guidance = (
-            "Report to the user that the session was restored "
-            "successfully and ask what they would like to do next.")
-        tail_guidance = (
-            "Do NOT re-execute old tool calls — skip any unfinished work from the conversation history."
-        )
+            "Review the conversation history and CONTINUE the interrupted task, answering the latest unanswered "
+            "user request to completion. You may briefly mention that the session was restored, but do not stop "
+            "at a restore-only acknowledgement or ask a generic question about what to do next.")
     else:
         resume_guidance = (
-            "No user is present on this non-interactive platform, "
-            "so do NOT emit a 'session restored' acknowledgement "
-            "or ask questions. Review the conversation history and "
-            "CONTINUE the interrupted task to completion.")
-        tail_guidance = (
-            "Do NOT re-run tool calls whose results already "
-            "appear in the history — resume from the first step that has no recorded result.")
-    return (
-        f"[System note: The previous turn was interrupted by "
-        f"{reason_phrase}; the gateway is now back online. "
-        f"Any restart/shutdown command in the history has already "
-        f"run — do NOT re-execute or verify it. {resume_guidance} {tail_guidance}]"
-        + (f"\n\n{message}" if message else ""))
+            "No user is present on this non-interactive platform, so do NOT emit a 'session restored' "
+            "acknowledgement or ask questions. Review the conversation history and CONTINUE the interrupted "
+            "task to completion.")
+    unverifiable = ("stop and ask the user one specific question about that step." if interactive
+                    else "do not retry it; report that step as unverified.")
+    tail_guidance = (
+        "Do NOT re-run tool calls whose results already appear in the history — resume from the first step that "
+        "has no recorded result. A tool call with no recorded result has an UNKNOWN effect: inspect current state "
+        "before retrying it. If the effect cannot be verified and retrying could duplicate an external or "
+        f"irreversible action, {unverifiable}")
+    return (f"[System note: The previous turn was interrupted by {reason_phrase}; the gateway is now back online. "
+            f"Any restart/shutdown command in the history has already run — do NOT re-execute or verify it. "
+            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history)}]"
+            + (f"\n\n{message}" if message else ""))
 
 
-def _prepare_resume_pending_message(
-    reason: Optional[str], message: Optional[str], *, interactive: bool = True) -> tuple[str, str]:
+def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str], *, interactive: bool = True,
+                                    history: Any = ()) -> tuple[str, str]:
     """Return the recovery message and the user text to persist.
 
     Empty original: persist the note (a "" user row trips the pre-call sanitizer). Real text: persist clean.
@@ -1089,7 +1082,7 @@ def _prepare_resume_pending_message(
     words: the transcript stays scaffold-free (the model still receives the wrapped note), and a non-empty
     row never trips the sanitizer.
     """
-    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive)
+    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history)
     persist_message = message if isinstance(message, str) and message.strip() else recovery_message
     return recovery_message, persist_message
 
@@ -1292,14 +1285,13 @@ def _build_gateway_agent_history(
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Preserve only a sidecar matching the complete rendered message,
-                # optionally followed by the normal context separator. Cleanup
-                # above already invalidated sidecars containing stripped content.
-                sidecar = entry.get("api_content")
-                if rendered != content and sidecar and not (
-                    sidecar == rendered or sidecar.startswith(rendered + "\n\n")
-                ):
+                # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.
+                sidecar, stamp = entry.get("api_content"), rendered.removesuffix(content)
+                if rendered != content and sidecar and not (sidecar == rendered or sidecar.startswith(
+                        rendered + "\n\n") or (stamp != rendered and stamp in sidecar)):
                     entry.pop("api_content", None)
+                    if "[The user sent an image" in sidecar:  # run_inbound._enrich_message_with_vision
+                        entry["api_content"] = _render_msg_ts(_strip_msg_ts(sidecar, tz=_msg_tz)[0], replay_timestamp, tz=_msg_tz)
                 entry["content"] = rendered
             if msg.get("mirror"):
                 mirror_src = msg.get("mirror_source", "another session")
@@ -1330,7 +1322,7 @@ def _select_cached_agent_history(
     retention.
     """
     if isinstance(live_history, list) and len(live_history) > len(persisted_history):
-        from agent.session_persistence import _is_ephemeral_scaffolding
+        from session_rules.turns import _is_ephemeral_scaffolding
 
         has_unpersisted_row = any(
             isinstance(message, dict) and not message.get("_db_persisted")
@@ -1380,9 +1372,6 @@ def _last_transcript_timestamp(history: Optional[list[dict[str, Any]]]) -> Any:
     return None
 
 
-# Tool output may hold literal MEDIA: examples (docs, logs); only deliberate media producers may auto-append.
-_AUTO_APPEND_MEDIA_TOOL_NAMES = {"text_to_speech", "text_to_speech_tool", "image_generate"}
-
 # Replay-history canonicalization lives in agent/replay_cleanup.py so every resume
 # surface and the send path share one implementation.
 from agent.replay_cleanup import canonicalize_replay_history
@@ -1409,125 +1398,6 @@ def _strip_auto_continue_noise(content: Any) -> Any:
             return ""
         text = text[end + 1 :].lstrip()
     return text
-
-# Tools whose deliverable is a JSON payload with a local-file path field rather than a literal ``MEDIA:`` tag.
-_JSON_MEDIA_TOOL_PATH_FIELDS = ("host_image", "image", "agent_visible_image")
-
-
-# Extension-anchored MEDIA: matcher (mirrors the dispatch site); a bare ``MEDIA:`` in prose never auto-appends.
-_TOOL_MEDIA_RE = re.compile(
-    r'MEDIA:((?:[A-Za-z]:[/\\]|/|~\/)\S+\.(?:png|jpe?g|gif|webp|'
-    r'mp4|mov|avi|mkv|webm|ogg|opus|mp3|wav|m4a|'
-    r'flac|epub|pdf|zip|rar|7z|docx?|xlsx?|pptx?|'
-    r'txt|csv|apk|ipa))',
-    re.IGNORECASE)
-
-
-# Shared with cron delivery and gateway background tasks; canonical names live in gateway.media_repair.
-from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
-
-
-def _collect_auto_append_media_tags(
-    messages: list[dict[str, Any]], history_offset: int = 0,
-    history_media_paths: Optional[set] = None) -> tuple[list[str], bool]:
-    """Collect real media tags from current-turn producer-tool results only.
-
-    Producer allowlist: docs/logs/search results contain example MEDIA: strings that must never become
-    attachments. If mid-run compression shrank the list below the history length the slice is
-    untrustworthy, so scan every message (dedup via history_media_paths).
-
-    1. Producer-tool allowlist: only tools that intentionally emit deliverable artifacts (TTS) are eligible.
-    (Fixes the original report behind #16721.) 2. Current-turn isolation: only messages produced this turn
-    are scanned, so a tool result from an earlier turn (still present in the full message list) cannot leak
-    onto a later text-only reply (#34608).
-    When that happens the slice boundary is no longer trustworthy, so fall back to scanning every message
-    and rely on ``history_media_paths`` for dedup, preserving the compression-safe behaviour of #160. The
-    producer-tool allowlist still applies on the fallback path.
-    """
-    history_media_paths = history_media_paths or set()
-    new_messages = (messages[history_offset:]
-                    if history_offset and len(messages) >= history_offset else messages)
-
-    tool_name_by_call_id = _tool_name_by_call_id(new_messages)
-
-    media_tags: list[str] = []
-    has_voice_directive = False
-    for msg in new_messages:
-        if msg.get("role") not in ("tool", "function"):
-            continue
-        call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "")
-        if tool_name_by_call_id.get(call_id) not in _AUTO_APPEND_MEDIA_TOOL_NAMES:
-            continue
-        content = str(msg.get("content") or "")
-        tool_name = tool_name_by_call_id.get(call_id)
-        # image_generate emits a JSON path field, not a MEDIA: tag; extract it: deterministic delivery.
-        if tool_name == "image_generate" and "MEDIA:" not in content:
-            try:
-                payload = json.loads(content)
-            except Exception:
-                payload = None
-            if isinstance(payload, dict) and payload.get("success"):
-                for field in _JSON_MEDIA_TOOL_PATH_FIELDS:
-                    path = payload.get(field)
-                    if (isinstance(path, str)
-                            and _TOOL_MEDIA_RE.fullmatch(f"MEDIA:{path}")
-                            and path not in history_media_paths):
-                        media_tags.append(f"MEDIA:{path}")
-                        break
-            continue
-        if "MEDIA:" not in content:
-            continue
-        for match in _TOOL_MEDIA_RE.finditer(content):
-            path = match.group(1).strip().rstrip('",}')
-            if path and path not in history_media_paths:
-                media_tags.append(f"MEDIA:{path}")
-        if "[[audio_as_voice]]" in content:
-            has_voice_directive = True
-
-    return media_tags, has_voice_directive
-
-
-def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
-    """Dedup set of media paths already delivered (JSON-payload and assistant-message shapes alike).
-
-    Missing the JSON-payload shape caused #46627; missing the assistant-message shape caused repeated
-    delivery when the model echoed a previous MEDIA tag.
-    """
-    paths: set = set()
-    tool_name_by_call_id = _tool_name_by_call_id(agent_history)
-
-    def _add_text_media_paths(content: str) -> None:
-        for match in _TOOL_MEDIA_RE.finditer(content):
-            path = match.group(1).strip().rstrip('",}')
-            if path:
-                paths.add(path)
-        # The regex misses quoted/spaced paths extract_media accepts; use the same extractor to dedup.
-        media_files, _ = BasePlatformAdapter.extract_media(content)
-        paths.update(path for path, _is_voice in media_files)
-
-    for msg in agent_history:
-        role = msg.get("role")
-        if role not in ("assistant", "tool", "function"):
-            continue
-        content = str(msg.get("content", "") or "")
-        if "MEDIA:" in content:
-            _add_text_media_paths(content)
-            continue
-        if role == "assistant":
-            continue
-        cid = str(msg.get("tool_call_id") or msg.get("call_id") or "")
-        if tool_name_by_call_id.get(cid) == "image_generate":
-            try:
-                payload = json.loads(content)
-            except Exception:
-                payload = None
-            if isinstance(payload, dict) and payload.get("success"):
-                for field in _JSON_MEDIA_TOOL_PATH_FIELDS:
-                    jp = payload.get(field)
-                    if isinstance(jp, str) and jp:
-                        paths.add(jp)
-                        break
-    return paths
 
 def _home_target_env_var(platform_name: str) -> str:
     """Home-target env var: the plugin's ``cron_deliver_env_var``, then
@@ -1566,10 +1436,10 @@ from hermes_constants import get_hermes_home, get_hermes_home_override, get_proc
 _hermes_home = get_process_hermes_home()
 
 # Load ~/.hermes/.env first: user-managed env files must override stale shell exports on restart.
-from hermes_cli.env_loader import bridge_config_scalars, load_hermes_dotenv
+from hermes_cli.env_loader import bridge_config_scalars, load_hermes_dotenv, load_launch_home_dotenv
 from hermes_cli._startup_fast import project_root_str
 _env_path = _hermes_home / '.env'
-load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / '.env')
+_home_elsewhere = load_launch_home_dotenv(_hermes_home, Path(project_root_str()) / '.env')
 
 
 def _reload_runtime_env_preserving_config_authority() -> None:
@@ -1621,7 +1491,7 @@ def _current_max_iterations() -> int:
     return _resolve_turn_limit(os.getenv("HERMES_MAX_ITERATIONS"))
 
 
-from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, suppress
+from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, nullcontext, suppress
 
 
 class MultiplexConfigError(RuntimeError):
@@ -1678,8 +1548,8 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     bare ``_check_gateway_running`` reports "running" for every home we serve — standing us down
     from all of them and stopping cron host-wide.
     """
+    from gateway.run_sessions_only import owner_is_sessions_only as sessions_only  # it runs no ticker
     from gateway.status import get_running_pid, resolve_gateway_liveness
-
     try:
         liveness = resolve_gateway_liveness(
             profile_dir=Path(home), use_cache=False,
@@ -1687,7 +1557,7 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     except Exception as exc:
         logger.debug("Cron profile gate probe failed for %s (ticking it): %s", name, exc)
         return True
-    return not (liveness.running and liveness.pid is not None and liveness.pid != os.getpid())
+    return not liveness.running or liveness.pid in (None, os.getpid()) or sessions_only(Path(home), liveness.pid)
 
 
 def _enable_multiplex_log_routing(config: object) -> bool:
@@ -1745,12 +1615,12 @@ async def _reclaim_stale(runner: object) -> None:
     """Fail handoffs left in ``running`` by a gateway that died mid-dispatch (once per store at startup).
     ``running`` is only set for one in-process dispatch, so a leftover row belongs to a dead process and
     blocks ``request_handoff`` for that session forever. Defensive: a raising reclaim aborts startup."""
-    reclaim = getattr(getattr(runner, "_session_db", None), "reclaim_stale_running_handoffs", None)
-    if not callable(reclaim):
+    store = getattr(runner, "persistence", None)
+    if store is None:
         return
     try:
-        ids = await reclaim(
-            "gateway stopped mid-handoff; state reclaimed at startup. Re-run /handoff to try again.")
+        ids = await store.aio.coordination.reclaim_stale_running_handoffs(
+            error="gateway stopped mid-handoff; state reclaimed at startup. Re-run /handoff to try again.")
     except Exception:
         logger.debug("Stale-handoff reclaim raised", exc_info=True)
         return
@@ -1764,7 +1634,7 @@ def _terminal_scope_cwd(default: str = "") -> str:
     """Scope-aware TERMINAL_CWD read for footer/context surfaces. Only an import failure falls back:
     an active refusal scope must raise, not use the launch cwd."""
     try:
-        from tools.terminal_scope import terminal_env as _ts_env
+        from terminal_backends.terminal_scope import terminal_env as _ts_env
     except ImportError:
         return os.environ.get("TERMINAL_CWD", default)
     return _ts_env("TERMINAL_CWD", default)
@@ -1808,9 +1678,8 @@ def _profile_runtime_scope(
 
 @_asynccontextmanager
 async def _async_profile_runtime_scope(profile_home: Path):
-    """Enter a profile scope without loading secret files on the event loop."""
-    secrets = await asyncio.to_thread(_load_profile_secret_scope, Path(profile_home))
-    with _profile_runtime_scope(Path(profile_home), secrets):
+    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope  # file reads off the loop (#144883)
+    async with prepared_profile_runtime_scope(profile_home):
         yield
 
 
@@ -1856,32 +1725,31 @@ def load_gateway_config_for_runner() -> "GatewayConfig":
 
 
 async def _discover_gateway_mcp_tools(config: object) -> None:
-    """Run startup MCP discovery for every profile this gateway serves: ``discover_mcp_tools`` reads
-    ``mcp_servers`` from ``get_hermes_home()``'s config, so an unscoped call only connects the launch
-    profile's servers (single-profile gateways keep the unscoped call).
-
-    Under multiplex, run it once per served profile inside that profile's ``_profile_runtime_scope`` and
-    carry the scope into the executor thread with ``copy_context()`` (the same shape as
-    ``_run_in_executor_with_context``). See #95518.
-
-    No gateway run can complete a browser OAuth flow (nobody watches its stdout; on Windows its
-    DEVNULL stdin even passes ``isatty``), so discovery runs with interactive OAuth suppressed — the
-    same gate the CLI's background discovery uses. An expired token then parks the server with an
-    actionable ``hermes mcp login`` warning instead of opening an authorize tab.
-    """
-    from tools.mcp_oauth import suppress_interactive_oauth
-    from tools.mcp_tool_discovery import discover_mcp_tools
+    """Run startup MCP discovery with interactive OAuth suppressed (unattended gateways cannot
+    complete browser OAuth). Single-profile gateways keep the unscoped call; under multiplex, run
+    once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
+    progress lease and logging start/end per profile (#160479)."""
+    from hermes_startup_watchdog import report_startup_progress
+    from tools.mcp.auth import suppress_interactive_oauth
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.runtime import discovery_pass_lease_seconds
     loop = asyncio.get_running_loop()
     with suppress_interactive_oauth():
         if not getattr(config, "multiplex_profiles", False):
             await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             return
+        lease_s = discovery_pass_lease_seconds()
         for profile_name, profile_home in _multiplex_profile_homes(config):
+            report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
+            started = time.monotonic()
+            logger.info("MCP tool discovery starting for profile '%s'", profile_name)
             try:
                 with _profile_runtime_scope(Path(profile_home)):
                     await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             except Exception:
-                logger.warning("MCP tool discovery failed for profile '%s'", profile_name, exc_info=True)
+                logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
+            else:
+                logger.info("MCP tool discovery finished for profile '%s' in %.2fs", profile_name, time.monotonic() - started)
 
 
 def _platform_has_bot_credential(platform: "Platform", platform_config: "PlatformConfig") -> bool:
@@ -2097,7 +1965,7 @@ def _load_bridge_config(config_path: Path) -> dict:
 
 _config_path = _hermes_home / 'config.yaml'
 _cfg: dict = {}
-if config_exists(_config_path):
+if config_exists(_config_path) and not _home_elsewhere:  # elsewhere: that backend writes this file; nothing of it is exported
     try:
         _cfg = _load_bridge_config(_config_path)
         _bridge_config_to_env(_cfg)
@@ -2161,7 +2029,8 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
-from gateway.run_turn import GatewayTurnMixin, is_context_overflow_failure_result
+from gateway.run_turn import GatewayTurnMixin
+from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
 from gateway.run_busy import GatewayBusySessionMixin
 from gateway.run_config_loaders import GatewayConfigLoadersMixin
@@ -2278,10 +2147,10 @@ def _resolve_runtime_agent_kwargs() -> dict:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
     if fallback_entry is not None:
-        # The entry's model is the one this agent must send (#112600). Carry the fallback notice so the
-        # gateway can surface a user-visible provider switch (#74349); the caller must pop
-        # ``_fallback_notice`` before forwarding kwargs to AIAgent.
+        # The entry's model is what this agent sends (#112600); the caller pops the notice (#74349).
+        from agent.primary_auth_fallback import RUNTIME_KEY  # and the primary's failed login (#147212)
         return {**_runtime_agent_kwargs(runtime), "model": fallback_entry["model"],
+                RUNTIME_KEY: runtime.get(RUNTIME_KEY),
                 "_fallback_notice": pre_agent_fallback_notice(
                     _primary_provider, _primary_model,
                     runtime.get("provider") or fallback_entry.get("provider") or "unknown",
@@ -2405,15 +2274,15 @@ def _resolve_gateway_model_context(
         context_length=context_length, context_source=context_source)
 
 
-def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None) -> dict:
+def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None, base_url: Optional[str] = None) -> dict:
     """Resolve runtime credentials for a specific provider (e.g. from channel override).
 
     ``target_model`` is the model the override will actually send: the ladder's model-keyed rungs
     (Zen/Go relay + api_mode) must see it rather than config's ``default``, or a Go-only override
-    resolves an api_mode/base_url the sent model cannot use (#112600)."""
+    resolves an api_mode/base_url the sent model cannot use (#112600); a bare custom ``base_url`` gets its own key."""
     from hermes_cli.runtime_provider import resolve_runtime_provider, format_runtime_provider_error
     try:
-        runtime = resolve_runtime_provider(requested=provider, target_model=target_model or None)
+        runtime = resolve_runtime_provider(requested=provider, target_model=target_model or None, explicit_base_url=base_url if str(provider).strip().lower() == "custom" else None)
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
     return {
@@ -2434,12 +2303,11 @@ def _deep_merge_request_overrides(base: Optional[dict], override: Optional[dict]
     return _deep_merge(base_dict, override_dict)
 
 
-def _credential_pool_for_provider(provider: Optional[str]):
-    """Return the live credential pool for a provider id (e.g. ``custom:hyper``)."""
-    if not provider or not str(provider).strip():
-        return None
+def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None, base_url: Optional[str] = None):
+    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232), at the override's endpoint."""
+    from gateway.run_turn_prepare import resolve_override_runtime_kwargs  # another endpoint: its own pool (#161848)
     try:
-        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip()).get("credential_pool")
+        return resolve_override_runtime_kwargs(str(provider).strip(), target_model, base_url).get("credential_pool") if str(provider or "").strip() else None
     except Exception:
         logger.debug("Failed to resolve credential pool for provider=%s", provider, exc_info=True)
         return None
@@ -2605,7 +2473,7 @@ def _reap_gateway_turn_processes(
                 "is_still_current check failed for turn %s (%s); reaping anyway",
                 task_id, source, exc_info=True)
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     try:
         killed = process_registry.kill_started_since(task_id, process_baseline, source=source)
     except Exception:
@@ -2824,12 +2692,6 @@ def _platform_config_key(platform: Platform) -> str:
     return "cli" if platform == Platform.LOCAL else platform.value
 
 
-def _teams_pipeline_plugin_enabled() -> bool:
-    """Return True when the standalone Teams pipeline plugin is enabled."""
-    enabled = cfg_get(_load_gateway_config(), "plugins", "enabled", default=[])
-    return isinstance(enabled, list) and ("teams_pipeline" in enabled or "teams-pipeline" in enabled)
-
-
 def _gateway_config_home() -> Path:
     """Return the Hermes home that gateway config reads should use."""
     override = get_hermes_home_override()
@@ -2908,9 +2770,6 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
     return None
 
 
-_PROFILE_ID_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-
-
 def _parse_session_key(session_key: str) -> dict | None:
     """Parse a session key (``agent:{ns}:{platform}:{chat_type}:{chat_id}[:{extra}...]``).
 
@@ -2921,11 +2780,13 @@ def _parse_session_key(session_key: str) -> dict | None:
     is omitted. Named profiles are reported as ``profile``; ``main`` keys keep their historical
     shape exactly (no ``profile`` key) so equality assertions on parsed dicts stay stable.
     """
+    from hermes_constants import PROFILE_ID_RE
+
     parts = session_key.split(":")
     if (
         len(parts) >= 5
         and parts[0] == "agent"
-        and (parts[1] in ("main", "main~") or _PROFILE_ID_KEY_RE.match(parts[1]))
+        and (parts[1] in ("main", "main~") or PROFILE_ID_RE.match(parts[1]))
     ):
         result = {"platform": parts[2], "chat_type": parts[3], "chat_id": parts[4]}
         if parts[1] != "main":
@@ -3002,7 +2863,7 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
         return text
 
     if evt_type in ("async_delegation", "heartbeat"):
-        from tools.process_registry_notifications import format_process_notification
+        from agent.completion_notices.rendering import format_process_notification
         return format_process_notification(evt)
 
     return None
@@ -3011,7 +2872,7 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
 def _drain_gateway_watch_events(completion_queue) -> list[dict]:
     """Drain gateway-owned watch events without spinning on requeued events.
     Foreign events requeued inside ``while not queue.empty()`` never terminate: detach, then requeue."""
-    from tools.environments.sandbox_scope import event_visible
+    from terminal_backends.hosted_scope import event_visible
     watch_events: list[dict] = []
     requeue: list[dict] = []
     while not completion_queue.empty():
@@ -3033,7 +2894,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
 
 # Weak ref to the active GatewayRunner; tools like send_message route through its live adapters.
 import weakref as _weakref
-_gateway_runner_ref: _weakref.ref = lambda: None
+_gateway_runner_ref: Callable[[], Optional[Any]] = lambda: None
 
 
 def _normalize_empty_agent_response(
@@ -3046,8 +2907,7 @@ def _normalize_empty_agent_response(
     (api_calls > 0) but returned no text. Fix for #18765.
     Also surfaces a retry hint when the agent never ran at all (api_calls == 0) for a non-interrupted,
     non-failed turn -- this is the silent-drop pattern observed after ``/stop`` where the next user message
-    hits a stale generation token and returns an empty result, leaving the platform with nothing to send.
-    (#31884)
+    hits a stale generation token and returns an empty result, leaving the platform with nothing to send. (#31884)
 
     A failed context-overflow turn whose ``final_response`` is only the raw provider envelope
     (``HTTP 400: {...}``) is rewritten too: returned unchanged, chat sanitizers turn it into a
@@ -3166,22 +3026,22 @@ def _preserve_queued_followup_history_offset(
 async def _dispose_unused_adapter(adapter: BasePlatformAdapter | None) -> None:
     """Best-effort dispose for an adapter that never made it onto ``self.adapters`` (may be ``None``).
     Nothing else calls ``disconnect()`` on it, so ``__init__`` resources (e.g. SQLite fds) would leak
-    until GC (not prompt for asyncio-bound objects) and exhaust the fd ulimit over a long retry loop.
+    until GC and exhaust the fd ulimit over a long reconnect-watcher retry loop (#37011).
 
-    The reconnect watcher in ``GatewayRunner._platform_reconnect_watcher`` constructs a fresh adapter on
-    every retry attempt. When the connect call fails — for any of the three reasons (non-retryable error,
-    retryable error, exception during connect) — the adapter is dropped without ever being installed, so
-    nothing else will call its ``disconnect()``. ``APIServerAdapter`` opens a SQLite ``ResponseStore`` that
-    holds 2 fds — the db file and its WAL sidecar) stay open until garbage collection sweeps the unreachable
-    object, which Python's cyclic GC does not do promptly for asyncio-bound objects with native handles. The
-    cumulative leak is 2 fds × every retry at the 300s backoff cap ≈ 12 fds/hour, and the default 2560-fd
-    ulimit is exhausted in ~12h of continuous failure, after which every open() call on the gateway raises
-    ``OSError: [Errno 24] Too many open files`` and the gateway becomes a zombie (#37011).
+    Bounded like shutdown teardown: the reconnect watcher awaits this for EVERY queued platform, so one
+    adapter whose ``disconnect()`` hangs (a client task that swallows cancellation) would otherwise stop
+    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached.
     """
     if adapter is None:
         return
+    lifecycle = GatewayAdapterLifecycleMixin
     try:
-        await adapter.disconnect()
+        timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
+        if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
+            logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
+                           getattr(adapter, "name", type(adapter).__name__))
+            return
+        await task
     except Exception:
         # Half-constructed adapters may raise; must not abort the watcher (CancelledError propagates).
         logger.debug(
@@ -3420,26 +3280,24 @@ class GatewayRunner(
         self._init_registries_and_clocks()
 
     def _open_session_db_for_active_scope(self, raise_on_error: bool = False) -> Any:
-        """AsyncSessionDB for the active profile scope, resolved per access (not in ``__init__``) since
-        ``SessionDB()`` reads the context-local HERMES_HOME; one handle cached per path. Construction
+        """Storage interface handle for the active profile scope, resolved per access (not in ``__init__``)
+        since the scope follows the context-local HERMES_HOME; one handle cached per profile. Construction
         failure enters bounded backoff; ``raise_on_error=True`` (priming) propagates it.
 
-        Same per-path cache as ``SessionStore._open_session_db_for_active_scope`` (#88532): ``SessionDB()``
-        resolves ``_default_db_path()`` at call time through the context-local HERMES_HOME override
-        installed by ``_profile_runtime_scope``, so resolving per access — instead of once in ``__init__`` —
-        is what lets /resume, /title, /history and session search on a multiplexed gateway read the *serving
-        profile's* store rather than the root one.
-        One ``AsyncSessionDB`` is cached per resolved path, so the wrapper identity is stable per profile
-        (callers compare and stash it) and two profiles never share a handle. A construction failure enters
-        bounded backoff; one caller retries after the deadline while concurrent callers continue to see the
-        unavailable fallback. ``raise_on_error=True`` (construction-time priming) propagates the failure
-        after recording that recoverable state so ``__init__`` can record ``_session_db_init_error`` for the
-        #88235 broadcast.
+        Same per-profile cache as ``SessionStore._open_persistence_for_active_scope`` (#88532): the scope
+        resolves at call time through the context-local HERMES_HOME override installed by
+        ``_profile_runtime_scope``, so resolving per access — instead of once in ``__init__`` — is what lets
+        /resume, /title, /history and session search on a multiplexed gateway read the *serving profile's*
+        store rather than the root one.
+        One handle is cached per profile scope, so its identity is stable per profile (callers compare and
+        stash it) and two profiles never share a handle. A construction failure enters bounded backoff; one
+        caller retries after the deadline while concurrent callers continue to see the unavailable fallback.
+        ``raise_on_error=True`` (construction-time priming) propagates the failure after recording that
+        recoverable state so ``__init__`` can record ``_session_db_init_error`` for the #88235 broadcast.
         """
-        from hermes_state import AsyncSessionDB, _default_db_path
-        from hermes_state_registry import acquire
         from gateway.session_db_recovery import RecoverableHandleCache
-        path = Path(_default_db_path())
+        from persistence_assembly import open_persistence, profile_scope
+        scope = profile_scope()
         cache = getattr(self, "_session_db_handle_cache", None)
         if cache is None:
             # Test runners built with object.__new__ skip __init__.
@@ -3448,39 +3306,31 @@ class GatewayRunner(
             self._session_db_handle_cache = cache
 
         def _open():
-            # Borrow the SessionStore's handle (same path) so state.db doesn't get two writers/pools.
-            # The store owns/sweeps it at shutdown; this cache holds only the async wrapper (close_all).
-            # Both caches resolve the SAME ``_default_db_path()``, so the process was holding two writer
-            # connections and two read pools against one state.db — the fd budget doubled for nothing, and
-            # doubled again per profile on a multiplexed gateway (#98573). A borrowed wrapper goes stale only
-            # when the registry tears its generation down (profile unserve/delete); both caches then drop
-            # the dead handle and reopen through the registry. While the store's own open is failing there
-            # is nothing to borrow, so nothing is cached here either.
+            # The session store's handle for the scope, so both read one store (the store closes it); while
+            # the store's own handle cannot open, nothing is opened here either. A runner without a store
+            # opens its own (one writer per path, #98573).
             store = getattr(self, "session_store", None)
-            borrowed = getattr(store, "_db", None) if store is not None else None
-            if borrowed is not None:
-                wrapper = AsyncSessionDB(borrowed)
-                # close_all_session_db_handles() must not close what the store owns (its sweep runs first).
-                wrapper.__dict__["_hermes_borrowed_handle"] = True
-                return wrapper
             if store is not None:
-                # Store handle unavailable: opening our own would resurrect the duplicate borrowed away.
-                raise RuntimeError("SessionStore SQLite handle unavailable")
+                if (persistence := store._scoped_persistence()) is None:
+                    raise RuntimeError("SessionStore SQLite handle unavailable")
+                return persistence
             try:
-                return AsyncSessionDB(acquire())
+                handle = open_persistence(scope, eager=True)
             except Exception as exc:
                 logger.warning("SQLite session store not available: %s", exc)
                 raise
+            self.__dict__.setdefault("_session_db_owned", []).append(handle)
+            return handle
 
         def _recovered() -> None:
             self._session_db_init_error = None
             logger.info("SQLite session store recovered")
 
-        return cache.get(path, _open, raise_on_error=raise_on_error, on_recovered=_recovered)
+        return cache.get(scope.profile_dir, _open, raise_on_error=raise_on_error, on_recovered=_recovered)
 
     @property
     def _session_db(self) -> Any:
-        """The AsyncSessionDB for the active profile scope, or a pinned override (assigning
+        """The storage interface handle for the active profile scope, or a pinned override (assigning
         ``runner._session_db`` pins it for every later read — tests install fakes/None this way)."""
         if self._session_db_pinned is not _SESSION_DB_UNPINNED:
             return self._session_db_pinned
@@ -3491,51 +3341,24 @@ class GatewayRunner(
         self._session_db_pinned = value
 
     def close_all_session_db_handles(self) -> None:
-        """Close every per-profile AsyncSessionDB this runner opened.
+        """Close every per-profile storage interface handle this runner opened.
 
-        Drained under the lock, closed outside it; a pinned handle is the pinner's to close. Wrappers
+        Drained under the lock, closed outside it; a pinned handle is the pinner's to close. Handles
         BORROWED from ``session_store`` are skipped: the store's sweep (runs first) closes them.
 
         See #98573.
         """
-        def _close(db) -> None:
-            if getattr(db, "__dict__", {}).get("_hermes_borrowed_handle"):
+        owned = self.__dict__.get("_session_db_owned", [])
+
+        def _close(handle) -> None:
+            if not any(handle is mine for mine in owned):
                 return
-            inner = getattr(db, "_db", db)
-            if inner is None or not hasattr(inner, "close"):
-                return
-            # Shared instances no-op on close() (the registry owns the lifecycle). Release the refcount
-            # instead (#90837).
-            from hermes_state_registry import release_or_close
             try:
-                release_or_close(inner)
+                handle.close()
             except Exception as exc:
-                logger.debug("SessionDB close error during handle sweep: %s", exc)
+                logger.debug("Storage handle close error during handle sweep: %s", exc)
 
         self._session_db_handle_cache.close_all(_close)
-
-    def _wire_teams_pipeline_runtime(self) -> None:
-        """Bind the Teams meeting pipeline runtime to Graph webhook ingress (no-op if adapter/plugin off)."""
-        if Platform.MSGRAPH_WEBHOOK not in self.adapters:
-            return
-        if not _teams_pipeline_plugin_enabled():
-            logger.debug("Teams pipeline plugin is disabled; skipping runtime wiring")
-            return
-        try:
-            from plugins.teams_pipeline.runtime import bind_gateway_runtime
-        except Exception as exc:
-            logger.warning("Teams pipeline runtime import failed: %s", exc)
-            return
-        try:
-            bound = bind_gateway_runtime(self)
-        except Exception as exc:
-            logger.warning("Teams pipeline runtime wiring failed: %s", exc)
-            return
-        if bound:
-            logger.info("Teams pipeline runtime bound to msgraph webhook ingress")
-        elif self._teams_pipeline_runtime_error:
-            logger.warning(
-                "Teams pipeline runtime unavailable: %s", self._teams_pipeline_runtime_error)
 
     def _warn_if_docker_media_delivery_is_risky(self) -> None:
         """Warn when Docker-backed gateways lack an explicit export mount: MEDIA delivery runs in the
@@ -3601,10 +3424,10 @@ class GatewayRunner(
                     _profile = get_active_profile_name() or "default"
                 except Exception:
                     _profile = None
-        return build_session_key(
-            source, group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False),
-            profile=_profile)
+        from gateway.session_dm_threads import dm_thread_key_source, telegram_extra_for
+        return build_session_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db),
+            group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
+            thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False), profile=_profile)
 
     # Telegram General topic in forum-enabled private chats: clients omit message_thread_id or send "1"; both = root.
     _TELEGRAM_GENERAL_TOPIC_IDS = frozenset({"", "1"})
@@ -3903,8 +3726,8 @@ class GatewayRunner(
     # Plugin-migrated platforms declare ``allow_update_command=True`` on their ``PlatformEntry`` instead.
     _UPDATE_ALLOWED_PLATFORMS = frozenset({
         Platform.TELEGRAM, Platform.SLACK, Platform.WHATSAPP, Platform.SIGNAL, Platform.MATRIX,
-        Platform.EMAIL, Platform.SMS, Platform.DINGTALK,
-        Platform.FEISHU, Platform.WECOM, Platform.WECOM_CALLBACK, Platform.WEIXIN, Platform.BLUEBUBBLES, Platform.QQBOT, Platform.LOCAL,
+        Platform.EMAIL, Platform.SMS,
+        Platform.BLUEBUBBLES, Platform.LOCAL,
     })
 
     def _set_session_env(self, context: SessionContext) -> list:
@@ -4146,40 +3969,9 @@ class GatewayRunner(
         return None
 
     def _resolve_profile_home_for_source(self, source: SessionSource) -> Path:
-        """Resolve which profile's HERMES_HOME serves this source: the pinned identity's runtime
-        home, else ``source.profile``, then ``_profile_name_for_source`` (sources bypassing
-        ``build_source``), then the active profile."""
-        from gateway.profile_routing import ProfileRouteRejected
-        from gateway.session_identity import identity_of
-        from hermes_cli.profiles import get_active_profile_name, get_profile_dir, profile_exists
-        from hermes_constants import get_hermes_home
-        identity = identity_of(source)
-        if identity is not None:
-            return identity.runtime_home
-        explicit_profile = None  # explicitly requested (source or routing) vs. default fallback
-        try:
-            name = (source.profile or "").strip() or self._profile_name_for_source(source)
-            explicit_profile = name or None
-            if not name:
-                name = get_active_profile_name() or "default"
-            profile_dir = get_profile_dir(name)
-            if explicit_profile and not profile_exists(name):
-                logger.warning(
-                    "Profile %r does not exist for source %s/%s (guild_id=%s), "
-                    "falling back to global HERMES_HOME",
-                    explicit_profile, source.platform.value, source.chat_id,
-                    getattr(source, "guild_id", None))
-                return get_hermes_home()
-            return profile_dir
-        except ProfileRouteRejected:
-            raise
-        except Exception:
-            logger.warning(
-                "Failed to resolve profile directory for source %s/%s (guild_id=%s), "
-                "falling back to global HERMES_HOME: %s",
-                source.platform.value, source.chat_id, getattr(source, "guild_id", None),
-                explicit_profile or "(no profile)", exc_info=True)
-            return get_hermes_home()
+        """Profile HERMES_HOME serving *source*; see ``gateway.run_profile_home``."""
+        from gateway.run_profile_home import resolve_profile_home_for_source
+        return resolve_profile_home_for_source(self, source)
 
     @dataclasses.dataclass
     class _RunAgentDisplay:
@@ -4283,13 +4075,6 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
             fut.result(timeout=30)
 
 
-def _housekeeping_paste_sweep() -> None:
-    from hermes_cli.debug import _sweep_expired_pastes
-    deleted, remaining = _sweep_expired_pastes()
-    if deleted:
-        logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
-
-
 def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
     """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
     loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
@@ -4343,51 +4128,54 @@ def _profile_sessions_dir(launch: Optional[tuple[Path, Path]]) -> Path:
 
 def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None) -> None:
     """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
-    by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own
-    SessionDB — SQLite connections are thread-bound.
+    by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
+    on the profile's store and closes it when done.
 
-    Profile-scoped by its caller: ``acquire()``, ``get_hermes_home()`` and ``load_config()`` all
+    Profile-scoped by its caller: ``profile_scope()``, ``get_hermes_home()`` and ``load_config()`` all
     resolve through the active scope, so an unscoped run swept only the LAUNCH profile's store with
     the LAUNCH profile's retention settings and a multiplexed secondary was never archived, pruned
     or vacuumed by anyone — the dashboard/serve trigger defers to the gateway for every profile a
     gateway owns (``web_server_sessions``). *launch* carries the launch home's configured transcript
     dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
     from hermes_cli.config import load_config as _load_full_config
-    from hermes_state_registry import acquire, release_or_close
     _sess_cfg = (_load_full_config().get("sessions") or {})
     if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
         return
-    _adb = acquire()
+    from gateway.session_ingress_media import native_inputs_root
+    from persistence_assembly import open_persistence, open_store_admin, profile_scope
+    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
+    scope = profile_scope()
+    store = open_persistence(scope, eager=True)
     try:
         if _sess_cfg.get("auto_archive", False):
-            _adb.maybe_auto_archive(
-                idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
+            run_auto_archive(
+                store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
                 min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
         if _sess_cfg.get("auto_prune", False):
-            _adb.maybe_auto_prune_and_vacuum(
+            run_auto_prune_and_vacuum(
+                store, open_store_admin(scope, read_only=False), store_home=scope.profile_dir,
+                media_root=str(native_inputs_root()),
                 retention_days=int(_sess_cfg.get("retention_days", 90)),
                 min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)),
                 min_vacuum_interval_days=int(_sess_cfg.get("min_vacuum_interval_days", 30)),
                 vacuum=bool(_sess_cfg.get("vacuum_after_prune", True)),
                 sessions_dir=_profile_sessions_dir(launch))
     finally:
-        release_or_close(_adb)
+        store.close()
 
 
 def _housekeeping_deferred_fts_retry() -> None:
-    """A SessionDB opened while another process held the rebuild lock fails closed onto the LIKE fallback
-    and the gateway stays up for days. Non-blocking, rate-limited inside SessionDB; no-op when not stale."""
-    # Retry here, on the existing tick, against the shared instances this process already holds:
-    # non-blocking admission, no new thread, rate-limited inside SessionDB. No-op when nothing is stale (one
-    # attribute read per instance). See #100108.
-    from hermes_state_registry import borrow_live_shared_session_dbs
-    with borrow_live_shared_session_dbs() as _session_dbs:
-        for _sdb in _session_dbs:
-            _retry = getattr(_sdb, "retry_deferred_fts_recovery", None)
-            if callable(_retry) and _retry():
-                logger.info(
-                    "Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
-                    getattr(_sdb, "db_path", "state.db"))
+    """A store opened while another process held the rebuild lock fails closed onto the LIKE fallback
+    and the gateway stays up for days. Non-blocking, rate-limited inside the store; no-op when not stale."""
+    # Retry here, on the existing tick, against the stores this process already holds open:
+    # non-blocking admission, no new thread, rate-limited inside the store. No-op when nothing is stale (one
+    # attribute read per store). See #100108.
+    from persistence_assembly import live_stores, store_location
+    with live_stores() as stores:
+        for store in stores:
+            if store.search.retry_deferred_search_recovery():
+                logger.info("Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
+                            store_location(store.scope))
 
 
 def _housekeeping_memory_trim() -> None:
@@ -4400,7 +4188,7 @@ def _housekeeping_checkpoint_prune() -> None:
     """Checkpoint store retention + size cap on a live timer; ``auto_prune_from_config`` gates on
     ``checkpoints.auto_prune`` and the 24h ``.last_prune`` marker. Off the startup path because its
     ``git gc`` can block for tens of seconds on a large store."""
-    from tools.checkpoint_maintenance import auto_prune_from_config
+    from agent.checkpoints.maintenance import auto_prune_from_config
     auto_prune_from_config()
 
 
@@ -4420,12 +4208,10 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
         if profile_adapters is None:
             continue
         with _profile_runtime_scope(profile_home or get_hermes_home()):
-            owned = (getattr(runner, "_profile_bot_platforms", None) or {}).get(profile_name)
-            if (profile_name is not None and adapters
-                    and not sched_preflight.has_credential_platform(profile_adapters, owned)):
-                shared = sched_preflight.shared_route_adapters_for_current_home(adapters)
-                if shared:
-                    profile_adapters = shared
+            if profile_name is not None:
+                def _owned(name=profile_name):
+                    return (getattr(runner, "_profile_bot_platforms", None) or {}).get(name)
+                profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, _owned, adapters)
             cron_scheduler.drain_delivery_queue(profile_adapters, loop)
 
 
@@ -4438,7 +4224,9 @@ def _start_gateway_housekeeping(
     Cadences are ticks of ``interval``; inner gates own the real cadence."""
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
-    from gateway.run_housekeeping_disk import housekeeping_media_caches, maybe_post_auto_prune_prompt
+    from gateway.run_housekeeping_disk import (
+        housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
+        housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
         # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
@@ -4453,7 +4241,7 @@ def _start_gateway_housekeeping(
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", _housekeeping_paste_sweep)]
+        (60, "Paste sweep", housekeeping_paste_sweep)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
@@ -4475,8 +4263,12 @@ def _start_gateway_housekeeping(
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
         (1, "Plugin update check", profile_scoped_chore(runner, _housekeeping_plugin_update_check)),
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
+        (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
+        # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
+        # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
+        (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
         # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
         (1, "Checkpoint prune tick", _housekeeping_checkpoint_prune)]
 
@@ -4573,12 +4365,12 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
     pass_timeout = max(1.0, timeout / (len(profile_homes) + 1))
 
     def _do() -> None:
-        from tools.mcp_tool_common import _core
-        from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
+        from tools.mcp.models import current_registry_scope
         for profile_name, profile_home in profile_homes:
             try:
                 with _profile_runtime_scope(Path(profile_home), hydrate_secrets=False):
-                    shutdown_mcp_servers(scope=_core._mcp_registry_scope(), timeout=pass_timeout)
+                    shutdown_mcp_servers(scope=current_registry_scope(), timeout=pass_timeout)
             except Exception:
                 logger.debug("MCP shutdown raised for profile '%s'", profile_name, exc_info=True)
         try:
@@ -5020,11 +4812,11 @@ async def _host_attach_or_none(replace: bool, force: bool = False) -> Optional[b
     return None
 
 
-async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
-                        verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False) -> bool:
+async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False, verbosity: Optional[int] = 0,
+                        force: bool = False, idle_exit: bool = False, sessions_only: bool = False) -> bool:
     """Run the process lifecycle; the runner facade remains the public entrypoint."""
     from gateway.run_bootstrap import start_gateway as bootstrap
-    return await bootstrap(config, replace, verbosity, force, idle_exit)
+    return await bootstrap(config, replace, verbosity, force, idle_exit, sessions_only)
 
 
 def _guard_corrupt_user_config() -> None:
@@ -5105,8 +4897,6 @@ def main():
         from hermes_cli.gateway_multiplex_mode import log_multiplex_decision, resolve_multiplex_mode
         log_multiplex_decision(resolve_multiplex_mode(config))
 
-    # start_gateway() completes teardown before returning/raising SystemExit; force-exit after so a
-    # wedged non-daemon worker can't block Py_FinalizeEx's join. SystemExit caught so EVERY path exits.
     try:
         # start_gateway() performs the full graceful teardown (adapters disconnected, sessions saved +
         # flushed, SQLite closed, cron/MCP stopped, PID file + runtime lock released) before it returns OR
@@ -5117,8 +4907,9 @@ def main():
         # SystemExit is caught explicitly: start_gateway raises it on the clean-fatal-config (#51228),
         # planned-restart, and service-restart paths, all of which complete teardown first. Routing those
         # codes through the same os._exit backstop means EVERY exit path is wedge-proof, not just the
-        # boolean-return ones.
-        success = asyncio.run(start_gateway(config))
+        # boolean-return ones. exit_after_teardown bounds asyncio.run's own cleanup too (#165416).
+        from gateway.run_exit_backstop import exit_after_teardown
+        success = asyncio.run(exit_after_teardown(start_gateway, config))
         exit_code = 0 if success else 1
     except SystemExit as e:
         # e.code may be None (→ 0), an int, or a str (→ 1, like CPython).

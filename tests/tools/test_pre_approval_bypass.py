@@ -3,12 +3,15 @@ turns a bypass on asks it before anything is written (``config.set yolo`` in eve
 ``config.set approvals.mode off``, ``slash.exec /yolo``), a resumed chat's stored bypass is re-armed
 only while it allows, and switching approvals back on is never asked."""
 
+import contextlib
 import types
 
 import pytest
 
-from tools import approval
-from tools.approval_yolo import BYPASS_REFUSED, approval_bypass_refusal
+from approval import gate as approval
+from approval.yolo import BYPASS_REFUSED, approval_bypass_refusal
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import open_persistence, profile_scope
 from tui_gateway import server
 
 SENTENCE = "Only an admin can turn off approvals here."
@@ -58,6 +61,7 @@ def test_config_set_yolo_is_refused_before_anything_changes_and_turning_it_off_i
     calls, answer = hook
     writes = []
     monkeypatch.setattr(server, "_session_db", lambda session: _Recorder(writes))
+    monkeypatch.setattr(server, "_persistence_for", lambda db: contextlib.nullcontext(db))
     server._sessions["sid"] = {"agent": types.SimpleNamespace(), "session_key": "row-a"}
 
     refused = _rpc("config.set", session_id="sid", key="yolo")
@@ -91,14 +95,13 @@ def test_approvals_mode_off_and_slash_yolo_are_refused_before_they_run(hook, mon
 
 
 def test_a_resumed_chat_re_arms_its_stored_bypass_only_while_the_hook_allows(hook, monkeypatch, tmp_path):
-    from hermes_state import SessionDB
     calls, answer = hook
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = open_persistence(profile_scope(home=tmp_path))
     monkeypatch.setattr(server, "_get_db", lambda: db)
     monkeypatch.setattr(server, "_enable_gateway_prompts", lambda: None)
     monkeypatch.setattr(server, "_schedule_agent_build", lambda sid: None)
     try:
-        db.create_session("row-a", source="tui", user_id="member-7", model_config={"yolo_mode": True})
+        db.sessions.create(NewSession("row-a", source="tui", user_id="member-7", model_config={"yolo_mode": True}))
         resumed = _rpc("session.resume", session_id="row-a")
         assert resumed["result"]["session_key"] == "row-a"
         assert not approval.is_session_yolo_enabled("row-a")
@@ -115,6 +118,7 @@ def test_a_resumed_chat_re_arms_its_stored_bypass_only_while_the_hook_allows(hoo
 class _Recorder:
     def __init__(self, writes):
         self.writes = writes
+        self.sessions = self
 
     def __enter__(self):
         return self
@@ -122,7 +126,7 @@ class _Recorder:
     def __exit__(self, *exc):
         return False
 
-    def set_session_yolo(self, _row, on):
+    def set_yolo(self, _row, on):
         self.writes.append(on)
 
 

@@ -41,6 +41,12 @@ _STATUS_CHECK = "('claimed','running','completed','failed','unknown','cancelled'
 # Outcomes the attempt's own firer booked: receipt recovery, the external-worker waiter and the
 # dead-owner sweep must treat these as final, never replay or re-book them.
 FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled"})
+# Every write on this file waits out another writer this long before raising ``database is
+# locked``. The gateway and each restart-safe worker share the file, and a burst of synchronous
+# commits can hold the lock past ``open_db``'s 5 s default: the dispatch receipt then failed (the
+# occurrence was not run that tick) and a finished run's receipt was booked ``failed``. One
+# adoption grace, so gateway writes get the same budget as the worker's adoption retry.
+LEDGER_BUSY_TIMEOUT_MS = int(HANDOFF_ADOPTION_GRACE_SECONDS * 1000)
 _lock = threading.RLock()
 _PROCESS_ID = uuid.uuid4().hex
 
@@ -56,7 +62,8 @@ def _connect() -> sqlite3.Connection:
 
     path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
     _ensure_cron_dir(path.parent)
-    return open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
+    return open_db(path, db_label="cron/executions.db", busy_timeout_ms=LEDGER_BUSY_TIMEOUT_MS,
+                   synchronous_full=True, initialize=_initialize_schema)
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:
@@ -264,8 +271,9 @@ def create_execution(
              _process_start_time(pid), now, canonical_instant(scheduled_instant)),
         )
         record = _fetch(conn, execution_id)
+    assert record is not None
     _emit_execution_state(record)
-    return record  # type: ignore[return-value]
+    return record
 
 
 def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:
@@ -356,6 +364,10 @@ def finish_execution(
     now = _hermes_now().isoformat()
     status = "cancelled" if cancelled else ("completed" if success else "failed")
     detail = None if success else (str(error) if error else "unknown failure")
+    if detail is not None:
+        # executions.db is durable like jobs.json: scrub raw error text before it lands on disk.
+        from cron.jobs_error_text import sanitize_persisted_error
+        detail = sanitize_persisted_error(detail)
     with _transaction() as conn:
         owner = (_PROCESS_ID, os.getpid())
         cur = conn.execute(
@@ -409,7 +421,10 @@ def recover_receipted_execution(execution_id, job_id, *, success, error=None, de
     Terminal verdicts stay immutable. A live firer still owns its bookkeeping
     (``execution_owner_live``).
     """
+    from cron.jobs_error_text import sanitize_persisted_error
+
     now = _hermes_now().isoformat()
+    detail = None if success else sanitize_persisted_error(str(error) if error else 'unknown failure')
     with _transaction() as conn:
         row = _recoverable_row(conn, execution_id, job_id)
         if row is None or _row_owner_live(row):
@@ -417,8 +432,7 @@ def recover_receipted_execution(execution_id, job_id, *, success, error=None, de
         conn.execute(
             """UPDATE executions SET status=?, finished_at=?, error=?, handoff_pending=0,
                handoff_started_at=NULL, delivery_outcome=? WHERE id=?""",
-            ('completed' if success else 'failed', now, None if success else (str(error) if error else 'unknown failure'),
-             delivery_outcome, execution_id))
+            ('completed' if success else 'failed', now, detail, delivery_outcome, execution_id))
         _prune_unlocked(conn)
         record = _fetch(conn, execution_id)
     _emit_execution_state(record, delivery_outcome=delivery_outcome)

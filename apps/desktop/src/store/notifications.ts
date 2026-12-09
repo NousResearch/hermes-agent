@@ -1,11 +1,19 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
-import { isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { errorPageText } from '@/lib/error-page-text'
+import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
+
+import {
+  decodeSshGatewayAttachIpcMessage,
+  sshGatewayAttachErrorKind
+} from '../../../shared/src/ssh-gateway-attach-errors'
 
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
@@ -120,6 +128,7 @@ export function isDiskFullErrorMessage(message: string): boolean {
 const KEYS_ROUTE = (envKey: string) => `/settings?tab=keys&key=${encodeURIComponent(envKey)}`
 const GATEWAY_SETTINGS_ROUTE = '/settings?tab=gateway'
 const MAINTENANCE_ROUTE = '/command-center?section=maintenance'
+const COMPRESSION_MODEL_ROUTE = '/settings?tab=config:model&aux=compression'
 
 /** One-click recoveries reused by several rules. */
 export const RECOVERY_ACTIONS = {
@@ -146,11 +155,15 @@ export const RECOVERY_ACTIONS = {
   openMaintenance: (): NotificationAction => ({
     label: translateNow('notifications.actions.openMaintenance'),
     onClick: () => requestRoute(MAINTENANCE_ROUTE)
+  }),
+  openCompressionModel: (): NotificationAction => ({
+    label: translateNow('assistant.thread.errorChooseCompressionModel'),
+    onClick: () => requestRoute(COMPRESSION_MODEL_ROUTE)
   })
 }
 
 /** Structured storage failure codes the backend puts in RPC/HTTP error data
- *  (`hermes_state_errors.classify_persistence_error`). */
+ *  (`storage_errors.classify_persistence_error`). */
 const STORAGE_CODE_RE = /['"]code['"]\s*:\s*['"](storage_[a-z_]+|disk_full)['"]/i
 
 interface ErrorSummaryRule {
@@ -252,7 +265,7 @@ function summarizeErrorMessage(message: string, fallback: string) {
 }
 
 // The owner's refusal of an edit, restore or regenerate whose target is not a live user turn
-// (hermes_state_mutations._rewind): invalid_params on target_message_id. Its detail starts with
+// (_rewind in persistence/sqlite/authority/_mutation.py): invalid_params on target_message_id. Its detail starts with
 // `compacted:` only when compaction summarized the turn; a turn another window already undid, an
 // assistant row or an unknown id is stale for another reason. Every other invalid_params keeps the
 // generic toast.
@@ -312,7 +325,25 @@ export function readableError(
     }
   }
 
+  // The page's markup is no detail a person can read; the sentence names its status.
+  const errorPage = errorPageText(error)
+
+  if (errorPage) {
+    return { message: errorPage, category: 'unclassified' }
+  }
+
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+  // An SSH gateway attach failure is the host gateway's own reason plus the way out: shown whole,
+  // never summarized, shortened or replaced by a generic SSH sentence.
+  if (sshGatewayAttachErrorKind(error)) {
+    const message =
+      decodeSshGatewayAttachIpcMessage(raw)?.message ??
+      raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
+      raw
+
+    return { message, category: 'other' }
+  }
+
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
   const rawDetail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned
@@ -321,9 +352,12 @@ export function readableError(
   const detail = plain ?? rawDetail
   const summary = plain ? summarizeErrorMessage(plain, fallback) : classified
 
+  // A refused RPC's message is only its reason code; the gateway names what blocked it in data.detail.
+  const shownDetail = detail === summary.message ? gatewayRefusalDetail(error) || undefined : detail
+
   return {
     message: summary.message,
-    detail: detail === summary.message ? undefined : detail,
+    detail: shownDetail,
     action: summary.action,
     category: summary.category
   }
@@ -395,6 +429,14 @@ export function notifyError(
   fallback: string,
   options: { action?: NotificationAction; id?: string } = {}
 ): string {
+  // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
+  // Webapp's typed): the toast is that prompt, never a second one beside it.
+  const refusal = offerCloudSignInRefusal(error)
+
+  if (refusal?.announced) {
+    return cloudSignInNoticeId(refusal.connectionId)
+  }
+
   const readable = readableError(error, fallback)
   logErrorToDesktopLog(error, fallback)
 

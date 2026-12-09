@@ -10,8 +10,8 @@ import gateway.run as gateway_run
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource, SessionStore
-from hermes_state_runtime import RuntimeStoreError
-from tools.approval import disable_session_yolo, is_session_yolo_enabled
+from persistence.core.errors import AuthorityRefusal
+from approval.gate import disable_session_yolo, is_session_yolo_enabled
 
 SENTENCE = "Only an admin can turn off approvals here."
 
@@ -77,7 +77,7 @@ async def test_session_service_yolo_is_refused_permission_denied_before_anything
     connection = SimpleNamespace(actor="a", authority=authority,
                                  _identity={"user_id": "member-7", "provider": "oidc", "profile_scope": "host"})
 
-    with pytest.raises(RuntimeStoreError) as refused:
+    with pytest.raises(AuthorityRefusal) as refused:
         await busy_config(connection, SimpleNamespace(session_id="sid"), {"session_id": "sid", "key": "yolo"}, write=True)
     assert (refused.value.reason, refused.value.detail) == ("permission_denied", SENTENCE)
     assert not is_session_yolo_enabled(key) and gateway.session_store.get_or_create_session(event.source).yolo is not True
@@ -107,7 +107,7 @@ async def test_a_stored_bypass_is_not_re_armed_for_a_sender_the_plugin_refuses(h
     assert calls[-1]["surface"] == "restore" and calls[-1]["user_id"] == "user-7"
 
     disable_session_yolo(key)
-    from tools import approval
+    from approval import gate as approval
     approval._launch_yolo_applied.discard(key)  # a fresh boundary: the next turn restores again
     answer["block"] = False
     with pytest.raises(LookupError):

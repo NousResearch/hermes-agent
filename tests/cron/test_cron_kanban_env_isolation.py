@@ -185,11 +185,11 @@ class TestKanbanGatesRespectContext:
 
     def test_toolset_force_add_suppressed(self, worker_env):
         from agent.delegation_context import non_dispatcher_owned_context
-        import model_tools
+        from tools import toolsets
 
-        assert model_tools._is_dispatcher_owned_worker() is True
+        assert toolsets._is_dispatcher_owned_worker() is True
         with non_dispatcher_owned_context():
-            assert model_tools._is_dispatcher_owned_worker() is False
+            assert toolsets._is_dispatcher_owned_worker() is False
 
 
 # ---------------------------------------------------------------------------

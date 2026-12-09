@@ -187,7 +187,7 @@ def test_delegated_child_shares_its_parents_persistent_workspace_container(home,
     keys = {}
     for sid, ws in (('local-a', ws1), ('local-b', ws2)):
         with _turn(_policy(home, ws, persistent=True), sid):
-            register_container_alias(f'{sid}-child', sid)  # delegate_tool_child_run.seed_workspace
+            register_container_alias(f'{sid}-child', sid)  # child_run.seed_workspace
             keys[sid] = (_plan(sid)[0], _plan(f'{sid}-child')[0])
     assert keys['local-a'][1] == keys['local-a'][0]
     assert keys['local-b'][1] == keys['local-b'][0]
@@ -196,7 +196,8 @@ def test_delegated_child_shares_its_parents_persistent_workspace_container(home,
 
 def test_workspace_container_key_is_idempotent_and_lazy_setup_creates_the_sessions_own(home, tmp_path, monkeypatch):
     # Review probe (@kshitijk4poor W2, @dokterdok 2): get_active_env(effective) -> the profile container.
-    from tools import terminal_tool, terminal_tool_lifecycle
+    from tools import terminal_tool
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     from tools.terminal_tool import _resolve_container_task_id
     ws1 = tmp_path / 'ws1'
     ws1.mkdir()
@@ -263,7 +264,8 @@ def test_deleting_a_session_releases_its_workspace_binding(home, tmp_path):
 def test_idle_reaper_stops_workspace_containers_and_keeps_the_profile_one_running(monkeypatch):
     # Review (@kshitijk4poor W4): one RUNNING container per (profile, workspace), never reclaimed.
     import time
-    from tools import terminal_tool, terminal_tool_lifecycle
+    from tools import terminal_tool
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     calls = []
 
     class Env:
@@ -312,7 +314,8 @@ def test_secondary_profiles_side_agent_never_gets_the_launch_profiles_workspace_
     # Review (@dokterdok, round 2): beta's /bg in a folder with a live default session got default's env.
     from types import SimpleNamespace
     from gateway.session_tui_side import _side_scope
-    from tools import terminal_tool, terminal_tool_lifecycle
+    from tools import terminal_tool
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     from tools.terminal_tool import workspace_key_for
     ws1 = tmp_path / 'ws1'
     ws1.mkdir()

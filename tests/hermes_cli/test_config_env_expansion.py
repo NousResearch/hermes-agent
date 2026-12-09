@@ -88,6 +88,7 @@ class TestLoadCliConfigExpansion:
         config_file = tmp_path / "config.yaml"
         config_file.write_text("terminal:\n")
 
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("cli._hermes_home", tmp_path)
 
         from cli import load_cli_config
@@ -107,6 +108,7 @@ class TestLoadCliConfigExpansion:
         config_file.write_text(config_yaml)
 
         monkeypatch.delenv("UNSET_CLI_VAR_ABC", raising=False)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("cli._hermes_home", tmp_path)
 
         from cli import load_cli_config

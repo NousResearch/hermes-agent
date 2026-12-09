@@ -501,3 +501,47 @@ async def test_a_killed_oneshot_client_stops_its_running_turn(tmp_path, monkeypa
     await viewer.close()  # killed client: no Stop, no end_reason
     assert stops == ([generation] if stopped else [])
     release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_new_viewer_attaching_during_oneshot_teardown_keeps_the_turn_running(tmp_path, monkeypatch):
+    """If another viewer attaches while the receipt read awaits, the oneshot turn must not be interrupted."""
+    import gateway.session_finite as finite
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+
+    _capture_timers(monkeypatch)
+    authority, _ = await _owner(tmp_path, monkeypatch)
+    ref = create_local_session(authority, _viewer(authority).actor, {
+        'request_id': 'oneshot-race', 'source': 'oneshot', 'cwd': str(authority.persistence.scope.profile_dir),
+        'model': 'm', 'toolsets': []})
+    sid = ref.session_id
+    viewer, _ = await _attach(authority, sid)
+    started, release, stops = asyncio.Event(), asyncio.Event(), []
+
+    async def execute(authority, ref, row):
+        started.set()
+        await release.wait()
+        return 'done'
+
+    async def interrupt(self, ref, params):
+        stops.append(params['execution_generation'])
+        release.set()
+
+    orig_receipt = authority.persistence.bindings.receipt
+    second_viewer = object()
+
+    def receipt_while_second_attaches(session_id):
+        authority.sessions[sid].subscribers[second_viewer] = SimpleNamespace(capabilities=frozenset())
+        return orig_receipt(session_id)
+
+    monkeypatch.setattr(finite, 'execute_finite_admission', execute)
+    monkeypatch.setattr(AuthorityConnection, 'interrupt', interrupt)
+    monkeypatch.setattr(authority.persistence.bindings, 'receipt', receipt_while_second_attaches)
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=authority.sessions[sid].source.user_id,
+                                           session_id=sid, request_id='r1', payload={'text': 'long turn'})
+    authority._schedule(ref)
+    await asyncio.wait_for(started.wait(), 10)
+    await viewer.close()
+    assert stops == []
+    release.set()

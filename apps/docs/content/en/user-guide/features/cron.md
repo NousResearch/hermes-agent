@@ -1503,30 +1503,50 @@ When `wakeAgent` is omitted, the default is `true` (wake the agent as usual).
 
 The `wakeAgent` gate gives you a $0 way to decide whether a scheduled job should spend any LLM tokens at all. Three patterns cover most use cases.
 
-**File-change gate** — only run when a watched file has new content since the last successful tick. The scheduler records each job's `last_run_at`; compare it against the file's mtime.
+**File-change gate** — wake the agent when the current snapshot differs from the last one confirmed at the destination. The pre-check reads the source and receipt without updating either file. This keeps the current snapshot eligible for the next scheduled check if the agent or delivery fails after the pre-check. Native monitors (`monitor_script` and `monitor_url`) instead record when they observe a change.
 
-```bash
-#!/usr/bin/env bash
-# ~/.hermes/scripts/feed-changed.sh
-FEED="$HOME/data/feed.json"
-STATE="$HOME/.hermes/scripts/.feed-changed.last"
-test -f "$FEED" || { echo '{"wakeAgent": false}'; exit 0; }
-mtime=$(stat -c %Y "$FEED")
-last=$(cat "$STATE" 2>/dev/null || echo 0)
-if [ "$mtime" -le "$last" ]; then
-  echo '{"wakeAgent": false}'
-else
-  echo "$mtime" > "$STATE"
-  echo '{"wakeAgent": true}'
-fi
+```python
+# ~/.hermes/scripts/feed-changed.py
+import hashlib
+import json
+from pathlib import Path
+
+feed = Path.home() / "data/feed.json"
+receipt = Path.home() / "data/feed.applied.sha256"
+
+try:
+    with feed.open("rb") as source:
+        revision = hashlib.file_digest(source, "sha256").hexdigest()
+except FileNotFoundError:
+    print(json.dumps({"wakeAgent": False}))
+    raise SystemExit(0)
+
+try:
+    applied = receipt.read_text(encoding="ascii").strip()
+except FileNotFoundError:
+    applied = ""
+
+print(json.dumps({"wakeAgent": revision != applied, "revision": revision}))
 ```
 
 ```text
-cronjob(action="create", name="process-feed",
+cronjob_manage(action="create", name="process-feed",
         schedule="every 30m",
-        script="feed-changed.sh",
-        prompt="A new ~/data/feed.json has landed. Summarize what changed.")
+        script="feed-changed.py",
+        prompt="Summarize the observed revision of ~/data/feed.json. Verify "
+               "the bytes you use match the revision in the pre-check output.")
 ```
+
+Have the receiver atomically write the SHA-256 of the bytes it actually accepted to
+`~/data/feed.applied.sha256`. For example, a local delivery program can write the
+receipt after committing its output. Use the same digest as the destination's
+idempotency key if retries could repeat a side effect. A scheduler run or queue
+receipt alone is insufficient to confirm arrival at the destination.
+
+This example tracks the latest snapshot. If a feed can return to an earlier
+value, include an immutable publication ID in its JSON so a later publication
+with the same value still gets its own digest. Use a queue with a stable event
+ID for each item if every intermediate revision must be processed.
 
 **External-flag gate** — only run when some other process has signalled readiness (e.g. a deploy hook drops a file, a CI job sets a value in your state store).
 
@@ -1547,6 +1567,10 @@ cronjob(action="create", name="nightly-analysis",
         script="flag-ready.sh",
         prompt="Run the nightly analysis over today's batch.")
 ```
+
+This flag example consumes the trigger before the analysis runs. If the analysis
+must survive a failed wake or delivery, leave a stable source ID in place and
+track its destination receipt as in the file-change example.
 
 **SQL-count gate** — only run when there are new rows to process in your own database. The script can also pass the count through to the agent via `context`, so the agent knows how much it's looking at without re-querying.
 

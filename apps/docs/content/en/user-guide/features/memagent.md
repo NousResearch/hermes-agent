@@ -70,7 +70,8 @@ hermes model
 # → "Memory sub-agent" → pick a provider → pick a model
 ```
 
-The dashboard's **Models** tab exposes the same slot.
+The dashboard's **Models** tab exposes the same slot. Either path stores the key in `.env` as
+`AUXILIARY_MEMAGENT_API_KEY` and leaves only a reference in `config.yaml`.
 
 ### Direct config
 

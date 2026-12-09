@@ -1,14 +1,16 @@
 name: luminary
 repo: https://github.com/alertxsto/luminary-memory
-sha: 414649f8a9bdb577ec5d0fb5c3ae26557d966f47
+sha: ed3c8aa6f7d641f9001f8b56d6b740842b4ee1e1
 subdir: src/luminary_memory/hermes
-version: "0.3.4"
-description: "Luminary Memory — self-hosted, owner-scoped long-term memory with 4-strategy recall (semantic, keyword, temporal, graph), RRF fusion, and lifecycle maintenance. Runs on your machine: SQLite by default, optional PostgreSQL/pgvector. Disclosure — writes ~/.hermes/luminary/ (memory.db, config.json, luminary.log); on first recall downloads the BAAI/bge-small-en-v1.5 embedding model from Hugging Face, otherwise no network by default; optional LLM curation sends turn text to the OpenAI-compatible llm_base_url you configure, and optional pgvector connects to your DSN; reads LUMINARY_LLM_API_KEY and LUMINARY_PG_DSN through Hermes secret scope; `hermes memory setup` selects Luminary and turns off Hermes's built-in memory and user profile in config.yaml; no shell commands, no separate process, no telemetry."
+description: "Luminary Memory — self-hosted, owner-scoped long-term memory with 4-strategy recall (semantic, keyword, temporal, graph), RRF fusion, and lifecycle maintenance. Core memory loads into the system prompt like MEMORY.md; everything else is recalled on demand. Runs on your machine: SQLite by default, optional PostgreSQL/pgvector. Disclosure — writes ~/.hermes/luminary/ (memory.db, config.json, luminary.log), or ~/.luminary/memory.db when scope_mode=user shares memory across your agents; on first recall downloads the multilingual MPNet embedding model from Hugging Face, otherwise no network by default; optional LLM curation sends turn text to the OpenAI-compatible llm_base_url you configure or, when it is empty, to the provider of your active Hermes model, and optional pgvector connects to your DSN; reads LUMINARY_LLM_API_KEY and LUMINARY_PG_DSN through Hermes secret scope; `hermes memory setup` selects Luminary and turns off Hermes's built-in memory and user profile in config.yaml; no shell commands, no separate process, no telemetry."
 maintainer: alertxsto
 tier: community
 category: memory
 requires_hermes: ">=0.22.5"
 docs_url: https://github.com/alertxsto/luminary-memory/blob/main/docs/hermes-integration.md
+image: https://raw.githubusercontent.com/alertxsto/luminary-memory/ed3c8aa6f7d641f9001f8b56d6b740842b4ee1e1/docs/assets/catalog-card.png
+screenshots:
+- https://raw.githubusercontent.com/alertxsto/luminary-memory/ed3c8aa6f7d641f9001f8b56d6b740842b4ee1e1/docs/assets/ui-settings-dark.png
 capabilities:
   provides_tools: []
   provides_hooks:

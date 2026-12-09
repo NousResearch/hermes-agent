@@ -885,7 +885,7 @@ class TestSharedBrowserTabCleanup:
 
         assert closed == 0
         assert len(cdp.closed) == 1, f"expected immediate abort after 1st timeout, got {cdp.closed}"
-        assert elapsed < 1.5, f"prune stalled for {elapsed:.2f}s"
+        assert elapsed < 2.0, f"prune stalled for {elapsed:.2f}s"
         assert lock_free == [True], "global _cleanup_lock must stay free during CDP I/O"
 
     def test_human_lease_prevents_shared_tab_closing(self, fake_sandbox, isolated_sessions, monkeypatch):

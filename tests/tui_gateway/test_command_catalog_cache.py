@@ -250,3 +250,94 @@ def test_degraded_refresh_publishes_healthy_sections_retries_quietly_and_recover
     recovered = server.handle_request({"id": "6", "method": "commands.catalog", "params": {}})["result"]
     assert recovered["warning"] == ""
     assert "/after-typo" in recovered["skills"]
+
+
+def test_watch_event_during_unchanged_rescan_reaches_clients(catalog_env, monkeypatch):
+    """A watcher-driven refetch that joins a scan which already read the old disk state must still
+    get a follow-up rescan + ``skills.changed`` once that scan retires equal to the cached palette."""
+    _, skills_dir, events = catalog_env
+    _write_skill(skills_dir, "first")
+    request = {"id": "1", "method": "commands.catalog", "params": {}}
+    assert "/first" in server.handle_request(request)["result"]["skills"]
+    scanned, release = threading.Event(), threading.Event()
+    build = cd._build_command_catalog
+
+    def gated(*args):
+        result = build(*args)
+        if not release.is_set():
+            scanned.set()
+            assert release.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(cd, "_build_command_catalog", gated)
+    cd.note_skills_changed()
+    server.handle_request(request)
+    try:
+        assert scanned.wait(timeout=5)
+        _write_skill(skills_dir, "second")
+        cd.note_skills_changed()
+        assert "/second" not in server.handle_request(request)["result"]["skills"]  # joined the old flight
+    finally:
+        release.set()
+    wait_until(lambda: bool(events), what="follow-up refresh after overlapping watcher event")
+    _drain_catalog_refreshes()
+    assert events == [("skills.changed", {})]
+    assert "/second" in server.handle_request(request)["result"]["skills"]
+
+
+def test_discover_commands_without_on_refresh_sees_disk_only_install_within_floor(catalog_env):
+    """Synchronous discovery has no refresh callback: a skill installed on disk (no config write, no
+    watcher tick, nothing republishing a signature) must show on the very next call."""
+    import asyncio
+    from types import SimpleNamespace
+    from gateway.session_discovery import discover_commands
+
+    home, skills_dir, _events = catalog_env
+    _write_skill(skills_dir, "initial")
+    authority = SimpleNamespace(profile_id=str(home))
+    actor = SimpleNamespace(profile_id=str(home), capabilities=["session:read"])
+    assert "/initial" in asyncio.run(discover_commands(authority, actor, {}))["skills"]
+    _write_skill(skills_dir, "disk-only")
+    assert "/disk-only" in asyncio.run(discover_commands(authority, actor, {}))["skills"]
+
+
+def test_older_background_refresh_does_not_overwrite_newer_plugin_catalog(catalog_env, monkeypatch):
+    """A background rebuild that read plugin commands before a reload must not replace the catalog
+    a later request already built with the reloaded commands."""
+    from hermes_cli import plugins
+
+    _, skills_dir, _events = catalog_env
+    _write_skill(skills_dir, "alpha")
+    clock = [100.0]
+    monkeypatch.setattr(cd.time, "monotonic", lambda: clock[0])
+    request = {"id": "1", "method": "commands.catalog", "params": {}}
+    assert "live-plugin-cmd" not in server.handle_request(request)["result"]["plugin_commands"]
+
+    mgr = plugins.get_plugin_manager()
+    scanned, release = threading.Event(), threading.Event()
+    build = cd._build_command_catalog
+    calls = []
+
+    def gated(*args):
+        calls.append(1)
+        result = build(*args)
+        if len(calls) == 1:  # the stale background flight: a plugin reload lands mid-scan
+            mgr._plugin_commands["live-plugin-cmd"] = {"description": "Live plugin command", "handler": lambda _a: ""}
+            scanned.set()
+            assert release.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(cd, "_build_command_catalog", gated)
+    clock[0] = 200.0
+    try:
+        server.handle_request(request)  # stale: serve cached, start the gated flight
+        assert scanned.wait(timeout=5)
+        fresh = server.handle_request(request)["result"]  # plugin tag moved: synchronous rebuild
+        assert "live-plugin-cmd" in fresh["plugin_commands"]
+        release.set()
+        _drain_catalog_refreshes()
+        assert "live-plugin-cmd" in server.handle_request(request)["result"]["plugin_commands"]
+    finally:
+        release.set()
+        _drain_catalog_refreshes()
+        mgr._plugin_commands.pop("live-plugin-cmd", None)

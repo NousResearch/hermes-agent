@@ -369,3 +369,41 @@ def test_profile_global_skills_reused_across_workspaces_with_project_override(tm
         assert global_scans == [] and global_reads == []
     finally:
         reset_hermes_home_override(token)
+
+
+def test_profile_skill_cache_applies_app_gate_live_across_workspaces(tmp_path, monkeypatch):
+    """The profile-global parse cache must not pin an offer-time verdict: a skill hidden because its
+    required app was missing appears in the next workspace once the app is available (#166416)."""
+    import agent.skill_commands as sc_mod
+    import tools.skills_tool as st
+    from agent import skill_utils
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home = tmp_path / "home"
+    skill_dir = home / "skills" / "needs-app"
+    skill_dir.mkdir(parents=True)
+    # Frontmatter longer than the catalog's 4000-char window: the catalog cannot see requires_apps.
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: needs-app\ndescription: Needs an app.\nrequires_apps: [demo-app]\n"
+        f"notes: {'x' * 4500}\n---\n# needs-app\n", encoding="utf-8",
+    )
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    for repo in (repo_a, repo_b):
+        (repo / ".git").mkdir(parents=True)
+    active_repo = {"root": repo_a}
+    app_ready = [False]
+    monkeypatch.setattr(sc_mod, "_skill_commands_by_key", {})
+    monkeypatch.setattr(sc_mod, "_skill_commands_sig_by_key", {})
+    monkeypatch.setattr(sc_mod, "_profile_skill_commands_by_key", {})
+    monkeypatch.setattr(st, "_SKILLS_CACHE", {})
+    monkeypatch.setattr(skill_utils, "find_project_root", lambda start=None: active_repo["root"])
+    monkeypatch.setattr(st, "skill_matches_apps", lambda fm: not fm.get("requires_apps") or app_ready[0])
+
+    token = set_hermes_home_override(home)
+    try:
+        assert "/needs-app" not in get_skill_commands()
+        app_ready[0] = True
+        active_repo["root"] = repo_b
+        assert "/needs-app" in get_skill_commands()
+    finally:
+        reset_hermes_home_override(token)

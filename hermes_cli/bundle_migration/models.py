@@ -68,6 +68,7 @@ class SourceServiceRef:
     identifier: str
     path: str | None
     enabled: bool = True
+    hermes_home: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -75,7 +76,7 @@ class SourceServiceRef:
 
 @dataclass(frozen=True)
 class SourceInstallInspection:
-    """Read-only snapshot of a detected managed source install (or dangling source shims)."""
+    """Read-only snapshot of a detected managed source install (or dangling source artifacts)."""
 
     found: bool
     source_root: str | None

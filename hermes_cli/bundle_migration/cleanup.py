@@ -13,19 +13,15 @@ from __future__ import annotations
 from contextlib import suppress
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
 from typing import Callable
 
-from hermes_cli.source_migration.inspect import (
-    _norm_path_key,
-    _profile_homes,
-    inspect_source_install,
-    is_valid_source_checkout,
-)
-from hermes_cli.source_migration.models import MigrationResult, SourceInstallInspection, SourceServiceRef
+from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
+from hermes_cli.bundle_migration.inspect import inspect_source_install
+from hermes_cli.bundle_migration.launchers import is_valid_source_checkout
+from hermes_cli.bundle_migration.models import MigrationResult, SourceInstallInspection, SourceServiceRef
 
 _SUBPROCESS_TIMEOUT_S = 30.0
 _STOP_GRACE_S = 8.0
@@ -677,7 +673,7 @@ def migrate_from_source(
 
 
 def cleanup_source_install_cli(args) -> int:
-    """Handler shared by ``hermes uninstall --migrate-from-source`` and ``python -m hermes_cli.source_migration``."""
+    """Handler shared by ``hermes uninstall --migrate-from-source`` and ``python -m hermes_cli.bundle_migration``."""
     import json
 
     as_json = bool(getattr(args, "json", False))

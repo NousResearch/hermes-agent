@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from hermes_cli.source_migration import (
+from hermes_cli.bundle_migration import (
     assess_downgrade_risk,
     compare_versions,
     inspect_git_state,
@@ -347,7 +347,7 @@ def test_live_work_blocks_migration_until_force_stop(
     source_root = hermes_home / "hermes-agent"
     _init_source_repo(source_root)
 
-    import hermes_cli.source_migration.inspect as inspect_mod
+    import hermes_cli.bundle_migration.inspect as inspect_mod
 
     monkeypatch.setattr(inspect_mod, "find_running_source_gateway_pids", lambda *a, **kw: [424242])
     monkeypatch.setattr(inspect_mod, "collect_live_work_units", lambda _home: ["active chat turn in session #1"])
@@ -457,7 +457,7 @@ def test_cli_migrate_from_source_bypasses_bundled_steward_refusal(
         [
             sys.executable,
             "-m",
-            "hermes_cli.source_migration",
+            "hermes_cli.bundle_migration",
             "inspect",
             "--json",
             "--bundle-version",

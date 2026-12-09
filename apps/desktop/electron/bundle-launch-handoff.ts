@@ -8,7 +8,7 @@
  * - In-whenReady guard chain: macOS relocation/upgrade -> Linux AppImage
  *   upgrade/downgrade -> cross-platform source-to-bundle migration
  * - OS process/service helpers (macOS osascript graceful quit, Linux SIGTERM +
- *   gateway stop + systemd unit refresh, bundled Python source_migration runner)
+ *   gateway stop + systemd unit refresh, bundled Python bundle_migration runner)
  */
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
@@ -119,7 +119,7 @@ function extractLastJsonObject(stdout: string): unknown {
 }
 
 /**
- * Execute `python -m hermes_cli.source_migration <args>` inside the bundled payload's
+ * Execute `python -m hermes_cli.bundle_migration <args>` inside the bundled payload's
  * own Python runtime (read-only cache safe on macOS code-signed bundles).
  */
 export async function runBundledSourceMigrationCli(
@@ -144,7 +144,7 @@ export async function runBundledSourceMigrationCli(
   }
 
   try {
-    const { stdout } = await execFileAsync(payload.storePython, ['-m', 'hermes_cli.source_migration', ...args], {
+    const { stdout } = await execFileAsync(payload.storePython, ['-m', 'hermes_cli.bundle_migration', ...args], {
       env: childEnv,
       timeout: opts.timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
@@ -167,7 +167,7 @@ export async function runBundledSourceMigrationCli(
       }
     }
 
-    opts.log(`[migration] source_migration ${args[0] ?? ''} failed: ${err.stderr?.trim() || err.message || String(error)}`)
+    opts.log(`[migration] bundle_migration ${args[0] ?? ''} failed: ${err.stderr?.trim() || err.message || String(error)}`)
     throw error
   }
 }
@@ -859,7 +859,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         })
 
         if (!parsed || typeof parsed !== 'object') {
-          throw new Error('source_migration returned an empty response')
+          throw new Error('bundle_migration returned an empty response')
         }
 
         return parsed as SourceMigrationExecutionResult

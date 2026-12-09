@@ -191,6 +191,25 @@ def test_without_named_peers_nothing_is_claimed(monkeypatch):
     assert _serve(adapter, scenario) == protocol.STATE_COMPLETED
 
 
+def test_without_named_peers_a_recorded_owner_still_holds(monkeypatch):
+    """A context a named peer owns (recorded while peer tokens were configured) stays refused to a
+    listener that now runs without them; unowned contexts and the shared pool's own stay open."""
+    monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("A2A_PEER_TOKENS", raising=False)
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.text) or "ok")
+    protocol.stamp_owner("alice-ctx", "alice")
+    protocol.stamp_owner("pool-ctx", "")
+
+    def scenario():
+        return [_rpc(base, {}, "SendMessage", _send_body(ctx, ctx=ctx)["params"])["result"]["task"]["status"]["state"]
+                for ctx in ("alice-ctx", "pool-ctx", "plain-ctx")]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_COMPLETED, protocol.STATE_COMPLETED]
+    assert not [t for t in dispatched if "alice-ctx" in t]
+    assert protocol.context_owner("plain-ctx") is None  # nothing is claimed without named peers
+
+
 def test_a_claim_outlives_the_in_memory_cache(monkeypatch):
     """The owner cache is bounded. A context pushed out of it while its first message is still
     being admitted must still belong to that sender, not to the next client that names it."""

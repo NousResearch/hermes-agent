@@ -545,17 +545,20 @@ class A2AAdapter(BasePlatformAdapter):
 
     _MAX_CONTEXT_OWNERS = 10000
 
-    def _claim_context(self, context_id: str, owner: str) -> Optional[str]:
+    def _claim_context(self, context_id: str, owner: str, *, record: bool) -> Optional[str]:
         """None when ``owner`` may use ``context_id``: it already owns it, or nobody does and its
-        claim is now on disk. Otherwise the rejection text. Check and claim are one step under the
-        lock, and the cache only holds owners already in the log, so evicting one loses nothing."""
+        claim is now on disk (with ``record``; without, an unowned context is used as it is).
+        Otherwise the rejection text. Check and claim are one step under the lock, and the cache
+        only holds owners already in the log (or, without ``record``, the one owner every caller
+        shares), so evicting one loses nothing."""
         with self._context_owners_lock:
             held = self._context_owners.get(context_id)
             if held is None:
                 try:
                     held = protocol.context_owner(context_id)
                     if held is None:
-                        protocol.stamp_owner(context_id, owner)
+                        if record:
+                            protocol.stamp_owner(context_id, owner)
                         held = owner
                 except (OSError, ValueError):
                     logger.warning("A2A: owner of context %s unreadable or unrecordable; refusing", context_id, exc_info=True)
@@ -621,10 +624,11 @@ class A2AAdapter(BasePlatformAdapter):
         # Stateless checks come first, so a message refused by them reserves nothing. A named peer's
         # context is its own conversation: another client naming that contextId would otherwise be
         # dispatched into the same gateway session and read its history. Without named peers every
-        # caller is one owner, so there is nothing to claim.
+        # caller is one owner: nothing new is claimed, but a context a named peer already owns
+        # (recorded while peer tokens were configured) stays theirs.
         refusal = ("Empty task — nothing to do." if not text
                    else _UNSAFE_CONTEXT_ID if not protocol.is_file_safe_context_id(context_id)
-                   else self._claim_context(context_id, owner) if self._security_context.peer_tokens else None)
+                   else self._claim_context(context_id, owner, record=bool(self._security_context.peer_tokens)))
         if refusal:
             rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
             return self._end_task(rec, protocol.STATE_REJECTED, refusal)

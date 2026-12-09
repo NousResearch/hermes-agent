@@ -178,3 +178,89 @@ test('a download whose connection resets mid-body is retried, a wrong digest is 
   await expect(downloadArtifact({ url, sha256: 'f'.repeat(64) }, path.join(directory, 'bad.zip'))).rejects.toThrow('SHA-256 mismatch')
   expect(requests).toBe(2)
 })
+
+test('ranged download fetches chunks concurrently, retries a reset chunk, and stages old/new in parallel', async () => {
+  const payloadOld = Buffer.alloc(40_000, 0x41)
+  const payloadNew = Buffer.alloc(40_000, 0x42)
+  for (let i = 0; i < payloadOld.length; i++) {
+    payloadOld[i] = (i * 31) & 0xff
+    payloadNew[i] = (i * 17 + 7) & 0xff
+  }
+  const manifest = fixture('windows')
+  const seenSlots = new Set()
+  let releaseBarrier
+  const bothArrived = new Promise(resolve => { releaseBarrier = resolve })
+  const seenRanges = []
+  let failedOnce = false
+
+  const server = createServer((req, res) => {
+    if (req.url === '/manifest.json') {
+      res.end(JSON.stringify(manifest))
+      return
+    }
+    const slot = req.url === '/old.msixbundle' ? 'old' : 'new'
+    const payload = slot === 'old' ? payloadOld : payloadNew
+    const range = req.headers.range
+    if (range) seenRanges.push(`${slot}:${range}`)
+    seenSlots.add(slot)
+    if (seenSlots.size === 2) releaseBarrier()
+    const match = /^bytes=(\d+)-(\d+)$/.exec(range || '')
+    const send = () => {
+      if (!match) {
+        res.writeHead(200, { 'content-length': String(payload.length) })
+        res.end(payload)
+        return
+      }
+      const start = Number(match[1])
+      const end = Math.min(Number(match[2]), payload.length - 1)
+      const slice = payload.subarray(start, end + 1)
+      if (slot === 'new' && start > 0 && !failedOnce) {
+        failedOnce = true
+        res.writeHead(206, {
+          'content-range': `bytes ${start}-${end}/${payload.length}`,
+          'content-length': String(slice.length),
+          etag: '"v1"',
+        })
+        res.write(slice.subarray(0, 10), () => res.socket.destroy())
+        return
+      }
+      res.writeHead(206, {
+        'content-range': `bytes ${start}-${end}/${payload.length}`,
+        'content-length': String(slice.length),
+        etag: '"v1"',
+      })
+      res.end(slice)
+    }
+    // Wait briefly so serial downloads cannot satisfy bothArrived before timing out.
+    if (match && Number(match[1]) === 0) {
+      Promise.race([bothArrived, new Promise((_, reject) => setTimeout(() => reject(new Error('serial download')), 2000))])
+        .then(send, () => { res.statusCode = 500; res.end('serial') })
+      return
+    }
+    send()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  cleanup.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-ranged-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const base = `http://127.0.0.1:${server.address().port}`
+  manifest.old.artifact = { url: `${base}/old.msixbundle`, sha256: createHash('sha256').update(payloadOld).digest('hex') }
+  manifest.new.artifact = { url: `${base}/new.msixbundle`, sha256: createHash('sha256').update(payloadNew).digest('hex') }
+
+  const out = path.join(directory, 'ranged')
+  const filename = await stageBundleInputs({
+    manifestUrl: `${base}/manifest.json`,
+    platform: 'windows',
+    arch: 'x64',
+    out,
+    chunkBytes: 8192,
+    concurrency: 3,
+  })
+  const staged = JSON.parse(await readFile(filename, 'utf8'))
+  expect((await readFile(staged.old.artifact.path)).equals(payloadOld)).toBe(true)
+  expect((await readFile(staged.new.artifact.path)).equals(payloadNew)).toBe(true)
+  expect(failedOnce).toBe(true)
+  expect(seenRanges.some(r => r.startsWith('old:bytes=8192-'))).toBe(true)
+  expect(seenRanges.some(r => r.startsWith('new:bytes=8192-'))).toBe(true)
+})
+

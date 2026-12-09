@@ -7,7 +7,7 @@ import pytest
 import hermes_yaml as yaml
 
 from hermes_cli import plugins as plugins_mod
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from agent.runtime_scope import bind_profile_scope
 from run_agent import AIAgent
 from tests.agent.test_run_agent import _make_tool_defs, _mock_assistant_msg, _mock_tool_call
 
@@ -79,18 +79,25 @@ def test_tool_hooks_follow_profile_scope_through_tool_executor(tmp_path, monkeyp
     monkeypatch.setenv("HERMES_HOME", str(launch_home))
     plugins_mod._reset_plugin_managers_for_tests()
 
-    agent = _make_agent()
     call = _mock_tool_call("web_search", json.dumps({"query": "test", "limit": 50}), "c-profile-hook")
-    message = _mock_assistant_msg(content="", tool_calls=[call])
-    messages = []
 
     try:
         with patch("tools.web_tools.web_search_tool", return_value=json.dumps({"ok": True})) as web_search:
-            token = set_hermes_home_override(profile_home)
-            try:
-                getattr(agent, executor_name)(message, messages, "task-1")
-            finally:
-                reset_hermes_home_override(token)
+            control_messages = []
+            with bind_profile_scope(launch_home, hydrate_secrets=False):
+                control_agent = _make_agent()
+                control_message = _mock_assistant_msg(content="", tool_calls=[call])
+                getattr(control_agent, executor_name)(control_message, control_messages, "task-launch")
+            assert web_search.call_count == 1
+            assert web_search.call_args.kwargs["limit"] == 50
+            assert not post_marker.exists()
+
+            web_search.reset_mock()
+            messages = []
+            with bind_profile_scope(profile_home, hydrate_secrets=False):
+                agent = _make_agent()
+                message = _mock_assistant_msg(content="", tool_calls=[call])
+                getattr(agent, executor_name)(message, messages, "task-profile")
     finally:
         plugins_mod._reset_plugin_managers_for_tests()
 

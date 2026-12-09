@@ -449,10 +449,13 @@ async def test_webhook_limits_cold_key_lookups_without_blocking_a_cached_key(web
     assert (await post(_fixture_token(connector))).status == 200
     assert (await post(_fixture_token(entra))).status == 200
     assert (await post(_fixture_token(customer))).status == 200
-    assert (await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))).status == 401
+    now += 0.1
+    response = await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))
+    assert response.status == 503
+    assert response.headers["Retry-After"] == "10"
     assert (await post(_fixture_token(connector))).status == 200
     assert fetch.call_count == 3
-    now += 10.0
+    now += 9.9
     assert (await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))).status == 401
     assert fetch.call_count == 4
 

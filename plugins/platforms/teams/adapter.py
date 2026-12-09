@@ -22,6 +22,8 @@ import sys
 import uuid
 from collections import deque
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from math import ceil
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -142,16 +144,26 @@ _jwks_misses: deque[float] = deque()
 _jwks_miss_lock = Lock()
 
 
-def _admit_key_lookup() -> bool:
+_key_retry_after: ContextVar[list[int] | None] = ContextVar("teams_key_retry_after", default=None)
+
+
+def _key_lookup_retry_after() -> int:
     # Share the refresh budget across tenants and Teams adapters in this process.
     with _jwks_miss_lock:
         now = monotonic()
         while _jwks_misses and now - _jwks_misses[0] >= _JWKS_MISS_WINDOW:
             _jwks_misses.popleft()
         if len(_jwks_misses) >= _JWKS_MISS_BURST:
-            return False
+            return ceil(_JWKS_MISS_WINDOW - (now - _jwks_misses[0]))
         _jwks_misses.append(now)
-        return True
+        return 0
+
+
+def _check_key_lookup() -> bool:
+    retry_after = _key_lookup_retry_after()
+    if retry_after and (result := _key_retry_after.get()) is not None:
+        result.append(retry_after)
+    return retry_after == 0
 
 
 def _offload_webhook_validation(app: Any) -> None:
@@ -177,7 +189,7 @@ def _offload_webhook_validation(app: Any) -> None:
             fetch = client.fetch_data
 
             def fetch_with_budget() -> Any:
-                if not _admit_key_lookup():
+                if not _check_key_lookup():
                     raise jwt.PyJWKClientError("Teams signing-key refresh budget exhausted")
                 return fetch()
 
@@ -256,9 +268,17 @@ class _AiohttpBridgeAdapter:
             if self._pending >= _WEBHOOK_MAX_PENDING:
                 return Response(status=503, headers={"Retry-After": "1"})
             self._pending += 1
+            # The SDK maps validator exceptions to 401. Carry budget refusal separately
+            # across the worker boundary so only that case becomes a retryable response.
+            retry_after: list[int] = []
+            token = _key_retry_after.set(retry_after)
             try:
-                return await respond(request)
+                response = await respond(request)
+                if retry_after:
+                    return Response(status=503, headers={"Retry-After": str(retry_after[0])})
+                return response
             finally:
+                _key_retry_after.reset(token)
                 self._pending -= 1
 
         self._aiohttp_app.router.add_route(method, path, admitted if path == _WEBHOOK_PATH else respond)

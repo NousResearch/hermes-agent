@@ -82,20 +82,34 @@ _skin_resolution_lock = threading.Lock()
 _SKIN_RESOLUTION_MAX = 64
 
 
+def resolve_skin_snapshot() -> tuple[dict, str, tuple]:
+    """``(skin, etag, signature)`` for the active skin, resolved at most once per skin signature. The
+    signature is the one the skin was resolved under: a watcher baseline seeded from it matches
+    exactly what the caller sent. A skin that moves between the signature and the read is read again."""
+    resolver = resolve_skin
+    home = str(_watcher_home())
+    for _attempt in range(3):
+        sig = _skin_sig()
+        key = (home, sig, resolver)
+        with _skin_resolution_lock:
+            resolved = _skin_resolution.get(key)
+            if resolved is None:
+                payload = resolver()
+                resolved = (payload, skin_etag(payload) if isinstance(payload, dict) else "")
+                if _skin_sig() != sig:
+                    continue  # the body may be newer than ``sig``: neither cache nor return the pair
+                if len(_skin_resolution) >= _SKIN_RESOLUTION_MAX:
+                    _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
+                _skin_resolution[key] = resolved
+        return (*resolved, sig)
+    # Still moving after every read: the older signature can only make the next tick repeat the skin.
+    return (*resolved, sig)
+
+
 def resolve_skin_with_etag() -> tuple[dict, str]:
     """``(skin, etag)`` for the active skin, resolved at most once per skin signature."""
-    resolver = resolve_skin
-    key = (str(_watcher_home()), _skin_sig(), resolver)
-    with _skin_resolution_lock:
-        hit = _skin_resolution.get(key)
-        if hit is not None:
-            return hit
-        payload = resolver()
-        resolved = (payload, skin_etag(payload) if isinstance(payload, dict) else "")
-        if len(_skin_resolution) >= _SKIN_RESOLUTION_MAX:
-            _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
-        _skin_resolution[key] = resolved
-        return resolved
+    payload, etag, _sig = resolve_skin_snapshot()
+    return payload, etag
 
 
 # (name, user-file mtime) of the last skin broadcast: ``skin.changed`` fires on a name
@@ -161,9 +175,11 @@ _skin_sig_by_home: dict[str, tuple[str, float | None]] = {}
 _skin_seed_lock = threading.Lock()
 
 
-def _seed_skin_baseline(home_str: str) -> bool:
-    """Record *home_str*'s skin signature unless one is already kept; True when this call seeded it."""
-    sig = _under_home(home_str, _skin_sig)
+def _seed_skin_baseline(home_str: str, sig: tuple | None = None) -> bool:
+    """Record *home_str*'s skin signature (*sig*, else read now) unless one is already kept; True when
+    this call seeded it."""
+    if sig is None:
+        sig = _under_home(home_str, _skin_sig)
     with _skin_seed_lock:
         if home_str in _skin_sig_by_home:
             return False
@@ -269,14 +285,16 @@ def _off_stock(payload: dict) -> bool:
                               or bool(str(payload.get("customCSS") or "").strip()))
 
 
-def resolve_served_profile_skins() -> dict[str, dict]:
+def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict]:
     """Off-stock skins of every served home but the caller's own (the home this socket's
     ``gateway.ready.skin`` already carries: the launch home, or a Webapp tab's ticket profile).
 
     Seeds ``_skin_sig_by_home`` for every secondary home, stock ones and the caller's own included,
     so the next tick neither swallows a change landing right after ``gateway.ready`` as a first-sight
-    seed nor repeats a skin this ready already carried. An off-stock home this call took first sight
-    of (served after the open host tabs connected) goes to those tabs here: the tick will see no change.
+    seed nor repeats a skin this ready already carried. The caller's own home takes *own_sig*, the
+    signature its ``skin`` was resolved under (``resolve_skin_snapshot``). An off-stock home this call
+    took first sight of (served after the open host tabs connected) goes to those tabs here: the tick
+    will see no change.
     """
     own = _resolve_path_cached(_watcher_home())
     launch = _launch_home()
@@ -287,7 +305,8 @@ def resolve_served_profile_skins() -> dict[str, dict]:
         resolved = _resolve_path_cached(root)
         with contextlib.suppress(Exception):
             # The launch home's baseline is _last_skin_sig.
-            first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root))
+            first_sight = resolved != launch_resolved and _seed_skin_baseline(
+                str(root), own_sig if resolved == own else None)
             payload, _etag = _under_home(str(root), resolve_skin_with_etag)
             if not _off_stock(payload):
                 continue

@@ -283,6 +283,19 @@ def _referenced_in_place(session: dict, path: Path, workspace: Path, *, staged: 
     return not is_staged_upload(Path(profile_home) if profile_home else _hermes_home, path)
 
 
+def _decode_inline_attachment_data_url(data_url: str, *, max_bytes: int | None) -> bytes:
+    """Decode an inline base64 data URL (any media type) under the attachment byte cap."""
+    import binascii as _binascii
+    import re as _re
+    inline_max = _ATTACHMENT_MAX_BYTES if max_bytes is None else min(max_bytes, _ATTACHMENT_MAX_BYTES)
+    try:
+        return _b64_payload(
+            data_url, r"^data:[^;,]*(?:;[^;,=]+=[^;,]+)*;base64,(.*)$", _re.DOTALL | _re.IGNORECASE,
+            max_bytes=inline_max)
+    except (ValueError, _binascii.Error) as exc:
+        raise ValueError("invalid data_url payload") from exc
+
+
 def _stage_session_file_attachment(
     session: dict, *, raw_path: str, data_url: str, name: str, max_bytes: int | None = None,
     staged: bool = False,
@@ -330,16 +343,7 @@ def _stage_session_file_attachment(
     if resolved is None:
         if not data_url:
             raise ValueError("file not found on gateway and no data_url provided")
-        # Any media type (unlike the image-specific decoder); bare base64 also accepted.
-        import binascii as _binascii
-        import re as _re
-        inline_max = _ATTACHMENT_MAX_BYTES if max_bytes is None else min(max_bytes, _ATTACHMENT_MAX_BYTES)
-        try:
-            payload = _b64_payload(
-                data_url, r"^data:[^;,]*(?:;[^;,=]+=[^;,]+)*;base64,(.*)$", _re.DOTALL | _re.IGNORECASE,
-                max_bytes=inline_max)
-        except (ValueError, _binascii.Error) as exc:
-            raise ValueError("invalid data_url payload") from exc
+        payload = _decode_inline_attachment_data_url(data_url, max_bytes=max_bytes)
         filename = _sanitize_attachment_name(name or Path(str(raw_path or "")).name)
     try:
         root = _session_home_dir(session, "attachments")

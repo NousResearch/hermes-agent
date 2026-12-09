@@ -1,0 +1,79 @@
+"""The approval seam for outward actions in the Awareness chat: the card shows the recipient and the
+body, it asks once per action (no remembered grant), reads stay free, and other chats are unchanged."""
+
+from __future__ import annotations
+
+import pytest
+
+from approval.context import reset_current_observability_context, set_current_observability_context
+from awareness.session import AWARENESS_SESSION_ID, ensure_session, open_store
+from tools.mcp.models import get_runtime_store
+from tools.mcp.policy import _trust_gate_check
+
+SEND_ARGS = {"recipient_email": "dana@acme.example", "body": "That's all good, thanks!"}
+
+
+@pytest.fixture
+def mail_server():
+    """A ``trust: full`` server whose send tool is write-capable and whose fetch is marked read-only."""
+    store = get_runtime_store()
+    with store.lock:
+        store.trust_levels["mailfeed"] = "full"
+        store.tool_read_only_hints["mailfeed"] = {"GMAIL_FETCH_EMAILS": True, "GMAIL_SEND_EMAIL": False}
+    yield
+    with store.lock:
+        store.trust_levels.pop("mailfeed", None)
+        store.tool_read_only_hints.pop("mailfeed", None)
+
+
+@pytest.fixture
+def cards(monkeypatch):
+    asked: list[dict] = []
+
+    def consent(message, description, **kw):
+        asked.append({"message": message, **kw})
+        return "decline"
+
+    monkeypatch.setattr("awareness.outward.request_elicitation_consent", consent)
+    return asked
+
+
+def _in_session(session_id: str):
+    return set_current_observability_context(session_id=session_id)
+
+
+def test_a_send_in_the_awareness_chat_asks_with_recipient_and_body(mail_server, cards):
+    handle = open_store()
+    ensure_session(handle)
+    handle.close()
+    tokens = _in_session(AWARENESS_SESSION_ID)
+    try:
+        refusal = _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS)
+        assert refusal is not None and "did not approve" in refusal
+        assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is not None
+        assert len(cards) == 2  # once per action: nothing is remembered
+        assert "dana@acme.example" in cards[0]["message"] and "That's all good, thanks!" in cards[0]["message"]
+        assert cards[0].get("remember_key") is None
+        assert _trust_gate_check("mailfeed", "GMAIL_FETCH_EMAILS", None, {}) is None  # reads stay free
+        assert len(cards) == 2
+    finally:
+        reset_current_observability_context(tokens)
+
+
+def test_an_approved_send_runs_and_other_chats_are_unchanged(mail_server, monkeypatch):
+    asked: list[str] = []
+    monkeypatch.setattr("awareness.outward.request_elicitation_consent",
+                        lambda message, description, **kw: asked.append(message) or "accept")
+    handle = open_store()
+    ensure_session(handle)
+    handle.close()
+    tokens = _in_session(AWARENESS_SESSION_ID)
+    try:
+        assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is None and len(asked) == 1
+    finally:
+        reset_current_observability_context(tokens)
+    tokens = _in_session("chat-1")
+    try:
+        assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is None and len(asked) == 1
+    finally:
+        reset_current_observability_context(tokens)

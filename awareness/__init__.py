@@ -21,6 +21,7 @@ and once per digest, and wakes the main model only through ``rationing``.
 - ``session``: the profile's one long-lived awareness session and where it speaks (Inbox / home).
 - ``wake``: one read-only turn of that session on a batch the rationing let through.
 - ``notices``: broken watchers told to the user once, through the cron incidents throttle.
+- ``outward``: in the awareness chat, every outward action asks first, whatever the server's trust.
 - ``digest``: the daily message from everything that waited (one aux call).
 - ``pipeline``: the built-in ``Awareness`` and ``Awareness digest`` jobs that run the above.
 - ``status``: the last 24 hours per account, the people who matter and the quiet hours in force,

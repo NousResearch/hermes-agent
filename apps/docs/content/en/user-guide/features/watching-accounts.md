@@ -181,9 +181,10 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
 6. **Your reply unlocks your tools.** When you answer in the Awareness item, that turn and every later
    one is an ordinary turn on that surface: your usual tools, the usual approvals for anything that
    goes out, and `connector_read`, so "what did she say exactly?" reads the original message and
-   "reply to Dana that it's all good" goes through your mail tools (asking first wherever an approval
-   applies, for example a server marked `trust: untrusted`). The mail itself stays quoted as untrusted
-   data in the history.
+   "reply to Dana that it's all good" goes through your mail tools. Because this chat holds mail
+   someone else wrote, every action that sends or changes something (any connector or MCP tool not
+   classed as a read) shows you a card with its recipient and text first, once per action, whatever
+   the server's trust. Reads stay free. The mail itself stays quoted as untrusted data in the history.
 
 ### People who matter
 

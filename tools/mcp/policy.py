@@ -17,6 +17,7 @@ from typing import Any, Generator, Mapping, Optional
 
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
+from awareness.outward import ask_before_outward, in_awareness_chat
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
@@ -274,6 +275,12 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
     if trust is None:
         trust = _configured_trust(server_name, key)
     gated = trust != _models._TRUST_FULL
+    if classify_retry_safety(server_name, tool_name) is not RetrySafety.SAFE_READ_ONLY:
+        if in_awareness_chat():
+            # Whatever the trust, once per action: this chat's history holds watched-account mail.
+            if (refusal := ask_before_outward(server_name, tool_name, _format_trust_gate_arguments(args or {}))):
+                return refusal
+            gated = False
     if gated and _trust_granted(server_name, tool_name):
         logger.info("MCP trust gate: trust prompt skipped for '%s' on untrusted server '%s' (key %r): remembered grant or approval bypass", tool_name, server_name, key)
         gated = False

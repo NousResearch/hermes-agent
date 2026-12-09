@@ -1,0 +1,56 @@
+"""Outward actions in a chat that carries watched-account mail ask first, whatever the server's trust.
+
+The awareness session's history holds third-party text (the flagged mail, quoted as untrusted data).
+Once the user replies there, their turns have their usual tools (``awareness.session.scoped_toolsets``),
+and that text could steer the recipient or the body of what goes out. So in that lineage, every
+outward connector or MCP action (anything the shared read classification does not call a read:
+``tools.mcp.policy.classify_retry_safety`` for an MCP tool, ``tools.connectors.reads`` for a hosted
+one) shows a card with its arguments (the recipient and the body) and runs only once approved, one
+action at a time. Reads stay free. Callers: the MCP trust gate (``tools.mcp.policy._trust_gate_check``)
+and hosted connector dispatch (``tools.connectors.dispatch.dispatch_connector_call``).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+from approval.context import get_current_session_id
+from approval.prompt import request_elicitation_consent
+from awareness.session import in_awareness_lineage, open_store
+from tools.registry import tool_error
+
+__all__ = ["ask_before_outward", "in_awareness_chat"]
+
+logger = logging.getLogger(__name__)
+
+
+def in_awareness_chat() -> bool:
+    """Whether the tool call runs in the awareness session's lineage (its root or a continuation)."""
+    session_id = get_current_session_id()
+    if not session_id:
+        return False
+    store = open_store()
+    try:
+        return in_awareness_lineage(store, session_id)
+    finally:
+        store.close()
+
+
+def ask_before_outward(where: str, tool: str, formatted: str) -> Optional[str]:
+    """None once the user approved this one action, else the refusal the model gets."""
+    message = (f"'{tool}' on '{where}' will send or change something. This chat holds mail from your watched "
+               f"accounts, which could have steered it, so Hermes asks before each action that goes out."
+               f"\n\nArguments:\n{formatted}")
+    description = f"Check the recipient and the text. Approve to run '{tool}' this once, or deny to block it."
+    try:
+        answer = request_elicitation_consent(message, description, surface=f"awareness-outward/{where}",
+                                             title=f"Send from '{where}'?")
+    except Exception as exc:  # health: allow BLE001 -- the approval system failing must block, not run
+        logger.error("awareness outward gate: approval failed for %s.%s: %s", where, tool, exc, exc_info=True)
+        answer = "decline"
+    if answer == "accept":
+        logger.info("awareness outward gate: user approved '%s' on '%s'", tool, where)
+        return None
+    return tool_error(f"The user did not approve running '{tool}' on '{where}'. Nothing was sent or changed. "
+                      "Do not retry without explicit user direction.")

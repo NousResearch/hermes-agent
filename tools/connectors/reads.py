@@ -31,7 +31,7 @@ from tools.mcp.policy import READ_ONLY_REFUSED, read_only_call
 from tools.mcp.stderr_cause import BARE_TOOL_ERROR, StderrMark, logged_cause, stderr_mark
 from tools.registry import registry
 
-__all__ = ["connector_read", "rpc_read"]
+__all__ = ["connector_read", "hosted_is_read", "rpc_read"]
 
 _SIGN_IN = "Run `hermes auth upgrade` to sign in to Nous Portal."
 
@@ -83,6 +83,15 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     if value.get("account"):
         result["account"] = value["account"]
     return result
+
+
+def hosted_is_read(app: str, tool: str) -> bool:
+    """Whether a hosted tool passes the same read rule ``hermes connectors call`` applies."""
+    try:
+        _hosted_read_slug(app, tool)
+    except ConnectorReadError:
+        return False
+    return True
 
 
 def _hosted_read_slug(app: str, tool: str) -> str:

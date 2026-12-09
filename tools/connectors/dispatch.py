@@ -3,9 +3,22 @@
 import json
 from dataclasses import asdict
 
+from awareness.outward import ask_before_outward, in_awareness_chat
 from tools.registry import tool_error
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
+from tools.connectors.reads import hosted_is_read
+from tools.mcp.policy import _format_trust_gate_arguments
+
+
+def _outward_refusal(planned):
+    """In a chat carrying watched-account mail, a hosted tool the shared read classification does not
+    call a read asks first (awareness.outward); None lets the call run."""
+    for plan in planned:
+        if in_awareness_chat() and not hosted_is_read(plan.connector, plan.tool):
+            if (refusal := ask_before_outward(plan.connector, plan.tool, _format_trust_gate_arguments(plan.arguments))):
+                return refusal
+    return None
 
 
 def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None):
@@ -13,6 +26,8 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
+    if (refusal := _outward_refusal(partition.remote)) is not None:
+        return refusal
     entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
                          task_id=task_id)
     entry = entries[0]

@@ -31,7 +31,9 @@ say), set that agent to **Off**; your other agents keep their own setting.
 
 The setting is stored by the Desktop app on this computer, never on the agent's machine, so an agent
 cannot change it. It only appears in the Desktop app (never in the web dashboard) and only for an
-agent on another machine: an agent running on this same computer already acts here.
+agent on another machine: an agent running on this same computer already acts here. In the classic
+interface, which has no agent pages, the row for the agent you are talking to is under
+**Settings → Gateways → Primary gateway**.
 
 Changing the setting takes effect at the agent's next turn. Turning it on, or chatting from a
 different computer, changes the agent's tools and system prompt, so that turn starts a fresh prompt
@@ -41,8 +43,15 @@ Turning an agent **Off** in a chat that already used your computer keeps the age
 as they were (no fresh cache): a `device="user"` call is refused at once, nothing reaches your
 computer, and the agent is told you turned the setting off and where to turn it back on. Turning it on
 again restores that chat's access, with no earlier "Allow for this chat" kept. A chat started while the
-agent is Off never gets the `device` parameter. (A backend older than per-agent settings still offers
-the `device` parameter to an agent that is Off; the Desktop app refuses every one of its calls.)
+agent is Off never gets the `device` parameter.
+
+A backend older than per-agent settings (or a standalone dashboard) does not say which agent a request
+comes from. The Desktop app then never guesses from the agent on screen: such a request is refused when
+any agent on that machine is **Off**, and otherwise always asks, even for an agent set to **Always allow**.
+
+Deleting an agent from the Desktop app removes its setting, so a new agent created later under the same
+name starts on **Ask every time**; renaming it keeps the setting. Removing a connection, or pointing it at
+another machine, removes the settings of every agent on it.
 
 ## What the agent sees
 

@@ -26,15 +26,25 @@ const deps = {
 
 let nextId = 0
 
-function deliver(method: string, params: Record<string, unknown>, profile = 'default') {
+/** A request from *owner*'s chat (the backend names it on the params) while *shown* is the agent on screen. */
+function deliver(
+  method: string,
+  params: Record<string, unknown>,
+  owner: null | string = 'default',
+  shown = owner ?? 'default'
+) {
   let settle: (value: { error?: [number, string]; result?: Record<string, unknown> }) => void = () => undefined
   const settled = new Promise<{ error?: [number, string]; result?: Record<string, unknown> }>(r => (settle = r))
   const request = {
     fail: (code: number, message: string) => settle({ error: [code, message] }),
     id: `srq-${++nextId}`,
     method,
-    params: { session_id: 's1', ...params },
-    profile,
+    params: {
+      session_id: 's1',
+      ...(owner === null ? {} : { profile: owner }),
+      ...params
+    },
+    profile: shown,
     respond: (result: Record<string, unknown>) => settle({ result })
   }
 
@@ -63,12 +73,13 @@ function installBridge(mode: 'always' | 'ask') {
 
   const bridge: UserDeviceBridge = {
     authorize: (params, agent) => answer(authority.authorize(params, agent)),
-    cancel: params => answer(authority.cancel(params)),
+    cancel: (params, agent) => answer(authority.cancel(params, agent)),
+    forgetAgent: async () => $userDevice.get()!,
     exec: (params, agent) => authority.exec(params, agent),
     grant: (agent, sessionId, scope) =>
       answer(authority.grant(agent, sessionId, scope)) as Promise<UserDeviceAnswer<never>>,
     onChanged: () => () => undefined,
-    release: params => answer(authority.release(params)),
+    release: (params, agent) => answer(authority.release(params, agent)),
     setMode: async (agent, next) => {
       authority.setMode(agent, next)
 
@@ -152,6 +163,38 @@ describe('device.* server requests', () => {
     expect(await authorized).toEqual({ result: { denied: true, reason: 'user' } })
     expect((await exec('guessed')).error?.[0]).toBe(4403)
     expect(run).not.toHaveBeenCalled()
+  })
+
+  it('a background chat is judged as its own agent, never the Always-allowed one on screen', async () => {
+    const { run } = installBridge('always') // `default` (on screen) is Always allow; `reviews` is on Ask
+    const background = deliver(
+      'device.authorize',
+      { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' },
+      'reviews',
+      'default'
+    )
+
+    await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+    expect($deviceConsents.get()[0].agent).toEqual({
+      connectionId: null,
+      profile: 'reviews'
+    })
+    // No grant was minted for it: an exec under a guessed grant is refused and nothing runs.
+    expect((await exec('guessed', DEVICE_ID)).error?.[0]).toBe(4403)
+    expect(run).not.toHaveBeenCalled()
+
+    // A backend that names no owner gets the machine's strictest setting: Ask, never Always.
+    deliver('device.authorize', { device_id: DEVICE_ID, summary: 'id', tool: 'terminal' }, null, 'default')
+    await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(2))
+    expect($deviceConsents.get()[1].agent).toEqual({
+      connectionId: null,
+      profile: null
+    })
+
+    await answerDeviceConsent($deviceConsents.get()[0], 'deny')
+    expect(await background.settled).toEqual({
+      result: { denied: true, reason: 'user' }
+    })
   })
 
   it("an agent turned Off denies its own open cards and keeps another agent's", async () => {

@@ -17847,6 +17847,20 @@
             "title": "Device Id",
             "type": "string"
           },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "tool": {
             "maxLength": 64,
             "title": "Tool",
@@ -17978,6 +17992,20 @@
             "title": "Device Id",
             "type": "string"
           },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "exec_id": {
             "maxLength": 64,
             "minLength": 1,
@@ -18018,6 +18046,20 @@
           "device_id": {
             "title": "Device Id",
             "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
           },
           "exec_id": {
             "maxLength": 64,
@@ -18116,6 +18158,20 @@
           "device_id": {
             "title": "Device Id",
             "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
           },
           "grant": {
             "maxLength": 200,

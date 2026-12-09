@@ -89,6 +89,18 @@ export function loadUserDevice(): Promise<null | UserDeviceState> {
   return loading.then(() => $userDevice.get())
 }
 
+/**
+ * The agent was deleted (a later one under its name starts on the default) or renamed to *renamedTo*
+ * (its setting follows it). Its grants and running commands end either way.
+ */
+export async function forgetUserDeviceAgent(agent: UserDeviceAgent, renamedTo?: string): Promise<void> {
+  const bridge = userDeviceBridge()
+
+  if (bridge) {
+    adopt(await bridge.forgetAgent(agent, renamedTo))
+  }
+}
+
 /** One agent's setting; every other agent keeps its own. */
 export async function setUserDeviceMode(agent: UserDeviceAgent, mode: UserDeviceMode): Promise<void> {
   const bridge = userDeviceBridge()

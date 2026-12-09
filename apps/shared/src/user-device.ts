@@ -41,18 +41,32 @@ export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
 
 export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['off', 'ask', 'always']
 
-/** The agent a setting is for: its machine (connection registry id, `local` for this one) and profile. */
+/**
+ * The agent a setting is for: its machine (connection registry id, `local` for this one) and profile.
+ * `profile: null` is a request whose backend did not say which agent's chat it is (a backend older than
+ * per-agent settings): it is judged by that machine's strictest setting, never by the agent on screen.
+ */
 export interface UserDeviceAgent {
   connectionId?: null | string
   profile?: null | string
 }
 
 const agentMachine = (agent: UserDeviceAgent) => agent.connectionId || 'local'
-const agentProfile = (agent: UserDeviceAgent) => agent.profile || 'default'
+const agentProfile = (agent: UserDeviceAgent) => (agent.profile === null ? null : agent.profile || 'default')
 
 /** The key an agent's setting is saved under (one spelling for `null`/`local`, `''`/`default`). */
 export const userDeviceAgentKey = (agent: UserDeviceAgent): string =>
   JSON.stringify([agentMachine(agent), agentProfile(agent)])
+
+/** The agent a `device.*` request is from: the connection it arrived on, the profile its backend named. */
+export const requestUserDeviceAgent = (connectionId: null | string | undefined, params: unknown): UserDeviceAgent => {
+  const profile = params && typeof params === 'object' ? (params as { profile?: unknown }).profile : undefined
+
+  return {
+    connectionId: connectionId ?? null,
+    profile: typeof profile === 'string' && profile ? profile : null
+  }
+}
 
 export const isUserDeviceMode = (value: unknown): value is UserDeviceMode =>
   typeof value === 'string' && (USER_DEVICE_MODES as readonly string[]).includes(value)
@@ -79,7 +93,28 @@ export interface UserDeviceState {
 }
 
 export function agentUserDeviceMode(state: Pick<UserDeviceState, 'agents'>, agent: UserDeviceAgent): UserDeviceMode {
-  return state.agents[userDeviceAgentKey(agent)] ?? DEFAULT_USER_DEVICE_MODE
+  if (agentProfile(agent) !== null) {
+    return state.agents[userDeviceAgentKey(agent)] ?? DEFAULT_USER_DEVICE_MODE
+  }
+
+  // Owner unknown: Off when any agent on that machine is Off, else Ask (Always never applies to a guess).
+  const machine = agentMachine(agent)
+
+  const anyOff = Object.entries(state.agents).some(
+    ([key, mode]) => mode === 'off' && (JSON.parse(key) as [string, string])[0] === machine
+  )
+
+  return anyOff ? 'off' : 'ask'
+}
+
+/** *agents* without every agent of the machine *connectionId* (a removed or re-pointed connection). */
+export function withoutUserDeviceMachine(
+  agents: Record<string, UserDeviceMode>,
+  connectionId: string
+): Record<string, UserDeviceMode> {
+  const machine = agentMachine({ connectionId })
+
+  return Object.fromEntries(Object.entries(agents).filter(([key]) => (JSON.parse(key) as [string])[0] !== machine))
 }
 
 /** *agents* with *agent* set to *mode* (an agent back on the default is dropped). */

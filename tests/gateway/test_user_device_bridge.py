@@ -526,7 +526,8 @@ async def test_reconnecting_with_the_setting_off_withdraws_the_chats_device(devi
 @pytest.mark.asyncio
 async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(device_chat, tmp_path):
     """A declaration naming this session's agent in ``off_profiles`` is Off for it (withdrawn, same agent, no
-    request reaches the app) while another agent stays listed On; dropping the name restores it."""
+    request reaches the app) while another agent stays listed On; dropping the name restores it. Another
+    agent's change keeps this chat's grants, and every request names this session's agent."""
     from gateway import user_device_bridge
     from tools.user_device.dispatch import WITHDRAWN_ERROR
     from tui_gateway.connection_capabilities import apply_client_capabilities
@@ -534,9 +535,12 @@ async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(d
     try:
         turn = _turn(chat)
         fingerprint = user_device_bridge.turn_device_fingerprint(turn)
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        route.grants.keep_session("chat-grant", 3600)
         on_for_other = {**_descriptor(tmp_path, chat.work), "off_profiles": ["code-review"]}
         apply_client_capabilities(chat.client, {"device": on_for_other})
-        assert not user_device_bridge.session_route(chat.authority, chat.session_id).withdrawn
+        assert not route.withdrawn
+        assert route.grants.session_grant() == "chat-grant"  # another agent went Off: this chat keeps its Allow
 
         apply_client_capabilities(chat.client, {"device": {**on_for_other, "off_profiles": ["code-review", "default"]}})
         assert user_device_bridge.turn_device_fingerprint(turn) == fingerprint  # schema + prompt stay
@@ -553,6 +557,13 @@ async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(d
 
         apply_client_capabilities(chat.client, {"device": on_for_other})
         assert not user_device_bridge.session_route(chat.authority, chat.session_id).withdrawn
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            await asyncio.to_thread(_call, chat, "terminal", {"command": "hostname", "device": "user"})
+        finally:
+            user_device_bridge.release_turn(token)
+        asked = [f["params"] for f in chat.client.frames if str(f.get("method", "")).startswith("device.")]
+        assert asked and all(params["profile"] == "default" for params in asked)
     finally:
         await _close(chat)
 

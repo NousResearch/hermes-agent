@@ -1,4 +1,10 @@
-import { DEVICE_NOT_THIS, DEVICE_REFUSED, type UserDeviceAgent, type UserDeviceAnswer } from '@hermes/shared'
+import {
+  DEVICE_NOT_THIS,
+  DEVICE_REFUSED,
+  requestUserDeviceAgent,
+  type UserDeviceAgent,
+  type UserDeviceAnswer
+} from '@hermes/shared'
 
 import type { ScopedServerRequest } from '@/store/gateway'
 import { forgetServerRequest, hasOpenServerRequest, rememberServerRequest } from '@/store/server-requests'
@@ -47,11 +53,13 @@ async function bridgeFor(request: ScopedServerRequest): Promise<Bridge | null> {
 // SAFETY (all four): the backend builds these params from tui_gateway/contracts/server_requests.py; main re-validates.
 const params = <T>(request: ScopedServerRequest) => request.params as unknown as T
 
-/** The agent a request is from: the connection it arrived on and the profile that owns the session. */
-const agentOf = (request: ScopedServerRequest): UserDeviceAgent => ({
-  connectionId: request.connectionId ?? null,
-  profile: request.profile
-})
+/**
+ * The agent a request is from: the connection it arrived on and the profile its backend named
+ * (`params.profile`). Never the request's display profile: on the shared primary socket that is the
+ * agent on screen, and a background agent's request would borrow its setting.
+ */
+const agentOf = (request: ScopedServerRequest): UserDeviceAgent =>
+  requestUserDeviceAgent(request.connectionId, request.params)
 
 const deviceAuthorize: Handler = ctx => {
   const { request } = ctx
@@ -127,7 +135,7 @@ const relayed =
 
 export const DEVICE_REQUEST_HANDLERS: Record<string, Handler> = {
   'device.authorize': deviceAuthorize,
-  'device.cancel': relayed((bridge, request) => bridge.cancel(params(request))),
+  'device.cancel': relayed((bridge, request) => bridge.cancel(params(request), agentOf(request))),
   'device.exec': relayed((bridge, request) => bridge.exec(params(request), agentOf(request))),
-  'device.release': relayed((bridge, request) => bridge.release(params(request)))
+  'device.release': relayed((bridge, request) => bridge.release(params(request), agentOf(request)))
 }

@@ -138,6 +138,7 @@ jobs:
       - name: Resolve validated bundle inputs
         id: admission
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_PHASE: ${{ inputs.release-phase }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}

@@ -84,17 +84,15 @@ def build_prepared(path: Path, builder_args: list[str], variant: str | None = No
         _build_prepared(prepared, builder_args, variant, reuse_built_assets=reuse_built_assets)
 
 
-def _shared_assets_receipt(prepared) -> Path | None:
-    work = getattr(prepared.request, "work", None)
-    return (Path(work) / "shared-assets.json") if work is not None else None
+def _shared_assets_receipt(prepared) -> Path:
+    return Path(prepared.request.work) / "shared-assets.json"
 
 
 def _shared_assets_identity(prepared, variant: str) -> dict:
     request = prepared.request
-    digest_fn = getattr(request, "identity_digest", None)
     return {
         "schema": 1,
-        "request_digest": digest_fn() if callable(digest_fn) else None,
+        "request_digest": request.identity_digest(),
         "commit": request.commit,
         "version": request.version,
         "target": request.target,
@@ -106,7 +104,7 @@ def _shared_assets_identity(prepared, variant: str) -> dict:
 
 def _verify_reusable_assets(prepared, variant: str, products: Path) -> None:
     receipt = _shared_assets_receipt(prepared)
-    if receipt is None or not receipt.is_file():
+    if not receipt.is_file():
         raise ValueError("shared built assets receipt is missing; build without --reuse-built-assets")
     try:
         recorded = json.loads(receipt.read_text(encoding="utf-8-sig"))
@@ -125,8 +123,6 @@ def _verify_reusable_assets(prepared, variant: str, products: Path) -> None:
 
 def _record_shared_assets(prepared, variant: str) -> None:
     receipt = _shared_assets_receipt(prepared)
-    if receipt is None:
-        return
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps(_shared_assets_identity(prepared, variant), sort_keys=True), encoding="utf-8")
 

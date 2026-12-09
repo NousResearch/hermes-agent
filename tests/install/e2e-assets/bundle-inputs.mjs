@@ -20,22 +20,30 @@ const CHUNK_TIMEOUT_MS = 5 * 60 * 1000
 const FULL_TIMEOUT_MS = 30 * 60 * 1000
 const CONTENT_RANGE_RE = /^bytes (\d+)-(\d+)\/(\d+)$/i
 
-async function withRetries(attempt, tries = 3) {
+function combinedSignal(parentSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  return parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal
+}
+
+async function withRetries(attempt, tries = 3, signal) {
   for (let n = 1; ; n++) {
+    if (signal?.aborted) throw signal.reason ?? new Error('Download aborted')
     try {
       return await attempt()
     } catch (error) {
-      if (!error?.[TRANSIENT] || n >= tries) throw error
+      if (signal?.aborted || !error?.[TRANSIENT] || n >= tries) throw error
       console.error(`transient network failure (attempt ${n} of ${tries}): ${error.cause?.code ?? error.message}`)
     }
   }
 }
 
-async function transient(work) {
+async function transient(work, signal) {
   try {
     return await work()
   } catch (error) {
-    if (error instanceof TypeError || error?.name === 'TimeoutError' || error?.name === 'AbortError') error[TRANSIENT] = true
+    if (!signal?.aborted && (error instanceof TypeError || error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
+      error[TRANSIENT] = true
+    }
     throw error
   }
 }
@@ -48,10 +56,11 @@ async function hashFile(filepath) {
   return digest.digest('hex')
 }
 
-async function readResponseBuffer(response, expectedBytes) {
+async function readResponseBuffer(response, expectedBytes, signal) {
   const chunks = []
   let received = 0
   for await (const chunk of Readable.fromWeb(response.body)) {
+    if (signal?.aborted) throw signal.reason ?? new Error('Download aborted')
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     chunks.push(buf)
     received += buf.length
@@ -73,12 +82,12 @@ async function writeAtOffset(handle, buffer, offset) {
   }
 }
 
-async function fetchRangeChunk(url, start, end, etag) {
+async function fetchRangeChunk(url, start, end, etag, signal) {
   const expected = end - start + 1
   return withRetries(() => transient(async () => {
     const headers = { Range: `bytes=${start}-${end}` }
     if (etag && !etag.startsWith('W/')) headers['If-Range'] = etag
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS) })
+    const response = await fetch(url, { headers, signal: combinedSignal(signal, CHUNK_TIMEOUT_MS) })
     if (response.status >= 500 || response.status === 429) {
       const error = new TypeError(`Range download returned HTTP ${response.status}`)
       error[TRANSIENT] = true
@@ -91,38 +100,69 @@ async function fetchRangeChunk(url, start, end, etag) {
     if (!match || Number(match[1]) !== start || Number(match[2]) !== end) {
       throw new Error(`Unexpected Content-Range header: ${response.headers.get('content-range')}`)
     }
-    return readResponseBuffer(response, expected)
-  }))
+    return readResponseBuffer(response, expected, signal)
+  }, signal), 3, signal)
 }
 
-async function downloadRangedRemaining(url, temporary, firstChunk, totalSize, chunkBytes, concurrency, etag) {
+async function downloadRangedRemaining(url, temporary, firstChunk, totalSize, chunkBytes, concurrency, etag, parentSignal) {
   const ranges = []
   for (let start = firstChunk.length; start < totalSize; start += chunkBytes) {
     ranges.push([start, Math.min(start + chunkBytes - 1, totalSize - 1)])
   }
+  const poolAbort = new AbortController()
+  const workerSignal = parentSignal ? AbortSignal.any([parentSignal, poolAbort.signal]) : poolAbort.signal
   const handle = await open(temporary, 'wx')
   try {
     await handle.truncate(totalSize)
     await writeAtOffset(handle, firstChunk, 0)
     let nextIndex = 0
     const workerCount = Math.min(concurrency, ranges.length)
-    await Promise.all(Array.from({ length: workerCount }, async () => {
-      while (nextIndex < ranges.length) {
+    const results = await Promise.allSettled(Array.from({ length: workerCount }, async () => {
+      while (!workerSignal.aborted && nextIndex < ranges.length) {
         const index = nextIndex++
         const [start, end] = ranges[index]
-        const data = await fetchRangeChunk(url, start, end, etag)
-        await writeAtOffset(handle, data, start)
+        try {
+          const data = await fetchRangeChunk(url, start, end, etag, workerSignal)
+          if (workerSignal.aborted) return
+          await writeAtOffset(handle, data, start)
+        } catch (error) {
+          if (!poolAbort.signal.aborted) poolAbort.abort(error)
+          throw error
+        }
       }
     }))
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+    if (parentSignal?.aborted) throw parentSignal.reason ?? new Error('Download aborted')
   } finally {
     await handle.close()
   }
+}
+
+async function streamToTemporary(response, temporary, signal) {
+  const digest = createHash('sha256')
+  await pipeline(Readable.fromWeb(response.body), new Transform({
+    transform(chunk, _encoding, done) { digest.update(chunk); done(null, chunk) }
+  }), createWriteStream(temporary, { flags: 'wx' }), signal ? { signal } : {})
+  return digest.digest('hex')
+}
+
+async function downloadFullSequential(url, temporary, signal) {
+  const response = await fetch(url, { signal: combinedSignal(signal, FULL_TIMEOUT_MS) })
+  if (response.status >= 500 || response.status === 429) {
+    const error = new TypeError(`Package download returned HTTP ${response.status}`)
+    error[TRANSIENT] = true
+    throw error
+  }
+  if (!response.ok || !response.body) throw new Error(`Package download returned HTTP ${response.status}`)
+  return streamToTemporary(response, temporary, signal)
 }
 
 export async function downloadArtifact(artifact, destination, options = {}) {
   const url = artifactUrl(artifact.url)
   const chunkBytes = options.chunkBytes ?? DEFAULT_CHUNK_BYTES
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_RANGE_CONCURRENCY)
+  const signal = options.signal
   const temporary = `${destination}.partial`
   await withRetries(async () => {
     try {
@@ -130,7 +170,7 @@ export async function downloadArtifact(artifact, destination, options = {}) {
       await transient(async () => {
         const response = await fetch(url, {
           headers: { Range: `bytes=0-${chunkBytes - 1}` },
-          signal: AbortSignal.timeout(FULL_TIMEOUT_MS),
+          signal: combinedSignal(signal, FULL_TIMEOUT_MS),
         })
         if (response.status >= 500 || response.status === 429) {
           const error = new TypeError(`Package download returned HTTP ${response.status}`)
@@ -146,26 +186,31 @@ export async function downloadArtifact(artifact, destination, options = {}) {
           const end = Number(rangeMatch[2])
           const total = Number(rangeMatch[3])
           if (start === 0 && end < total - 1 && total > end + 1) {
-            const firstChunk = await readResponseBuffer(response, end - start + 1)
-            const etag = response.headers.get('etag') || undefined
-            await downloadRangedRemaining(url, temporary, firstChunk, total, chunkBytes, concurrency, etag)
-            actualSha256 = await hashFile(temporary)
-            return
+            try {
+              const firstChunk = await readResponseBuffer(response, end - start + 1, signal)
+              const etag = response.headers.get('etag') || undefined
+              await downloadRangedRemaining(url, temporary, firstChunk, total, chunkBytes, concurrency, etag, signal)
+              actualSha256 = await hashFile(temporary)
+              return
+            } catch (error) {
+              if (signal?.aborted) throw error
+              await rm(temporary, { force: true })
+              console.error(`ranged download failed (${error.message}); falling back to sequential GET`)
+              actualSha256 = await downloadFullSequential(url, temporary, signal)
+              return
+            }
           }
         }
-        const digest = createHash('sha256')
-        await pipeline(Readable.fromWeb(response.body), new Transform({
-          transform(chunk, _encoding, done) { digest.update(chunk); done(null, chunk) }
-        }), createWriteStream(temporary, { flags: 'wx' }))
-        actualSha256 = digest.digest('hex')
-      })
+        actualSha256 = await streamToTemporary(response, temporary, signal)
+      }, signal)
+      if (signal?.aborted) throw signal.reason ?? new Error('Download aborted')
       if (actualSha256 !== artifact.sha256) throw new Error('Package SHA-256 mismatch')
       await rename(temporary, destination)
     } catch (error) {
       await rm(temporary, { force: true })
       throw error
     }
-  })
+  }, 3, signal)
 }
 
 export async function stageBundleInputs({ manifestUrl, platform, arch, out, expectedCommit, manifestSha256, chunkBytes, concurrency }) {
@@ -186,14 +231,20 @@ export async function stageBundleInputs({ manifestUrl, platform, arch, out, expe
   const staged = { ...manifest }
   const slots = ['old', 'new']
   const destinations = Object.fromEntries(slots.map(slot => [slot, path.resolve(out, `${slot}${FORMATS[platform]}`)]))
-  try {
-    await Promise.all(slots.map(async slot => {
-      await downloadArtifact(manifest[slot].artifact, destinations[slot], { chunkBytes, concurrency })
+  const stageAbort = new AbortController()
+  const results = await Promise.allSettled(slots.map(async slot => {
+    try {
+      await downloadArtifact(manifest[slot].artifact, destinations[slot], { chunkBytes, concurrency, signal: stageAbort.signal })
       staged[slot] = { ...manifest[slot], artifact: { ...manifest[slot].artifact, path: destinations[slot] } }
-    }))
-  } catch (error) {
+    } catch (error) {
+      if (!stageAbort.signal.aborted) stageAbort.abort(error)
+      throw error
+    }
+  }))
+  const failed = results.find(result => result.status === 'rejected')
+  if (failed) {
     await Promise.all(slots.map(slot => rm(destinations[slot], { force: true })))
-    throw error
+    throw failed.reason
   }
   const filename = path.resolve(out, 'bundle-inputs.json')
   await writeFile(filename, JSON.stringify(staged, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' })

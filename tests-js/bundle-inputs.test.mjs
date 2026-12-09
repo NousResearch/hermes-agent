@@ -264,3 +264,83 @@ test('ranged download fetches chunks concurrently, retries a reset chunk, and st
   expect(seenRanges.some(r => r.startsWith('new:bytes=8192-'))).toBe(true)
 })
 
+test('falls back to sequential GET when high-offset range requests fail and aborts peers cleanly before cleanup', async () => {
+  const payloadOld = Buffer.alloc(30_000, 0x5a)
+  const payloadNew = Buffer.alloc(30_000, 0x6b)
+  let fullGetCount = 0
+  const server = createServer((req, res) => {
+    if (req.url === '/manifest.json') {
+      res.end(JSON.stringify(manifest))
+      return
+    }
+    if (req.url === '/slow.msixbundle') {
+      // Never finishes quickly; verifies peer abort completes before cleanup.
+      res.writeHead(200, { 'content-length': String(payloadNew.length) })
+      res.write(payloadNew.subarray(0, 64))
+      return
+    }
+    const range = req.headers.range
+    if (req.url === '/range-fail.msixbundle') {
+      if (range && range.startsWith('bytes=0-')) {
+        const end = 8191
+        res.writeHead(206, {
+          'content-range': `bytes 0-${end}/${payloadOld.length}`,
+          'content-length': String(end + 1),
+        })
+        res.end(payloadOld.subarray(0, end + 1))
+        return
+      }
+      if (range) {
+        res.writeHead(503)
+        res.end('range stalled')
+        return
+      }
+      fullGetCount += 1
+      res.writeHead(200, { 'content-length': String(payloadOld.length) })
+      res.end(payloadOld)
+      return
+    }
+    res.writeHead(200, { 'content-length': String(payloadNew.length) })
+    res.end(payloadNew)
+  })
+  const manifest = fixture('windows')
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  cleanup.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-fallback-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const oldSha = createHash('sha256').update(payloadOld).digest('hex')
+  const newSha = createHash('sha256').update(payloadNew).digest('hex')
+
+  manifest.old.artifact = { url: `${base}/range-fail.msixbundle`, sha256: oldSha }
+  manifest.new.artifact = { url: `${base}/ok.msixbundle`, sha256: newSha }
+  const outOk = path.join(directory, 'fallback')
+  const filename = await stageBundleInputs({
+    manifestUrl: `${base}/manifest.json`,
+    platform: 'windows',
+    arch: 'x64',
+    out: outOk,
+    chunkBytes: 8192,
+    concurrency: 2,
+  })
+  const staged = JSON.parse(await readFile(filename, 'utf8'))
+  expect((await readFile(staged.old.artifact.path)).equals(payloadOld)).toBe(true)
+  expect((await readFile(staged.new.artifact.path)).equals(payloadNew)).toBe(true)
+  expect(fullGetCount).toBe(1)
+
+  // Peer failure aborts the slow download and leaves zero staged/partial files behind.
+  manifest.old.artifact = { url: `${base}/ok.msixbundle`, sha256: '0'.repeat(64) }
+  manifest.new.artifact = { url: `${base}/slow.msixbundle`, sha256: newSha }
+  const outFail = path.join(directory, 'aborted')
+  await expect(stageBundleInputs({
+    manifestUrl: `${base}/manifest.json`,
+    platform: 'windows',
+    arch: 'x64',
+    out: outFail,
+    chunkBytes: 8192,
+    concurrency: 2,
+  })).rejects.toThrow(/SHA-256 mismatch/)
+  const { readdir } = await import('node:fs/promises')
+  expect(await readdir(outFail)).toEqual([])
+})
+

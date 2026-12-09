@@ -55,6 +55,7 @@ jobs:
       - name: Revalidate stable claim custody
         id: admission
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
           RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}

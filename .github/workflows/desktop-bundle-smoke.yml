@@ -154,7 +154,6 @@ jobs:
       PUBLIC_BASE: ${{ inputs.public-base }}
       CLOUDFLARE_R2_PUBLIC_URL: ${{ inputs.public-root || inputs.public-base }}
       R2_DISPOSABLE_RUN: ${{ inputs.disposable-run }}
-      SMOKE_ROOT: ${{ runner.temp }}/desktop-bundle-smoke
     steps:
       - name: Reject empty or unsupported native smoke jobs
         id: validate-target
@@ -170,6 +169,9 @@ jobs:
               exit 1
               ;;
           esac
+          if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "SMOKE_ROOT=$RUNNER_TEMP/desktop-bundle-smoke" >> "$GITHUB_ENV"
+          fi
 
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:

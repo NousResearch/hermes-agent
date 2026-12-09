@@ -14,6 +14,7 @@ import shutil
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -988,10 +989,16 @@ def _download_verified_artifact_once(
     timeout: float,
 ) -> None:
     if expected_size is not None and expected_size >= _RANGE_DOWNLOAD_MIN_SIZE:
-        _download_verified_artifact_ranged_once(
-            url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
-        )
-        return
+        try:
+            _download_verified_artifact_ranged_once(
+                url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
+            )
+            return
+        except _CompleteMismatchError:
+            raise
+        except (OSError, TimeoutError, http.client.HTTPException, urllib.error.URLError, ValueError) as exc:
+            print(f"[release-artifacts] ranged download failed for {relative} ({exc}); falling back to full GET",
+                  file=sys.stderr, flush=True)
     with _open_public_response(url, timeout=timeout, label="Artifact") as response:
         _finish_staged_stream(
             response, target, relative, expected_sha256=expected_sha256, expected_size=expected_size,

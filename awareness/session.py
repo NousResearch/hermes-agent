@@ -71,19 +71,25 @@ def session_tip(store: Any) -> str:
 
 
 def ensure_session(store: Any) -> str:
-    """The awareness session's live tip, creating the root row on first use. The lineage is a hidden
-    row, Bot Mode's own working-thread kind: its words reach the user in the Inbox, a Bot Chat or a
-    home channel, so no chat list shows it (every listing leaves hidden rows out, and Desktop parks a
-    hidden row it resolves off the sidebar, so opening or continuing it keeps it there too). A row
-    from before this, or a continuation that did not inherit it, is hidden here each tick."""
-    from persistence.conversation.sessions import NewSession
+    """The awareness session's live tip, creating the root row on first use. It is a working thread:
+    its words reach the user in the Inbox, a Bot Chat or a home channel, so it belongs in no chat list.
+    Every row of the lineage carries ``WORKING_THREAD_KEY`` (no listing or "N chats" count shows it)
+    and is hidden (Desktop parks a hidden row it resolves by id off the sidebar, so opening or replying
+    to it from the Inbox keeps it out too). A row from before this, or a continuation that did not
+    inherit it, is stamped here each tick."""
+    from persistence.conversation.sessions import WORKING_THREAD_KEY, NewSession
     from persistence.core.identity import SessionId
 
     if store.sessions.get(AWARENESS_SESSION_ID) is None:
-        store.sessions.create(NewSession(session_id=SessionId(AWARENESS_SESSION_ID), source=SOURCE))
+        store.sessions.create(NewSession(session_id=SessionId(AWARENESS_SESSION_ID), source=SOURCE,
+                                         model_config={WORKING_THREAD_KEY: SOURCE}))
         store.sessions.set_title(AWARENESS_SESSION_ID, AWARENESS_TITLE)
     tip = session_tip(store)
-    if not all(getattr(store.sessions.get(row_id), "hidden", True) for row_id in store.lineage.lineage(tip) or [tip]):
+    rows = [(row_id, store.sessions.get(row_id)) for row_id in store.lineage.lineage(tip) or [tip]]
+    for row_id, row in rows:
+        if row is not None and WORKING_THREAD_KEY not in (row.model_config or {}):
+            store.sessions.patch_model_config(row_id, {WORKING_THREAD_KEY: SOURCE})
+    if not all(row is None or row.hidden for _, row in rows):
         store.sessions.set_hidden(tip, True)
     return tip
 

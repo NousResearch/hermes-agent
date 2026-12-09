@@ -52,3 +52,20 @@ def test_a_session_filed_after_it_compressed_is_left_out_through_its_root(backen
     for order in (SessionOrder.STARTED_AT, SessionOrder.LAST_ACTIVE):
         assert _ids(store, SessionQuery(order=order)) == ["chat"]
     assert store.sessions.count_sessions(SessionCountQuery(exclude_children=True)) == 1
+
+
+@pytest.mark.parametrize("order", [SessionOrder.STARTED_AT, SessionOrder.LAST_ACTIVE])
+def test_a_working_thread_is_left_out_of_every_chat_listing_and_its_count(backend, scope_a, order):
+    """A working thread (``WORKING_THREAD_KEY``) is in no chat list and no "N chats" count, whatever its
+    source and whether or not it was ever filed; asked for by its source, it is there."""
+    from persistence.conversation.sessions import WORKING_THREAD_KEY
+
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=SessionId("chat"), source="cli"))
+    store.sessions.create(NewSession(session_id=SessionId("thread"), source="awareness",
+                                     model_config={WORKING_THREAD_KEY: "awareness"}))
+
+    assert _ids(store, SessionQuery(order=order)) == ["chat"]
+    assert store.sessions.count_sessions(SessionCountQuery(exclude_children=True)) == 1
+    assert store.sessions.count_sessions(SessionCountQuery()) == 2
+    assert _ids(store, SessionQuery(order=order, sources=("awareness",))) == ["thread"]

@@ -72,7 +72,7 @@ def test_the_awareness_session_is_in_no_chat_list_even_when_it_speaks_elsewhere(
     Inbox; it is still out of every chat list, before and after a client relabelled the row and
     compression continued it, and on an install whose rows predate this."""
     from persistence.conversation.sessions import (
-        END_REASON_COMPRESSION, NewSession, SessionQuery, SessionWindow)
+        END_REASON_COMPRESSION, WORKING_THREAD_KEY, NewSession, SessionCountQuery, SessionQuery, SessionWindow)
     from persistence.core.identity import SessionId
 
     def listed():
@@ -80,13 +80,17 @@ def test_the_awareness_session_is_in_no_chat_list_even_when_it_speaks_elsewhere(
 
     store.sessions.create(NewSession(session_id=SessionId("chat-1"), source="cli"))
     assert listed() == ["chat-1"]
+    # An agent card's "N chats" (the listing's count shape) does not count it either.
+    assert store.sessions.count_sessions(SessionCountQuery(exclude_children=True, min_message_count=0)) == 1
 
     store.sessions.set_hidden(AWARENESS_SESSION_ID, False)  # a row from before this
+    store.sessions.patch_model_config(AWARENESS_SESSION_ID, {WORKING_THREAD_KEY: None})
     store.sessions.end(AWARENESS_SESSION_ID, END_REASON_COMPRESSION)
     store.sessions.create(NewSession(session_id=SessionId("awareness-2"), source=label,
                                      parent_session_id=SessionId(AWARENESS_SESSION_ID)))
     assert ensure_session(store) == "awareness-2"
     assert listed() == ["chat-1"]
+    assert store.sessions.count_sessions(SessionCountQuery(exclude_children=True)) == 1
     assert store.sessions.get("awareness-2").hidden
 
 

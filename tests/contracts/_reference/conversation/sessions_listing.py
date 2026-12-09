@@ -20,6 +20,7 @@ from persistence.conversation.sessions import (
     INTERNAL_LISTING_SOURCES,
     LOCAL_CHAT_PREFIX,
     SKILL_SCAFFOLD_PREFIX,
+    WORKING_THREAD_KEY,
     CronRunEntry,
     CronRunIdentity,
     LiveListingFacts,
@@ -239,8 +240,9 @@ class SessionListingMixin:
 
     @classmethod
     def _inbox_item(cls, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any]) -> bool:
-        """The row, or a live (not compression-ended) row of its forward chain, carries the Inbox marker."""
-        return INBOX_MARKER_KEY in row["model_config"] or any(
+        """The row is a working thread, or it or a live (not compression-ended) row of its forward chain
+        carries the Inbox marker: a chat list and its count leave it out."""
+        return WORKING_THREAD_KEY in row["model_config"] or INBOX_MARKER_KEY in row["model_config"] or any(
             INBOX_MARKER_KEY in table[sid]["model_config"] for sid in cls._chain_members(table, row["session_id"])
             if table[sid]["end_reason"] != END_REASON_COMPRESSION)
 

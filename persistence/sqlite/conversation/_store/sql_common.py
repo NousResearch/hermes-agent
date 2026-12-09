@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
-from persistence.conversation.sessions import INBOX_MARKER_KEY
+from persistence.conversation.sessions import INBOX_MARKER_KEY, WORKING_THREAD_KEY
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
@@ -168,6 +168,14 @@ _NOT_INBOX_ITEM_SQL = f"""({_sql_json_extract('s.model_config', '$.' + INBOX_MAR
         WHERE parent.end_reason = 'compression'
 {_non_continuation_child_sql('child.', 'parent.id')}    )
     SELECT id FROM _inbox))"""
+
+
+# Not a working thread (WORKING_THREAD_KEY): stamped on every row of its lineage, so the row itself says.
+_NOT_WORKING_THREAD_SQL = f"{_sql_json_extract('s.model_config', '$.' + WORKING_THREAD_KEY)} IS NULL"
+
+# A row a chat list (a listing that names no sources) shows and its count counts: neither an Inbox item
+# nor a working thread.
+_CHAT_LISTING_SQL = f"({_NOT_WORKING_THREAD_SQL} AND {_NOT_INBOX_ITEM_SQL})"
 
 
 _SQL_IN_WINDOW = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"

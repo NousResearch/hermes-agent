@@ -187,9 +187,9 @@ Idempotent. No-op on non-Windows.
 
 Windows looks for a bare program name (`git`, `rg`, `node`, `powershell`) in the **parent process's current directory before `PATH`** — both `CreateProcess` and `cmd.exe` do. Hermes's working directory is the repository it is working in, so a `git.exe` committed to that repo's root would run as you on the next `git status`.
 
-`hermes_bootstrap` flips Microsoft's process-wide switch for this on every entry point: it defines `NoDefaultCurrentDirectoryInExePath` in the process environment (the OS checks only that the variable exists, not its value). One setting covers every present and future spawn site, and it is deliberately inherited by children — `cmd.exe`, Node/libuv, Go and Bun children all honor it. On Python 3.11, `shutil.which()` gets the same PATH-only walk that Python 3.12+ already performs when the switch is set.
+Hermes's entry points (the CLI, gateway, TUI, desktop backend and the update check) import `hermes_bootstrap` first, which defines `NoDefaultCurrentDirectoryInExePath` in the process environment (the OS checks only that the variable exists, not its value). That removes only the **implicit** current-directory lookup: an explicit path (`.\tools\foo.exe`) and a relative entry you put on `PATH` yourself (`.`) still work. On Python 3.11, `shutil.which()` skips the implicit entry the same way Python 3.12+ does when the variable is set.
 
-The only visible change is inside `cmd.exe` children: a program that lives in the current directory must be invoked as `.\foo`, not `foo` (Hermes's own terminal tool runs bash, which never searched the cwd). MCP stdio servers inherit the switch too.
+Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
 
 ## The editor (`Ctrl-X Ctrl-E`, `/edit`)
 

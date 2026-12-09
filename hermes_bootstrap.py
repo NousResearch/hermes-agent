@@ -328,9 +328,9 @@ def disable_cwd_executable_search() -> bool:
     the process environment (its value is irrelevant — Microsoft's documented switch,
     ``NeedCurrentDirectoryForExePath``). The agent's cwd is the repo it works in, which
     anyone who can commit to that repo controls, so a planted ``git.exe`` at its root would
-    run as the user on the next ``git status``. Setting it once covers every current and
-    future spawn site; it is deliberately left in child environments because cmd.exe,
-    libuv/Node, Go and Bun children honor it too. ``shutil.which`` honors it from 3.12
+    run as the user on the next ``git status``. It removes only the implicit cwd lookup
+    (explicit paths and ``PATH`` entries are unchanged) and is deliberately left in child
+    environments; cmd.exe, libuv/Node and Go read it too. ``shutil.which`` honors it from 3.12
     (via ``NeedCurrentDirectoryForExePath``); 3.11 gets the wrapper above.
     True only when applied.
     """

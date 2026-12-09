@@ -95,3 +95,20 @@ def test_only_matching_check_run_proves_pinned_app(status_api, app_id):
     raced = acceptance.collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
     assert raced["ok"] is False
     assert raced["classification"] == "stale"
+
+
+def test_success_records_fresh_pr_source_provenance(status_api):
+    status_api["runs"] = [{
+        "id": 99, "name": "required", "head_sha": "a" * 40,
+        "app": {"id": 17}, "status": "completed", "conclusion": "success",
+        "html_url": "https://github.com/acme/repo/actions/runs/99",
+    }]
+
+    receipt = acceptance.collect_acceptance(
+        "acme/repo", "https://github.com/acme/repo/pull/7"
+    )
+
+    assert receipt["ok"] is True
+    assert receipt["provenance"]["source"] == "GitHub API repos/acme/repo/pulls/7"
+    assert receipt["provenance"]["decision"] == "verified"
+    assert receipt["provenance"]["checked_at"].endswith("+00:00")

@@ -13,8 +13,11 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
+
+from hermes_cli.read_gate import GateRecord, Unverified
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
@@ -166,6 +169,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
             raise _GateAuthError(f"HTTP 404 on graphql {repo}")
         pr = repository["pullRequest"]
         sha, branch = pr["headRefOid"], pr["baseRefName"]
+        claim_checked_at = datetime.now(UTC)
         receipt["head_sha"] = sha
         if not re.fullmatch(r"[0-9a-f]{40}", sha) or pr["state"] not in {"OPEN", "MERGED"}:
             raise ValueError("PR is closed or current head is unavailable")
@@ -212,11 +216,31 @@ def collect_acceptance(contract: str, published_pr: str | None,
                     "url": check.get("html_url") or check.get("target_url"),
                     "head_sha": check.get("head_sha", check.get("sha")),
                     "classification": classification, "conclusion": outcome})
-        # Re-read after all pages: old-head successes are never transferable.
-        current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
-        if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
-            receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
+        # The evidence snapshot is a stored claim that is about to drive task
+        # completion. Gate it against the PR endpoint before returning ok.
+        source = f"GitHub API repos/{repo}/pulls/{number}"
+        observed = (sha, branch, True)
+        gate = GateRecord(observed, source=source, checked_at=claim_checked_at)
+
+        def fetch_current_pr():
+            current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
+            usable = current["state"] != "closed" or bool(current.get("merged"))
+            return current["head"]["sha"], current["base"]["ref"], usable
+
+        verification = gate.verify(fetch_current_pr)
+        if isinstance(verification, Unverified):
+            receipt["provenance"] = {
+                "source": source, "checked_at": gate.checked_at.isoformat(),
+                "decision": verification.decision,
+            }
+            classification = "stale" if verification.cause == "mismatch" else "infra"
+            receipt.update(classification=classification,
+                           detail=f"{verification.reason}; {verification.recovery}")
             return receipt
+        receipt["provenance"] = {
+            "source": source, "checked_at": verification.verified_at.isoformat(),
+            "decision": "verified",
+        }
         receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
         receipt["ok"] = receipt["classification"] == "success"
         return receipt

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -674,6 +675,14 @@ def test_configured_client_keeps_its_grant_when_discovery_fails_at_start(hermes_
     srv.connect(held)
     srv.connect(held)
     assert srv.discovery_fetches == fetches
+
+    # Shortly before the access token expires, the next request re-checks the grant (retrying discovery)
+    # already: a request that waited for the provider's lock past the expiry still finds it.
+    srv.discovery_down = False
+    held.context.token_expiry_time = time.time() + 10
+    srv.connect(held)
+    assert srv.discovery_fetches > fetches
+    assert held.context.current_tokens.refresh_token
 
 
 def test_configured_client_refreshes_at_an_entra_multi_tenant_endpoint(hermes_home, monkeypatch) -> None:

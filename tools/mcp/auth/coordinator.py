@@ -40,6 +40,9 @@ _ORIGIN_ISS_ISSUERS = frozenset({"https://auth.monday.com/mcp"})
 # Authorization-server metadata documents the SDK tries in its 401 branch (RFC 8414 / OIDC discovery).
 _ASM_DISCOVERY_PATHS = ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration")
 _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
+# A set-aside grant is re-checked this long before its access token expires: the check runs before the
+# request waits for the context lock, and the token may expire while it waits.
+_SET_ASIDE_RECHECK_MARGIN_SECONDS = 60.0
 
 # A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
 # path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
@@ -1318,8 +1321,14 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             finally:
                 await self._hermes_release_refresh_fence()
 
+    def _hermes_token_due_soon(self) -> bool:
+        """Whether a token request is due, or will be within ``_SET_ASIDE_RECHECK_MARGIN_SECONDS``."""
+        expiry = self.context.token_expiry_time
+        return (not self.context.is_token_valid()
+                or (expiry is not None and expiry - time.time() <= _SET_ASIDE_RECHECK_MARGIN_SECONDS))
+
     async def async_auth_flow(self, request):
-        if self._hermes_grant_set_aside and not self.context.is_token_valid():
+        if self._hermes_grant_set_aside and self._hermes_token_due_soon():
             self._hermes_grant_set_aside, self._initialized = False, False
         try:
             await get_manager().invalidate_if_disk_changed(self._hermes_server_name, hermes_home=self._hermes_home or None)

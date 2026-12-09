@@ -368,6 +368,10 @@ async def execute_admission(authority, ref, row):
                 # Committed media resolves under the owning profile's home, like admission did.
                 prepared = prepare_api_execution(authority, ref, row['payload'])
                 api_execution.set(prepared)
+                if actor := prepared.get('turn_actor'):
+                    # The authenticated caller's X-Hermes-User-Id names this turn's sender, as an adapter's
+                    # event does: the session context binds it as HERMES_SESSION_ACTOR_ID; the route stays.
+                    event.user_id, event.user_name = actor['id'], actor.get('name')
                 if isinstance(event.text, list):
                     # The durable transcript keeps the committed media references (the same
                     # ``[Image attached ...]`` hints native transports persist), not only the caption.

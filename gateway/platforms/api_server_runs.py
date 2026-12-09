@@ -625,6 +625,7 @@ class _RunLaunch:
     agent_kwargs: dict  # ``_create_agent`` keyword arguments (prompt, model overrides, route, room policy)
     request_profile: Any
     turn_author: Optional[dict[str, Any]] = None  # memory-attribution label only; grants nothing
+    turn_actor: Optional[dict[str, str]] = None  # authenticated caller's X-Hermes-User-Id / -Chat-Type
     admission: Any = None
     walked_from: Optional[str] = None  # the swept stored session the chain moved past (``bind_api_steps``)
 
@@ -742,12 +743,15 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
             _api_server._api_request_profile.reset(token)
 
 
-def _run_idempotency_identity(self, request, body, gateway_session_key, idempotency_key) -> tuple:
-    """``(principal scope, request fingerprint)`` for a keyed POST /v1/runs; ``("", "")`` unkeyed."""
+def _run_idempotency_identity(self, request, body, gateway_session_key, idempotency_key, turn_actor=None) -> tuple:
+    """``(principal scope, request fingerprint)`` for a keyed POST /v1/runs; ``("", "")`` unkeyed.
+    One API key is one principal, so a turn actor joins the fingerprint: the same key and body sent
+    for two users conflict instead of replaying one user's run to the other."""
     if not idempotency_key:
         return "", ""
     return self._run_idempotency_scope(request), hashlib.sha256(json.dumps(
-        {"body": body, "gateway_session_key": gateway_session_key or ""},
+        {"body": body, "gateway_session_key": gateway_session_key or "",
+         **({"turn_actor": turn_actor} if turn_actor else {})},
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     ).encode()).hexdigest()
 
@@ -778,7 +782,7 @@ async def _admit_run_to_authority(
             launch.admission = await admit_api_turn_async(self, user_message=launch.user_message,
                 conversation_history=launch.conversation_history, active_run_id=run_id,
                 run_owner_scope=self._run_owners[run_id],
-                turn_author=launch.turn_author,
+                turn_author=launch.turn_author, turn_actor=launch.turn_actor,
                 history_from_session=session_history_delivery,
                 session_history_delivery='1' if session_history_delivery else '',
                 bind_declared_conversation=_declared_selected, walked_from=launch.walked_from,
@@ -807,6 +811,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     _openai_error = _api_server._openai_error
     # Long-term memory scope header (see chat_completions for details).
     gateway_session_key, key_err = self._parse_session_key_header(request)
+    turn_actor, key_err = _api_server._request_turn_actor(self, request, key_err)
     if key_err is not None:
         return key_err
     try:
@@ -826,7 +831,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             _openai_error, "Idempotency-Key must be 1-255 visible ASCII characters",
             code="invalid_idempotency_key", status=400)
     idempotency_scope, idempotency_fingerprint = _run_idempotency_identity(
-        self, request, body, gateway_session_key, idempotency_key)
+        self, request, body, gateway_session_key, idempotency_key, turn_actor)
     raw_input = body.get("input")
     user_message, input_err = _run_user_message(raw_input, _openai_error)
     if input_err is not None:
@@ -911,7 +916,8 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             route=route, room_dispatch=room_dispatch, room_execution_policy=room_execution_policy,
             **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
         request_profile=_api_server._api_request_profile.get(),
-        turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None)
+        turn_author=turn_author, turn_actor=turn_actor,
+        walked_from=walked_from if session_id == stored_session_id else None)
     # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
     # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
@@ -971,6 +977,7 @@ def _served_runtime(agent) -> dict[str, str]:
 
 def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_server):
     """Executor-thread body of one run; returns ``(result, usage, served_runtime)``."""
+    from gateway.session_api_turn import turn_actor_session_vars
     from gateway.session_context import clear_session_vars
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, reset_room_execution_policy)
@@ -1004,7 +1011,8 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
                 # so it stays default-denied until a merge contract exists for that chain;
                 # likewise a caller-supplied conversation_history is authoritative for the
                 # turn and never reads the delivery row, so it is denied the same way.
-                session_history_delivery="1" if run.session_history_delivery else "")
+                session_history_delivery="1" if run.session_history_delivery else "",
+                **turn_actor_session_vars(run.turn_actor))
             if session_tokens:
                 resets.append((session_tokens, clear_session_vars))
             if run.agent_kwargs["room_dispatch"] is not None:

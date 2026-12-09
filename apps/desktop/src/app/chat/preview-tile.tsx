@@ -21,6 +21,7 @@ import {
 } from '@/app/redesign/developer-tool-panel'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { findGroup } from '@/components/pane-shell/tree/model'
+import { activePresetPreviewHost } from '@/components/pane-shell/tree/presets'
 import {
   $activeTreeGroup,
   $layoutTree,
@@ -247,6 +248,13 @@ function existingPreviewAnchor(tabId: string): string | undefined {
 
   if (portalHost && portalHost !== own) {
     return portalHost
+  }
+
+  // A "side panel" preset (layout-presets.ts) names the zone every preview joins.
+  const presetHost = activePresetPreviewHost()
+
+  if (presetHost && presetHost !== own) {
+    return presetHost
   }
 
   const inTree = treePanesWithPrefix(`${PREVIEW_TILE_PREFIX}:`).find(id => id !== own)

@@ -65,6 +65,22 @@ export const BASIC_TREE = split(
 
 const BASIC_RESTING = ['terminal', 'files', 'review'] as const
 
+// Side panel is Basic with ONE right-hand panel instead of two columns: files and review are tabs
+// of the same zone, and every browser page, artifact or file preview opens there as another tab
+// (`previewHost`) rather than splitting a new column off the chat. Everything rests closed, so on
+// apply it looks like Basic: sessions and chat; the panel appears when something opens in it.
+export const SIDE_PANEL_TREE = split(
+  'row',
+  [
+    group(['sessions']),
+    split('column', [group(['workspace']), group(['terminal'])], [3, 1]),
+    group(['files', 'review'], { id: 'grp-side-panel' })
+  ],
+  [1, 3.2, 1.6]
+)
+
+const SIDE_PANEL_HOST = 'files'
+
 export const TERMINAL_TREE = split(
   'column',
   [
@@ -95,8 +111,9 @@ export const QUAD_TREE = split(
 )
 
 export function registerLayoutPresets() {
-  // Simple is always the Basic arrangement; its one choice is which side the
-  // sidebar sits. The decks are Advanced — arranging tooling is the point.
+  // Simple is the Basic arrangement, with the sidebar on either side, or Side
+  // panel, which gathers the tooling and every preview into one right-hand
+  // panel. The decks are Advanced — arranging tooling is the point.
   return registerBundledPresets([
     { id: 'sidebar-left', title: 'Sidebar left', order: 0, tree: BASIC_TREE, resting: BASIC_RESTING, tier: 'simple' },
     {
@@ -105,6 +122,24 @@ export function registerLayoutPresets() {
       order: 1,
       tree: mirrorTreeHorizontal(BASIC_TREE),
       resting: BASIC_RESTING,
+      tier: 'simple'
+    },
+    {
+      id: 'side-panel-right',
+      title: 'Side panel',
+      order: 2,
+      tree: SIDE_PANEL_TREE,
+      resting: BASIC_RESTING,
+      previewHost: SIDE_PANEL_HOST,
+      tier: 'simple'
+    },
+    {
+      id: 'side-panel-left',
+      title: 'Side panel left',
+      order: 3,
+      tree: mirrorTreeHorizontal(SIDE_PANEL_TREE),
+      resting: BASIC_RESTING,
+      previewHost: SIDE_PANEL_HOST,
       tier: 'simple'
     },
     { id: 'default', title: 'Default', order: 0, tree: DEFAULT_TREE, tier: 'advanced' },

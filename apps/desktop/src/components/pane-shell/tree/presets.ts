@@ -40,12 +40,16 @@ export interface LayoutPresetSpec extends Tiered {
   /** `false` keeps a preset off every picker and out of `apply_layout`; only its owner applies it. */
   listed?: false
   order: number
+  /** A pane this tree places whose zone NEW preview tiles (browser pages, artifacts, file peeks)
+   *  stack into as tabs while the preset is active, instead of opening a zone of their own: the
+   *  "one side panel" arrangements. Unset keeps the default (the first preview opens beside main). */
+  previewHost?: string
   resting?: readonly string[]
   title: string
   tree: LayoutNode
 }
 
-const specs = new Map<string, Pick<LayoutPresetSpec, 'resting' | 'tier'>>()
+const specs = new Map<string, Pick<LayoutPresetSpec, 'previewHost' | 'resting' | 'tier'>>()
 
 export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   for (const spec of bundled) {
@@ -64,12 +68,25 @@ export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   )
 }
 
-function rememberSpec(id: string, { resting, tier }: Pick<LayoutPresetSpec, 'resting' | 'tier'>) {
-  specs.set(id, { resting, tier })
+function rememberSpec(
+  id: string,
+  { previewHost, resting, tier }: Pick<LayoutPresetSpec, 'previewHost' | 'resting' | 'tier'>
+) {
+  specs.set(id, { previewHost, resting, tier })
 }
 
 /** User decks have no tier, so every shelf carries them. */
 export const layoutPresetTier = (id: string) => specs.get(id)?.tier
+
+/** The pane new previews stack beside under the ACTIVE preset, when it names one and that pane
+ *  is still in the tree (the user may have dragged it out or closed it since). */
+export function activePresetPreviewHost(): string | undefined {
+  const id = $activePresetId.get()
+  const host = id ? specs.get(id)?.previewHost : undefined
+  const tree = $layoutTree.get()
+
+  return host && tree && allPaneIds(tree).includes(host) ? host : undefined
+}
 
 const NO_RESTING: ReadonlySet<string> = new Set()
 

@@ -8,6 +8,8 @@ test patches on ``update_cmd`` stay effective).
 import logging
 from contextlib import suppress
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
 import time as _time
@@ -394,14 +396,97 @@ def _print_update_summary(*, node_failures: list, desktop_build_ok: bool, pre_up
     stop_historical_updater("hermes_cli.update_cmd_maint._print_update_summary")
 
 
+_SQLITE_FILE_SUFFIXES = ("", "-wal", "-shm", "-journal")
+
+
+def _discard_kept_state_db(kept: Path) -> None:
+    for suffix in _SQLITE_FILE_SUFFIXES:
+        kept.with_name(kept.name + suffix).unlink(missing_ok=True)
+
+
+def _state_db_unchanged_since_kept(state_path: Path, kept: Path) -> bool:
+    import filecmp
+
+    from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
+
+    live_main = Path(os.path.realpath(state_path))  # where SQLite keeps a symlinked db's sidecars
+    # -shm is a shared-memory index that any reader rewrites; only the data files say "touched".
+    # A raw read under a live in-process connection would cancel its POSIX locks: unknown, keep.
+    try:
+        with offline_file_access(state_path, what="compare"):
+            for suffix in ("", "-wal", "-journal"):
+                live = live_main.with_name(live_main.name + suffix)
+                copy = kept.with_name(kept.name + suffix)
+                if live.exists() != copy.exists():
+                    return False
+                if live.exists() and not filecmp.cmp(live, copy, shallow=False):
+                    return False
+    except LiveConnectionError:
+        return False
+    return True
+
+
+# Run as a child process: closing a raw handle on state.db in THIS process would cancel the
+# POSIX locks the restore holds to keep other writers out while the copy is taken.
+_COPY_ASIDE_CHILD = """
+import os, shutil, sys
+os.umask(0o077)
+pairs = sys.argv[1:]
+for source, target in zip(pairs[::2], pairs[1::2]):
+    if os.path.exists(source):
+        shutil.copyfile(source, target)
+"""
+
+
+# Other writers wait while the copy runs: generous for a multi-GB store on a slow disk, never unbounded.
+_COPY_ASIDE_TIMEOUT_S = 1800
+
+
+def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
+    """Copy the database an auto-restore is about to overwrite to *kept*, sidecars included.
+
+    Called by the restore right before it publishes, while it holds state.db's write lock, so the
+    copy holds every commit another process was told succeeded. SQLite keeps a symlinked
+    database's sidecars beside the link's target, so they are read from there. The snapshot can
+    be far older than the damaged file, which often still holds recoverable rows: an OSError
+    here stops the restore, because a damaged database beats no database.
+    """
+    from hermes_cli.backup_atomic import _fsync_file, _fsync_staged_dir
+
+    source = Path(os.path.realpath(state_path))
+    pairs = [(source.with_name(source.name + suffix), kept.with_name(kept.name + suffix))
+             for suffix in _SQLITE_FILE_SUFFIXES]
+    argv = [sys.executable, "-c", _COPY_ASIDE_CHILD, *(os.fspath(path) for pair in pairs for path in pair)]
+    # A backup that failed after its first step reaches the fallback, which copies again: a -wal
+    # kept by the first copy must not sit beside a main file the second copy replaced.
+    _discard_kept_state_db(kept)
+    try:
+        try:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, check=False,
+                                  text=True, encoding="utf-8", errors="replace", timeout=_COPY_ASIDE_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            raise OSError(f"copying state.db aside took over {_COPY_ASIDE_TIMEOUT_S} s") from exc
+        if done.returncode != 0:
+            lines = (done.stderr or "").strip().splitlines()
+            raise OSError(lines[-1] if lines else f"copy exited with status {done.returncode}")
+        for _source, target in pairs:
+            if target.exists():
+                target.chmod(0o600)
+                _fsync_file(target)
+        _fsync_staged_dir(kept.parent)
+    except OSError:
+        _discard_kept_state_db(kept)
+        raise
+
+
 def _restore_state_db_from_snapshot(state_path: Path, snap_state: Path) -> bool:
     """Restore through backup's authority reservation and pre-publication epoch floor.
 
     Use the single-database primitive, not whole-profile restore: post-update config
     and unrelated files must not roll back with a damaged transcript store.
     """
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
     from hermes_cli.backup import verify_sqlite_integrity
-    from hermes_cli.backup_restore import _safe_restore_db
 
     snap_state.stat()  # Preserve the caller's OSError reporting for missing snapshots.
     snap_check = verify_sqlite_integrity(snap_state, check_header=True, run_pragma=True)
@@ -410,16 +495,126 @@ def _restore_state_db_from_snapshot(state_path: Path, snap_state: Path) -> bool:
         print(f"  ✗ Snapshot {snap_state.parent.name} did not verify ({snap_check.get('message', 'unknown error')});"
               " state.db was not restored.")
         return False
-    if not _safe_restore_db(snap_state, state_path):
-        print("  ✗ Auto-restore refused or failed; state.db was not restored.")
-        print("    Stop the owning runtime and close database handles before retrying.")
-        print("    If the canonical runtime epoch is unreadable, do not restore in place:")
-        print("    use `hermes sessions recover --source <snapshot> --output <separate-path>`")
-        print("    to salvage transcripts into a separate output.")
+    # The reservation keeps a runtime from starting; the restore's own write lock keeps every
+    # other writer out from the copy aside through publication.
+    try:
+        with exclusive_maintenance([state_path.absolute().parent, state_path.resolve().parent]):
+            return _keep_and_restore_state_db(state_path, snap_state)
+    except OwnershipConflict as exc:
+        logger.error("%s", exc)
+        _print_restore_refused()
         return False
+
+
+def _print_restore_refused() -> None:
+    print("  ✗ Auto-restore refused or failed; state.db was not restored.")
+    print("    Stop the owning runtime and close database handles before retrying.")
+    print("    If the canonical runtime epoch is unreadable, do not restore in place:")
+    print("    use `hermes sessions recover --source <snapshot> --output <separate-path>`")
+    print("    to salvage transcripts into a separate output.")
+
+
+def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[str] | None:
+    """The snapshot's tables SQLite cannot find in the restored state.db; None when either cannot be read
+    right now (another process holding a lock proves nothing about the restore)."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+    from sqlite_support import read_only_db_uri
+
+    def tables(path: Path) -> set[str]:
+        conn = connect_tracked(read_only_db_uri(path), uri=True, tracking_path=path, connect_fn=sqlite3.connect)
+        try:
+            return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+
+    try:
+        return sorted(tables(snap_state) - tables(state_path))
+    except sqlite3.Error:
+        return None
+
+
+def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
+    from hermes_cli.backup import verify_sqlite_integrity
+    from hermes_cli.backup_restore import _safe_restore_db, before_store_publish
+    from hermes_cli.sqlite_safe_read import has_live_connection
+
+    if has_live_connection(state_path):
+        # The failure check and the restore's fallback both refuse raw access under it, so a
+        # restore that stopped part-way could not be told apart from one that never started.
+        logger.error("Refusing to restore %s: a connection to it is open in this process", state_path)
+        _print_restore_refused()
+        return False
+    stamp = _time.strftime("%Y%m%d-%H%M%S", _time.gmtime())
+    kept = state_path.with_name(f"{state_path.name}.replaced-{stamp}-{os.getpid()}")
+    copy_failures: list[OSError] = []
+
+    def keep_aside() -> None:
+        try:
+            _keep_replaced_state_db(state_path, kept)
+        except OSError as exc:
+            copy_failures.append(exc)
+            raise
+
+    with before_store_publish(keep_aside):
+        published = _safe_restore_db(snap_state, state_path)
+    if copy_failures:
+        print(f"  ✗ Auto-restore file copy failed: {copy_failures[-1]}")
+        print("    state.db was not restored.")
+        return False
+    if not published:
+        # A restore can fail after it unlinked or partly rewrote state.db; then the copy is the
+        # only pre-restore image left, so it is dropped only when the live files are untouched.
+        if kept.exists() and not _state_db_unchanged_since_kept(state_path, kept):
+            print("  ✗ Auto-restore failed part-way; state.db may be missing or changed.")
+            print(f"    The pre-restore state.db is kept at {kept}")
+            print(f"    Salvage it with `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
+            return False
+        _discard_kept_state_db(kept)
+        _print_restore_refused()
+        return False
+    print(f"  ⚠ Replaced state.db kept at {kept}")
+    print(f"    Rows newer than snapshot {snap_state.parent.name} are only there: salvage them with")
+    print(f"    `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
     # The restore ran; only SQLite finding bad bytes in the result is a failure (#147938).
     restored = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
-    return restored.get("valid") is not False
+    # Only a result SQLite read cleanly is compared; a locked one (valid None) stays deferred (#147938).
+    missing = _tables_missing_after_restore(state_path, snap_state) if restored.get("valid") is True else None
+    if restored.get("valid") is False or missing:
+        problem = restored.get("message", "unknown error") if not missing else f"missing tables {', '.join(missing)}"
+        # The snapshot is already published: say so, never imply nothing changed (#139012).
+        print(f"  ✗ state.db WAS replaced from snapshot {snap_state.parent.name}, but SQLite finds the"
+              f" restored copy damaged ({problem}).")
+        print(f"    The database it replaced is kept at {kept}")
+        return False
+    return True
+
+
+def _restore_if_still_damaged(state_path: Path, snap_state: Path, *, label: str, snapshot_id: str) -> None:
+    """Re-verify state.db under the maintenance reservation, and restore only if it is still bad.
+
+    The guard's first verdict is read without the reservation: a repair (``hermes sessions
+    recover``, a manual copy) finishing between that read and the reservation would otherwise be
+    overwritten with this update's older snapshot. The reservation nests inside the restore's own.
+    """
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
+    from hermes_cli.backup import verify_sqlite_integrity
+
+    try:
+        with exclusive_maintenance([state_path.absolute().parent, state_path.resolve().parent]):
+            now = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
+            if now.get("valid") is True:
+                print(f"  ✓ state.db verifies now ({label}); it was repaired meanwhile and left unchanged.")
+                return
+            if now.get("valid") is None or now.get("size") is None:
+                print(f"  ⚠ state.db verification deferred ({label}): {now.get('message', 'unknown error')}")
+                return
+            if _restore_state_db_from_snapshot(state_path, snap_state):
+                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label})")
+            else:
+                print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
+    except OwnershipConflict as exc:
+        logger.error("%s", exc)
+        _print_restore_refused()
 
 
 def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str | None = None) -> None:
@@ -454,10 +649,7 @@ def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str
             print(f"  ⚠ Snapshot {snapshot_id} did not verify; state.db left unchanged.")
             return
         try:
-            if _restore_state_db_from_snapshot(state_path, snap_state):
-                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label})")
-            else:
-                print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
+            _restore_if_still_damaged(state_path, snap_state, label=label, snapshot_id=snapshot_id)
         except OSError as exc:
             print(f"  ✗ Auto-restore file copy failed: {exc}")
     except Exception as exc:
@@ -797,9 +989,49 @@ def _run_pre_update_backup(args) -> Optional[str]:
     return snapshot_id
 
 
+_BYTECODE_COMPILE_SKIP_DIRS = frozenset({"tests", "evals", "venv", "node_modules"})
+
+
+def _compile_checkout_bytecode(root: Path) -> bool:
+    """Precompile runtime Python modules in *root* with the active interpreter.
+
+    ``_clear_bytecode_cache`` wipes ``__pycache__`` after a source swap, and
+    ``update_completion.py`` runs with an ephemeral ``-X pycache_prefix`` that
+    is deleted on exit. Compiling here warms source-adjacent ``__pycache__``
+    for the selected runtime ABI before gateways and CLI children start.
+    Skipped on Windows (matching ``pm.environment._should_compile_bytecode``)
+    to avoid Defender AV overhead/locks on bulk ``.pyc`` writes. Best-effort.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        targets = [
+            str(entry)
+            for entry in sorted(root.iterdir())
+            if not entry.name.startswith(".") and not entry.is_symlink() and (
+                (entry.is_file() and entry.suffix == ".py")
+                or (entry.is_dir() and entry.name not in _BYTECODE_COMPILE_SKIP_DIRS
+                    and (entry / "__init__.py").is_file())
+            )
+        ]
+        if not targets:
+            return False
+        result = subprocess.run(
+            [sys.executable, "-I", "-m", "compileall", "-f", "-qq", "-j", "0", *targets],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
 def _sweep_bytecode_after_update(branch: str) -> None:
     """Clear stale ``__pycache__`` (else gateway restart ImportErrors on names absent from old
-    bytecode), re-stamp the fingerprint, refresh the bootstrap cache scripts.
+    bytecode), re-stamp the fingerprint, precompile checkout bytecode, refresh bootstrap scripts.
 
     Never fails the committed update: a failed sweep is a ``bytecode_sweep`` follow-up and the
     fingerprint stays un-stamped, so the launch-time sweep (fingerprint mismatch) retries it.
@@ -817,6 +1049,8 @@ def _sweep_bytecode_after_update(branch: str) -> None:
         if pruned := _prune_dropped_directories(root, recorded):
             print(f"  ✓ Removed {pruned} director{'y' if pruned == 1 else 'ies'} the new version no longer has")
         _m()._record_bytecode_fingerprint()
+        if _compile_checkout_bytecode(root):
+            print("  ✓ Precompiled checkout bytecode")
     except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
         record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
     try:

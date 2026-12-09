@@ -302,9 +302,9 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     user-facing explanation.
 
     ``stopped`` (an interrupted turn: a user stop or any other interrupt, not a truncation or
-    overflow exit) puts the stopped mark on the closing row, as ``turn_api_call.py`` does on every
-    interrupted partial reply: it is the turn's last stored row, so a reopened transcript still says
-    the turn was stopped."""
+    overflow exit) puts the stopped mark and ``finish_reason="interrupted"`` on the closing row, as
+    ``turn_api_call.py`` does on every interrupted partial reply: it is the turn's last stored row,
+    so a reopened transcript and the session's lifecycle status still say the turn was stopped."""
     last = messages[-1] if messages else None
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
@@ -317,6 +317,7 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     else:
         row = {"role": "assistant", "content": stripped}
     if stopped:
+        row["finish_reason"] = "interrupted"
         row["display_metadata"] = {"interrupted": True}
     append_message(messages, row)
     return True
@@ -601,9 +602,12 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
         try:
             # Keep a composite id's response-item half so the provider's fc_/item id survives.
             old = _tc_field(tc, "id")
-            _tc_set(tc, "id", f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id)
+            _set_provider_tool_id(
+                tc, "id",
+                f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id,
+            )
             if _tc_field(tc, "call_id"):
-                _tc_set(tc, "call_id", new_id)
+                _set_provider_tool_id(tc, "call_id", new_id)
         except Exception:
             logger.warning("Could not uniquify duplicate tool call id %s", cid)
             continue

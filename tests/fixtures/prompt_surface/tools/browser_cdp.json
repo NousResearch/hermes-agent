@@ -24,7 +24,8 @@
       },
       "timeout": {
         "default": 30,
-        "description": "Timeout in seconds (default 30, max 300).",
+        "description": "Timeout in seconds.",
+        "maximum": 300,
         "type": "number"
       }
     },

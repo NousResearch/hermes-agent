@@ -151,7 +151,7 @@ class TestClarifyBatchPanel:
             _q(1, "Never answered?", ["x", "y"]),
         ]
         with patch(
-            "tools.clarify_gateway.resolve_clarify_timeout", return_value=1
+            "approval.clarify_gateway.resolve_clarify_timeout", return_value=1
         ):
             thread, result = _start_batch(cli, questions)
             state = cli._clarify_state
@@ -402,7 +402,7 @@ class TestClarifyBellOnPrompt:
         cli.bell_on_prompt = bell_on_prompt
         out = io.StringIO()
         with patch("cli.sys.stdout", out), patch(
-            "tools.clarify_gateway.resolve_clarify_timeout", return_value=60
+            "approval.clarify_gateway.resolve_clarify_timeout", return_value=60
         ):
             thread = threading.Thread(
                 target=cli._clarify_callback, args=([_q(0, "Color?", ["red", "blue"])],), daemon=True
@@ -471,7 +471,7 @@ class TestConcurrentAskers:
     def test_a_question_withdrawn_at_the_handoff_never_opens(self, monkeypatch):
         """The plugin's question is answered, the turn's becomes first in line, and the withdrawal lands
         before the turn's thread puts its panel up: the question returns cancelled and never opens."""
-        from tools import clarify_gateway
+        from approval import clarify_gateway
         handed, go = threading.Event(), threading.Event()
         timeouts = iter([60, 3])
 

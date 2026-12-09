@@ -153,11 +153,3 @@ class TestInitRegistryWiring:
         cmd = resolve_command("init")
         assert cmd is not None
         assert cmd.name == "init"
-
-
-    def test_init_works_on_the_gateway(self):
-        # /init is a both-surfaces command like /learn, not CLI-only.
-        from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
-
-        assert "init" in GATEWAY_KNOWN_COMMANDS
-

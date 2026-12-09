@@ -22,7 +22,7 @@ from agent.gemini_urls import is_native_gemini_base_url, is_vertex_express_base_
 from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS, effective_gemini_max_output_tokens
 from agent.output_budget_timeout import output_budget_stale_multiplier
 from agent.reasoning_effort import gemini_thinking_config
-from tools.environments.local_env_policy import _build_provider_env_blocklist
+from terminal_backends.local_env_policy import _build_provider_env_blocklist
 import providers
 
 assert normalize_gemini_base_url("https://generativelanguage.googleapis.com") == "https://generativelanguage.googleapis.com/v1beta"

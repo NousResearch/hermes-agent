@@ -143,13 +143,14 @@ def test_uncovered_reports_parseable_module_without_pyc(tmp_path):
     before it can ship as a cold-compile stall."""
     from importlib.util import cache_from_source
     root = _make_payload(tmp_path)
-    bake_bytecode(root, _staged_python(root))
+    python = _staged_python(root)
+    bake_bytecode(root, python)
     from scripts.bundles.bytecode import _uncovered
-    missing, unparseable = _uncovered(root / "hermes-agent")
+    missing, unparseable = _uncovered(root / "hermes-agent", python)
     assert missing == [] and unparseable == 0
     pyc = Path(cache_from_source(root / "hermes-agent" / "pkg" / "mod.py"))
     pyc.unlink()
-    missing, _ = _uncovered(root / "hermes-agent")
+    missing, _ = _uncovered(root / "hermes-agent", python)
     assert [m.name for m in missing] == ["mod.py"]
 
 

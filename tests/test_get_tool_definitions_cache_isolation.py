@@ -1,6 +1,6 @@
 """Regression tests for issue #17335.
 
-The ``quiet_mode=True`` fast path in :func:`model_tools.get_tool_definitions`
+The ``quiet_mode=True`` fast path in :func:`tools.schemas.get_tool_definitions`
 memoizes results to avoid re-walking the registry on every Gateway call. The
 cached object must NOT be aliased into callers' return values \u2014 long-lived
 Gateway processes mutate the returned list (``run_agent`` appends memory and
@@ -21,15 +21,15 @@ from threading import Barrier
 
 import pytest
 
-import model_tools
+from tools import schemas as tool_schemas
 
 
 @pytest.fixture(autouse=True)
 def _clear_cache():
     """Each test starts with an empty quiet_mode cache."""
-    model_tools._tool_defs_cache.clear()
+    tool_schemas._tool_defs_cache.clear()
     yield
-    model_tools._tool_defs_cache.clear()
+    tool_schemas._tool_defs_cache.clear()
 
 
 class TestQuietModeCacheIsolation:
@@ -37,11 +37,11 @@ class TestQuietModeCacheIsolation:
     def test_first_uncached_call_returns_fresh_list(self):
         """The first quiet_mode call must not alias the cached object \u2014
         otherwise a caller mutating the returned list mutates the cache."""
-        first = model_tools.get_tool_definitions(quiet_mode=True)
+        first = tool_schemas.get_tool_definitions(quiet_mode=True)
         assert isinstance(first, list)
         # Find the cached value to compare identity.
-        assert len(model_tools._tool_defs_cache) == 1
-        cached = next(iter(model_tools._tool_defs_cache.values()))
+        assert len(tool_schemas._tool_defs_cache) == 1
+        cached = next(iter(tool_schemas._tool_defs_cache.values()))
         assert first is not cached, (
             "issue #17335: first quiet_mode call returned the cached list "
             "by reference \u2014 mutations will leak into subsequent calls."
@@ -49,10 +49,10 @@ class TestQuietModeCacheIsolation:
 
     def test_cache_hit_returns_fresh_list(self):
         """The cache-hit path already returned a copy pre-fix; pin it."""
-        first = model_tools.get_tool_definitions(quiet_mode=True)
-        second = model_tools.get_tool_definitions(quiet_mode=True)
+        first = tool_schemas.get_tool_definitions(quiet_mode=True)
+        second = tool_schemas.get_tool_definitions(quiet_mode=True)
         assert first is not second
-        cached = next(iter(model_tools._tool_defs_cache.values()))
+        cached = next(iter(tool_schemas._tool_defs_cache.values()))
         assert second is not cached
 
 
@@ -61,20 +61,20 @@ class TestQuietModeCacheIsolation:
         """The cache evicts the oldest entry when it reaches the cap,
         keeping the cache bounded instead of growing unbounded over a
         long-lived Gateway's lifetime (#19251)."""
-        cap = model_tools._TOOL_DEFS_CACHE_MAX
+        cap = tool_schemas._TOOL_DEFS_CACHE_MAX
         # Fill cache to the cap with distinct keys by varying enabled_toolsets.
         for i in range(cap):
-            model_tools.get_tool_definitions(
+            tool_schemas.get_tool_definitions(
                 enabled_toolsets=[f"fake_toolset_{i}"], quiet_mode=True,
             )
-        assert len(model_tools._tool_defs_cache) == cap
+        assert len(tool_schemas._tool_defs_cache) == cap
 
         # Adding one more must evict the oldest, not clear everything and
         # not grow past the cap.
-        model_tools.get_tool_definitions(
+        tool_schemas.get_tool_definitions(
             enabled_toolsets=["fake_toolset_overflow"], quiet_mode=True,
         )
-        assert len(model_tools._tool_defs_cache) == cap, (
+        assert len(tool_schemas._tool_defs_cache) == cap, (
             "Eviction should keep the cache at the cap, not clear it or grow"
         )
 
@@ -87,14 +87,14 @@ class TestQuietModeCacheIsolation:
             barrier.wait(timeout=2)
             return []
 
-        monkeypatch.setattr(model_tools, "_compute_tool_definitions", compute)
-        for index in range(model_tools._TOOL_DEFS_CACHE_MAX):
-            model_tools._tool_defs_cache[("old", index)] = []
+        monkeypatch.setattr(tool_schemas, "_compute_tool_definitions", compute)
+        for index in range(tool_schemas._TOOL_DEFS_CACHE_MAX):
+            tool_schemas._tool_defs_cache[("old", index)] = []
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [
                 pool.submit(
-                    model_tools.get_tool_definitions,
+                    tool_schemas.get_tool_definitions,
                     enabled_toolsets=[f"concurrent_{index}"],
                     quiet_mode=True,
                 )
@@ -102,4 +102,4 @@ class TestQuietModeCacheIsolation:
             ]
             assert [future.result(timeout=2) for future in futures] == [[], []]
 
-        assert len(model_tools._tool_defs_cache) == model_tools._TOOL_DEFS_CACHE_MAX
+        assert len(tool_schemas._tool_defs_cache) == tool_schemas._TOOL_DEFS_CACHE_MAX

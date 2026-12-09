@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from tools.environments.base import BaseEnvironment
+from terminal_backends.environment import BaseEnvironment
 
 pytestmark = pytest.mark.platforms("linux", "macos")
 
@@ -69,7 +69,7 @@ def test_housekeeping_command_from_root_never_publishes_root_as_the_session_cwd(
 
 @pytest.mark.parametrize("timed_out", [False, True], ids=["exited", "timed-out"])
 def test_cwd_fallback_notice_survives_a_tiny_output_limit(tmp_path, monkeypatch, timed_out):
-    import tools.tool_output_limits as limits
+    import tools.results as limits
     monkeypatch.setattr(limits, "get_max_bytes", lambda: 200)
     doomed = tmp_path / "proj" / "sub"
     doomed.mkdir(parents=True)

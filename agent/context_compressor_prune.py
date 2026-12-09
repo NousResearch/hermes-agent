@@ -234,7 +234,7 @@ class ProactivePruneMixin:
             return messages, 0
         # No information loss: every shortened result's original goes to disk first and its stub names the
         # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
-        from tools.tool_result_storage import archive_pruned_originals, discard_archives
+        from tools.results import archive_pruned_originals, discard_archives
         from agent.context_compressor_tail import with_pruned_row_skill_safety_rule
         pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, session_id)
         pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
@@ -345,6 +345,7 @@ class ProactivePruneMixin:
                 changes.append((original, replacement))
         try:
             if persistence is None:
+                assert callable(rewrite)
                 return rewrite(session_id, changes, model_config_patch=model_config_patch)
             from agent.conversation_compression_archive import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange

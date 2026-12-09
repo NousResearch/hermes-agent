@@ -2251,6 +2251,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # (#24117).
             logger.error("[Slack] Send error: %s", e, exc_info=True)
             _retryable = self._is_retryable_upload_error(e)
+            if not _retryable and isinstance(e, TimeoutError):
+                # The SDK client timeout (aiohttp) raises a bare TimeoutError whose str() is "",
+                # which _is_timeout_error cannot match, so _send_with_retry fell through to the
+                # plain-text fallback. Slack may already have posted the message: mark it
+                # delivery_uncertain so it is neither retried nor re-sent as plain text.
+                return SendResult(
+                    success=False, error=str(e) or "Slack API request timed out",
+                    raw_response={"delivery_uncertain": True})
             return SendResult(
                 success=False, error=str(e), retryable=_retryable,
                 retry_after=self._retry_after_from_exc(e) if _retryable else None)
@@ -3008,6 +3016,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         team_id = self._metadata_team_id(metadata)
         self._bot_message_ts.add(self._workspace_message_marker(team_id, thread_ts))
         self._trim_bot_message_timestamps()
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        """A send that may already be in the channel is never retried or re-sent as plain text."""
+        return isinstance(result.raw_response, dict) and bool(result.raw_response.get("delivery_uncertain"))
 
     def _is_retryable_upload_error(self, exc: Exception) -> bool:
         """Best-effort detection for transient Slack upload failures."""

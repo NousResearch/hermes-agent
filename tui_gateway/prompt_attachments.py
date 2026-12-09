@@ -310,6 +310,7 @@ def _stage_session_file_attachment(
                 found = _resolve_attachment_path(path_token)
                 resolved = Path(found).resolve() if found is not None else None
     source_handle = None
+    payload: bytes | None = None
     if resolved is not None:
         if _referenced_in_place(session, resolved, workspace, staged=staged):
             return resolved, False
@@ -318,7 +319,6 @@ def _stage_session_file_attachment(
             # TCC on ~/Downloads or ~/Desktop) stays distinct from destination storage errors.
             if max_bytes is None:
                 source_handle = resolved.open("rb")
-                payload = None
             else:
                 payload = _read_attachment_bytes(resolved, max_bytes)
             filename = resolved.name
@@ -364,10 +364,10 @@ def _stage_session_file_attachment(
                 break
         try:
             with upload:
-                if payload is None:
+                if source_handle is not None:
                     import shutil as _shutil
                     _shutil.copyfileobj(source_handle, upload, 1024 * 1024)
-                else:
+                elif payload is not None:
                     upload.write(payload)
         except Exception:
             target.unlink(missing_ok=True)

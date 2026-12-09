@@ -5,7 +5,11 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  buildBundleMigrationCliArgs,
+  filterMacBundlePidsFromPsComm,
+  isDurablePayloadForPlan,
   refreshLinuxBundledGatewayService,
+  rewriteSystemdBundlePayloadPaths,
   shouldAttemptSecondaryBundleHandoff
 } from './bundle-launch-handoff'
 import type { InstallStamp } from './install-stamp'
@@ -152,5 +156,97 @@ describe('refreshLinuxBundledGatewayService', () => {
     expect(updated).toContain(`HERMES_RUNTIME_DIR=${newRoot}/tools`)
     expect(fs.readFileSync(otherUnit, 'utf8')).toContain(oldRoot)
     expect(logs.some(line => line.includes('updated systemd unit hermes-gateway.service'))).toBe(true)
+  })
+
+  it('rewrites systemd bundle payload paths containing spaces without truncating the path prefix', () => {
+    const oldRoot = '/mnt/User Data/hermes/bundles/0.24.0-old/agent-payload'
+    const newRoot = '/mnt/User Data/hermes/bundles/0.25.0-new/agent-payload'
+    const unit = [
+      '[Service]',
+      `ExecStart="${oldRoot}/bin/hermes" gateway run`,
+      `WorkingDirectory=${oldRoot}`,
+      `Environment="HERMES_RUNTIME_DIR=${oldRoot}/tools"`,
+      'Environment=OTHER_VAR=keep-me'
+    ].join('\n')
+
+    const rewritten = rewriteSystemdBundlePayloadPaths(unit, newRoot, oldRoot)
+    expect(rewritten).toBe(
+      [
+        '[Service]',
+        `ExecStart="${newRoot}/bin/hermes" gateway run`,
+        `WorkingDirectory=${newRoot}`,
+        `Environment="HERMES_RUNTIME_DIR=${newRoot}/tools"`,
+        'Environment=OTHER_VAR=keep-me'
+      ].join('\n')
+    )
+    expect(rewritten).not.toContain('0.24.0-old')
+    expect(rewritten).not.toContain('/mnt/User /mnt/User')
+  })
+})
+
+describe('filterMacBundlePidsFromPsComm', () => {
+  it('matches only processes executing inside the target .app bundle and ignores argv mentions', () => {
+    const psOutput = [
+      '  101 /Applications/Hermes Agent.app/Contents/MacOS/Hermes Agent',
+      '  102 /Applications/Hermes Agent.app/Contents/Frameworks/Hermes Agent Helper.app/Contents/MacOS/Hermes Agent Helper',
+      '  202 /usr/bin/vim',
+      '  303 /bin/zsh',
+      '  404 /Applications/Hermes Agent.app/Contents/MacOS/Hermes Agent'
+    ].join('\n')
+
+    expect(filterMacBundlePidsFromPsComm(psOutput, '/Applications/Hermes Agent.app', 404)).toEqual([101, 102])
+  })
+})
+
+describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
+  it('rejects a FUSE-mount fallback path when an AppImage payload copy plan applies', () => {
+    const plan = {
+      appimage: '/home/u/Apps/Hermes.AppImage',
+      source: '/tmp/.mount_Hermes/resources/agent-payload',
+      root: '/home/u/.local/share/hermes/bundles',
+      key: '0.25.0-abc'
+    }
+
+    expect(isDurablePayloadForPlan('/tmp/.mount_Hermes/resources/agent-payload', plan)).toBe(false)
+    expect(isDurablePayloadForPlan('/home/u/.local/share/hermes/bundles/0.25.0-abc/agent-payload', plan)).toBe(true)
+    expect(isDurablePayloadForPlan('/Applications/Hermes.app/Contents/Resources/agent-payload', null)).toBe(true)
+  })
+
+  it('builds consistent inspect and migrate CLI flag lists', () => {
+    expect(
+      buildBundleMigrationCliArgs('inspect', {
+        runningAppPath: '/Apps/Hermes.AppImage',
+        bundleVersion: '0.25.0',
+        bundleCommit: 'deadbeef',
+        bundleCommitDate: 1700000000
+      })
+    ).toEqual([
+      'inspect',
+      '--json',
+      '--running-app-path',
+      '/Apps/Hermes.AppImage',
+      '--bundle-version',
+      '0.25.0',
+      '--bundle-commit',
+      'deadbeef',
+      '--bundle-commit-date',
+      '1700000000'
+    ])
+
+    expect(
+      buildBundleMigrationCliArgs('migrate', {
+        sourceRoot: '/home/u/.hermes/hermes-agent',
+        keepCheckout: true,
+        forceStop: true
+      })
+    ).toEqual([
+      'migrate',
+      '--yes',
+      '--json',
+      '--source-root',
+      '/home/u/.hermes/hermes-agent',
+      '--keep-checkout',
+      '--force-stop'
+    ])
   })
 })

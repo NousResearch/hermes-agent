@@ -272,6 +272,47 @@ async function lastUsed(build: string): Promise<number> {
   return (await fs.promises.stat(path.join(build, MARKER)).catch(() => null))?.mtimeMs ?? 0
 }
 
+/**
+ * Atomically update `appImagePath` inside an existing build directory's `complete.json`
+ * (e.g. after a direct-download upgrade moves a downloaded AppImage to its stable install path).
+ */
+export async function updateCompletedAppImagePath(buildDir: string, appImagePath: string): Promise<boolean> {
+  const markerPath = path.join(buildDir, MARKER)
+
+  let parsed: Record<string, unknown>
+
+  try {
+    const raw = await fs.promises.readFile(markerPath, 'utf8')
+    const data = JSON.parse(raw) as unknown
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return false
+    }
+
+    parsed = data as Record<string, unknown>
+  } catch {
+    return false
+  }
+
+  if (parsed.appImagePath === appImagePath) {
+    return true
+  }
+
+  const next = { ...parsed, appImagePath }
+  const tmpPath = path.join(buildDir, `.${MARKER}.tmp-${process.pid}-${randomUUID()}`)
+
+  try {
+    await fs.promises.writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    await fs.promises.rename(tmpPath, markerPath)
+
+    return true
+  } catch {
+    await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+
+    return false
+  }
+}
+
 /** List every completed AppImage payload copy under `<XDG data>/hermes/bundles`. */
 export async function listCompletedAppImageBuilds(root: string): Promise<CompletedAppImageBuild[]> {
   let entries: fs.Dirent[]

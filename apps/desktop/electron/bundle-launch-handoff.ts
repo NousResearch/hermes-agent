@@ -18,13 +18,19 @@ import { promisify } from 'node:util'
 
 import type { App, Dialog } from 'electron'
 
-import { collectStalePayloadCopies, payloadCopyKey, payloadCopyPlan } from './appimage-payload'
+import {
+  collectStalePayloadCopies,
+  payloadCopyKey,
+  type PayloadCopyPlan,
+  payloadCopyPlan
+} from './appimage-payload'
 import { provisionCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
 import type { InstallStamp } from './install-stamp'
 import {
   detectInstalledLinuxStableBundle,
   type ExistingLinuxBundleInfo,
   guardLinuxAppImageLaunch,
+  type LinuxAppImageGuardDeps,
   type LinuxAppImageGuardResult,
   type LinuxInstalledStopResult,
   readChromiumSingletonLockPid,
@@ -34,6 +40,7 @@ import {
   classifyMacBundleLocation,
   detectMacInstalledBundleDelta,
   guardMacApplicationsLaunch,
+  type MacApplicationsGuardDeps,
   type MacApplicationsGuardResult,
   type MacInstalledStopResult,
   readBundleShortVersion
@@ -173,6 +180,36 @@ export async function runBundledSourceMigrationCli(
 }
 
 /**
+ * Parse `/bin/ps -axo pid=,comm=` output (executable path only — never command-line arguments)
+ * and return PIDs whose executable lives inside `destinationBundlePath/Contents/`.
+ */
+export function filterMacBundlePidsFromPsComm(
+  psOutput: string,
+  destinationBundlePath: string,
+  selfPid: number = process.pid
+): number[] {
+  const bundleContentsPrefix = path.posix.join(path.posix.resolve(destinationBundlePath), 'Contents', '')
+  const pids: number[] = []
+
+  for (const line of psOutput.split('\n')) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line)
+
+    if (!match) {
+      continue
+    }
+
+    const pid = Number(match[1])
+    const comm = (match[2] ?? '').trim()
+
+    if (pid !== selfPid && comm.startsWith(bundleContentsPrefix)) {
+      pids.push(pid)
+    }
+  }
+
+  return pids
+}
+
+/**
  * Gracefully stop a running older macOS bundle at `/Applications/<bundle>` using Apple Events
  * (`osascript` quit), waiting for its processes to exit so Electron's mover can replace it cleanly.
  */
@@ -181,29 +218,11 @@ async function stopInstalledMacApp(
   appName: string,
   log: (message: string) => void
 ): Promise<MacInstalledStopResult> {
-  const bundleExePrefix = path.posix.join(path.posix.resolve(destinationBundlePath), 'Contents', 'MacOS', '')
-
   const findRunningPids = async (): Promise<number[]> => {
     try {
-      const { stdout } = await execFileAsync('/bin/ps', ['-axo', 'pid=,command='], { timeout: 5_000 })
-      const pids: number[] = []
+      const { stdout } = await execFileAsync('/bin/ps', ['-axo', 'pid=,comm='], { timeout: 5_000 })
 
-      for (const line of stdout.split('\n')) {
-        const match = /^\s*(\d+)\s+(.*)$/.exec(line)
-
-        if (!match) {
-          continue
-        }
-
-        const pid = Number(match[1])
-        const cmd = match[2] ?? ''
-
-        if (pid !== process.pid && cmd.includes(bundleExePrefix)) {
-          pids.push(pid)
-        }
-      }
-
-      return pids
+      return filterMacBundlePidsFromPsComm(stdout, destinationBundlePath, process.pid)
     } catch {
       return []
     }
@@ -224,8 +243,10 @@ async function stopInstalledMacApp(
       { timeout: 5_000 }
     )
   } catch {
-    // Fallback to SIGTERM on main bundle processes if AppleScript quit was unavailable.
-    for (const pid of initialPids) {
+    // Re-query executable paths before SIGTERM so recycled PIDs or unrelated processes are never signaled.
+    const verifiedPids = await findRunningPids()
+
+    for (const pid of verifiedPids) {
       try {
         process.kill(pid, 'SIGTERM')
       } catch {
@@ -287,13 +308,125 @@ async function stopInstalledLinuxApp(
   return { stopped: true }
 }
 
+function escapeSystemdDoubleQuoted(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/%/g, '%%')
+    .replace(/\$/g, () => '$$')
+}
+
+function replaceQuotedSystemdSegments(line: string, newPayloadRoot: string, prevTrimmed: string | null): string {
+  const newQuoted = escapeSystemdDoubleQuoted(newPayloadRoot)
+  const prevQuoted = prevTrimmed ? escapeSystemdDoubleQuoted(prevTrimmed) : null
+
+  return line.replace(/"((?:\\.|[^"\\])*)"/g, (_full, inner: string) => {
+    let updated = inner
+
+    if (prevQuoted && updated.includes(prevQuoted)) {
+      updated = updated.split(prevQuoted).join(newQuoted)
+    }
+
+    if (prevTrimmed && updated.includes(prevTrimmed)) {
+      updated = updated.split(prevTrimmed).join(newQuoted)
+    }
+
+    updated = updated.replace(/(?:^|(?<=[=:]))(\/[^"\r\n]*?\/hermes\/bundles\/[^/"\r\n]+\/agent-payload)/g, newQuoted)
+
+    return `"${updated}"`
+  })
+}
+
+function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTrimmed: string | null): string {
+  const eqIdx = line.indexOf('=')
+
+  if (eqIdx <= 0) {
+    return line
+  }
+
+  const key = line.slice(0, eqIdx)
+  let value = line.slice(eqIdx + 1)
+  let changed = false
+
+  if (prevTrimmed && value.includes(prevTrimmed)) {
+    value = value.split(prevTrimmed).join(newPayloadRoot)
+    changed = true
+  }
+
+  const genericRe = /(?:^|(?<=[=:]))(\/[^"'\r\n]*?\/hermes\/bundles\/[^/"'\r\n]+\/agent-payload)/g
+  const nextVal = value.replace(genericRe, newPayloadRoot)
+
+  if (nextVal !== value) {
+    value = nextVal
+    changed = true
+  }
+
+  if (!changed) {
+    return line
+  }
+
+  // If the replacement path introduces spaces into an unquoted ExecStart/Environment line,
+  // quote the affected token so systemd does not split the path on whitespace.
+  if (/\s/.test(newPayloadRoot)) {
+    const trimmedKey = key.trim()
+
+    if (trimmedKey === 'ExecStart' || trimmedKey === 'ExecReload' || trimmedKey === 'ExecStop') {
+      const idx = value.indexOf(newPayloadRoot)
+      const tail = value.slice(idx + newPayloadRoot.length)
+      const suffixMatch = /^([^\s]*)(.*)$/.exec(tail)
+
+      if (idx === 0 && suffixMatch) {
+        const fullExe = `${newPayloadRoot}${suffixMatch[1]}`
+
+        return `${key}="${escapeSystemdDoubleQuoted(fullExe)}"${suffixMatch[2]}`
+      }
+    } else if (trimmedKey === 'Environment' && !value.startsWith('"')) {
+      return `${key}="${escapeSystemdDoubleQuoted(value)}"`
+    }
+  }
+
+  return `${key}=${value}`
+}
+
+/**
+ * Rewrite bundle payload paths inside a systemd unit file, safely handling directory paths
+ * containing spaces (both quoted and unquoted).
+ */
+export function rewriteSystemdBundlePayloadPaths(
+  unitText: string,
+  newPayloadRoot: string,
+  previousPayloadDir?: string | null
+): string {
+  const normalizedNew = newPayloadRoot.replace(/\/+$/, '')
+  const prevTrimmed = previousPayloadDir ? previousPayloadDir.replace(/\/+$/, '') : null
+
+  return unitText
+    .split('\n')
+    .map(line => {
+      if (!line.includes('/hermes/bundles/') && !(prevTrimmed && line.includes(prevTrimmed))) {
+        return line
+      }
+
+      if (line.includes('"')) {
+        const quotedPass = replaceQuotedSystemdSegments(line, normalizedNew, prevTrimmed)
+
+        if (quotedPass !== line) {
+          return quotedPass
+        }
+      }
+
+      return replaceUnquotedSystemdLine(line, normalizedNew, prevTrimmed)
+    })
+    .join('\n')
+}
+
 /**
  * Refresh a user systemd gateway service if one is installed and points at an older
  * unpacked AppImage bundle directory (`<XDG data>/hermes/bundles/<old-key>/...`).
  */
 export async function refreshLinuxBundledGatewayService(
   newPayloadRoot: string,
-  opts: { homeDir?: string; env?: NodeJS.ProcessEnv; log: (message: string) => void }
+  opts: { homeDir?: string; env?: NodeJS.ProcessEnv; previousPayloadDir?: string | null; log: (message: string) => void }
 ): Promise<void> {
   const env = opts.env ?? process.env
   const homeDir = opts.homeDir ?? os.homedir()
@@ -308,7 +441,6 @@ export async function refreshLinuxBundledGatewayService(
     return
   }
 
-  const oldRootRe = /([^\s"'=]+[/\\]hermes[/\\]bundles[/\\][^/\s"'\\]+[/\\]agent-payload)/g
   let updatedAny = false
 
   for (const entry of entries) {
@@ -320,7 +452,7 @@ export async function refreshLinuxBundledGatewayService(
 
     try {
       const text = await fs.promises.readFile(unitPath, 'utf8')
-      const rewritten = text.replace(oldRootRe, newPayloadRoot)
+      const rewritten = rewriteSystemdBundlePayloadPaths(text, newPayloadRoot, opts.previousPayloadDir)
 
       if (rewritten !== text) {
         await fs.promises.writeFile(unitPath, rewritten, 'utf8')
@@ -544,28 +676,178 @@ export interface SecondaryBundleHandoffDeps {
 }
 
 /**
+ * Verify that a resolved payload is durable for permanent CLI links, gateway units, and upgrades:
+ * when a Linux AppImage FUSE copy plan applies, reject any payload that fell back to the FUSE mount.
+ */
+export function isDurablePayloadForPlan(payloadRoot: string, plan: PayloadCopyPlan | null): boolean {
+  if (!plan) {
+    return true
+  }
+
+  const resolvedPayload = path.resolve(payloadRoot)
+  const resolvedStore = path.resolve(plan.root)
+
+  return resolvedPayload.startsWith(`${resolvedStore}${path.sep}`)
+}
+
+async function prepareDurableBundledPayload(opts: {
+  resourcesPath: string
+  installStamp: Readonly<InstallStamp> | null
+  plan: PayloadCopyPlan | null
+  log: (message: string) => void
+  resolveRunnable?: (log: (message: string) => void) => Promise<PayloadInfo | null>
+}): Promise<PayloadInfo | null> {
+  if (process.platform === 'linux' && opts.plan) {
+    const payload = await (opts.resolveRunnable ?? runnableBundledPayload)(opts.log)
+
+    if (!payload || !isDurablePayloadForPlan(payload.root, opts.plan)) {
+      opts.log('[install] durable payload copy unavailable (fell back to temporary AppImage mount)')
+
+      return null
+    }
+
+    return payload
+  }
+
+  return bundledPayload(opts.resourcesPath, opts.installStamp)
+}
+
+function createMacGuardOptions(
+  deps: Pick<SecondaryBundleHandoffDeps, 'app' | 'dialog' | 'appName' | 'isPackaged' | 'installStamp' | 'log'>,
+  homeDir: string
+): MacApplicationsGuardDeps {
+  return {
+    app: deps.app,
+    dialog: deps.dialog,
+    appName: deps.appName,
+    isPackaged: deps.isPackaged,
+    installStamp: deps.installStamp,
+    stopInstalledApp: dest => stopInstalledMacApp(dest, deps.appName, deps.log),
+    afterReplace: dest => {
+      const payload = bundledPayload(path.join(dest, 'Contents', 'Resources'), deps.installStamp)
+
+      if (payload) {
+        provisionCliLinks(payload.commands, path.join(homeDir, '.local', 'bin'), deps.log)
+      }
+    },
+    log: deps.log
+  }
+}
+
+function createLinuxGuardOptions(
+  deps: SecondaryBundleHandoffDeps,
+  opts: { homeDir: string; userDataDir: string; plan: PayloadCopyPlan | null; isSecondaryHandoff: boolean }
+): LinuxAppImageGuardDeps {
+  const { homeDir, userDataDir, plan, isSecondaryHandoff } = opts
+  const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
+
+  return {
+    dialog: deps.dialog,
+    appName: deps.appName,
+    isPackaged: deps.isPackaged,
+    installStamp: deps.installStamp,
+    execPath: process.execPath,
+    homeDir,
+    runningBuildKey,
+    ...(isSecondaryHandoff
+      ? { isSecondaryHandoff: true }
+      : {
+          detectInstalledBundle: () =>
+            detectInstalledLinuxStableBundle({
+              homeDir,
+              env: process.env,
+              runningBuildKey,
+              runningAppImage: ownAppImage(process.execPath, process.env)
+            })
+        }),
+    stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
+    prepareNewPayload: async () => {
+      const payload = await prepareDurableBundledPayload({
+        resourcesPath: deps.resourcesPath,
+        installStamp: deps.installStamp,
+        plan,
+        log: deps.log
+      })
+
+      return payload ? { payloadRoot: payload.root, buildDir: path.dirname(payload.root) } : null
+    },
+    refreshCliLinks: payloadRoot => {
+      const payload = bundledPayload(path.dirname(payloadRoot), deps.installStamp)
+
+      if (payload) {
+        provisionCliLinks(payload.commands, path.join(homeDir, '.local', 'bin'), deps.log)
+      }
+    },
+    refreshGatewayService: (payloadRoot, previousPayloadDir) =>
+      refreshLinuxBundledGatewayService(payloadRoot, { homeDir, previousPayloadDir, log: deps.log }),
+    pruneStalePayloads: async () => {
+      if (plan) {
+        await collectStalePayloadCopies(
+          { plan, binDir: path.join(homeDir, '.local', 'bin'), log: deps.log },
+          false
+        )
+      }
+    },
+    relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
+    log: deps.log
+  }
+}
+
+export function buildBundleMigrationCliArgs(
+  mode: 'inspect' | 'migrate',
+  opts: {
+    sourceRoot?: string | null
+    runningAppPath?: string | null
+    bundleVersion?: string | null
+    bundleCommit?: string | null
+    bundleCommitDate?: number | null
+    keepCheckout?: boolean
+    forceStop?: boolean
+  }
+): string[] {
+  const args = mode === 'inspect' ? ['inspect', '--json'] : ['migrate', '--yes', '--json']
+
+  if (mode === 'migrate' && opts.sourceRoot) {
+    args.push('--source-root', opts.sourceRoot)
+  }
+
+  if (opts.runningAppPath) {
+    args.push('--running-app-path', opts.runningAppPath)
+  }
+
+  if (opts.bundleVersion) {
+    args.push('--bundle-version', opts.bundleVersion)
+  }
+
+  if (opts.bundleCommit) {
+    args.push('--bundle-commit', opts.bundleCommit)
+  }
+
+  if (opts.bundleCommitDate !== null && opts.bundleCommitDate !== undefined) {
+    args.push('--bundle-commit-date', String(opts.bundleCommitDate))
+  }
+
+  if (mode === 'migrate' && opts.keepCheckout) {
+    args.push('--keep-checkout')
+  }
+
+  if (mode === 'migrate' && opts.forceStop) {
+    args.push('--force-stop')
+  }
+
+  return args
+}
+
+/**
  * Runs inside `app.whenReady()` when a secondary Stable bundled macOS or Linux AppImage
  * launched while another copy held SingletonLock. Always exits when done (or relaunches).
  */
 export async function runSecondaryBundleHandoff(deps: SecondaryBundleHandoffDeps): Promise<void> {
   try {
-    if (process.platform === 'darwin') {
-      const result = await guardMacApplicationsLaunch({
-        app: deps.app,
-        dialog: deps.dialog,
-        appName: deps.appName,
-        isPackaged: deps.isPackaged,
-        installStamp: deps.installStamp,
-        stopInstalledApp: dest => stopInstalledMacApp(dest, deps.appName, deps.log),
-        afterReplace: dest => {
-          const payload = bundledPayload(path.join(dest, 'Contents', 'Resources'), deps.installStamp)
+    const homeDir = os.homedir()
 
-          if (payload) {
-            provisionCliLinks(payload.commands, path.join(os.homedir(), '.local', 'bin'), deps.log)
-          }
-        },
-        log: deps.log
-      })
+    if (process.platform === 'darwin') {
+      const result = await guardMacApplicationsLaunch(createMacGuardOptions(deps, homeDir))
 
       if (result.action === 'relaunching') {
         return
@@ -578,51 +860,9 @@ export async function runSecondaryBundleHandoff(deps: SecondaryBundleHandoffDeps
 
     if (process.platform === 'linux') {
       const userDataDir = deps.app.getPath('userData')
-      const homeDir = os.homedir()
       const plan = resolveLinuxPayloadCopyPlan(deps.resourcesPath, deps.installStamp, homeDir, deps.log)
-      const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
 
-      const result = await guardLinuxAppImageLaunch({
-        dialog: deps.dialog,
-        appName: deps.appName,
-        isPackaged: deps.isPackaged,
-        installStamp: deps.installStamp,
-        execPath: process.execPath,
-        homeDir,
-        runningBuildKey,
-        isSecondaryHandoff: true,
-        stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
-        prepareNewPayload: async () => {
-          const payload = await runnableBundledPayload(deps.log)
-
-          return payload ? { payloadRoot: payload.root, buildDir: path.dirname(payload.root) } : null
-        },
-        refreshCliLinks: payloadRoot => {
-          const payload = bundledPayload(path.dirname(payloadRoot), deps.installStamp)
-
-          if (payload) {
-            provisionCliLinks(payload.commands, path.join(homeDir, '.local', 'bin'), deps.log)
-          }
-        },
-        refreshGatewayService: payloadRoot => refreshLinuxBundledGatewayService(payloadRoot, { homeDir, log: deps.log }),
-        pruneStalePayloads: async () => {
-          if (plan) {
-            await collectStalePayloadCopies(
-              { plan, binDir: path.join(homeDir, '.local', 'bin'), log: deps.log },
-              false
-            )
-          }
-        },
-        relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
-        log: deps.log
-      })
-
-      if (result.action === 'relaunching') {
-        deps.app.exit(0)
-
-        return
-      }
-
+      await guardLinuxAppImageLaunch(createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true }))
       deps.app.exit(0)
     }
   } catch (error) {
@@ -665,22 +905,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
   const userDataDir = deps.app.getPath('userData')
 
   // 1. macOS relocation + Stable in-place upgrade
-  const macGuardResult = await guardMacApplicationsLaunch({
-    app: deps.app,
-    dialog: deps.dialog,
-    appName: deps.appName,
-    isPackaged: deps.isPackaged,
-    installStamp: deps.installStamp,
-    stopInstalledApp: dest => stopInstalledMacApp(dest, deps.appName, deps.log),
-    afterReplace: dest => {
-      const payload = bundledPayload(path.join(dest, 'Contents', 'Resources'), deps.installStamp)
-
-      if (payload) {
-        provisionCliLinks(payload.commands, path.join(homeDir, '.local', 'bin'), deps.log)
-      }
-    },
-    log: deps.log
-  })
+  const macGuardResult = await guardMacApplicationsLaunch(createMacGuardOptions(deps, homeDir))
 
   deps.onMacGuardResult?.(macGuardResult)
 
@@ -697,51 +922,15 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
   // 2. Linux AppImage direct-download upgrade-in-place / downgrade refusal
   let linuxGuardResult: LinuxAppImageGuardResult | null = null
   let suppressCliProvision = false
+  const linuxPlan =
+    process.platform === 'linux'
+      ? resolveLinuxPayloadCopyPlan(deps.resourcesPath, deps.installStamp, homeDir, deps.log)
+      : null
 
   if (process.platform === 'linux') {
-    const plan = resolveLinuxPayloadCopyPlan(deps.resourcesPath, deps.installStamp, homeDir, deps.log)
-    const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
-
-    linuxGuardResult = await guardLinuxAppImageLaunch({
-      dialog: deps.dialog,
-      appName: deps.appName,
-      isPackaged: deps.isPackaged,
-      installStamp: deps.installStamp,
-      execPath: process.execPath,
-      homeDir,
-      runningBuildKey,
-      detectInstalledBundle: () =>
-        detectInstalledLinuxStableBundle({
-          homeDir,
-          env: process.env,
-          runningBuildKey,
-          runningAppImage: ownAppImage(process.execPath, process.env)
-        }),
-      stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
-      prepareNewPayload: async () => {
-        const payload = await runnableBundledPayload(deps.log)
-
-        return payload ? { payloadRoot: payload.root, buildDir: path.dirname(payload.root) } : null
-      },
-      refreshCliLinks: payloadRoot => {
-        const payload = bundledPayload(path.dirname(payloadRoot), deps.installStamp)
-
-        if (payload) {
-          provisionCliLinks(payload.commands, path.join(homeDir, '.local', 'bin'), deps.log)
-        }
-      },
-      refreshGatewayService: payloadRoot => refreshLinuxBundledGatewayService(payloadRoot, { homeDir, log: deps.log }),
-      pruneStalePayloads: async () => {
-        if (plan) {
-          await collectStalePayloadCopies(
-            { plan, binDir: path.join(homeDir, '.local', 'bin'), log: deps.log },
-            false
-          )
-        }
-      },
-      relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
-      log: deps.log
-    })
+    linuxGuardResult = await guardLinuxAppImageLaunch(
+      createLinuxGuardOptions(deps, { homeDir, userDataDir, plan: linuxPlan, isSecondaryHandoff: false })
+    )
 
     if (linuxGuardResult.action === 'relaunching' || linuxGuardResult.action === 'exit') {
       deps.app.exit(0)
@@ -786,24 +975,12 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       canProvisionCliLinks: () =>
         process.platform === 'win32' ? true : shouldProvisionBundledCliLinks(inspectPayload.root, deps.log),
       inspectSource: async ({ hermesHome, runningAppPath: appPath, bundleVersion, bundleCommit, bundleCommitDate }) => {
-        const args = ['inspect', '--json']
-
-        if (appPath) {
-          args.push('--running-app-path', appPath)
-        }
-
-        if (bundleVersion) {
-          args.push('--bundle-version', bundleVersion)
-        }
-
-        if (bundleCommit) {
-          args.push('--bundle-commit', bundleCommit)
-        }
-
-        if (bundleCommitDate !== null) {
-          args.push('--bundle-commit-date', String(bundleCommitDate))
-        }
-
+        const args = buildBundleMigrationCliArgs('inspect', {
+          runningAppPath: appPath,
+          bundleVersion,
+          bundleCommit,
+          bundleCommitDate
+        })
         const parsed = await runBundledSourceMigrationCli(inspectPayload, args, {
           hermesHome,
           timeoutMs: SOURCE_MIGRATION_INSPECT_TIMEOUT_MS,
@@ -822,37 +999,31 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         keepCheckout,
         forceStop
       }) => {
-        const args = ['migrate', '--yes', '--json']
+        // Always execute destructive migration & service re-registration from a durable payload copy
+        // (never an ephemeral Linux AppImage FUSE mount under /tmp/.mount_*).
+        const durablePayload = await prepareDurableBundledPayload({
+          resourcesPath: deps.resourcesPath,
+          installStamp: deps.installStamp,
+          plan: linuxPlan,
+          log: deps.log
+        })
 
-        if (sourceRoot) {
-          args.push('--source-root', sourceRoot)
+        if (!durablePayload) {
+          throw new Error(
+            'Could not unpack the bundled runtime to permanent storage; refusing to register services from a temporary AppImage mount.'
+          )
         }
 
-        if (appPath) {
-          args.push('--running-app-path', appPath)
-        }
-
-        if (bundleVersion) {
-          args.push('--bundle-version', bundleVersion)
-        }
-
-        if (bundleCommit) {
-          args.push('--bundle-commit', bundleCommit)
-        }
-
-        if (bundleCommitDate !== null) {
-          args.push('--bundle-commit-date', String(bundleCommitDate))
-        }
-
-        if (keepCheckout) {
-          args.push('--keep-checkout')
-        }
-
-        if (forceStop) {
-          args.push('--force-stop')
-        }
-
-        const parsed = await runBundledSourceMigrationCli(inspectPayload, args, {
+        const args = buildBundleMigrationCliArgs('migrate', {
+          sourceRoot,
+          runningAppPath: appPath,
+          bundleVersion,
+          bundleCommit,
+          bundleCommitDate,
+          keepCheckout,
+          forceStop
+        })
+        const parsed = await runBundledSourceMigrationCli(durablePayload, args, {
           hermesHome,
           timeoutMs: SOURCE_MIGRATION_RUN_TIMEOUT_MS,
           log: deps.log
@@ -869,7 +1040,12 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           return
         }
 
-        const runnable = await runnableBundledPayload(deps.log)
+        const runnable = await prepareDurableBundledPayload({
+          resourcesPath: deps.resourcesPath,
+          installStamp: deps.installStamp,
+          plan: linuxPlan,
+          log: deps.log
+        })
 
         if (runnable && shouldProvisionBundledCliLinks(runnable.root, deps.log)) {
           provisionCliLinks(runnable.commands, path.join(homeDir, '.local', 'bin'), deps.log)

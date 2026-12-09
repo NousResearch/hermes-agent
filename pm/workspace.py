@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -334,6 +335,12 @@ def _target_environment(python: Path) -> dict[str, str]:
     resolved = Path(native(python)).resolve()
     stat = resolved.stat()
     key = (str(resolved), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if key not in _TARGET_ENVIRONMENTS and resolved == Path(sys.executable).resolve():
+        # The same binary answers identically in this process: a venv interpreter is a link to its
+        # base, and none of these markers depend on sys.prefix. Spares a ~0.1 s child per launch.
+        answer: list[str] = []
+        exec(_MARKER_ENVIRONMENT_PROBE, {"print": answer.append})  # health: allow S102 -- our own constant
+        _TARGET_ENVIRONMENTS[key] = json.loads(answer[0])
     if key not in _TARGET_ENVIRONMENTS:
         probe = subprocess.run([native(python), "-I", "-c", _MARKER_ENVIRONMENT_PROBE],
                                capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)

@@ -5,7 +5,7 @@ import { type FC, useCallback, useRef, useState } from 'react'
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
-import { messageContentText } from '@/components/assistant-ui/thread/content'
+import { messageContentText, partText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
@@ -17,7 +17,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { LogView } from '@/components/ui/log-view'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
-import type { FailedTurnRetry } from '@/lib/chat-messages'
+import type { ChatMessage, FailedTurnRetry } from '@/lib/chat-messages'
 import { LinkifiedText } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
@@ -200,6 +200,23 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
+const SlashMarkdownMessage: FC<NonNullable<ChatMessage['slashMarkdown']>> = ({ command }) => {
+  const text = useAuiState(s => s.message.content.map(partText).join(''))
+
+  return (
+    <MessagePrimitive.Root
+      className="w-full min-w-0 max-w-[44rem] self-center px-2 py-0.5 text-left text-[0.6875rem] leading-5 text-muted-foreground/60"
+      data-role="system"
+      data-slot="aui_system-message-root"
+    >
+      {command && <span className="font-mono text-muted-foreground/55">{command}</span>}
+      <MarkdownTextContent disableArtifacts escapeHtml isRunning={false} previewOnly text={text} />
+      {' '}
+      <MessageTimelineTimestamp className="mt-0.5 block" />
+    </MessagePrimitive.Root>
+  )
+}
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
@@ -338,6 +355,11 @@ export const SystemMessage: FC<{
   const failedTurnRetry = useAuiState(
     s => s.message.metadata.custom?.failedTurnRetry as FailedTurnRetry | undefined
   )
+  const slashMarkdown = useAuiState(s => s.message.metadata.custom?.slashMarkdown as ChatMessage['slashMarkdown'])
+
+  if (slashMarkdown) {
+    return <SlashMarkdownMessage {...slashMarkdown} />
+  }
 
   return failedTurnRetry ? (
     <FailedTurnRetryNotice onRetryFailedTurn={onRetryFailedTurn} payload={failedTurnRetry} />

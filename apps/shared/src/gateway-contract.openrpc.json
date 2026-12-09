@@ -13261,6 +13261,19 @@
             "default": null,
             "title": "Output"
           },
+          "format": {
+            "anyOf": [
+              {
+                "const": "markdown",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Format"
+          },
           "target": {
             "anyOf": [
               {
@@ -46802,6 +46815,19 @@
             ],
             "default": null,
             "title": "Output"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "const": "markdown",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Format"
           },
           "warning": {
             "anyOf": [

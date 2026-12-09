@@ -9,6 +9,8 @@ import contextlib
 import sys
 from pathlib import Path
 
+from hermes_cli.slash_exec import command_reply_payload as _plugin_reply_payload
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -571,7 +573,7 @@ def _dispatch_plugin(rid, params, session, name, arg):
     with contextlib.suppress(Exception):
         if (output := _dispatch_plugin_in_profile_scope(
                 name, arg, session, params.get("session_id", ""), _str_arg(params, "profile") or None)) is not None:
-            return _ok(rid, {"type": "plugin", "output": output})
+            return _ok(rid, {"type": "plugin", **_plugin_reply_payload(output)})
     return None
 
 
@@ -1081,7 +1083,9 @@ def _(rid, params: dict) -> dict:
         try:
             plugin_output = _dispatch_plugin_in_profile_scope(base, arg, session, params.get("session_id", ""))
             if plugin_output is not None:
-                return _ok(rid, {"output": plugin_output or "(no output)"})
+                payload = _plugin_reply_payload(plugin_output)
+                payload["output"] = payload["output"] or "(no output)"
+                return _ok(rid, payload)
         except Exception as e:
             return _ok(rid, {"output": f"Plugin command error: {e}"})
     worker, err = _slash_worker_for(rid, sid, session)

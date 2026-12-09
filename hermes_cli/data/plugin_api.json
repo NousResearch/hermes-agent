@@ -49,6 +49,7 @@
         "hermes_cli.config",
         "hermes_cli.plugin_events",
         "hermes_cli.plugin_provider_requests",
+        "hermes_cli.slash_exec:CommandReply",
         "hermes_constants",
         "hermes_platform",
         "hermes_state:AsyncSessionDB",

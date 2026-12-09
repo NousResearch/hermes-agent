@@ -52,6 +52,10 @@ PROMPT_EXPANSIONS = [
     pytest.param("env PS4='\\140touch marker\\140' bash -xc :", id="ps4-env"),
     # PS4 is matched without a name boundary, so a longer name containing it prompts too.
     pytest.param("MYPS4=x; echo $PS40", id="ps4-inside-other-names"),
+    # A shell started with ANSI-C quoted text reads the decoded escapes.
+    pytest.param("bash -c $'a=\"\\\\140touch marker\\\\140\"; echo ${a@\\x50}'", id="ansi-c-escaped-operator"),
+    pytest.param("bash -c $'a=\"\\\\140touch marker\\\\140\"; echo ${a@P\\x7d'", id="ansi-c-escaped-brace"),
+    pytest.param("bash -c $'\\x50S4=\"\\\\140touch marker\\\\140\"; set -x; :'", id="ansi-c-escaped-ps4"),
 ]
 
 NOT_RUN = [
@@ -106,7 +110,9 @@ def test_prompt_expansion_is_a_finding_only_a_human_may_approve_once(command, ga
     pytest.param("cat <<EOF\n'${a@P}'\nEOF", id="quotes-in-heredoc-body"),
     pytest.param("PS4='\\140touch marker\\140'; set -x; :", id="ps4-xtrace"),
     pytest.param("env PS4='\\140touch marker\\140' bash -xc :", id="ps4-env"),
-    pytest.param("printf -vPS4 %s '\\140touch marker\\140'; set -x; :", id="ps4-option-cluster")])
+    pytest.param("printf -vPS4 %s '\\140touch marker\\140'; set -x; :", id="ps4-option-cluster"),
+    pytest.param("bash -c $'a=\"\\\\140touch marker\\\\140\"; echo ${a@\\x50}'", id="ansi-c-escaped-operator"),
+    pytest.param("bash -c $'\\x50S4=\"\\\\140touch marker\\\\140\"; set -x; :'", id="ansi-c-escaped-ps4")])
 def test_yolo_and_off_refuse_a_prompt_expansion(bypass, command, gate, monkeypatch):
     if bypass == "yolo":
         monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", True)

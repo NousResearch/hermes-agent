@@ -439,7 +439,12 @@ def _may_expand_prompt_string(command: str) -> bool:
     disagree with bash. A quoted or commented mention is flagged too. PS4 is matched as a substring
     with quotes and backslashes removed (``export P"S4"=…`` assigns it), with no name boundary: an
     option cluster can carry the name (``printf -vPS4``), so ``GPS4`` or ``$PS40`` prompt too. Both
-    checks are linear in the length."""
+    checks also run on the ``$'…'``-decoded text, as the hardline floor reads it: a shell started
+    with ``bash -c $'${a@\\x50}'`` reads the decoded operator. Both are linear in the length."""
+    return any(_names_prompt_expansion(text) for text in (command, expand_ansi_c_quotes(command)))
+
+
+def _names_prompt_expansion(command: str) -> bool:
     text = command.replace("\\\n", "")  # bash joins backslash-newline before it reads `${`
     return "@P}" in text or "PS4" in text.translate(_QUOTE_CHARS)
 

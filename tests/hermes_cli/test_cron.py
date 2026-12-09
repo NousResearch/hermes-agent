@@ -679,6 +679,50 @@ class TestStatusSurfacesDeadScheduler:
         assert list_out.count("Next run:") == 1  # only the paused job's stamp stays plain
         assert list_out.index("Overdue:") < list_out.index("Next run:")
 
+    @pytest.mark.parametrize("command,not_fired", [
+        pytest.param("list", "Overdue:", id="next_run_row"),
+        pytest.param("status", "OVERDUE", id="status_summary"),
+        pytest.param("status", "1 due run(s) not fired", id="status_counter"),
+        pytest.param("doctor", "not firing", id="doctor"),
+        pytest.param("/cron list", "Overdue:", id="slash_list"),
+    ])
+    @pytest.mark.parametrize("scenario,slot_minutes,claimed_days_ago", [
+        ("running", -27, 0),
+        ("dead_scheduler", -27, None),
+        ("wedged_claim", -27, 3),
+        ("future_slot", 30, 0),
+    ])
+    def test_live_one_shot_run_is_not_reported_as_not_fired(
+        self, tmp_cron_dir, capsys, monkeypatch, command, not_fired, scenario, slot_minutes,
+        claimed_days_ago,
+    ):
+        from cron import executions
+        from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+        class _Host(CLICommandsMixin):
+            pass
+
+        monkeypatch.setattr(cron_cli, "_active_cron_provider_name", lambda: "chronos")
+        monkeypatch.setattr(cron_cli, "_store_unwritable_report", lambda: {
+            "store": str(tmp_cron_dir / "cron"), "error": "EACCES", "since": "?", "fix": "chmod"})
+        job = create_job(prompt="Long report", schedule="30m")
+        self._park_next_run(job["id"], datetime.now(UTC) + timedelta(minutes=slot_minutes))
+        if claimed_days_ago is not None:
+            run = executions.create_execution(job["id"], source="test")["id"]
+            executions.mark_execution_running(run)
+            claimed = (datetime.now(UTC) - timedelta(days=claimed_days_ago)).isoformat()
+            with executions._transaction() as conn:
+                conn.execute("UPDATE executions SET claimed_at=? WHERE id=?", (claimed, run))
+
+        if command.startswith("/"):
+            _Host()._handle_cron_command(command)
+        else:
+            cron_command(Namespace(cron_command=command, all=False, json=False))
+        out = capsys.readouterr().out
+
+        assert (not_fired in out) == (scenario in {"dead_scheduler", "wedged_claim"})
+        assert ("Running:" in out) == (scenario == "running" and command in {"list", "/cron list"})
+
 
 class TestSlashCronRunSkipped:
     """``/cron run`` on a job whose claim is refused (paused here; a live claim held by another

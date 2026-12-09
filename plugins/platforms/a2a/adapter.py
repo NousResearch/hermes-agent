@@ -617,6 +617,10 @@ class A2AAdapter(BasePlatformAdapter):
             # A retry of a first send repeats the messageId and omits the contextId it never received.
             scope = "\0".join((*self._scope_for_agent(agent), peer))
             context_id = protocol.message_context_id(scope, message_id) if message_id else protocol.new_context_id()
+        elif not protocol.is_file_safe_context_id(context_id):
+            rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
+            return self._end_task(rec, protocol.STATE_REJECTED, "contextId may only contain ASCII letters, digits, "
+                                  "'-' and '_'. Omit contextId to start a new conversation.")
         # A named peer's context is its own conversation: another client naming that contextId
         # would otherwise be dispatched into the same gateway session and read its history.
         # Without named peers every caller is one owner, so there is nothing to claim.

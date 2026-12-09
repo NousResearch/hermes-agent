@@ -136,18 +136,25 @@ def test_two_peers_naming_one_new_context_at_once_get_one_owner(monkeypatch):
     assert dispatched == [next(name for name, state in states.items() if state == protocol.STATE_COMPLETED)]
 
 
-def test_contexts_whose_log_files_coincide_stay_separate(monkeypatch):
-    """``project.v1`` and ``projectv1`` share one log file name but are different conversations:
-    alice owning the first does not lock bob out of the second."""
+def test_context_ids_that_would_share_a_log_file_are_refused(monkeypatch):
+    """``project.v1`` would be logged in ``projectv1``'s file, so it is refused before it reaches
+    the agent or the disk; ids already in file-name form (``ctx-…``, UUIDs) are served."""
+    import uuid
+
     _named_peers(monkeypatch)
-    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.text) or "ok")
+    plain = ["projectv1", str(uuid.uuid4()), str(uuid.uuid4()).upper(), "ctx-0a1b_2c"]
 
     def scenario():
-        return [_rpc(base, headers, "SendMessage", _send_body("hi", ctx=ctx)["params"])["result"]["task"]["status"]["state"]
-                for headers, ctx in ((_ALICE, "project.v1"), (_BOB, "projectv1"))]
+        return [_rpc(base, headers, "SendMessage", _send_body(ctx, ctx=ctx)["params"])["result"]["task"]["status"]["state"]
+                for headers, ctx in ((_BOB, "project.v1"), (_BOB, "ctx/../projectv1"), (_BOB, "projectv\u00b9"),
+                                     *((_ALICE, c) for c in plain))]
 
-    assert _serve(adapter, scenario) == [protocol.STATE_COMPLETED, protocol.STATE_COMPLETED]
-    assert [m["role"] for m in protocol.load_conversation("projectv1")] == ["user", "agent"] * 2  # stamps are not messages
+    states = _serve(adapter, scenario)
+    assert states == [protocol.STATE_REJECTED] * 3 + [protocol.STATE_COMPLETED] * len(plain)
+    assert [t for t in dispatched if "project.v1" in t or "../" in t or "\u00b9" in t] == []
+    assert [m["role"] for m in protocol.load_conversation("projectv1")] == ["user", "agent"]  # stamps are not messages
 
 
 def test_send_is_refused_when_its_owner_cannot_be_recorded(monkeypatch):

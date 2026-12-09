@@ -449,9 +449,19 @@ class TaskStore:
         return task
 
 
+def _file_stem(context_id: str) -> str:
+    return "".join(c for c in context_id if c.isalnum() or c in "-_")
+
+
 def _conv_path(context_id: str) -> Path:
-    safe = "".join(c for c in (context_id or "default") if c.isalnum() or c in "-_") or "default"
+    safe = _file_stem(context_id or "default") or "default"
     return get_hermes_home() / "a2a_conversations" / f"{safe}.jsonl"
+
+
+def is_file_safe_context_id(context_id: str) -> bool:
+    """True when ``context_id`` is already its own log file name (ASCII letters, digits, ``-``,
+    ``_``). Any other id would share a log, and so an owner and a transcript, with another id."""
+    return context_id.isascii() and _file_stem(context_id) == context_id
 
 
 def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> None:

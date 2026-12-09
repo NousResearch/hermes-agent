@@ -17,25 +17,20 @@ def _git(repo: Path, *args: str) -> str:
 
 
 class NoReleaseTag(ValueError):
-    """The revision reaches no final release tag, so there is no base to count from."""
+    """HEAD reaches no final release tag, so there is no base to count from."""
 
 
-def highest_release(repo: Path, rev: str = "HEAD") -> str:
-    """``X.Y.Z`` of the highest final release tag reachable from ``rev``."""
-    tags = [line for line in _git(repo, "tag", "--merged", rev, "--list", "v[0-9]*").splitlines() if line]
+def dev_version(repo: Path) -> str:
+    """``<release>+<distance>.g<short>`` from the highest reachable release tag."""
+    tags = [line for line in _git(repo, "tag", "--merged", "HEAD", "--list", "v[0-9]*").splitlines() if line]
     releases = [version for version in (version_from_tag(tag) for tag in tags) if version]
     if not releases:
         raise NoReleaseTag("no reachable release tag")
-    return max(releases, key=lambda value: [int(part) for part in value.split(".")])
-
-
-def dev_version(repo: Path, head: str = "HEAD") -> str:
-    """``<release>+<distance>.g<short>`` at ``head`` from the highest release reachable from it."""
-    version = highest_release(repo, head)
-    distance = _git(repo, "rev-list", "--count", f"v{version}..{head}")
+    version = max(releases, key=lambda value: [int(part) for part in value.split(".")])
+    distance = _git(repo, "rev-list", "--count", f"v{version}..HEAD")
     if distance == "0":
         return version
-    return f"{version}+{distance}.g{_git(repo, 'rev-parse', '--short=7', head)}"
+    return f"{version}+{distance}.g{_git(repo, 'rev-parse', '--short=7', 'HEAD')}"
 
 
 if __name__ == "__main__":

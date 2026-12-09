@@ -1,14 +1,15 @@
 """The release a preview build counts as, and the version its install stamp carries.
 
 Every case builds its own git repository under tmp_path; nothing reads this
-checkout's history or the network.
+checkout's history or the network. The stamped version must equal what the release helper
+``scripts.releases.distance.dev_version`` computes on a checkout of the head.
 """
 import subprocess
 
 import pytest
 
 from scripts.ci.docker_preview import base
-from scripts.releases.distance import NoReleaseTag
+from scripts.releases import distance
 
 
 def git(repo, *args):
@@ -72,9 +73,9 @@ def test_no_reachable_release_fails_loudly(tmp_path):
     head = commit(tmp_path, "head")
     git(tmp_path, "update-ref", "refs/remotes/origin/main", head)
 
-    with pytest.raises(NoReleaseTag):
+    with pytest.raises(base.NoReleaseTag):
         base.base_release(tmp_path, head)
-    with pytest.raises(NoReleaseTag):
+    with pytest.raises(base.NoReleaseTag):
         base.dev_version_at(tmp_path, head)
 
 
@@ -91,3 +92,49 @@ def test_base_reads_origin_main_unless_told_otherwise(repo):
     assert base.base_release(repo["path"], repo["head"]) == "0.23.3"
     assert base.base_release(repo["path"], repo["head"], main_ref="v0.23.2") == "0.23.2"
 
+
+
+def checkout_at(repo, head, tmp_path):
+    clone = tmp_path / f"clone-{head[:7]}"
+    git(repo, "clone", "--quiet", str(repo), str(clone))
+    git(clone, "checkout", "--quiet", "--detach", head)
+    return clone
+
+
+@pytest.mark.parametrize("case", ["pr-head", "pr-only-tag", "release-commit", "main"])
+def test_dev_version_at_equals_the_release_helper_on_a_checkout_of_the_head(repo, tmp_path_factory, case):
+    path = repo["path"]
+    head = repo["head"]
+    if case == "pr-only-tag":
+        git(path, "tag", "v9.9.9", repo["first"])
+    elif case == "release-commit":
+        git(path, "tag", "v0.23.5", head)
+    elif case == "main":
+        head = git(path, "rev-parse", "main")
+
+    expected = distance.dev_version(checkout_at(path, head, tmp_path_factory.mktemp("parity")))
+
+    assert base.dev_version_at(path, head) == expected
+    assert base.distance_at(path, head) == (0 if "+" not in expected else int(expected.split("+")[1].split(".")[0]))
+
+
+def test_distance_and_commit_date_at_the_head(repo):
+    path = repo["path"]
+
+    assert base.distance_at(path, repo["head"]) == 2
+    assert base.distance_at(path, repo["first"]) == 1
+    assert base.commit_date(path, repo["head"]) == int(git(path, "log", "-1", "--format=%ct", repo["head"]))
+    assert base.highest_release(path, repo["first"]) == "0.23.3"
+    assert base.highest_release(path, "main") == "0.24.0"
+
+
+def test_a_bare_treeless_copy_answers_the_same(repo, tmp_path):
+    """The plan job reads a bare repository fetched without trees, never a checkout."""
+    bare = tmp_path / "meta.git"
+    git(repo["path"], "config", "uploadpack.allowFilter", "true")
+    git(repo["path"], "clone", "--quiet", "--bare", "--no-local", "--filter=tree:0", str(repo["path"]), str(bare))
+
+    assert base.base_release(bare, repo["head"], "main") == "0.23.3"
+    assert base.dev_version_at(bare, repo["head"]) == f"0.23.3+2.g{short(repo['path'], repo['head'])}"
+    assert base.distance_at(bare, repo["head"]) == 2
+    assert base.commit_date(bare, repo["head"]) == base.commit_date(repo["path"], repo["head"])

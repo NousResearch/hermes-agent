@@ -14,7 +14,6 @@ import ntpath
 from pathlib import Path
 import subprocess
 import tempfile
-from xml.etree import ElementTree
 
 from hermes_cli.gateway_windows_task_control import process_is_system
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -151,8 +150,15 @@ def task_operation(name: str, operation: str, expected: str = "") -> str | None:
 def definition_matches_home(xml: str, home: Path, task_name: str) -> bool:
     """Accept only a single SYSTEM action pointing at this home's exact launcher."""
     try:
-        root = ElementTree.fromstring(xml)
-    except ElementTree.ParseError:
+        # Call-time: an old updater's environment may predate the dependency, and
+        # without it the task is refused rather than parsed unsafely.
+        from defusedxml import ElementTree as SafeET
+        from defusedxml.common import DefusedXmlException
+    except ImportError:
+        return False
+    try:
+        root = SafeET.fromstring(xml)
+    except (SafeET.ParseError, DefusedXmlException):
         return False
     for element in root.iter():
         element.tag = element.tag.rsplit("}", 1)[-1]

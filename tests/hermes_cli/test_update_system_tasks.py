@@ -48,6 +48,15 @@ def test_task_name_and_system_account_cannot_substitute_for_home_ownership(
     assert not tasks.definition_matches_home(xml, tmp_path, "Hermes_Gateway")
 
 
+def test_task_definition_using_xml_entities_is_refused(tmp_path):
+    # Task XML is parsed hardened: an entity that would spell out the SYSTEM principal
+    # is refused, not expanded into a match.
+    xml = definition(tmp_path, principal="&account;")
+    assert not tasks.definition_matches_home(
+        '<!DOCTYPE Task [<!ENTITY account "S-1-5-18">]>' + xml, tmp_path, "Hermes_Gateway"
+    )
+
+
 @pytest.fixture
 def system_gateway(monkeypatch, tmp_path):
     from hermes_cli import gateway_windows

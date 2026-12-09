@@ -208,6 +208,10 @@ function OverlayBody({
   )
 }
 
+function updateIsWaiting(status: DesktopUpdateStatus | null, behind: number): boolean {
+  return Boolean(status?.updateAvailable) || behind > 0 || behind === -2
+}
+
 export function UpdatesOverlay() {
   const open = useStore($updateOverlayOpen)
   const target = useStore($updateOverlayTarget)
@@ -235,7 +239,7 @@ export function UpdatesOverlay() {
   }, [check, checking, open, status])
 
   const behind = status?.behind ?? 0
-  const updateAvailable = status?.updateAvailable || behind > 0
+  const updateAvailable = updateIsWaiting(status, behind)
 
   const phase = overlayPhase(apply)
   const portal = usePortalShell()

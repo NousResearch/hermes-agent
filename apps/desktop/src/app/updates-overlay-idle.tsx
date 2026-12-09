@@ -410,7 +410,12 @@ export function UpdatesOverlayIdleView({
   const rollbackTag = rollbackRelease(status)
   const channelCopy = t.settings.about.channel
 
-  const { title, body } = rollbackTag
+  const { title, body } = behind === -2
+    ? {
+        title: 'Branch diverged',
+        body: 'HEAD and origin/main have diverged (not a fast-forward). Review WIP before updating — this may switch to main / stash WIP.',
+      }
+    : rollbackTag
     ? { title: channelCopy.rollbackTitle(rollbackTag), body: channelCopy.rollbackBody(rollbackTag) }
     : resolveUpdateCopy({
         target,

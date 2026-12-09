@@ -734,7 +734,7 @@ export function mapBackendCheck(res: BackendUpdateCheckResponse): DesktopUpdateS
     held: res.held ?? undefined,
     sourceVersion,
     aheadOfRelease: typeof res.ahead_of_release === 'boolean' ? res.ahead_of_release : undefined,
-    behind: behind === null || behind < 0 ? null : behind,
+    behind: behind === -2 ? -2 : behind === null || behind < 0 ? null : behind,
     currentVersion: res.current_version,
     channel: res.channel?.trim() || undefined,
     branch: res.branch?.trim() || undefined,

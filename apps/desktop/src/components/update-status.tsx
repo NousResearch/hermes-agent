@@ -109,7 +109,15 @@ function availableLine(
     return rollback(back)
   }
 
+  if (behind === -2) {
+    return 'Branch diverged from origin/main (not a fast-forward)'
+  }
+
   return behind > 0 ? u.updateReady(behind) : u.updateReadyUnknown
+}
+
+function updateIsWaiting(behind: number, status: DesktopUpdateStatus | null): boolean {
+  return behind > 0 || behind === -2 || Boolean(status?.updateAvailable)
 }
 
 function ordinaryUpdateStatus({
@@ -125,7 +133,7 @@ function ordinaryUpdateStatus({
   const behind = status?.behind ?? 0
   // behind is null when the exact count is unknowable (shallow clone): the
   // backend flags that case via updateAvailable instead of a number.
-  const updateAvailable = behind > 0 || Boolean(status?.updateAvailable)
+  const updateAvailable = updateIsWaiting(behind, status)
   const supported = status?.supported !== false
   const applying = apply.applying || apply.stage === 'restart'
   const readyToRestart = updateAvailable && !applying && target === 'client' && Boolean(status?.preparedVersion)

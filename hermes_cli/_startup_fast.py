@@ -259,7 +259,7 @@ def print_fast_version_info(*, check_updates: bool = True) -> None:
     from hermes_cli.config_backend import ConfigBackendUnavailable
 
     try:
-        from hermes_cli.source_check import UPDATE_AVAILABLE_NO_COUNT, check_for_updates
+        from hermes_cli.source_check import UPDATE_AVAILABLE_NO_COUNT, UPDATE_DIVERGED, check_for_updates
         from hermes_cli.config import recommended_update_command
 
         status = check_for_updates(passive=True)
@@ -267,6 +267,12 @@ def print_fast_version_info(*, check_updates: bool = True) -> None:
         if status.get("rollback"):
             print(f"Newer than stable release v{status.get('sourceVersion')} — "
                   f"'{recommended_update_command()}' moves back to it")
+        elif behind == UPDATE_DIVERGED:
+            print(
+                "Update available: branch diverged from origin/main "
+                "(not a fast-forward) — review WIP before "
+                f"'{recommended_update_command()}' (checks out main / may stash)"
+            )
         elif behind == UPDATE_AVAILABLE_NO_COUNT:
             print(f"Update available — run '{recommended_update_command()}'")
         elif behind and behind > 0:

@@ -95,11 +95,13 @@ function pendingLines({ available, behind, branch, copy, latestTag, rollback, st
     lines.push(copy.releaseAvailable(latestTag))
   }
 
-  if (!stable && behind > 0) {
+  if (!stable && behind === -2) {
+    lines.push('branch diverged from origin/main (not a fast-forward)')
+  } else if (!stable && behind > 0) {
     lines.push(copy.commitsBehind(behind, branch || '...'))
   }
 
-  if (available && (stable ? !latestTag : behind <= 0)) {
+  if (available && behind !== -2 && (stable ? !latestTag : behind <= 0)) {
     lines.push(copy.update)
   }
 
@@ -133,6 +135,10 @@ function baseLabel(
   return remote ? copy.clientLabel(named) : (version && `v${version}`) || named
 }
 
+function updateIsWaiting(behind: number, updateAvailable: boolean | undefined): boolean {
+  return behind > 0 || !!updateAvailable || behind === -2
+}
+
 function availableHint(
   busy: boolean,
   stable: boolean,
@@ -146,6 +152,12 @@ function availableHint(
 
   if (!stable && behind > 0) {
     return ` (+${behind})`
+  }
+
+  // A full clone that shares a merge-base but contains neither tip is not
+  // a fast-forward. Don't print the sentinel as a commit count.
+  if (!stable && behind === -2) {
+    return ' (diverged)'
   }
 
   return available ? ` (${copy.update})` : ''
@@ -180,7 +192,7 @@ export function resolveVersionStatus({
   // targets — the client statusbar item is how a shallow desktop install
   // learns it's stale at all.
   const stable = channel === 'stable'
-  const available = behind > 0 || !!updateAvailable
+  const available = updateIsWaiting(behind, updateAvailable)
 
   const base = baseLabel(client, remote, version, sha, copy)
 

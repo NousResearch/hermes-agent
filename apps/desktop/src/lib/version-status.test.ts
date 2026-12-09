@@ -30,6 +30,16 @@ describe('resolveVersionStatus', () => {
     expect(status.tooltip).toContain('12 commits behind main')
   })
 
+  it('says diverged instead of a commit count when the branch is not a fast-forward', () => {
+    const status = client({ behind: -2, branch: 'feature', version: '0.4.2' })
+
+    expect(status.label).toBe('v0.4.2 (diverged)')
+    expect(status.label).not.toContain('+')
+    expect(status.hasUpdate).toBe(true)
+    expect(status.tooltip).toContain('branch diverged from origin/main')
+    expect(status.tooltip).not.toContain('commits behind')
+  })
+
   // FAIL-BEFORE (#84591 class): a shallow install reports behind:null +
   // updateAvailable. The client target ignored updateAvailable entirely, so
   // the statusbar showed no update at all — and further back, the fabricated

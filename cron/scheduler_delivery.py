@@ -212,6 +212,10 @@ def _cron_mirror_message(job: dict, text: str) -> str:
     return f"[Cron delivery: {_cron_display_name(job)}]\n{text}"
 
 
+def _cron_email_subject(t: _TargetDelivery) -> Optional[str]:
+    return f"Cronjob: {_cron_display_name(t.job)}" if str(t.platform_name).lower() == "email" else None
+
+
 def _maybe_mirror_cron_delivery(
     job: dict, platform_name: str, chat_id: str, mirror_text: str, thread_id: Optional[str] = None,
     user_id: Optional[str] = None, *, enabled: bool = False,
@@ -1325,10 +1329,8 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         if thread_id:
             media_metadata["thread_id"] = thread_id
 
-    if str(t.platform_name).lower() == "email":
-        cron_subject = f"Cronjob: {job.get('name') or job['id']}"
-        route_metadata["subject"] = cron_subject
-        media_metadata["subject"] = cron_subject
+    if cron_subject := _cron_email_subject(t):
+        route_metadata["subject"] = media_metadata["subject"] = cron_subject
     # Relay egress discriminators (scope_id / user_id) from the persisted origin: the adapter's caches are cold
     # after a restart. See cron/scheduler_delivery_origin.py.
     _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)

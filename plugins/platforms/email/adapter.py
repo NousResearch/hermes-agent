@@ -15,7 +15,6 @@ import string
 import uuid
 from email.header import decode_header
 from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email.parser import BytesHeaderParser
 from email.utils import formatdate, getaddresses, parseaddr
@@ -29,7 +28,7 @@ from gateway.platforms.base import (
     BasePlatformAdapter, SendResult,
     cache_document_from_bytes, cache_image_from_bytes,
 )
-from .html_render import build_email_mime, clean_email_subject, render_html_email
+from .html_render import build_alternative_part, build_email_mime, clean_email_subject
 from gateway.platforms.helpers import cancel_task, hash_for_log
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform, PlatformConfig
@@ -894,10 +893,7 @@ class EmailAdapter(BasePlatformAdapter):
                            ("Date", formatdate(localtime=True)), ("Message-ID", msg_id)):
             msg[key] = value
         if body or attach_empty_body:
-            alt = MIMEMultipart("alternative")
-            alt.attach(MIMEText(body, "plain", "utf-8"))
-            alt.attach(MIMEText(render_html_email(body, title=resolved_subject), "html", "utf-8"))
-            msg.attach(alt)
+            msg.attach(build_alternative_part(body, resolved_subject))
         return msg, msg_id, resolved_subject
 
     def _smtp_send(self, msg: MIMEMultipart) -> None:
@@ -1008,7 +1004,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     if not all([address, password, smtp_host]):
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
     try:
-        email_subject = subject or t("platform.email.standalone_subject")
+        email_subject = clean_email_subject(subject, default=t("platform.email.standalone_subject"))
         msg = build_email_mime(message, email_subject, address, chat_id)
         msg["Date"] = formatdate(localtime=True)
         server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)

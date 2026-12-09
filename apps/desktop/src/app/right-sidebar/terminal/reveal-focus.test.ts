@@ -10,7 +10,12 @@ vi.mock('@/themes/context', () => ({
 
 import { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/contrib'
 import { useKeybinds } from '@/app/hooks/use-keybinds'
-import { $terminalCollapsedRail, $terminalTakeover, setTerminalTakeover } from '@/app/right-sidebar/store'
+import {
+  $terminalCollapsedRail,
+  $terminalTakeover,
+  setTerminalEnabled,
+  setTerminalTakeover
+} from '@/app/right-sidebar/store'
 import { terminalPaletteToggle } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useStatusbarItems } from '@/app/shell/hooks/use-statusbar-items'
 import { group, split } from '@/components/pane-shell/tree/model'
@@ -172,7 +177,7 @@ function paletteRun() {
   run()
 }
 
-function statusbarSelect() {
+function statusbarTerminalItem() {
   const { result } = renderHook(
     () =>
       useStatusbarItems({
@@ -194,7 +199,11 @@ function statusbarSelect() {
     { wrapper }
   )
 
-  const terminal = result.current.statusbarItems.find(item => item.id === 'terminal')
+  return result.current.statusbarItems.find(item => item.id === 'terminal')
+}
+
+function statusbarSelect() {
+  const terminal = statusbarTerminalItem()
 
   if (!terminal?.onSelect) {
     throw new Error('statusbar terminal toggle is not registered')
@@ -366,4 +375,30 @@ it.each([false, true])('hides the closed terminal rail only in the redesign (%s)
     $activeTerminalId.set(null)
     $shellChoice.set(null)
   }
+})
+
+describe('Show terminal off', () => {
+  afterEach(() => setTerminalEnabled(true))
+
+  it('hides the statusbar pill and turns the keybind, palette row and pill into no-ops', () => {
+    installRaf()
+    seedLayout()
+    hideTerminal()
+    setTerminalEnabled(false)
+
+    expect(statusbarTerminalItem()?.hidden).toBe(true)
+    expect($terminalCollapsedRail.get()).toBe(false)
+
+    pressShowTerminal()
+    expect(isPaneVisible('terminal')).toBe(false)
+    paletteRun()
+    expect(isPaneVisible('terminal')).toBe(false)
+    statusbarTerminalItem()?.onSelect?.({ shiftKey: false })
+    expect(isPaneVisible('terminal')).toBe(false)
+
+    setTerminalEnabled(true)
+    expect(statusbarTerminalItem()?.hidden).toBe(false)
+    pressShowTerminal()
+    expect(isPaneVisible('terminal')).toBe(true)
+  })
 })

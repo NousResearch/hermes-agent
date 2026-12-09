@@ -633,3 +633,43 @@ class TestAuxInheritsCustomProviderExtraBody:
         # A custom endpoint no entry describes gets nothing.
         stray = _build_call_kwargs("custom", "some-model", msgs, base_url="https://stray.example/v1")
         assert "user" not in (stray.get("extra_body") or {})
+
+
+class TestNamedCustomProviderCollidingWithPluginAlias:
+    """Named custom providers whose name collides with a plugin/local alias (e.g. 'local')."""
+
+    def test_custom_local_resolves_named_provider_for_vision_without_base_url(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {"default": "gemini-4-hydrogen", "provider": "custom:local"},
+            "providers": {
+                "local": {
+                    "name": "local",
+                    "base_url": "http://127.0.0.1:8317/v1",
+                    "api_key": "test-local-key",
+                    "model": "gemini-4-hydrogen",
+                },
+            },
+            "auxiliary": {
+                "vision": {
+                    "provider": "custom:local",
+                    "model": "gemini-3.8-flash",
+                    "base_url": "",
+                },
+            },
+        })
+        from agent.auxiliary_client import _client_cache, resolve_provider_client, resolve_vision_provider_client
+
+        _client_cache.clear()
+        try:
+            client, model = resolve_provider_client("custom:local", "gemini-3.8-flash", is_vision=True)
+            assert client is not None
+            assert model == "gemini-3.8-flash"
+            assert client.api_key == "test-local-key"
+            assert str(client.base_url).rstrip("/") == "http://127.0.0.1:8317/v1"
+
+            _prov, vclient, vmodel = resolve_vision_provider_client()
+            assert vclient is not None
+            assert vmodel == "gemini-3.8-flash"
+            assert vclient.api_key == "test-local-key"
+        finally:
+            _client_cache.clear()

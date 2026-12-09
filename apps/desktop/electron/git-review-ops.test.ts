@@ -534,6 +534,23 @@ test.skipIf(process.platform === 'win32')("a commit the user clicks still runs t
   assert.equal(git(dir, 'log', '-n', '1', '--pretty=format:%s'), 'from the review pane')
 })
 
+test.skipIf(process.platform === 'win32')("a push the user clicks still runs the repository's pre-push hook", async () => {
+  const dir = makeRepo()
+  const markers = makeMarkers()
+  const remote = makeMarkers()
+
+  git(remote, 'init', '-q', '--bare')
+  git(dir, 'remote', 'add', 'origin', remote)
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-push'), `#!/bin/sh\ntouch '${markers}/pre-push'\n`, {
+    mode: 0o755
+  })
+
+  await reviewPush(dir, 'git')
+
+  assert.deepEqual(fs.readdirSync(markers), ['pre-push'])
+  assert.equal(git(remote, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'HEAD'))
+})
+
 test('gitFor accepts an internally resolved git binary path containing spaces', () => {
   assert.doesNotThrow(() => gitFor(process.cwd(), 'C:\\Program Files\\Git\\cmd\\git.exe'))
 })

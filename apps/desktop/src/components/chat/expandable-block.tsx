@@ -49,48 +49,73 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
 
   useResizeObserver(measure, innerRef)
 
+  const toggleLabel = expanded ? 'Collapse' : 'Expand'
+
   return (
-    <div className="relative">
-      <div
-        className={cn(
-          // `scrollbar-overlay` opts out of the app-wide classic thin gutters so
-          // this scroller keeps platform overlay bars (no always-on track).
-          'scrollbar-overlay overflow-y-auto overflow-x-auto',
-          expanded ? 'max-h-[40dvh]' : 'max-h-[7.5rem]',
-          className
-        )}
-        data-horizontal-overflow={horizontalOverflowing ? '' : undefined}
-        onScroll={handleScroll}
-        ref={innerRef}
-      >
-        {children}
-      </div>
-      {horizontalOverflowing && !horizontalAtEnd && (
+    <>
+      <div className="relative">
         <div
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-linear-to-l from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent"
-          data-slot="expandable-horizontal-fade"
-        />
-      )}
-      {overflowing && (
-        // The fade is a pure overflow cue and must not intercept pointer events:
-        // it spans the full bottom edge (over the horizontal scrollbar of a wide
-        // code block AND the block's last line), so making it clickable killed
-        // both sideways scrolling and text selection. Keep the fade
-        // `pointer-events-none` and pin the only clickable target — a compact
-        // toggle — to the right edge, clear of the draggable scrollbar track.
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-end bg-linear-to-t from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent">
+          className={cn(
+            // `scrollbar-overlay` opts out of the app-wide classic thin gutters so
+            // this scroller keeps platform overlay bars (no always-on track).
+            // Collapsed is a 7.5rem preview; expanded is natural height so the
+            // block never keeps a wheel-scroll trap inside itself.
+            'scrollbar-overlay overflow-y-auto overflow-x-auto',
+            expanded ? 'max-h-none' : 'max-h-[7.5rem]',
+            className
+          )}
+          data-horizontal-overflow={horizontalOverflowing ? '' : undefined}
+          onScroll={handleScroll}
+          ref={innerRef}
+        >
+          {children}
+        </div>
+        {horizontalOverflowing && !horizontalAtEnd && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-linear-to-l from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent"
+            data-slot="expandable-horizontal-fade"
+          />
+        )}
+        {overflowing && !expanded && (
+          // The fade is a pure overflow cue and must not intercept pointer events:
+          // it spans the full bottom edge (over the horizontal scrollbar of a wide
+          // code block AND the block's last line), so making it clickable killed
+          // both sideways scrolling and text selection. Keep the fade
+          // `pointer-events-none` and pin the only clickable target — a compact
+          // toggle — to the right edge, clear of the draggable scrollbar track.
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-end bg-linear-to-t from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent"
+            data-slot="expandable-bottom-fade"
+          >
+            <button
+              aria-expanded={expanded}
+              aria-label={toggleLabel}
+              className="pointer-events-auto flex h-7 w-9 cursor-pointer items-end justify-center pb-1 text-muted-foreground/70 transition-colors hover:text-foreground"
+              onClick={() => setExpanded(v => !v)}
+              type="button"
+            >
+              <ChevronDown className="size-3.5 transition-transform" />
+            </button>
+          </div>
+        )}
+      </div>
+      {overflowing && expanded && (
+        // Expanded content is at natural height: a bottom overlay or fade would
+        // sit on the final line. The collapse control sits below the relative
+        // wrapper so the sideways fade's `inset-y-0` never stretches over it.
+        <div className="flex justify-end" data-slot="expandable-expanded-toggle">
           <button
             aria-expanded={expanded}
-            aria-label={expanded ? 'Collapse' : 'Expand'}
-            className="pointer-events-auto flex h-7 w-9 cursor-pointer items-end justify-center pb-1 text-muted-foreground/70 transition-colors hover:text-foreground"
+            aria-label={toggleLabel}
+            className="flex h-7 w-9 cursor-pointer items-center justify-center text-muted-foreground/70 transition-colors hover:text-foreground"
             onClick={() => setExpanded(v => !v)}
             type="button"
           >
-            <ChevronDown className={cn('size-3.5 transition-transform', expanded && 'rotate-180')} />
+            <ChevronDown className="size-3.5 rotate-180 transition-transform" />
           </button>
         </div>
       )}
-    </div>
+    </>
   )
 }

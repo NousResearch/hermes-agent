@@ -43,7 +43,6 @@ runs:
       if: ${{ !cancelled() }}
       shell: bash
       env:
-        CACHE_ACTION: ${{ github.action_path }}
         CACHE_PHASE: ${{ inputs.phase }}
         CACHE_SOURCE: ${{ inputs.source }}
         CACHE_ROOT: ${{ inputs.cache }}
@@ -60,7 +59,8 @@ runs:
         # Description must not create CACHE_WORK: only preparation may claim it.
         # Paths go straight to Actions; no job-local manifest is transported.
         if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
-        "$bootstrap" -S "$CACHE_ACTION/../../../scripts/ci/desktop_build_cache.py" describe \
+        # Not github.action_path: inside a job container it names the host path (actions/runner#2185).
+        "$bootstrap" -S "$GITHUB_ACTION_PATH/../../../scripts/ci/desktop_build_cache.py" describe \
           --source "$CACHE_SOURCE" --cache "$CACHE_ROOT" --work "$CACHE_WORK" --producer "$CACHE_PRODUCER"
 
     - name: Restore dependency candidates
@@ -77,12 +77,47 @@ runs:
         enableCrossOsArchive: 'false'
         fail-on-cache-miss: 'false'
 
+    - name: Record restored cache fingerprint without creating work
+      id: record_restore
+      if: ${{ !cancelled() && inputs.phase == 'restore' && steps.describe.outcome == 'success' && steps.restore.outcome == 'success' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        CACHE_ROOT: ${{ inputs.cache }}
+        CACHE_WORK: ${{ inputs.work }}
+        CACHE_PATHS: ${{ steps.describe.outputs.cache-paths }}
+        MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        INPUT_PREFIX: ${{ steps.describe.outputs.input-prefix }}
+      run: |
+        set -euo pipefail
+        if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
+        "$bootstrap" -S "$GITHUB_ACTION_PATH/../../../scripts/ci/desktop_build_cache.py" record-restore \
+          --cache "$CACHE_ROOT" --work "$CACHE_WORK" --paths-json "$CACHE_PATHS" \
+          --matched-key "$MATCHED_KEY" --input-prefix "$INPUT_PREFIX"
+
+    - name: Prune stale runtime partitions and check whether cache changed
+      id: prepare_save
+      if: ${{ !cancelled() && inputs.phase == 'save' && steps.describe.outcome == 'success' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        CACHE_ROOT: ${{ inputs.cache }}
+        CACHE_WORK: ${{ inputs.work }}
+        CACHE_PATHS: ${{ steps.describe.outputs.cache-paths }}
+        INPUT_PREFIX: ${{ steps.describe.outputs.input-prefix }}
+      run: |
+        set -euo pipefail
+        if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
+        "$bootstrap" -S "$GITHUB_ACTION_PATH/../../../scripts/ci/desktop_build_cache.py" prepare-save \
+          --cache "$CACHE_ROOT" --work "$CACHE_WORK" --paths-json "$CACHE_PATHS" \
+          --input-prefix "$INPUT_PREFIX"
+
     # Owners have stopped writing before the caller enters save. No post hook
     # or pruning can race cancellation, and signed products never enter here.
     # Trusted workflow/token policy, not this key or condition, admits writers.
     - name: Save dependency candidates before compilation and signing
       id: save
-      if: ${{ !cancelled() && inputs.phase == 'save' && steps.describe.outcome == 'success' }}
+      if: ${{ !cancelled() && inputs.phase == 'save' && steps.describe.outcome == 'success' && steps.prepare_save.outputs.needs-save != 'false' }}
       continue-on-error: true
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

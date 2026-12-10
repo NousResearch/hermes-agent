@@ -737,33 +737,157 @@ export function createReconnectScheduler(startFn, {
   return scheduleReconnect;
 }
 
+/** Compare two `[major, minor, patch]` WhatsApp Web versions numerically. */
+export function compareWaVersions(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+// Pair-only closes a reconnect can fix: QR expired (408), network drop (428),
+// restart after the scan (515), upstream briefly down (502, 503, 504). Any other
+// close (405 refused build, 403, 411, 500 ...) repeats on every retry, so pairing
+// must stop with the code instead of looping with no QR.
+const PAIR_RETRYABLE_CLOSES = new Set([408, 428, 502, 503, 504, 515]);
+
+/** Error text for a pair-only close no reconnect can fix, or null when a reconnect may. */
+export function pairCloseFailure(reason, message = '') {
+  if (PAIR_RETRYABLE_CLOSES.has(reason)) return null;
+  const detail = `${reason ?? 'no status'} ${message || ''}`.replace(/\s+/g, ' ').trim();
+  return `WhatsApp closed the connection before linking (${detail}). `
+    + 'Run pairing again; if it repeats, run `hermes update` (WhatsApp may have refused this WhatsApp Web version).';
+}
+
+const WA_VERSION_KEY = 'whatsapp.web_version';
+// The login encoder writes each part as uint32: a larger number wraps on the wire.
+const WA_VERSION_PART_MAX = 2 ** 32 - 1;
+
 /**
- * Version resolution guard. fetchLatestBaileysVersion() is a plain fetch to
- * raw.githubusercontent.com with no AbortSignal; a stalled connection can
- * pend forever and wedge the reconnect path (the scheduler above cannot
- * retry past an await that never settles). Bound the fetch and fall back to
- * the last known-good version, or the Baileys default before first success.
+ * The operator's WhatsApp Web version pin (config.yaml `whatsapp.web_version`, handed over as
+ * WHATSAPP_WEB_VERSION): `[major, minor, revision]`, or null when unset. A malformed value throws
+ * with the fix in its text: connecting with a guessed version would only loop on 405.
  */
-export function createVersionResolver(fetchVersionFn, {
+export function parseWaVersionOverride(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(text) || text.split('.').some(part => Number(part) > WA_VERSION_PART_MAX)) {
+    throw new Error(`${WA_VERSION_KEY} must be three dot-separated numbers such as 2.3000.1023456789; `
+      + `got "${text}". Fix it, or remove it to use automatic version resolution.`);
+  }
+  return text.split('.').map(Number);
+}
+
+/**
+ * `{ version, source }` for the next connect: the pin when one is set (it skips the lookups, so it
+ * keeps working while every version host is down), else the lookup's answer, else `fallback` (the
+ * build bundled with Baileys, the one WhatsApp is most likely to refuse). `source` says which, and
+ * whether a lookup answer is fresh or the last one seen while every source is failing.
+ */
+export function createVersionSelector({ override = null, fetchers = [], fallback = null, ...resolverOptions }) {
+  let lookup = 'none';
+  const resolve = createVersionResolver(fetchers, { ...resolverOptions, onResult: kind => { lookup = kind; } });
+  return async function selectVersion() {
+    if (override) return { version: override, source: `${WA_VERSION_KEY} in config.yaml` };
+    const version = await resolve();
+    if (version) {
+      return { version, source: lookup === 'cached' ? 'last automatic lookup; version sources unreachable' : 'automatic lookup' };
+    }
+    return { version: fallback, source: 'Baileys built-in default; version sources unreachable' };
+  };
+}
+
+/**
+ * Reconnect delay after a close, plus whether to name the remedy. A 405 (WhatsApp refused the
+ * WhatsApp Web build) repeats on every immediate retry, so consecutive 405s back off exponentially
+ * up to `maxMs` instead of reconnecting every 3s forever; any other close or an open connection
+ * resets the streak. A 405 is never a logout: the session stays on disk.
+ */
+export function createCloseBackoff({ baseMs = 3000, maxMs = 300000, hintAfter = 3 } = {}) {
+  let refused = 0;
+  return {
+    onOpen() { refused = 0; },
+    onClose(reason) {
+      if (reason !== 405) {
+        refused = 0;
+        return { delayMs: reason === 515 ? 1000 : baseMs, refused, hint: false };
+      }
+      refused += 1;
+      return { delayMs: Math.min(baseMs * 2 ** (refused - 1), maxMs), refused, hint: refused >= hintAfter };
+    },
+  };
+}
+
+/**
+ * Version resolution guard. Asks every source at once and connects with the
+ * newest build any of them reports.
+ *
+ * One source is not enough: fetchLatestBaileysVersion() reads a JSON file in
+ * the Baileys GitHub repo that is only bumped when someone commits it, and it
+ * answers `isLatest: true` whether or not WhatsApp still accepts that build.
+ * When WhatsApp raises its minimum, every connect closes with 405 while that
+ * fetch keeps "succeeding". fetchLatestWaWebVersion() reads web.whatsapp.com
+ * itself, so taking the highest answer follows WhatsApp without a pin.
+ *
+ * Each fetch is bounded: they are plain fetches with no AbortSignal, and a
+ * stalled one used to wedge the reconnect path (the scheduler above cannot
+ * retry past an await that never settles). An answer with `isLatest: false`
+ * is the build bundled in the library, which is what the fetchers return on
+ * failure, so it is ignored. The newest version seen so far is cached and
+ * reused when no source answers; before any success the resolver returns
+ * null and callers fall back to the Baileys default.
+ */
+export function createVersionResolver(fetchVersionFns, {
   timeoutMs = 15000,
   log = console.log,
+  onResult = () => {}, // 'fresh' | 'cached' | 'none': where this call's answer came from
 } = {}) {
+  const fetchers = Array.isArray(fetchVersionFns) ? fetchVersionFns : [fetchVersionFns];
   let cachedVersion = null;
-  return async function resolveVersion() {
+
+  const bounded = async (fetchVersionFn) => {
     let timer = null;
     try {
-      const { version } = await Promise.race([
+      return await Promise.race([
         fetchVersionFn(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('version fetch timed out')), timeoutMs);
         }),
       ]);
-      cachedVersion = version;
-    } catch (err) {
-      log(`⚠️  Baileys version fetch failed (${err?.message || err}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
     } finally {
       if (timer) clearTimeout(timer);
     }
+  };
+
+  return async function resolveVersion() {
+    const results = await Promise.allSettled(fetchers.map(bounded));
+    const answers = [];
+    const failures = [];
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        failures.push(result.reason?.message || String(result.reason));
+      } else if (!Array.isArray(result.value?.version) || result.value.isLatest === false) {
+        failures.push(result.value?.error?.message || 'stale or missing version');
+      } else {
+        answers.push(result.value.version);
+      }
+    }
+
+    if (answers.length === 0) {
+      log(`⚠️  WhatsApp Web version fetch failed (${failures.join('; ')}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
+      onResult(cachedVersion ? 'cached' : 'none');
+      return cachedVersion;
+    }
+
+    const newest = answers.reduce((best, v) => (compareWaVersions(v, best) > 0 ? v : best));
+    if (!cachedVersion || compareWaVersions(newest, cachedVersion) > 0) {
+      if (answers.length > 1 && answers.some(v => compareWaVersions(v, newest) !== 0)) {
+        log(`ℹ️  WhatsApp Web version sources disagree (${answers.map(v => v.join('.')).join(', ')}); using ${newest.join('.')}.`);
+      }
+      cachedVersion = newest;
+    }
+    onResult('fresh');
     return cachedVersion;
   };
 }
@@ -778,14 +902,22 @@ export function formatLogStamp(date) {
 }
 
 /**
- * Stamp every console.log/warn/error line. The adapter captures stdout/stderr
+ * libsignal (inside Baileys) logs whole session objects on open/close/remove, and
+ * util.format prints their private, root and base keys. Keep the label only (#149860).
+ */
+function withoutSignalSessions(args) {
+  return args.map(arg => (arg?.constructor?.name === 'SessionEntry' ? '<SessionEntry>' : arg));
+}
+
+/**
+ * Stamp every console.log/info/warn/error line. The adapter captures stdout/stderr
  * verbatim into bridge.log, which otherwise cannot be sequenced (#97021).
  */
 export function installConsoleStamps(target = console) {
-  for (const method of ['log', 'warn', 'error']) {
+  for (const method of ['log', 'info', 'warn', 'error']) {
     const original = target[method].bind(target);
     target[method] = (...args) => {
-      const text = format(...args);
+      const text = format(...withoutSignalSessions(args));
       original('%s', text ? `${formatLogStamp(new Date())} ${text}` : text);
     };
   }

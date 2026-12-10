@@ -106,7 +106,7 @@ def test_warmup_timeout_applies_to_cold_root_only(tmp_path, monkeypatch):
 
     fake = FakeClient()
 
-    async def spawn(_path):
+    async def spawn(_path, _srv=None):
         return fake
 
     try:

@@ -11,7 +11,7 @@ from tools.skills_sync_optional import _skill_file_list
 
 
 def _legacy_hash(directory):
-    digest = hashlib.md5()
+    digest = hashlib.md5(usedforsecurity=False)
     for path in sorted(directory.rglob("*")):
         if path.is_file():
             digest.update(str(path.relative_to(directory)).encode("utf-8"))

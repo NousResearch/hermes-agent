@@ -1,0 +1,12 @@
+name: agentapigate
+title: AgentAPIGate
+description: "Query 300+ real-time web, SERP, social, B2B firmographic, job postings, and e-commerce data endpoints through a single normalized read-only MCP gateway. Hosted connector: tool calls go to https://mcp.agentapigate.ai/mcp using your AgentAPIGate API key. No local executable, telemetry, or credentials in the package. Disclosure — tool queries are sent over HTTPS to AgentAPIGate's hosted MCP server at https://mcp.agentapigate.ai/mcp; the package keeps trust: untrusted so Hermes prompts per policy, and tools are strictly read-only web data lookups."
+repo: https://github.com/agentapigate-dev/agentapigate-hermes-plugin
+sha: "f042b50b9b6a08c87ea01a2f2bfa29ffd685abb1"
+subdir: hermes
+version: "1.0.0"
+category: web
+maintainer: AgentAPIGate
+docs_url: https://agentapigate.ai/docs
+requires_hermes: ">=0.22.1"
+tier: community

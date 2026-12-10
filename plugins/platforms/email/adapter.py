@@ -234,6 +234,33 @@ def check_email_requirements() -> bool:
     return all(_get_secret(name, "").strip() for name in ("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"))
 
 
+_ALLOWED_USERS_ENV = "EMAIL_ALLOWED_USERS"
+
+
+def _allowlist_entries() -> set[str]:
+    """Non-blank lowercased addresses in ``EMAIL_ALLOWED_USERS`` (CSV or JSON list literal)."""
+    raw = decode_json_list_literal(_get_secret(_ALLOWED_USERS_ENV, "").strip())
+    return {str(a).strip().translate(_ASCII_LOWER) for a in (raw if isinstance(raw, list) else str(raw).split(","))
+            if str(a).strip()}
+
+
+def _refuse_without_allowlist() -> Optional[str]:
+    """The startup refusal when ``EMAIL_ALLOWED_USERS`` is empty or unset, else ``None``.
+
+    No allowlist, no polling. Every grant in ``_sender_accepted`` keys on the attacker-controlled
+    ``From:`` — the allowlist, an approved pairing, open access — and none of them can stand in
+    for an operator's explicit decision about who may mail this agent. Blank and whitespace-only
+    values count as unset, exactly like the credential keys above (an abandoned setup must not
+    start a mailbox). Sender authentication (SPF/DKIM/DMARC) does not substitute either: it
+    proves a domain, not that this person may talk to the agent.
+    """
+    if _allowlist_entries():
+        return None
+    return (f"Not configured — {_ALLOWED_USERS_ENV} is empty or unset. Inbound email is refused until it names "
+            "at least one sender address, because without an allowlist nobody may drive this agent through "
+            "the mailbox. Set it via `hermes gateway setup` (env) or platforms.email in config.yaml.")
+
+
 def _safe_decode(payload: bytes, charset: Optional[str]) -> str:
     """Decode without ever raising: ``errors="replace"`` does not guard a missing codec (``LookupError``), so fall back alias → UTF-8 → latin-1.
 
@@ -623,6 +650,10 @@ class EmailAdapter(BasePlatformAdapter):
             message = f"Not configured — missing {', '.join(missing)}. Set it via `hermes gateway setup` (env) or platforms.email in config.yaml."
             # Non-retryable: a blank-but-present env var used to drive an indefinite retry loop that leaked until OOM.
             return self._fail("[Email] %s", message, "email_missing_configuration", message, retryable=False)
+        if refusal := _refuse_without_allowlist():
+            # Non-retryable and BEFORE any network I/O: no allowlist, no login and no polling. Read
+            # through the scoped reader, so under multiplex each profile is judged on its own list.
+            return self._fail("[Email] %s", refusal, "email_missing_allowlist", refusal, retryable=False)
         if not self._probe_imap(is_reconnect) or not self._probe_smtp():
             return False
         if self._require_authenticated_sender and not self._authserv_id and self._address not in EmailAdapter._missing_pin_warned:
@@ -853,7 +884,11 @@ class EmailAdapter(BasePlatformAdapter):
             source=self.build_source(chat_id=sender_addr, chat_name=name, chat_type="dm", user_id=sender_addr, user_name=name,
                                      message_id=msg_data["message_id"]),
             media_urls=[att["path"] for att in attachments], media_types=[att["media_type"] for att in attachments],
-            reply_to_message_id=msg_data["in_reply_to"] or None)
+            reply_to_message_id=msg_data["in_reply_to"] or None,
+            # Body and subject are the sender's bytes, not the principal's own words: the runner
+            # fences them as DATA. Who sent it rides ONLY on ``source`` (the authenticated,
+            # allowlisted From: address), never in the text, so a body cannot name its own sender.
+            untrusted_content=True)
         logger.info("[Email] New message from %s (%d chars, %d attachments)", hash_for_log(sender_addr), len(body), len(attachments))
         logger.debug("[Email] Message from %s, subject: %s", sender_addr, subject)
         await self.handle_message(event)

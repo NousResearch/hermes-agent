@@ -241,6 +241,33 @@ def _clean_discord_ids(cleaned: str) -> str:
     return ",".join(parts)
 
 
+def _prompt_required_email_allowlist(var: dict) -> str:
+    """Email allowlist prompt: REQUIRED, so an empty answer is asked again with the reason.
+
+    The adapter refuses to start without ``EMAIL_ALLOWED_USERS`` (no login, no polling). Unlike
+    every other platform there is no "leave it empty and choose open access" branch here: open
+    access admits senders beyond a list, it is not a list.
+    """
+    _gw()._print_info_lines(
+        "  Required: the Email adapter will not start without at least one sender address.",
+        "  Comma-separated, e.g. you@example.com,colleague@work.com",
+    )
+    for _attempt in range(5):
+        value = _gw().prompt(f"  {var['prompt']}", password=False)
+        cleaned = value.replace(" ", "")
+        if any(ch.isdigit() or ch.isalpha() for ch in cleaned) and "@" in cleaned:
+            _gw().save_env_value(var["name"], cleaned)
+            _gw().print_success("  Saved — only these senders can interact with the bot.")
+            return cleaned
+        _gw().print_warning(
+            "  Email needs at least one sender address to start. Leave it empty and the adapter "
+            "refuses to start (it will not log in or poll).")
+    _gw().print_warning(
+        f"  No sender address given — {var['name']} is not set, so Email will not start. "
+        "Re-run `hermes gateway setup` to add one.")
+    return None
+
+
 def _prompt_allowlist_var(var: dict, platform_key: str, auto_owner_user_id) -> str | None:
     """Allowlist prompt for one var; returns the saved value or None (open-access prompt shown)."""
     if "TELEGRAM" in var["name"] and auto_owner_user_id:
@@ -257,6 +284,12 @@ def _prompt_allowlist_var(var: dict, platform_key: str, auto_owner_user_id) -> s
             _gw().print_success("  Saved — only these users can interact with the bot.")
             return cleaned
 
+    if "EMAIL" in var["name"]:
+        # Email is the one platform whose allowlist is REQUIRED: the adapter refuses to start
+        # without it (no login, no polling), so an empty answer here would leave a mailbox that
+        # can never come up. Open access does not substitute — it widens who is admitted beyond
+        # the list, it does not replace the operator's decision to have one.
+        return _prompt_required_email_allowlist(var)
     _gw()._print_info_lines(
         "  The gateway DENIES all users by default for security.",
         "  Enter user IDs to create an allowlist, or leave empty",

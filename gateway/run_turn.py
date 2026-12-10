@@ -1665,6 +1665,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 return result
             from gateway.run_inbound_media import durable_user_text
             next_persist_message = durable_user_text(pending_event, next_message)
+            if (_untrusted_plain := self._inbound_untrusted_persist_text(pending_event)) is not None:
+                # A queued untrusted body keeps its plain text in the row, like a first turn does.
+                next_persist_message = _untrusted_plain
             next_message_id = self._reply_anchor_for_event(pending_event)
             next_inbound_id = str(pending_event.message_id) if getattr(pending_event, "message_id", None) else None
             next_channel_prompt, next_source = self._pinned_channel_inputs(

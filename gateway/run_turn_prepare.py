@@ -920,6 +920,9 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+        if (_untrusted_plain := self._inbound_untrusted_persist_text(event)) is not None:
+            # An untrusted body: the row keeps what the sender wrote, the fence stays model-only.
+            persist_user_message = _untrusted_plain
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

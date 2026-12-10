@@ -439,12 +439,12 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `EMAIL_IMAP_PORT` | IMAP port |
 | `EMAIL_SMTP_HOST` | SMTP hostname for the email adapter |
 | `EMAIL_SMTP_PORT` | SMTP port |
-| `EMAIL_ALLOWED_USERS` | Comma-separated email addresses allowed to message the bot |
+| `EMAIL_ALLOWED_USERS` | Comma-separated email addresses allowed to message the bot. **Required**: the email adapter refuses to start (no polling) when it is empty or unset |
 | `EMAIL_AUTHSERV_ID` | Exact authserv-id on the receiving server's topmost `Authentication-Results` header; required unless sender authentication is disabled (`EMAIL_TRUST_FROM_HEADER=true`) |
 | `EMAIL_HOME_ADDRESS` | Default recipient for proactive email delivery |
 | `EMAIL_HOME_ADDRESS_NAME` | Display name for the email home target |
 | `EMAIL_POLL_INTERVAL` | Email polling interval in seconds |
-| `EMAIL_ALLOW_ALL_USERS` | Allow all inbound email senders |
+| `EMAIL_ALLOW_ALL_USERS` | Allow all inbound email senders. Never substitutes for `EMAIL_ALLOWED_USERS` |
 | `DINGTALK_CLIENT_ID` | DingTalk plugin: bot AppKey from developer portal ([open.dingtalk.com](https://open.dingtalk.com)); requires the `dingtalk` Hermes Labs plugin, see [DingTalk](../user-guide/messaging/dingtalk.md) |
 | `DINGTALK_CLIENT_SECRET` | DingTalk plugin: bot AppSecret from developer portal |
 | `DINGTALK_ALLOWED_USERS` | DingTalk plugin: comma-separated DingTalk user IDs allowed to message the bot |

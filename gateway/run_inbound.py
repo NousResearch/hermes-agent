@@ -37,6 +37,7 @@ from gateway.run_inbound_unauthorized import (
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
 from gateway.turn_lease import TurnLeaseTimeoutError
+from gateway.untrusted_inbound import fence_untrusted_inbound
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
 from typing import Any, Dict, List, Optional, Tuple
@@ -1800,8 +1801,15 @@ class GatewayInboundMixin(
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
         self._consume_pending_native_image_paths(session_key)
         from gateway.session_context_refs import authored_reference_context
+        # An untrusted body (an email: the sender's bytes in the principal's turn) is fenced HERE,
+        # first, so the fence encloses exactly what the sender wrote and every gateway-authored
+        # note added below (attachment paths, the sender label, the quoted reply) sits OUTSIDE it.
+        # Its ``@`` references do not expand: the expansion would attach file contents inside the
+        # envelope, so a mailed ``@~/.ssh/id_rsa`` reads nothing even if it were obeyed.
+        if getattr(event, "untrusted_content", False):
+            message_text, attached = fence_untrusted_inbound(str(message_text)), ""
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
-        if (attached := await authored_reference_context(self, event, source, session_key)) is None:
+        elif (attached := await authored_reference_context(self, event, source, session_key)) is None:
             return None
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
@@ -1814,6 +1822,22 @@ class GatewayInboundMixin(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
         return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+
+    @staticmethod
+    def _inbound_untrusted_persist_text(event: MessageEvent) -> Optional[str]:
+        """The durable-row form of an untrusted-content turn, or ``None`` when it is not one.
+
+        The row must hold the plain text the sender wrote — never the fence. Stored fenced, every
+        later turn would replay the wrapper and its header as part of the person's message. The
+        fenced bytes the model saw are kept separately, in the ``api_content`` sidecar, so replay
+        re-sends them exactly; this is only the readable row.
+
+        The plain text is KEPT (it is ``event.text``), never reconstructed by parsing the fence:
+        a wrapper whose shape changed must not silently become the stored message.
+        """
+        if not getattr(event, "untrusted_content", False):
+            return None
+        return event.text or None
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

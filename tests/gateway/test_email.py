@@ -400,14 +400,17 @@ class TestDispatchDefersToGatewayAuthorization(unittest.TestCase):
         EmailAdapter._missing_pin_warned.clear()
 
         def connect(address, extra=None, is_reconnect=False, fail=False):
-            with patch.dict(os.environ, {"EMAIL_ADDRESS": address, "EMAIL_PASSWORD": "secret",
-                                         "EMAIL_IMAP_HOST": "imap.test.com", "EMAIL_SMTP_HOST": "smtp.test.com"}):
-                adapter = EmailAdapter(PlatformConfig(enabled=True, extra=extra or {}))
             imap = MagicMock()
             imap.uid.return_value = ("OK", [b""])
             imap_patch = patch("imaplib.IMAP4_SSL", side_effect=OSError("down")) if fail else patch("imaplib.IMAP4_SSL", return_value=imap)
-            with imap_patch, patch.object(adapter, "_connect_smtp"):
-                self.assertEqual(asyncio.run(adapter.connect(is_reconnect=is_reconnect)), not fail)
+            # The allowlist is read at connect() time, so the whole connect stays inside the
+            # environment patch: the adapter refuses to start without it (no network I/O, no polling).
+            with patch.dict(os.environ, {"EMAIL_ADDRESS": address, "EMAIL_PASSWORD": "secret",
+                                         "EMAIL_IMAP_HOST": "imap.test.com", "EMAIL_SMTP_HOST": "smtp.test.com",
+                                         "EMAIL_ALLOWED_USERS": "user@test.com"}):
+                adapter = EmailAdapter(PlatformConfig(enabled=True, extra=extra or {}))
+                with imap_patch, patch.object(adapter, "_connect_smtp"):
+                    self.assertEqual(asyncio.run(adapter.connect(is_reconnect=is_reconnect)), not fail)
 
         with self.assertLogs(adapter_log, level="WARNING") as logs:
             connect("one@test.com", fail=True)
@@ -606,8 +609,13 @@ class TestSendMethods(unittest.TestCase):
 
 
 
+@patch.dict(os.environ, {"EMAIL_ALLOWED_USERS": "user@test.com"})
 class TestConnectDisconnect(unittest.TestCase):
-    """Test IMAP/SMTP connection lifecycle."""
+    """Test IMAP/SMTP connection lifecycle.
+
+    The adapter refuses to start without an allowlist (no network I/O, no polling), and the
+    allowlist is read at connect() time — so it is in the environment for the whole test.
+    """
 
     def _make_adapter(self):
         from gateway.config import PlatformConfig
@@ -621,6 +629,7 @@ class TestConnectDisconnect(unittest.TestCase):
             adapter = EmailAdapter(PlatformConfig(enabled=True))
         return adapter
 
+    @patch.dict(os.environ, {"EMAIL_ALLOWED_USERS": "user@test.com"})
     def test_connect_success(self):
         """Successful IMAP + SMTP connection returns True."""
         import asyncio
@@ -973,8 +982,14 @@ class TestPollLoop(unittest.TestCase):
         self.assertFalse(adapter._last_fetch_failed)
 
 
+@patch.dict(os.environ, {"EMAIL_ALLOWED_USERS": "user@test.com"})
 class TestReconnectSeenUidsRestore(unittest.TestCase):
-    """connect(is_reconnect=True) must not re-mark the whole mailbox seen."""
+    """connect(is_reconnect=True) must not re-mark the whole mailbox seen.
+
+    The adapter refuses to start without an allowlist (it does no network I/O and never polls),
+    and the allowlist is read at connect() time — so it must be in the environment for the whole
+    test, not only while the adapter is constructed.
+    """
 
     def _make_adapter(self):
         from gateway.config import PlatformConfig
@@ -1162,6 +1177,7 @@ class TestImapConnectionCleanup(unittest.TestCase):
         mock_imap.logout.assert_called_once()
 
 
+@patch.dict(os.environ, {"EMAIL_ALLOWED_USERS": "user@163.com"})
 class TestImapIdExtensionForNetEase(unittest.TestCase):
     """Regression for #22271: 163/NetEase mailbox requires the RFC 2971
     IMAP ID command after LOGIN, otherwise it returns ``BYE Unsafe Login``
@@ -1176,6 +1192,8 @@ class TestImapIdExtensionForNetEase(unittest.TestCase):
             "EMAIL_PASSWORD": "secret",
             "EMAIL_IMAP_HOST": "imap.163.com",
             "EMAIL_SMTP_HOST": "smtp.163.com",
+            # Required: the adapter refuses to start without an allowlist (no network I/O, no polling).
+            "EMAIL_ALLOWED_USERS": "user@163.com",
         }):
             from plugins.platforms.email.adapter import EmailAdapter
             adapter = EmailAdapter(PlatformConfig(enabled=True))

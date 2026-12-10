@@ -390,8 +390,23 @@ def test_known_flag_missing_value_errors_with_usage_instead_of_sweeping(
     assert "Discovered" not in proc.stdout
 
 
-def test_file_retry_self_heals_and_prints_both_attempts(tmp_path: Path) -> None:
-    """A pass-on-retry is green, loud, and retains the failing traceback."""
+@pytest.mark.parametrize(
+    ("env", "flags", "retries"),
+    [
+        ({}, [], False),
+        ({"CI": "1"}, [], True),
+        ({"GITHUB_ACTIONS": "1"}, [], True),
+        ({"HERMES_TEST_FILE_RETRIES": "1"}, [], True),
+        ({"CI": "1", "HERMES_TEST_FILE_RETRIES": "0"}, [], False),
+        ({"HERMES_TEST_FILE_RETRIES": "0"}, ["--file-retries", "1"], True),
+    ],
+)
+def test_file_retry_policy(tmp_path: Path, monkeypatch, env, flags, retries) -> None:
+    """Apply the retry policy to a file that only fails on its first attempt."""
+    for name in ("CI", "GITHUB_ACTIONS", "HERMES_TEST_FILE_RETRIES", "HERMES_TEST_POOLED"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     repo_root = _probe_root(tmp_path)
     runner = repo_root / "scripts" / "run_tests_parallel.py"
     marker = tmp_path / "ran-once"
@@ -418,8 +433,7 @@ def test_file_retry_self_heals_and_prints_both_attempts(tmp_path: Path) -> None:
             str(runner),
             "--files",
             str(probe),
-            "--file-retries",
-            "1",
+            *flags,
             "-j",
             "1",
             "-q",
@@ -432,11 +446,62 @@ def test_file_retry_self_heals_and_prints_both_attempts(tmp_path: Path) -> None:
         check=False,
     )
 
-    assert proc.returncode == 0, proc.stdout
-    assert "FLAKY file" in proc.stdout
+    assert proc.returncode == (0 if retries else 1), proc.stdout
+    assert ("FLAKY file" in proc.stdout) == retries, proc.stdout
     assert "simulated first-attempt flake" in proc.stdout
-    assert "first-attempt output" in proc.stdout
-    assert "retry output" in proc.stdout
+    if retries:
+        assert "first-attempt output" in proc.stdout
+        assert "retry output" in proc.stdout
+
+
+@pytest.mark.parametrize("marker", [None, "HERMES_TEST_RUNNER", "CI", "GITHUB_ACTIONS"])
+def test_direct_pytest_warns_once_without_changing_test_outcome(monkeypatch, marker) -> None:
+    for name in ("HERMES_TEST_RUNNER", "CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    if marker:
+        monkeypatch.setenv(marker, "1")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    target = "tests/scripts/run_tests/test_precompile.py"
+    proc = subprocess.run(
+        [sys.executable, "-c", "import pytest, sys; sys.exit(pytest.main(sys.argv[1:]))", "-q", target],
+        cwd=repo_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert proc.returncode == 0, proc.stdout
+    assert " passed" in proc.stdout, proc.stdout
+    assert proc.stdout.count("just test <paths>") == (0 if marker else 1), proc.stdout
+    assert ("scripts/run_tests.sh <paths>" in proc.stdout) == (marker is None), proc.stdout
+
+
+def test_runner_worker_suppresses_direct_pytest_warning(tmp_path, monkeypatch) -> None:
+    for name in ("HERMES_TEST_RUNNER", "CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+
+    # A failure makes the runner print the worker's captured output. Load the
+    # real conftest explicitly because this disposable probe is outside tests/.
+    probe = tmp_path / "test_runner_warning_probe.py"
+    probe.write_text("def test_probe():\n    assert False, 'intentional probe failure'\n", encoding="utf-8")
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [sys.executable, "scripts/run_tests_parallel.py", "--file-retries", "0",
+         "--files", str(probe), "--", "-p", "tests.conftest"],
+        cwd=repo_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert proc.returncode == 1, proc.stdout
+    assert "AssertionError: intentional probe failure" in proc.stdout, proc.stdout
+    assert "just test <paths>" not in proc.stdout, proc.stdout
 
 
 

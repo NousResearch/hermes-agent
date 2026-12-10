@@ -7,6 +7,8 @@ goes in `apps/docs/content/en/developer-guide/`.
 
 **Never give up on the right solution.**
 
+**Run tests with `just test <paths>`.** If `just` is missing, use `scripts/run_tests.sh <paths>`. Never run bare `pytest` or `python -m unittest`.
+
 ## What Hermes Is
 
 Hermes is a personal AI agent that runs one agent core across a CLI, a TUI, an Electron desktop
@@ -141,7 +143,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 - **A new config key or slash command ships with its docs** (`tests/ci/test_docs_drift.py`).
 - **Commits and PRs:** rebase onto `main` before merging (a squash from a stale branch silently
   reverts newer fixes); 1–2 invariant tests per fix, proven red on the base.
-- **Tests:** always `scripts/run_tests.sh`, never bare `pytest`; behaviour contracts, never
+- **Tests:** use the runner above; behaviour contracts, never
   change-detectors or source-reading tests; host-specific behaviour is tested on that host with
   `@pytest.mark.platforms(...)`, never by faking `sys.platform`; tests never write to `~/.hermes/`.
 

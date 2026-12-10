@@ -147,14 +147,11 @@ _SKIP_PARTS = {"integration", "e2e", "docker"}
 # time while keeping a genuinely hung file bounded.
 _DEFAULT_FILE_TIMEOUT_SECONDS = 300.0
 
-# One-shot retry of failing test FILES. A file that exits non-zero is re-run
-# once in a fresh subprocess; if the re-run passes, the file counts as passed
-# but is loudly reported as FLAKY so it gets fixed rather than hidden.
-# Deterministic failures fail both attempts — a real regression can never be
-# laundered into green by this (it would have to flake in our favor twice in
-# a row on the same runner, which is exactly the definition of a flake).
-# Set to 0 to disable (env: HERMES_TEST_FILE_RETRIES).
-_DEFAULT_FILE_RETRIES = 1
+
+def _default_file_retries() -> int:
+    # CI gives flaky files one fresh attempt. Local runs report failures immediately.
+    return 1 if os.getenv("CI") or os.getenv("GITHUB_ACTIONS") else 0
+
 
 # Duration cache: maps relative file paths to last-observed subprocess
 # wall-clock seconds. Used by ``--slice`` to distribute files across
@@ -1430,14 +1427,11 @@ def main() -> int:
     parser.add_argument(
         "--file-retries",
         type=int,
-        default=int(
-            os.environ.get("HERMES_TEST_FILE_RETRIES", _DEFAULT_FILE_RETRIES)
-        ),
+        default=int(os.environ.get("HERMES_TEST_FILE_RETRIES", _default_file_retries())),
         help=(
-            "Re-run a failing test FILE this many times in a fresh subprocess "
-            "before declaring it failed. A pass-on-retry counts as passed but "
-            "is reported as FLAKY in the summary. 0 disables. "
-            f"Default: {_DEFAULT_FILE_RETRIES}, env: HERMES_TEST_FILE_RETRIES."
+            "Retry failing files in fresh subprocesses; passing retries are FLAKY. "
+            "Default: 0 locally, 1 in CI. "
+            "Env: HERMES_TEST_FILE_RETRIES."
         ),
     )
     parser.add_argument(
@@ -1725,6 +1719,7 @@ def main() -> int:
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     _sweep_killed_run_roots(_runner_scratch_root())
+    os.environ["HERMES_TEST_RUNNER"] = "1"
     _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
 
     elapsed = time.monotonic() - started

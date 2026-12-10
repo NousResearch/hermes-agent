@@ -65,9 +65,12 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     const labelledBy = el.getAttribute('aria-labelledby')
     const labelled = labelledBy ? doc.getElementById(labelledBy) : null
     const source = labelled || (secret ? null : el)
-    const text = (source ? secrets.textOf(source) : '').trim().replace(/\s+/g, ' ')
+    const read = source ? secrets.textOf(source) : { text: '', whole: true }
+    const text = read.text.trim().replace(/\s+/g, ' ')
 
-    if (usable(text)) {
+    // A cut-short text can hold the start of a mirrored value that `echoes`,
+    // which looks for the whole value, would not recognise.
+    if ((read.whole || !secret) && usable(text)) {
       return clamp(text, 80)
     }
 

@@ -181,6 +181,31 @@ describe('labelOf', () => {
     expect(wideName.startsWith('Save changes more more')).toBe(true)
     expect(wideName.length).toBe(80)
   })
+
+  it('reads a name split by whitespace-only nodes the same as one written out', () => {
+    const gap = '<span> \n </span>'.repeat(400)
+
+    expect(naming().labelOf(el(`<button title="Fallback">${gap}Save changes</button>`))).toBe('Save changes')
+    expect(naming().labelOf(el(`<button title="Fallback">Save${gap}changes</button>`))).toBe('Save changes')
+  })
+
+  // A mirror of what the box holds, spread over many nodes, must not lend the
+  // box a name made of the part read before the walk stopped.
+  it('takes no part of a long mirrored label as a password box name', () => {
+    for (const filler of ['<span> \n </span>'.repeat(395), '']) {
+      const tail = filler ? '' : '<span></span>'.repeat(2000)
+
+      document.body.innerHTML =
+        '<input id="pw" type="password" name="pw" aria-labelledby="mirror" />' +
+        `<div id="mirror">${filler}<span>Made-Up-</span>${tail}<span>Secret-123</span></div>`
+
+      const box = document.getElementById('pw') as HTMLInputElement
+
+      box.value = 'Made-Up-Secret-123'
+
+      expect(naming().labelOf(box)).toBe('pw')
+    }
+  })
 })
 
 describe('selectorFor', () => {

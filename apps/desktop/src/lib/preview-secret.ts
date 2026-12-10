@@ -25,8 +25,9 @@ export interface SecretKit {
   /** Does a name, id, or autocomplete token read like a credential? */
   looksSecret(value: string): boolean
   /** `node`'s text, with the text of every secret control inside it left out,
-   *  and none at all when `node` sits inside one. Bounded: enough for a name. */
-  textOf(node: Node): string
+   *  and none at all when `node` sits inside one. Bounded: `whole` is false
+   *  when the walk stopped before the end of a very large subtree. */
+  textOf(node: Node): { text: string; whole: boolean }
 }
 
 export function secretKit(): SecretKit {
@@ -98,24 +99,25 @@ export function secretKit(): SecretKit {
     return false
   }
 
-  // Names are clamped to 80 characters, so the walk stops early: after enough
-  // text, or after enough nodes however little text they held.
-  const textOf = (node: Node): string => {
+  // The walk stops after a fixed number of nodes, so a huge subtree costs
+  // about what reading its `textContent` did. A cut-short text is flagged: it
+  // can hold part of a mirrored value that the whole text would give away.
+  const textOf = (node: Node): { text: string; whole: boolean } => {
     for (let up = node.parentElement; up; up = up.parentElement) {
       if (isSecretControl(up)) {
-        return ''
+        return { text: '', whole: true }
       }
     }
 
-    let out = ''
+    let text = ''
     let budget = 2000
     let at: Node | null = node
 
-    while (at && budget-- > 0 && out.length < 400) {
+    while (at && budget-- > 0) {
       const secret: boolean = at.nodeType === 1 && isSecretControl(at as Element)
 
       if (at.nodeType === 3) {
-        out += (at.nodeValue || '').replace(/\s+/g, ' ')
+        text += at.nodeValue || ''
       }
 
       let next: Node | null = secret ? null : at.firstChild
@@ -131,7 +133,7 @@ export function secretKit(): SecretKit {
       at = next
     }
 
-    return out
+    return { text, whole: !at }
   }
 
   const flat = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()

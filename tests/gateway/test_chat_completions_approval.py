@@ -143,15 +143,15 @@ async def test_exact_streamed_retry_replays_the_already_pending_approval(api, ow
     body = {"model": "hermes-agent", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
     app = _create_app(api)
     app.router.add_post("/v1/runs/{run_id}/approval", api._handle_run_approval)
-    async with TestClient(TestServer(app)) as cli:
+    async with TestClient(_ProductionServer(app)) as cli:
         first = await cli.post("/v1/chat/completions", json=body, headers=headers)
         assert first.status == 200, await first.text()
         original = await asyncio.wait_for(_sse_event(first, "approval.request"), 10)
         assert original, "first stream never saw the approval"
-        first.close()  # disconnect while the prompt is still pending
         retry = await cli.post("/v1/chat/completions", json=body, headers=headers)
         assert retry.status == 200, await retry.text()
         replayed = await asyncio.wait_for(_sse_event(retry, "approval.request"), 5)
+        first.close()  # first stream leaves once the retry is observing the same admission
         assert replayed["request_id"] == original["request_id"]
         assert replayed["execution_generation"] == original["execution_generation"]
         assert replayed["run_id"].startswith("chatcmpl") and replayed["run_id"] != original["run_id"]
@@ -198,10 +198,10 @@ class _StoppableTurn:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("during_admission", [False, True])
-async def test_canonical_chat_stream_disconnect_stops_its_turn(api, owner, monkeypatch, during_admission):
+@pytest.mark.parametrize(("during_admission", "overlap"), [(False, False), (True, False), (False, True)])
+async def test_canonical_chat_stream_disconnect_stops_its_turn(api, owner, monkeypatch, during_admission, overlap):
     """#145750: a disconnected streaming chat client stops its canonical turn: a running claim is
-    interrupted, and a row still being admitted is cancelled rather than run as an orphan."""
+    interrupted, a row still being admitted is cancelled, and an attached retry keeps the turn alive."""
     from gateway import session_finite
     from gateway.platforms import api_server
     from tests.waiting import async_wait_until
@@ -222,13 +222,36 @@ async def test_canonical_chat_stream_disconnect_stops_its_turn(api, owner, monke
     async with TestClient(_ProductionServer(_create_app(api))) as cli:
         if during_admission:
             await lock.acquire()  # the admission commits only after the client has gone
-        resp = await cli.post("/v1/chat/completions", json={
-            "model": "hermes-agent", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+        body = {"model": "hermes-agent", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+        headers = {}
+        if overlap:
+            api._api_key = "test-stream-retry-key"
+            headers = {"Authorization": "Bearer " + api._api_key, "X-Hermes-Session-Id": "shared-stream",
+                       "Idempotency-Key": "retry-once"}
+        resp = await cli.post("/v1/chat/completions", json=body, headers=headers)
         assert resp.status == 200, await resp.text()
+        if overlap:
+            retry = await cli.post("/v1/chat/completions", json=body, headers=headers)
+            await async_wait_until(
+                lambda: any(len(group) == 2 for group in getattr(owner, "api_observers", {}).values()),
+                timeout=5, what="retry observing the same admission",
+            )
         if not during_admission:
             await asyncio.wait_for(turn.started.wait(), 5)
         resp.close()
         await asyncio.wait_for(abandoned.wait(), 5)  # a keepalive write noticed the closed client
+        if overlap:
+            try:
+                await async_wait_until(
+                    lambda: len(api._run_admission_aliases) <= 1,
+                    timeout=5, what="first stream detached",
+                )
+                assert not turn.interrupted, "disconnect stopped the retry's active turn"
+            finally:
+                turn.release.set()
+            assert "[DONE]" in await asyncio.wait_for(retry.text(), 5)
+            assert turn.steps == ["first step", "second step"]
+            return
         if during_admission:
             lock.release()
         try:

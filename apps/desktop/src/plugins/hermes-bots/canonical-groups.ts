@@ -215,7 +215,77 @@ function peerLabel(member: GroupMember) {
   return connection && label.toLowerCase() !== connection.toLowerCase() ? `${label} · ${connection}` : label
 }
 
-const baseHandle = (member: GroupMember) => member.handle ?? member.route?.targetProfile ?? member.targetProfile ?? member.name
+const MAX_ROOM_HANDLE_CHARS = 128
+const RESERVED_HANDLES: Record<string, true> = { all: true, everyone: true }
+
+const memberProfile = (member: GroupMember) => member.route?.targetProfile ?? member.targetProfile ?? member.name
+
+const boundedHandle = (handle: string, fallback: string) =>
+  handle.trim() && handle.length <= MAX_ROOM_HANDLE_CHARS ? handle : fallback
+
+const baseHandle = (member: GroupMember) => {
+  const profile = memberProfile(member)
+  const fallback = profile.toLowerCase() === 'default' && !member.hermesHandleTaken ? 'hermes' : profile
+
+  return boundedHandle(member.handle ?? fallback, fallback)
+}
+
+function resolveLocalHandles(
+  members: GroupMember[],
+  isLocal: (member: GroupMember) => boolean,
+  peerHandles: Map<GroupMember, string>
+): Map<GroupMember, string> {
+  const localMembers = members.filter(isLocal)
+  const assigned = new Map<GroupMember, string>(localMembers.map(member => [member, baseHandle(member)]))
+
+  for (let pass = 0; pass <= localMembers.length; pass += 1) {
+    const counts = new Map<string, number>()
+
+    for (const handle of peerHandles.values()) {
+      const key = handle.toLowerCase()
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+
+    for (const handle of assigned.values()) {
+      const key = handle.toLowerCase()
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+
+    let changed = false
+
+    for (const member of localMembers) {
+      const current = assigned.get(member) ?? ''
+      const key = current.toLowerCase()
+      const profile = memberProfile(member)
+      const collides = (counts.get(key) ?? 0) > 1 || Boolean(RESERVED_HANDLES[key])
+
+      if (!collides || key === profile.toLowerCase()) {
+        continue
+      }
+
+      const hermesTaken =
+        Boolean(member.hermesHandleTaken) ||
+        members.some(
+          other =>
+            other !== member &&
+            ((isLocal(other) ? (assigned.get(other) ?? '') : (peerHandles.get(other) ?? '')).toLowerCase() === 'hermes' ||
+              (isLocal(other) && memberProfile(other).toLowerCase() === 'hermes'))
+        )
+      const next = profile.toLowerCase() === 'default' && !hermesTaken ? 'hermes' : profile
+
+      if (next.toLowerCase() !== key) {
+        assigned.set(member, next)
+        changed = true
+      }
+    }
+
+    if (!changed) {
+      break
+    }
+  }
+
+  return assigned
+}
 
 /** One member as `groups.create` takes it: a Bot here as its own profile, a pinned peer as the
  *  profile its gateway lends under its handle, or handle-connection when another member has that
@@ -225,31 +295,13 @@ function rosterEntry(
   members: GroupMember[],
   pin: CanonicalPeerPin | null,
   mixed: boolean,
-  route?: CanonicalGroupRoute
+  resolvedHandle?: string
 ): CanonicalRoomMember {
   const base = baseHandle(member)
-  const rivals = members.filter(other => other !== member && baseHandle(other).toLowerCase() === base.toLowerCase())
 
   if (!pin) {
-    const profile = member.route?.targetProfile ?? member.targetProfile ?? member.name
-    const isLocal = (other: GroupMember) => (route ? onCanonicalConnection(route, other) : true)
-    const localRivals = rivals.filter(isLocal)
-    let handle = base
-
-    if (localRivals.length && base.toLowerCase() !== profile.toLowerCase()) {
-      const otherTaken = new Set(
-        members
-          .filter(other => other !== member)
-          .flatMap(other => {
-            const otherProfile = other.route?.targetProfile ?? other.targetProfile ?? other.name
-
-            return [baseHandle(other).toLowerCase(), ...(isLocal(other) ? [otherProfile.toLowerCase()] : [])]
-          })
-      )
-      const hermesTaken = Boolean(member.hermesHandleTaken) || otherTaken.has('hermes')
-      handle = profile.toLowerCase() === 'default' && !hermesTaken ? 'hermes' : profile
-    }
-
+    const profile = memberProfile(member)
+    const handle = resolvedHandle ?? base
     // Saved on the gateway and read from any computer: "This device" would be wrong elsewhere.
     const display = member.display_name || (mixed && profile === 'default' && handle !== 'hermes' ? botLabel(member) : undefined)
 
@@ -257,7 +309,8 @@ function rosterEntry(
       ...(display ? { display_name: display } : {}) }
   }
 
-  const handle = rivals.length ? `${base}-${connectionSuffix(member, rivals)}` : base
+  const rivals = members.filter(other => other !== member && baseHandle(other).toLowerCase() === base.toLowerCase())
+  const handle = resolvedHandle ?? (rivals.length ? `${base}-${connectionSuffix(member, rivals)}` : base)
 
   return { member_id: handle, profile: pin.profile, handle, display_name: peerLabel(member), target: {
     kind: 'peer', peer_id: pin.installationId, installation_id: pin.installationId, profile: pin.profile, capability_digest: pin.catalogDigest } }
@@ -280,16 +333,34 @@ export function canonicalGroupRoster(
   const seen = new Set(['handle:all', 'handle:everyone'])
   const roster: CanonicalRoomMember[] = []
   const peers: CanonicalPeerSeat[] = []
-  const mixed = members.some(member => !onCanonicalConnection(route, member))
+  const isLocal = (member: GroupMember) => onCanonicalConnection(route, member)
+  const mixed = members.some(member => !isLocal(member))
+  const pins = new Map<GroupMember, CanonicalPeerPin | null>()
+  const peerHandles = new Map<GroupMember, string>()
 
   for (const member of members) {
-    const pin = onCanonicalConnection(route, member) ? null : peer?.(member)
+    const pin = isLocal(member) ? null : peer?.(member)
 
     if (pin === undefined) {
       return { problem: 'otherConnection' }
     }
 
-    const entry = rosterEntry(member, members, pin, mixed, route)
+    pins.set(member, pin)
+
+    if (pin) {
+      const base = baseHandle(member)
+      const rivals = members.filter(other => other !== member && baseHandle(other).toLowerCase() === base.toLowerCase())
+      const suffixed = rivals.length ? `${base}-${connectionSuffix(member, rivals)}` : base
+      peerHandles.set(member, boundedHandle(suffixed, pin.profile))
+    }
+  }
+
+  const localHandles = resolveLocalHandles(members, isLocal, peerHandles)
+
+  for (const member of members) {
+    const pin = pins.get(member) ?? null
+    const handle = pin ? peerHandles.get(member) : localHandles.get(member)
+    const entry = rosterEntry(member, members, pin, mixed, handle)
     const keys = [`handle:${entry.handle}`, `id:${entry.member_id}`, ...(pin ? [] : [`profile:${entry.profile}`])].map(key => key.toLowerCase())
 
     if (!entry.profile.trim() || !entry.handle.trim() || keys.some(key => seen.has(key))) {

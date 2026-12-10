@@ -339,39 +339,40 @@ def test_reading_saved_connections_detaches_rows_and_restores_local_label_after_
     assert server.seen == []
 
 
-def test_identical_repeat_listings_do_not_rewrite_self_label_file(gateway, portal, monkeypatch):
-    """Repeat listings with the same Cloud self name must not rewrite cloud_install_accounts.json."""
-    from hermes_cli.cloud_agents import accounts
+def test_identical_repeat_listings_do_not_rewrite_registry(gateway, portal, monkeypatch):
+    """Repeat listings with the same Cloud self name must not rewrite gateway-connections.json."""
+    import json
 
-    (http, _home), (server, _url) = gateway, portal
+    (http, home), (server, _url) = gateway, portal
     monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
         _machine("m1", "https://one.example.test", name="Spark")]})
-    writes: list[str] = []
-    real_remember = accounts.remember_self_label
-    monkeypatch.setattr(accounts, "remember_self_label", lambda acct, lbl: (writes.append(lbl), real_remember(acct, lbl))[1])
 
     _refresh(http)
+    before_rev = json.loads((home / "gateway-connections.json").read_text(encoding="utf-8"))["revision"]
     _refresh(http)
     _refresh(http)
-    assert writes == ["Spark"]
+    after_rev = json.loads((home / "gateway-connections.json").read_text(encoding="utf-8"))["revision"]
+    assert after_rev == before_rev
 
 
-def test_detach_account_resets_local_label_written_by_reconcile_under_lock(gateway, portal, monkeypatch):
-    """A sign-out detach immediately following reconcile observes selfLabels and restores This device."""
+def test_detach_account_resets_local_label_atomically_on_local_row(gateway, portal):
+    """Self-label provenance lives atomically on the local row and resets cleanly on detach."""
     from hermes_cli import gateway_connections as store
-    from hermes_cli.cloud_agents import accounts, sync
+    from hermes_cli.cloud_agents import sync
 
     (_http, _home), (_server, _url) = gateway, portal
     listing = sync.Listing("acct-1", "Team", (_machine("m1", "https://one.example.test", name="Spark"),))
     sync.reconcile(listing, lambda m: m["id"] == "m1", lambda: True, complete=True)
-    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "Spark"
-    assert accounts.self_label("acct-1") == "Spark"
+    local = next(c for c in store.read_registry()["connections"] if c["id"] == "local")
+    assert local["label"] == "Spark"
+    assert local["cloudSelfAccountId"] == "acct-1"
+    assert local["cloudSelfLabel"] == "Spark"
 
     sync.detach_account("acct-1")
-    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "This device"
-    assert accounts.self_label("acct-1") is None
-
+    local = next(c for c in store.read_registry()["connections"] if c["id"] == "local")
+    assert local["label"] == "This device"
+    assert "cloudSelfAccountId" not in local and "cloudSelfLabel" not in local
 
 def test_sign_out_during_inflight_relist_prevents_resurrection_via_list_if_stale(gateway, portal, monkeypatch):
     """Signing out while a relist is in flight clears _install_logins so the late answer lands nothing."""

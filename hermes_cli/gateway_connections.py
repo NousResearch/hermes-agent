@@ -98,7 +98,7 @@ _REGISTRY_KEYS = (
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
 #: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
-SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
+SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered", "cloudSelfAccountId", "cloudSelfLabel")
 
 
 def _root(root: Optional[Path]) -> Path:
@@ -450,7 +450,7 @@ def drop_tokens(connection_ids: list[str], root: Optional[Path] = None) -> None:
         _replace(path, doc, corrupt, still_ours)
 
 
-_MACHINE_GENERIC_LABELS = frozenset({"this device", "hermes host", "hermes machine", "local", "localhost"})
+_MACHINE_GENERIC_LABELS = frozenset({"this device", "this computer", "hermes host", "hermes machine", "local", "localhost"})
 
 
 def local_machine_display_name(root: Optional[Path] = None) -> str:

@@ -64,7 +64,7 @@ describe('displayName inherits a real machine name for the default bot', () => {
         null
       )
     ).toBe('Prod')
-    indexAliasRoutes([{ connectionId: 'c-spark', profile: 'moxie', targetProfile: 'default' }])
+    indexAliasRoutes([{ connectionId: 'c-spark', mode: 'remote', profile: 'moxie', targetProfile: 'default' }])
     try {
       expect(
         displayName(

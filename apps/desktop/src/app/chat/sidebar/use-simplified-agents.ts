@@ -108,7 +108,14 @@ export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: s
       return null
     }
 
-    return machines > 1 ? qualifiedAgentLabel(agent.label, agent.gateway) : agent.label
+    if (machines > 1) {
+      return qualifiedAgentLabel(agent.label, agent.gateway)
+    }
+
+    // On one machine, keep the plain profile label except when default is named after its machine.
+    return agent.profile === 'default' && agent.label.trim().toLowerCase() === agent.gateway.trim().toLowerCase()
+      ? agent.label
+      : null
   }
 }
 

@@ -21,12 +21,10 @@ The gateway is the only writer of auto-saved cloud rows (Electron reads the same
 from __future__ import annotations
 
 from dataclasses import dataclass
-import threading
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
 from hermes_cli import gateway_connections as store
-from hermes_cli.cloud_agents import accounts
 from hermes_cli.gateway_connections_normalize import (
     ConnectionStoreError,
     connection_id_for_label,
@@ -37,9 +35,6 @@ from hermes_cli.gateway_connections_normalize import (
 )
 
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
-#: Serializes ``reconcile`` and ``detach_account`` across the two store files (gateway-connections
-#: and cloud_install_accounts) without nesting ``ui_preferences._store_lock`` (which is non-reentrant).
-_SYNC_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -93,20 +88,28 @@ def _self_name(listing: Listing, is_self: Callable[[dict], bool]) -> Optional[st
     return name if name and label_key(name) != label_key(_LOCAL_LABEL) else None
 
 
-def _label_self(registry: dict, name: Optional[str], applied: Optional[str]) -> tuple[dict, Optional[str]]:
+def _label_self(registry: dict, name: Optional[str], account_id: str) -> dict:
     """Name the ``local`` row after this gateway's Cloud machine while the label is ours to set."""
     local = next((c for c in registry["connections"] if c["id"] == "local"), None)
     if local is None or name is None:
-        return registry, None
+        return registry
     current = local["label"]
+    applied = local.get("cloudSelfLabel") if local.get("cloudSelfAccountId") == account_id else None
     if label_key(current) != label_key(_LOCAL_LABEL) and current != applied:
-        return registry, None  # the user named this machine: keep it
+        return registry  # the user named this machine: keep it
     taken = {label_key(c["label"]) for c in registry["connections"] if c["id"] != "local"}
     label = unique_label(name, taken)
-    if label == current:
-        return registry, (None if applied == label else label)
-    return {**registry, "connections": [{**c, "label": label} if c["id"] == "local" else c
-                                        for c in registry["connections"]]}, label
+    if label == current and applied == label:
+        return registry
+    return {
+        **registry,
+        "connections": [
+            {**c, "label": label, "cloudSelfAccountId": account_id, "cloudSelfLabel": label}
+            if c["id"] == "local"
+            else c
+            for c in registry["connections"]
+        ],
+    }
 
 
 def _place(connections: list[dict], listing: Listing, machine: dict, released: dict[str, str],
@@ -195,75 +198,63 @@ def reconcile(
     self_ids = {m["id"] for m in listing.machines if is_self(m)}
     self_name = _self_name(listing, is_self)
 
-    with _SYNC_LOCK:
-        applied = accounts.self_label(listing.account_id)
-        self_label: Optional[str] = None
+    def change(registry: dict):
+        if not held():
+            return registry, None
+        if unblock is not None:
+            unblock_accounts, unblock_mid = unblock
+            if any(m.get("id") == unblock_mid and connectable(m) and m["id"] not in self_ids for m in listing.machines):
+                registry = _without_disconnected(registry, unblock_accounts, unblock_mid)
+        # Departed machines go before self-labeling and placement, so neither `_label_self` nor a
+        # replacement at the same address collides with a departed row. Their ids stay taken in this
+        # write: a client or sign-in still naming one must not land on the replacement.
+        listed = {m["id"] for m in listing.machines}
+        retired = [
+            c["id"]
+            for c in registry["connections"]
+            if c.get("autoDiscovered")
+            and c.get("cloudAccountId") == listing.account_id
+            and (c.get("cloudMachineId") in self_ids or (complete and c.get("cloudMachineId") not in listed))
+        ]
+        registry = _without(registry, lambda c: c["id"] in retired)
+        registry = _label_self(registry, self_name, listing.account_id)
+        suppressed = disconnected_links(registry)
+        connections = [dict(c) for c in registry["connections"]]
+        released: dict[str, str] = {}
+        for machine in listing.machines:
+            if (
+                connectable(machine)
+                and machine["id"] not in self_ids
+                and (listing.account_id, machine["id"]) not in suppressed
+            ):
+                _place(connections, listing, machine, released, retired)
+        # The launch choices follow the machine to the row that took it over, not back to local.
+        launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
+        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
 
-        def change(registry: dict):
-            nonlocal self_label
-            if not held():
-                return registry, None
-            if unblock is not None:
-                unblock_accounts, unblock_mid = unblock
-                if any(m.get("id") == unblock_mid and connectable(m) and m["id"] not in self_ids for m in listing.machines):
-                    registry = _without_disconnected(registry, unblock_accounts, unblock_mid)
-            # Departed machines go before self-labeling and placement, so neither `_label_self` nor a
-            # replacement at the same address collides with a departed row. Their ids stay taken in this
-            # write: a client or sign-in still naming one must not land on the replacement.
-            listed = {m["id"] for m in listing.machines}
-            retired = [
-                c["id"]
-                for c in registry["connections"]
-                if c.get("autoDiscovered")
-                and c.get("cloudAccountId") == listing.account_id
-                and (c.get("cloudMachineId") in self_ids or (complete and c.get("cloudMachineId") not in listed))
-            ]
-            registry = _without(registry, lambda c: c["id"] in retired)
-            registry, self_label = _label_self(registry, self_name, applied)
-            suppressed = disconnected_links(registry)
-            connections = [dict(c) for c in registry["connections"]]
-            released: dict[str, str] = {}
-            for machine in listing.machines:
-                if (
-                    connectable(machine)
-                    and machine["id"] not in self_ids
-                    and (listing.account_id, machine["id"]) not in suppressed
-                ):
-                    _place(connections, listing, machine, released, retired)
-            # The launch choices follow the machine to the row that took it over, not back to local.
-            launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
-            return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
+    return store.mutate_registry(change)
 
-        result = store.mutate_registry(change)
-        if self_label is not None:
-            accounts.remember_self_label(listing.account_id, self_label)
-        return result
 
 def detach_account(account_id: str) -> dict:
     """Signing an account out: its auto rows go; hand-saved rows it adopted lose the ids only;
     per-machine disconnect suppressions clear so a later sign-in starts fresh."""
-    with _SYNC_LOCK:
-        applied = accounts.self_label(account_id)
+    def change(registry: dict):
+        registry = _without(registry, lambda c: c.get("cloudAccountId") == account_id and bool(c.get("autoDiscovered")))
+        strip = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
+        self_strip = ("cloudSelfAccountId", "cloudSelfLabel")
+        connections = []
+        for c in registry["connections"]:
+            row = {k: v for k, v in c.items() if k not in strip} if c.get("cloudAccountId") == account_id else c
+            if row["id"] == "local" and row.get("cloudSelfAccountId") == account_id:
+                applied = row.get("cloudSelfLabel")
+                row = {k: v for k, v in row.items() if k not in self_strip}
+                if applied and row["label"] == applied:
+                    row = {**row, "label": _LOCAL_LABEL}
+            connections.append(row)
+        kept = [item for item in (registry.get("disconnectedCloudMachines") or ()) if item.get("accountId") != account_id]
+        return _with_disconnected({**registry, "connections": connections}, kept), None
 
-        def change(registry: dict):
-            registry = _without(registry, lambda c: c.get("cloudAccountId") == account_id and bool(c.get("autoDiscovered")))
-            strip = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
-            connections = [
-                {k: v for k, v in c.items() if k not in strip} if c.get("cloudAccountId") == account_id else c
-                for c in registry["connections"]
-            ]
-            if applied is not None:
-                connections = [
-                    {**c, "label": _LOCAL_LABEL} if c["id"] == "local" and c["label"] == applied else c
-                    for c in connections
-                ]
-            kept = [item for item in (registry.get("disconnectedCloudMachines") or ()) if item.get("accountId") != account_id]
-            return _with_disconnected({**registry, "connections": connections}, kept), None
-
-        result = store.mutate_registry(change)
-        if applied is not None:
-            accounts.forget_self_label(account_id)
-        return result
+    return store.mutate_registry(change)
 
 def rows_for(registry: dict, account_id: str) -> list[dict]:
     return [c for c in registry["connections"] if (machine_link(c) or ("",))[0] == account_id]

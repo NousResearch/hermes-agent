@@ -91,42 +91,6 @@ def _installs(doc: Optional[dict[str, Any]] = None) -> dict[str, str]:
     return {k: v for k, v in (installs if isinstance(installs, dict) else {}).items() if isinstance(v, str)}
 
 
-def _self_labels(doc: Optional[dict[str, Any]] = None) -> dict[str, str]:
-    labels = (doc if doc is not None else _doc()).get("selfLabels")
-    return {k: v for k, v in (labels if isinstance(labels, dict) else {}).items()
-            if isinstance(k, str) and isinstance(v, str) and v}
-
-
-def self_label(account_id: str) -> Optional[str]:
-    """The Cloud machine name auto-applied to *account_id*'s ``local`` row, if still recorded."""
-    return _self_labels().get(account_id)
-
-
-def remember_self_label(account_id: str, label: str) -> None:
-    """Record *label* as the auto-applied self label for *account_id* (survives restarts)."""
-    path = store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with ui_preferences._store_lock(path):
-        doc = _doc()
-        atomic_json_write(path, {**doc, "version": 1,
-                                 "selfLabels": {**_self_labels(doc), account_id: label}}, mode=0o600)
-
-
-def forget_self_label(account_id: str) -> Optional[str]:
-    """Drop and return *account_id*'s auto-applied label (a sign-out restored the default)."""
-    path = store_path()
-    if not path.exists():
-        return None
-    with ui_preferences._store_lock(path):
-        doc = _doc()
-        labels = _self_labels(doc)
-        applied = labels.pop(account_id, None)
-        if applied is None:
-            return None
-        atomic_json_write(path, {**doc, "version": 1, "selfLabels": labels}, mode=0o600)
-    return applied
-
-
 def is_held(account: Account) -> bool:
     """Whether *account* is still this profile's install login (the one it was listed with). Read
     under the registry lock by a listing about to save its rows."""

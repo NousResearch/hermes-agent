@@ -28,6 +28,7 @@ export function isMachineDisplayName(label: null | string | undefined): boolean 
 
   if (
     lowered === LOCAL_MACHINE_LABEL.toLowerCase() ||
+    lowered === 'this computer' ||
     lowered === 'hermes host' ||
     lowered === 'hermes machine' ||
     lowered === 'local' ||

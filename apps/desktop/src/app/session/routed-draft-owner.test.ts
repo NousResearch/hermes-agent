@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $committedDraftOwner, _resetDraftUrlSyncForTests } from '@/store/draft-url-sync'
+import {
+  $committedDraftOwner,
+  _resetDraftUrlSyncForTests,
+  beginPendingDraftPick,
+  clearPendingDraftPick,
+  noteCommittedDraftOwner
+} from '@/store/draft-url-sync'
 import type * as ProfileStore from '@/store/profile'
 import {
   $activeSessionId,
@@ -23,9 +29,9 @@ vi.mock('@/store/notifications', () => ({
   notifyError: (...args: unknown[]) => notifyError(...args)
 }))
 
-import { pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
+import { currentNewChatIntent, pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
 
-import { adoptRoutedNewChatOwner } from './routed-draft-owner'
+import { adoptRoutedNewChatOwner, isRoutedDraftSupersededByPick } from './routed-draft-owner'
 
 beforeEach(() => {
   _resetDraftUrlSyncForTests()
@@ -117,5 +123,31 @@ describe('adoptRoutedNewChatOwner', () => {
     expect(notifyError).not.toHaveBeenCalled()
     expect($selectedStoredSessionId.get()).toBeNull()
     expect($activeSessionId.get()).toBeNull()
+  })
+
+  it('marks preserved remote draft owners superseded while a newer pick is pending or committed on the current intent', () => {
+    const ownerA = { connectionId: 'hosted-a', profile: 'alpha' }
+    const ownerB = { connectionId: 'hosted-b', profile: 'beta' }
+
+    expect(isRoutedDraftSupersededByPick(ownerA)).toBe(false)
+
+    pinNewChatRoute(ownerB)
+    const intentB = currentNewChatIntent()
+    beginPendingDraftPick(intentB)
+    expect(isRoutedDraftSupersededByPick(ownerA)).toBe(true)
+
+    // After B commits and clears pending, stale A in the same commit is still superseded while B itself is not.
+    noteCommittedDraftOwner(ownerB, intentB)
+    clearPendingDraftPick(intentB)
+    expect(isRoutedDraftSupersededByPick(ownerA)).toBe(true)
+    expect(isRoutedDraftSupersededByPick(ownerB)).toBe(false)
+
+    // A later failed pick that clears pending without committing leaves A eligible again.
+    pinNewChatRoute({ connectionId: 'offline', profile: 'gamma' })
+    const intentC = currentNewChatIntent()
+    beginPendingDraftPick(intentC)
+    expect(isRoutedDraftSupersededByPick(ownerA)).toBe(true)
+    clearPendingDraftPick(intentC)
+    expect(isRoutedDraftSupersededByPick(ownerA)).toBe(false)
   })
 })

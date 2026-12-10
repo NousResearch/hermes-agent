@@ -21,7 +21,13 @@ import {
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
-import { $freshSessionServed, noteCommittedDraftOwner } from '@/store/draft-url-sync'
+import {
+  $freshSessionServed,
+  beginPendingDraftPick,
+  clearPendingDraftPick,
+  noteCommittedDraftOwner,
+  requestPreservedDraftReconcile
+} from '@/store/draft-url-sync'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -37,6 +43,7 @@ import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitc
 import { exitProjectScope } from '@/store/project-scope'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
 import {
+  $activeSessionId,
   $connection,
   $selectedStoredSessionId,
   clearComposerSelectionOwner,
@@ -378,15 +385,15 @@ let legacyNewChatProfile: null | string = null
 // Bumped by every new-chat owner intent (each one captures its source). Async
 // work that re-homes the draft late compares it to tell a newer intent from
 // its own, even when the newer intent repeats the same route values.
-let newChatIntentRevision = 0
+const $newChatIntentRevision = atom(0)
 
 export function currentNewChatIntent(): number {
-  return newChatIntentRevision
+  return $newChatIntentRevision.get()
 }
 
 /** Revoke delayed draft work without changing the draft's captured destination. */
 export function invalidateNewChatIntent(): void {
-  newChatIntentRevision += 1
+  $newChatIntentRevision.set($newChatIntentRevision.get() + 1)
   invalidateProfileSwitch()
 }
 
@@ -1152,6 +1159,39 @@ export function selectProfile(name: string): void {
   })
 }
 
+function createPickActivationGuard(intent: number): {
+  beforeActivate: () => boolean
+  dispose: () => void
+  signal: AbortSignal
+} {
+  const controller = new AbortController()
+  const stopIntent = $newChatIntentRevision.listen(revision => {
+    if (revision !== intent) {
+      controller.abort()
+    }
+  })
+  const stopSelected = $selectedStoredSessionId.listen(sessionId => {
+    if (sessionId) {
+      controller.abort()
+    }
+  })
+  const stopActive = $activeSessionId.listen(sessionId => {
+    if (sessionId) {
+      controller.abort()
+    }
+  })
+
+  return {
+    beforeActivate: () => !controller.signal.aborted && currentNewChatIntent() === intent,
+    dispose: () => {
+      stopIntent()
+      stopSelected()
+      stopActive()
+    },
+    signal: controller.signal
+  }
+}
+
 // Activate a rail pick and surface the outcome: the pending pick drives the
 // rail square's spinner, a rejection leaves a retryable failure in the chat's
 // switch indicator beside the toast. Retry re-runs only the activation — the
@@ -1160,23 +1200,43 @@ function runRailSwitch(
   target: string,
   failedTitle: string,
   onActivated?: () => Promise<void>,
-  onFailed?: () => void
+  onFailed?: () => void,
+  onAttempt?: () => void,
+  pickIntent?: number
 ): void {
   const connectionId = profilePickConnectionId(target)
 
   const attempt = (): void => {
+    onAttempt?.()
+    const guard = pickIntent === undefined ? null : createPickActivationGuard(pickIntent)
     const activation = connectionId
-      ? ensureGatewayAgent(connectionId, target, { rejectIfNotActivated: true })
+      ? ensureGatewayAgent(connectionId, target, {
+          ...(guard ? { beforeActivate: guard.beforeActivate, signal: guard.signal } : {}),
+          rejectIfNotActivated: true
+        })
       : ensureGatewayProfile(target)
 
     void trackProfileSwitch(target, activation, attempt)
-      .then(onActivated)
+      .then(() => {
+        if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
+          return
+        }
+
+        return onActivated?.()
+      })
       .catch((error: unknown) => {
         onFailed?.()
+
+        if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
+          return
+        }
 
         if (!notifyRemoteOverrideAuthFailure(target, error)) {
           notifyError(error, failedTitle)
         }
+      })
+      .finally(() => {
+        guard?.dispose()
       })
   }
 
@@ -1288,10 +1348,19 @@ export function newSessionInProfile(name: string): void {
       noteCommittedDraftOwner({ connectionId, profile: target }, intent, request)
     },
     () => {
+      clearPendingDraftPick(intent)
+
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
         restorePreservedDraftOwner(preservedDraftOwner)
+        requestPreservedDraftReconcile()
       }
-    }
+    },
+    () => {
+      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        beginPendingDraftPick(intent)
+      }
+    },
+    intent
   )
 }
 
@@ -1327,18 +1396,42 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
   requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
+
+  if (preservedDraftOwner) {
+    beginPendingDraftPick(intent)
+  }
+
+  const guard = createPickActivationGuard(intent)
   // #81094: surface the failed dial instead of failing silently.
-  void ensureGatewayAgent(captured.connectionId, captured.profile, { rejectIfNotActivated: true })
+  void ensureGatewayAgent(captured.connectionId, captured.profile, {
+    beforeActivate: guard.beforeActivate,
+    rejectIfNotActivated: true,
+    signal: guard.signal
+  })
     .then(() => {
+      if (guard.signal.aborted || currentNewChatIntent() !== intent) {
+        return
+      }
+
       commitPick()
       noteCommittedDraftOwner(captured, intent, request)
     })
     .catch((error: unknown) => {
-      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+      clearPendingDraftPick(intent)
+
+      if (guard.signal.aborted || currentNewChatIntent() !== intent) {
+        return
+      }
+
+      if (preservedDraftOwner) {
         restorePreservedDraftOwner(preservedDraftOwner)
+        requestPreservedDraftReconcile()
       }
 
       notifyError(error, `Failed to open profile "${captured.profile}"`)
+    })
+    .finally(() => {
+      guard.dispose()
     })
 }
 

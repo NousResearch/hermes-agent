@@ -2,7 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { ParsedSessionRouteOwner } from '@/app/routes'
 import { beginProfilePick } from '@/store/default-profile'
-import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
+import { $committedDraftOwner, hasPendingDraftPick, noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
@@ -42,6 +42,18 @@ export function isRoutedDraftOwnerActive(owner: ParsedSessionRouteOwner): boolea
     normalizeProfileKey($activeGatewayProfile.get()) === normalizeProfileKey(owner.profile) &&
     $gatewaySwapTarget.get() === null
   )
+}
+
+export function isRoutedDraftSupersededByPick(owner: ParsedSessionRouteOwner): boolean {
+  const intent = currentNewChatIntent()
+
+  if (hasPendingDraftPick(intent)) {
+    return true
+  }
+
+  const committed = $committedDraftOwner.get()
+
+  return Boolean(committed && committed.intent === intent && !matchesOwner(committed.route, owner))
 }
 
 export function adoptRoutedNewChatOwner(owner: ParsedSessionRouteOwner): void {

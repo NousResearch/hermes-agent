@@ -32,7 +32,10 @@ _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
     "payload_too_large": ("The request was too large for this model", "Run /compress, then /retry."),
     "model_not_found": ("The model provider does not know this model", "Pick another model with /model."),
     "content_policy_blocked": ("The model provider refused this request (content policy)", "Rephrase and send again."),
-    "provider_policy_blocked": ("The model provider refused this request (account policy)", "Switch with /model."),
+    "provider_policy_blocked": (
+        "The model provider refused this request under its own policy",
+        "Reword the message or switch with /model.",
+    ),
     "data_policy_denied": ("This model may train on your data, and this chat holds a connected-app result",
                            "Switch to a no-training model with /model, or start a new chat with /new."),
     "guardrail_blocked": ("The model provider's prompt-injection guardrail blocked the request (not your key)",

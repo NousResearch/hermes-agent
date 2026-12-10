@@ -79,8 +79,8 @@ _PROVIDER_FAILURE_ACTION["content_policy_blocked"] = (
     "model with `hermes cron edit {job_id} --model <name>`."
 )
 _PROVIDER_FAILURE_ACTION["provider_policy_blocked"] = (
-    "Retrying won't help: check the account's status and data/privacy settings with the provider, "
-    "or pin another model with `hermes cron edit {job_id} --model <name>`."
+    "Retrying won't help: reword the job's prompt, check the account's status and data/privacy "
+    "settings with the provider, or pin another model with `hermes cron edit {job_id} --model <name>`."
 )
 _PROVIDER_FAILURE_ACTION["region_blocked"] = (
     "Retrying won't help from here: pin a provider or model that serves this region with "

@@ -1,6 +1,6 @@
-"""``session.list``, ``session.most_recent``, ``insights.get`` and a cold resume's transcript read serve their scans
-from ``open_long_read``'s side reader, so none of them waits on the gateway store's writer mutex, and each frees its
-long-read slot when it returns."""
+"""``session.list``, ``session.most_recent``, ``insights.get``, a cold resume's transcript read and a synchronous cold
+resume's history read serve their scans from ``open_long_read``'s side reader, so none of them waits on the gateway
+store's writer mutex, and each frees its long-read slot when it returns."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import count_reader_opens, long_reads_held, while_writer_mutex_held
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tui_gateway import server
+from tui_gateway import resume, server
 from tui_gateway.session_registry import _load_resume_transcript
 
 
@@ -81,5 +81,27 @@ def test_resume_transcript_reads_while_the_writer_mutex_is_held(store, monkeypat
     assert [m["content"] for m in raw] == ["asked", "answer"]
     assert [m["content"] for m in display] == ([] if model_history_only else ["asked", "answer"])
     assert prefix == []
+    assert len(reader_opens) == 1
+    assert long_reads_held(store) == 0
+
+
+@pytest.mark.requires_wal
+@pytest.mark.parametrize("omit_messages", [False, True], ids=["full", "omit-messages"])
+def test_resume_history_reads_while_the_writer_mutex_is_held(store, monkeypatch, reader_opens, omit_messages):
+    seed_session(store, "r1", "cli")
+    seed_messages(store, "r1", {"role": "user", "content": "asked"}, {"role": "assistant", "content": "answer"},
+                  {"role": "user", "content": "never drained", "display_metadata": {"_queued_prompt": 1}})
+    assert store.sessions.retire_undrained_queue_rows("r1") == 1
+    retirements = []
+    monkeypatch.setattr(type(store.sessions), "retire_undrained_queue_rows",
+                        lambda self, sid: retirements.append((self is store.sessions, sid, len(reader_opens))) or 0)
+
+    raw, display, prefix = while_writer_mutex_held(
+        store, monkeypatch, lambda: resume.read_history(store, "r1", omit_messages=omit_messages))
+
+    assert [m["content"] for m in raw] == ["asked", "answer"]
+    assert [m["content"] for m in display] == ([] if omit_messages else ["asked", "answer"])
+    assert prefix == []
+    assert retirements == [(True, "r1", 0)]
     assert len(reader_opens) == 1
     assert long_reads_held(store) == 0

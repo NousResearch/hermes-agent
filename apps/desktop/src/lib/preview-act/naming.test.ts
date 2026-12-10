@@ -209,6 +209,16 @@ describe('labelOf', () => {
     expect(naming().labelOf(document.querySelector('button')!)).toBe('Check')
   })
 
+  it('takes no part of a copy for a tied element from a very large source it is labelled by', () => {
+    document.body.innerHTML =
+      '<p id="hint"><button aria-labelledby="src" title="Check">Go</button></p>' +
+      '<div id="src">Made-Up-' + '<i></i>'.repeat(2500) + 'Secret-123</div>' +
+      '<input id="pw" type="password" aria-describedby="hint" />'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Check')
+  })
+
   // A mirror of what the box holds, spread over many nodes, must not lend the
   // box a name made of the part read before the walk stopped.
   it('takes no part of a long mirrored label as a password box name', () => {

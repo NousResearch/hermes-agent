@@ -79,7 +79,7 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
 
     // A cut-short text can hold the start of a mirrored value that `echoes`,
     // which looks for the whole value, would not recognise.
-    if ((read.whole || !secret) && usable(text) && !secrets.repeats(inside, text, !read.whole)) {
+    if ((read.whole || !secret) && usable(text) && !secrets.repeats(inside.concat(held), text, !read.whole)) {
       return clamp(text, 80)
     }
 

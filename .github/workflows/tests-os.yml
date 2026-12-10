@@ -328,6 +328,7 @@ jobs:
         env:
           # Per row: see the matrix comments.
           HERMES_TEST_WORKERS: ${{ matrix.workers }}
+          HERMES_TEST_QUARANTINE_MODE: exclude
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''
@@ -430,6 +431,7 @@ jobs:
             -v --tb=short
         env:
           HERMES_TEST_WORKERS: '16'
+          HERMES_TEST_QUARANTINE_MODE: exclude
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
@@ -500,6 +502,7 @@ jobs:
           HERMES_TEST_WORKERS: '6'
           HERMES_TEST_FILE_TIMEOUT: '900'
           HERMES_TEST_FILE_RETRIES: '0'
+          HERMES_TEST_QUARANTINE_MODE: exclude
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''

@@ -229,9 +229,9 @@ of every suite that reads it.
 |---|---|---|---|
 | Detect affected areas | inline | always | never |
 | Python tests | `tests.yml` | `python` or `e2e` or `e2e_upgrade` | none of those lanes |
-| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` | |
-| ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
-| ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
+| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` (deselects quarantined `python` entries; slice 1 runs any quarantined tests non-blocking and uploads JUnit flake reports) | |
+| ↳ `e2e` | | `e2e` lane (release or dispatch; deselects quarantined `python` entries and runs any quarantined E2E tests non-blocking) | every PR and every push to `main` |
+| ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch; deselects quarantined `python` entries) | every PR and every push |
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `windows_arm64` or `e2e` or `e2e_upgrade` | none of those |
 | ↳ macOS, Windows x64 | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
 | ↳ Windows arm64 | | `windows_arm64` lane (path-gated on PRs; always on for push, dispatch, and release) | PRs outside ARM64 paths |
@@ -246,11 +246,11 @@ of every suite that reads it.
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
-| Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) | PRs and pushes |
+| Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch; excludes quarantined `desktop-core-e2e` entries from blocking shards, runs them non-blocking on shard 1, and uploads Playwright JSON flake reports) | PRs and pushes |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
 | Repository guards | `repo-guards.yml` (one job) | **always** | never |
-| ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons (steps) | | always | never |
+| ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons / test quarantine manifest & SLA (steps) | | always | never |
 | ↳ Deny unrelated histories (step) | | `pull_request` only | push, dispatch, release |
 | ↳ Check contributors (step) | | `python` or `catalog` | neither |
 | ↳ Check uv.lock (step) | | `uv_lock` | neither lockfile nor pyproject changed |
@@ -332,6 +332,32 @@ To get the Docker and Nix slow lanes on a PR without a dispatch, add the
 `run-e2e` label (see [`label-rerun.yml`](#pr-helpers)). The label does **not**
 turn on the E2E suites. Only a release or a dispatch runs them.
 
+### Test-level flake quarantine and SLA
+
+Known-flaky tests are tracked at the individual test level in
+`scripts/ci/quarantined_tests.json` (CODEOWNERS-reviewed, max TTL **14 days**)
+rather than waiving whole shards:
+
+- **Blocking vs non-blocking split:** `e2e-desktop-core.yml` excludes
+  quarantined `desktop-core-e2e` tests from the blocking shards via
+  `--grep-invert` (`scripts/ci/test_quarantine.py`) and runs them in a
+  `continue-on-error` observation pass on shard 1 so sibling tests stay
+  blocking. `tests.yml` (and `tests-os.yml`) deselect quarantined `python`
+  tests from blocking runs via `HERMES_TEST_QUARANTINE_MODE=exclude` and run
+  them non-blocking via `--quarantine-mode only` when entries exist (zero
+  overhead when the manifest is empty).
+- **Schema & SLA guard:** `repo-guards.yml` runs
+  `scripts/ci/check_quarantine_manifest.py` on every PR/push/release to enforce
+  the schema, confirm every referenced test file exists, and fail expired
+  entries past `expires_at`. Validate locally with `just check-quarantine`.
+- **Flake telemetry watchdog:** `flake-watchdog.yml` runs daily at 08:15 UTC
+  (and on manual dispatch, `dry_run=true` by default) to aggregate
+  `flake-report-*` Playwright JSON and pytest JUnit XML artifacts across recent
+  `main`, canary, and release runs (`scripts/ci/flake_watchdog.py`), flag newly
+  flaky tests (> 2% flake rate), expired SLAs, and healthy quarantined tests
+  ready to unquarantine, and maintain a single rolling `[flake-watchdog]`
+  GitHub issue.
+
 ---
 
 ## Standalone PR / main checks
@@ -379,6 +405,7 @@ branch protection.
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
+| `flake-watchdog.yml` | daily 08:15 | dispatch (`dry_run`, `days`, `threshold`) | Aggregates `flake-report-*` Playwright JSON and pytest JUnit XML artifacts across recent `main`, canary, and release runs; updates one rolling `[flake-watchdog]` issue for newly flaky tests (> 2%), expired quarantine SLAs, and healthy quarantined tests ready to graduate. |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
 | `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
@@ -607,6 +634,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `e2e-desktop-core.yml` | E2E Desktop core | R | ci |
 | `e2e-desktop-update.yml` | E2E Desktop update | R | ci |
+| `flake-watchdog.yml` | CI Flake Watchdog | cron daily 08:15, dispatch | none |
 | `install-e2e-macos-run.yml` | install-e2e macos leg | R | install-e2e, stable |
 | `install-e2e-red.yml` | Canary E2E red tracker | dispatch | none |
 | `install-e2e-run.yml` | Install & Update E2E (reusable) | R | install-e2e, macos leg |

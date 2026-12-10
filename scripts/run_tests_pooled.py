@@ -246,11 +246,14 @@ def _run_one_batch(
     repo_root: Path,
     batch_timeout: float,
     shuffle_seed: str | None,
+    *,
+    junit_out: list[str] | None = None,
 ) -> tuple[list[Path], int, str, dict[str, dict[str, Any]], float]:
     """Execute one pooled batch of test files in a dedicated pytest subprocess."""
     scratch_root = runner_mod._runner_scratch_root()
     temproot = tempfile.mkdtemp(prefix="p-", dir=scratch_root)
     report_file = Path(temproot) / "pooled-report.json"
+    junit_path = Path(temproot) / "junit.xml" if junit_out is not None else None
     env = os.environ.copy()
     env["PYTEST_DEBUG_TEMPROOT"] = temproot
     env["TMPDIR"] = temproot
@@ -263,8 +266,14 @@ def _run_one_batch(
     else:
         env.pop("HERMES_TEST_SHUFFLE_SEED", None)
 
+    has_junit = any(tok == "--junitxml" or tok.startswith("--junitxml=") for tok in pytest_args)
+    effective_args = (
+        [*pytest_args, f"--junitxml={junit_path}"]
+        if junit_path is not None and not has_junit
+        else pytest_args
+    )
     rel_args = [_rel_posix(p, repo_root) for p in batch]
-    cmd = [sys.executable, "-m", "pytest", *pytest_args, *rel_args]
+    cmd = [sys.executable, "-m", "pytest", *effective_args, *rel_args]
     t0 = time.monotonic()
     proc: subprocess.Popen[str] | None = None
     pgid: int | None = None
@@ -288,6 +297,11 @@ def _run_one_batch(
             runner_mod._kill_tree(proc, pgid=pgid)
     finally:
         report = _load_batch_report(report_file)
+        if junit_out is not None and junit_path is not None and junit_path.is_file():
+            try:
+                junit_out.append(junit_path.read_text(encoding="utf-8-sig", errors="replace"))
+            except OSError:
+                junit_out.append("")
         runner_mod._kill_detached_leftovers(temproot)
         runner_mod._rmtree_force(temproot)
 
@@ -380,10 +394,18 @@ def _handle_failed_batch_files(
     args: Any,
     timeout_durations: dict[str, float],
     strict_pooled: bool,
+    *,
+    batch_junit_xml: str = "",
 ) -> list[FileOutcome]:
     """Fail immediately on kills/timeouts/strict/zero-retries, else retry solo."""
+    junit_collector = getattr(args, "junit_collector", None)
     killed = _is_killed_or_timed_out(batch_rc)
     if killed or args.file_retries <= 0 or strict_pooled:
+        if junit_collector is not None and batch_junit_xml:
+            from scripts.ci.junit_collector import filter_junit_xml_for_files
+
+            failed_rels = {_rel_posix(f, repo_root) for f in failed_files}
+            junit_collector.add_xml(filter_junit_xml_for_files(batch_junit_xml, failed_rels))
         results: list[FileOutcome] = []
         for fpath in failed_files:
             rel = _rel_posix(fpath, repo_root)
@@ -409,9 +431,24 @@ def _handle_failed_batch_files(
     results = []
     for fpath in failed_files:
         ft = runner_mod._effective_file_timeout(fpath, repo_root, args.file_timeout, timeout_durations)
-        _, solo_rc, solo_out, solo_summary, solo_wall = runner_mod._run_one_file(
-            fpath, pytest_passthrough, repo_root, ft, remaining_retries,
-        )
+        if junit_collector is not None:
+            from scripts.ci.junit_collector import JUnitCollector, filter_junit_xml_for_files
+
+            solo_collector = JUnitCollector()
+            _, solo_rc, solo_out, solo_summary, solo_wall = runner_mod._run_one_file(
+                fpath, pytest_passthrough, repo_root, ft, remaining_retries,
+                junit_collector=solo_collector,
+            )
+            rel = _rel_posix(fpath, repo_root)
+            if solo_rc == 0 and batch_junit_xml:
+                first_xml = filter_junit_xml_for_files(batch_junit_xml, {rel})
+                junit_collector.add_retry_healed(first_xml, solo_collector.to_xml(), default_file=rel)
+            else:
+                junit_collector.add_cases(solo_collector.snapshot_cases())
+        else:
+            _, solo_rc, solo_out, solo_summary, solo_wall = runner_mod._run_one_file(
+                fpath, pytest_passthrough, repo_root, ft, remaining_retries,
+            )
         if solo_rc == 0:
             with runner_mod._flaky_lock:
                 runner_mod._FLAKY_RESULTS.append((
@@ -452,20 +489,40 @@ def execute_pooled_work(
         flush=True,
     )
 
+    junit_collector = getattr(args, "junit_collector", None)
+
     def _exec_batch(batch: list[Path]) -> list[FileOutcome]:
         try:
             est_sum = sum(float(durations.get(_rel_posix(p, repo_root), 1.0)) for p in batch)
             batch_timeout = max(float(args.file_timeout), est_sum * 3.0 + 180.0)
-            _, rc, out, report, wall = _run_one_batch(
-                runner_mod, batch, pytest_passthrough, repo_root, batch_timeout, shuffle_seed,
-            )
+            if junit_collector is not None:
+                batch_junit: list[str] = []
+                _, rc, out, report, wall = _run_one_batch(
+                    runner_mod, batch, pytest_passthrough, repo_root, batch_timeout, shuffle_seed,
+                    junit_out=batch_junit,
+                )
+                batch_xml = batch_junit[0] if batch_junit else ""
+            else:
+                _, rc, out, report, wall = _run_one_batch(
+                    runner_mod, batch, pytest_passthrough, repo_root, batch_timeout, shuffle_seed,
+                )
+                batch_xml = ""
             passed_rows, failed_files = _split_batch_outcomes(runner_mod, batch, rc, out, report, wall, repo_root)
+            if junit_collector is not None and batch_xml:
+                if not failed_files:
+                    junit_collector.add_xml(batch_xml)
+                else:
+                    from scripts.ci.junit_collector import filter_junit_xml_for_files
+
+                    failed_rels = {_rel_posix(f, repo_root) for f in failed_files}
+                    junit_collector.add_xml(filter_junit_xml_for_files(batch_xml, failed_rels, invert=True))
             rows = list(passed_rows)
             if failed_files:
                 rows.extend(
                     _handle_failed_batch_files(
                         runner_mod, failed_files, rc, out, report, wall,
                         pytest_passthrough, repo_root, args, durations, strict_pooled,
+                        batch_junit_xml=batch_xml,
                     )
                 )
             return rows
@@ -475,9 +532,15 @@ def execute_pooled_work(
     def _exec_isolated(fpath: Path) -> list[FileOutcome]:
         try:
             ft = runner_mod._effective_file_timeout(fpath, repo_root, args.file_timeout, durations)
-            _, rc, out, summary, wall = runner_mod._run_one_file(
-                fpath, pytest_passthrough, repo_root, ft, args.file_retries,
-            )
+            if junit_collector is not None:
+                _, rc, out, summary, wall = runner_mod._run_one_file(
+                    fpath, pytest_passthrough, repo_root, ft, args.file_retries,
+                    junit_collector=junit_collector,
+                )
+            else:
+                _, rc, out, summary, wall = runner_mod._run_one_file(
+                    fpath, pytest_passthrough, repo_root, ft, args.file_retries,
+                )
             return [FileOutcome(fpath, rc, out, summary, wall)]
         except Exception as exc:  # health: allow BLE001 -- worker boundary records isolated-file failure
             return _worker_crash_outcomes([fpath], exc)

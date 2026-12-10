@@ -1,0 +1,596 @@
+"""Behavior-contract tests for test-level quarantine manifest, SLA guard, and runner split."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+from defusedxml import ElementTree as SafeET
+from ruamel.yaml import YAML
+
+from hermes_platform.resolver import locate_command
+from scripts.ci import test_quarantine as tq
+from tests.ci import _gha_expr as gha
+
+REPO = Path(__file__).resolve().parents[2]
+CHECK_SCRIPT = REPO / "scripts" / "ci" / "check_quarantine_manifest.py"
+CLI_SCRIPT = REPO / "scripts" / "ci" / "test_quarantine.py"
+E2E_WORKFLOW = REPO / ".github" / "workflows" / "e2e-desktop-core.yml"
+REPO_GUARDS_WORKFLOW = REPO / ".github" / "workflows" / "repo-guards.yml"
+WATCHDOG_WORKFLOW = REPO / ".github" / "workflows" / "flake-watchdog.yml"
+
+
+def _valid_entry(**overrides) -> dict:
+    base = {
+        "suite": "python",
+        "test_id": "tests/sample/test_demo.py::test_flaky",
+        "issue": "https://github.com/NousResearch/hermes-agent/issues/4242",
+        "owner": "@alice",
+        "reason": "Intermittent port bind race on shared runner",
+        "quarantined_at": "2026-12-01",
+        "expires_at": "2026-12-14",
+    }
+    return {**base, **overrides}
+
+
+def _seed_test_files(root: Path) -> None:
+    (root / "tests/sample").mkdir(parents=True, exist_ok=True)
+    (root / "tests/sample/test_demo.py").write_text("def test_flaky():\n    pass\n", encoding="utf-8")
+    (root / "apps/desktop/e2e/core").mkdir(parents=True, exist_ok=True)
+    (root / "apps/desktop/e2e/core/packaged-smoke.spec.ts").write_text("", encoding="utf-8")
+    (root / "apps/desktop/e2e/core/webapp-gateway-attach.spec.ts").write_text("", encoding="utf-8")
+
+
+# ── Committed manifest & schema validation ──────────────────────────────────
+
+
+def test_committed_quarantine_manifest_is_valid_and_starts_empty():
+    manifest = REPO / tq.DEFAULT_MANIFEST
+    report = tq.validate_manifest(manifest, repo_root=REPO, today=date(2026, 12, 10))
+    assert report.ok(fail_on_expired=True), tq.format_validation_errors(report, today=date(2026, 12, 10))
+    assert report.entries == ()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_fragment"),
+    [
+        ([], "manifest root must be a JSON object"),
+        ({"schema": 2, "entries": []}, "unsupported manifest schema"),
+        ({"schema": True, "entries": []}, "unsupported manifest schema"),
+        ({"schema": 1, "entries": [], "extra": 1}, "unknown key"),
+        ({"schema": 1, "entries": "nope"}, "must be a JSON array"),
+        ({"schema": 1, "entries": ["not-an-obj"]}, "expected JSON object"),
+        (
+            {"schema": 1, "entries": [{k: v for k, v in _valid_entry().items() if k != "owner"}]},
+            "missing required field(s): owner",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(unexpected="x")]},
+            "unknown field(s): unexpected",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(suite="unknown-suite")]},
+            "unsupported suite",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(issue="not-an-issue")]},
+            "'issue' must be a GitHub issue",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(issue=True)]},
+            "'issue' must be a GitHub issue",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(owner="not a handle!")]},
+            "'owner' must be a GitHub handle",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(reason="   ")]},
+            "'reason' must be a non-empty string",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(quarantined_at="12/01/2026")]},
+            "must be an ISO date",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(expires_at="2026-02-30")]},
+            "invalid 'expires_at' date",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(quarantined_at="2026-12-10", expires_at="2026-12-09")]},
+            "precedes 'quarantined_at'",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(quarantined_at="2026-12-01", expires_at="2026-12-20")]},
+            "exceeds maximum SLA of 14 days",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(test_id="tests/../escape.py")]},
+            "safe repo-relative path",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(test_id="tests\\sample\\test_demo.py")]},
+            "must use forward slashes",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(test_id="tests/sample/test_demo.py::")]},
+            "empty selector",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(test_id="apps/desktop/e2e/core/packaged-smoke.spec.ts")]},
+            "python test_id must start with 'tests/'",
+        ),
+        (
+            {
+                "schema": 1,
+                "entries": [
+                    _valid_entry(suite="desktop-core-e2e", test_id="tests/sample/test_demo.py"),
+                ],
+            },
+            "desktop-core-e2e test_id must start with 'apps/desktop/e2e/core/'",
+        ),
+        (
+            {"schema": 1, "entries": [_valid_entry(), _valid_entry()]},
+            "duplicate quarantine entry",
+        ),
+    ],
+)
+def test_schema_validation_rejects_malformed_or_excessive_ttl_entries(tmp_path, raw, expected_fragment):
+    _seed_test_files(tmp_path)
+    report = tq.validate_manifest_data(raw, repo_root=tmp_path, today=date(2026, 12, 10))
+    assert not report.ok(fail_on_expired=True)
+    assert any(expected_fragment in err for err in report.schema_errors), report.schema_errors
+
+
+def test_validation_rejects_deleted_files_and_enforces_expiry_sla(tmp_path):
+    _seed_test_files(tmp_path)
+    active = _valid_entry(quarantined_at="2026-12-01", expires_at="2026-12-15", issue=9876)
+    missing = _valid_entry(
+        suite="desktop-core-e2e",
+        test_id="apps/desktop/e2e/core/deleted-test.spec.ts::gone",
+        quarantined_at="2026-12-01",
+        expires_at="2026-12-15",
+        issue="#9877",
+    )
+
+    # Missing file always fails, even before expiry.
+    with_stale = tq.validate_manifest_data(
+        {"schema": 1, "entries": [active, missing]}, repo_root=tmp_path, today=date(2026, 12, 10)
+    )
+    assert not with_stale.ok(fail_on_expired=False)
+    assert len(with_stale.missing_files) == 1
+    assert "deleted-test.spec.ts" in with_stale.missing_files[0]
+
+    # Exact expiry date (inclusive) still passes; day after fails SLA unless --allow-expired.
+    manifest_raw = {"schema": 1, "entries": [active]}
+    on_deadline = tq.validate_manifest_data(manifest_raw, repo_root=tmp_path, today=date(2026, 12, 15))
+    assert on_deadline.ok(fail_on_expired=True)
+    assert on_deadline.entries[0].issue == "#9876"
+
+    past_deadline = tq.validate_manifest_data(manifest_raw, repo_root=tmp_path, today=date(2026, 12, 16))
+    assert not past_deadline.ok(fail_on_expired=True)
+    assert past_deadline.ok(fail_on_expired=False)
+    assert len(past_deadline.expired_entries) == 1
+
+
+def test_repo_guard_script_reports_errors_and_publishes_review_status(tmp_path):
+    _seed_test_files(tmp_path)
+    manifest = tmp_path / tq.DEFAULT_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps({"schema": 1, "entries": [_valid_entry(quarantined_at="2026-12-01", expires_at="2026-12-10")]}),
+        encoding="utf-8",
+    )
+
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    gh_out = tmp_path / "gh-output"
+    env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(gh_out)}
+
+    # Before expiry -> green, empty review_status.
+    ok_proc = subprocess.run(
+        [sys.executable, str(CHECK_SCRIPT), "--root", str(tmp_path), "--today", "2026-12-10"],
+        capture_output=True, text=True, env=env, timeout=30, check=False,
+    )
+    assert ok_proc.returncode == 0, ok_proc.stdout + ok_proc.stderr
+    artifact = runner_temp / "review-status/quarantine-manifest/review-status.json"
+    assert json.loads(artifact.read_text(encoding="utf-8").removeprefix("review_status=")) == []
+
+    # Past expiry -> red, ::error:: annotation, action_required review_status.
+    bad_proc = subprocess.run(
+        [sys.executable, str(CHECK_SCRIPT), "--root", str(tmp_path), "--today", "2026-12-12"],
+        capture_output=True, text=True, env=env, timeout=30, check=False,
+    )
+    assert bad_proc.returncode == 1
+    assert "::error::[expired]" in bad_proc.stdout
+    assert "2d overdue" in bad_proc.stdout
+    status = json.loads(artifact.read_text(encoding="utf-8").removeprefix("review_status="))
+    assert status[0]["source"] == "test quarantine"
+    assert status[0]["results"][0]["kind"] == "action_required"
+
+    # With --allow-expired -> exit 0 + ::warning:: annotation.
+    warn_proc = subprocess.run(
+        [
+            sys.executable, str(CHECK_SCRIPT), "--root", str(tmp_path),
+            "--today", "2026-12-12", "--allow-expired",
+        ],
+        capture_output=True, text=True, env=env, timeout=30, check=False,
+    )
+    assert warn_proc.returncode == 0
+    assert "::warning::Quarantined test" in warn_proc.stdout
+
+
+# ── Playwright filter generation & precision ────────────────────────────────
+
+
+def test_playwright_filters_empty_manifest_produce_no_extra_args():
+    assert tq.playwright_blocking_args([]) == []
+    assert tq.playwright_quarantine_args([]) == []
+
+
+def test_playwright_filters_isolate_exact_tests_and_avoid_sibling_file_collisions(tmp_path):
+    _seed_test_files(tmp_path)
+    raw = {
+        "schema": 1,
+        "entries": [
+            _valid_entry(
+                suite="desktop-core-e2e",
+                test_id="apps/desktop/e2e/core/packaged-smoke.spec.ts",
+            ),
+            _valid_entry(
+                suite="desktop-core-e2e",
+                test_id=(
+                    "apps/desktop/e2e/core/webapp-gateway-attach.spec.ts"
+                    "::Suite (v2) › signing out [auth] costs $0.00?"
+                ),
+            ),
+            # Python entries must not leak into Playwright args.
+            _valid_entry(suite="python", test_id="tests/sample/test_demo.py::test_flaky"),
+        ],
+    }
+    report = tq.validate_manifest_data(raw, repo_root=tmp_path, today=date(2026, 12, 10))
+    assert report.ok()
+
+    blocking = tq.playwright_blocking_args(report.entries)
+    assert len(blocking) == 2 and blocking[0] == "--grep-invert"
+    regex = re.compile(blocking[1])
+
+    # File-level entry matches its own tests but NOT hyphen-prefixed sibling files.
+    assert regex.search(" packaged-smoke.spec.ts packaged binary boots")
+    assert not regex.search(" my-packaged-smoke.spec.ts packaged binary boots")
+
+    # Test-level entry matches its exact title (with regex metacharacters) and NOT sibling tests.
+    assert regex.search(" webapp-gateway-attach.spec.ts Suite (v2) signing out [auth] costs $0.00?")
+    assert regex.search(" webapp-gateway-attach.spec.ts Suite (v2) signing out [auth] costs $0.00? @slow")
+    assert not regex.search(" webapp-gateway-attach.spec.ts the gateway serves the Webapp")
+    assert not regex.search(" webapp-gateway-attach.spec.ts Suite (v2) signing out [auth] costs $0.00? extra")
+
+    # Quarantine pass args narrow file loading to ONLY the quarantined spec files + --grep.
+    quarantine = tq.playwright_quarantine_args(report.entries)
+    assert quarantine[:2] == ["--grep", blocking[1]]
+    assert quarantine[2:] == [
+        "e2e/core/packaged-smoke.spec.ts",
+        "e2e/core/webapp-gateway-attach.spec.ts",
+    ]
+
+
+# ── Python nodeid matching & runner integration ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("pattern", "nodeid", "expected"),
+    [
+        ("tests/a/test_x.py", "tests/a/test_x.py::test_one", True),
+        ("tests/a/test_x.py", "tests/a/test_xy.py::test_one", False),
+        ("tests/a/test_x.py::test_fn", "tests/a/test_x.py::test_fn", True),
+        ("tests/a/test_x.py::test_fn", "tests/a/test_x.py::test_fn[case1]", True),
+        ("tests/a/test_x.py::test_fn", "tests/a/test_x.py::test_fn_other", False),
+        ("tests/a/test_x.py::test_fn[case1]", "tests/a/test_x.py::test_fn[case1]", True),
+        ("tests/a/test_x.py::test_fn[case1]", "tests/a/test_x.py::test_fn[case2]", False),
+        ("tests/a/test_x.py::TestSuite", "tests/a/test_x.py::TestSuite::test_a", True),
+        ("tests/a/test_x.py::TestSuite::test_a", "tests/a/test_x.py::TestSuite::test_b", False),
+        ("tests/a/test_x.py::test_fn", "tests\\a\\test_x.py::test_fn", True),
+    ],
+)
+def test_python_nodeid_matching_precision(pattern, nodeid, expected):
+    assert tq.match_python_nodeid(nodeid, pattern) is expected
+
+
+def _build_mini_runner_repo(tmp_path: Path) -> Path:
+    """Copy the parallel test runner + quarantine helpers into a fast temp checkout."""
+    root = tmp_path / "mini-repo"
+    (root / "scripts" / "ci").mkdir(parents=True)
+    (root / "tests" / "_fixtures").mkdir(parents=True)
+    real = REPO / "scripts"
+    for name in (
+        "run_tests_parallel.py",
+        "run_tests_launch.py",
+        "run_tests_fork_child.py",
+        "run_tests_pooled.py",
+    ):
+        shutil.copy2(real / name, root / "scripts" / name)
+    for name in ("list_os_marked_tests.py", "test_quarantine.py", "junit_collector.py"):
+        shutil.copy2(real / "ci" / name, root / "scripts" / "ci" / name)
+    (root / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "scripts" / "ci" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "tests" / "_fixtures" / "__init__.py").write_text("", encoding="utf-8")
+    shutil.copy2(REPO / "tests/_fixtures/quarantine_hooks.py", root / "tests/_fixtures/quarantine_hooks.py")
+    shutil.copy2(REPO / "tests/_fixtures/pooled_hooks.py", root / "tests/_fixtures/pooled_hooks.py")
+    (root / "tests" / "conftest.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).resolve().parent.parent))\n"
+        "from tests._fixtures.pooled_hooks import (\n"
+        "    flush_pooled_report, maybe_shuffle_items, record_collected_items,\n"
+        "    record_collectreport, record_logreport,\n"
+        ")\n"
+        "from tests._fixtures.quarantine_hooks import apply_quarantine_filter\n\n"
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    apply_quarantine_filter(config, items)\n"
+        "    maybe_shuffle_items(items)\n"
+        "    record_collected_items(items)\n\n"
+        "def pytest_runtest_logreport(report):\n"
+        "    record_logreport(report)\n\n"
+        "def pytest_collectreport(report):\n"
+        "    record_collectreport(report)\n\n"
+        "def pytest_sessionfinish(session, exitstatus):\n"
+        "    flush_pooled_report()\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_python_runner_splits_blocking_and_quarantine_and_writes_junit(tmp_path, pooled):
+    root = _build_mini_runner_repo(tmp_path)
+    (root / "tests" / "test_mixed.py").write_text(
+        "def test_healthy_sibling():\n"
+        "    assert 1 + 1 == 2\n\n"
+        "def test_known_flaky():\n"
+        "    assert False, 'known flaky failure'\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "test_other.py").write_text(
+        "def test_other_healthy():\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    manifest = root / tq.DEFAULT_MANIFEST
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "entries": [
+                    _valid_entry(
+                        suite="python",
+                        test_id="tests/test_mixed.py::test_known_flaky",
+                    )
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = root / "scripts" / "run_tests_parallel.py"
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("HERMES_TEST_")
+    }
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    pooled_flag = ["--pooled"] if pooled else ["--no-pooled"]
+
+    # 1. Blocking pass (--quarantine-mode exclude): deselects test_known_flaky,
+    #    keeps test_healthy_sibling + test_other_healthy blocking -> green!
+    blocking_junit = tmp_path / f"blocking-{pooled}.xml"
+    blocking = subprocess.run(
+        [
+            sys.executable, str(runner), "-j", "2", "--file-retries", "0",
+            *pooled_flag, "--quarantine-mode", "exclude",
+            "--junit-xml", str(blocking_junit), "tests/",
+        ],
+        cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert blocking.returncode == 0, blocking.stdout + blocking.stderr
+    assert "2 tests passed, 0 failed" in blocking.stdout
+    xml_root = SafeET.fromstring(blocking_junit.read_text(encoding="utf-8"))
+    case_names = {el.attrib["name"] for el in xml_root.iter("testcase")}
+    assert case_names == {"test_healthy_sibling", "test_other_healthy"}
+
+    # 2. Quarantine pass (--quarantine-mode only): runs ONLY test_known_flaky -> fails as expected,
+    #    and writes JUnit XML with only that test without writing test_durations.json.
+    durations_file = root / "test_durations.json"
+    durations_file.unlink(missing_ok=True)
+    quarantine_junit = tmp_path / f"quarantine-{pooled}.xml"
+    quarantine = subprocess.run(
+        [
+            sys.executable, str(runner), "-j", "1", "--file-retries", "0",
+            *pooled_flag, "--quarantine-mode", "only",
+            "--junit-xml", str(quarantine_junit), "tests/",
+        ],
+        cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert quarantine.returncode == 1
+    assert "0 tests passed, 1 failed" in quarantine.stdout
+    assert not durations_file.exists()
+    q_root = SafeET.fromstring(quarantine_junit.read_text(encoding="utf-8"))
+    assert [el.attrib["name"] for el in q_root.iter("testcase")] == ["test_known_flaky"]
+    assert q_root.find(".//testcase/failure") is not None
+
+    # 3. Empty manifest in quarantine-only mode -> exits 0 immediately with zero overhead.
+    manifest.write_text(json.dumps({"schema": 1, "entries": []}), encoding="utf-8")
+    empty_q = subprocess.run(
+        [
+            sys.executable, str(runner), "-j", "1", "--quarantine-mode", "only", "tests/",
+        ],
+        cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert empty_q.returncode == 0, empty_q.stdout + empty_q.stderr
+    assert "No quarantined python tests in manifest" in empty_q.stdout
+
+
+def test_python_runner_records_flaky_retry_in_junit_xml(tmp_path):
+    root = _build_mini_runner_repo(tmp_path)
+    marker = tmp_path / "attempt-marker"
+    (root / "tests" / "test_flaky_retry.py").write_text(
+        "from pathlib import Path\n\n"
+        f"MARKER = Path({str(marker)!r})\n\n"
+        "def test_heals_on_retry():\n"
+        "    if not MARKER.exists():\n"
+        "        MARKER.write_text('1', encoding='utf-8')\n"
+        "        assert False, 'transient attempt-1 failure'\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    junit_out = tmp_path / "retry.xml"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_TEST_")}
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    proc = subprocess.run(
+        [
+            sys.executable, str(root / "scripts/run_tests_parallel.py"),
+            "-j", "1", "--no-pooled", "--file-retries", "1",
+            "--junit-xml", str(junit_out), "tests/test_flaky_retry.py",
+        ],
+        cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    xml_root = SafeET.fromstring(junit_out.read_text(encoding="utf-8"))
+    tc = xml_root.find(".//testcase[@name='test_heals_on_retry']")
+    assert tc is not None
+    assert tc.find("failure") is None
+    flaky_el = tc.find("flakyFailure")
+    assert flaky_el is not None
+    assert "transient attempt-1 failure" in (flaky_el.attrib.get("message", "") + (flaky_el.text or ""))
+
+
+# ── Workflow wiring contracts ───────────────────────────────────────────────
+
+
+_REPLAY_STUBS = r'''
+record() {
+  "$REPLAY_PYTHON" -c 'import json, os, sys; open(os.environ["REPLAY_CALLS"], "a", encoding="utf-8").write(json.dumps(sys.argv[1:]) + "\n")' "$@"
+}
+xvfb-run() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -a) shift ;;
+      --server-args=*) shift ;;
+      --server-args) shift 2 ;;
+      *) break ;;
+    esac
+  done
+  "$@"
+}
+pnpm() { record pnpm "$@"; }
+'''
+
+
+@pytest.mark.platforms("linux")
+def test_e2e_desktop_core_workflow_replays_blocking_and_quarantine_steps(tmp_path):
+    doc = YAML(typ="safe").load(E2E_WORKFLOW.read_text(encoding="utf-8"))
+    job = doc["jobs"]["core"]
+    blocking_step = next(s for s in job["steps"] if s.get("name") == "Run the core suite under xvfb")
+    quarantine_step = next(
+        s for s in job["steps"] if s.get("name") == "Run quarantined Desktop core E2E tests (non-blocking)"
+    )
+    assert quarantine_step.get("continue-on-error") is True
+    assert gha.condition(
+        quarantine_step["if"],
+        {"matrix": {"shard": 1}, "__status__": {"always": True, "success": True, "failure": False, "cancelled": False}},
+    )
+    assert not gha.condition(
+        quarantine_step["if"],
+        {"matrix": {"shard": 2}, "__status__": {"always": True, "success": True, "failure": False, "cancelled": False}},
+    )
+
+    # Set up a mini repo tree so we can replay with both an empty and populated manifest.
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "apps/desktop/e2e/core").mkdir(parents=True)
+    (fake_repo / "apps/desktop/e2e/core/packaged-smoke.spec.ts").write_text("", encoding="utf-8")
+    (fake_repo / "scripts/ci").mkdir(parents=True)
+    shutil.copy2(CLI_SCRIPT, fake_repo / "scripts/ci/test_quarantine.py")
+    manifest = fake_repo / tq.DEFAULT_MANIFEST
+
+    bash = locate_command("bash").command[0]
+    ctx = {"matrix": {"shard": 1}, "strategy": {"job-total": 6}}
+
+    def _run_step(step: dict, tag: str) -> list[list[str]]:
+        calls_file = tmp_path / f"{tag}-calls.jsonl"
+        calls_file.write_text("", encoding="utf-8")
+        script_file = tmp_path / f"{tag}.sh"
+        script_file.write_text(_REPLAY_STUBS + gha.render(step["run"], ctx), encoding="utf-8")
+        env = {
+            "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath, str(Path(bash).parent))),
+            "HOME": str(tmp_path),
+            "REPLAY_PYTHON": sys.executable,
+            "REPLAY_CALLS": str(calls_file),
+        }
+        proc = subprocess.run(
+            [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script_file)],
+            cwd=fake_repo / "apps/desktop",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{tag} failed: {proc.stdout}\n{proc.stderr}"
+        return [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines() if line]
+
+    # Empty manifest: blocking runs without --grep-invert; quarantine step skips without calling pnpm.
+    manifest.write_text(json.dumps({"schema": 1, "entries": []}), encoding="utf-8")
+    b_empty = _run_step(blocking_step, "blocking-empty")
+    assert len(b_empty) == 1 and "--grep-invert" not in b_empty[0]
+    q_empty = _run_step(quarantine_step, "quarantine-empty")
+    assert q_empty == []
+
+    # Populated manifest: blocking excludes ONLY the quarantined test; quarantine runs ONLY it.
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "entries": [
+                    _valid_entry(
+                        suite="desktop-core-e2e",
+                        test_id="apps/desktop/e2e/core/packaged-smoke.spec.ts::packaged binary boots",
+                    )
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    b_pop = _run_step(blocking_step, "blocking-pop")
+    assert len(b_pop) == 1 and "--grep-invert" in b_pop[0]
+    inv_pat = b_pop[0][b_pop[0].index("--grep-invert") + 1]
+    assert "packaged-smoke\\.spec\\.ts" in inv_pat
+
+    q_pop = _run_step(quarantine_step, "quarantine-pop")
+    assert len(q_pop) == 1
+    assert "--grep" in q_pop[0]
+    assert q_pop[0][q_pop[0].index("--grep") + 1] == inv_pat
+    assert "e2e/core/packaged-smoke.spec.ts" in q_pop[0]
+
+
+def test_repo_guards_and_watchdog_workflows_are_wired():
+    guards = YAML(typ="safe").load(REPO_GUARDS_WORKFLOW.read_text(encoding="utf-8"))
+    steps = guards["jobs"]["guards"]["steps"]
+    q_step = next(s for s in steps if "check_quarantine_manifest.py" in str(s.get("run", "")))
+    assert "!cancelled()" in str(q_step.get("if", ""))
+
+    watchdog = YAML(typ="base").load(WATCHDOG_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = watchdog["on"]
+    assert "schedule" in triggers and "workflow_dispatch" in triggers
+    assert str(triggers["workflow_dispatch"]["inputs"]["dry_run"]["default"]).lower() == "true"
+    assert watchdog["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "issues": "write",
+    }

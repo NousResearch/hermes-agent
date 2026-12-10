@@ -121,10 +121,41 @@ jobs:
           HERMES_TEST_POOLED: "1"
           HERMES_TEST_WORKERS: 24
           HERMES_TEST_FILE_TIMEOUT: 600
+          HERMES_TEST_QUARANTINE_MODE: exclude
+          HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-slice-${{ matrix.slice }}.xml
           # Ensure tests don't accidentally call real APIs
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""
           NOUS_API_KEY: ""
+
+      - name: Run quarantined Python tests (non-blocking)
+        if: ${{ !cancelled() && matrix.slice == 1 }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          if ! python3 scripts/ci/test_quarantine.py has-entries --suite python >/dev/null; then
+            echo "No quarantined python tests; skipping quarantine pass."
+            exit 0
+          fi
+          scripts/run_tests.sh --quarantine-mode only --file-retries 0 \
+            --junit-xml "$RUNNER_TEMP/pytest-junit-quarantine.xml"
+        env:
+          HERMES_TEST_WORKERS: 8
+          HERMES_TEST_FILE_TIMEOUT: 600
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+
+      - name: Upload flake telemetry JUnit reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-report-python-${{ inputs.commit || github.sha }}-slice-${{ matrix.slice }}
+          path: ${{ runner.temp }}/pytest-junit-*.xml
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: ignore
 
       - name: Save per-file duration cache (main only)
         # Only green first-attempt durations are written by the runner, so
@@ -258,10 +289,44 @@ jobs:
           # exactly-once/compaction suites are race detectors, and a rare
           # corruption that passes on retry is still a corruption.
           HERMES_TEST_FILE_RETRIES: "0"
+          HERMES_TEST_QUARANTINE_MODE: exclude
+          HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-e2e.xml
           HERMES_E2E_REQUIRE_TUI: "1"
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""
           NOUS_API_KEY: ""
+
+      - name: Run quarantined Python E2E tests (non-blocking)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          if ! python3 scripts/ci/test_quarantine.py has-entries --suite python >/dev/null; then
+            echo "No quarantined python tests; skipping E2E quarantine pass."
+            exit 0
+          fi
+          mapfile -t files < <(find tests/e2e -name 'test_*.py' -not -path 'tests/e2e/core/upgrade/*' | sort)
+          scripts/run_tests.sh --include-integration --quarantine-mode only --file-retries 0 \
+            --junit-xml "$RUNNER_TEMP/pytest-junit-e2e-quarantine.xml" "${files[@]}"
+        env:
+          HERMES_E2E_STRICT_ACCEPTANCE: ${{ inputs.strict_acceptance }}
+          HERMES_TEST_WORKERS: "3"
+          HERMES_TEST_FILE_TIMEOUT: "900"
+          HERMES_E2E_REQUIRE_TUI: "1"
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+
+      - name: Upload E2E flake telemetry JUnit reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-report-python-e2e-${{ inputs.commit || github.sha }}
+          path: ${{ runner.temp }}/pytest-junit-e2e*.xml
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: ignore
 
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
@@ -438,6 +503,7 @@ jobs:
           # shard holds at most ~7 files, so this runs each shard in one wave.
           HERMES_TEST_WORKERS: "6"
           HERMES_TEST_FILE_TIMEOUT: "3000"
+          HERMES_TEST_QUARANTINE_MODE: exclude
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""
           NOUS_API_KEY: ""

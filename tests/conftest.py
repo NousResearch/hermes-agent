@@ -297,6 +297,7 @@ from tests._fixtures.pooled_state_reset import (
     register_seeded_version_info,
     reset_test_state_after_teardown,
 )
+from tests._fixtures.quarantine_hooks import apply_quarantine_filter
 
 register_seeded_version_info(_SEEDED_VERSION_INFO)
 install_importorskip_stub_guard()
@@ -1483,6 +1484,7 @@ def pytest_collection_modifyitems(config, items):
     skip is diagnosable rather than mysterious.
     """
     _reject_contradictory_platform_marks(items)
+    apply_quarantine_filter(config, items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip
     # markers (not -m expressions) are the authoritative host filter on

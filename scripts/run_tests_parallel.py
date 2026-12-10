@@ -564,12 +564,27 @@ def _clean_pass_durations(
     return [(f, t) for f, t in file_times if f not in excluded]
 
 
+def _junit_flag_present(pytest_args: list[str]) -> bool:
+    return any(tok == "--junitxml" or tok.startswith("--junitxml=") for tok in pytest_args)
+
+
+def _read_junit_text(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
 def _run_one_file(
     file: Path,
     pytest_args: list[str],
     repo_root: Path,
     file_timeout: float,
     retries: int = 0,
+    *,
+    junit_collector=None,
 ) -> tuple[Path, int, str, dict[str, int], float]:
     """Run ``python -m pytest <file> <pytest_args>`` in a fresh subprocess.
 
@@ -603,22 +618,29 @@ def _run_one_file(
     orphan onto PID 1. This outer timeout exists only to
     bound a pathologically slow or hung file as a whole.
     """
+    first_junit: list[str] | None = [] if junit_collector is not None else None
     file, rc, output, summary, subproc_wall = _run_one_file_once(
-        file, pytest_args, repo_root, file_timeout
+        file, pytest_args, repo_root, file_timeout, junit_out=first_junit,
     )
     attempt = 0
     # A worker killed by signal (OOM, SIGKILL) or the file timeout is a runaway, not a flake:
     # relaunching it doubles the damage while the first tree is still being reaped.
     if rc < 0 or rc == 124:
         retries = 0
+    last_junit = first_junit[-1] if first_junit else ""
+    healed_on_retry = False
     while rc != 0 and attempt < retries:
         attempt += 1
         first_output = output
+        retry_junit: list[str] | None = [] if junit_collector is not None else None
         file, rc, output, summary, subproc_wall2 = _run_one_file_once(
-            file, pytest_args, repo_root, file_timeout
+            file, pytest_args, repo_root, file_timeout, junit_out=retry_junit,
         )
         subproc_wall += subproc_wall2
+        if retry_junit:
+            last_junit = retry_junit[-1]
         if rc == 0:
+            healed_on_retry = True
             output = (
                 f"⚠ FLAKY: failed on attempt 1, passed on retry "
                 f"(attempt {attempt + 1}). Fix the flake — do not ignore this.\n"
@@ -627,6 +649,12 @@ def _run_one_file(
             )
             with _flaky_lock:
                 _FLAKY_RESULTS.append((file, output))
+    if junit_collector is not None:
+        rel_file = _format_file(file, repo_root).replace("\\", "/")
+        if healed_on_retry and first_junit:
+            junit_collector.add_retry_healed(first_junit[0], last_junit, default_file=rel_file)
+        elif last_junit:
+            junit_collector.add_xml(last_junit, default_file=rel_file)
     return file, rc, output, summary, subproc_wall
 
 
@@ -643,6 +671,8 @@ def _run_one_file_once(
     pytest_args: list[str],
     repo_root: Path,
     file_timeout: float,
+    *,
+    junit_out: list[str] | None = None,
 ) -> tuple[Path, int, str, dict[str, int], float]:
     """Single attempt of a per-file pytest subprocess (see _run_one_file)."""
 
@@ -668,9 +698,15 @@ def _run_one_file_once(
     # Every tempfile.* call inside the test process lands in the same per-run root, so the
     # parent's cleanup of ``temproot`` removes them too instead of leaving them in /tmp.
     env["TMPDIR"] = temproot
+    junit_path = Path(temproot) / "junit.xml" if junit_out is not None else None
+    effective_args = (
+        [*pytest_args, f"--junitxml={junit_path}"]
+        if junit_path is not None and not _junit_flag_present(pytest_args)
+        else pytest_args
+    )
 
     subproc_start = time.monotonic()
-    proc, pgid = start_pytest(file, pytest_args, repo_root, env, _runner_scratch_root())
+    proc, pgid = start_pytest(file, effective_args, repo_root, env, _runner_scratch_root())
 
     try:
         output, _ = proc.communicate(timeout=file_timeout)
@@ -698,6 +734,8 @@ def _run_one_file_once(
 
         output +=  "\n"
     finally:
+        if junit_out is not None and junit_path is not None:
+            junit_out.append(_read_junit_text(junit_path))
         _kill_detached_leftovers(temproot)
         # Delete the temp root for this attempt. Nothing reads it after the
         # subprocess exits. More than 3000 of them fill the disk of the
@@ -1351,6 +1389,102 @@ def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
 
 
+def _add_quarantine_and_junit_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register quarantine-manifest and JUnit XML options (env defaults read and popped once)."""
+    env_mode = os.environ.pop("HERMES_TEST_QUARANTINE_MODE", "").strip().lower() or "off"
+    env_manifest = os.environ.pop("HERMES_TEST_QUARANTINE_MANIFEST", "").strip() or None
+    env_junit = os.environ.pop("HERMES_TEST_JUNIT_XML", "").strip() or None
+    os.environ.pop("HERMES_TEST_QUARANTINE_IDS", None)
+    parser.add_argument(
+        "--quarantine-mode",
+        choices=("off", "exclude", "only"),
+        default=env_mode if env_mode in ("off", "exclude", "only") else "off",
+        help="Quarantine handling: off (default), exclude (blocking pass), or only (non-blocking quarantine pass).",
+    )
+    parser.add_argument(
+        "--quarantine-manifest",
+        default=env_manifest,
+        help="Path to quarantined_tests.json (default: scripts/ci/quarantined_tests.json).",
+    )
+    parser.add_argument(
+        "--junit-xml",
+        default=env_junit,
+        help="Write a merged JUnit XML report (including retry flakes) to this path.",
+    )
+
+
+def _apply_quarantine_selection(
+    files: list[Path], args: argparse.Namespace, repo_root: Path,
+) -> tuple[list[Path], list[str], bool]:
+    """Apply manifest-driven quarantine selection; returns ``(files, child_ids, skip_run)``."""
+    mode = getattr(args, "quarantine_mode", "off")
+    if mode == "off":
+        return files, [], False
+    from scripts.ci.test_quarantine import DEFAULT_MANIFEST, load_entries, select_python_files
+
+    raw_manifest = getattr(args, "quarantine_manifest", None)
+    manifest_path = Path(raw_manifest) if raw_manifest else (repo_root / DEFAULT_MANIFEST)
+    if not manifest_path.is_absolute():
+        manifest_path = repo_root / manifest_path
+    if not manifest_path.is_file():
+        if mode == "only":
+            print(f"No quarantine manifest at {manifest_path}; skipping quarantine pass.", flush=True)
+            return [], [], True
+        return files, [], False
+    entries = load_entries(manifest_path, suite="python", repo_root=repo_root, strict=False)
+    selected, active_ids, dropped_files = select_python_files(files, repo_root, entries, mode)
+    if mode == "only" and not selected:
+        print("No quarantined python tests in manifest; skipping quarantine pass.", flush=True)
+        return [], [], True
+    if mode == "exclude" and (dropped_files or active_ids):
+        print(
+            f"note: quarantine excluded {dropped_files} whole file(s) and "
+            f"{len(active_ids)} test selector(s) from this blocking run.",
+            flush=True,
+        )
+    elif mode == "only":
+        print(
+            f"note: quarantine pass running {len(selected)} file(s) for "
+            f"{len(active_ids)} quarantined python selector(s).",
+            flush=True,
+        )
+    return selected, active_ids, False
+
+
+def _create_junit_collector(args: argparse.Namespace):
+    if not getattr(args, "junit_xml", None):
+        return None
+    from scripts.ci.junit_collector import JUnitCollector
+
+    return JUnitCollector(suite_name="hermes-python")
+
+
+def _print_time_distribution(
+    file_times: list[tuple[Path, float]], elapsed: float, jobs: int, repo_root: Path,
+) -> None:
+    if not file_times:
+        return
+    times = sorted([t for _, t in file_times])
+    total_subproc = sum(times)
+    p50 = times[len(times) // 2]
+    p90 = times[int(len(times) * 0.90)]
+    p95 = times[int(len(times) * 0.95)]
+    p99 = times[min(int(len(times) * 0.99), len(times) - 1)]
+    max_t = times[-1]
+    fast = sum(1 for t in times if t < 1.0)
+    fast_2s = sum(1 for t in times if t < 2.0)
+    print()
+    print("=== Per-file subprocess time distribution ===")
+    print(f"  Files:   {len(times)}")
+    print(f"  Total subprocess CPU-wall: {total_subproc:.1f}s  (runner wall: {elapsed:.1f}s, parallelism: {jobs}x)")
+    print(f"  P50: {p50:.2f}s  P90: {p90:.2f}s  P95: {p95:.2f}s  P99: {p99:.2f}s  Max: {max_t:.2f}s")
+    print(f"  <1s: {fast} files ({fast/len(times)*100:.0f}%)  <2s: {fast_2s} files ({fast_2s/len(times)*100:.0f}%)")
+    slowest = sorted(file_times, key=lambda x: x[1], reverse=True)[:10]
+    print("  Top 10 slowest:")
+    for f, t in slowest:
+        print(f"    {t:>6.2f}s  {_format_file(f, repo_root)}")
+
+
 def _dispatch_suite_work(
     files: list[Path],
     args: argparse.Namespace,
@@ -1360,6 +1494,7 @@ def _dispatch_suite_work(
     on_done,
 ) -> None:
     """Execute *files* via pooled batches when ``--pooled`` is on, else per-file."""
+    junit_collector = getattr(args, "junit_collector", None)
     if getattr(args, "pooled", False) and len(files) > 1:
         if str(repo_root / "scripts") not in sys.path:
             sys.path.insert(0, str(repo_root / "scripts"))
@@ -1377,11 +1512,49 @@ def _dispatch_suite_work(
                 _run_one_file, file, pytest_passthrough, repo_root,
                 _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations),
                 args.file_retries,
+                junit_collector=junit_collector,
             )
             fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
             futures.append(fut)
         for fut in futures:
             fut.result() if fut.exception() is None else None
+
+
+def _translate_node_id_selectors(
+    args: argparse.Namespace,
+    bare_passthrough: list[str],
+    explicit_passthrough: list[str],
+) -> list[str]:
+    """Translate ``file.py::test_x`` positional node-id selectors into ``file.py`` + ``-k``."""
+    if not args.paths_positional:
+        return bare_passthrough
+    node_id_selectors: list[tuple[str, str]] = []
+    translated: list[str] = []
+    for raw in args.paths_positional:
+        if "::" not in raw:
+            translated.append(raw)
+            continue
+        file_part, _, selector = raw.partition("::")
+        leaf = selector.rsplit("::", 1)[-1].split("[", 1)[0]
+        node_id_selectors.append((raw, leaf))
+        translated.append(file_part)
+    if not node_id_selectors:
+        return bare_passthrough
+    args.paths_positional = translated
+    keys = [leaf for _, leaf in node_id_selectors]
+    expr = " or ".join(dict.fromkeys(keys))
+    for raw, leaf in node_id_selectors:
+        print(
+            f"note: '{raw}' is a pytest node id; this runner is "
+            f"file-granular. Running the file with -k {leaf!r}.",
+            file=sys.stderr,
+        )
+    if not any(
+        t == "-k" or t.startswith("-k=") or (t.startswith("-k") and len(t) > 2)
+        for t in bare_passthrough + explicit_passthrough
+    ):
+        return bare_passthrough + ["-k", expr]
+    return bare_passthrough
 
 
 def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_count: int, repo_root: Path, test_counts: dict[Path, int]) -> tuple[list[Path], dict[Path, int], int]:
@@ -1499,6 +1672,7 @@ def main() -> int:
     )
     parser.add_argument("--require-paths", action="store_true", help="Refuse to run with no test path (`just test`).")
     _add_pooled_arguments(parser)
+    _add_quarantine_and_junit_arguments(parser)
     parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
     parser.add_argument("paths_positional", nargs="*", metavar="PATH", help="Restrict discovery to these paths (directories or .py files); '--' forwards trailing flags to pytest.")
     OUR_FLAGS = {
@@ -1506,6 +1680,7 @@ def main() -> int:
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
         "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled",
         "--batch-size", "--shuffle", "--strict-pooled",
+        "--quarantine-mode", "--quarantine-manifest", "--junit-xml",
     }
     # pytest short flags that consume the NEXT token as their value.
     PYTEST_VALUE_FLAGS = {"-k", "-m", "-p", "-o", "-c", "-r", "-W"}
@@ -1566,43 +1741,7 @@ def main() -> int:
             parser.error(flag_error)
 
     # ── Node-id selectors → file + ``-k`` filter ────────────────────────────
-    # This runner is FILE-granular: it spawns one ``pytest <file>`` per test
-    # file. A pytest node id (``tests/foo.py::TestBar::test_baz``) is not an
-    # existing path, so discovery silently dropped it and the run exited with
-    # "No test files to run" — the selector looked accepted but nothing ran.
-    # Translate instead: run the FILE and narrow with ``-k`` on the last
-    # segment, which is what the caller meant.
-    node_id_selectors: list[tuple[str, str]] = []
-    if args.paths_positional:
-        translated: list[str] = []
-        for raw in args.paths_positional:
-            if "::" not in raw:
-                translated.append(raw)
-                continue
-            file_part, _, selector = raw.partition("::")
-            leaf = selector.rsplit("::", 1)[-1]
-            # Strip a parametrized id (``test_x[case]``) down to the function
-            # name; ``-k`` matches substrings, and brackets are -k syntax.
-            leaf = leaf.split("[", 1)[0]
-            node_id_selectors.append((raw, leaf))
-            translated.append(file_part)
-        if node_id_selectors:
-            args.paths_positional = translated
-            keys = [leaf for _, leaf in node_id_selectors]
-            expr = " or ".join(dict.fromkeys(keys))
-            for raw, leaf in node_id_selectors:
-                print(
-                    f"note: '{raw}' is a pytest node id; this runner is "
-                    f"file-granular. Running the file with -k {leaf!r}.",
-                    file=sys.stderr,
-                )
-            # Only inject -k when the caller didn't pass one themselves; their
-            # explicit filter wins over our inferred one.
-            if not any(
-                t == "-k" or t.startswith("-k=") or (t.startswith("-k") and len(t) > 2)
-                for t in bare_passthrough + explicit_passthrough
-            ):
-                bare_passthrough = bare_passthrough + ["-k", expr]
+    bare_passthrough = _translate_node_id_selectors(args, bare_passthrough, explicit_passthrough)
 
     # Bare flags run before any explicit ``--`` passthrough so ordering is
     # intuitive (``run_tests.sh tests/foo.py -q -- --tb=long`` → ``-q --tb=long``).
@@ -1618,10 +1757,13 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
     files, roots = _select_files(args, pytest_passthrough, repo_root)
-
+    files, quarantine_ids, skip_quarantine = _apply_quarantine_selection(files, args, repo_root)
+    if skip_quarantine:
+        return 0
     if not files:
         print("No test files to run", file=sys.stderr)
         return 1
+    args.junit_collector = _create_junit_collector(args)
 
     # --generate-slices: compute LPT distribution and emit JSON, then exit.
     if args.generate_slices is not None:
@@ -1725,7 +1867,15 @@ def main() -> int:
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     _sweep_killed_run_roots(_runner_scratch_root())
-    _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
+    if quarantine_ids:
+        os.environ["HERMES_TEST_QUARANTINE_MODE"] = args.quarantine_mode
+        os.environ["HERMES_TEST_QUARANTINE_IDS"] = json.dumps(quarantine_ids)
+    try:
+        _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
+    finally:
+        if quarantine_ids:
+            os.environ.pop("HERMES_TEST_QUARANTINE_MODE", None)
+            os.environ.pop("HERMES_TEST_QUARANTINE_IDS", None)
 
     elapsed = time.monotonic() - started
     print()
@@ -1783,35 +1933,15 @@ def main() -> int:
     clean_times = _clean_pass_durations(
         file_times, failures, _FLAKY_RESULTS,
     )
-    if clean_times:
+    if clean_times and args.quarantine_mode != "only":
         _save_durations(clean_times, repo_root)
         print(f"  Durations cached to {_DURATIONS_FILE} ({len(clean_times)} files)")
 
-    # Per-file time distribution (throwaway diagnostic — shows how
-    # subprocess time is distributed so we can see if startup dominates).
-    if file_times:
-        times = sorted([t for _, t in file_times])
-        total_subproc = sum(times)
-        median_t = times[len(times) // 2]
-        p50 = median_t
-        p90 = times[int(len(times) * 0.90)]
-        p95 = times[int(len(times) * 0.95)]
-        p99 = times[min(int(len(times) * 0.99), len(times) - 1)]
-        max_t = times[-1]
-        # How many files finish in <1s? That's roughly "just startup".
-        fast = sum(1 for t in times if t < 1.0)
-        fast_2s = sum(1 for t in times if t < 2.0)
-        print()
-        print("=== Per-file subprocess time distribution ===")
-        print(f"  Files:   {len(times)}")
-        print(f"  Total subprocess CPU-wall: {total_subproc:.1f}s  (runner wall: {elapsed:.1f}s, parallelism: {args.jobs}x)")
-        print(f"  P50: {p50:.2f}s  P90: {p90:.2f}s  P95: {p95:.2f}s  P99: {p99:.2f}s  Max: {max_t:.2f}s")
-        print(f"  <1s: {fast} files ({fast/len(times)*100:.0f}%)  <2s: {fast_2s} files ({fast_2s/len(times)*100:.0f}%)")
-        # Top 10 slowest files — likely the ones dragging the run.
-        slowest = sorted(file_times, key=lambda x: x[1], reverse=True)[:10]
-        print("  Top 10 slowest:")
-        for f, t in slowest:
-            print(f"    {t:>6.2f}s  {_format_file(f, repo_root)}")
+    if args.junit_collector is not None and args.junit_xml:
+        written = args.junit_collector.write(Path(args.junit_xml))
+        print(f"  JUnit XML written to {args.junit_xml} ({written} test cases)")
+
+    _print_time_distribution(file_times, elapsed, args.jobs, repo_root)
 
     skips_fail_the_run = bool(args.fail_on_skip) and _report_skips(skipped_files, repo_root)
 

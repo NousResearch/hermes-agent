@@ -1,0 +1,53 @@
+"""Env-gated pytest collection hook for test-level quarantine (exclude / only).
+
+Driven through environment variables set by ``scripts/run_tests_parallel.py``
+(never ``-p <plugin>`` CLI flags, matching ``tests/_fixtures/pooled_hooks.py``).
+When ``HERMES_TEST_QUARANTINE_MODE`` is unset or ``off``, this is a no-op.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from scripts.ci.test_quarantine import match_any_python_nodeid
+
+_MODE_ENV = "HERMES_TEST_QUARANTINE_MODE"
+_IDS_ENV = "HERMES_TEST_QUARANTINE_IDS"
+
+
+def _load_quarantine_spec() -> tuple[str, list[str]]:
+    mode = os.environ.get(_MODE_ENV, "").strip().lower()
+    if mode not in ("exclude", "only"):
+        return "off", []
+    raw_ids = os.environ.get(_IDS_ENV, "").strip()
+    if not raw_ids:
+        return mode, []
+    try:
+        parsed = json.loads(raw_ids)
+    except ValueError:
+        return "off", []
+    if not isinstance(parsed, list):
+        return "off", []
+    return mode, [str(item) for item in parsed if isinstance(item, str) and item.strip()]
+
+
+def apply_quarantine_filter(config: Any, items: list[Any]) -> None:
+    """Deselect quarantined tests in ``exclude`` mode or non-quarantined tests in ``only`` mode."""
+    mode, test_ids = _load_quarantine_spec()
+    if mode == "off":
+        return
+    if mode == "exclude" and not test_ids:
+        return
+
+    kept: list[Any] = []
+    deselected: list[Any] = []
+    for item in items:
+        matched = bool(test_ids) and match_any_python_nodeid(item.nodeid, test_ids)
+        keep = matched if mode == "only" else not matched
+        (kept if keep else deselected).append(item)
+
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = kept

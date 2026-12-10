@@ -1,0 +1,67 @@
+name: CI Flake Watchdog
+
+# Aggregates Playwright JSON (desktop-core-e2e) and pytest JUnit XML (python)
+# flake-report-* artifacts from recent main, canary, and release runs, checks
+# scripts/ci/quarantined_tests.json for expired 14-day SLAs or healthy tests
+# ready to graduate, and keeps one rolling maintenance issue up to date.
+
+on:
+  schedule:
+    # Daily at 08:15 UTC (after the 06:41 UTC daily canary run settles).
+    - cron: '15 8 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview the flake report and planned issue action without writing to GitHub Issues.
+        type: boolean
+        default: true
+      days:
+        description: Lookback window in days for workflow runs.
+        type: string
+        default: '14'
+      threshold:
+        description: Per-test flake rate threshold (e.g. 0.02 = 2%).
+        type: string
+        default: '0.02'
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: flake-watchdog-${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.run_id || 'rolling' }}
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    name: Aggregate flake telemetry and quarantine SLA
+    if: github.repository == 'NousResearch/hermes-agent' || github.event_name == 'workflow_dispatch'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Aggregate CI flake telemetry and sync rolling issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          DAYS: ${{ inputs.days || '14' }}
+          THRESHOLD: ${{ inputs.threshold || '0.02' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          args=(
+            --from-github
+            --repo "$GITHUB_REPOSITORY"
+            --days "$DAYS"
+            --threshold "$THRESHOLD"
+            --run-url "$RUN_URL"
+            --summary-out "$GITHUB_STEP_SUMMARY"
+            --update-issue
+          )
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/ci/flake_watchdog.py "${args[@]}"

@@ -5,6 +5,8 @@ from contextvars import ContextVar
 from persistence.core.errors import AuthorityRefusal
 
 _finite_turn = ContextVar('finite_turn', default=None)
+_finite_holds: ContextVar[list | None] = ContextVar('finite_holds', default=None)  # process ids held by this finite turn
+_held_process_ids: set[str] = set()  # every running finite turn's holds (watchers run on another thread)
 _unattended_turn = ContextVar('unattended_turn', default=False)
 _hermes_launched_turn = ContextVar('hermes_launched_turn', default=False)
 
@@ -48,14 +50,32 @@ def hermes_launched_turn():
     return _hermes_launched_turn.get()
 
 
+def hold_for_finite_turn(session) -> None:
+    """Keep *session*'s gateway completion watcher from delivering while this finite turn runs: the
+    turn's stop gate takes the completion itself. Released when the turn's scope ends, so a
+    completion the turn did not take still reaches the session afterwards."""
+    holds = _finite_holds.get()
+    if holds is not None:
+        holds.append(session.id)
+        _held_process_ids.add(session.id)
+
+
+def held_for_finite_turn(session_id: str) -> bool:
+    """Whether a running finite turn takes this process's completion (see :func:`hold_for_finite_turn`)."""
+    return session_id in _held_process_ids
+
+
 @contextmanager
 def finite_turn_scope(finite, unattended=False, hermes_launched=False):
     token = _finite_turn.set(finite)
     unattended_token = _unattended_turn.set(bool(finite and unattended))
     launched_token = _hermes_launched_turn.set(bool(finite and hermes_launched))
+    holds_token = _finite_holds.set([] if finite is True else None)
     try:
         yield
     finally:
+        _held_process_ids.difference_update(_finite_holds.get() or ())
+        _finite_holds.reset(holds_token)
         _hermes_launched_turn.reset(launched_token)
         _unattended_turn.reset(unattended_token)
         _finite_turn.reset(token)

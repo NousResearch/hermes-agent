@@ -99,9 +99,11 @@ def finite_turn_delivers_completions() -> bool:
 
     The one rule for every path that arranges delivery: the spawn, a poll promoted to a notify, a
     foreground command moved to the background, and the finite stop gate. When it holds, the stop
-    gate is the completion's only consumer: no gateway watcher is armed, so the same exit is never
-    delivered twice. A hosted scope (no consumer binds it), a delegated child (its completion goes to
-    the parent only on handoff) and ``off`` notifications are excluded."""
+    gate takes the completion while the turn runs and the gateway watcher is held until the turn ends
+    (``gateway.session_finite.hold_for_finite_turn``); it then writes only a completion the turn did
+    not take, so one exit is never delivered twice. A hosted scope (no consumer binds it), a
+    delegated child (its completion goes to the parent only on handoff) and ``off`` notifications are
+    excluded."""
     from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- lazy: process_manage stays import-light
     from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- this module's lazy gateway imports keep process_manage import-light
     from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like the imports above
@@ -157,16 +159,18 @@ def _promote(registry, session) -> None:
 
     CLI, TUI/Desktop and ``hermes chat -q`` drain ``completion_queue``, which the exit path fills
     whenever the flag is set. The messaging gateway delivers only through a per-process watcher, so a
-    process started silently also needs the chat routing stamped and a watcher armed. A finite turn
-    that delivers its own completions arms neither: its stop gate drains the queue."""
+    process started silently also needs the chat routing stamped and a watcher armed. In a finite
+    turn that delivers its own completions the watcher is held until the turn ends."""
     from tools.terminal_tool_background import _register_completion_watcher, _stamp_gateway_routing
     from gateway.session_context import get_session_env
-    if not finite_turn_delivers_completions():
-        if not session.watcher_platform:
-            _stamp_gateway_routing(session, get_session_env)
-        # watcher_interval is set only by _register_completion_watcher: 0 means no watcher yet.
-        if session.watcher_platform and not session.watcher_interval:
-            _register_completion_watcher(registry, session, session.session_key)
+    if finite_turn_delivers_completions():
+        from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
+        hold_for_finite_turn(session)
+    if not session.watcher_platform:
+        _stamp_gateway_routing(session, get_session_env)
+    # watcher_interval is set only by _register_completion_watcher: 0 means no watcher yet.
+    if session.watcher_platform and not session.watcher_interval:
+        _register_completion_watcher(registry, session, session.session_key)
     try:
         registry._write_checkpoint()
     except Exception:

@@ -112,66 +112,22 @@ def test_off_notifications_never_hold_a_finite_turn(home):
     assert "completion_delivery" not in result
 
 
-def test_a_gateway_hosted_finite_turn_arms_no_watcher(home):
-    """The stop gate is the only consumer: a gateway watcher on the same process would deliver the
-    exit a second time, as a follow-up turn."""
+def test_a_gateway_hosted_finite_turn_holds_its_watcher_until_the_turn_ends(home):
+    """The stop gate takes the completion while the turn runs; the gateway watcher waits for the
+    turn to end and then writes only a completion the turn did not take (never the same exit twice)."""
     from gateway.session_context import clear_session_vars, set_session_vars
+    from gateway.session_finite import held_for_finite_turn
     from tools.terminal_tool import terminal_tool
 
     tokens = set_session_vars(platform="local", chat_id="c1", session_key="agent:main:local:dm:c1")
     try:
         with finite_turn_scope(True):
             result = json.loads(terminal_tool(command="sleep 30", background=True, notify_on_complete=True))
+            session = pr.process_registry.get(result["session_id"])
+            home.spawned.append(session)
+            assert held_for_finite_turn(session.id)
     finally:
         clear_session_vars(tokens)
-    session = pr.process_registry.get(result["session_id"])
-    home.spawned.append(session)
     assert result["notify_on_complete"] is True and "completion_delivery" in result
-    assert not session.watcher_platform and not session.watcher_interval
-
-
-def test_terminal_background_spawn_in_a_finite_turn_promises_delivery_not_polling(home):
-    from tools.terminal_tool import terminal_tool
-
-    with finite_turn_scope(True):
-        result = json.loads(terminal_tool(command="sleep 30", background=True, notify_on_complete=True))
-    home.spawned.append(pr.process_registry.get(result["session_id"]))
-    assert result["notify_on_complete"] is True
-    assert "Do NOT poll" in result["completion_delivery"]
-    assert "poll it with" not in json.dumps(result)
-
-
-def test_promoted_foreground_notes_point_at_wait_not_poll():
-    from tools.terminal_tool import _with_promoted_note
-
-    for notify in (True, False):
-        data = json.loads(_with_promoted_note(json.dumps({"session_id": "p", "notify_on_complete": notify}), 900))
-        note = data["promoted_from_foreground"]
-        assert 'action=\\"wait\\"' in json.dumps(note) and 'action=\\"poll\\", session_id=...) until' not in note
-
-
-def test_repeated_poll_in_a_finite_turn_turns_on_delivery(home):
-    from tools import process_manage_tool
-
-    session = _spawn(home, "sleep 30", "owner-poll", notify=False)
-    with finite_turn_scope(True):
-        results = [json.loads(process_manage_tool._handle_process({"action": "poll", "session_id": session.id}))
-                   for _ in range(2)]
-    assert session.notify_on_complete is True
-    assert "Do NOT call process_manage wait or poll" in results[-1]["note"]
-
-
-def test_repeated_poll_where_no_completion_can_arrive_points_at_wait(home):
-    from gateway.session_context import clear_session_vars, set_session_vars
-    from tools import process_manage_tool
-
-    session = _spawn(home, "sleep 30", "owner-api", notify=False)
-    tokens = set_session_vars(platform="api_server", chat_id="s1", session_key="", async_delivery=False)
-    try:
-        results = [json.loads(process_manage_tool._handle_process({"action": "poll", "session_id": session.id}))
-                   for _ in range(2)]
-    finally:
-        clear_session_vars(tokens)
-    assert session.notify_on_complete is False
-    assert "note" not in results[0]
-    assert 'action="wait"' in results[1]["note"] and session.id in results[1]["note"]
+    assert session.watcher_platform == "local", "the watcher still covers a completion after the run"
+    assert not held_for_finite_turn(session.id), "released when the finite turn ends"

@@ -122,10 +122,14 @@ def _apply_async_support(proc_session, result_data, notify_on_complete, watch_pa
     from terminal_backends.hosted_scope import hosted_scope
     from tools.process_registry_wait_policy import finite_turn_delivers_completions  # health: allow PLC0415 -- lazy like the gateway import above (spawn path stays import-light)
 
-    # The finite stop gate is this completion's only consumer: no gateway routing, so no watcher
-    # delivers the same exit a second time.
+    # The finite stop gate takes this completion; the gateway watcher is held until the turn ends
+    # (a completion taken by then is consumed), so one exit is never delivered twice.
     if notify_on_complete and finite_turn_delivers_completions():
+        from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy like the gateway import above
         result_data["completion_delivery"] = _FINITE_DELIVERY_NOTE
+        hold_for_finite_turn(proc_session)
+        if async_delivery_supported():
+            _stamp_gateway_routing(proc_session, get_session_env)
         return notify_on_complete, watch_patterns
     # A hosted agent's process is invisible outside its scope, and no notification consumer binds
     # that scope (the gateway watcher and every drain pass over it), so its notice could never land.
@@ -309,8 +313,9 @@ def _stamp_routing_if_gateway(process_registry, session, session_key) -> None:
     from gateway.session_context import async_delivery_supported, get_session_env
     from tools.process_registry_wait_policy import finite_turn_delivers_completions  # health: allow PLC0415 -- lazy like the gateway import above
     if finite_turn_delivers_completions():
-        return  # the finite stop gate delivers it (see _apply_async_support)
-    if not async_delivery_supported():
+        from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy like the gateway import above
+        hold_for_finite_turn(session)  # the finite stop gate takes it (see _apply_async_support)
+    elif not async_delivery_supported():
         session.notify_on_complete = False
         return
     _stamp_gateway_routing(session, get_session_env)

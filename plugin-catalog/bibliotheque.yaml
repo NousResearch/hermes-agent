@@ -1,13 +1,13 @@
 name: bibliotheque
 repo: https://github.com/dyiapanis/bibliotheque
-sha: d16af25a185d0916a5f285e4f9e1bc38e1de333e
-description: "Local, multimodal, semantic search for agents across your documents, notes, bookmarks and media. Disclosure — downloads about 480 MB of EmbeddingGemma-2 ONNX model weights from Hugging Face at a pinned revision on first setup, offline after that; reads the folders you point it at, outside the plugin directory, including email archives found there (.eml, mbox and Maildir messages); when you enable bookmarks ingestion (off by default) it reads the bookmark stores of Chrome, Chromium, Edge, Brave, Vivaldi, Firefox and Safari read-only and copies them into local snapshots; runs pandoc, pdftotext, ffmpeg and curl from PATH, and ffmpeg samples video files at 0.5 frames per second (first 240 frames) into its local cache to index them; fetches the http(s) URLs you add, from public hosts only, re-checked on every redirect; runs source adapters as local subprocesses, and the optional Raindrop and Notion adapters send RAINDROP_API_TOKEN to Raindrop's API and NOTION_TOKEN to api.notion.com; the dashboard search tab starts a long-lived local search process the first time it is opened; with BIBLIOTHEQUE_AUTO_BOOTSTRAP=1 the standalone MCP launcher installs its Python environment from PyPI, about 1.7 GB."
+sha: 31993e77900e6f438c20f45c4a6e378e87356f15
+description: "Local, multimodal, semantic search for agents across your documents, notes, bookmarks and media. Disclosure — downloads about 480 MB of EmbeddingGemma-2 ONNX model weights from Hugging Face at a pinned revision on first setup, offline after that; reads the folders you point it at, outside the plugin directory, including email archives found there (.eml, mbox and Maildir messages); when you enable bookmarks ingestion (off by default) it reads the bookmark stores of Chrome, Chromium, Edge, Brave, Vivaldi, Firefox and Safari read-only and copies them into local snapshots; runs pandoc, pdftotext and ffmpeg from PATH, and ffmpeg samples video files at 0.5 frames per second (first 240 frames) into its local cache to index them; runs source adapters as local subprocesses, and the optional Raindrop and Notion adapters send RAINDROP_API_TOKEN to Raindrop's API and NOTION_TOKEN to api.notion.com; the dashboard search tab starts a long-lived local search process the first time it is opened; with BIBLIOTHEQUE_AUTO_BOOTSTRAP=1 the standalone MCP launcher installs its Python environment from PyPI, about 1.7 GB."
 maintainer: dyiapanis
 tier: community
 category: tools
 docs_url: https://github.com/dyiapanis/bibliotheque#readme
-version: "0.1.33"
-image: https://raw.githubusercontent.com/dyiapanis/bibliotheque/d16af25a185d0916a5f285e4f9e1bc38e1de333e/assets/banner.jpg
+version: "0.1.34"
+image: https://raw.githubusercontent.com/dyiapanis/bibliotheque/31993e77900e6f438c20f45c4a6e378e87356f15/assets/banner.jpg
 readme: true
 platforms:
 - linux

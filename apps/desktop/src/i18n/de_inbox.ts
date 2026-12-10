@@ -4,8 +4,6 @@ export const deInbox: InboxCopy = {
   fromChat: 'In deinem Chat',
   messageGone: 'Diese Nachricht ist nicht mehr im Chat. Sie wurde vielleicht gelöscht oder zusammengefasst.',
   openFailed: 'Der Chat konnte nicht geöffnet werden',
-  hermesEntry: 'Hermes',
-  hermesEntryHint: 'Dein laufender Chat',
   title: 'Posteingang',
   unreadCount: (count: number) => `${count} ungelesen`,
   loading: 'Posteingang wird geladen…',

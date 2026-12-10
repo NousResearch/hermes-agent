@@ -1954,8 +1954,6 @@
     "inbox.emptyDesc",
     "inbox.emptyTitle",
     "inbox.fromChat",
-    "inbox.hermesEntry",
-    "inbox.hermesEntryHint",
     "inbox.loadFailed",
     "inbox.loading",
     "inbox.markReadFailed",

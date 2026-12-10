@@ -4,8 +4,6 @@ export const arInbox: InboxCopy = {
   fromChat: 'في محادثتك',
   messageGone: 'لم تعد هذه الرسالة في المحادثة. ربما حُذفت أو لُخّصت.',
   openFailed: 'تعذّر فتح هذه المحادثة',
-  hermesEntry: 'Hermes',
-  hermesEntryHint: 'محادثتك المستمرة',
   title: 'صندوق الوارد',
   unreadCount: (count: number) => `${count} غير مقروءة`,
   loading: 'جارٍ تحميل صندوق الوارد…',

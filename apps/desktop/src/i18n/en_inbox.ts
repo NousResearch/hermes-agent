@@ -4,8 +4,6 @@ export const enInbox: InboxCopy = {
   fromChat: 'In your chat',
   messageGone: 'That message is no longer in the chat. It may have been deleted or summarized.',
   openFailed: "Couldn't open that chat",
-  hermesEntry: 'Hermes',
-  hermesEntryHint: 'Your ongoing chat',
   title: 'Inbox',
   unreadCount: (count: number) => `${count} unread`,
   loading: 'Loading inbox…',

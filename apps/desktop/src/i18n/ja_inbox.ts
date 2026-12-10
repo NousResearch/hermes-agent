@@ -4,8 +4,6 @@ export const jaInbox: InboxCopy = {
   fromChat: 'チャット内',
   messageGone: 'そのメッセージはもうチャットにありません。削除されたか、要約された可能性があります。',
   openFailed: 'チャットを開けませんでした',
-  hermesEntry: 'Hermes',
-  hermesEntryHint: 'いつものチャット',
   title: '受信トレイ',
   unreadCount: (count: number) => `未読 ${count} 件`,
   loading: '受信トレイを読み込み中…',

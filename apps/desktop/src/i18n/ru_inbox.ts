@@ -4,8 +4,6 @@ export const ruInbox: InboxCopy = {
   fromChat: 'В вашем чате',
   messageGone: 'Этого сообщения больше нет в чате. Возможно, его удалили или сжали в сводку.',
   openFailed: 'Не удалось открыть этот чат',
-  hermesEntry: 'Hermes',
-  hermesEntryHint: 'Ваш постоянный чат',
   title: 'Входящие',
   unreadCount: (count: number) => `Непрочитанных: ${count}`,
   loading: 'Загрузка входящих…',

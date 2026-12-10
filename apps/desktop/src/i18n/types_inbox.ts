@@ -5,9 +5,6 @@ export interface InboxCopy {
   /** The opened chat no longer holds the message the row pointed at. */
   messageGone: string
   openFailed: string
-  /** The sidebar's pinned door to main Hermes's ongoing chat (outside Bot Mode). */
-  hermesEntry: string
-  hermesEntryHint: string
   title: string
   /** Badge aria-label on the sidebar row. */
   unreadCount: (count: number) => string

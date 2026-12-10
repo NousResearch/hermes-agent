@@ -4,12 +4,12 @@
  * time (`session.list {title, include_hidden}`; compression resolves to the
  * live tip). Never a stored session id, never recency.
  *
- * With Bot Mode loaded its own door opens it (`openBotCanonicalChat`: the bot
- * row's path, tab rules and intro). Without it, this opens the same row as an
- * ordinary chat, so the pinned "Hermes" entry and an Inbox row reach the very
- * history Bot Mode shows and toggling Bot Mode never splits it. A missing row
- * is minted adopt-before-mint: looked up again, created hidden, titled, and on a
- * title conflict the row that holds the title is opened instead.
+ * An Inbox message row opens it through Bot Mode's own door when the plugin is
+ * loaded (`openBotCanonicalChat`: the agent row's path, tab rules and intro), so
+ * the row and the sidebar's agent row reach the very same history. Before the
+ * plugin has loaded it opens the same registry row as an ordinary chat. A
+ * missing row is minted adopt-before-mint: looked up again, created hidden,
+ * titled, and on a title conflict the row that holds the title is opened.
  */
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { CANONICAL_CHAT_TITLE, openBotCanonicalChat } from '@/plugins/hermes-bots/canonical-chat'

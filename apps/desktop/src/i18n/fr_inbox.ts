@@ -4,8 +4,6 @@ export const frInbox: InboxCopy = {
   fromChat: 'Dans votre conversation',
   messageGone: "Ce message n'est plus dans la conversation. Il a peut-être été supprimé ou résumé.",
   openFailed: "Impossible d'ouvrir cette conversation",
-  hermesEntry: 'Hermes',
-  hermesEntryHint: 'Votre conversation en cours',
   title: 'Boîte de réception',
   unreadCount: (count: number) => `${count} non lus`,
   loading: 'Chargement de la boîte de réception…',

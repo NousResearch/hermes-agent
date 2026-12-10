@@ -4,8 +4,6 @@ export const esInbox: InboxCopy = {
   fromChat: 'En tu chat',
   messageGone: 'Ese mensaje ya no está en el chat. Puede que se haya eliminado o resumido.',
   openFailed: 'No se pudo abrir ese chat',
-  hermesEntry: 'Hermes',
-  hermesEntryHint: 'Tu chat de siempre',
   title: 'Bandeja de entrada',
   unreadCount: (count: number) => `${count} sin leer`,
   loading: 'Cargando la bandeja de entrada…',

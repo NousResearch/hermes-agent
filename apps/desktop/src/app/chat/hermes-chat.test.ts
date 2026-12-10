@@ -34,7 +34,7 @@ beforeEach(() => {
   requestGatewayForAgent.mockReset()
 })
 
-describe("main Hermes's one ongoing chat outside Bot Mode", () => {
+describe("main Hermes's one ongoing chat before Bot Mode's door is loaded", () => {
   it('opens the registry row found by its name, at its live tip, never minting another', async () => {
     requestGatewayForAgent.mockResolvedValue({
       sessions: [{ id: 'bot-chat', resolved_id: 'bot-chat-2', title: 'Bot Chat' }]

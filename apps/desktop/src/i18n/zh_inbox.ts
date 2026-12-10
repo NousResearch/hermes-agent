@@ -4,8 +4,6 @@ export const zhInbox: InboxCopy = {
   fromChat: '在你的聊天中',
   messageGone: '这条消息已不在聊天中，可能已被删除或压缩成摘要。',
   openFailed: '无法打开该聊天',
-  hermesEntry: 'Hermes',
-  hermesEntryHint: '你的持续聊天',
   title: '收件箱',
   unreadCount: (count: number) => `${count} 条未读`,
   loading: '正在加载收件箱…',

@@ -454,12 +454,22 @@ class GatewaySlashCommandsMixin(
         return await asyncio.to_thread(_sub)
 
     def _revoke_slash_confirm_for_stop(self, event: MessageEvent, *keys: str) -> bool:
-        """Drop live pending slash confirmations for *keys* that *event*'s sender may answer."""
+        """Drop live pending slash confirmations for *keys* that *event*'s sender may answer.
+
+        Each ``(event, key)`` pair is checked at most once so a second pass during the
+        same ``/stop`` (after an await) cannot pop a replacement confirmation.
+        """
         from approval import slash_confirm
 
+        seen: set[str] | None = getattr(event, "_stop_revoked_confirm_keys", None)
+        if seen is None:
+            seen = set()
+            with contextlib.suppress(AttributeError, TypeError):
+                event._stop_revoked_confirm_keys = seen  # ty: ignore[unresolved-attribute]
         revoked = False
         refused = getattr(self, "_refused_slash_confirm", None)
-        for key in dict.fromkeys(k for k in keys if k):
+        for key in dict.fromkeys(k for k in keys if k and k not in seen):
+            seen.add(key)
             pending = slash_confirm.get_pending(key)
             if not pending:
                 continue
@@ -487,8 +497,7 @@ class GatewaySlashCommandsMixin(
         # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
         from gateway.session_detached import chat_running_key
         run_key = chat_running_key(self, session_key, session_entry)
-        if extra_keys := tuple(k for k in (session_key, run_key) if k and k != initial_key):
-            revoked = self._revoke_slash_confirm_for_stop(event, *extra_keys) or revoked
+        revoked = self._revoke_slash_confirm_for_stop(event, session_key, run_key) or revoked
         processes = chat_process_ids(  # before any yield: a later turn's stay
             {session_key, run_key}, (getattr(session_entry, "session_id", None),
                                      getattr(self._running_agents.get(run_key), "session_id", None)))

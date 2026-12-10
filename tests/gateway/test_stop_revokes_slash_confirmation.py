@@ -132,3 +132,34 @@ async def test_shared_chat_stop_respects_slash_confirm_requester_authority():
     assert str(alice_reply) == t("gateway.stop.stopped")
     assert slash_confirm.get_pending(session_key) is None
     assert await slash_confirm.resolve(session_key, "c-group", "once") is None
+
+
+@pytest.mark.asyncio
+async def test_busy_stop_preserves_confirmation_registered_during_stop_await():
+    runner = _runner()
+    event = _stop_event("busy-overlap")
+    session_key = runner._session_key_for_source(event.source)
+    calls: list[str] = []
+
+    async def original_handler(choice: str) -> str:
+        calls.append(f"orig:{choice}")
+        return "orig"
+
+    async def replacement_handler(choice: str) -> str:
+        calls.append(f"new:{choice}")
+        return f"new:{choice}"
+
+    slash_confirm.register(session_key, "c-orig", "new", original_handler)
+
+    async def _register_replacement_at_fence(_quick_key: str) -> None:
+        assert slash_confirm.get_pending(_quick_key) is None
+        slash_confirm.register(_quick_key, "c-new", "reload", replacement_handler)
+
+    runner._hm_stop_owner_turn = _register_replacement_at_fence
+    handled, reply = await runner._hm_busy_slash_or_photo(event, event.source, session_key)
+
+    assert handled is True
+    assert str(reply) == t("gateway.stop.stopped")
+    assert (slash_confirm.get_pending(session_key) or {}).get("confirm_id") == "c-new"
+    assert await slash_confirm.resolve(session_key, "c-new", "once") == "new:once"
+    assert calls == ["new:once"]

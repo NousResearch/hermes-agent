@@ -55,6 +55,7 @@ def _no_env_proxy(monkeypatch):
 async def test_connector_post_to_loopback_plaintext_skips_the_installed_proxy(monkeypatch):
     proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
     connector, connector_port, direct = await _capture_server(_OK_JSON)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
     try:
@@ -79,6 +80,7 @@ async def test_media_download_from_loopback_plaintext_skips_the_installed_proxy(
     proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
     connector, connector_port, direct = await _capture_server(
         b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5\r\n\r\nmedia")
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
     client = RelayMediaClient(media_base_url(f"ws://localhost:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
@@ -101,6 +103,7 @@ async def test_media_download_from_dotted_numeric_loopback_keeps_the_proxy_witho
     # still routes it, so the bearer must not go with it.
     proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
     connector, connector_port, direct = await _capture_server(_BAD_GATEWAY)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
     client = RelayMediaClient(media_base_url(f"ws://127.0.0.1:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
@@ -152,6 +155,7 @@ async def test_media_redirect_on_localhost_keeps_the_bearer_and_skips_the_proxy(
     connector, connector_port, direct = await _capture_server(reply)
     location.append(f"HTTP/1.1 302 Found\r\nLocation: http://localhost:{connector_port}/relay/media/other\r\n"
                     "Content-Length: 0\r\n\r\n".encode())
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
     client = RelayMediaClient(media_base_url(f"ws://localhost:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
@@ -209,6 +213,7 @@ async def test_media_redirect_to_a_proxied_spelling_of_loopback_drops_the_bearer
 async def test_credentialed_ws_dial_to_loopback_plaintext_skips_the_env_proxy(monkeypatch):
     proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
     connector, connector_port, direct = await _capture_server(_BAD_GATEWAY)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
     monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
     t = WebSocketRelayTransport(f"ws://127.0.0.1:{connector_port}/relay", "discord", "bot1",
                                 gateway_id="gw-sentinel", upgrade_secret="sentinel-secret")

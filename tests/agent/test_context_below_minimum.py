@@ -57,14 +57,17 @@ class TestExplicitOptIn:
     def test_bool_true_admits_explicit_window_and_warns(self, caplog):
         import logging
 
-        caplog.set_level(logging.WARNING, logger="run_agent")
+        from agent.agent_init import _BELOW_FLOOR_WARNED
+
+        _BELOW_FLOOR_WARNED.clear()  # module-level dedupe: don't let an earlier test swallow the warning
+        caplog.set_level(logging.WARNING)
         agent = _build_agent(
             {"agent": {}, "model": {"context_length": 32768, "allow_context_below_minimum": True}},
             probed_ctx=32768,
         )
         assert agent._allow_context_below_minimum is True
         assert agent.context_compressor.context_length == 32768
-        assert any("below the" in r.message % r.args for r in caplog.records), caplog.text
+        assert "allow_context_below_minimum is on" in caplog.text, caplog.text
 
     def test_yaml_string_true_is_coerced(self):
         agent = _build_agent(

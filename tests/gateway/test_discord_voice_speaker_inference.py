@@ -222,3 +222,25 @@ def test_roster_that_settles_while_a_packet_decodes_does_not_claim_it(monkeypatc
 
     assert getattr(receiver, drain)() == []
     assert 100 not in receiver._ssrc_to_user
+
+
+@pytest.mark.parametrize("drain", ["check_silence", "flush_pending"])
+@pytest.mark.parametrize("dave", [True, False], ids=["dave", "no-dave"])
+def test_audio_received_while_another_listener_was_present_is_not_inferred(monkeypatch, drain, dave):
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    receiver = _receiver([bot, alice])
+    _capture(receiver, 100, age_s=0.0)  # alice alone: the buffer starts as hers
+    assert 100 not in receiver._ssrc_to_user
+
+    if dave:
+        _enable_dave(receiver, monkeypatch)
+    _set_roster(receiver, [bot, alice, bob])  # bob joins mid-utterance
+    _capture(receiver, 100, age_s=0.0)
+    _set_roster(receiver, [bot, alice])  # and leaves before the drain
+    if dave:
+        _capture(receiver, 100, age_s=0.0)  # a packet with alice alone again
+
+    receiver._last_packet_time[100] -= 3 if drain == "check_silence" else 0
+    # Only audio that arrived after the roster settled can be hers.
+    expected = [(42, 192000)] if dave else []
+    assert [(uid, len(pcm)) for uid, pcm in getattr(receiver, drain)()] == expected

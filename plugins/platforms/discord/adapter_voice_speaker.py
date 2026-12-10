@@ -38,11 +38,17 @@ def packet_speaker(receiver: Any, ssrc: int, infer: bool) -> int:
 
 
 def note_capture_start(receiver: Any, ssrc: int, packet_uid: int) -> None:
-    """Before an unmapped SSRC's buffer takes its first PCM, record *packet_uid*, the packet's
+    """Before an unmapped SSRC's buffer takes PCM, fold in *packet_uid*, the packet's
     arrival-time roster decision (never a fresh roster read, which may have changed during
-    decode); the drain attributes that buffer only if the roster still names the same user."""
-    if not receiver._buffers[ssrc] and ssrc not in receiver._ssrc_to_user:
+    decode). The first packet records it; any later packet with a different decision sets the
+    record to 0 for the rest of the buffer, so the drain attributes the buffer only if every
+    packet in it named the same user and the roster still does."""
+    if ssrc in receiver._ssrc_to_user:
+        return
+    if not receiver._buffers[ssrc]:
         receiver._capture_speaker[ssrc] = packet_uid
+    elif receiver._capture_speaker.get(ssrc) != packet_uid:
+        receiver._capture_speaker[ssrc] = 0
 
 
 def infer_for_packet(receiver: Any, ssrc: int) -> int:

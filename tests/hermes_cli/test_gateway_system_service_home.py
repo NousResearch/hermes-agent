@@ -504,7 +504,7 @@ def test_gateway_setup_wizard_runs_for_the_callers_home_after_a_named_profiles_s
     assert service_account.snapshot() == before  # no auth.lock in the named profile's home
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="as root the removal would run the real systemctl")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="as root the removal would run the real systemctl")
 def test_uninstall_leaves_the_callers_home_after_checking_the_system_unit(service_account, monkeypatch):
     from hermes_cli import uninstall
 

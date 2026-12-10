@@ -1,6 +1,6 @@
 import type { SerializeAddon } from '@xterm/addon-serialize'
 
-import { cleanReviveSnapshot, isIdlePromptOnly, PERSISTENT_SESSION_SCROLLBACK } from './revive-snapshot'
+import { cleanReviveSnapshot, isIdlePromptOnly, REVIVE_SERIALIZE_OPTIONS } from './revive-snapshot'
 import { updateTerminalReviveBuffer } from './terminals'
 
 // Leading-edge throttle window for capturing history. The first output after an
@@ -54,7 +54,7 @@ export function createSnapshotPersister(
     }
 
     try {
-      const snapshot = serialize.serialize({ scrollback: PERSISTENT_SESSION_SCROLLBACK })
+      const snapshot = serialize.serialize(REVIVE_SERIALIZE_OPTIONS)
       updateTerminalReviveBuffer(id, cleanReviveSnapshot(snapshot))
     } catch {
       // Best-effort restore: never let serialization break a live terminal.

@@ -1,7 +1,9 @@
+import { SerializeAddon } from '@xterm/addon-serialize'
+import { Terminal } from '@xterm/xterm'
 import { describe, expect, it } from 'vitest'
 
 import { parseOscCwd } from './cwd-tracking'
-import { cleanReviveSnapshot, isIdlePromptOnly } from './revive-snapshot'
+import { cleanReviveSnapshot, isIdlePromptOnly, REVIVE_SERIALIZE_OPTIONS } from './revive-snapshot'
 
 // A default-PowerShell idle prompt: no blank-line separator before it.
 const PS_PROMPT = 'PS C:\\Users\\Aleksandr>'
@@ -69,6 +71,38 @@ describe('cleanReviveSnapshot', () => {
   it('returns empty for a blank-only buffer without throwing', () => {
     expect(cleanReviveSnapshot('')).toBe('')
     expect(cleanReviveSnapshot('\r\n  \r\n')).toBe('')
+  })
+})
+
+const writeAll = (term: Terminal, data: string) => new Promise<void>(resolve => term.write(data, resolve))
+
+describe('relaunch restore of a tab quit while a full-screen program ran', () => {
+  it('replays the main-screen history into the new shell, not the dead program or its input modes', async () => {
+    const before = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 })
+    const serializer = new SerializeAddon()
+
+    before.loadAddon(serializer)
+    await writeAll(before, 'user@host:~$ ls\r\nnotes.md  src\r\nuser@host:~$ vim notes.md\r\n')
+    // vim: alternate screen, mouse + bracketed paste + cursor keys on, then the app quits.
+    await writeAll(before, '\x1b[?1049h\x1b[H\x1b[2J# notes\r\n' + '~\r\n'.repeat(21) + '\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?1h')
+
+    const saved = cleanReviveSnapshot(serializer.serialize(REVIVE_SERIALIZE_OPTIONS))
+    const after = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 })
+
+    await writeAll(after, `${saved}\r\nuser@host:~$ `)
+
+    const rows = Array.from({ length: after.buffer.active.length }, (_, i) =>
+      after.buffer.active.getLine(i)?.translateToString(true)
+    )
+
+    expect(after.buffer.active.type).toBe('normal')
+    expect(after.modes.mouseTrackingMode).toBe('none')
+    expect(after.modes.bracketedPasteMode).toBe(false)
+    expect(after.modes.applicationCursorKeysMode).toBe(false)
+    expect(rows).toContain('notes.md  src')
+    expect(rows).not.toContain('~')
+    before.dispose()
+    after.dispose()
   })
 })
 

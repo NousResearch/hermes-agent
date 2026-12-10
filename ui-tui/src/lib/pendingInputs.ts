@@ -24,6 +24,17 @@ const directory = (home?: string) =>
 const recordName = /^[0-9a-f-]{36}\.json$/
 const successors = new Map<string, SubmissionDestination>()
 export let pendingInputRevision = 0
+// Ids (unique submissionIds) of queued items whose save failed: memory holds their only copy, so
+// a rebuild from disk keeps them. Any later save or remove of the id hands it back to the disk.
+const unsaved = new Set<string>()
+
+export function markPendingInputUnsaved(submissionId?: string): void {
+  if (submissionId) {
+    unsaved.add(submissionId)
+  }
+}
+
+export const isPendingInputUnsaved = (submissionId?: string) => Boolean(submissionId && unsaved.has(submissionId))
 
 export const pendingDestinationKey = (destination: SubmissionDestination) =>
   JSON.stringify([destination.profileHome, destination.profile, destination.sid])
@@ -118,6 +129,7 @@ export function savePendingInput(item: QueueItem): void {
     { mode: 0o600, flush: true }
   )
   renameSync(temporary, path)
+  unsaved.delete(submissionId)
   syncDirectory(dir)
 }
 
@@ -126,6 +138,7 @@ export function removePendingInput(item: QueueItem): void {
     return
   }
 
+  unsaved.delete(item.submissionId)
   const dir = directory(item.destination?.profileHome)
 
   if (!existsSync(dir)) {

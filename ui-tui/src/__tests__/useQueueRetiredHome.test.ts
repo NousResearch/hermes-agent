@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { applyQueuePlan, planQueueSlash } from '../app/queueSlash.js'
 import { captureDestination } from '../app/submissionDestination.js'
 import { $uiState, getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { useQueue } from '../hooks/useQueue.js'
@@ -141,4 +142,54 @@ it('lets the disk decide once dequeue or prependQ saves an unsaved item', async 
   resumeElsewhere('w1')
 
   expect(texts(queue)).toEqual([])
+})
+
+// /queue edit and /queue move save through savePendingInput directly, outside useQueue.
+function slash(queue: ReturnType<typeof useQueue>, command: string) {
+  const plan = planQueueSlash(command, command)
+
+  if (plan.kind === 'enqueue') {
+    throw new Error(`not a queue management command: ${command}`)
+  }
+
+  return applyQueuePlan(plan, {
+    items: queue.queueRef.current,
+    refresh: () => undefined,
+    removeAt: index => queue.removeQ(index),
+    rows: queue.queuedDisplay
+  })
+}
+
+it.each([
+  ['/queue move 2 1', 'typed second'],
+  ['/queue edit 2 rewritten', 'rewritten']
+])('drops an unsaved item that %s saved once another client removes its record', async (command, saved) => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home) // `hermes profile create coder` again
+  const [, second] = queue.queueRef.current
+
+  slash(queue, command)
+  expect(texts(queue)).toContain(saved)
+
+  // Another client sent and removed it before any rebuild here saw its record.
+  rmSync(join(home, 'tui-pending-inputs', `${second!.submissionId}.json`))
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).not.toContain(saved)
+})
+
+it('forgets an unsaved id once /queue rm removes the item', async () => {
+  const queue = useQueue()
+  await drainUnsaved(queue)
+  const [early] = queue.queueRef.current
+
+  slash(queue, '/queue rm 1')
+  expect(texts(queue)).toEqual(['typed second'])
+
+  // Were the id still unsaved, a rebuild handed the item back would resurrect it.
+  queue.queueRef.current.push(early!)
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['typed second'])
 })

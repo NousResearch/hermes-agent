@@ -402,8 +402,9 @@ A turn whose adapter reports `reply_is_private(event)` gets neither marker, and 
 not ledgered. Today that is a Slack native slash command in a channel. Its private lane (the
 command's `response_url`) does not survive the process, while the ledger sweep and auto-resume
 deliver through the public lane. Such a turn is not recovered through these paths after a
-restart; the user runs the command again. Native session-queue admissions replayed at boot do not
-consult this check.
+restart; the user runs the command again. The check judges the turn running now: an in-band
+follow-up run in the opener's task, and for the outer final of a queued chain its last turn.
+Native session-queue admissions replayed at boot do not consult this check.
 
 ### Auto-Resume on Next Access
 

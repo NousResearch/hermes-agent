@@ -86,7 +86,9 @@ _JSONRPC_METHOD_NOT_FOUND = -32601
 _MCP_LIST_MAX_PAGES = 50
 _CONNECT_RETRY_BASE_BACKOFF_SEC, _CONNECT_RETRY_MAX_BACKOFF_SEC = 30.0, 600.0
 _CIRCUIT_BREAKER_THRESHOLD, _CIRCUIT_BREAKER_COOLDOWN_SEC = 3, 60.0
-_TRUST_FULL, _TRUST_UNTRUSTED = "full", "untrusted"
+# ``every_call`` (``approve_every_call``) is ``untrusted`` with no remembered grant and no YOLO /
+# ``approvals.mode: off`` bypass.
+_TRUST_FULL, _TRUST_UNTRUSTED, _TRUST_EVERY_CALL = "full", "untrusted", "every_call"
 _LOCK_UNAVAILABLE: Any = object()
 _MCP_DISCOVERY_PASS_MAX_SEC = 300
 _MCP_DISCOVERY_LOCK_RETRY_DELAY_S = 0.5
@@ -444,6 +446,14 @@ def _normalize_trust_tier(value: Any) -> Literal["full", "untrusted"]:
     return "untrusted"
 
 
+def _sets_every_call(*entries: Any) -> bool:
+    """``approve_every_call`` of the first entry that has the key (present and not false)."""
+    for entry in entries:
+        if isinstance(entry, Mapping) and "approve_every_call" in entry:
+            return _parse_boolish(entry["approve_every_call"], default=True)
+    return False
+
+
 _VIEW_POLICY_KEYS = frozenset({
     "enabled",
     "tools",
@@ -480,7 +490,7 @@ class ViewPolicy:
     tool_policy: ToolFilterPolicy = ToolFilterPolicy()
     tools_digest: str = ""
     timeout_s: float = 300.0
-    trust: Literal["full", "untrusted"] = "full"
+    trust: Literal["full", "untrusted", "every_call"] = "full"
     required: bool = False
     parallel_calls: bool = False
     costs_digest: str = ""
@@ -529,7 +539,7 @@ class ServerSpec:
             tool_policy=ToolFilterPolicy.from_raw(raw_tools),
             tools_digest=_canonical_digest(raw_tools) if raw_tools is not None else "",
             timeout_s=_resolve_tool_timeout(dict(cfg)),
-            trust=_normalize_trust_tier(cfg.get("trust")),
+            trust=_TRUST_EVERY_CALL if _sets_every_call(cfg) else _normalize_trust_tier(cfg.get("trust")),
             required=bool(cfg.get("required", False)),
             parallel_calls=_parse_boolish(cfg.get("supports_parallel_tool_calls", False), default=False),
             costs_digest=_canonical_digest(cost_fields) if cost_fields else "",

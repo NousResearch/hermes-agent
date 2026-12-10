@@ -132,6 +132,22 @@ def _is_transport_failure(result: subprocess.CompletedProcess) -> bool:
     return any(marker in lowered for marker in _HTTP_FAILURE_MARKERS)
 
 
+# uv's wording when it lost a Windows cleanup race while removing a package's ``.data``
+# directory: the directory was already gone when uv tried to remove it (os error 2),
+# so the environment is otherwise complete and the same sync can finish it (#130294).
+# A directory held open by another process (os error 32) is NOT this race: the retry
+# would hit the same lock, so it keeps its verdict.
+_CLEANUP_RACE_MARKERS = ("failed to remove directory", "os error 2")
+
+
+def _is_missing_windows_cleanup_failure(result: subprocess.CompletedProcess) -> bool:
+    """True when uv failed to remove a package ``.data`` directory that is already gone."""
+    if not result.returncode:
+        return False
+    lowered = f"{result.stderr or ''}\n{result.stdout or ''}".lower()
+    return all(marker in lowered for marker in _CLEANUP_RACE_MARKERS)
+
+
 def _use_selective_uv_cache_seed(*, target: str, offline: bool, explicit_cache: bool) -> bool:
     """True when ``managed_environment`` should seed only bundled sdist builds up front.
 
@@ -595,6 +611,7 @@ class PythonEnvironment:
         def attempt() -> subprocess.CompletedProcess:
             nonlocal active
             result = active._run(command, cwd=source, timeout=timeout)
+            result = active._retry_windows_cleanup_race(command, result, cwd=source, timeout=timeout)
             if active._can_promote_seed(command, result):
                 active = replace(active, _selective_seed=False)
                 promoted_env = replace(active, offline=True)
@@ -635,6 +652,17 @@ class PythonEnvironment:
             fallback = [arg for arg in command if arg != "--compile-bytecode"]
             result = self._run(fallback, cwd=cwd, timeout=timeout)
         return result
+
+    def _retry_windows_cleanup_race(self, command: list[str], result: subprocess.CompletedProcess,
+                                    *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+        """Rerun the same sync once when Windows uv lost a ``.data`` cleanup race (#130294).
+
+        The packages are already on disk and only uv's removal of an already-gone
+        directory failed, so the rerun finishes the install; one attempt only, and
+        any other failure keeps its verdict."""
+        if sys.platform != "win32" or not _is_missing_windows_cleanup_failure(result):
+            return result
+        return self._run(command, cwd=cwd, timeout=timeout)
 
     def _with_cache_recovery(self, stage: str, attempt: Callable[[], subprocess.CompletedProcess],
                              ) -> subprocess.CompletedProcess:

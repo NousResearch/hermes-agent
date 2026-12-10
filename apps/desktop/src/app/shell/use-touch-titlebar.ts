@@ -6,8 +6,10 @@ import {
   titlebarBandHeight,
   WINDOW_CONTROLS_RESERVE_CSS,
   WINDOW_CONTROLS_TOP_CSS,
+  windowControlsBottom,
   windowTopDragInset
 } from '@/app/shell/titlebar'
+import type { HermesConnection } from '@/global'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
@@ -65,6 +67,26 @@ export const $portalBandStart = computed([$connection, $widthClass, $portalShell
   )
 )
 
+/** Whether this window draws its own caption cluster (Windows/Linux/WSLg, not fullscreen). */
+function drawsCustomWindowControls(connection: HermesConnection | null): boolean {
+  const controlsEnd = connection?.nativeChrome?.end ?? connection?.nativeOverlayWidth ?? 0
+
+  return (
+    !connection?.isFullscreen &&
+    controlsEnd > 0 &&
+    (connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false)
+  )
+}
+
+/** The bottom of the window controls (see windowControlsBottom), for floating menus to clear. */
+const $windowControlsBottom = computed([$connection, $portalShell], (connection, portal) =>
+  windowControlsBottom({
+    customControls: drawsCustomWindowControls(connection),
+    nativeTop: connection?.nativeChrome?.top ?? 0,
+    portal
+  })
+)
+
 /** Publishes the band on <html> as `--titlebar-band-height` and the redesign's leading cluster start
  *  as `--portal-band-start`. The shell scopes `--titlebar-height` (zero inside content, the band on its
  *  own chrome), so body-portalled surfaces — find bar, toast stack, palette HUDs, page toolbars — read these root
@@ -83,12 +105,8 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     // The renderer-drawn cluster (Windows/Linux/WSLg) is a rem-sized DOM surface, so its
     // reservation must be rem too: a px value would drift from the buttons whenever the root
     // font size (or a host that scales rem) changes. Native caption overlays stay in CSS px.
-    const customControls =
-      !connection?.isFullscreen &&
-      controlsEnd > 0 &&
-      (connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false)
+    const customControls = drawsCustomWindowControls(connection)
     root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
-    $nativeChromeTop.set(chrome?.top ?? 0)
     root.style.setProperty(
       '--window-native-top',
       customControls ? WINDOW_CONTROLS_TOP_CSS : `${chrome?.top ?? 0}px`
@@ -107,10 +125,13 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     }
   })
 
+  const stopControls = $windowControlsBottom.subscribe(bottom => $nativeChromeTop.set(bottom))
+
   return () => {
     stopHeight()
     stopStart()
     stopChrome()
+    stopControls()
     root.style.removeProperty('--window-native-start')
     $nativeChromeTop.set(0)
     root.style.removeProperty('--window-native-top')

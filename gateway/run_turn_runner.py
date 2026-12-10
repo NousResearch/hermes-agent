@@ -1530,7 +1530,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent, reused_cached_agent = self._resolve_turn_agent(
             turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
         )
-        if pending_fallback_notice:
+        agent._pre_agent_fallback = bool(pending_fallback_notice)
+        if pending_fallback_notice and not reused_cached_agent:
             # Reuse the in-agent one-shot notice so the pre-agent provider switch is user-visible too.
             agent._pending_fallback_notice = pending_fallback_notice
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.

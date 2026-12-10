@@ -405,17 +405,21 @@ class GatewayTurnPrepareMixin:
         if not session_id or agent is None or store is None:
             return
         model = getattr(agent, "model", None)
-        if not model:
-            return
+        if not model or getattr(agent, "_pre_agent_fallback", False) is True:
+            return  # a resolution-time fallback is re-resolved every turn; the session keeps its route
         from hermes_cli.runtime_provider_custom import session_provider_identity
         from persistence.conversation.sessions import ReplaceSessionConfig
+        # A provider fallback serves this turn only: the session's route stays the primary (#167360).
+        primary = getattr(agent, "_primary_runtime", None)
+        use_primary = getattr(agent, "_provider_fallback_active", False) is True and isinstance(primary, dict) \
+            and bool(primary.get("provider") and primary.get("model"))
+        route = primary.get if use_primary else (lambda k: getattr(agent, k, None))
         runtime = {
-            "provider": session_provider_identity(getattr(agent, "provider", None),
-                                                  getattr(agent, "requested_provider", None),
-                                                  getattr(agent, "base_url", None), model),
-            "base_url": getattr(agent, "base_url", None),
-            "api_mode": getattr(agent, "api_mode", None),
-            "model": model,
+            "provider": session_provider_identity(route("provider"), route("requested_provider"),
+                                                  route("base_url"), route("model")),
+            "base_url": route("base_url"),
+            "api_mode": route("api_mode"),
+            "model": route("model"),
         }
         runtime["fallback_active"] = bool(getattr(agent, "_fallback_activated", False))
         runtime = {k: v for k, v in runtime.items() if v not in (None, "")}

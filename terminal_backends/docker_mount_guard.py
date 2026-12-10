@@ -73,6 +73,7 @@ def _hermes_homes() -> list[Path]:
 
 
 def _is_work_tree(parts: tuple[str, ...]) -> bool:
+    parts = tuple(map(os.path.normcase, parts))  # Windows: a name matches in any case
     if parts[:1] == ("profiles",):
         parts = parts[2:]  # inside a profile under the root: judge it relative to that profile
     return any(

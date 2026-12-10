@@ -108,6 +108,19 @@ def test_work_trees_hermes_keeps_below_its_home_are_still_bound(docker_run_argv,
     assert _workspace_sources(argv) == [str(source)]
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("typed", [
+    "WORKSPACE/app", "Workspace/app", "Profiles/work/Workspace/app", "Kanban/Workspaces/t1"])
+def test_a_work_tree_typed_in_another_case_is_still_a_work_tree_on_windows(layout, typed):
+    """Windows names match in any case: a hand-typed spelling of a work tree is judged like the real one."""
+    from terminal_backends.docker_mount_guard import host_cwd_mount_refusal
+
+    (layout["root"] / typed.lower()).mkdir(parents=True, exist_ok=True)
+
+    assert host_cwd_mount_refusal(str(layout["root"] / typed)) is None
+    assert host_cwd_mount_refusal(str(layout["root"] / "MEMORIES")) is not None
+
+
 def test_the_user_home_is_refused_when_hermes_lives_elsewhere(docker_run_argv, tmp_path, monkeypatch):
     """A service-style install: HERMES_HOME outside the user's home still never binds the home."""
     home, service = tmp_path / "home", tmp_path / "srv" / "hermes"

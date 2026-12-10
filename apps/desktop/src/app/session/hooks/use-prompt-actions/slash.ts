@@ -866,6 +866,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // so a late result after a session switch refreshes its own cache
         // without clobbering the foreground transcript (#53755 review).
         compress: async ctx => {
+          const rollover = ctx.name === 'continue'
+          if (rollover && (ctx.arg.trim() || !(ctx.sessionHint || activeSessionIdRef.current))) {
+            notify({ kind: 'info', message: 'Use /continue without arguments in an existing chat.' })
+            return
+          }
           const resolved = await withSlashOutput(ctx)
 
           if (!resolved) {
@@ -888,7 +893,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             durationMs: 0,
             id: noticeId,
             kind: 'info',
-            message: focusTopic ? `compressing context for: ${focusTopic}` : 'compressing context...'
+            message: rollover ? 'Preparing continuation…' : focusTopic ? `compressing context for: ${focusTopic}` : 'compressing context...'
           })
 
           try {
@@ -905,7 +910,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                   'session.compress',
                   {
                     session_id: liveId,
-                    ...(focusTopic ? { focus_topic: focusTopic } : {})
+                    ...(rollover ? { rollover: true } : focusTopic ? { focus_topic: focusTopic } : {})
                   },
                   SESSION_COMPRESS_TIMEOUT_MS
                 ),
@@ -942,6 +947,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
+            if (rollover && (!result?.previous_target_session_id || !result.target_session_id || result.target_session_id === result.previous_target_session_id)) {
+              dismissNotification(noticeId)
+              notify({ kind: 'error', message: result?.summary?.headline ?? 'No continuation was created.' })
+              return
+            }
             // Replace the transcript with the post-compress history so the
             // summarized bubbles actually disappear. `messages` is the same
             // shape session.resume returns (_history_to_messages), so
@@ -1036,14 +1046,20 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             // historical slash-worker path for an older gateway that has not
             // shipped session.compress yet; it cannot offer the longer RPC
             // timeout, but it must not turn a once-working command into an
-            // immediate "method not found" error.
-            if (isMissingRpcMethod(err)) {
+            // immediate "method not found" error. A continuation cannot fall
+            // back to ordinary compression; that would change context in place.
+            if (isMissingRpcMethod(err) && !rollover) {
               await runExec(ctx)
 
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            const message = err instanceof Error ? err.message : String(err)
+            if (rollover) {
+              notify({ kind: 'error', message: `Could not continue this chat: ${message}` })
+              return
+            }
+            renderSlashOutput(`error: ${message}`)
           } finally {
             compressInFlightRef.current.delete(sessionId)
           }

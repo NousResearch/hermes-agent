@@ -281,6 +281,12 @@ The center of the app. You get:
 
 Async cron and delegation completions appear as collapsed timeline disclosures. Open the completion label to read the result body (including job output) as Markdown; long reports scroll within the disclosure. Task instructions and delivery envelopes are not shown as report content.
 
+#### Continue a long chat
+
+In an existing, idle Desktop chat, type `/continue`. Hermes writes a handoff checkpoint and starts a new context segment of the same conversation. The title and built-in pin stay in place, the earlier transcript remains available, and background work still reports to the chat. The checkpoint is context, not a new message from you or authorization to take action.
+
+Unlike `/compress`, `/continue` requests a new segment even if you normally compress in place. If there is nothing to summarize or the checkpoint fails, the existing segment stays active. This command requires the canonical gateway.
+
 #### Status bar
 
 The bar along the bottom of the chat shows live session state and exposes quick controls without opening Settings:

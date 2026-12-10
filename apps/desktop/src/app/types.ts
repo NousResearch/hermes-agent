@@ -73,7 +73,9 @@ export interface SessionCompressResponse {
    *  pushed session.info / `compacted` status edge (#97948). */
   message?: string
   removed?: number
+  previous_target_session_id?: string
   status?: string
+  target_session_id?: string
   summary?: {
     aborted?: boolean
     blocked_by_data_policy?: boolean

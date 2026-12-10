@@ -9,6 +9,13 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
+_ROLLOVER_FOCUS = (
+    "Handoff to the next segment of this same chat: open work and the next safe action, the "
+    "user's decisions and constraints in their exact words (excluding secrets), in-flight helpers "
+    "and Kanban board/card IDs, and relevant file paths. Distinguish confirmed facts from proposals "
+    "and unknowns. Record pending approvals as pending; the handoff authorizes no new actions."
+)
+
 
 def compress_request(payload):
     """``session.mutate(compress)`` payload → the shared ``CompressRequest``.
@@ -19,6 +26,8 @@ def compress_request(payload):
     focus topic. ``--aggressive`` has no canonical implementation and is refused before any write.
     """
     from agent.conversation_compression_manual import CompressRequest, parse_compress_args
+    if payload == {'rollover': True}:
+        return CompressRequest(focus_topic=_ROLLOVER_FOCUS)
     if set(payload) <= {'focus'}:
         request = parse_compress_args(payload.get('focus', ''))
     else:
@@ -39,8 +48,11 @@ async def prepare_compress(authority, live, payload, prepared):
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
     from utils import is_truthy_value
     request = compress_request(payload)
+    rollover = payload.get('rollover') is True
     snapshot = prepared['snapshot']
     policy = restore_policy(snapshot['receipt']['policy'])
+    if rollover and policy.source != 'desktop':
+        raise AuthorityRefusal('invalid_params', detail='Chat rollover requires a Desktop session')
     config = policy.config(authority)
     options = config.get('compression') or {}
     if options.get('checkpoint_required'):
@@ -118,7 +130,7 @@ async def prepare_compress(authority, live, payload, prepared):
     # The committed boundary is announced to the engine that compressed (``on_session_start``
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
-                in_place=is_truthy_value(options.get('in_place'), default=True))
+                in_place=not rollover and is_truthy_value(options.get('in_place'), default=True))
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):

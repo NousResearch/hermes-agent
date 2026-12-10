@@ -168,6 +168,15 @@ def check_desktop_tree(source: Path, base: Path, *, linked_root: bool = False,
     return None
 
 
+def _make_owner_writable(root: Path) -> None:
+    """Let the owner write the copy: ``copytree`` keeps a read-only source's modes (a package in the Nix
+    store is 0555), and the copy must take the marker, the rename into place, and a later replacement."""
+    for folder, _dirs, files in os.walk(root):
+        for path in (folder, *(os.path.join(folder, name) for name in files)):
+            if not os.path.islink(path):
+                os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR)
+
+
 def publish_desktop_tree(source_dir: Path, target: Path, marker: dict | None, ignore=None,
                          origin: dict | None = None) -> None:
     """Copy through a staging sibling and rename the finished tree into place, marker included, so a
@@ -179,6 +188,7 @@ def publish_desktop_tree(source_dir: Path, target: Path, marker: dict | None, ig
     staged = staging / target.name
     try:
         shutil.copytree(source_dir, staged, symlinks=True, ignore=ignore)
+        _make_owner_writable(staged)
         if marker is None:
             # Only an installer writes the marker or the origin: one shipped in the repository would
             # claim another package's agent half, or a catalog entry (Electron drops both too).

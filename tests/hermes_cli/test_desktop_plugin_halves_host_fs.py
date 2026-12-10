@@ -139,3 +139,21 @@ def test_a_desktop_folder_spelled_with_a_capital_publishes_on_a_case_insensitive
 
     assert reconcile_desktop_halves_report(root, app_root) == {"touched": [str(app_root / "media")], "refused": []}
     assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "export default {}"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory mode bits")
+def test_a_read_only_package_publishes_its_desktop_half(tmp_path):
+    """A package in a read-only store (Nix's is 0555) still publishes, with its marker and no staging left behind."""
+    package, app_root = tmp_path / "plugins" / "media", tmp_path / "desktop-plugins"
+    _package(package)
+    for path in [*package.rglob("*"), package]:
+        path.chmod(path.stat().st_mode & ~0o222)
+    try:
+        published = halves.materialize_desktop_half(package, app_root, "media")
+        assert published == app_root / "media"
+        assert json.loads((published / PACKAGE_MARKER).read_text(encoding="utf-8"))["package"] == "media"
+        assert list(app_root.iterdir()) == [published]
+    finally:
+        for path in [package, *package.rglob("*")]:
+            path.chmod(path.stat().st_mode | 0o200)

@@ -1889,6 +1889,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             if _task is self._stop_task or _task is self._restart_task:
                 continue
             _task.cancel()
+        # The periodic restart-notice retry is deliberately not in _background_tasks (a sleeper must
+        # not stall quiescence-awaiting harnesses), so the sweep above misses it: its mixin ships the
+        # canceller (attribute-absent runner doubles are a no-op), and this is the one place that
+        # cancels it with everything else.
+        stop_retry = getattr(self, "_stop_restart_notice_retry", None)
+        if callable(stop_retry):
+            stop_retry()
         # The restart task awaits _stop_task: cancelling it skips _shutdown_event.set() / _exit_code = 75 (#12875).
         self._background_tasks.clear()
         from gateway.run_watchers import drain_pending_cache_releases

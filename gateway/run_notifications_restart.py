@@ -12,6 +12,13 @@ planned-restart ``.restart_pending.json``) are now replayed when the platform re
 adapter's send path heals in place (``_schedule_restart_notice_replay``). A kept requester marker
 expires after ``_RESTART_NOTICE_TTL_SECONDS``, so a chat whose platform never comes back cannot leave
 it behind for good (it also arms the redelivered-/restart guard of the next boot).
+
+The reconnect and send-path-heal triggers are events an adapter fires. A gateway life that ends
+before its adapter fires either (crash churn, a wedged drain) used to leave an owed marker to expire
+unread at the next boot — on 2026-12-10 the boot pass dropped a /restart confirmation one second past
+its TTL exactly that way. While an unexpired marker is owed, a periodic retry
+(``_RESTART_NOTICE_RETRY_INTERVAL_S``) re-attempts delivery in the boot context, so any alive window
+long enough for the transport to come up delivers the notice without depending on adapter events.
 """
 
 from __future__ import annotations
@@ -21,17 +28,36 @@ import contextvars
 import json
 import logging
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.run_shutdown import _send_error, _send_failed
+
+if TYPE_CHECKING:
+    # Attributes GatewayStartupMixin / GatewayAdapterLifecycleMixin provide at runtime (the
+    # GatewayRunner MRO binds this mixin next to them). Declared so ty accepts the cross-mixin
+    # calls the periodic retry makes; not assignable at runtime.
+    from gateway.run_startup import GatewayStartupMixin
+
+    class _GatewayRunnerLike(GatewayStartupMixin):
+        _draining: bool
+        _restart_notice_context: Optional[contextvars.Context]
+        _restart_notice_retry_task: Optional[asyncio.Task]
+        _restart_requested: bool
+
+else:
+    _GatewayRunnerLike = object  # runtime placeholder; never constructed
 
 logger = logging.getLogger("gateway.run")
 
 # Long enough for a slow drain plus a platform's reconnect ladder; short enough that a requester
 # whose platform never comes back is not answered hours later.
 _RESTART_NOTICE_TTL_SECONDS = 30 * 60
+
+# Cadence of the periodic replay that runs while an unexpired marker is owed: frequent enough to
+# beat the TTL even when only short alive windows separate restarts, rare enough to be noise.
+_RESTART_NOTICE_RETRY_INTERVAL_S = 5 * 60
 
 
 def _notice_expired(path) -> bool:
@@ -47,11 +73,61 @@ class GatewayRestartNoticeMixin:
     _restart_notice_lock: Optional[asyncio.Lock] = None
     _restart_notice_context: Optional[contextvars.Context] = None
     _restart_notice_claimed: Optional[str] = None  # the requester marker the boot pass read
+    _restart_notice_retry_task: Optional[asyncio.Task] = None
 
     def _note_restart_notice_boot(self) -> None:
         """The boot pass reached a restart notice: from here on, replays may run, in this context."""
         if self._restart_notice_context is None:
             self._restart_notice_context = contextvars.copy_context()
+        self._arm_restart_notice_retry()
+
+    def _arm_restart_notice_retry(self) -> None:
+        """Keep a periodic retry running while an unexpired marker is owed (``None`` task when not).
+
+        The reconnect / send-path-heal triggers are events an adapter fires; a gateway life that
+        ends before its adapter fires either (crash churn, a wedged drain) leaves the marker to
+        expire unread at the next boot. The timer closes that window: delivery is re-attempted
+        every ``_RESTART_NOTICE_RETRY_INTERVAL_S`` in the boot context, under the same single
+        lock as every other send, so the notice cannot go out twice. Idempotent."""
+        from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
+        runner = self  # type: _GatewayRunnerLike
+        if runner._restart_notice_context is None \
+                or runner._restart_requested or runner._draining:
+            return
+        if runner._restart_notice_retry_task is not None and not runner._restart_notice_retry_task.done():
+            return
+        if not (_restart_notification_pending() or _planned_restart_notification_pending()):
+            return
+        # Deliberately NOT in ``_background_tasks``: that set is awaited-to-quiescence by test
+        # harnesses, and a sleeper must not stall them. The shutdown phase cancels this task
+        # explicitly (``_stop_release_runtime_state``), and the loop exits on its own once the
+        # markers are answered or this process starts going down.
+        runner._restart_notice_retry_task = asyncio.get_running_loop().create_task(
+            runner._restart_notice_retry_loop(), context=runner._restart_notice_context.copy())
+        runner._restart_notice_retry_task.add_done_callback(
+            runner._late_failure_callback("restart notice periodic retry failed"))
+
+    async def _restart_notice_retry_loop(self) -> None:
+        """Replay the owed notices every ``_RESTART_NOTICE_RETRY_INTERVAL_S`` until they are
+        delivered (or expire), or this process starts going down — an on-disk marker then
+        belongs to the next boot."""
+        from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
+        while True:
+            await asyncio.sleep(_RESTART_NOTICE_RETRY_INTERVAL_S)
+            if self._restart_requested or self._draining:
+                return
+            if not (_restart_notification_pending() or _planned_restart_notification_pending()):
+                return
+            await self._replay_restart_notices()
+
+    def _stop_restart_notice_retry(self) -> None:
+        """Cancel the periodic retry task, if armed: the shutdown-time canceller.
+
+        Lives on the mixin that owns ``_restart_notice_retry_task`` so the shutdown sweep can stop
+        the sleeper without reaching into its attributes; the call site reaches it via ``getattr``,
+        so runners without this mixin are a no-op."""
+        if self._restart_notice_retry_task is not None and not self._restart_notice_retry_task.done():
+            self._restart_notice_retry_task.cancel()
 
     async def _send_restart_notification(self, *, replay: bool = False) -> Optional[tuple[str, str, Optional[str]]]:
         """Notify the chat that initiated /restart that the gateway is back.
@@ -163,3 +239,6 @@ class GatewayRestartNoticeMixin:
         task = self._retain_background_task(asyncio.get_running_loop().create_task(
             self._replay_restart_notices(), context=context.copy()))
         task.add_done_callback(self._late_failure_callback("restart notification replay failed"))
+        # The event that fired may be this life's last: keep the periodic retry armed so the
+        # marker cannot silently expire if no further adapter event ever arrives.
+        self._arm_restart_notice_retry()

@@ -387,3 +387,110 @@ async def test_shutdown_notifications_are_fully_muted_when_flag_disabled():
     adapter.send.assert_not_awaited()
 
 
+# ── periodic retry while a marker is owed ────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_periodic_retry_delivers_without_adapter_event(tmp_path, monkeypatch):
+    """A kept notice is delivered by the periodic retry alone — no reconnect or
+    send-path-heal event required. Regression guard for the 2026-12-10 16:08 UTC
+    drop: a gateway life that ends before its adapter fires either event left the
+    /restart confirmation to expire unread at the next boot."""
+    import asyncio
+    import gateway.run_notifications_restart as rnr
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr(rnr, "_RESTART_NOTICE_RETRY_INTERVAL_S", 0.02)
+
+    notify_path = tmp_path / ".restart_notify.json"
+    notify_path.write_text(json.dumps({"platform": "telegram", "chat_id": "42", "chat_type": "dm"}))
+
+    runner, adapter = make_restart_runner()
+    adapter.send = AsyncMock(return_value=SendResult(success=False, error="send_path_degraded"))
+
+    # Boot pass: the send is refused with send_path_degraded → marker kept, retry armed.
+    assert await runner._send_restart_notification() is None
+    assert notify_path.exists()
+    assert runner._restart_notice_retry_task is not None
+    assert not runner._restart_notice_retry_task.done()
+
+    # The transport heals in place WITHOUT firing a reconnect or send-path-heal event.
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="1"))
+    await asyncio.wait_for(runner._restart_notice_retry_task, timeout=10)
+
+    assert adapter.send.await_count == 1
+    assert not notify_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_periodic_retry_not_armed_without_pending_marker(tmp_path, monkeypatch):
+    """No owed notice → no timer task (the boot pass armed nothing)."""
+    import contextvars
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    runner, _adapter = make_restart_runner()
+    runner._restart_notice_lock = None
+    runner._restart_notice_context = contextvars.copy_context()
+    runner._restart_notice_claimed = None
+    runner._restart_notice_retry_task = None
+
+    runner._arm_restart_notice_retry()
+
+    assert runner._restart_notice_retry_task is None
+
+
+@pytest.mark.asyncio
+async def test_periodic_retry_loop_exits_when_draining(tmp_path, monkeypatch):
+    """A gateway going down must not race replays against the next boot's marker read."""
+    import asyncio
+    import contextvars
+    import gateway.run_notifications_restart as rnr
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr(rnr, "_RESTART_NOTICE_RETRY_INTERVAL_S", 0.02)
+    (tmp_path / ".restart_notify.json").write_text(
+        json.dumps({"platform": "telegram", "chat_id": "42", "chat_type": "dm"}))
+
+    runner, adapter = make_restart_runner()
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="1"))
+    runner._restart_notice_lock = None
+    runner._restart_notice_context = contextvars.copy_context()
+    runner._restart_notice_claimed = None
+    runner._restart_notice_retry_task = None
+
+    runner._arm_restart_notice_retry()
+    task = runner._restart_notice_retry_task
+    assert task is not None
+
+    runner._draining = True
+    await asyncio.wait_for(task, timeout=10)
+    adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_periodic_retry_arm_is_idempotent(tmp_path, monkeypatch):
+    """Two triggers (boot pass + a reconnect) must not stack parallel retry loops."""
+    import contextvars
+    import gateway.run_notifications_restart as rnr
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr(rnr, "_RESTART_NOTICE_RETRY_INTERVAL_S", 60)
+    (tmp_path / ".restart_notify.json").write_text(
+        json.dumps({"platform": "telegram", "chat_id": "42", "chat_type": "dm"}))
+
+    runner, _adapter = make_restart_runner()
+    runner._restart_notice_lock = None
+    runner._restart_notice_context = contextvars.copy_context()
+    runner._restart_notice_claimed = None
+    runner._restart_notice_retry_task = None
+
+    runner._arm_restart_notice_retry()
+    first = runner._restart_notice_retry_task
+    assert first is not None
+    runner._arm_restart_notice_retry()
+    assert runner._restart_notice_retry_task is first
+
+    first.cancel()
+
+

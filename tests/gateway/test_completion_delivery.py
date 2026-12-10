@@ -287,30 +287,29 @@ async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypat
     """A cancelled caller waits only a bounded time for a ledger claim stuck behind a held lock; the
     claim that lands later is deferred so its row does not sit claimed until the lease expires."""
     from gateway import run_notifications_ledger as ledger
+    from tests.waiting import async_wait_until
 
     monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
-    unblock, settled, daemon = Event(), [], []
+    started, unblock, settled, daemon = Event(), Event(), [], []
     scope = __import__("contextvars").ContextVar("profile_scope", default="launch")
     scope.set("secondary")
 
     def blocked_claim():
         daemon.append(__import__("threading").current_thread().daemon)
+        started.set()
         unblock.wait(10)
         return True
 
     task = asyncio.create_task(ledger.claim(lambda *op: settled.append((*op, scope.get())), blocked_claim,
                                             "deleg_late", "claim-1"))
-    await asyncio.sleep(0.05)
+    await async_wait_until(started.is_set, what="claim running on the pool")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=2)
     assert settled == []
 
     unblock.set()
-    for _ in range(200):
-        if settled:
-            break
-        await asyncio.sleep(0.01)
+    await async_wait_until(lambda: settled, what="late claim deferred")
     assert settled == [("defer", "deleg_late", "claim-1", "secondary")]  # the claim's profile scope
     assert daemon == [True]  # a wedged op cannot hold process exit open
 
@@ -318,27 +317,27 @@ async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypat
 @pytest.mark.asyncio
 async def test_a_second_cancel_during_the_bounded_wait_still_defers_the_late_claim(monkeypatch):
     from gateway import run_notifications_ledger as ledger
+    from tests.waiting import async_wait_until
 
     monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 5)
-    unblock, settled = Event(), []
+    started, unblock, settled = Event(), Event(), []
 
     def blocked_claim():
+        started.set()
         unblock.wait(10)
         return True
 
     task = asyncio.create_task(ledger.claim(lambda *op: settled.append(op), blocked_claim, "deleg_twice", "claim-2"))
-    await asyncio.sleep(0.05)
+    await async_wait_until(started.is_set, what="claim running on the pool")
     task.cancel()
-    await asyncio.sleep(0.05)
+    for _ in range(5):
+        await asyncio.sleep(0)  # let the first cancel reach the bounded wait
     task.cancel()  # lands inside the bounded wait
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=2)
     unblock.set()
-    for _ in range(200):
-        if settled:
-            break
-        await asyncio.sleep(0.01)
-    await asyncio.sleep(0.1)
+    await async_wait_until(lambda: settled, what="late claim deferred")
+    await asyncio.sleep(0.1)  # health: allow HX013 -- the absence of a second defer is the behaviour under test
     assert settled == [("defer", "deleg_twice", "claim-2")]  # deferred exactly once
 
 
@@ -349,25 +348,27 @@ async def test_settling_on_the_way_out_of_a_cancel_waits_only_the_bound(monkeypa
     from gateway import run_notifications_ledger as ledger
 
     monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
-    unblock = Event()
+    unblock, entered = Event(), asyncio.Event()
 
     def blocked_settle(*_op):
         unblock.wait(10)
 
     async def delivery():
         try:
-            await asyncio.sleep(10)
+            entered.set()
+            await asyncio.Event().wait()
         finally:
             await ledger.settle_claims(blocked_settle, [("defer", "deleg_sibling", "claim-3")])
 
     task = asyncio.create_task(delivery())
-    await asyncio.sleep(0.05)
+    await entered.wait()
     task.cancel()
     try:
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=2)
     finally:
         unblock.set()
+
 
 def test_unroutable_async_event_remains_retryable(
     monkeypatch, isolated_registry,

@@ -1534,33 +1534,6 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         async with scope:
             return await self._deliver_async_delegation_group_scoped(group)
 
-    async def _claim_async_delegation_siblings(self, deliverable) -> Optional[list[tuple[dict, str, str]]]:
-        """Claim each sibling row this runner can take, as ``(evt, text, claim_id)``. A ledger error
-        (``database is locked``) or a cancel defers the rows already claimed; an error returns None so
-        the group retries, where a raise would strand them until their lease ends."""
-        from agent.subagents import background as async_delegation
-        claimed: list[tuple[dict, str, str]] = []
-        complete = False
-        try:
-            for evt, synth_text in deliverable:
-                claim_id = await _ledger.claim(
-                    self._settle_durable_claim,
-                    lambda evt=evt: async_delegation.claim_event_delivery(evt, f"gateway-batch:{id(self)}"),
-                    str(evt.get("delegation_id") or ""),
-                )
-                # None: another consumer owns this row, so it never enters our text (no double-inject).
-                if claim_id is not None:
-                    claimed.append((evt, synth_text, claim_id))
-            complete = True
-        # health: allow BLE001 -- ledger boundary: defer the claims already taken and retry the group
-        except Exception:
-            logger.warning("Could not claim an async-completion sibling; deferring the group", exc_info=True)
-        finally:
-            if not complete:
-                await _ledger.settle_claims(self._settle_durable_claim, [
-                    ("defer", str(evt.get("delegation_id") or ""), claim_id) for evt, _text, claim_id in claimed])
-        return claimed if complete else None
-
     async def _deliver_async_delegation_group_scoped(self, group: list[dict]) -> Optional[bool]:
         from gateway.run import _format_gateway_process_notification
         from gateway.session_local_recovery import restore_completion_route
@@ -1605,7 +1578,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if not await self._completion_delivery_ready(evt):
                 return False
         primary_evt, primary_text = deliverable[0]
-        claimed = await self._claim_async_delegation_siblings(deliverable[1:])
+        claimed = await _ledger.claim_async_delegation_siblings(self, deliverable[1:])
         if claimed is None:
             return False
         siblings = [(evt, claim_id) for evt, _text, claim_id in claimed]
@@ -1675,17 +1648,6 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if count:
                 logger.info("%s %d undelivered async completion(s) for profile %r", verb, count, profile_name)
 
-    async def _run_orphan_sweep(self) -> None:
-        from agent.daemon_pool import DaemonThreadPoolExecutor
-        # A stuck best-effort sweep must not hold asyncio.run() open at shutdown.
-        executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="orphan-sweep")
-        try:
-            with _log_suppressed(logging.DEBUG, "Orphaned async completion sweep failed: %s"):
-                await asyncio.get_running_loop().run_in_executor(executor, self._sweep_orphaned_completion_ledgers)
-        finally:
-            executor.shutdown(wait=False)
-            self._orphan_sweep_finished_at = time.monotonic()  # Leave time to drain before the next sweep.
-
     async def _async_delegation_watcher(self, interval: float = 2.0) -> None:
         """Drain async completions and pattern notifications even while sessions are idle.
 
@@ -1702,7 +1664,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if (sweep is None or sweep.done()) and (
                 now - getattr(self, "_orphan_sweep_finished_at", float("-inf")) >= async_delegation.ORPHAN_SWEEP_INTERVAL_S
             ):
-                sweep = asyncio.create_task(self._run_orphan_sweep())
+                sweep = asyncio.create_task(_ledger.run_orphan_sweep(self))
                 sweep._hermes_supervised_watcher = True  # type: ignore[attr-defined]
                 self._orphan_sweep_task = self._retain_background_task(sweep)
                 done, _ = await asyncio.wait({sweep}, timeout=1.0)
@@ -1734,7 +1696,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     for evt in async_events:
                         _pr.completion_queue.put(evt)
                 elif async_events:
-                    delivery = asyncio.create_task(self._deliver_async_events(async_events, _pr))
+                    delivery = asyncio.create_task(_ledger.deliver_async_events(self, async_events, _pr))
                     delivery._hermes_supervised_watcher = True  # type: ignore[attr-defined]
                     self._async_delivery_task = self._retain_background_task(delivery)
                     await asyncio.wait({delivery}, timeout=1.0)
@@ -1743,44 +1705,6 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         delivery = getattr(self, "_async_delivery_task", None)
         if delivery is not None and not delivery.done():
             await asyncio.wait({delivery}, timeout=5.0)
-
-    async def _deliver_async_events(self, async_events: list[dict], _pr) -> None:
-        """Group one drained batch of async completions by route and deliver each group."""
-        groups: dict[tuple[str, ...], list[dict]] = {}
-        # Dequeued but not yet admitted: a restart waiting for idle still counts these.
-        self._async_notices_in_delivery = list(async_events)
-        try:
-            with _log_suppressed(logging.DEBUG, "Async delegation delivery error: %s"):
-                for evt in async_events:
-                    self._enrich_async_delegation_routing(evt)
-                    groups.setdefault(self._event_route_key(evt, self._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
-                await self._deliver_async_delegation_groups(groups, _pr)
-        finally:
-            self._async_notices_in_delivery = []
-
-    async def _deliver_async_delegation_groups(self, groups: dict, _pr) -> None:
-        """Deliver each route group as one turn; a refused or failed group goes back on the queue."""
-        from agent.subagents.background import is_interim_delegation_event
-        sweep = getattr(self, "_orphan_sweep_task", None)
-        for group in groups.values():
-            # Requeue durable groups without spending a retry while the sweep may hold the ledger lock.
-            wait_for_sweep = sweep is not None and not sweep.done() and any(
-                evt.get("delegation_id") and not is_interim_delegation_event(evt) for evt in group
-            )
-            if wait_for_sweep or any(evt.get("_watch_next_retry_at", 0) > time.monotonic() for evt in group):
-                for evt in group:
-                    _pr.completion_queue.put(evt)
-                continue
-            try:
-                delivered = await self._deliver_async_delegation_group(group)
-                if delivered is False:
-                    self._back_off_refused_completions(group)
-                    for evt in group:
-                        _pr.completion_queue.put(evt)
-            except Exception as e:
-                for evt in group:
-                    _pr.completion_queue.put(evt)
-                logger.error("Async delegation injection error: %s", e, exc_info=True)
 
     @staticmethod
     def _back_off_refused_completions(group: list[dict]) -> None:

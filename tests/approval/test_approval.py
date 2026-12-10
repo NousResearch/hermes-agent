@@ -1804,8 +1804,7 @@ class TestConcurrentApprovalCoalescing:
 
     @pytest.fixture
     def workers(self):
-        """Approval worker threads, settled even when the test fails before its own joins: a worker left
-        blocked on its 30 s wait would outlive the test and run under the next test's state."""
+        # Settled even when a test fails before its joins: a worker blocked on its 30 s wait would outlive it.
         from approval import gate as mod
         threads = []
         yield threads
@@ -1814,7 +1813,6 @@ class TestConcurrentApprovalCoalescing:
             # Deny every pending entry each pass: a worker may enqueue (or re-prompt) after a pass.
             mod.resolve_gateway_approval(self.SESSION_KEY, "deny", resolve_all=True)
             return not any(t.is_alive() for t in threads)
-
         wait_until(_settled, what="the approval workers to exit")
 
     def _spawn_waits(self, mod, monkeypatch, workers, notified, n=2, command="rm -rf .git"):
@@ -1831,7 +1829,6 @@ class TestConcurrentApprovalCoalescing:
 
         monkeypatch.setattr(approval_context, "_fire_approval_hook", _record)
         results = [None] * n
-        threads = []
         for i in range(n):
             def _run(idx=i):
                 results[idx] = mod._await_gateway_decision(
@@ -1840,15 +1837,12 @@ class TestConcurrentApprovalCoalescing:
             t = threading.Thread(target=_run)
             workers.append(t)
             t.start()
-            threads.append(t)
             if i == 0:
-                # The leader enqueues, then runs the pre-approval hooks, then notifies: wait for the
-                # notify so followers coalesce against a fully-presented prompt.
-                wait_until(lambda: mod._gateway_queues.get(self.SESSION_KEY) and notified,
-                           what="the leader's prompt")
+                # The leader enqueues, runs the pre-approval hooks, then notifies: followers coalesce on a shown prompt.
+                wait_until(lambda: mod._gateway_queues.get(self.SESSION_KEY) and notified, what="the leader's prompt")
             else:
                 wait_until(lambda: len(coalesced) == i, what=f"follower {i} to coalesce on the leader")
-        return results, threads
+        return results, workers
 
     def test_identical_concurrent_approvals_send_one_prompt(self, monkeypatch, workers):
         from approval import gate as mod
@@ -1921,8 +1915,7 @@ class TestConcurrentApprovalCoalescing:
         t1.start()
         wait_until(lambda: mod._gateway_queues.get(self.SESSION_KEY), what="the first command's prompt")
         t2.start()
-        # notify_cb fires after the queue append (hook dispatch runs in
-        # between and can be slow on first call) — wait for both prompts.
+        # notify_cb fires after the queue append and the (first-call slow) hook dispatch: wait for both.
         wait_until(lambda: len(notified) == 2, what="both prompts")
 
         # Two distinct prompts, two queue entries, two resolutions needed.

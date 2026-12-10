@@ -195,6 +195,7 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
 
 
 _TRACKED_RPC_METHODS = frozenset({
+    "ping",  # keepalive: a folded 401/403 must not fall back to list_tools
     "tools/call",
     "resources/list",
     "resources/read",

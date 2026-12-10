@@ -2274,15 +2274,15 @@ def _resolve_gateway_model_context(
         context_length=context_length, context_source=context_source)
 
 
-def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None) -> dict:
+def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None, base_url: Optional[str] = None) -> dict:
     """Resolve runtime credentials for a specific provider (e.g. from channel override).
 
     ``target_model`` is the model the override will actually send: the ladder's model-keyed rungs
     (Zen/Go relay + api_mode) must see it rather than config's ``default``, or a Go-only override
-    resolves an api_mode/base_url the sent model cannot use (#112600)."""
+    resolves an api_mode/base_url the sent model cannot use (#112600); a bare custom ``base_url`` gets its own key."""
     from hermes_cli.runtime_provider import resolve_runtime_provider, format_runtime_provider_error
     try:
-        runtime = resolve_runtime_provider(requested=provider, target_model=target_model or None)
+        runtime = resolve_runtime_provider(requested=provider, target_model=target_model or None, explicit_base_url=base_url if str(provider).strip().lower() == "custom" else None)
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
     return {
@@ -2303,12 +2303,11 @@ def _deep_merge_request_overrides(base: Optional[dict], override: Optional[dict]
     return _deep_merge(base_dict, override_dict)
 
 
-def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None):
-    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232)."""
-    if not provider or not str(provider).strip():
-        return None
+def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None, base_url: Optional[str] = None):
+    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232), at the override's endpoint."""
+    from gateway.run_turn_prepare import resolve_override_runtime_kwargs  # another endpoint: its own pool (#161848)
     try:
-        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip(), target_model).get("credential_pool")
+        return resolve_override_runtime_kwargs(str(provider).strip(), target_model, base_url).get("credential_pool") if str(provider or "").strip() else None
     except Exception:
         logger.debug("Failed to resolve credential pool for provider=%s", provider, exc_info=True)
         return None
@@ -4209,12 +4208,10 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
         if profile_adapters is None:
             continue
         with _profile_runtime_scope(profile_home or get_hermes_home()):
-            owned = (getattr(runner, "_profile_bot_platforms", None) or {}).get(profile_name)
-            if (profile_name is not None and adapters
-                    and not sched_preflight.has_credential_platform(profile_adapters, owned)):
-                shared = sched_preflight.shared_route_adapters_for_current_home(adapters)
-                if shared:
-                    profile_adapters = shared
+            if profile_name is not None:
+                def _owned(name=profile_name):
+                    return (getattr(runner, "_profile_bot_platforms", None) or {}).get(name)
+                profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, _owned, adapters)
             cron_scheduler.drain_delivery_queue(profile_adapters, loop)
 
 

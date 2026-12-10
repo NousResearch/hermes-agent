@@ -131,7 +131,7 @@ def aux_probe_mode():
 from agent.credential_pool import load_pool
 from agent.credential_pool_model_cooldowns import pool_failure_reason
 from agent.credential_pool_plugin import external_process_client_credentials, main_pool_row
-from agent.custom_entry_pool import custom_runtime_name, entry_scoped_pool, pool_for_aux_provider
+from agent.custom_entry_pool import builtin_pool_address, custom_header_name, entry_scoped_pool, pool_for_aux_provider, runtime_header_name
 from agent.message_metadata import data_use_requirement, without_data_use
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
 from tools.connectors.data_use import bind_session_data_use, session_data_use
@@ -1835,7 +1835,7 @@ def _endpoint_speaks_anthropic_messages(base_url: str) -> bool:
 
 
 def _maybe_wrap_anthropic(
-    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None
+    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None
 ) -> Any:
     """Rewrap a plain OpenAI client in ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic Messages.
 
@@ -1865,7 +1865,7 @@ def _maybe_wrap_anthropic(
         )
         return client_obj
     try:
-        real_client = build_anthropic_client(api_key, base_url)
+        real_client = build_anthropic_client(api_key, base_url, requested_provider=header_route)  # header identity only
     except Exception as exc:
         logger.warning(
             "Failed to build Anthropic client for %s (%s) — falling back to "
@@ -4658,7 +4658,7 @@ def _is_actual_auxiliary_route(req: _ResolveRequest, base_url: str) -> bool:
 
 
 def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
-                    base_url_str: str = "", api_key_str: str = ""):
+                    base_url_str: str = "", api_key_str: str = "", header_route: Optional[str] = None):
     """Wrap a plain OpenAI client in the right transport adapter; specialized wrappers pass through.
     Codex (Responses API): explicit ``api_mode=codex_responses``, else — with no
     explicit api_mode — api.openai.com + codex model. Anthropic (Messages): ``api_mode=anthropic_messages``,
@@ -4695,7 +4695,7 @@ def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
     # A profile that declares the Messages wire (commandcode-anthropic) is on it whatever the URL
     # looks like; the same declaration gates ``_reasoning_config`` in _build_call_kwargs.
     api_mode = req.api_mode or _profile_declared_messages_wire(req.provider)
-    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode)
+    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route)
 
 
 def _profile_declared_messages_wire(provider: str) -> Optional[str]:
@@ -4846,7 +4846,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         _main_key = _normalize_api_key(main_runtime.get("api_key"))
         if _main_base and _main_key:
             custom_base, custom_key = _main_base, _main_key
-            route_name = custom_runtime_name(main_runtime.get("provider"), main_runtime.get("requested_provider"), _main_base)
+            route_name = custom_header_name(main_runtime.get("provider"), main_runtime.get("requested_provider"), _main_base, _main_key)
     if custom_base and custom_key:
         if _is_actual_auxiliary_route(req, custom_base):
             from hermes_cli.auth import normalize_actual_base_url
@@ -4858,11 +4858,11 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         extra = {"default_query": _dq} if _dq else {}
         from hermes_cli.config import get_custom_provider_extra_headers  # this endpoint's entry, as agent_init
         _custom_headers = {**(_endpoint_default_headers(custom_base, provider, is_vision=req.is_vision) or {}),
-                           **get_custom_provider_extra_headers(custom_base, provider_name=route_name)}
+                           **get_custom_provider_extra_headers(custom_base, provider_name=(_hname := route_name or runtime_header_name(main_runtime, req.explicit_base_url or custom_base, custom_key) or custom_header_name(provider, req.original_provider, req.explicit_base_url or custom_base, custom_key)))}
         if _custom_headers:
             extra["default_headers"] = _custom_headers
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
-        client = _wrap_transport(req, client, final_model, wrap_base or custom_base, custom_key)
+        client = _wrap_transport(req, client, final_model, wrap_base or custom_base, custom_key, _hname)  # its headers too
         return _route_client(req, client, final_model)
     # Try custom first, then API-key providers (Codex excluded here:
     # falling through to Codex with no model is a stale-constant trap).
@@ -5365,18 +5365,17 @@ def _vision_main_provider_client(
             main_provider,
         )
         return None, None
-    # Custom endpoints carry no built-in base_url/api_key: recover the live main endpoint from
-    # set_runtime_main() or, with no live runtime recorded, the configured custom endpoint.
-    rpc_base_url = rpc_api_key = None
-    rpc_api_mode = resolved_api_mode
-    if main_provider == "custom" or main_provider.startswith("custom:"):
-        if runtime.get("base_url"):
-            custom_base, custom_key, custom_mode = runtime.get("base_url"), runtime.get("api_key") or None, runtime.get("api_mode")
-        else:
-            custom_base, custom_key, custom_mode = _resolve_custom_runtime()
-        if custom_base:
-            rpc_base_url, rpc_api_key = custom_base, custom_key
-            rpc_api_mode = resolved_api_mode or custom_mode or None
+    is_custom = main_provider == "custom" or main_provider.startswith("custom:")
+    live_base, live_key, live_mode = runtime.get("base_url"), runtime.get("api_key") or None, runtime.get("api_mode")
+    if not live_base and is_custom:
+        live_base, live_key, live_mode = _resolve_custom_runtime()
+    if main_provider == "zai" and live_base and (h := base_url_hostname(live_base)) in ("api.z.ai", "open.bigmodel.cn") and urlparse(live_base).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1")):
+        live_base, live_mode, resolved_api_mode = f"https://{h}/api/coding/paas/v4", "chat_completions", (None if resolved_api_mode == "anthropic_messages" else resolved_api_mode)  # the plan endpoint, as _to_openai_base_url
+    if not is_custom and live_key == "no-key-required" and live_base and (b := builtin_pool_address(main_provider)) and base_url_origin(live_base) == base_url_origin(b):
+        live_key = None
+    rpc_base_url, rpc_api_key = (live_base, live_key) if live_base else (None, None)
+    pin_mode = live_base and (is_custom or vision_model == main_model)
+    rpc_api_mode = (resolved_api_mode or live_mode or None) if pin_mode else resolved_api_mode
     rpc_client, rpc_model = resolve_provider_client(
         main_provider, vision_model, api_mode=rpc_api_mode, explicit_base_url=rpc_base_url,
         explicit_api_key=rpc_api_key, main_runtime=runtime, is_vision=True)

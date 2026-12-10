@@ -1,11 +1,14 @@
 packages:
   - apps/*
+  # The docs app keeps its own npm lockfile and install (apps/docs/README.md).
+  - '!apps/docs'
   - ui-tui
   - ui-tui/packages/*
   - web
   - tests-js
 
 engineStrict: true
+enableGlobalVirtualStore: false
 
 # The pnpm pin lives in pm/lock.json. The root preinstall and scripts/build/node-deps.mjs refuse
 # any other pnpm; root engines.pnpm (^12) makes pnpm <= 11 refuse even without scripts. A re-pin
@@ -44,6 +47,7 @@ minimumReleaseAgeExclude:
   - tar@8.0.2  # fixes the node-tar symlink/PAX advisories; published 2026-11-28
   - glob@14.0.6  # GHSA-c6wh-w8c3-cv3g (dependabot #80): absolute ignore-pattern bypass; patched in 14.0.6
   - minimatch@11.0.10  # GHSA-3924-r96c-gp9w (dependabot #111): cache-key proto bypass; patched in 11.0.10
+  - '@nous-research/ui@0.19.2'  # 0.19.1 without the licensed font files (Collapse, Rules, Mondwest, Neuebit); same code
 
 overrides:
   'minimatch@9': 11.0.10

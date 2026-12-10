@@ -76,6 +76,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Reconcile stable drafts and protected heads
+        id: sequencer
         # The macOS feed merge parses YAML (hermes_yaml -> ruamel); the node toolchain has none.
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.sequencer
         env:
@@ -92,3 +93,22 @@ jobs:
           MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
           # Repository variable; 'true' commits the draft held for Publish now.
           MS_STORE_HOLD: ${{ vars.MS_STORE_HOLD }}
+      - name: Purge the CDN77 cache of every R2 object this run wrote
+        # The pass can move stable heads outside any Stable Release run's own purge-cdn job.
+        # Also after a failed pass: it may have replaced feeds and heads before a later check
+        # failed. Skipped only when the pass never started (an earlier setup step failed) or the
+        # run was cancelled. Never a reason to fail the reconcile.
+        if: ${{ !cancelled() && steps.sequencer.conclusion != 'skipped' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CDN77_API_TOKEN: ${{ secrets.CDN77_API_TOKEN }}
+          CDN77_CDN_ID: ${{ vars.CDN77_CDN_ID }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+        run: |
+          since="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+          python -m scripts.releases.cdn77 purge --since "$since"

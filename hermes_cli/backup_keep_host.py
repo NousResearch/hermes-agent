@@ -392,7 +392,7 @@ class KeepHostImport:
             except ValueError:
                 continue  # reported by the import as a blocked traversal
             self.rels.add("/".join(parts))
-            if len(parts) >= 3 and parts[0] == "profiles" and not self.skips(tuple(parts)):
+            if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
         # Restoring an undo point: a profile the agent did not have then came with the transfer.
         self.created = (_profile_names(root) - had_profiles - self.profiles) if had_profiles is not None else set()
@@ -409,9 +409,9 @@ class KeepHostImport:
 
     def around(self, restore: Callable[..., tuple]) -> Callable[..., tuple]:
         """``restore`` with this policy: the undo point first, the replace after the last write."""
-        def run(*args):
+        def run(*args, **kwargs):
             self.begin()
-            result = restore(*args, self)
+            result = restore(*args, self, **kwargs)
             self.errors = result[2]
             self.errors.extend(self.finish(self.errors))
             return result
@@ -551,7 +551,7 @@ class KeepHostImport:
         if not errors and not problems and self.created:
             self._tombstone_created_profiles()
         left = sorted(p.name for p in (self.root / "profiles").glob("*")
-                      if p.is_dir() and p.name not in self.profiles | self.created)
+                      if p.is_dir() and not p.name.startswith(".") and p.name not in self.profiles | self.created)
         if left:
             print(f"  Left as they are (not in this backup): profile(s) {', '.join(left)}")
         if errors or problems:

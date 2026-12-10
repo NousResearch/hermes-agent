@@ -41,6 +41,7 @@ import { $connectionRequests } from '@/store/connection-request'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
+import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import {
@@ -831,13 +832,12 @@ export function useSessionActions({
           throw error
         }
 
+        noteDesktopChatSession(created.session_id)
         navigate(sessionRoute(stored), { replace: true })
 
         return { runtimeSessionId: created.session_id, sessionId: stored }
       } finally {
-        // Terminal transition for this owner: accepted, failed, or cancelled.
-        // Owner-scoped pins cannot strand another request, so no tick budget is
-        // needed to force-release.
+        // Terminal transition for this owner; owner-scoped pins cannot strand another request.
         releaseStoredSessionPins(pinOwner)
       }
     },

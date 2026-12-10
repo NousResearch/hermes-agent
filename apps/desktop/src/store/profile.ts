@@ -154,9 +154,10 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        const { profiles } = await getProfiles()
+        const response = await getProfiles()
+        const profiles = Array.isArray(response?.profiles) ? response.profiles : []
 
-        if (epoch === profileListEpoch) {
+        if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
           batch(() => {
             if (source !== null) {
               $profilesByConnection.set(new Map($profilesByConnection.get()).set(source, profiles))

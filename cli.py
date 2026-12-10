@@ -847,6 +847,13 @@ class _SeededQueryMessage:
         return self.text
 
 
+class _LeftoverSteerMessage(_SeededQueryMessage):
+    """A /steer the turn finished before absorbing, sent as the next turn as LITERAL text: a leading
+    ``/`` or ``!`` is still the user's words, never a command, and a bare number never picks a /resume entry."""
+
+    __slots__ = ()
+
+
 def _should_seed_interactive(query, image, quiet: bool, oneshot: bool) -> bool:
     """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits).
     A ``-q`` a Hermes turn ran stays single-query even under a pty: its turn is that turn's request."""

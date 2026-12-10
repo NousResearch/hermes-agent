@@ -15,6 +15,7 @@ import {
 
 import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
+import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
@@ -35,6 +36,7 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
+import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -49,6 +51,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
@@ -341,10 +344,11 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-/** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged, live
- *  status. Kept out of `SessionRow` so the accessible-name format stays one contract and the row
- *  carries no branch for it. */
+/** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged,
+ *  messaging platform origin, and live status. Kept out of `SessionRow` so the accessible-name
+ *  format stays one contract and the row carries no branch for it. */
 function sessionRowAccessibleName(
+  row: SessionInfo,
   title: string,
   branchParent: SessionInfo | null | undefined,
   branchTag: PortalWorktreeTag | undefined,
@@ -352,10 +356,14 @@ function sessionRowAccessibleName(
   t: Translations,
   branchCopy: PortalBranchCopy
 ): string {
+  const messagingSource = messagingSessionSource(row.source)
+  const messagingPlatform = messagingSource ? (sessionSourceLabel(messagingSource) ?? messagingSource) : undefined
+
   return [
     title,
     branchParent ? branchCopy.branchOf(sessionTitle(branchParent)) : undefined,
     branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined,
+    messagingPlatform,
     stateLabel
   ]
     .filter(Boolean)
@@ -397,6 +405,33 @@ interface SessionRowTrailingMetaProps {
   agentLabel?: (row: SessionInfo) => null | string
 }
 
+function SessionSourceBadge({ source }: { source: string }) {
+  const platformLabel = sessionSourceLabel(source) ?? source
+  const wasOpenRef = useRef(false)
+  const handleOpenChange = useCallback((open: boolean) => {
+    if (open && !wasOpenRef.current) {
+      recordMessagingSourceTooltipShown()
+    }
+
+    wasOpenRef.current = open
+  }, [])
+
+  return (
+    <Tip label={platformLabel} onOpenChange={handleOpenChange} placement="row" side="top">
+      <PlatformSourceGlyph
+        aria-label={platformLabel}
+        className="portal-session-source-badge"
+        data-messaging-source={source}
+        data-slot="session-source-badge"
+        platformId={source}
+        platformName={platformLabel}
+        role="img"
+        tabIndex={0}
+      />
+    </Tip>
+  )
+}
+
 function SessionRowTrailingMeta({
   activeSubagents,
   agentLabel,
@@ -413,6 +448,7 @@ function SessionRowTrailingMeta({
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const messagingSource = messagingSessionSource(row.source)
   const label = (
     <PortalTypeLabel
       align="end"
@@ -438,6 +474,7 @@ function SessionRowTrailingMeta({
         </>
       )}
       {!showAgent && pinned && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
+      {messagingSource && <SessionSourceBadge source={messagingSource} />}
       {live ? (
         label
       ) : (
@@ -586,7 +623,7 @@ function StoredSessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = sessionRowAccessibleName(title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.

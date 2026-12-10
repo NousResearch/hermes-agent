@@ -48,6 +48,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.sidebarCardRows',
   'hermes.desktop.sidebarGrouping',
   'hermes.desktop.sidebarGrouping.allProfiles',
+  'hermes.desktop.sidebarHideMessaging',
   'hermes.desktop.sidebarRowMeta',
   'hermes.desktop.sidebarShowAllSessions',
   'hermes.desktop.sidebarShowArchived',

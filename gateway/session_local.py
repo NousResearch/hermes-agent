@@ -642,6 +642,10 @@ def local_session_info(authority, ref):
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
+    # field a re-publish carries when the mode changes (``session_approval_mode``).
+    from gateway.session_approval_mode import profile_approval_mode
+    info['approval_mode'] = profile_approval_mode(authority)
     if not info.get('provider'):  # unknown (an auto route before its agent builds): '' clears a viewer's
         info.pop('provider', None)
     return info

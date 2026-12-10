@@ -2129,6 +2129,7 @@ export interface ClientCapabilitiesResult {
   declines_not_shown?: boolean
   canonical_clarify_batch?: boolean
   client_activity?: boolean
+  client_activity_connection?: boolean
   project_sessions_paging?: boolean
   device_bridge?: boolean
 }
@@ -5102,6 +5103,7 @@ export interface CanonicalSessionInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null
@@ -5532,6 +5534,7 @@ export interface CanonicalSnapshotInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null

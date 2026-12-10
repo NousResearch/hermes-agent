@@ -11,7 +11,7 @@ import copy
 import json
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Optional
 
@@ -382,6 +382,9 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def history_binding(self, session_id: SessionId) -> Optional[str]:
         saved = self._committed()[0].get(HISTORY_PREFIX + str(session_id))
         return None if saved is None else json.dumps(saved, separators=(",", ":"))
+
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        return {sid: self.history_binding(sid) for sid in session_ids}
 
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:
         meta, sessions = self._committed()

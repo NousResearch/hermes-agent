@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import sys
+import zipimport
 
 __all__ = [
     "active_profile_may_override_home",
@@ -164,21 +165,47 @@ def container_mode_may_be_active() -> bool:
         os.path.join(default_home, ".container-mode"))
 
 
+def _parse_openai_version_text(text: str) -> str | None:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("__version__"):
+            continue
+        _key, _sep, value = stripped.partition("=")
+        value = value.split("#", 1)[0].strip().strip("\"'")
+        return value or None
+    return None
+
+
+def _read_openai_version_source(root: str) -> str | None:
+    version_file = os.path.join(root, "openai", "_version.py")
+    try:
+        with open(version_file, encoding="utf-8-sig") as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError):
+        pass
+    if not root or os.path.isdir(root):
+        return None
+    try:
+        importer = zipimport.zipimporter(root)
+        member = (
+            os.path.join(importer.prefix, "openai", "_version.py")
+            if importer.prefix
+            else os.path.join("openai", "_version.py")
+        )
+        return importer.get_data(member).decode("utf-8-sig")
+    except (OSError, zipimport.ZipImportError, UnicodeDecodeError):
+        return None
+
+
 def read_openai_version() -> str | None:
     """Read OpenAI SDK version without importing ``importlib.metadata``."""
     for base in sys.path:
-        version_file = os.path.join(base or os.getcwd(), "openai", "_version.py")
-        try:
-            with open(version_file, encoding="utf-8-sig") as handle:
-                for line in handle:
-                    stripped = line.strip()
-                    if not stripped.startswith("__version__"):
-                        continue
-                    _key, _sep, value = stripped.partition("=")
-                    value = value.split("#", 1)[0].strip().strip("\"'")
-                    return value or None
-        except OSError:
+        text = _read_openai_version_source(base or os.getcwd())
+        if text is None:
             continue
+        version = _parse_openai_version_text(text)
+        if version is not None:
+            return version
     return None
 
 

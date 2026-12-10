@@ -16,14 +16,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, _get_platform_default_hermes_home, get_default_hermes_root, get_hermes_home,
-    display_hermes_home,
+    archived_tombstone_name, display_hermes_home, named_profile_is_live, restoring_profile_homes,
 )
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin, profile_scope, store_exists
 from sqlite_support import RETIRED_GENERATION_DIR_SUFFIX, is_zeroed_sqlite_file
 
 from agent.provider_media import GENERATED_SUBDIR
-from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_parts
 from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
@@ -643,6 +643,16 @@ def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
     return rel, _import_skipped(rel)
 
 
+def _archived_record_name(member: str, prefix: str) -> str | None:  # the profile it records as deleted or renamed
+    return archived_tombstone_name(archive_parts_or_empty(member.removeprefix(prefix)))
+
+
+def _records_of_live_profiles(members: list[str], prefix: str, hermes_root: Path) -> set[str]:
+    """Names live here whose record the backup carries: those records are neither checked nor restored."""
+    records = {name for m in members if (name := _archived_record_name(m, prefix))}
+    return {name for name in records if named_profile_is_live(hermes_root / "profiles" / name)}
+
+
 def run_import(args) -> Optional[int]:
     """Restore a Hermes backup; return 1 on damaged archives or incomplete restores."""
     require_file_tooling("`hermes import`")
@@ -694,10 +704,11 @@ def run_import(args) -> Optional[int]:
                 print("Aborted.")
                 return
 
-        # Refuse damaged archives before writing any user files. Runtime and PM-local
-        # members skipped below cannot block restoration of the portable data.
+        # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
-        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]])
+        live_records = _records_of_live_profiles(members, prefix, hermes_root)
+        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]
+                                             and _archived_record_name(m, prefix) not in live_records])
         if corrupt:
             _print_capped(f"Error: backup archive is damaged ({len(corrupt)} member(s) fail to "
                           f"decompress or fail their CRC); nothing was restored:", corrupt, "  ")
@@ -705,15 +716,14 @@ def run_import(args) -> Optional[int]:
 
         # Extract
         print(f"\nImporting {file_count} files ...")
-        hermes_root.mkdir(parents=True, exist_ok=True)
-
         t0 = time.monotonic()
         from gateway.runtime_ownership import OwnershipConflict
         from hermes_cli.backup_keep_host import KeepHostRefused, keep_host_import
-        try:
-            with keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
+        try:  # the restore writes into a retired home as before the guard; the steps after it are guarded
+            with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
+                hermes_root.mkdir(parents=True, exist_ok=True)
                 restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
-                    zf, members, prefix, hermes_root, file_count, keep_host)
+                    zf, members, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records)
         except (OwnershipConflict, KeepHostRefused) as exc:
             print(f"\nImport refused; no files restored: {exc}")
             sys.exit(1)
@@ -808,7 +818,7 @@ def run_import(args) -> Optional[int]:
 
 
 def _import_members(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
@@ -829,7 +839,7 @@ def _import_members(
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
-        return restore(zf, members, prefix, hermes_root, file_count)
+        return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records)
 
 
 def _import_external_member(
@@ -860,7 +870,7 @@ def _import_external_member(
 
 
 def _import_members_exclusive(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 
@@ -878,6 +888,7 @@ def _import_members_exclusive(
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
+    live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     for member in members:
         # External memory-provider state captured under the reserved
@@ -910,7 +921,8 @@ def _import_members_exclusive(
 
         # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
         # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
-        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)):
+        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)) or (
+                archived_tombstone_name(parts) in live_here):
             skipped_runtime.append(rel)
             continue
 

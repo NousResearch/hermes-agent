@@ -20,6 +20,7 @@ import {
   globalNavRubberWidth,
   setGlobalNavWidth
 } from '@/store/global-nav'
+import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
 import {
@@ -48,6 +49,8 @@ afterEach(() => {
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
   $cronJobs.set([])
+  $inboxAvailable.set(false)
+  $inboxUnreadCount.set(0)
   selectRoutine(null)
   $updateStatus.set(null)
   resetUpdateApplyState()
@@ -97,7 +100,29 @@ it('lands Routines on its list, even when a routine is open on Routines already'
   expect($routineSelection.get()).toBeNull()
 })
 
-it('keeps the six redesign destinations in order, each with its own glyph', () => {
+it('opens the available Inbox and reflects its unread count', () => {
+  const navigate = mount('/inbox')
+  const inbox = { name: en.sidebar.nav.inbox }
+  expect(screen.queryByRole('button', inbox)).toBeNull()
+
+  act(() => {
+    $inboxAvailable.set(true)
+    $inboxUnreadCount.set(3)
+  })
+  const row = screen.getByRole('button', { ...inbox, current: 'page' })
+  expect(within(row).getByText('3')).toBeTruthy()
+  expect(row.getAttribute('aria-description')).toBe(en.inbox.unreadCount(3))
+  fireEvent.click(row)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/inbox' }))
+
+  act(() => $inboxUnreadCount.set(0))
+  expect(within(row).queryByText('3')).toBeNull()
+  expect(row.hasAttribute('aria-description')).toBe(false)
+  act(() => $inboxAvailable.set(false))
+  expect(screen.queryByRole('button', inbox)).toBeNull()
+})
+
+it('keeps the default destinations in order when Inbox is unavailable', () => {
   mount('/')
 
   const core = screen.getByRole('navigation').querySelector('[data-slot="rail-core"]') as HTMLElement

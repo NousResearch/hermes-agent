@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
+from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
@@ -185,13 +186,14 @@ def _base_subprocess_env() -> dict:
     env = build_browser_env()
     env.update(_harness_credentials())
     # The harness runs on Hermes's own interpreter, but a bundled Desktop install boots that
-    # interpreter with its site dir on PYTHONPATH (no venv to activate), and the harness's daemon
-    # re-runs sys.executable. Point PYTHONPATH at the harness's site dir, replacing whatever the
-    # agent process inherited, so both the CLI and its daemon import the same packages.
+    # interpreter with no venv to activate, and the harness's daemon re-runs sys.executable.
+    # Point PYTHONPATH at the harness's site dir plus its .pth entries (e.g. _hermes_hpkg.pth
+    # for cdp_use.hpkg), replacing whatever the agent process inherited, so both the CLI and
+    # its daemon import the same packages.
     env.pop("PYTHONHOME", None)
     site_dir = _harness_site_dir()
     if site_dir:
-        env["PYTHONPATH"] = site_dir
+        env["PYTHONPATH"] = _harness_pythonpath(site_dir)
     else:
         env.pop("PYTHONPATH", None)
     # Profile workers can inherit a version-manager-only PATH; the CLI's shell helpers need /usr/bin.
@@ -253,6 +255,19 @@ def _harness_site_dir() -> Optional[str]:
     if spec is None or not spec.origin:
         return None
     return str(Path(spec.origin).resolve().parent.parent)
+
+
+def _harness_pythonpath(site_dir: str) -> str:
+    """``site_dir`` plus plain-path entries from its ``.pth`` files (e.g. ``_hermes_hpkg.pth``
+    for bundled ``cdp_use.hpkg``), since Python does not process ``.pth`` files on ``PYTHONPATH``."""
+    paths: list[str] = []
+    for entry in (part for part in site_dir.split(os.pathsep) if part):
+        paths.append(entry)
+        site_path = Path(entry)
+        if site_path.is_dir():
+            with contextlib.suppress(OSError, ValueError):
+                paths.extend(site_import_paths(site_path)[1:])
+    return os.pathsep.join(dict.fromkeys(paths))
 
 
 def _find_cli() -> Optional[list[str]]:

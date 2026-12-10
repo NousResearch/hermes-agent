@@ -409,6 +409,18 @@ describe('the Routines page', () => {
     expect(within(summary).getByText(copy.notRunYet)).toBeTruthy()
     expect(within(summary).getByText(copy.keptInRuns)).toBeTruthy()
   })
+
+  it('keeps the status chip beside the H1, out of the heading’s own name', () => {
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+
+    // PageHeader's badge (DESIGN.md §Page header): the chip shares the H1's row, never its name.
+    const name = heading().parentElement as HTMLElement
+
+    expect(name.className).toContain('portal-page-header-name')
+    expect(heading().textContent).toBe('Daily brief')
+    expect(within(name).getByText(copy.status.on)).toBeTruthy()
+  })
 })
 
 describe('the run history', () => {
@@ -446,6 +458,18 @@ describe('the run history', () => {
     expect(within(second).getByText(copy.runChips.failed)).toBeTruthy()
     fireEvent.click(within(second).getByRole('button', { name: copy.actions.viewError }))
     expect(screen.getByText('Script exited 1')).toBeTruthy()
+  })
+
+  it('draws the history on the shared card-table hook, so its rows fill the card', async () => {
+    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_1')])
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+
+    const table = await screen.findByRole('table')
+
+    // The card gives its whole bleed to the rows (page-section.css card-table): a row's fill and the
+    // hairline above it run to the card's edges, never an inset box inside it.
+    expect(table.parentElement?.getAttribute('data-card')).toBe('table')
   })
 
   it('loads the next batch as the end of the history scrolls into view', async () => {

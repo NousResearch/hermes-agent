@@ -386,6 +386,13 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     return {"ok": True}
 
 
+def repo_root(cwd: str) -> str | None:
+    """Top of the work tree holding ``cwd`` (a linked worktree's own root), or None off a repo."""
+    if not _is_dir(cwd):
+        return None
+    return _git_line(cwd, ["rev-parse", "--show-toplevel"]) or None
+
+
 def review_rev_parse(cwd: str, ref: str | None) -> str | None:
     return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
 

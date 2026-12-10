@@ -159,6 +159,16 @@ def release_version(tag: Any) -> str | None:
     return f"{match['core']}+{match['kind']}.{match['stamp']}" if match else None
 
 
+def artifact_version(version: str) -> str:
+    """Filename-safe version token for release artifacts and R2 object keys.
+
+    SemVer build metadata (``+canary.<stamp>``, ``+commit.<stamp>``) stays intact
+    in app metadata and update feeds, while filenames replace ``+`` with ``_`` so
+    CDN origins never decode ``+`` as a space or mismatch S3 keys.
+    """
+    return version.replace("+", "_")
+
+
 def canary_tag_for_date(version: str, date_utc: str) -> str:
     """Return ``canary.<full UTC timestamp>-v<stable>``.
 

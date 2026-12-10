@@ -46,6 +46,7 @@ import {
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
+import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
@@ -75,6 +76,7 @@ import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
+import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 
@@ -134,9 +136,9 @@ interface RailButtonProps {
   collapsed: boolean
   /** Something here needs the user (Routines: a failed or overdue routine), as a dot or count. */
   alert?: string
-  count?: number
+  unreadCount?: number
   label: string
-  metric: IaAction
+  metric?: IaAction
   onNavigate: () => void
   panel: null | PanelToggle
   /** Where the splash points; unset falls back to `area`, null keeps this button off the map. */
@@ -152,15 +154,20 @@ function RailButton({
   area,
   children,
   collapsed,
-  count,
+  unreadCount = 0,
   label,
   metric,
   onNavigate,
   panel,
   spot
 }: RailButtonProps) {
+  const { t } = useI18n()
+  const description = unreadCount > 0 ? t.inbox.unreadCount(unreadCount) : alert
+  const tipLabel = description ? `${label} · ${description}` : label
   const handleClick = () => {
-    recordIaAction(metric)
+    if (metric) {
+      recordIaAction(metric)
+    }
 
     if (panel) {
       panel.toggle()
@@ -176,7 +183,7 @@ function RailButton({
   const row = (
     <button
       aria-current={active ? 'page' : undefined}
-      aria-description={alert}
+      aria-description={description}
       aria-expanded={panel ? panel.shown : undefined}
       aria-label={label}
       className="portal-nav-row"
@@ -193,20 +200,21 @@ function RailButton({
       <span aria-hidden className="portal-nav-row-icon">
         {children}
         {alert && <span aria-hidden className="portal-nav-row-dot" data-slot="rail-alert" />}
+        {unreadCount > 0 && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
       </span>
       <span className="portal-nav-row-label">{label}</span>
-      {typeof count === 'number' && count > 0 ? (
+      {unreadCount > 0 && (
         <span aria-hidden className="portal-nav-row-count">
-          {count}
+          {unreadCount}
         </span>
-      ) : null}
+      )}
     </button>
   )
 
   return (
     <Tip
       disabled={!collapsed}
-      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
+      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : tipLabel}
       placement="left-rail"
     >
       {row}
@@ -869,6 +877,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
+  const inboxAvailable = useStore($inboxAvailable)
+  const inboxUnreadCount = useStore($inboxUnreadCount)
   const routinesAlert = useRoutinesAlert()
   useIaNavigationMetrics(view)
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
@@ -964,6 +974,14 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     ...applySidebarNavPrefs(
       [
         ...movable.map(coreItem),
+        {
+          ...INBOX_NAV_ITEM,
+          label: t.sidebar.nav.inbox,
+          area: 'inbox',
+          active: view === 'inbox',
+          metric: undefined,
+          spot: undefined
+        },
         ...pluginPages.map(page => ({
           ...page,
           area: 'plugin' as const,
@@ -972,7 +990,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           // A plugin page owns its route's subtree (`/board/settings` is still the board).
           active: !focusedSessionIsTile && (pathname === page.route || pathname.startsWith(`${page.route}/`))
         }))
-      ],
+      ].filter(inboxNavShown(inboxAvailable)),
       navPrefs
     )
   ]
@@ -1001,6 +1019,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       }}
       panel={panelFor(item.area, item.active)}
       spot={item.spot}
+      unreadCount={item.area === 'inbox' ? inboxUnreadCount : undefined}
     >
       <item.icon />
     </RailButton>

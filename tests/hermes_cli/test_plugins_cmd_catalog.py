@@ -58,8 +58,17 @@ def world(client, tmp_path, monkeypatch):
         if isinstance(plugins, StagedUpdate):
             change = StagedPlugin(dict(plugins.data))
         else:
+            from hermes_cli.config_backend import config_exists
+            from hermes_cli.config_version_stamp import stamp_new_config
+
             assert isinstance(plugins, Selection)
-            change = PluginSelection(dict(plugins.data))
+            data = dict(plugins.data)
+            target_home = Path(data["home"])
+            if not config_exists(target_home / "config.yaml") and "created_config" not in data:
+                created: dict = {}
+                stamp_new_config(target_home, created)
+                data["created_config"] = created
+            change = PluginSelection(data)
         change.publish(paths.repo_root())
         finish_publication(paths.repo_root())
 

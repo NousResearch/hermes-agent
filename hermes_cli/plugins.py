@@ -109,7 +109,7 @@ def _install_plugin_debug_handler(force: bool = False) -> None:
 
 _install_plugin_debug_handler()
 
-# The function that fires each name is listed in website/docs/developer-guide/plugins/index.md
+# The function that fires each name is listed in apps/docs/content/en/developer-guide/plugins/index.md
 # ("Where each hook fires"); add a row there when you add a hook.
 VALID_HOOKS: set[str] = {
     # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
@@ -623,7 +623,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # bundled key from another directory (resolve_manifest_winners); gate the winners, then
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
-        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled)}
+        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
@@ -634,12 +634,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                         sum(1 for p in self._plugins.values() if p.enabled))
 
     def _gate_manifest(
-        self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]],
+        self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
     ) -> bool:
         """Route one winning manifest per :func:`gate_manifest`: load now, defer, or record as
         skipped (introspection-only placeholder). Returns True only for plugins that go through the
         dependency-ordered load pass."""
-        verdict = gate_manifest(manifest, disabled, enabled)
+        verdict = gate_manifest(manifest, disabled, enabled, keys)
         if manifest.kind == "platform" and verdict.action in {"load", "load_now", "defer"}:
             note_loaded_plugin_env(manifest)  # reload_env's known set, also after an in-process install
         if verdict.action == "load":

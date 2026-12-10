@@ -455,7 +455,15 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
-    cwd = params.get('cwd', str(resolve_agent_cwd()))
+    cwd_named = 'cwd' in params
+    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
+    if params.get('cwd_explicit') is False and cwd_named:
+        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
+            _refuse('cwd', 'must be an absolute path to an existing directory')
+        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
+            cwd = profile_cwd
+        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+            cwd, cwd_named = str(resolve_agent_cwd()), False
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         _refuse('cwd', 'must be an absolute path to an existing directory')
     row_cwd = params.get('row_cwd')
@@ -465,8 +473,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     if 'project_id' in params and project_id is not None and (
             type(project_id) is not str or not project_id.strip() or len(project_id) > 256):
         _refuse('project_id', 'must be a non-empty string')
-    if params.get('cwd_explicit') is False and 'cwd' in params:
-        cwd = _profile_workspace_cwd(get_hermes_home()) or cwd
     from gateway.session_local_editor import validate_editor
     validate_editor(source, params.get('editor'))
     if 'client' in params:  # a self-declared label kept in the request as sent; no decision below reads it
@@ -485,7 +491,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     # The posture is opt-in (``session.create`` only) and needs a folder the client named: the daemon's own
     # directory (the fallback above) is no workspace, and ``tool`` is a third-party integration. An explicit
     # pick wins anyway; skipping it here also spares the probe.
-    named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
+    named = workspace_posture and source != 'tool' and cwd_named and 'toolsets' not in params
     coding_posture = named and _in_coding_workspace(config, source, cwd)
     enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
     terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
@@ -600,14 +606,11 @@ def _with_entry_pick(params, config):
     return {**params, 'provider': identity}
 
 
-def _apply_launch_overrides(params, config):
-    """Validate the explicit model/agent launch overrides and fold them into *config*."""
-    from urllib.parse import urlsplit
-    from hermes_cli.config import resolve_turn_limit
-    from hermes_constants import parse_reasoning_effort
-    params = _with_entry_pick(_without_auto_pick(params), config)
-    picks_profile_entry = 'provider' in params and _keeps_profile_route(params['provider'], config)
-    if 'provider' in params and not picks_profile_entry:
+def _drop_replaced_route_pins(params, config):
+    """Drop the profile's route pins a launch pick replaces, before the overrides fold in."""
+    from gateway.session_route_identity import resolved_route
+    from hermes_cli.runtime_provider_custom import _route_key
+    if 'provider' in params and not _keeps_profile_route(params['provider'], config):
         model = config.setdefault('model', {})
         # A provider pick is a route change: the profile's endpoint, wire protocol and
         # credential pointers belong to the provider being replaced, and pairing the new one
@@ -620,6 +623,22 @@ def _apply_launch_overrides(params, config):
         # The replaced provider's context window goes too: it was sized for the old model.
         for stale in ROUTE_BOUND_KEYS:
             model.pop(stale, None)
+    elif 'base_url' in params and _route_key(params['base_url']) != _route_key(
+            model_route(config.get('model'))[1] or resolved_route(config.get('model'), config)[1]):
+        # The same provider at another endpoint (a model alias with its own base_url): the profile's
+        # credential pins were declared for its own endpoint and are never sent to this one (#161848);
+        # its wire and context window were declared for that endpoint's model, so they go too.
+        for stale in ('api_mode', 'context_length', 'api_key', 'api', 'api_key_from', 'key_env', 'api_key_env'):
+            config.setdefault('model', {}).pop(stale, None)
+
+
+def _apply_launch_overrides(params, config):
+    """Validate the explicit model/agent launch overrides and fold them into *config*."""
+    from urllib.parse import urlsplit
+    from hermes_cli.config import resolve_turn_limit
+    from hermes_constants import parse_reasoning_effort
+    params = _with_entry_pick(_without_auto_pick(params), config)
+    _drop_replaced_route_pins(params, config)
     for key in ('provider', 'base_url'):
         if key in params:
             value = params[key]

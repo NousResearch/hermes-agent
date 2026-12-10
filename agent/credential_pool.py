@@ -8,6 +8,7 @@ from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
 from agent.credential_pool_selection import CredentialPoolSelectionMixin, borrowed_pool_root, persisted_row, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
+from agent.custom_entry_pool import bare_custom_owns_keyed_pool
 
 import contextlib
 import logging
@@ -552,13 +553,12 @@ def _keyed_custom_pool_matches(
             provider_key = _normalize_custom_pool_name(str(entry.get("provider_key") or ""))
             if provider_key != pool_provider:
                 continue
-            aliases = _custom_entry_name_aliases(normalized_name, entry)
-            aliases.add(f"{CUSTOM_POOL_PREFIX}{normalized_name}")
+            aliases = _custom_entry_name_aliases(normalized_name, entry) | {f"{CUSTOM_POOL_PREFIX}{normalized_name}"}
             if provider_key:
                 aliases.add(f"{CUSTOM_POOL_PREFIX}{provider_key}")
             configured_url = _norm_url(entry.get("base_url"))
             if provider_norm == "custom":
-                return runtime_url == configured_url
+                return runtime_url == configured_url and bare_custom_owns_keyed_pool(base_url, pool_provider)
             runtime_aliases = _requested_custom_name_aliases(provider_norm)
             return bool(runtime_aliases & aliases) and runtime_url == configured_url
     except Exception:

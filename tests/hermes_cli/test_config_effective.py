@@ -12,7 +12,7 @@ import pytest
 import hermes_yaml as yaml
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli.config import cfg_get
-from hermes_cli.config_effective import load_root_config
+from hermes_cli.config_effective import load_root_config, load_user_config_effective
 
 
 @pytest.fixture
@@ -120,6 +120,87 @@ def test_good_backup_is_written_only_for_the_active_home(homes, tmp_path):
 
     assert not (other / "backups").exists()
     assert list((home / "backups" / "config").glob("config.yaml.good.*"))
+
+
+def test_backup_false_reads_the_active_home_without_keeping_a_good_copy(homes):
+    """A caller that may only read passes ``backup=False``; the default still keeps the last-good copy."""
+    home, _ = homes
+    _write(home / "config.yaml", USER_YAML)
+
+    read_only = load_user_config_effective(home / "config.yaml", backup=False)
+    assert not (home / "backups").exists()
+
+    assert load_user_config_effective(home / "config.yaml") == read_only
+    assert list((home / "backups" / "config").glob("config.yaml.good.*"))
+
+
+def test_backup_false_does_not_suppress_good_backup_after_env_change(homes, monkeypatch):
+    """An env-var change misses ``_EFFECTIVE_CACHE``; ``backup=False`` must not poison ``_RAW_CONFIG_CACHE``."""
+    home, _ = homes
+    _write(home / "config.yaml", USER_YAML)
+
+    assert load_user_config_effective(home / "config.yaml", backup=False)["model"]["api_key"] == "user-secret"
+    assert not (home / "backups").exists()
+
+    monkeypatch.setenv("FIXTURE_USER_KEY", "rotated-secret")
+    assert load_user_config_effective(home / "config.yaml")["model"]["api_key"] == "rotated-secret"
+    assert list((home / "backups" / "config").glob("config.yaml.good.*"))
+
+
+def test_good_backup_runs_once_per_file_version_and_never_for_backup_false(homes, monkeypatch):
+    """``backup_config`` runs once per changed active-home file — not on cached reads, env changes, or ``backup=False``."""
+    from hermes_cli import config_backups
+
+    calls: list[tuple[Path, str]] = []
+    real_backup = config_backups.backup_config
+
+    def _spy(path, reason, **kwargs):
+        calls.append((Path(path), reason))
+        return real_backup(path, reason, **kwargs)
+
+    monkeypatch.setattr(config_backups, "backup_config", _spy)
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    _write(cfg_path, USER_YAML)
+
+    # Read-only read writes nothing and leaves caches unpopulated.
+    load_user_config_effective(cfg_path, backup=False)
+    assert calls == [] and not (home / "backups").exists()
+
+    # First default read backs up once; repeated reads and env rotations do not re-run backup_config.
+    load_user_config_effective(cfg_path)
+    assert calls == [(cfg_path, "good")]
+    assert list((home / "backups" / "config").glob("config.yaml.good.*"))
+
+    load_user_config_effective(cfg_path)
+    load_user_config_effective(cfg_path, backup=False)
+    monkeypatch.setenv("FIXTURE_USER_KEY", "rotated-secret")
+    assert load_user_config_effective(cfg_path)["model"]["api_key"] == "rotated-secret"
+    assert len(calls) == 1
+
+    # Editing config.yaml starts a new file version: backup=False still skips, next default backs up once.
+    cfg_path.write_text(textwrap.dedent(USER_YAML) + "\nextra_key: changed\n", encoding="utf-8")
+    assert load_user_config_effective(cfg_path, backup=False)["extra_key"] == "changed"
+    assert len(calls) == 1
+
+    assert load_user_config_effective(cfg_path)["extra_key"] == "changed"
+    assert len(calls) == 2
+
+
+def test_backup_false_then_fail_closed_on_non_mapping_root_raises_without_backup(homes, monkeypatch):
+    """A non-mapping YAML root read with ``backup=False`` must not cause a later ``fail_closed=True`` read to back it up."""
+    home, managed = homes
+    cfg_path = home / "config.yaml"
+    _write(cfg_path, "- a\n- b\n")
+    _write(managed / "config.yaml", MANAGED_YAML)
+
+    assert load_user_config_effective(cfg_path, fail_closed=False, backup=False)["display"]["skin"] == "managed-skin"
+    assert not (home / "backups").exists()
+
+    monkeypatch.setenv("FIXTURE_MANAGED_URL", "https://rotated.example")
+    with pytest.raises(TypeError, match="not a mapping"):
+        load_user_config_effective(cfg_path, fail_closed=True, backup=True)
+    assert not (home / "backups").exists()
 
 
 def _reset_caches_keep_last_good():

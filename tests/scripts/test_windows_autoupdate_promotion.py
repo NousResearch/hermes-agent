@@ -99,7 +99,9 @@ def _stage_full_release_with_per_arch_bundles(
     salt: str = "",
 ) -> tuple[dict, dict[str, bytes]]:
     import hermes_yaml
+    from hermes_cli.update_channel import artifact_version
 
+    file_version = artifact_version(version)
     commit = "a" * 40
     base = origin.base
     origin.store = server.store
@@ -111,8 +113,8 @@ def _stage_full_release_with_per_arch_bundles(
     win_id = "NousResearch.HermesBundled" if channel == "stable" else "NousResearch.HermesBundledCanary"
     mac_feed_leg = f"arm64-{channel}-mac.yml"
 
-    zip_name = f"HermesBundled-{version}-mac-arm64.zip"
-    dmg_name = f"HermesBundled-{version}-mac-arm64.dmg"
+    zip_name = f"HermesBundled-{file_version}-mac-arm64.zip"
+    dmg_name = f"HermesBundled-{file_version}-mac-arm64.dmg"
     zip_data = f"zip payload {archive} {salt}".encode()
     dmg_data = f"dmg payload {archive} {salt}".encode()
     (built / zip_name).write_bytes(zip_data)
@@ -149,7 +151,7 @@ def _stage_full_release_with_per_arch_bundles(
     handoff.stage(archive, commit, "darwin-arm64", built, [zip_name, dmg_name, "metadata-macos-arm64.json", mac_feed_leg])
 
     for arch in ("x64", "arm64"):
-        msix_name = f"HermesBundled-{version}-win-{arch}.msix"
+        msix_name = f"HermesBundled-{file_version}-win-{arch}.msix"
         (built / msix_name).write_bytes(f"msix {archive} {arch} {salt}".encode())
         (built / f"metadata-windows-{arch}.json").write_text(
             json.dumps({
@@ -185,7 +187,7 @@ def _stage_full_release_with_per_arch_bundles(
     )
     per_arch_bytes: dict[str, bytes] = {}
     for arch in ("x64", "arm64"):
-        arch_name = f"HermesBundled-{version}-win-{arch}.msixbundle"
+        arch_name = f"HermesBundled-{file_version}-win-{arch}.msixbundle"
         dest = built / arch_name
         _build_nested_arch_bundle(
             dest,
@@ -195,7 +197,7 @@ def _stage_full_release_with_per_arch_bundles(
             arch=arch,
             feed_uri=feed_uri,
             bundle_uri=bundle_uri,
-            inner_manifest_filename=f"HermesBundled-{version}{salt}-win-{arch}.msix",
+            inner_manifest_filename=f"HermesBundled-{file_version}{salt}-win-{arch}.msix",
         )
         per_arch_bytes[arch] = dest.read_bytes()
 

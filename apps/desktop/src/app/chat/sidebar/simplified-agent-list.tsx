@@ -16,6 +16,7 @@ import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { recordIaAction } from '@/store/ia-metrics'
 import { notifyError } from '@/store/notifications'
+import { machineOrderKey } from '@/store/portal-agent-order'
 import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { setSettingsScope } from '@/store/settings-scope'
@@ -35,6 +36,7 @@ const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'
 interface SimplifiedAgentListProps {
   query: string
   filtering?: boolean
+  hideMessaging?: boolean
   revealSession?: { key: string } | null
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]
@@ -276,18 +278,22 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   // The badge counts what the section lists: hidden agents live in their own row below it.
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
   // Each machine's row offers New agent; the header stands in while no machine row is on screen.
-  // An empty or fully hidden list still needs that entry, or hiding would strand the user.
+  // An empty or fully hidden list still needs that entry, or hiding would strand the user. A saved
+  // machine the roster lists no agent for still has a row of its own.
+  const emptyMachine =
+    !query &&
+    offers.some(
+      offer =>
+        !props.agents.agents.some(
+          agent => machineOrderKey(agent.connectionId) === machineOrderKey(offer.connectionId)
+        )
+    )
+  // A status/archive filter keeps each non-hidden agent's machine row (with its empty-filter hint),
+  // so only a search needs a match to draw one.
   const rowsShown =
     open &&
-    (query
-      ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query))
-      : props.filtering
-        ? props.agents.agents.some(
-            agent =>
-              !hidden.includes(agentKey(agent)) &&
-              (props.agents.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0
-          )
-        : listed > 0)
+    (emptyMachine ||
+      (query ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query)) : listed > 0))
 
   return (
     <section

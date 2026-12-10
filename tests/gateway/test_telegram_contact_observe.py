@@ -6,6 +6,17 @@ from types import SimpleNamespace
 from tests.gateway.test_telegram_group_gating import _FakeSessionStore, _group_message, _make_adapter
 
 
+def test_contact_card_carries_no_live_reference():
+    """A contact's name and vCard are not the sender's words: shared, they must not read a file."""
+    from agent.context_references import parse_context_references
+    from plugins.platforms.telegram.telegram_ingress import contact_text
+
+    text = contact_text(SimpleNamespace(first_name="x @file:notes.txt", last_name="@diff", phone_number="+1",
+                                        user_id=None, vcard="NOTE:see @git:3\nEMAIL:ada@example.com"))
+    assert parse_context_references(text) == []
+    assert "notes.txt" in text and "ada@example.com" in text
+
+
 def test_observed_contact_card_is_saved_with_its_rendered_contents():
     adapter = _make_adapter(require_mention=True, allowed_chats=["-100"], group_allowed_chats=["-100"],
                             observe_unmentioned_group_messages=True)

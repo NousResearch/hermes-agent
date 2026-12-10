@@ -100,3 +100,101 @@ test('a missing input .msix is refused before any tool runs', () => {
     fs.rmSync(releaseDir, { recursive: true, force: true })
   }
 })
+
+test('canary bundle plans use underscore per-arch filenames and native quad universal filename', () => {
+  const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-msixbundle-canary-'))
+  try {
+    const fileVersion = '0.23.6_canary.20261208T031250Z'
+    const plan = buildBundlePlan({ releaseDir, name: 'HermesBundled', version: '26.1208.3.1250', fileVersion })
+    expect(plan.map(spec => path.basename(spec.out))).toEqual([
+      'HermesBundled-26.1208.3.1250-win.msixbundle',
+      `HermesBundled-${fileVersion}-win-x64.msixbundle`,
+      `HermesBundled-${fileVersion}-win-arm64.msixbundle`
+    ])
+    expect(plan.every(spec => !path.basename(spec.out).includes('+'))).toBe(true)
+    expect(plan[0].inputs.map(file => path.basename(file))).toEqual([
+      `HermesBundled-${fileVersion}-win-x64.msix`,
+      `HermesBundled-${fileVersion}-win-arm64.msix`
+    ])
+  } finally {
+    fs.rmSync(releaseDir, { recursive: true, force: true })
+  }
+})
+
+test('commit claims accept legacy + inputs on the controller while canary stays strict on _', () => {
+  const commitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-msixbundle-legacy-commit-'))
+  const canaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-msixbundle-legacy-canary-'))
+  try {
+    const commitTag = 'commit.20261208T031250Z-v0.23.6'
+    const commitLegacy = '0.23.6+commit.20261208T031250Z'
+    const commitFileVersion = '0.23.6_commit.20261208T031250Z'
+    for (const arch of ['x64', 'arm64']) {
+      fs.writeFileSync(path.join(commitDir, `HermesBundled-${commitLegacy}-win-${arch}.msix`), arch)
+    }
+
+    const commitPlan = buildBundlePlan({
+      releaseDir: commitDir,
+      name: 'HermesBundled',
+      version: '26.1208.3.1250',
+      fileVersion: commitFileVersion,
+      tag: commitTag
+    })
+    expect(commitPlan[0].inputs.map(file => path.basename(file))).toEqual([
+      `HermesBundled-${commitLegacy}-win-x64.msix`,
+      `HermesBundled-${commitLegacy}-win-arm64.msix`
+    ])
+    expect(commitPlan.map(spec => path.basename(spec.out))).toEqual([
+      'HermesBundled-26.1208.3.1250-win.msixbundle',
+      `HermesBundled-${commitFileVersion}-win-x64.msixbundle`,
+      `HermesBundled-${commitFileVersion}-win-arm64.msixbundle`
+    ])
+    const built = stageAndSignBundles({
+      plan: commitPlan,
+      version: '26.1208.3.1250',
+      makeappx: 'makeappx.exe',
+      signing: false,
+      execFile: (_cmd, args) => {
+        fs.writeFileSync(args.at(-1), 'bundle')
+      }
+    })
+    expect(built.map(file => path.basename(file))).toEqual([
+      'HermesBundled-26.1208.3.1250-win.msixbundle',
+      `HermesBundled-${commitFileVersion}-win-x64.msixbundle`,
+      `HermesBundled-${commitFileVersion}-win-arm64.msixbundle`
+    ])
+
+    const canaryTag = 'canary.20261208T031250Z-v0.23.6'
+    for (const arch of ['x64', 'arm64']) {
+      fs.writeFileSync(path.join(canaryDir, `HermesBundled-0.23.6+canary.20261208T031250Z-win-${arch}.msix`), arch)
+    }
+    const canaryPlan = buildBundlePlan({
+      releaseDir: canaryDir,
+      name: 'HermesBundled',
+      version: '26.1208.3.1250',
+      fileVersion: '0.23.6_canary.20261208T031250Z',
+      tag: canaryTag
+    })
+    expect(() =>
+      stageAndSignBundles({ plan: canaryPlan, version: '26.1208.3.1250', signing: false, execFile: () => {} })
+    ).toThrow(/need both per-arch msix/)
+
+    // When canonical '_' commit-claim inputs exist, they take precedence over legacy '+'.
+    for (const arch of ['x64', 'arm64']) {
+      fs.writeFileSync(path.join(commitDir, `HermesBundled-${commitFileVersion}-win-${arch}.msix`), arch)
+    }
+    const canonicalCommitPlan = buildBundlePlan({
+      releaseDir: commitDir,
+      name: 'HermesBundled',
+      version: '26.1208.3.1250',
+      fileVersion: commitFileVersion,
+      tag: commitTag
+    })
+    expect(canonicalCommitPlan[0].inputs.map(file => path.basename(file))).toEqual([
+      `HermesBundled-${commitFileVersion}-win-x64.msix`,
+      `HermesBundled-${commitFileVersion}-win-arm64.msix`
+    ])
+  } finally {
+    fs.rmSync(commitDir, { recursive: true, force: true })
+    fs.rmSync(canaryDir, { recursive: true, force: true })
+  }
+})

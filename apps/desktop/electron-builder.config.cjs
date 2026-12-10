@@ -53,12 +53,30 @@ function mustStoreMsix(value) {
 // never drift (see scripts/msix-shared.mjs).
 const {
   OUT_OF_STORE_PUBLISHER,
+  artifactFileVersion,
   channelBuildRequest,
+  releaseVersion,
   sideloadAutoUpdateFeed,
   stageChannelManifest
 } = require('../../scripts/msix-shared.mjs')
 const { macIconResource } = require('./scripts/mac-icon.cjs')
 const channelRequest = channelBuildRequest()
+
+// SemVer build metadata (`+canary.<stamp>`, `+commit.<stamp>`) stays intact in
+// package/feed `version`, while emitted filenames replace `+` with `_` so R2
+// object keys never carry `+` through CDN layers.
+const payloadTagVersion = releaseVersion(process.env.HERMES_PAYLOAD_TAG || '')
+const payloadEnvVersion =
+  !channelRequest &&
+  typeof process.env.HERMES_PAYLOAD_VERSION === 'string' &&
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\+[0-9A-Za-z.-]+$/.test(process.env.HERMES_PAYLOAD_VERSION)
+    ? process.env.HERMES_PAYLOAD_VERSION
+    : null
+const artifactVersionSource = payloadTagVersion ?? payloadEnvVersion
+const artifactVersionPattern =
+  artifactVersionSource && artifactVersionSource.includes('+')
+    ? artifactFileVersion(artifactVersionSource)
+    : '${version}'
 
 /** @typedef {import("app-builder-lib").Configuration} Configuration */
 
@@ -99,7 +117,7 @@ module.exports = {
   // A store build is archived, never served to a feed — prefix its artifact
   // so it can't collide with the out-of-store MSIX of the same tag/arch, and
   // the release pipeline can keep the two apart.
-  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-\${version}-\${os}-\${arch}.\${ext}`,
+  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-${artifactVersionPattern}-\${os}-\${arch}.\${ext}`,
   icon: 'assets/icon',
   // The electron-updater feed. CI builds set CLOUDFLARE_R2_PUBLIC_URL (the R2
   // public bucket / custom domain) and publish there — the feed yml, blockmaps

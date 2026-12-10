@@ -66,6 +66,13 @@ def history_binding(conn, session_id):
     return saved[0] if saved else None
 
 
+def history_bindings(conn, session_ids):
+    keys = json.dumps([BINDING_PREFIX + sid for sid in session_ids])
+    saved = dict(conn.execute('SELECT key, value FROM state_meta WHERE key IN (SELECT value FROM json_each(?))',
+                              (keys,)).fetchall())
+    return {sid: saved.get(BINDING_PREFIX + sid) for sid in session_ids}
+
+
 def same_history_owner(conn, anchor_id, session_id, owner=None):
     """Whether chain member ``session_id`` is history the authorizer of ``anchor_id`` controls.
 

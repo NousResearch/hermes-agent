@@ -692,7 +692,7 @@ describe('the redesign’s right sidebar button', () => {
     expect(screen.getByRole('button', { name: 'Show right sidebar' })).toBeTruthy()
   })
 
-  it('brings the panel back onto Overview after hiding it beside a plugin pane stacked into it', () => {
+  it('brings the panel back as it was hidden beside a plugin pane stacked into it', () => {
     $layoutTree.set(
       split('row', [
         group(['workspace'], { id: 'main' }),
@@ -704,7 +704,8 @@ describe('the redesign’s right sidebar button', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide right sidebar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Show right sidebar' }))
 
-    expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(true)
+    // Terminal was in front when the panel was hidden (HADESK-447), not Overview.
+    expect(isPaneVisible('terminal')).toBe(true)
   })
 
   it('shows Overview in the panel when nothing is open', () => {

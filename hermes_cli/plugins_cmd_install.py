@@ -580,12 +580,19 @@ def _install_plugin_core(
                                 scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin,
                                 reviewed=reviewed_scan_findings if at_reviewed_pin else (), notes=scan_notes)
         if not python_deps:
+            from pm.plugin_declarations import read_python_declaration
+            from pm.plugins_state import is_active_model_provider_dir
             from pm.workspace import enabled_plugin_dirs
 
-            if target.resolve() in enabled_plugin_dirs(installing=target):
+            if target.resolve() in enabled_plugin_dirs(installing=target) or (
+                is_active_model_provider_dir(tmp_target, target)
+                and read_python_declaration(tmp_target).installs_packages
+            ):
                 raise _pc().PluginOperationError(
-                    "--no-deps cannot replace an active plugin. Retry without --no-deps; "
-                    "PM must prepare its dependencies before publication.", failure_class="already_installed")
+                    ("--no-deps cannot replace an active plugin." if target.exists()
+                     else "--no-deps cannot install an active model-provider plugin with Python dependencies.")
+                    + " Retry without --no-deps; PM must prepare its dependencies before publication.",
+                    failure_class="already_installed")
         _refuse_unavailable_portable_plugin(plugin_name, tmp_target, app_title)
 
         if target.exists() and not force:
@@ -776,6 +783,9 @@ def cmd_install(
             identifier, force=force, ref=ref, scan_decision_cb=_interactive_scan_decision,
             python_deps=not no_deps, allow_removed=allow_removed, assume_deps_consent=yes_deps)
 
+    from pm.workspace import enabled_plugin_dirs
+
+    was_active = {path.resolve() for path in enabled_plugin_dirs()}
     try:
         target, installed_manifest, installed_name = recorded_install(
             _install, catalog_name=entry.name if entry is not None else None, identifier=identifier)
@@ -789,11 +799,12 @@ def cmd_install(
             f"plugin.json, or __init__.py. It may not be a valid Hermes plugin.")
     _prompt_plugin_env_vars(installed_manifest, console)
 
-    from pm.workspace import enabled_plugin_dirs
-
-    # Active replacements settled consent against the staged tree before PM
-    # prepared or published it. Do not present a second, ineffective veto.
-    already_active = target.resolve() in enabled_plugin_dirs()
+    # Active replacements (and default-on model providers) settled consent against the staged tree
+    # before PM prepared or published it. Do not present a second, ineffective veto.
+    from providers import _plugin_disabled
+    active_after = target.resolve() in enabled_plugin_dirs()
+    is_default_on_provider = _pc()._default_on(target, "user") and not _plugin_disabled(target)
+    already_active = active_after and (target.resolve() in was_active or not is_default_on_provider)
     should_enable = False if no_deps else enable
     if no_deps:
         console.print("[dim]--no-deps: skipping dependency consent; the plugin stays disabled.[/dim]")
@@ -802,12 +813,12 @@ def cmd_install(
     # context engines and skills, and a hook's docstring may name MemoryProvider.
     from plugins.memory import _defines_memory_provider
     is_memory_provider = _defines_memory_provider(target)
-    if should_enable is None and not already_active:
+    if should_enable is None and not already_active and not is_default_on_provider:
         should_enable = _pc()._is_tty() and _pc()._ask_yes(
             f"  Use '{installed_name}' as the memory provider now? [y/N]: " if is_memory_provider
             else f"  Enable '{installed_name}' now? [y/N]: ")
     deps_ok, deps_reason = (True, None)
-    if should_enable and not already_active:
+    if should_enable and not active_after:
         deps_ok, deps_reason = _install_plugin_python_deps(installed_manifest, target, console,
                                                            assume_yes=yes_deps)
 
@@ -832,8 +843,9 @@ def cmd_install(
 
     # already_active is PM's selection (plugins.enabled): it settles dependency consent, not memory.provider.
     # An explicit --enable still selects the provider, repairing installs that listed it in plugins.enabled.
-    activate = bool(enable)  # also set by a "y" at the Enable-now prompt below
+    activate = False
     if already_active and not (is_memory_provider and enable):
+        activate = bool(should_enable)
         console.print("[dim]Replacement installed; plugin selection was not changed.[/dim]")
     elif is_memory_provider:
         _select_memory_provider(target.name, console, select=should_enable)

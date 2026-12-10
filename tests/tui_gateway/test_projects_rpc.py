@@ -13,6 +13,7 @@ import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence.conversation.sessions import NewSession
+from tests.fixtures.storage_holder import holder_type, raw_holder
 from tui_gateway import server
 
 
@@ -933,3 +934,132 @@ def test_project_tree_rows_name_every_lineage_segment():
         "comp-tip": ("comp-root", ["comp-root", "comp-tip"]),
         "loc-b": (None, ["loc-a", "loc-b"]),
     }
+
+
+_TREE_SHAPES = pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("projects.tree", {}),
+        ("projects.tree", {"per_project_limit": 25}),
+        ("projects.project_sessions", {}),
+        ("projects.project_sessions", {"limit": 25}),
+    ],
+    ids=["tree-overview", "tree-paged", "drill-in", "drill-in-paged"],
+)
+
+
+def _seed_tree_session(monkeypatch, tmp_path, method, params):
+    launch_home = _profile_dir(tmp_path, "launch")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    project = _create_project(launch_home, "Launch", repo, use=True)
+    _create_session(launch_home, "tree-session", repo)
+    call_params = dict(params)
+    if method == "projects.project_sessions":
+        call_params["project_id"] = project["id"]
+    return launch_home, call_params
+
+
+def _assert_tree_session(method, result):
+    if method == "projects.tree":
+        assert result["scoped_session_ids"] == ["tree-session"]
+    else:
+        lane = result["project"]["repos"][0]["groups"][0]
+        assert [s["id"] for s in lane["sessions"]] == ["tree-session"]
+
+
+def _exhaust_shared_read_pool(monkeypatch):
+    holder = raw_holder(server._db)
+    monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
+    return holder
+
+
+@_TREE_SHAPES
+def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
+    launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
+
+    with _serving_launch_profile(launch_home):
+        holder = _exhaust_shared_read_pool(monkeypatch)
+        held, read_done, timed_out = threading.Event(), threading.Event(), threading.Event()
+
+        def hold_writer():
+            with holder._lock:
+                held.set()
+                if not read_done.wait(10):
+                    timed_out.set()
+
+        writer = threading.Thread(target=hold_writer, daemon=True)
+        writer.start()
+        try:
+            assert held.wait(10)
+            result = _call(method, call_params)
+        finally:
+            read_done.set()
+            writer.join(10)
+        assert not timed_out.is_set(), f"{method} waited for the gateway writer mutex"
+        _assert_tree_session(method, result)
+
+
+@_TREE_SHAPES
+@pytest.mark.parametrize("failing", ["connect", "enter"])
+def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatch, tmp_path, method, params, failing):
+    import sqlite3
+
+    import persistence_assembly
+    import storage_user_copy
+
+    launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
+
+    with _serving_launch_profile(launch_home):
+        _exhaust_shared_read_pool(monkeypatch)
+        monkeypatch.setattr(storage_user_copy, "_last_init_error", None)
+
+        def fail_reader_open(self, timeout):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        @contextlib.contextmanager
+        def fail_reader_enter(path, **kwargs):
+            raise OSError("cannot resolve the store path")
+            yield
+
+        if failing == "connect":
+            monkeypatch.setattr(holder_type(), "_connect_read_only", fail_reader_open)
+        else:
+            monkeypatch.setattr(persistence_assembly, "open_persistence_reader", fail_reader_enter)
+        _assert_tree_session(method, _call(method, call_params))
+        assert storage_user_copy.get_last_init_error() is None
+
+
+def test_projects_tree_excludes_added_messaging_sources(tmp_path):
+    """projects.tree excludes every added messaging source while keeping local desktop sessions."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    _call("projects.create", {"name": "Workspace", "folders": [str(repo)], "use": True})
+
+    db = server._get_db()
+    seed_session(db, "local-desktop", "desktop", cwd=str(repo))
+    seed_messages(db, "local-desktop", {"role": "user", "content": "hello desktop"})
+    messaging_sources = (
+        "teams",
+        "whatsapp_cloud",
+        "irc",
+        "line",
+        "simplex",
+        "buzz",
+        "ntfy",
+        "raft",
+        "googlechat",
+        "google_chat",
+    )
+    for src in messaging_sources:
+        sid = f"msg-{src}"
+        seed_session(db, sid, src, cwd=str(repo))
+        seed_messages(db, sid, {"role": "user", "content": f"hello {src}"})
+
+    tree = _call("projects.tree")
+    workspace = next(p for p in tree["projects"] if p["label"] == "Workspace")
+    assert tree["scoped_session_ids"] == ["local-desktop"]
+    assert [s["id"] for s in workspace["previewSessions"]] == ["local-desktop"]

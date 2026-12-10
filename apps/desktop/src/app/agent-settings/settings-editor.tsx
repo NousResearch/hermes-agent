@@ -266,6 +266,10 @@ function AgentCapabilitiesSettings({
   const layout = useAgentSettingsLayoutCopy()
   const tools = capability === 'toolsets'
 
+  if (section === 'plugins' && (params.get('agent') || params.get('plugin'))) {
+    return <AgentPluginSettings />
+  }
+
   return (
     <>
       <CapabilitiesView
@@ -288,7 +292,6 @@ function AgentCapabilitiesSettings({
           {children}
         </SettingsDisclosure>
       )}
-      {section === 'plugins' && (params.get('plugin') || params.get('agent')) && <AgentPluginSettings />}
     </>
   )
 }

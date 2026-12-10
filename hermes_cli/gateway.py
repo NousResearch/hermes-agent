@@ -33,8 +33,8 @@ PROJECT_ROOT = Path(_startup_fast.project_root_str())
 
 from gateway.config import coerce_systemd_watchdog_seconds, load_gateway_config
 from gateway.status import terminate_pid
-from utils.env import is_truthy_value
 from agent.deadline import poll_until
+from utils.env import env_var_enabled
 from gateway.restart import (
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
     EXTERNAL_GATEWAY_SUPERVISOR_ENV,
@@ -2017,7 +2017,7 @@ def _windows_scheduled_task_supervises(task_name: str) -> bool:
 
 
 def _gateway_detached_env() -> bool:
-    return is_truthy_value(os.getenv("HERMES_GATEWAY_DETACHED"))
+    return env_var_enabled("HERMES_GATEWAY_DETACHED")
 
 
 def _stdin_is_tty() -> bool | None:
@@ -4259,7 +4259,7 @@ def _guard_existing_gateway_process_conflict(replace: bool = False) -> None:
 
 def _guard_official_docker_root_gateway() -> None:
     """Refuse gateway startup when the official Docker privilege drop was bypassed."""
-    if not hasattr(os, "geteuid") or os.geteuid() != 0 or is_truthy_value(os.getenv("HERMES_ALLOW_ROOT_GATEWAY")):
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or env_var_enabled("HERMES_ALLOW_ROOT_GATEWAY"):
         return
     if not _is_official_docker_checkout():
         return

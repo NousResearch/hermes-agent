@@ -1,0 +1,18 @@
+name: corpusiq
+title: CorpusIQ
+repo: https://github.com/CorpusIQ/hermes-plugin-corpusiq
+sha: "7943debbe37508a1d1d68be5bb39e0bdba31e0c9"
+version: "0.1.0"
+description: "CorpusIQ answers one business question using the tools you have already connected (QuickBooks, Stripe, GA4, Search Console, Shopify, ads, CRM) and cites the source behind every number, so revenue, spend, cash position and account health can be checked in one place. Retrieval is read-only: CorpusIQ reads from a service and never writes to it, and nothing is stored beyond the answer. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure: hosted-only connector; every tool call goes to mcp2.corpusiq.io over HTTPS, no other host is contacted. The package holds no credentials of its own: the CorpusIQ MCP token is obtained through Hermes (OAuth metadata at https://mcp2.corpusiq.io/.well-known/oauth-protected-resource) and stored and refreshed by Hermes, and each data source is authorised separately with that provider's own read-only OAuth scopes. A CorpusIQ account is required (30-day trial, no credit card). No telemetry from the package. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: CorpusIQ
+tier: community
+category: tools
+docs_url: https://github.com/CorpusIQ/hermes-plugin-corpusiq
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1350,6 +1350,27 @@ def test_cancel_during_off_loop_settle_leaves_no_row_claimed(isolated_registry):
         assert async_delegation.claim_completion_delivery(event["delegation_id"], "next-consumer:claim")
 
 
+
+def test_cancel_after_the_durable_claim_during_preflight_leaves_no_row_claimed(isolated_registry):
+    """A cancel landing in the owner check, after the row is claimed, still settles that claim."""
+    from agent.subagents import background as async_delegation
+
+    event = _distinct_async_event("deleg_preflight_cancel")
+    event["parent_session_id"] = "parent-session"
+    _persist_pending_completion(event)
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    runner._completion_delivery_ready = AsyncMock(return_value=True)
+    runner._classify_completion_owner = AsyncMock(side_effect=asyncio.CancelledError)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner._deliver_completion_notification("result", dict(event)))
+
+    runner._classify_completion_owner.assert_awaited_once()
+    adapter.handle_message.assert_not_awaited()
+    assert async_delegation.claim_completion_delivery(event["delegation_id"], "next-consumer:claim")
+
+
 @pytest.mark.parametrize("unavailable", ["raw_adapter", "transport", "owner_db", "api_db"])
 @pytest.mark.parametrize("batch_size", [1, 2])
 def test_unavailable_delivery_preserves_budget_across_restarts(tmp_path, unavailable, batch_size):

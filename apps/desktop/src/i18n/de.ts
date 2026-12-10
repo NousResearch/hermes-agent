@@ -3931,6 +3931,8 @@ export const deOverrides = {
     results: 'Ergebnisse',
     pinned: 'Angepinnt',
     resizePinned: 'Größe von Angepinnt ändern (Doppelklick zum Zurücksetzen)',
+    hidePinnedDetails: 'Profil und Gateway ausblenden',
+    showPinnedDetails: 'Profil und Gateway einblenden',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Dateien',

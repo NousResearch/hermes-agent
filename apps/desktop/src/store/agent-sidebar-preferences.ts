@@ -67,6 +67,15 @@ export const $portalPinnedSectionHeight = persistentAtom<null | number>(
   Codecs.json(sanitizePinnedHeight)
 )
 
+/** Redesign-only: whether Pinned rows show their agent and machine (`Hermes · Max`) beside the
+ *  age. On by default; only an explicit 'false' hides them, so a stray stored value never does,
+ *  and the default encodes as removal. */
+export const $portalPinnedShowDetails = persistentAtom<boolean>(
+  'hermes.desktop.portalSidebar.pinnedDetails.global.v1',
+  true,
+  { decode: raw => raw !== 'false', encode: value => (value ? null : 'false') }
+)
+
 /** A hand-made order for one agent's chats: durable session ids as arranged, and when. */
 export interface AgentChatOrder {
   at: number

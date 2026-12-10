@@ -3008,6 +3008,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     results: string
     pinned: string
     resizePinned: string
+    hidePinnedDetails: string
+    showPinnedDetails: string
     sessions: string
     terminal: string
     files: string

@@ -34,18 +34,34 @@ export interface CachedShikiBlockProps {
   theme?: HighlightTheme
 }
 
+interface Highlighted {
+  key: string
+  html: string
+}
+
+function cachedHighlight(key: string): Highlighted | null {
+  const html = highlightCache.get(key)
+
+  return html === undefined ? null : { key, html }
+}
+
 export default function CachedShikiBlock({ language, code, theme = SHIKI_THEME }: CachedShikiBlockProps) {
   const cacheKey = useMemo(() => highlightCacheKey(highlightScope(theme), language, code), [language, code, theme])
 
-  const [html, setHtml] = useState<string | null>(() => highlightCache.get(cacheKey) ?? null)
+  const [highlighted, setHighlighted] = useState<Highlighted | null>(() => cachedHighlight(cacheKey))
+
+  // Paint HTML only under the key it was made for. New props re-render this
+  // same instance, and a cache miss keeps the old state through the debounce:
+  // painting it would show the previous code (or theme) in this block.
+  const html = highlighted?.key === cacheKey ? highlighted.html : (highlightCache.get(cacheKey) ?? null)
 
   useEffect(() => {
     // Cache hit — no highlighter work at all. This is the warm-switch path:
     // the previous visit already rendered this block, so paint it again.
-    const cached = highlightCache.get(cacheKey)
+    const cached = cachedHighlight(cacheKey)
 
-    if (cached !== undefined) {
-      setHtml(cached)
+    if (cached) {
+      setHighlighted(cached)
 
       return
     }
@@ -55,7 +71,7 @@ export default function CachedShikiBlock({ language, code, theme = SHIKI_THEME }
         const result = highlightToHtml(language, code, theme)
 
         highlightCache.set(cacheKey, result)
-        setHtml(result)
+        setHighlighted({ key: cacheKey, html: result })
       } catch (error) {
         // Never let a highlight failure blank a block: keep the plain render.
         console.error('code highlight failed; rendering plain code', error)

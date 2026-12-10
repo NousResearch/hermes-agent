@@ -68,6 +68,19 @@ describe('CachedShikiBlock (warm-switch perf guard)', () => {
     expect(screen.getByTestId('shiki-container').querySelector('pre.shiki code')?.textContent).toBe('anything at all')
   })
 
+  it('never paints the previous code highlight after the code changes', async () => {
+    const { container, rerender } = render(<CachedShikiBlock code="const first = 1" language="typescript" />)
+    await waitForHighlighted()
+
+    // Same instance, new code (a preview chunk whose file changed): until the
+    // new highlight lands the block shows the new code plain, never the old one.
+    rerender(<CachedShikiBlock code="let second = 2" language="typescript" />)
+    expect(container.textContent).toBe('let second = 2')
+
+    await vi.waitFor(() => expect(highlightToHtml).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('shiki-container').textContent).toBe('let second = 2')
+  })
+
   it('highlights on first mount and reuses the cached HTML on remount', async () => {
     const { unmount } = render(<CachedShikiBlock {...TS_BLOCK} />)
     await waitForHighlighted()

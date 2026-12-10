@@ -361,6 +361,13 @@ function PreviewDiffRows({
   )
 }
 
+interface TokenizedDiff {
+  code: string
+  language: string
+  theme: string
+  tokens: ThemedToken[][]
+}
+
 function TokenizedDiffBody({
   afterLines,
   beforeLines,
@@ -378,25 +385,26 @@ function TokenizedDiffBody({
 }) {
   const code = React.useMemo(() => lines.map(line => line.text).join('\n'), [lines])
   const theme = useThemeName()
-  const [tokens, setTokens] = React.useState<ThemedToken[][] | null>(null)
+  const [result, setResult] = React.useState<TokenizedDiff>()
+
+  // Tokens paint only on the text, language and theme they were made for:
+  // new props re-render this instance before the effect below runs.
+  const tokens =
+    result && result.code === code && result.language === language && result.theme === theme ? result.tokens : null
 
   React.useEffect(() => {
     let cancelled = false
+    const settle = (next: ThemedToken[][]) => {
+      if (!cancelled) {
+        setResult({ code, language, theme, tokens: next })
+      }
+    }
 
-    setTokens(null)
     // Dynamic import keeps the highlighter chunk off the cold-start path —
     // this effect only runs once a highlightable diff is on screen.
     void import('./highlight-engine')
-      .then(({ highlightTokens }) => {
-        if (!cancelled) {
-          setTokens(highlightTokens(code, language, theme))
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setTokens([])
-        }
-      })
+      .then(({ highlightTokens }) => settle(highlightTokens(code, language, theme)))
+      .catch(() => settle([]))
 
     return () => {
       cancelled = true

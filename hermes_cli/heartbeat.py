@@ -48,11 +48,16 @@ def parse_interval(text: str) -> Optional[int]:
 
     None when not an interval; below ``MIN_INTERVAL_SECONDS`` returns -1 so callers can tell "too small" apart.
     """
-    m = _INTERVAL_RE.match(text) if text else None
-    if not m:
+    seconds = interval_seconds(text)
+    if seconds is None:
         return None
-    seconds = int(float(m.group(1)) * _UNIT_SECONDS[m.group(2).lower()])
     return -1 if seconds < MIN_INTERVAL_SECONDS else seconds
+
+
+def interval_seconds(text: str) -> Optional[int]:
+    """``10m`` / ``1.5h`` / ``every 90 minutes`` → seconds with no floor (``/loop`` takes the same spellings)."""
+    m = _INTERVAL_RE.match(text) if text else None
+    return int(float(m.group(1)) * _UNIT_SECONDS[m.group(2).lower()]) if m else None
 
 
 def format_interval(seconds: int) -> str:
@@ -91,12 +96,12 @@ class HeartbeatState:
 
 
 def _get_session_db() -> Optional[Any]:
-    """Persistence goes through the goals module's per-HERMES_HOME cached SessionDB (one shared connection)."""
+    """Persistence goes through the goals module's per-HERMES_HOME cached store handle (one shared handle)."""
     try:
         from hermes_cli.goals import _get_session_db as _goals_db
         return _goals_db()
     except Exception as exc:  # pragma: no cover
-        logger.debug("HeartbeatManager: SessionDB bootstrap failed (%s)", exc)
+        logger.debug("HeartbeatManager: store bootstrap failed (%s)", exc)
         return None
 
 
@@ -109,7 +114,7 @@ def load_heartbeat(session_id: str) -> Optional[HeartbeatState]:
     if db is None:
         return None
     try:
-        raw = db.get_meta(_META_PREFIX + session_id)
+        raw = db.state_meta.get(_META_PREFIX + session_id)
     except Exception as exc:
         logger.debug("HeartbeatManager: get_meta failed: %s", exc)
         return None
@@ -121,17 +126,23 @@ def load_heartbeat(session_id: str) -> Optional[HeartbeatState]:
     return None if state is None or state.status == "cleared" else state
 
 
-def store_has_active_heartbeat(db: Any) -> bool:
-    """True when *db* holds an ACTIVE ``heartbeat:*`` row — or one that cannot be parsed (unknown, so
+def store_active_heartbeat_ids(db: Any) -> Optional[set[str]]:
+    """Session IDs of ACTIVE ``heartbeat:*`` rows in *db*; None when a row cannot be parsed (unknown, so
     the caller keeps its full sweep). ``clear``/``pause`` keep their rows (status ``cleared``/``paused``),
     so key existence alone is not "active". Read errors propagate: "unavailable" is the caller's call."""
-    for _key, raw in db.list_meta_prefix(_META_PREFIX):
+    active: set[str] = set()
+    for entry in db.state_meta.list_prefix(_META_PREFIX):
         try:
-            if HeartbeatState.from_json(raw).status == "active":
-                return True
-        except Exception:
-            return True
-    return False
+            if HeartbeatState.from_json(entry.value).status == "active":
+                active.add(entry.key[len(_META_PREFIX):])
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return None
+    return active
+
+
+def store_has_active_heartbeat(db: Any) -> bool:
+    active = store_active_heartbeat_ids(db)
+    return active is None or bool(active)
 
 
 def save_heartbeat(session_id: str, state: HeartbeatState) -> None:
@@ -143,7 +154,7 @@ def save_heartbeat(session_id: str, state: HeartbeatState) -> None:
         _warn_dropped_write("HeartbeatManager", "heartbeat", session_id)
         return
     try:
-        db.set_meta(_META_PREFIX + session_id, state.to_json())
+        db.state_meta.set(_META_PREFIX + session_id, state.to_json())
     except Exception as exc:
         logger.debug("HeartbeatManager: set_meta failed: %s", exc)
 

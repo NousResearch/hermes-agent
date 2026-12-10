@@ -1,5 +1,6 @@
-"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache cleanup and the
-home-channel prompt for the low-disk auto-prune decision (see ``hermes_cli/prune_advisor.py``).
+"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache, expired-paste
+and idle-scratch cleanup, settled-result compaction in state.db, plus the home-channel prompt
+for the low-disk auto-prune decision (see ``hermes_cli/prune_advisor.py``).
 
 A headless gateway on a small VPS is where a disk fills up, and its owner may never open the CLI,
 so the question goes to each served profile's home channel; Desktop and Ink TUI viewers of local
@@ -22,10 +23,10 @@ def housekeeping_media_caches() -> None:
     from gateway.platforms.base import (
         cleanup_audio_cache, cleanup_document_cache, cleanup_image_cache, cleanup_screenshot_cache,
         cleanup_video_cache)
-    from tools.tool_result_storage import cleanup_spillover_cache
-    from tools.environments.local import cleanup_terminal_temp_cache
-    from tools.bot_mode_dm import cleanup_bot_dm_cache
-    from tools.bot_relay import cleanup_bot_relay_artifacts
+    from tools.results import cleanup_spillover_cache
+    from terminal_backends.local import cleanup_terminal_temp_cache
+    from bots.dm_delivery import cleanup_bot_dm_cache
+    from bots.relay import cleanup_bot_relay_artifacts
     from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
     from gateway.run import _housekeeping_chore
 
@@ -40,6 +41,52 @@ def housekeeping_media_caches() -> None:
             if removed:
                 logger.info("%s cache cleanup: removed %d stale file(s)", name, removed)
         _housekeeping_chore(f"{cache_name} cache cleanup", _one)
+
+
+def housekeeping_paste_sweep() -> None:
+    """Sweep paste files past their expiry; the retention rule stays in ``hermes_cli.debug``."""
+    from hermes_cli.debug import _sweep_expired_pastes
+    deleted, remaining = _sweep_expired_pastes()
+    if deleted:
+        logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
+
+
+def housekeeping_settled_results() -> None:
+    """Compact one bounded batch of aged settled results per store this process holds open; a read and no write
+    when nothing is due."""
+    from gateway.run import _housekeeping_chore
+    from persistence_assembly import live_stores
+    with live_stores() as stores:
+        for store in stores:
+            _housekeeping_chore("Settled result compaction", store.maintenance.compact_settled_results)
+
+
+def housekeeping_scratch_prune(runner) -> None:
+    """Hourly idle-scratch prune for every home this gateway serves.
+
+    A process asks once per scratch root at boot, and a served profile's root is only reached
+    when one of its turns resolves the scratch dir, so a gateway that stays up for days pruned
+    each root at most once and most of them never. Every tick re-asks the stamped hour
+    (``prune_scratch_dir_if_due``: one ``stat`` per root, the pass itself in a detached child)
+    for the launch home and each served profile home, by path: this thread carries no profile
+    scope, so a home resolved here would be the launch profile's for every profile.
+
+    Only a scratch folder the home already has is asked about. Creating one here would put a
+    folder, a stamp and a child process into every served home on the gateway's first tick, and
+    on Windows a running pass holds a file in the home, which makes a rename or delete of that
+    profile fail for as long as the pass lasts.
+    """
+    from gateway.run import _multiplex_profile_homes
+    from hermes_constants import get_routing_process_hermes_home, prune_scratch_dir_if_due
+
+    homes = [get_routing_process_hermes_home()]
+    config = getattr(runner, "config", None)
+    if getattr(config, "multiplex_profiles", False):
+        homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
+    for home in dict.fromkeys(homes):
+        scratch = home / "cache" / "scratch"
+        if scratch.is_dir() and prune_scratch_dir_if_due(scratch, running_service=True):
+            logger.info("Scratch prune: started the idle pass for %s", home)
 
 
 def maybe_post_auto_prune_prompt(runner, loop) -> None:
@@ -78,9 +125,10 @@ async def publish_local_auto_prune_notice(authority, ref) -> None:
     import asyncio
     import time
     from gateway.config import Platform
+    from gateway.session_persistence import authority_persistence
     from gateway.session_policy import policy_for_source
     from hermes_cli import prune_advisor
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
     live = authority.sessions.get(ref.session_id)
     source = getattr(live, "source", None)
@@ -88,11 +136,13 @@ async def publish_local_auto_prune_notice(authority, ref) -> None:
         return
     try:
         policy = policy_for_source(authority.runner, source)
-    except RuntimeStoreError:  # policy not restored yet: this viewer gets no notice, the next one may
+    except AuthorityRefusal:  # policy not restored yet: this viewer gets no notice, the next one may
         return
     if policy is None or policy.source not in {"tui", "gui"}:
         return
-    home = Path(authority.db.db_path).parent
+    if (store := authority_persistence(authority)) is None:
+        return  # no store to name the profile home: no notice for this viewer
+    home = store.scope.profile_dir
     if not prune_advisor.notice_due(home, _LOCAL_NOTIFIED):
         return
     _LOCAL_NOTIFIED[str(home)] = time.time()  # in-flight claim: one estimate per home at a time
@@ -141,3 +191,47 @@ async def _post(runner, profile, home, advice) -> bool:
             await present_notification(_send, platform=platform)
             delivered = delivered or any(sent)
     return delivered
+
+
+def housekeeping_state_db_maintenance(launch: tuple[Path, Path] | None = None, *, startup: bool = False) -> None:
+    """Archive, prune and incremental space reclaim for ONE profile's state.db; archive and prune are gated
+    by sessions.min_interval_hours. Startup never reclaims pages or runs a full VACUUM. Opens its own handle
+    on the profile's store and closes it when done.
+
+    Profile-scoped by its caller: ``profile_scope()``, ``get_hermes_home()`` and ``load_config()`` all
+    resolve through the active scope, so an unscoped run swept only the LAUNCH profile's store with
+    the LAUNCH profile's retention settings and a multiplexed secondary was never archived, pruned
+    or vacuumed by anyone — the dashboard/serve trigger defers to the gateway for every profile a
+    gateway owns (``web_server_sessions``). *launch* carries the launch home's configured transcript
+    dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
+    from gateway.run import _profile_sessions_dir
+    from hermes_cli.config import load_config as _load_full_config
+    _sess_cfg = (_load_full_config().get("sessions") or {})
+    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
+        return
+    from gateway.session_ingress_media import native_inputs_root
+    from persistence_assembly import open_persistence, open_store_admin, profile_scope
+    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
+    scope = profile_scope()
+    admin = open_store_admin(scope, read_only=False)
+    store = open_persistence(scope, eager=True)
+    try:
+        if _sess_cfg.get("auto_archive", False):
+            run_auto_archive(
+                store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
+                min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
+        if _sess_cfg.get("auto_prune", False):
+            run_auto_prune_and_vacuum(
+                store, admin, store_home=scope.profile_dir,
+                media_root=str(native_inputs_root()),
+                retention_days=int(_sess_cfg.get("retention_days", 90)),
+                min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)),
+                min_vacuum_interval_days=int(_sess_cfg.get("min_vacuum_interval_days", 30)),
+                vacuum=bool(_sess_cfg.get("vacuum_after_prune", True)),
+                sessions_dir=_profile_sessions_dir(launch), full_vacuum=False)
+            if not startup and _sess_cfg.get("vacuum_after_prune", True):
+                from persistence.core.admin import AdminUnsupported
+                if not isinstance(admin, AdminUnsupported):
+                    admin.reclaim_free_pages_incrementally()
+    finally:
+        store.close()

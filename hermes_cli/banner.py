@@ -12,6 +12,7 @@ from hermes_cli import source_check
 from hermes_cli.source_check import _github_compare_behind
 from hermes_constants import get_hermes_home
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from hermes_cli._startup_fast import project_root_str
 
 # rich and prompt_toolkit are imported lazily: this module sits on the TUI gateway's critical
 # startup path purely for the lightweight update-check helpers, and eager rich/prompt_toolkit
@@ -149,7 +150,7 @@ def _resolve_repo_dir() -> Optional[Path]:
     Prefers the running code's location: ``$HERMES_HOME/hermes-agent/`` may be a stale copy
     carried over by ``--clone-all``.
     """
-    repo_dir = Path(__file__).parent.parent.resolve()
+    repo_dir = Path(project_root_str())
     if not (repo_dir / ".git").exists():
         repo_dir = get_hermes_home() / "hermes-agent"
     return repo_dir if (repo_dir / ".git").exists() else None
@@ -224,10 +225,15 @@ def format_banner_version_label() -> str:
         return label
 
     base = f"Hermes Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
-    from hermes_cli.config import load_config
-    from hermes_cli.update_channel import resolve_update_channel
+    from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
+    from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 
-    channel = resolve_update_channel(_quiet(load_config), get_project_root())
+    if user_config_ignored():
+        return base  # this run reads no config.yaml (and refuses `hermes update`): no track to name
+    try:
+        channel = resolve_update_channel(read_channel_config(), get_project_root())
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- display only: no label beats a false one (the outage is a SystemExit)
+        return base
     if channel != "main":
         head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())
         return f"{base} · {channel}" + (f" · local {head[:12]}" if head else "")
@@ -472,7 +478,7 @@ def compute_toolset_availability(enabled_toolsets: list[str] | None = None) -> d
 
     Split out so the result can be snapshotted and replayed without importing ``model_tools``.
     """
-    from model_tools import check_tool_availability, TOOLSET_REQUIREMENTS
+    from tools.schemas import check_tool_availability, TOOLSET_REQUIREMENTS
     enabled_toolsets = enabled_toolsets or []
     _, unavailable_toolsets = check_tool_availability(quiet=True)
     # The availability check walks the GLOBAL registry, so it includes toolsets outside this
@@ -580,7 +586,7 @@ def _mcp_configured() -> bool:
 
 
 def _probe_mcp_status() -> list:
-    from tools.mcp_tool_discovery import get_mcp_status
+    from tools.mcp.manager import get_mcp_status
     return get_mcp_status()
 
 
@@ -687,7 +693,7 @@ def build_welcome_banner(
     from rich.panel import Panel
     from rich.table import Table
     if get_toolset_for_tool is None:
-        from model_tools import get_toolset_for_tool
+        from tools.schemas import get_toolset_for_tool
     tools = tools or []
     enabled_toolsets = enabled_toolsets or []
     if availability is None:

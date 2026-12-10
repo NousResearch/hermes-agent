@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_state import SessionDB
-from hermes_state_runtime import RuntimeStoreError, begin_runtime_epoch, list_session_admissions
+from persistence.core.errors import AuthorityRefusal
+from persistence_assembly import profile_scope
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 @pytest.mark.platforms("linux")
@@ -86,8 +88,8 @@ async def test_restart_wait_commits_new_input_queued_and_never_claims_it(tmp_pat
     from gateway.session_contract import SessionActor, SessionRef, Submission
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("s", source="telegram")
+    db = storage_handle(tmp_path)
+    seed_session(db, "s", "telegram")
     ran = []
 
     async def handle(event):
@@ -97,8 +99,8 @@ async def test_restart_wait_commits_new_input_queued_and_never_claims_it(tmp_pat
     runner = SimpleNamespace(_draining=True, _running=True, config=SimpleNamespace(multiplex_profiles=False),
                              session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"},
                              _adapter_for_source=lambda source: None, _handle_message=handle)
-    authority = SessionAuthority(runner, profile_id="p", instance_id="owner", db=db,
-                                 epoch=begin_runtime_epoch(db, instance_id="owner"))
+    authority = SessionAuthority(runner, profile_id="p", instance_id="owner",
+                                 epoch=db.runtime.begin_epoch(instance_id="owner"), persistence=storage_handle(tmp_path))
     authority.sessions["s"] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id="c", user_id="human"), "route")
     actor = SessionActor("human", "p", frozenset({"session:submit"}), "t")
     try:
@@ -107,12 +109,12 @@ async def test_restart_wait_commits_new_input_queued_and_never_claims_it(tmp_pat
         task = authority.sessions["s"].task
         if task is not None:
             await asyncio.wait_for(task, 10)
-        rows = list_session_admissions(db, session_id="s")
-        assert [(r["admission_id"], r["status"]) for r in rows] == [(receipt.admission_id, "queued")]
+        rows = db.admissions.list(session_id="s")
+        assert [(r.admission_id, r.status) for r in rows] == [(receipt.admission_id, "queued")]
         assert ran == []  # the draining owner never runs it; the next owner's FIFO does
         # stop() withdraws the window: input is refused, as before.
         del runner.session_runtime_descriptor["drain_reason"]
-        with pytest.raises(RuntimeStoreError, match="runtime_draining"):
+        with pytest.raises(AuthorityRefusal, match="runtime_draining"):
             await authority.submit(actor, Submission("r2", SessionRef("p", "s"), {"text": "late"}, "queue"),
                                    queue_while_restarting=True)
     finally:
@@ -168,12 +170,12 @@ async def test_restart_wait_ws_serves_the_parked_turn_and_refuses_every_other_ve
     from gateway.session_authority import LiveSession, SessionAuthority
     from gateway.session_controls import AuthorityConnection
 
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("s", source="test")
+    db = storage_handle(tmp_path)
+    seed_session(db, "s", "test")
     runner = SimpleNamespace(_draining=True, _running=True,
                              session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"})
-    authority = SessionAuthority(runner, profile_id="p", instance_id="owner", db=db,
-                                 epoch=begin_runtime_epoch(db, instance_id="owner"))
+    authority = SessionAuthority(runner, profile_id="p", instance_id="owner",
+                                 epoch=db.runtime.begin_epoch(instance_id="owner"), persistence=storage_handle(tmp_path))
     authority.sessions["s"] = LiveSession(None, "route")
     viewer = AuthorityConnection(authority, object(), {"user_id": "human"}, operator=True)
 
@@ -211,19 +213,19 @@ async def test_restart_wait_queues_only_interactive_input(tmp_path, monkeypatch)
     from gateway.session_contract import SessionActor, SessionRef, Submission
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("s", source="telegram")
+    db = storage_handle(tmp_path)
+    seed_session(db, "s", "telegram")
     runner = SimpleNamespace(_draining=True, _running=True, config=SimpleNamespace(multiplex_profiles=False),
                              session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"},
                              _adapter_for_source=lambda source: None, _handle_message=None)
-    authority = SessionAuthority(runner, profile_id="p", instance_id="owner", db=db,
-                                 epoch=begin_runtime_epoch(db, instance_id="owner"))
+    authority = SessionAuthority(runner, profile_id="p", instance_id="owner",
+                                 epoch=db.runtime.begin_epoch(instance_id="owner"), persistence=storage_handle(tmp_path))
     authority.sessions["s"] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id="c", user_id="peer"), "route")
     peer = SessionActor("peer", "p", frozenset({"session:submit"}), "t")
     try:
-        with pytest.raises(RuntimeStoreError, match="runtime_draining"):
+        with pytest.raises(AuthorityRefusal, match="runtime_draining"):
             await authority.submit(peer, Submission("a2a:1", SessionRef("p", "s"), {"text": "hi"}, "queue"))
-        assert list_session_admissions(db, session_id="s") == []
+        assert db.admissions.list(session_id="s") == []
     finally:
         db.close()
 
@@ -257,7 +259,7 @@ async def test_restart_wait_cuts_sockets_opened_before_it(tmp_path, monkeypatch,
 
     tickets = TicketStore("owner", [str(tmp_path)])
     ticket = tickets.mint(profile_id=str(tmp_path), subject="human", purpose="interactive")
-    authority = SimpleNamespace(db=SimpleNamespace(db_path=tmp_path / "state.db"), profile_id=str(tmp_path), runner=None)
+    authority = SimpleNamespace(persistence=SimpleNamespace(scope=profile_scope(home=tmp_path)), profile_id=str(tmp_path), runner=None)
     runner = SimpleNamespace(_draining=False, _running=True, session_runtime_descriptor={"state": "ready"},
                              session_authority=authority, session_ticket_store=tickets)
 
@@ -326,10 +328,10 @@ async def test_restart_wait_lets_a_webapp_tab_dial_back_in_to_answer_the_parked_
     web = serve_webapp(tmp_path, monkeypatch).server
     runner = SimpleNamespace(_draining=False, _running=True, session_runtime_descriptor={"state": "ready"},
                              session_authority=None)
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("s", source="test")
-    authority = SessionAuthority(runner, profile_id=str(tmp_path / ".hermes"), instance_id="owner", db=db,
-                                 epoch=begin_runtime_epoch(db, instance_id="owner"))
+    db = storage_handle(tmp_path)
+    seed_session(db, "s", "test")
+    authority = SessionAuthority(runner, profile_id=str(tmp_path / ".hermes"), instance_id="owner",
+                                 epoch=db.runtime.begin_epoch(instance_id="owner"), persistence=storage_handle(tmp_path))
     authority.sessions["s"] = LiveSession(None, "route")
     monkeypatch.setattr(web.app.state, "session_authority", authority, raising=False)
     monkeypatch.setattr(tui_server, "_WS_ORPHAN_REAP_GRACE_S", 0)
@@ -433,3 +435,84 @@ async def test_restart_wait_admits_a_browser_ticket_only_where_its_gate_redeems_
     await GatewayRuntimeAPI(web.app, runner, web.app)(scope, receive, send)
     assert [(message["type"], message.get("code")) for message in sent] == [("websocket.close", 1013)], sent
     assert reached == []
+
+
+@pytest.mark.asyncio
+async def test_restart_wait_admits_gateway_only_ticket_batches_without_query_selector(tmp_path, monkeypatch):
+    """During a restart's after-turn wait, body-only gateway batches are admitted (and still
+    authenticated), while any batch naming another socket, oversized batches, and oversized bodies
+    keep the drain's 503 without reading an unbounded request body."""
+    import httpx
+
+    from gateway.run_api import GatewayRuntimeAPI
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKETS
+    from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
+
+    web = serve_webapp(tmp_path, monkeypatch).server
+    runner = SimpleNamespace(_draining=True, _running=True, session_authority=None,
+                             session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"})
+    api = GatewayRuntimeAPI(web.app, runner, web.app)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://localhost") as client:
+        # Both documented body-only gateway batch forms pass the drain gate without a query selector.
+        by_list = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                    json={"sockets": ["gateway", "gateway"]})
+        assert by_list.status_code == 200, by_list.text
+        assert [t["socket"] for t in by_list.json()["tickets"]] == ["gateway", "gateway"]
+
+        by_count = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                     json={"socket": "gateway", "count": 3})
+        assert by_count.status_code == 200, by_count.text
+        assert [t["socket"] for t in by_count.json()["tickets"]] == ["gateway"] * 3
+
+        by_query_default = await client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                             headers=_SESSION, json={"count": 2})
+        assert by_query_default.status_code == 200, by_query_default.text
+        assert [t["socket"] for t in by_query_default.json()["tickets"]] == ["gateway"] * 2
+
+        empty_object = await client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                         headers=_SESSION, json={})
+        assert empty_object.status_code == 200 and "ticket" in empty_object.json(), empty_object.text
+
+        # Admission only passes the drain refusal; the auth gate still rejects unauthenticated callers.
+        unauth = await client.post("/api/webapp/socket-ticket", json={"sockets": ["gateway"]})
+        assert unauth.status_code == 401, unauth.text
+
+        # Any non-gateway socket in a batch keeps 503, even if the query says socket=gateway.
+        for params, body in [
+            ({}, {"sockets": ["gateway", "host-terminal"]}),
+            ({"socket": "gateway"}, {"sockets": ["gateway", "host-terminal"]}),
+            ({}, {"socket": "host-terminal", "count": 1}),
+            ({"socket": "gateway"}, {"socket": "host-terminal", "count": 1}),
+            ({}, {"sockets": []}),
+            ({}, {"socket": "gateway", "count": MAX_BATCH_TICKETS + 1}),
+            ({}, {"sockets": ["gateway"] * (MAX_BATCH_TICKETS + 1)}),
+            ({}, {"socket": "gateway", "count": True}),
+        ]:
+            refused = await client.post("/api/webapp/socket-ticket", params=params, headers=_SESSION, json=body)
+            assert refused.status_code == 503, (params, body, refused.status_code, refused.text)
+
+        # Once stop() withdraws restart_wait, gateway batches are refused too.
+        del runner.session_runtime_descriptor["drain_reason"]
+        stopped = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                    json={"sockets": ["gateway"]})
+        assert stopped.status_code == 503, stopped.text
+
+    # Bounded body read: an unbounded chunked stream during restart_wait is refused without draining it.
+    runner.session_runtime_descriptor["drain_reason"] = "restart_wait"
+    chunks_read = 0
+    sent = []
+
+    async def huge_receive():
+        nonlocal chunks_read
+        chunks_read += 1
+        return {"type": "http.request", "body": b"x" * 4096, "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/webapp/socket-ticket",
+             "query_string": b"", "headers": [], "client": ("127.0.0.1", 1234)}
+    await api(scope, huge_receive, send)
+    assert sent[0]["status"] == 503, sent
+    assert chunks_read <= 4, chunks_read

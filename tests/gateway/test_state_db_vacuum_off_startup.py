@@ -16,7 +16,11 @@ from types import SimpleNamespace
 import pytest
 
 import gateway.run as gateway_run
-from hermes_state import SessionDB
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.state_growth import (
+    MEDIA_ROOT, admin, new_store, create, append, prune, auto_prune, admit, claim, age, flush,
+)
+
 
 _CONFIG = (
     "sessions:\n"
@@ -46,22 +50,19 @@ class _Ticks:
 def _seed(home, *, rows: int = 60) -> None:
     """An ended session holding enough bytes that pruning frees far more than the 25% ratio gate."""
     (home / "config.yaml").write_text(_CONFIG, encoding="utf-8")
-    db = SessionDB(db_path=home / "state.db")
+    db = new_store(home / "state.db")
     try:
-        db.create_session("old", "cli")
+        create(db, "old", "cli")
         for _ in range(rows):
-            db.append_message("old", "user", "x" * 20_000)
-        db.end_session("old", "done")
+            append(db, "old", "user", "x" * 20_000)
+        db.sessions.end("old", "done")
     finally:
         db.close()
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    import hermes_state
-
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
     return tmp_path
 
 
@@ -72,8 +73,7 @@ def _startup_pass():
     runner._session_db_init_error = None
     gateway_run.GatewayRunner._init_session_db(runner)
     for handle in list(runner._session_db_handles.values()):
-        from hermes_state_registry import release_or_close
-        release_or_close(getattr(handle, "_db", handle))
+        handle.close()
 
 
 def test_startup_maintenance_never_enters_a_full_vacuum(home, monkeypatch):
@@ -86,7 +86,7 @@ def test_startup_maintenance_never_enters_a_full_vacuum(home, monkeypatch):
         release.wait(30)
         return 0
 
-    monkeypatch.setattr(SessionDB, "vacuum", _hung_vacuum)
+    monkeypatch.setattr("persistence.sqlite.admin.SQLiteStoreAdmin.vacuum", _hung_vacuum)
     done = threading.Event()
     worker = threading.Thread(target=lambda: (_startup_pass(), done.set()), daemon=True)
     worker.start()
@@ -97,9 +97,9 @@ def test_startup_maintenance_never_enters_a_full_vacuum(home, monkeypatch):
         release.set()
         worker.join(5)
 
-    db = SessionDB(db_path=home / "state.db")
+    db = new_store(home / "state.db")
     try:
-        assert db.get_session("old") is None, "startup pass no longer prunes"
+        assert db.sessions.get("old") is None, "startup pass no longer prunes"
     finally:
         db.close()
 
@@ -114,7 +114,7 @@ def test_startup_maintenance_leaves_the_loop_ticking(home, monkeypatch):
     hold_s = 6.0
     release = threading.Event()
     timer = threading.Timer(hold_s, release.set)
-    monkeypatch.setattr(SessionDB, "vacuum", lambda self: release.wait(30) or 0)
+    monkeypatch.setattr("persistence.sqlite.admin.SQLiteStoreAdmin.vacuum", lambda self: release.wait(30) or 0)
 
     async def _scenario():
         loop = asyncio.get_running_loop()
@@ -144,22 +144,22 @@ def test_housekeeping_tick_reclaims_freed_space_without_a_full_vacuum(home, monk
     """On an INCREMENTAL store the serving gateway gives pruned pages back to the disk itself."""
     _seed(home)
     vacuums = []
-    monkeypatch.setattr(SessionDB, "vacuum", lambda self: vacuums.append(True) or 0)
-    db = SessionDB(db_path=home / "state.db")
+    monkeypatch.setattr("persistence.sqlite.admin.SQLiteStoreAdmin.vacuum", lambda self: vacuums.append(True) or 0)
+    db = new_store(home / "state.db")
     try:
-        assert db._conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # new stores start INCREMENTAL
-        pages_before = db._conn.execute("PRAGMA page_count").fetchone()[0]
+        assert raw_holder(db)._conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # new stores start INCREMENTAL
+        pages_before = raw_holder(db)._conn.execute("PRAGMA page_count").fetchone()[0]
     finally:
         db.close()
 
     gateway_run._start_gateway_housekeeping(_Ticks(60), interval=0)
 
-    db = SessionDB(db_path=home / "state.db")
+    db = new_store(home / "state.db")
     try:
-        assert db.get_session("old") is None
-        pages_after = db._conn.execute("PRAGMA page_count").fetchone()[0]
-        free_after = db._conn.execute("PRAGMA freelist_count").fetchone()[0]
-        assert db._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.sessions.get("old") is None
+        pages_after = raw_holder(db)._conn.execute("PRAGMA page_count").fetchone()[0]
+        free_after = raw_holder(db)._conn.execute("PRAGMA freelist_count").fetchone()[0]
+        assert raw_holder(db)._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         db.close()
     assert vacuums == [], "the serving gateway ran a full VACUUM"

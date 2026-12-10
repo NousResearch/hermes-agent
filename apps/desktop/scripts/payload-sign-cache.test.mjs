@@ -11,6 +11,26 @@ import { readSecurityDirectory } from './sanitize-pe-signatures.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 
+// Resolve an already-prepared packaging manifest on bundle runners so signature-cache tests
+// reuse the R2-archived signtool instead of re-downloading windows-kits-bundle from GitHub.
+function resolvePreparedPackaging(env = process.env) {
+  if (env.HERMES_PREPARED_PACKAGING) {
+    return { prepared: env.HERMES_PREPARED_PACKAGING, target: env.HERMES_PREPARED_TARGET }
+  }
+  if (!env.RUNNER_TEMP) return null
+  const jobManifest = path.join(env.RUNNER_TEMP, 'desktop-job', 'prepared.json')
+  if (!fs.existsSync(jobManifest)) return null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(jobManifest, 'utf8'))
+    if (parsed?.schema === 1 && typeof parsed.packager === 'string' && fs.existsSync(parsed.packager)) {
+      return { prepared: parsed.packager, target: parsed.request?.target || env.HERMES_PREPARED_TARGET }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 // Minimal PE input for byte-binding tests, not a signature-validity fixture.
 function pe(marker = 1) {
   const bytes = Buffer.alloc(1024)
@@ -71,11 +91,46 @@ test.runIf(process.platform === 'win32')('native verification binds cached bytes
   } finally { f.cleanup() }
 }, 30000)
 
+test('resolvePreparedPackaging reuses job-prepared packager manifest before cold downloads', () => {
+  const f = fixture()
+  try {
+    expect(resolvePreparedPackaging({})).toBeNull()
+    expect(resolvePreparedPackaging({
+      HERMES_PREPARED_PACKAGING: '/tmp/explicit/prepared.json',
+      HERMES_PREPARED_TARGET: 'win32-x64',
+    })).toEqual({ prepared: '/tmp/explicit/prepared.json', target: 'win32-x64' })
+
+    const runnerTemp = path.join(f.root, 'runner-temp')
+    const jobDir = path.join(runnerTemp, 'desktop-job')
+    const packagerManifest = path.join(jobDir, 'packager', 'prepared.json')
+    fs.mkdirSync(path.dirname(packagerManifest), { recursive: true })
+    fs.writeFileSync(packagerManifest, '{"schema":1}')
+    fs.writeFileSync(path.join(jobDir, 'prepared.json'), JSON.stringify({
+      schema: 1,
+      packager: packagerManifest,
+      request: { target: 'win32-x64' },
+    }))
+    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toEqual({
+      prepared: packagerManifest,
+      target: 'win32-x64',
+    })
+
+    // Missing or malformed packager manifest falls back to null.
+    fs.rmSync(packagerManifest)
+    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toBeNull()
+    fs.writeFileSync(path.join(jobDir, 'prepared.json'), '{not-json')
+    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toBeNull()
+  } finally {
+    f.cleanup()
+  }
+})
+
 test.runIf(process.platform === 'win32')('catalog trust cannot mask the embedded signature', async () => {
   const f = fixture()
-  vi.stubEnv('ELECTRON_BUILDER_CACHE', path.join(f.root, 'sdk-cache'))
+  const prepared = resolvePreparedPackaging()
+  if (!prepared) vi.stubEnv('ELECTRON_BUILDER_CACHE', path.join(f.root, 'sdk-cache'))
   try {
-    const { signtool: nativeSigntool } = await ensureWindowsBundleTools()
+    const { signtool: nativeSigntool } = await ensureWindowsBundleTools(prepared ?? undefined)
     const source = path.join(process.env.SystemRoot, 'System32', 'kernel32.dll')
     const publisher = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       '[Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($env:NATIVE_SIGN_TEST_INPUT).Subject'
@@ -199,5 +254,70 @@ test('batch cache publishes only after successful signing and timestamping, and 
     fs.writeFileSync(malformed, 'not a PE')
     expect(peContentHash(malformed)).toBe(null)
     expect((await f.cache.prepare([malformed])).files).toEqual([malformed])
+  } finally { f.cleanup() }
+})
+
+test('uncached scripts (.ps1) bypass the PE cache but are still verified on publish, while .pyd/.node PEs are cached', async () => {
+  const f = fixture()
+  try {
+    const pyd = path.join(f.root, '_ctypes.pyd')
+    const addon = path.join(f.root, 'conpty.node')
+    const script = path.join(f.root, 'stage-msix-update.ps1')
+    const pydInput = pe(7)
+    const addonInput = pe(8)
+    fs.writeFileSync(pyd, pydInput)
+    fs.writeFileSync(addon, addonInput)
+    fs.writeFileSync(script, 'Write-Output "ok"\n')
+
+    const options = {
+      env: f.env, signtool: f.tool, dlib: f.tool, cache: f.cache,
+      timestampAttempts: 1, timestampRetryDelayMs: 0
+    }
+    const signInputs = new Map([[pyd, pydInput], [addon, addonInput]])
+    const fakeSign = async (_, args) => {
+      if (args[0] !== 'sign') return
+      for (const file of args) {
+        if (signInputs.has(file)) fs.writeFileSync(file, signatureBytes(signInputs.get(file)))
+        else if (file === script) fs.appendFileSync(file, '# SIG # Begin signature block\n')
+      }
+    }
+
+    // Verification failure on an uncached .ps1 script must fail the build.
+    f.verify.mockImplementation(async files => new Set(files.filter(file => file !== script)))
+    await expect(batchSignBinaries([pyd, addon, script], { ...options, exec: fakeSign }))
+      .rejects.toThrow(`Signed payload failed verification: ${script}`)
+
+    // Reset inputs and run a clean cold pass: all three sign + verify, PEs enter cache, script does not.
+    fs.writeFileSync(pyd, pydInput)
+    fs.writeFileSync(addon, addonInput)
+    fs.writeFileSync(script, 'Write-Output "ok"\n')
+    f.verify.mockImplementation(async files => new Set(files))
+    f.verify.mockClear()
+    const cold = await batchSignBinaries([pyd, addon, script], { ...options, exec: fakeSign })
+    expect(cold.signed).toBe(3)
+    expect(f.verify).toHaveBeenLastCalledWith(
+      expect.arrayContaining([pyd, addon, script]),
+      f.env.AZURE_SIGN_PUBLISHER,
+      f.tool
+    )
+
+    // Warm pass: .pyd and .node restore from cache; .ps1 still runs through sign + timestamp + verify.
+    fs.writeFileSync(pyd, pydInput)
+    fs.writeFileSync(addon, addonInput)
+    fs.writeFileSync(script, 'Write-Output "ok"\n')
+    const warmSigned = []
+    const warm = await batchSignBinaries([pyd, addon, script], {
+      ...options,
+      exec: async (_, args) => {
+        if (args[0] === 'sign') {
+          warmSigned.push(...args.slice(args.indexOf('/dmdf') + 2))
+          fs.appendFileSync(script, '# SIG # Begin signature block\n')
+        }
+      }
+    })
+    expect(warm.signed).toBe(1)
+    expect(warmSigned).toEqual([script])
+    expect(fs.readFileSync(pyd)).toEqual(signatureBytes(pydInput))
+    expect(fs.readFileSync(addon)).toEqual(signatureBytes(addonInput))
   } finally { f.cleanup() }
 })

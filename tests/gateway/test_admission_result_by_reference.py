@@ -13,8 +13,14 @@ import pytest
 from gateway.session_api_turn import _settled_api_result
 from gateway.session_bot import _admission_outcome
 from gateway.session_results import _redacted, admission_result, finish_result, retain_result
-from hermes_state_runtime import _json, admit_session_input, claim_session_input, mutate_runtime_session
-from hermes_state_terminal import RESULT_PREFIX, compact_result
+from persistence.core.canonical import canonical_json as _json
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.state_growth import (
+    MEDIA_ROOT, admin, new_store, create, append, prune, auto_prune, admit, claim, age, flush,
+)
+
+from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX
+from session_rules.results import compact_result
 
 TOOL_OUTPUT = 'line of tool output\n' * 20_000           # ~400 KB, the reporter's p90 row
 REASONING = [{'type': 'thinking', 'thinking': 'step ' * 4_000, 'signature': 'sig' * 2_000},
@@ -27,10 +33,10 @@ ROW_BOUND = 4_096                                         # bytes: a small row w
 
 def _flushed_turn(owner, sid, text='look at this'):
     """One turn as the agent hands it to settlement: its messages already flushed to ``messages``."""
-    owner.db.create_session(sid, source='api_server')
-    admit_session_input(owner.db, epoch=owner.epoch, principal_id='api', session_id=sid, request_id='r1',
+    create(owner.persistence, sid, source='api_server')
+    admit(owner.persistence, epoch=owner.epoch, principal_id='api', session_id=sid, request_id='r1',
                         payload={'text': text})
-    row = claim_session_input(owner.db, epoch=owner.epoch, session_id=sid)
+    row = claim(owner.persistence, epoch=owner.epoch, session_id=sid)
     messages = [
         {'role': 'user', 'content': text},
         {'role': 'assistant', 'content': 'checking', 'reasoning': 'why ' * 500,
@@ -43,13 +49,7 @@ def _flushed_turn(owner, sid, text='look at this'):
          'content': [{'type': 'text', 'text': 'screenshot'}, {'type': 'image_url', 'image_url': {'url': IMAGE}}]},
         {'role': 'assistant', 'content': REPLY},
     ]
-    from agent.session_persistence import _db_flush_row
-    from agent.transcript_repair import sync_flushed_message_markers
-    from types import SimpleNamespace
-    agent = SimpleNamespace(_persist_user_message_idx=None, _persist_user_message_override=None)
-    rows = [_db_flush_row(agent, m, False) for m in messages]
-    owner.db.append_messages_batch(sid, rows)
-    sync_flushed_message_markers(messages, rows)
+    flush(owner.persistence, sid, messages)
     result = {'result': {'final_response': REPLY, 'messages': messages, 'completed': True,
                          'current_turn_user_idx': 0, 'input_tokens': 11, 'estimated_cost_usd': 0.25},
               'usage': {'input_tokens': 11, 'output_tokens': 7}}
@@ -57,7 +57,7 @@ def _flushed_turn(owner, sid, text='look at this'):
 
 
 def _stored_bytes(owner, admission_id):
-    with owner.db._read_ctx() as conn:
+    with raw_holder(owner.persistence)._read_ctx() as conn:
         return conn.execute('SELECT length(value) FROM state_meta WHERE key=?',
                             (RESULT_PREFIX + admission_id,)).fetchone()[0]
 
@@ -70,17 +70,17 @@ def _by_value(result, text='look at this'):
 def test_a_heavy_turn_stores_a_small_row_and_every_reader_gets_it_back(owner):
     row, result = _flushed_turn(owner, 'heavy')
     before = _by_value(result)
-    retain_result(owner.db, epoch=owner.epoch, row=row, result=result)
+    retain_result(owner.persistence, epoch=owner.epoch, row=row, result=result)
     stored = _stored_bytes(owner, row['admission_id'])
     assert stored < ROW_BOUND, f'{stored} bytes stored for a turn main stored in {before}'
     assert before > 100 * stored
 
-    saved = admission_result(owner.db, row['admission_id'])
+    saved = admission_result(owner.persistence, row['admission_id'])
     value = saved['result']
     # Exact retry and accounting: by value, never through the transcript.
     assert value['final_response'] == REPLY and saved['usage'] == {'input_tokens': 11, 'output_tokens': 7}
     assert value['estimated_cost_usd'] == 0.25 and value['completed'] is True
-    assert finish_result(owner.db, epoch=owner.epoch, row=row, response='other', outcome='completed')[1] == REPLY
+    assert finish_result(owner.persistence, epoch=owner.epoch, row=row, response='other', outcome='completed')[1] == REPLY
     assert _admission_outcome(owner, row['admission_id']) == ('settled', REPLY)
     # Responses chaining / receipts: the turn suffix comes back as its transcript rows hold it.
     assistant, tool, image, final = value['messages']
@@ -98,35 +98,63 @@ def test_a_heavy_turn_stores_a_small_row_and_every_reader_gets_it_back(owner):
 def test_a_referenced_field_is_redacted_on_reload(owner, monkeypatch):
     """The stored copy is redacted at the storage boundary; a reloaded field gets the same pass."""
     row, result = _flushed_turn(owner, 'secret')
-    retain_result(owner.db, epoch=owner.epoch, row=row, result=result)
+    retain_result(owner.persistence, epoch=owner.epoch, row=row, result=result)
     import agent.redact
     monkeypatch.setattr(agent.redact, 'redact_sensitive_text', lambda text, **_: text.replace('tool output', 'REDACTED'))
-    tool = admission_result(owner.db, row['admission_id'])['result']['messages'][1]
+    tool = admission_result(owner.persistence, row['admission_id'])['result']['messages'][1]
     assert 'tool output' not in tool['content'] and 'REDACTED' in tool['content']
+
+
+def test_unknown_resolution_stores_a_captured_turn_by_reference(owner):
+    from persistence.authority.admissions import CapturedResult
+    row, result = _flushed_turn(owner, 'unknown')
+    owner.persistence.admissions.mark_unknown(epoch=owner.epoch, admission_id=row['admission_id'],
+                                             generation=row['generation'])
+    owner.persistence.admissions.resolve_unknown(
+        epoch=owner.epoch, admission_id=row['admission_id'], generation=row['generation'],
+        captured=CapturedResult(outcome='completed', result=_redacted(result)))
+    assert _stored_bytes(owner, row['admission_id']) < ROW_BOUND
+    saved = admission_result(owner.persistence, row['admission_id'])
+    assert saved['result']['messages'][1]['content'] == TOOL_OUTPUT
+    assert saved['result']['final_response'] == REPLY
 
 
 def test_a_turn_that_was_never_flushed_is_stored_by_value(owner):
     """No transcript row names it (a mocked or refused turn): the row keeps everything, as before."""
-    owner.db.create_session('loose', source='api_server')
-    admit_session_input(owner.db, epoch=owner.epoch, principal_id='api', session_id='loose', request_id='r',
+    create(owner.persistence, 'loose', source='api_server')
+    admit(owner.persistence, epoch=owner.epoch, principal_id='api', session_id='loose', request_id='r',
                         payload={'text': 'q'})
-    row = claim_session_input(owner.db, epoch=owner.epoch, session_id='loose')
+    row = claim(owner.persistence, epoch=owner.epoch, session_id='loose')
     result = {'result': {'final_response': REPLY, 'current_turn_user_idx': 0, 'messages': [
         {'role': 'user', 'content': 'q'}, {'role': 'tool', 'tool_call_id': 'c', 'content': 'out' * 100},
         {'role': 'assistant', 'content': REPLY}]}, 'usage': {}}
     expected = json.loads(_json(_redacted(compact_result(result, user_message='q'))))
-    retain_result(owner.db, epoch=owner.epoch, row=row, result=result)
-    assert admission_result(owner.db, row['admission_id']) == expected
+    retain_result(owner.persistence, epoch=owner.epoch, row=row, result=result)
+    assert admission_result(owner.persistence, row['admission_id']) == expected
+
+
+@pytest.mark.parametrize('delete_row', [False, True], ids=['rewritten', 'missing'])
+def test_a_reference_follows_out_of_band_transcript_changes(owner, delete_row):
+    row, result = _flushed_turn(owner, 'changed')
+    retain_result(owner.persistence, epoch=owner.epoch, row=row, result=result)
+    tool_id = result['result']['messages'][2]['_row_id']
+    def alter(conn):
+        if delete_row:
+            conn.execute('DELETE FROM messages WHERE id=?', (tool_id,))
+        else:
+            conn.execute('UPDATE messages SET content=? WHERE id=?', ('changed content', tool_id))
+    raw_holder(owner.persistence)._execute_write(alter)
+    saved = admission_result(owner.persistence, row['admission_id'])
+    assert saved['result']['messages'][1]['content'] == (None if delete_row else 'changed content')
+    assert saved['result']['final_response'] == REPLY
+    assert saved['usage'] == {'input_tokens': 11, 'output_tokens': 7}
 
 
 def test_a_deleted_session_keeps_the_exact_retry_reply_without_its_transcript(owner):
     row, result = _flushed_turn(owner, 'gone')
-    retain_result(owner.db, epoch=owner.epoch, row=row, result=result)
-    snap = owner.db.get_session('gone')
-    mutate_runtime_session(owner.db, epoch=owner.epoch, principal_id='human', session_id='gone', request_id='del',
-                           operation='delete', payload={}, expected_revision=snap['runtime_revision'],
-                           expected_generation=snap['runtime_generation'])
-    retired = admission_result(owner.db, row['admission_id'])
+    retain_result(owner.persistence, epoch=owner.epoch, row=row, result=result)
+    owner.persistence.sessions.delete('gone', media_root=MEDIA_ROOT)
+    retired = admission_result(owner.persistence, row['admission_id'])
     assert retired['result']['final_response'] == REPLY and retired['result']['messages'] == []
     assert retired['usage'] == {'input_tokens': 11, 'output_tokens': 7}
     assert TOOL_OUTPUT not in json.dumps(retired)
@@ -144,7 +172,6 @@ async def test_previous_response_chain_replays_the_referenced_tool_suffix(api, o
     async def handle(event):
         from gateway.session_api_turn import api_execution
         from gateway.session_results import execution_result
-        from hermes_state import SessionDB
         history = api_execution.get()['history']
         seen.append(history)
         sid = owner.sessions and next(iter(owner.sessions))
@@ -153,30 +180,26 @@ async def test_previous_response_chain_replays_the_referenced_tool_suffix(api, o
                     {'id': 'c1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{"command":"ls"}'}}]},
                 {'role': 'tool', 'tool_call_id': 'c1', 'content': TOOL_OUTPUT},
                 {'role': 'assistant', 'content': 'a'}]
-        assert isinstance(owner.db, SessionDB)
-        from agent.session_persistence import _db_flush_row
-        from agent.transcript_repair import sync_flushed_message_markers
-        from types import SimpleNamespace
-        agent = SimpleNamespace(_persist_user_message_idx=None, _persist_user_message_override=None)
-        rows = [_db_flush_row(agent, m, False) for m in turn]
-        owner.db.append_messages_batch(sid, rows)
-        sync_flushed_message_markers(turn, rows)
+        from persistence_assembly import Persistence
+        assert isinstance(owner.persistence, Persistence)
+        flush(owner.persistence, sid, turn)
         execution_result.get()['result'] = {'final_response': 'a', 'messages': [*history, *turn],
                                             'current_turn_user_idx': len(history)}
         return 'a'
+    api._api_key = 'test-key'
     owner.runner._handle_message = handle
     app = web.Application()
     app.router.add_post('/v1/responses', api._handle_responses)
     async with TestClient(TestServer(app)) as client:
-        first = await client.post('/v1/responses', json={'input': 'first'})
+        first = await client.post('/v1/responses', json={'input': 'first'}, headers={'Authorization': 'Bearer test-key'})
         rid = (await first.json())['id']
         second = await client.post('/v1/responses', json={
-            'input': 'second', 'previous_response_id': rid, 'stream': stream})
+            'input': 'second', 'previous_response_id': rid, 'stream': stream}, headers={'Authorization': 'Bearer test-key'})
         assert second.status == 200, await second.text()
         await second.text()
     tool = next(m for m in seen[1] if m['role'] == 'tool')
     assert tool['content'] == TOOL_OUTPUT
-    with owner.db._read_ctx() as conn:
+    with raw_holder(owner.persistence)._read_ctx() as conn:
         sizes = [r[0] for r in conn.execute(
             "SELECT length(value) FROM state_meta WHERE key LIKE 'gateway.admission.result.v1.%'")]
     assert sizes and max(sizes) < ROW_BOUND, sizes

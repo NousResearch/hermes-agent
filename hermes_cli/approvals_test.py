@@ -1,13 +1,15 @@
 """``hermes approvals test`` — dry-run approval verdict for a command.
 
 Answers "what would the approval system do with this command?" WITHOUT running it, prompting anyone,
-or persisting anything. It composes the REAL runtime evaluators from ``tools.approval`` in the same
+or persisting anything. It composes the REAL runtime evaluators from ``approval.gate`` in the same
 order the runtime guard (``check_all_command_guards``) applies them:
 
-1. container-skip gate (isolated backends bypass all guards), 2. hardline blocklist (never
+1. container-skip gate (isolated backends bypass all guards but ``approvals.deny``; a Docker backend
+that bind-mounts host paths is not isolated), 2. hardline blocklist (never
 bypassable, fires before yolo/off), 3. sudo-stdin guard (unconditional), 4. user ``approvals.deny``
-rules (fire before yolo/off), 5. yolo / ``approvals.mode: off`` bypass, 6. permanent
-``command_allowlist``, 7. dangerous-pattern detection (would prompt).
+rules (fire before yolo/off), 5. yolo / ``approvals.mode: off`` bypass (which refuses a command
+the hardline scan could not read to the end: only a human may approve that), 6. permanent
+``command_allowlist`` (not for such a command), 7. dangerous-pattern detection (would prompt).
 """
 
 from __future__ import annotations
@@ -21,8 +23,39 @@ EXIT_DENY = 3
 
 _VERDICT_EXIT = {
     "allow": EXIT_ALLOW, "ask-approval": EXIT_ASK, "hardline-deny": EXIT_DENY,
-    "user-deny": EXIT_DENY,
+    "user-deny": EXIT_DENY, "scan-incomplete-deny": EXIT_DENY,
 }
+
+
+def _docker_host_access(env_type: str) -> bool:
+    """True when *env_type* is Docker and the configured Docker settings expose host paths (bind
+    mounts, or the cwd mounted at /workspace): the runtime guard then takes the normal flow.
+
+    Read from the Docker settings themselves, not from the active backend's resolved config, so
+    ``--env-type docker`` answers for Docker even when the configured backend is another one."""
+    if env_type != "docker":
+        return False
+    from tools.terminal_tool import (
+        _docker_has_host_access, _ensure_terminal_env_bridged, _parse_env_var, _tenv_bool,
+    )
+    _ensure_terminal_env_bridged()
+    try:
+        volumes = _parse_env_var("TERMINAL_DOCKER_VOLUMES", "[]", json.loads, "valid JSON")
+    except ValueError:
+        return True  # unreadable mounts: never claim isolation the runtime could not confirm
+    return _docker_has_host_access({
+        "env_type": "docker", "docker_volumes": volumes,
+        "docker_mount_cwd_to_workspace": _tenv_bool("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false"),
+    })
+
+
+def _user_deny_detail(pattern: str, even: str) -> str:
+    """Why a user-deny verdict fired: a matching rule, or rules that could not be read at all."""
+    from approval import floors
+    if pattern == floors._POLICY_UNVERIFIED_DESCRIPTION:
+        return (f"the approvals.deny rules could not be read (config.yaml is unreadable, has a formatting error, or its "
+                f"approvals section is malformed): every command is blocked {even} until it is fixed (`hermes config check`)")
+    return f"matches a user-defined approvals.deny rule in config.yaml (blocked {even})"
 
 
 def evaluate_command(command: str, env_type: str = "local") -> dict:
@@ -32,8 +65,9 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     carries ``verdict``, ``exit_code``, ``rule``, ``detail`` and ``normalized_variants`` (the
     de-obfuscated forms the detectors actually evaluated).
     """
-    from tools import approval
-    from tools import approval_context, approval_detection, approval_floors
+    from approval import gate as approval
+    from approval import context as approval_context, floors as approval_floors
+    from approval.detection import patterns as approval_detection
     # Sync config-persisted "always" patterns so the allowlist check below sees what the runtime
     # would see (load is read-only).
     try:
@@ -51,14 +85,14 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
         }
 
     # 1. Isolated container backends skip every guard except the operator's approvals.deny
-    #    (fires BEFORE the hardline floor at runtime).
-    if approval._should_skip_container_guards(env_type):
+    #    (fires BEFORE the hardline floor at runtime). A Docker backend that bind-mounts host paths
+    #    is not isolated: read its mounts the way the terminal tool does before it calls the guards.
+    if approval._should_skip_container_guards(env_type, has_host_access=_docker_host_access(env_type)):
         deny_pattern = approval_floors._match_user_deny_rule(command)
         if deny_pattern is not None:
             return result(
                 "user-deny", rule=deny_pattern,
-                detail="matches a user-defined approvals.deny rule in config.yaml "
-                       "(blocked even in an isolated container, under --yolo / mode=off)",
+                detail=_user_deny_detail(deny_pattern, "even in an isolated container, under --yolo / mode=off"),
             )
         return result(
             "allow",
@@ -84,12 +118,21 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     deny_pattern = approval_floors._match_user_deny_rule(command)
     if deny_pattern is not None:
         return result(
-            "user-deny", rule=deny_pattern,
-            detail="matches a user-defined approvals.deny rule in "
-                   "config.yaml (blocked even under --yolo / mode=off)",
+            "user-deny", rule=deny_pattern, detail=_user_deny_detail(deny_pattern, "even under --yolo / mode=off"),
         )
 
-    # 5. Yolo / approvals.mode=off bypass.
+    # 5. Yolo / approvals.mode=off bypass. A command the hardline scan could not finish is
+    #    human-only, so the bypass refuses it instead (as the runtime does).
+    unread = approval_detection.hardline_scan_incomplete(command)
+    bypass = (approval._YOLO_MODE_FROZEN
+              or approval.is_current_session_yolo_enabled()
+              or approval_context._get_approval_mode() == "off")
+    if unread and bypass:
+        return result(
+            "scan-incomplete-deny", rule=approval_detection._SCAN_INCOMPLETE_DESCRIPTION,
+            detail="the hardline scan could not read the whole command, so only a human may approve "
+                   "it; --yolo / approvals.mode: off (like cron/-q/unattended contexts) refuse it",
+        )
     if (approval._YOLO_MODE_FROZEN
             or approval.is_current_session_yolo_enabled()
             or approval_context._get_approval_mode() == "off"):
@@ -99,12 +142,19 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
                    "only hardline/deny rules would block",
         )
 
-    # 6. Permanent command_allowlist.
-    if approval_floors._command_matches_permanent_allowlist(command):
+    # 6. Permanent command_allowlist (never for a command the hardline scan could not finish).
+    if not unread and approval_floors._command_matches_permanent_allowlist(command):
         return result("allow", detail="matches command_allowlist in config.yaml (permanently approved)")
 
     # 7. Dangerous-pattern detection → would prompt.
     is_dangerous, pattern_key, description = approval_detection.detect_dangerous_command(command)
+    if is_dangerous and unread:
+        return result(
+            "ask-approval", rule=description,
+            detail="the hardline scan could not read the whole command: the runtime asks a human "
+                   "once (no session/always scope; smart approval does not decide it) and refuses it "
+                   "where no human can answer (cron, -q, unattended platforms)",
+        )
     if is_dangerous:
         return result(
             "ask-approval", rule=description,

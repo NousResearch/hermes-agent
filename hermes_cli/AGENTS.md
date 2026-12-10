@@ -1,6 +1,6 @@
 # hermes_cli/ + cli.py — CLI, slash commands, config, skins, updater, profiles
 
-Applies on top of the root `AGENTS.md`. Long-form: `website/docs/developer-guide/cli-internals.md`.
+Applies on top of the root `AGENTS.md`. Long-form: `apps/docs/content/en/developer-guide/cli-internals.md`.
 
 ## CLI architecture
 
@@ -9,23 +9,21 @@ Applies on top of the root `AGENTS.md`. Long-form: `website/docs/developer-guide
 `cli_billing_mixin.py`, `cli_tui_mixin.py` (widgets, keybindings, panels), `cli_tui_runtime_mixin.py`
 (run-loop phases: input dispatch, startup, signals, shutdown), `cli_init_mixin.py` (the `__init__`
 phases), ... Module-level helpers live in topical siblings that `cli.py` re-exports:
-`cli_config_load.py` (defaults + YAML merge, env mirroring), `cli_render.py` (ANSI/skin colours,
+`cli_config_load.py` (`load_config()` + CLI-only defaults, env mirroring), `cli_render.py` (ANSI/skin colours,
 light mode, markdown, `_cprint`, panel wrap), `cli_terminal_input.py` (file drops, paste/Enter-key
 sequences, CPR guards), `cli_shutdown.py` (exit watchdog, cleanup steps, one-shot finalize),
 `cli_single_query.py` (`-q` runner, exit codes, kanban loops), `cli_auto_maintenance.py` (state-db/checkpoint maintenance).
-Moved bodies late-bind cli-level names via `from cli import ...` at call time, so patch seams on the
-`cli` facade still intercept them; mutable module state (`_cleanup_done`, `_OUTPUT_HISTORY`,
+Mutable module state (`_cleanup_done`, `_OUTPUT_HISTORY`,
 `_LIGHT_MODE_CACHE`, ...) and every `global`-writing function stay in `cli.py`. **Rich** renders banner/panels; **prompt_toolkit**
 handles input + autocomplete; `KawaiiSpinner` (`agent/display.py`) animates API calls and prints
-the `┊` activity feed. `load_cli_config()` in `cli.py` merges CLI defaults + user YAML.
+the `┊` activity feed. `load_cli_config()` is `load_config()` plus the few CLI-only defaults in `_CLI_DEFAULTS`.
 
 `hermes_cli/gateway.py` is the `hermes gateway` facade (process discovery, PM-aware systemd unit
 generation/refresh, command dispatch); topical siblings re-exported by the facade include
 `gateway_launchd.py` (macOS LaunchAgent backend), `gateway_setup_wizard.py`
 (`hermes gateway setup`: `_PLATFORMS` registry, status table, per-platform prompts, service offer),
 `gateway_windows*.py`, `gateway_supervised_restart.py`, `gateway_migrate*.py`, `gateway_multiplex_*.py`,
-`gateway_enroll.py`, `gateway_command_errors.py`. Sibling bodies read facade names through `_gw()`
-(late binding on `hermes_cli.gateway`), so monkeypatch on the facade; mutable state such as
+`gateway_enroll.py`, `gateway_command_errors.py`. Mutable state such as
 `_resolved_launchd_domain` stays a facade global.
 `process_command()` resolves the canonical name via `resolve_command()` then dispatches through
 `HermesCLI._SLASH_DISPATCH` (`canonical -> (method name, pass_arg)`), falling back to a
@@ -37,7 +35,7 @@ Rules: all interactive menu-pickers use curses (`hermes_cli/curses_ui.py`; examp
 `hermes_cli/tools_config.py`). Never emit `\033[K` (ANSI erase-to-EOL) in spinner/display code —
 it leaks as literal `?[K` under prompt_toolkit's `patch_stdout`; space-pad instead:
 `f"\r{line}{' ' * pad}"`. Wrapper CLIs extend via the protected hooks in `cli_tui_mixin.py`
-(`website/docs/developer-guide/extending-the-cli.md`), not by overriding `run()`.
+(`apps/docs/content/en/developer-guide/extending-the-cli.md`), not by overriding `run()`.
 
 ## Slash command registry (`hermes_cli/commands.py`)
 
@@ -97,7 +95,7 @@ set/get/unset <NAME>` route any bare name registered in `OPTIONAL_ENV_VARS` / `_
   path (#92554). The commented example blocks are appended only when the file is created.
 - **Reads** too go only through `config_backend.py`; see `developer-guide/config-backend.md`.
   In daemon, RPC and tick code catch `ConfigBackendUnavailable` explicitly: it is a `SystemExit`, so `except Exception` won't stop it.
-- **Three loaders — know which you're in:** `load_cli_config()` (CLI, `cli.py`); `load_config()`
+- **Three loaders — know which you're in:** `load_cli_config()` (CLI, `cli.py`: `load_config()` + `_CLI_DEFAULTS`); `load_config()`
   (`hermes tools/setup`, most subcommands, `hermes_cli/config.py`, merges `DEFAULT_CONFIG`);
   `hermes_cli/config_effective.py::load_user_config_effective()` (gateway runtime via
   `gateway/run.py::_load_gateway_config`, TUI gateway `_load_cfg`, cron, `hermes send`, doctor,
@@ -108,7 +106,7 @@ set/get/unset <NAME>` route any bare name registered in `OPTIONAL_ENV_VARS` / `_
 - **Every `DEFAULT_CONFIG` key has a runtime reader, and every reader a registry entry.** Both drift
   modes are silent: a registered key nothing reads (a knob that does nothing) and a reader of a key
   never registered (never shown, never migrated; new roots also go in `_KNOWN_ROOT_KEYS`). For a new
-  key: `rg -n '"<key>"' hermes_cli/config_defaults.py` AND `rg -n '<key>' --glob '!tests' .` both hit,
+  key: `search_files` for `"<key>"` in `hermes_cli/config_defaults.py` AND for `<key>` outside `tests/` both hit,
   and one invariant test sets it in a temp `config.yaml` and asserts the behaviour through the loader
   the consuming surface uses. Under multiplex the process env never overrides a profile's YAML.
 - **Working directory:** CLI uses `os.getcwd()`; messaging uses `terminal.cwd`, bridged to
@@ -123,13 +121,13 @@ from `default`). Built-ins in `_BUILTIN_SKINS`: `default`, `ares`, `mono`, `slat
 (banner border/title/accent/dim/text, response_border), `spinner.*` (waiting/thinking faces,
 thinking_verbs, wings), `tool_prefix`, `tool_emojis`, `branding.*` (agent_name, welcome,
 response_label, prompt_symbol). Consumers: `banner.py`, `display.py`, `cli.py`. Key-by-key table
-and YAML template: `website/docs/user-guide/features/skins.md`.
+and YAML template: `apps/docs/content/en/user-guide/features/skins.md`.
 
 ## Update pipeline (`hermes update`)
 
 Transactional, `plan → snapshot → apply → restart-per-kind → verify → report`; every stage guards a
 real field failure (fleet campaign #91277), and a PR that weakens a stage answers for that class.
-The stage-by-stage contract: `website/docs/developer-guide/cli-internals.md` § Update pipeline.
+The stage-by-stage contract: `apps/docs/content/en/developer-guide/cli-internals.md` § Update pipeline.
 
 - Snapshots cover EVERY profile with one identical file set (never partial or tiered); they are
   file-loss recovery, `--backup` owns rollback.
@@ -167,9 +165,9 @@ carries an identity marker (`hermes_constants.named_profile_has_identity`: `conf
 shell, stray infrastructure dir) is never listed, served, ticked, `.env`-backfilled or resolvable via `-p`
 (#95188, #99392); `profile create` replaces it only when it is also tombstoned (a live marker-less dir may hold user
 files — fail closed, never rmtree). A dangling symlinked marker still counts as identity (`is_symlink()`).
-`tools/bot_mode_probe._roster` (Bot Mode teammate roster, `bot_relay.deliver` target check) applies the same
+`bots/roster_probe._roster` (Bot Mode teammate roster, `bot_relay.deliver` target check) applies the same
 predicate. There is no allowlist (`gateway.multiplex_profile_allowlist` was retired in config v43).
-Enumeration is a pure read: never `mkdir` a profile home from a served path (`SessionDB`, logging,
+Enumeration is a pure read: never `mkdir` a profile home from a served path (the session store, logging,
 cron all go through `mkdir_under_hermes_home` / `_ensure_cron_dir`, which refuse a deleted or
 missing named profile, #94590). Process-global per-profile slots (MCP discovery in `mcp_startup.py`,
 tool registry overlays) key on `hermes_constants.hermes_home_key()`, never a single flag.

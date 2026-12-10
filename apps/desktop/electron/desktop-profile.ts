@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
+
 import { LOCAL_CONNECTION_ID } from './connection-registry'
 import { profileNameFromDeleteRequest } from './profile-delete-routing'
 import { profileRenameFromRequest, type ProfileRenameRequest } from './profile-rename-routing'
@@ -10,6 +12,9 @@ export interface DesktopProfileRoute {
   connectionId: null | string
   profile: string
 }
+
+/** Why the saved default changed: a user chose it, or a profile rename/delete rewrote it. */
+export type DesktopDefaultProfileChange = 'chosen' | 'removed' | 'renamed'
 
 /** What decides whether a remembered route names a profile on this machine. */
 export interface MissingLocalProfileCheck {
@@ -24,7 +29,7 @@ export interface MissingLocalProfileCheck {
   profileExists: (profile: string) => boolean
 }
 
-export const DESKTOP_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+export const DESKTOP_PROFILE_NAME_RE = PROFILE_ID_ARG_RE
 
 export function requireDesktopProfileRoute(value: unknown): DesktopProfileRoute {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -129,7 +134,7 @@ export function registerDesktopProfilePreferenceIpc(
 export function createDesktopProfilePreferences(
   configPath: string,
   options: {
-    onDefaultChanged?: (route: DesktopProfileRoute | null) => void
+    onDefaultChanged?: (route: DesktopProfileRoute | null, change: DesktopDefaultProfileChange) => void
     validateRoute?: (route: DesktopProfileRoute) => void
   } = {}
 ) {
@@ -181,18 +186,23 @@ export function createDesktopProfilePreferences(
     return profile || null
   }
 
-  function setDefault(value: unknown): DesktopProfileRoute {
+  function saveDefault(value: unknown, change: DesktopDefaultProfileChange): DesktopProfileRoute {
     const route = requireDesktopProfileRoute(value)
     options.validateRoute?.(route)
     write({ ...read(true), defaultRoute: route })
-    options.onDefaultChanged?.(route)
+    options.onDefaultChanged?.(route, change)
 
     return route
   }
 
+  // The user chose this default; windows drop their own new-chat picks for it.
+  function setDefault(value: unknown): DesktopProfileRoute {
+    return saveDefault(value, 'chosen')
+  }
+
   function clearDefault() {
     write({ ...read(true), defaultRoute: null })
-    options.onDefaultChanged?.(null)
+    options.onDefaultChanged?.(null, 'removed')
   }
 
   function profileChanged(connectionId: null | string, oldName: string, newName: null | string, backendMode: string) {
@@ -206,8 +216,9 @@ export function createDesktopProfilePreferences(
       return
     }
 
+    // A rename keeps the same preference under its new name, not a new choice.
     if (newName) {
-      setDefault({ ...route, profile: newName })
+      saveDefault({ ...route, profile: newName }, 'renamed')
     } else {
       clearDefault()
     }

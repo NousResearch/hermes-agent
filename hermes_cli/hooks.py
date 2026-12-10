@@ -36,7 +36,7 @@ def _cmd_list(_args) -> None:
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
         print("See `hermes hooks --help` or")
-        print("    website/docs/user-guide/features/hooks.md")
+        print("    apps/docs/content/en/user-guide/features/hooks.md")
         print("for the config schema and worked examples.")
         return
 
@@ -101,6 +101,10 @@ def _mtime_drift(shell_hooks, spec, entry) -> tuple[bool | None, str, str]:
 # stdin a script sees under `hooks test` / `hooks doctor` has the runtime shape.
 _DEFAULT_PAYLOADS = {
     "pre_tool_call": {
+        "tool_name": "terminal", "args": {"command": "echo hello"},
+        "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
+    },
+    "on_tool_start": {
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
     },
@@ -215,7 +219,10 @@ def _cmd_test(args) -> None:
 
     specs = [s for s in shell_hooks.iter_configured_hooks(load_config()) if s.event == event]
     if for_tool:
-        specs = [s for s in specs if s.event not in {"pre_tool_call", "post_tool_call"} or s.matches_tool(for_tool)]
+        specs = [
+            s for s in specs
+            if s.event not in {"pre_tool_call", "on_tool_start", "post_tool_call"} or s.matches_tool(for_tool)
+        ]
     if not specs:
         print(f"No shell hooks configured for event: {event}")
         if for_tool:

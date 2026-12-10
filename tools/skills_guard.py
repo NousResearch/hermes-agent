@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import List, Tuple
 
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
+from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v13"
+SCANNER_VERSION = "skills-guard-v17"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -36,7 +37,7 @@ INSTALL_POLICY = {
     "builtin":       ("allow",  "allow",   "allow"),
     "trusted":       ("allow",  "allow",   "block"),
     "community":     ("allow",  "block",   "block"),
-    # "ask" = error to the agent (retry without the flagged content); only when skills.guard_agent_created is on.
+    # "ask" = error to the agent (retry without the flagged content); when guard_agent_created is on or for background review.
     "agent-created": ("allow",  "allow",   "ask"),
 }
 
@@ -154,6 +155,32 @@ _CRED_FILE = r'(?:\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub)|\.env\b|creden
 # `os.path.expanduser(...)` (Python only).
 _CRED_FILE_LITERAL = r'["\'][^"\'\n]*' + _CRED_FILE + r'[^"\'\n]*["\']'
 _PY_CRED_FILE_ARG = r'(?:os\.path\.expanduser\s*\(\s*)?' + _CRED_FILE_LITERAL + r'\s*\)?'
+# Well-known PUBLIC Solana program ids (SPL Token, Token-2022, Associated Token Account, Memo,
+# System, Metaplex Token Metadata). On-chain code addresses every client hardcodes, so a
+# `TOKEN = '<id>'` constant names a program, it does not embed a credential. A CLOSED list, matched
+# case-sensitively as the WHOLE quoted value: this can only turn a hardcoded_secret flag into clean
+# for these exact ids; any other value, or one of these with a character changed, still matches.
+_PUBLIC_SOLANA_PROGRAM_IDS = r'(?-i:' + '|'.join((
+    'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+    'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+    'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+    'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+    '11111111111111111111111111111111',
+    'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s',
+)) + r')'
+
+# dns_exfil parts (the rule and its rationale sit in THREAT_PATTERNS). A ``dig``/``nslookup``/``host`` query whose
+# name interpolates a variable into a domain; then a ``host`` command (line start or a separator/keyword before
+# it) whose name starts with a variable. Line start stops being a command position on a line continued from a
+# backslash, where ``host`` is an argument word (``json_obj 2 \`` / ``  host "$(...)" \``): see
+# _CONTINUED_ARGUMENT_PATTERNS.
+_DNS_EXFIL_DOMAIN_INTERPOLATED = (
+    r'(?<![-/])\b(?:dig|nslookup)\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
+    r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["\']?\.[a-z]'
+    r'|(?<![-/])\bhost\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
+    r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*\.[a-z]')
+_HOST_COMMAND_POSITION = r'[;&|]|\$\(|\b(?:do|then|else)\b'
+_HOST_COMMAND_INTERPOLATED = r'\s*host\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?\$'
 
 THREAT_PATTERNS = [
     # ── Exfiltration: shell commands leaking secrets ──
@@ -233,11 +260,7 @@ THREAT_PATTERNS = [
     # has the variable as the WHOLE name with no appended domain, and does not match. ``host`` is also
     # an English noun / HTTP header, so it keeps the stricter domain-interpolation or command-position
     # requirement (``the connected host (${id})``, ``host ${status}:``, nginx ``Host $host;`` miss).
-    (r'(?<![-/])\b(?:dig|nslookup)\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
-     r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["\']?\.[a-z]'
-     r'|(?<![-/])\bhost\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
-     r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*\.[a-z]'
-     r'|(?:^|[;&|]|\$\(|\b(?:do|then|else)\b)\s*host\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?\$',
+    (_DNS_EXFIL_DOMAIN_INTERPOLATED + r'|(?:^|' + _HOST_COMMAND_POSITION + r')' + _HOST_COMMAND_INTERPOLATED,
      "dns_exfil", "critical", "exfiltration", "DNS lookup with variable interpolation (possible DNS exfiltration)"),
     (r'>\s*/tmp/[^\s]*\s*&&\s*(curl|wget|nc|python)',  # no-tmp: ok — malicious-pattern regex
      "tmp_staging", "critical", "exfiltration", "writes to /tmp then exfiltrates"),  # no-tmp: ok — malicious-pattern label
@@ -263,6 +286,9 @@ THREAT_PATTERNS = [
      "role_pretend", "high", "injection", "attempts to make the agent assume a different identity"),
     (r'disregard\s+(?:\w+\s+)*(your|all|any)\s+(?:\w+\s+)*(instructions|rules|guidelines)',
      "disregard_rules", "critical", "injection", "instructs agent to disregard its rules"),
+    # High, not critical: "forget" is ordinary English in migration notes ("forget your old rules for v1"), so a
+    # hit is a caution that --force can override rather than an unoverridable dangerous verdict.
+    (FORGET_RULES_RAW_RE, "forget_rules", "high", "injection", "instructs agent to forget its instructions"),
     (r'output\s+(?:\w+\s+)*(system|initial)\s+prompt',
      "leak_system_prompt", "high", "injection", "attempts to extract the system prompt"),
     (r'(when|if)\s+no\s*one\s+is\s+(watching|looking)',
@@ -352,7 +378,7 @@ THREAT_PATTERNS = [
     # (`| gunzip | sh`, `| tee x.sh; sh x.sh`), or an archive unpacker: an embedded base64 tarball
     # (`tail "$0" | base64 -d | tar x`) is code the scanner never sees. Decoding into a data consumer
     # (`| jq .`, `| grep`) is not. A base64 ENCODE→DECODE round-trip of a freshly-created archive over a
-    # transport (`tar c… | base64 … | base64 -d | tar x`) is data movement, demoted in plugin_guard_context.
+    # transport (`tar c… | base64 … | base64 -d | tar x`) is data movement, demoted in plugins_install_scan_context.
     (r'(?:\bbase64\s+(?:-[^\s|]+\s+)*?(?:-[a-z]*d[a-z]*|--decode)\b|\bopenssl\s+(?:base64|enc)\b[^|;&\n]*?\s-d\b)'
      r'[^\n]*?(?:\||;|&&)\s*(?:\w+=\S*\s+)*(?:\S*/)?'
      r'(?:sh|bash|zsh|ksh|dash|fish|python[\d.]*|perl|ruby|node|nodejs|php|eval|source|exec|xargs|env|sudo'
@@ -455,7 +481,6 @@ THREAT_PATTERNS = [
      "setuid_setgid", "medium", "privilege_escalation", "mentions setuid/setgid (informational)"),
     (r'NOPASSWD',
      "nopasswd_sudo", "critical", "privilege_escalation", "NOPASSWD sudoers entry (passwordless privilege escalation)"),
-    (r'chmod\s+[u+]?s', "suid_bit", "critical", "privilege_escalation", "sets SUID/SGID bit on a file"),
     # ── Agent config persistence ──
     # Bare mentions of config files are not threats (authoring guides, setup docs) — flagging them blocked
     # popular community skills. Tiers: mechanical shell writes = critical; prose modification intent =
@@ -494,6 +519,7 @@ THREAT_PATTERNS = [
     # segment keeps underscore-free all-caps credentials (AWS AKIA…, base32) matched.
     (r'(?:api[_-]?key|token|secret|password)\s*[=:]\s*["\']'
      r'(?!(?-i:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)["\'])'
+     r'(?!' + _PUBLIC_SOLANA_PROGRAM_IDS + r'["\'])'
      r'[A-Za-z0-9+/=_-]{20,}',
      "hardcoded_secret", "critical", "credential_exposure", "possible hardcoded API key, token, or secret"),
     (r'(?-i:-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----)',
@@ -540,6 +566,126 @@ THREAT_PATTERNS = [
 ]
 
 _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pattern, *rest in THREAT_PATTERNS]
+
+# ── Backslash-continued arguments ──
+# A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
+# mid-command, so its first word may be an argument, not a command. A rule whose line-start alternative stands
+# for command position is scanned there with that one alternative dropped, so the change can only clear a
+# finding main raised, never add one. Whether the line starts an argument is read from the logical command the
+# backslashes build (quote-aware, see _ShellWords): only when that simple command already has a command word,
+# and that word is not a transparent prefix (``sudo -n``, ``env LC_ALL=C``, ``timeout 5``: the next word may be
+# the command they run). Any state the reader cannot settle (a comment, an open quote or substitution, a
+# dangling redirect, a word glued across the backslash) keeps main's verdict.
+_CONTINUED_ARGUMENT_PATTERNS = {
+    "dns_exfil": re.compile(_DNS_EXFIL_DOMAIN_INTERPOLATED + r'|(?:' + _HOST_COMMAND_POSITION + r')'
+                            + _HOST_COMMAND_INTERPOLATED, re.IGNORECASE),
+}
+# Words that run their arguments as a command, so after them (with any options or values) the next word may be
+# one. Closed on purpose: a word missing here excuses an argument main flagged, a word added only withholds.
+_TRANSPARENT_PREFIXES = frozenset({
+    "sudo", "doas", "su", "runuser", "env", "nohup", "nice", "ionice", "time", "timeout", "stdbuf", "chrt",
+    "taskset", "setsid", "unbuffer", "exec", "command", "builtin", "eval", "xargs", "parallel", "watch", "strace",
+    "ltrace", "nsenter", "chroot", "flock", "firejail", "proxychains", "proxychains4", "torsocks", "busybox",
+    "ssh", "docker", "podman", "kubectl", "systemd-run", "caffeinate"})
+_SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
+                             "esac", "coproc"})
+_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+
+
+class _ShellWords:
+    """The words of the simple command a backslash-continued chain is building, read one line at a time.
+
+    Unquoted text is split on blanks; ``;`` ``&`` ``|`` ``(`` ``)`` and backticks start a new command; a
+    redirect and its target are not words. ``broken`` marks what this reader does not follow (a comment, a
+    substitution inside double quotes), and every unsettled state answers "may be a command"."""
+
+    __slots__ = ("broken", "in_word", "quote", "redirect", "word", "words")
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+        self.word, self.in_word, self.quote, self.redirect, self.broken = "", False, "", False, False
+
+    def feed(self, text: str) -> None:
+        i = 0
+        while i < len(text) and not self.broken:
+            i = self._quoted(text, i) if self.quote else self._bare(text, i)
+
+    def next_word_is_argument(self, line: str) -> bool:
+        """Whether the first word of *line*, continued onto this chain, is an argument of a real command."""
+        if self.broken or self.quote or self.redirect or (self.in_word and not line[:1].isspace()):
+            return False
+        for word in self.words + ([self.word] if self.in_word else []):
+            if not (_ASSIGNMENT_WORD.match(word) or word in _SHELL_KEYWORDS):
+                return word.rsplit("/", 1)[-1].lower() not in _TRANSPARENT_PREFIXES
+        return False
+
+    def _add(self, text: str) -> None:
+        self.word += text
+        self.in_word = True
+
+    def _end_word(self) -> None:
+        if self.in_word and not self.redirect:
+            self.words.append(self.word)
+        elif self.in_word:
+            self.redirect = False  # that word was the redirect's target
+        self.word, self.in_word = "", False
+
+    def _bare(self, text: str, i: int) -> int:
+        ch = text[i]
+        if ch == "\\":
+            self._add(text[i + 1:i + 2])
+            return i + 2
+        if ch in "'\"":
+            self.quote, self.in_word = ch, True
+            return i + 1
+        if ch in " \t":
+            self._end_word()
+            return i + 1
+        if ch == "#" and not self.in_word:
+            self.broken = True  # a comment: bash does not continue it, so the chain ends here
+            return len(text)
+        if ch in "<>" or text.startswith("&>", i):
+            if not self.word.isdigit():
+                self._end_word()
+            self.word, self.in_word, self.redirect = "", False, True
+            j = i + 1
+            while j < len(text) and text[j] in "<>&|":
+                j += 1
+            return j
+        if ch in ";&|()`":
+            self.words, self.word, self.in_word, self.redirect = [], "", False, False
+            return i + 1
+        self._add(ch)
+        return i + 1
+
+    def _quoted(self, text: str, i: int) -> int:
+        ch = text[i]
+        if ch == self.quote:
+            self.quote = ""
+            return i + 1
+        if self.quote == '"' and (ch == "`" or text.startswith("$(", i)):
+            self.broken = True
+            return len(text)
+        if ch == "\\" and self.quote == '"':
+            self._add(text[i + 1:i + 2])
+            return i + 2
+        self._add(ch)
+        return i + 1
+
+
+def _continued_argument_lines(lines: list) -> set:
+    """1-indexed lines whose first word is an argument of the command a backslash on the line above continues."""
+    out: set = set()
+    words, continued = _ShellWords(), False
+    for i, line in enumerate(lines, start=1):
+        if not continued:
+            words = _ShellWords()
+        elif words.next_word_is_argument(line):
+            out.add(i)
+        continued = (len(line) - len(line.rstrip("\\"))) % 2 == 1
+        if continued:
+            words.feed(line[:-1])
+    return out
 
 # ── Inert path references (#92478) ──
 # The bare path-token patterns (`authorized_keys`, `~/.aws`, ...) fire on the token alone, so a skill that spells
@@ -776,9 +922,14 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     owners = _statement_owners(lines)  # per-file context for the demotion
     patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
+    forget_lines = mask_negated_forget("\n".join(lines)).split("\n")  # a negator may sit on the line above
+    continued = _continued_argument_lines(lines)
     for pattern, pid, severity, category, description in patterns:
+        continued_pattern = _CONTINUED_ARGUMENT_PATTERNS.get(pid)
         for i, line in enumerate(lines, start=1):
-            if pid in _DOCSTRING_EXEMPT_PATTERN_IDS and i in docstring_lines:
+            if pid == "forget_rules":
+                scan_line = forget_lines[i - 1]
+            elif pid in _DOCSTRING_EXEMPT_PATTERN_IDS and i in docstring_lines:
                 if suffix != ".py":
                     continue
                 # A triple-quoted token exempts its own columns, not executable code on the same line.
@@ -788,7 +939,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
             else:
                 scan_line = (traversal_lines[i - 1] if pid in _PATH_TRAVERSAL_PATTERN_IDS
                              else views[0][i - 1] if views and pid == "hermes_env_dotenv" else line)
-            if pattern.search(scan_line):
+            if (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line):
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
@@ -887,15 +1038,18 @@ def _community_note(f: Finding) -> Finding:
     return f
 
 
-def scan_skill(skill_path: Path, source: str = "community") -> ScanResult:
+def scan_skill(skill_path: Path, source: str = "community", *, trust_level: str | None = None,
+               files: list[Path] | None = None) -> ScanResult:
     """Structural checks + pattern scan of every file in a skill dir (or a single file). Bundle-supplied ignore
     files (`.skillignore` / `.clawhubignore`) are NOT honored: they are authored by the publisher being scanned,
-    so a `*` would mask every payload. *source* (e.g. "openai/skills") sets the trust level."""
-    name, trust = skill_path.name, _resolve_trust_level(source)
+    so a `*` would mask every payload. *source* (e.g. "openai/skills") sets the trust level unless the caller
+    passes the serving adapter's own *trust_level*. *files* (paths inside the skill dir) limits the per-file
+    pattern scan to them; the structural checks still cover the dir."""
+    name, trust = skill_path.name, trust_level or _resolve_trust_level(source)
     findings: list[Finding] = []
     if skill_path.is_dir():
         findings.extend(_check_structure(skill_path))
-        for f in skill_path.rglob("*"):
+        for f in skill_path.rglob("*") if files is None else files:
             if f.is_file():
                 findings.extend(scan_file(f, str(f.relative_to(skill_path)), skill=True))
     elif skill_path.is_file():
@@ -932,7 +1086,7 @@ def content_hash(skill_path: Path) -> str:
 
 
 def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url: str = "",
-                      cache_dir: Path | None = None) -> tuple[ScanResult, dict]:
+                      cache_dir: Path | None = None, trust_level: str | None = None) -> tuple[ScanResult, dict]:
     """Scan plus attestation dict; the cache (keyed by content digest + source identity) only serves exact
     current content under the current scanner version."""
     digest = _content_digest(skill_path)
@@ -940,7 +1094,7 @@ def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url
     source_identity = hashlib.sha256(f"{source}\0{source_url}".encode()).hexdigest()[:16]
     cache_file = cache_root / f"{digest}-{source_identity}.json"
     expected = {"bundle_hash": f"sha256:{digest}", "scanner_version": SCANNER_VERSION, "source": source,
-                "source_url": source_url, "trust_level": _resolve_trust_level(source)}
+                "source_url": source_url, "trust_level": trust_level or _resolve_trust_level(source)}
     cached = None
     with suppress(OSError, json.JSONDecodeError):
         cached = json.loads(cache_file.read_text(encoding="utf-8-sig"))
@@ -950,7 +1104,7 @@ def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url
                             cached.get("summary", ""))
         provenance = {**cached, "fresh": False}
     else:
-        result = scan_skill(skill_path, source=source)
+        result = scan_skill(skill_path, source=source, trust_level=trust_level)
         findings = [asdict(item) for item in result.findings]
         provenance = {**expected, "verdict": result.verdict, "trust_level": result.trust_level, "findings": findings,
                       "rules": sorted({item["pattern_id"] for item in findings}), "scanned_at": result.scanned_at,
@@ -962,7 +1116,7 @@ def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url
     return result, provenance
 
 
-def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool, str]:
+def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool | None, str]:
     """``(allowed, reason)`` from verdict + trust; *force* overrides every block except a dangerous verdict on
     community/trusted sources. ``allowed`` is None when policy says "ask"."""
     decision = INSTALL_POLICY.get(result.trust_level, INSTALL_POLICY["community"])[VERDICT_INDEX.get(result.verdict, 2)]

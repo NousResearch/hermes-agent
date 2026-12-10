@@ -8,9 +8,12 @@ import { Component, type ReactNode } from 'react'
 // queue and reads one slot past the new, shorter array before it can unmount.
 // The throw is transient and self-heals on the next consistent snapshot, but
 // without a local boundary it unwinds to the root and blanks the whole app.
+// Keyed child scopes (Unstable_MessageById) report the same race as
+// `Key "<id>" not found`; `Element has no key` stays structural and re-throws.
 // Upstream-tracked: assistant-ui/assistant-ui#4051, #3652.
 const isTransientLookupError = (error: unknown): boolean =>
-  error instanceof Error && /(useClientLookup|tapClient(Lookup|Resource)).*out of bounds/.test(error.message)
+  error instanceof Error &&
+  /(useClientLookup|tapClient(Lookup|Resource))(.*out of bounds|: Key ".*" not found)/.test(error.message)
 
 // Consecutive transient retries before giving up and waiting for a structural
 // resetKey change (the pre-retry behavior). The race heals on the next

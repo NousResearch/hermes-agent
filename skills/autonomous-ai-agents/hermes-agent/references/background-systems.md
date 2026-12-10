@@ -2,7 +2,7 @@
 
 Four systems run alongside the main conversation loop. Quick reference
 here; full developer notes live in `AGENTS.md`, user-facing docs under
-`website/docs/user-guide/features/`.
+`apps/docs/content/en/user-guide/features/`.
 
 ### Delegation (`delegate_task`)
 
@@ -10,16 +10,22 @@ Spawn a subagent with an isolated context + terminal session.
 
 - **Single:** `delegate_task(goal, context)`.
 - **Batch:** `delegate_task(tasks=[{goal, ...}, ...])` runs children in
-  parallel, capped by `delegation.max_concurrent_children` (default 3).
-- **Background:** `delegate_task(background=true)` returns a handle
-  immediately and keeps the parent loop going; the child's result
-  re-enters the conversation as a new turn when it finishes.
-- **Roles:** `leaf` (default; cannot re-delegate) vs `orchestrator`
-  (can spawn its own workers, bounded by `delegation.max_spawn_depth`).
+  parallel, capped by `delegation.max_concurrent_children` (default 10).
+- **Background:** top-level calls run in the background wherever the
+  session can receive a later message: a handle returns immediately and
+  the result is posted back as a new message (the API server stores it
+  for the client's next turn). One-shot runs, cron jobs, Kanban workers,
+  stateless API requests, inline gateway chats and a call made while the
+  background pool is full wait for their children inside the call. The
+  `background` argument is ignored.
+- **Nesting:** decided from depth, not per call: a child may delegate
+  while depth stays below `delegation.max_spawn_depth` (default 1 =
+  flat) and `delegation.orchestrator_enabled` is on.
 - **Not durable.** A backgrounded child is still process-local — if the
   parent process exits, the child is lost. For work that must outlive
-  the process, use `cronjob` or
-  `terminal(background=True, notify_on_complete=True)`.
+  the process, use `cronjob`;
+  `terminal(background=True, persist_on_release=True)` survives the
+  session ending, not a gateway or host shutdown.
 
 Config: `delegation.*` in `config.yaml`.
 
@@ -42,7 +48,7 @@ the `cronjob` tool, the `hermes cron` CLI (`list`, `add`, `edit`,
   header/footer instead of being mirrored into the target gateway
   session (keeps role alternation intact).
 
-User docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/cron
+User docs: https://hermesagent.com/docs/user-guide/features/cron
 
 ### Curator (skill lifecycle)
 
@@ -69,7 +75,7 @@ so nothing is lost.
 
 Config: `curator.*` (`enabled`, `interval_hours`, `min_idle_hours`,
 `stale_after_days`, `archive_after_days`, `backup.*`).
-User docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/curator
+User docs: https://hermesagent.com/docs/user-guide/features/curator
 
 ### Kanban (multi-agent work queue)
 
@@ -100,4 +106,4 @@ sessions still have zero `kanban_*` schema footprint unless configured.
 
 Project-linked tasks (worktree + branch by default under a Project's primary folder, when it has one):
 `references/projects-and-folders.md`.
-User docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/kanban
+User docs: https://hermesagent.com/docs/user-guide/features/kanban

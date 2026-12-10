@@ -10,7 +10,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-// eslint-disable-next-line no-restricted-imports -- Wire fixtures use the real client decoder, not a plugin capability.
 import { jsonRpcErrorFromFrame } from '@hermes/shared'
 import { afterEach } from 'vitest'
 

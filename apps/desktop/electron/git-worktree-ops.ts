@@ -30,10 +30,22 @@ async function fetchTrackingRef(gitBin, root, remote, branch): Promise<boolean> 
   return gitOk(gitBin, ['fetch', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], root)
 }
 
+function errorStderr<T>(err: T): string {
+  return err instanceof Object && 'stderr' in err ? String(err.stderr || '') : ''
+}
+
+interface ParsedWorktree {
+  path: string
+  branch: string | null
+  detached: boolean
+  bare: boolean
+  locked: boolean
+}
+
 // Parse `git worktree list --porcelain`. The first record is the main worktree.
 function parseWorktrees(out) {
-  const trees = []
-  let cur = null
+  const trees: ParsedWorktree[] = []
+  let cur: ParsedWorktree | null = null
 
   for (const line of out.split('\n')) {
     if (line.startsWith('worktree ')) {
@@ -66,6 +78,10 @@ function parseWorktrees(out) {
 }
 
 async function listWorktrees(repoPath, gitBin) {
+  if (gitBin === null) {
+    return []
+  }
+
   let resolved
 
   try {
@@ -316,6 +332,10 @@ async function addExistingBranchWorktree(gitBin, root, name) {
 }
 
 async function addWorktree(repoPath, options, gitBin) {
+  if (gitBin === null) {
+    throw new Error('git is not available')
+  }
+
   const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree add' })
   // A new project's folder may not be a git repo yet — init it (with a root
   // commit) so the worktree has something to branch from.
@@ -367,7 +387,9 @@ async function addWorktree(repoPath, options, gitBin) {
   } catch (err) {
     // Branch name may already exist — retry checking out the existing branch
     // into a fresh worktree dir instead of failing the whole flow.
-    if (/already exists/i.test(err.stderr || '')) {
+    const stderr = errorStderr(err)
+
+    if (/already exists/i.test(stderr)) {
       await runGit(gitBin, ['worktree', 'add', dir, branch], root)
     } else {
       throw err
@@ -378,6 +400,10 @@ async function addWorktree(repoPath, options, gitBin) {
 }
 
 async function removeWorktree(repoPath, worktreePath, options, gitBin) {
+  if (gitBin === null) {
+    throw new Error('git is not available')
+  }
+
   const resolvedRepo = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree remove (repo)' })
   const resolvedTree = resolveRequestedPathForIpc(worktreePath, { purpose: 'Worktree remove (tree)' })
   const root = await mainRoot(gitBin, resolvedRepo)
@@ -402,6 +428,10 @@ async function removeWorktree(repoPath, worktreePath, options, gitBin) {
 // worktree. Empty on a non-repo or a remote backend, where the probe cannot
 // run.
 async function listBranches(repoPath, gitBin) {
+  if (gitBin === null) {
+    return []
+  }
+
   let resolved
 
   try {
@@ -476,6 +506,10 @@ async function listBranches(repoPath, gitBin) {
 }
 
 async function switchBranch(repoPath, branch, gitBin) {
+  if (gitBin === null) {
+    return { branch: null }
+  }
+
   const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Branch switch' })
 
   // Sidebar lanes exist for plain folders too (non-repo explicit projects),
@@ -512,6 +546,10 @@ async function switchBranch(repoPath, branch, gitBin) {
 // (origin/HEAD) is flagged so the UI can preselect it. Empty on a non-repo /
 // remote backend where the probe can't run.
 async function listBaseBranches(repoPath, gitBin) {
+  if (gitBin === null) {
+    return []
+  }
+
   let resolved
 
   try {

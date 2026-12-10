@@ -37,7 +37,7 @@ class GatewayRuntimeInitMixin:
     def _init_session_store(self) -> None:
         """Build the SessionStore (with process-registry reset guard), its async facade and the router."""
         from gateway.run import (AsyncSessionStore, DeliveryRouter, SessionStore)
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         self.session_store = SessionStore(
             self.config.sessions_dir, self.config,
             has_active_processes_fn=lambda key: process_registry.has_active_for_session(
@@ -119,7 +119,7 @@ class GatewayRuntimeInitMixin:
         self._session_sources: OrderedDict[str, SessionSource] = OrderedDict()
         self._session_sources_max = 512
         # Lifecycle-scoped completion dedup: closes queue/watcher races inside one gateway without claiming
-        # exactly-once across a crash; durable replay state stays owned by tools.async_delegation.
+        # exactly-once across a crash; durable replay state stays owned by agent.subagents.background.
         self._completion_delivery_lock = threading.Lock()
         self._completion_deliveries_inflight: set[tuple[str, str, object]] = set()
         self._completion_deliveries_delivered: OrderedDict[tuple[str, str, object], None] = OrderedDict()
@@ -149,14 +149,11 @@ class GatewayRuntimeInitMixin:
         self._primary_profile_name = (
             "default" if getattr(self.config, "multiplex_profiles", False) else launch
         )
-        # Teams meeting pipeline runtime (bound later when msgraph_webhook adapter exists).
-        self._teams_pipeline_runtime = None
-        self._teams_pipeline_runtime_error: Optional[str] = None
         # Failed-to-connect platforms for background reconnection: Platform -> {config, attempts, next_retry}
         self._failed_platforms: Dict[Platform, Dict[str, Any]] = {}
         # Strong refs to detached fatal-error handler tasks so the loop can't GC them mid-run.
         self._fatal_handler_tasks: set = set()
-        # Slash-confirm state lives in tools.slash_confirm (module-level) so adapters resolve callbacks
+        # Slash-confirm state lives in approval.slash_confirm (module-level) so adapters resolve callbacks
         # without a runner backref; a counter keeps confirm_ids compact (64-byte callback_data caps)
         # and its random start keeps a pre-restart card from answering a new confirmation.
         from gateway.platforms.helpers import prompt_id_counter
@@ -184,10 +181,8 @@ class GatewayRuntimeInitMixin:
             logger.warning("SQLite session store not available: %s", e, exc_info=True)
             self._session_db_init_error = str(e)  # surfaced on the home channel(s) once connected
 
-        # Opportunistic state.db maintenance (archive + prune), at most once per min_interval_hours. Never
-        # VACUUM here: this runs before the control socket and adapters, and a full rewrite held the boot for
-        # tens of minutes on a multi-GB store over NFS; space is reclaimed incrementally by the housekeeping
-        # tick once serving (``gateway.run_housekeeping_state_db``). Failures log, never raise.
+        # Opportunistic state.db maintenance (prune + optional VACUUM), at most once per min_interval_hours.
+        # A few blocking seconds per day is fine for a long-lived gateway; failures log, never raise.
         # Surface the failure to the user via their home channel(s) once the gateway connects. Without this,
         # state.db corruption or NFS/SMB lock failures silently degrade the entire gateway — messages may
         # flow but nothing is persisted, and the user has no indication until they try /resume and find
@@ -207,6 +202,19 @@ class GatewayRuntimeInitMixin:
         # constructor step: its ``git gc`` repacks the whole store (tens of seconds on a GB store) and
         # here it ran before the control socket, adapters and the code_sha stamp — so the first
         # restart of the day (the ``hermes update`` one) looked hung and failed fleet verification.
+
+    @property
+    def persistence(self):
+        """The storage interface handle for the active profile scope, borrowed from ``session_store`` as
+        ``_session_db`` is (the store closes it); without a session store, the runner's own handle on the scope's
+        store, as ``_session_db`` opens it. None while ``_session_db`` is pinned."""
+        from gateway.run import _SESSION_DB_UNPINNED
+        if getattr(self, "_session_db_pinned", _SESSION_DB_UNPINNED) is not _SESSION_DB_UNPINNED:
+            return None
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return self._open_session_db_for_active_scope()
+        return getattr(store, "persistence", None)
 
     def _init_registries_and_clocks(self) -> None:
         """Pairing stores, hook registry, voice modes, background-task set, liveness and idle clocks."""
@@ -237,5 +245,7 @@ class GatewayRuntimeInitMixin:
         # Re-arm cooldown after a wake so we don't go dormant again before the drained backlog updates
         # the clock; and a one-shot latch so the "platform owns the suspend" notice logs once.
         self._scale_to_zero_cooldown_until: float = 0.0
+        # Suspend requests refused in a row; they lengthen that cooldown, up to a cap (next_suspend_wait).
+        self._scale_to_zero_refusals: int = 0
         self._scale_to_zero_no_suspend_logged: bool = False
         self._scale_to_zero_direct_platform_logged: bool = False

@@ -69,6 +69,20 @@ def test_fs_list_sorts_and_hides_noise(client, tmp_path):
     assert all(entry["name"] not in {".git", "node_modules"} for entry in entries)
 
 
+def test_fs_list_hides_credential_stores_on_ssh_backend(client, monkeypatch):
+    """The SSH listing hides the remote home's credential stores, as the local scan does."""
+    class FakeSshFs:
+        def list_dir(self, path, _hidden_names):
+            names = [".netrc", ".ssh", "notes.txt"] if path == "/home/dev" else ["id_rsa"]
+            return {"entries": [{"name": n, "path": f"{path}/{n}", "isDirectory": n == ".ssh"} for n in names]}
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    home = client.get("/api/fs/list", params={"path": "/home/dev", "profile": "remote-dev"}).json()
+    ssh_dir = client.get("/api/fs/list", params={"path": "/home/dev/.ssh", "profile": "remote-dev"}).json()
+    assert [entry["name"] for entry in home["entries"]] == ["notes.txt"]
+    assert ssh_dir["entries"] == []
+
+
 def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
     calls = []
 
@@ -187,6 +201,7 @@ def test_fs_backend_resolves_ssh_connection_from_profile_env(monkeypatch):
     captured = {}
     expected = object()
     monkeypatch.setattr(file_routes, "_profile_scope", lambda _profile: nullcontext())
+    monkeypatch.setattr(file_routes, "_fs_profile_home", lambda _profile: None)
     monkeypatch.setattr(
         file_routes,
         "load_config",
@@ -223,6 +238,9 @@ def test_fs_backend_resolves_ssh_connection_from_profile_env(monkeypatch):
 
 def test_fs_download_rejects_sensitive_resolved_ssh_path_before_streaming(client, monkeypatch):
     class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
         def inspect_file(self, _path):
             return "/srv/repos/.env", 8
 
@@ -239,6 +257,65 @@ def test_fs_download_rejects_sensitive_resolved_ssh_path_before_streaming(client
     assert response.status_code == 403
 
 
+def test_ssh_requested_credential_store_stays_denied_after_remote_realpath(client, monkeypatch):
+    """SSH ~/.ssh -> ~/keys: inspect_file returns the harmless-looking canonical name.
+    The requested credential-store name must still be denied before any bytes are read.
+    """
+    requested = "~/.ssh/id_ed25519"
+    resolved = "/home/dev/keys/id_ed25519"
+
+    class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
+        def inspect_file(self, path):
+            assert path == requested
+            return resolved, 6
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            assert path == resolved
+            return b"secret", 6, path
+
+        def stream_file(self, path):
+            assert path == resolved
+            yield b"secret"
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+
+    for endpoint in ("/api/fs/read-text", "/api/fs/read-data-url", "/api/fs/download"):
+        response = client.get(endpoint, params={"path": requested, "profile": "remote-dev"})
+        assert response.status_code == 403, (endpoint, response.status_code)
+        assert response.json()["detail"] == "Access to sensitive files is not allowed"
+
+
+def test_ssh_requested_credential_store_checked_as_normalized(client, monkeypatch):
+    """The SSH normalizer strips whitespace and joins a relative path onto the cwd before the remote
+    realpath, so the requested-name check judges that normalized spelling, not the raw text."""
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFs
+
+    links = {"/home/dev/.netrc": "/home/dev/dotfiles/netrc", "/home/dev/.config/gh/hosts.yml": "/home/dev/gh-store/hosts.yml"}
+
+    class Env:
+        _remote_home = "/home/dev"
+        cwd = "/home/dev/.config"
+
+    class LinkedSshFs(SshWorkspaceFs):
+        def inspect_file(self, path):
+            return links[self.normalize(path)], 6
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            return b"secret", 6, path
+
+        def stream_file(self, path):
+            yield b"secret"
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: LinkedSshFs(Env()))
+    for requested in ("~/.netrc ", "gh/hosts.yml"):
+        for endpoint in ("/api/fs/read-text", "/api/fs/read-data-url", "/api/fs/download"):
+            response = client.get(endpoint, params={"path": requested, "profile": "remote-dev"})
+            assert response.status_code == 403, (requested, endpoint, response.status_code)
+
+
 @pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
 @pytest.mark.parametrize("resolved", ["/srv/repos/.env", "/home/dev/.hermes/auth.json",
                                       "/home/dev/.hermes/mcp-tokens/github.json"])
@@ -246,6 +323,9 @@ def test_fs_readers_reject_sensitive_resolved_ssh_path_before_reading(client, mo
     """An SSH profile's previews refuse what download refuses, judged on the path the SSH machine
     resolves (a harmless-looking link to a credential file included), before any byte is read."""
     class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
         def inspect_file(self, _path):
             return resolved, 8
 
@@ -266,6 +346,9 @@ def test_fs_ssh_readers_read_the_resolved_path_they_vetted(client, monkeypatch, 
     reads = []
 
     class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
         def inspect_file(self, _path):
             return "/srv/repos/notes.txt", 2
 
@@ -290,6 +373,9 @@ def test_fs_ssh_preview_keeps_html_alias_mime_after_resolving_link(client, monke
     reads = []
 
     class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
         def inspect_file(self, path):
             assert path == alias
             return resolved, len(html)
@@ -344,6 +430,9 @@ def test_fs_ssh_readers_refuse_a_resolved_name_the_adapter_would_rewrite(client,
 
 def test_fs_download_streams_ssh_files_without_preview_cap(client, monkeypatch):
     class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
         def inspect_file(self, _path):
             return "/srv/repos/report.txt", 6
 
@@ -388,6 +477,9 @@ def test_a_browser_download_reads_the_ssh_workspace_file_it_listed(client, monke
     streamed = []
 
     class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
         def inspect_file(self, path):
             return path, len(b"remote copy")
 
@@ -488,9 +580,8 @@ def test_fs_media_shell_paths_deliver_files_and_preserve_access_checks(client, t
         assert response.status_code == expected, response.text
         assert "must-not-be-delivered" not in response.text
 
-    from hermes_constants import get_hermes_home
-    from hermes_state import SessionDB
-    SessionDB(db_path=get_hermes_home() / "state.db").close()  # read-only lookups need an initialized store
+    from persistence_assembly import open_persistence, profile_scope
+    open_persistence(profile_scope(), eager=True).close()  # read-only lookups need an initialized store
     invalid_session = client.get(endpoint, params={
         "path": shell_path(target), "profile": "default", "session_id": "missing-session",
     })
@@ -791,6 +882,9 @@ def test_fs_read_data_url_reads_a_browser_paste_from_the_host_for_an_ssh_profile
     go looking on the SSH machine; every other path still does."""
 
     class FakeSshFs:
+        def normalize(self, path):  # identity: this fake takes the request as sent
+            return path
+
         def read_bytes(self, path, *, max_bytes, read_limit=None):
             raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
 
@@ -818,6 +912,41 @@ def test_fs_read_data_url_reads_a_browser_paste_from_the_host_for_an_ssh_profile
     assert base64.b64decode(read_back.json()["dataUrl"].split(",", 1)[1]) == pasted
     assert (saved.status_code, saved.content) == (200, pasted)
     assert not_host_owned.status_code == 404
+
+    # Gateway media caches beside the image cache are host-owned too (#166883).
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "clip.bin").write_bytes(pasted)
+        saved = client.get("/api/fs/download", params={"path": str(cache / "clip.bin")})
+        assert (saved.status_code, saved.content) == (200, pasted), name
+
+
+@pytest.mark.require_symlinks
+def test_ssh_profile_host_media_cache_symlink_escape_is_not_host_owned(client, monkeypatch):
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    upload = client.post(
+        "/api/chat/image-upload",
+        json={"data_url": "data:image/png;base64,iVBORw0KGgo=", "filename": "paste.png"},
+    )
+    host_path = Path(upload.json()["path"])
+    elsewhere = host_path.parent.parent / "elsewhere.png"
+    elsewhere.write_bytes(b"secret")
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "link.bin").symlink_to(elsewhere)
+        assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
 
 
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):
@@ -860,7 +989,7 @@ def test_a_down_ssh_host_is_unavailable_on_workspace_file_routes(client, monkeyp
     image route and download already give, and the log names the refusal. Once the host answers,
     the next request dials again, and a folder that is not there or a file the SSH user cannot read
     keeps its own answer instead of that 503."""
-    from tools.environments.base import EnvironmentConnectionError
+    from terminal_backends.environment import EnvironmentConnectionError
 
     class SshHost:
         """The SSH machine: refuses the dial while ``down``; once up, it has no /srv/missing and
@@ -1138,7 +1267,7 @@ def test_fs_reads_translate_after_binding_profile_terminal_scope(client, tmp_pat
     target = tmp_path / "isolated report.txt"
     target.write_text("isolated output", encoding="utf-8")
 
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
 
     def translate(path, session_key="", workspace_key="", *, quiet=False, workspace_cwd=""):
         if path == Path("/workspace/isolated report.txt") and get_terminal_scope() is not None:
@@ -1148,7 +1277,7 @@ def test_fs_reads_translate_after_binding_profile_terminal_scope(client, tmp_pat
     monkeypatch.setattr(
         "gateway.platforms.base._translate_docker_container_media_path", translate,
     )
-    monkeypatch.setattr("tools.terminal_scope.build_profile_terminal_scope", _no_scope_builder)
+    monkeypatch.setattr("terminal_backends.terminal_scope.build_profile_terminal_scope", _no_scope_builder)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
 
     response = client.get("/api/fs/read-text", params={"path": "/workspace/isolated report.txt"})
@@ -1205,7 +1334,7 @@ def test_fs_download_maps_root_home_to_persistent_sandbox(client, monkeypatch, t
 
 
 def _workspace_sandbox(sandbox: Path, cwd: Path) -> Path:
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
     from tools.terminal_tool import workspace_key_for
 
     name = sanitize_task_id_for_path(f"default:ws:{workspace_key_for(str(cwd))}")
@@ -1439,7 +1568,7 @@ def test_fs_download_profile_uses_that_profiles_sandbox(client, monkeypatch, tmp
     monkeypatch.delenv("TERMINAL_SANDBOX_DIR", raising=False)
     monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
 
     (default_home / "sandboxes/docker/default/home").mkdir(parents=True)
     (default_home / "sandboxes/docker/default/home/f.txt").write_bytes(b"DEFAULT")

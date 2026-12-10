@@ -69,8 +69,8 @@ def test_real_builders_tag_env_type_and_record_host_cwd(tmp_path):
     ``DockerEnvironment._mount_args`` records the host dir bound at /workspace."""
     import os
 
-    from tools.environments.docker import DockerEnvironment
-    from tools.terminal_tool_backends import _create_environment
+    from terminal_backends.docker import DockerEnvironment
+    from terminal_backends.backends import _create_environment
 
     assert _create_environment("local", image="", cwd=str(tmp_path), timeout=5).env_type == "local"
     docker = object.__new__(DockerEnvironment)  # _mount_args needs no docker daemon

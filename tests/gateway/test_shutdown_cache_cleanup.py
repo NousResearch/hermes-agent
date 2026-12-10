@@ -51,7 +51,7 @@ class _FakeGateway:
     def _running_agent_count(self):
         return len(self._running_agents)
 
-    def _running_turn_reply_is_private(self, _session_key):
+    def _restart_resume_skipped(self, _session_key):
         return False
 
     def _active_cron_job_count(self):

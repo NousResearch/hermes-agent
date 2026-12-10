@@ -58,6 +58,18 @@ def _add_system_flag(parser: argparse.ArgumentParser) -> None:
     _flag(parser, "--system", help="Target the Linux system-level gateway service")
 
 
+def _add_defer_restart_parser(gateway_subparsers) -> None:
+    """``hermes gateway defer-restart``: supervised deferred restart acceptance."""
+    from hermes_cli.gateway_deferred_restart import cmd_gateway_defer_restart
+    deferred = gateway_subparsers.add_parser(
+        "defer-restart", help="Request supervised restart acceptance without waiting for completion",
+        description="Request restart on POSIX systemd, launchd, or an external supervisor. "
+                    "Affects all profiles served by the gateway. No delay or readiness wait.",
+        epilog="Exit 0 confirms new acceptance only; exit 1 means rejected or UNKNOWN. "
+               "For UNKNOWN, the gateway may already be processing the request: inspect status before retrying.")
+    deferred.set_defaults(func=cmd_gateway_defer_restart)
+
+
 def build_gateway_parser(
     subparsers, *, cmd_gateway: Callable, cmd_proxy: Callable, cmd_gateway_enroll: Callable
 ) -> None:
@@ -66,6 +78,8 @@ def build_gateway_parser(
         description="Manage the messaging gateway (Telegram, Discord, WhatsApp, Weixin, and more)")
     gateway_subparsers = gateway_parser.add_subparsers(
         dest="gateway_command", parser_class=_GatewayCommandParser)
+
+    _add_defer_restart_parser(gateway_subparsers)
 
     gateway_run = gateway_subparsers.add_parser(
         "run", help="Run gateway in foreground (recommended for WSL and Docker)"

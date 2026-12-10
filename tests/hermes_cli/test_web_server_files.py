@@ -1388,8 +1388,12 @@ def test_a_heic_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch)
     heic = BytesIO()
     Image.new("RGB", (64, 64)).save(heic, format="HEIF")
     monkeypatch.setattr(_rt_files, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
+    load_calls = []
+    monkeypatch.setattr(pillow_heif.HeifImageFile, "load", lambda self: load_calls.append(self.size))
+    monkeypatch.setattr(Image.Image, "load", lambda self: load_calls.append(self.size))
     data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
 
     with pytest.raises(HTTPException) as refused:
         _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
     assert refused.value.status_code == 400
+    assert load_calls == []

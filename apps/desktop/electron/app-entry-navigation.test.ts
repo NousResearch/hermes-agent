@@ -77,7 +77,11 @@ describe('installAppEntryNavigationGuard', () => {
       log: vi.fn()
     }
 
-    installAppEntryNavigationGuard(contents, () => entry, url => openExternalUrl(url, deps))
+    installAppEntryNavigationGuard(
+      contents,
+      () => entry,
+      url => openExternalUrl(url, deps)
+    )
 
     const fire = (name: string, url: string, isMainFrame?: boolean) => {
       const event = { preventDefault: vi.fn(), isMainFrame }

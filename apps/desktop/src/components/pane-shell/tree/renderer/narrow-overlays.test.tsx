@@ -75,7 +75,8 @@ const revealPane = (id: string) => {
   })
 }
 
-const overlayTab = (paneId: string) => globalThis.document.querySelector<HTMLElement>(`[data-narrow-overlay-tab="${paneId}"]`)
+const overlayTab = (paneId: string) =>
+  globalThis.document.querySelector<HTMLElement>(`[data-narrow-overlay-tab="${paneId}"]`)
 
 it('reveals a pane unhidden by the same user action before React rerenders', () => {
   $hiddenTreePanes.set(new Set(['sessions']))

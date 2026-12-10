@@ -22,10 +22,15 @@ describe('usePluginProbe', () => {
 
     const capabilities = {
       declared: ['conversation.cards'],
-      hash: 'b'.repeat(64), descriptions: { 'conversation.cards': 'Post cards' }
+      hash: 'b'.repeat(64),
+      descriptions: { 'conversation.cards': 'Post cards' }
     }
 
-    const probePluginRepo = vi.fn(async () => ({ ...found('native'), sha: pin, declaredCapabilities: capabilities.declared }))
+    const probePluginRepo = vi.fn(async () => ({
+      ...found('native'),
+      sha: pin,
+      declaredCapabilities: capabilities.declared
+    }))
     const gateway = vi.fn(async () => ({ ...found('host'), sha: pin, capabilities }))
     vi.stubGlobal('hermesDesktop', { probePluginRepo })
     const { result } = renderHook(() => usePluginProbe('unavailable', gateway))

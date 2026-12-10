@@ -407,10 +407,10 @@ interface MigrationRunContext {
 function hasActionableSourceFindings(report: SourceInspectionReport | null): report is SourceInspectionReport {
   return Boolean(
     report &&
-      (report.found ||
-        report.dangling_shims.length > 0 ||
-        report.services.length > 0 ||
-        report.running_gateway_pids.length > 0)
+    (report.found ||
+      report.dangling_shims.length > 0 ||
+      report.services.length > 0 ||
+      report.running_gateway_pids.length > 0)
   )
 }
 
@@ -508,7 +508,9 @@ async function finalizeMigrationOutcome(
   try {
     await deps.afterMigrate?.()
   } catch (error) {
-    deps.log(`[migration] post-migration CLI provisioning failed: ${error instanceof Error ? error.message : String(error)}`)
+    deps.log(
+      `[migration] post-migration CLI provisioning failed: ${error instanceof Error ? error.message : String(error)}`
+    )
   }
 
   const outcome =

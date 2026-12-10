@@ -1060,20 +1060,20 @@ class VoiceReceiver:
     # --- Silence detection ---
 
     def _infer_user_for_ssrc(self, ssrc: int) -> int:
-        """Infer user_id for an unmapped SSRC: after a bot rejoin Discord may not resend
-        SPEAKING, so if exactly one allowed user is in the channel, map the SSRC to them."""
+        """Infer user_id for an unmapped SSRC (SPEAKING may not be resent after a
+        rejoin): only when the channel holds exactly one human, who is allowed."""
         try:
             channel = self._vc.channel
             if not channel:
                 return 0
             bot_id = self._vc.user.id if self._vc.user else 0
             allowed = self._allowed_user_ids
-            candidates = [
+            humans = [
                 m.id for m in channel.members
-                if m.id != bot_id and (not allowed or str(m.id) in allowed)
+                if m.id != bot_id and not getattr(m, "bot", False)
             ]
-            if len(candidates) == 1:
-                uid = candidates[0]
+            if len(humans) == 1 and (not allowed or str(humans[0]) in allowed):
+                uid = humans[0]
                 self._ssrc_to_user[ssrc] = uid
                 logger.info("Auto-mapped ssrc=%d -> user=%d (sole allowed member)", ssrc, uid)
                 return uid

@@ -81,7 +81,11 @@ def profile_root_entry(parts: tuple[str, ...]) -> str | None:
     return parts[0] if parts else None
 
 
-def is_proxy_token_entry(name: str | None) -> bool:
-    """True for a home-root entry (see :func:`profile_root_entry`) that is the proxy token or its
-    staging file; other ``.tmp`` names are not matched."""
-    return name == PROXY_TOKEN_FILE or bool(name and name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))
+def is_proxy_token_path(parts: tuple[str, ...]) -> bool:
+    """True for a home-relative path inside the proxy token or its staging file, at the Hermes root
+    or a ``profiles/<name>/`` root; other ``.tmp`` names and same-named entries deeper in a tree are
+    not matched. Case-folded like the profile credential paths: on a case-insensitive filesystem
+    ``Profiles/work/PROXY_TOKEN`` IS the token."""
+    folded = tuple(part.casefold() for part in parts)
+    name = folded[2] if len(folded) >= 3 and folded[0] == "profiles" else (folded[0] if folded else "")
+    return name == PROXY_TOKEN_FILE or (name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))

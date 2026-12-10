@@ -14,10 +14,12 @@ import hermes_cli.gateway_setup_service as service_setup
 _TOKEN_PATHS = [
     "proxy_token", ".proxy_token.k2v9x1aq.tmp",
     "profiles/work/proxy_token", "profiles/work/.proxy_token.zz81mmqe.tmp",
+    # On a case-insensitive filesystem these spell the same entries.
+    "PROXY_TOKEN", ".PROXY_TOKEN.x.TMP", "Profiles/work/Proxy_Token", "profiles/Work/PROXY_TOKEN",
 ]
 # Same names below a root, and unrelated .tmp files, are user data.
-_KEPT = ["config.yaml", "notes.tmp", "profiles/work/notes.tmp", "skills/mine/proxy_token",
-         ".proxy_token.notes", "profiles/work/config.yaml"]
+_KEPT = ["config.yaml", "notes.tmp", "profiles/work/notes.tmp", "skills/mine/proxy_token", "skills/x/PROXY_TOKEN",
+         "Profiles/work/skills/x/proxy_token", ".proxy_token.notes", "profiles/work/config.yaml"]
 
 
 def _touch(root: Path, rel: str) -> None:

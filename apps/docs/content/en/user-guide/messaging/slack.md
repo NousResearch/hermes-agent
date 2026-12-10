@@ -339,11 +339,12 @@ truncation notice rather than silently dropped. If the primary ephemeral path
 fails, Hermes retries via a second ephemeral API path — a slash reply is never
 posted publicly to the channel as a fallback. In a channel, the live text
 replies the Slack adapter delivers for the running command stay ephemeral, such
-as `/plan`'s acknowledgement and its answer, also when the answer is slow or
-other commands overlap. Not covered, and they may post in the channel: a reply
-delivered after a gateway restart, text of a command that waits in the session
-queue behind other turns, and files, streamed replies and interactive prompts
-the command sends.
+as `/plan`'s acknowledgement and its answer, also when the answer is slow,
+other commands overlap, or the reply answers the command's own `/steer`
+follow-up. Not covered, and they may post in the channel: a command cut off by
+a gateway restart and resumed or replayed after it, text of a command that
+waits in the session queue behind other turns, and files, streamed replies and
+interactive prompts the command sends.
 In a DM, which is already private, only a first reply within two minutes
 replaces the placeholder. (Commands typed as regular
 messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible

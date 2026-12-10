@@ -179,6 +179,9 @@ class LaunchdServiceManager(_HostServiceManager):
     _backend = "gateway"
     _fn_prefix = "launchd_"
 
+    def stop(self, name: str) -> None:
+        self._backend_module()._service_call("launchd", "stop")
+
     def is_running(self, name: str) -> bool:
         return self._backend_module()._probe_launchd_service_running()
 

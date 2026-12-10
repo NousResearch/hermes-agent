@@ -5,7 +5,12 @@ import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
 
-const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
+// Only the interactive PTY instance: the read-only agent mirror and the bot
+// remote screen also carry the shared [data-terminal] keyboard-ownership
+// marker (type-to-focus stands down for them), but they are not this pane's
+// keyboard surface. Scoping to the PTY keeps the surface-click reach and the
+// drift guard from reclaiming the keyboard out from under those surfaces.
+const TERMINAL_FOCUS_SCOPE = '[data-interactive-terminal]'
 
 // Inactive tabs carry `invisible`. The on-screen instance does not, so this
 // never targets a keep-alive tab that is not the keyboard surface. xterm's
@@ -38,18 +43,89 @@ export function focusActiveTerminal(): void {
 // tap that leaves the pane hidden (middle-click close) focuses nothing.
 let stripFocusInstalled = false
 
+// Controls inside the terminal pane (its rail tabs, hide/new buttons, context
+// menus) own their click. Only a click on the pane's own surface — padding, the
+// scrollbar, the empty area under the last line — is a reach for the keyboard.
+const TERMINAL_CONTROL = 'a[href], button, input, select, [role="menu"], [role="menuitem"], [role="tab"]'
+
+// A click is the user choosing a surface. The body-focus guard below must never
+// argue with one: a click that lands outside the terminal parks the keyboard
+// wherever the user put it until the terminal is reached for again (a click in
+// the pane, or focus arriving inside it).
+let pointerClaimedOutside = false
+
 export function installTerminalStripFocus(): void {
   if (stripFocusInstalled || typeof document === 'undefined') {
     return
   }
 
   stripFocusInstalled = true
+
   document.addEventListener(
     'pointerdown',
     event => {
-      if (event.target instanceof Element && event.target.closest('[data-tree-tab="terminal"]')) {
-        focusActiveTerminal()
+      const target = event.target
+
+      if (!(target instanceof Element)) {
+        return
       }
+
+      const onTerminalTab = Boolean(target.closest('[data-tree-tab="terminal"]'))
+      const onTerminalSurface = Boolean(target.closest(TERMINAL_FOCUS_SCOPE)) && !target.closest(TERMINAL_CONTROL)
+
+      if (onTerminalTab || onTerminalSurface) {
+        pointerClaimedOutside = false
+        focusActiveTerminal()
+
+        return
+      }
+
+      pointerClaimedOutside = true
+    },
+    { capture: true }
+  )
+
+  // Focus arriving in the terminal is the user (or a reveal) reaching for it.
+  document.addEventListener(
+    'focusin',
+    event => {
+      const target = event.target
+
+      if (target instanceof Element && target.closest(TERMINAL_FOCUS_SCOPE)) {
+        pointerClaimedOutside = false
+      }
+    },
+    { capture: true }
+  )
+
+  // A terminal stays mounted while its pane moves, re-renders or swaps tabs, so
+  // the keyboard can fall to the document body with no click behind it. Nothing
+  // re-asserts it there — xterm's activation effect does not re-run for a kept
+  // terminal — and the next keystroke becomes a chat draft through
+  // type-to-focus. Claim it back, but only when focus is genuinely unowned: a
+  // click elsewhere, or focus landing on another control, is the user's choice.
+  document.addEventListener(
+    'focusout',
+    event => {
+      const from = event.target
+
+      if (!(from instanceof Element) || !from.closest(TERMINAL_FOCUS_SCOPE)) {
+        return
+      }
+
+      if (!isPaneVisible('terminal') || pointerClaimedOutside) {
+        return
+      }
+
+      window.setTimeout(() => {
+        const active = document.activeElement
+
+        if (active && active !== document.body && active !== document.documentElement) {
+          return
+        }
+
+        scheduleFocusAttempt(1)
+      }, 0)
     },
     { capture: true }
   )

@@ -2,13 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $workspaceIsPage } from '@/app/routes'
-import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { $switcherOpen, closeSwitcher } from '@/store/session-switcher'
 
 import {
   composerFocusBlockedBySurface,
   composerFocusKeysAllowed,
   isActivateOnEnterTarget,
+  terminalCoversChat,
   typeToFocusChar,
   visibleClarifyCard
 } from './composer-focus-keys'
@@ -266,5 +268,71 @@ describe('composerFocusKeysAllowed', () => {
     resetZones()
     expect(visibleClarifyCard()).toBe(cardA)
     expect(composerFocusKeysAllowed(keydown({ key: 'Enter', target: document.body }), 'enter')).toBe(false)
+  })
+})
+
+// A terminal tab can sit where the chat used to: the chat stays mounted behind it
+// (keep-alive tabs), so a keystroke routed to type-to-focus writes into a
+// conversation nobody can see. That path stands down instead.
+describe('terminal covers the chat', () => {
+  const treeWithTerminal = (active: string) =>
+    split('row', [
+      group(['sessions'], { id: 'grp-sessions' }),
+      group(['workspace', 'terminal'], { active, id: 'grp-main' }),
+      group(['files'], { id: 'grp-files' })
+    ])
+
+  beforeEach(() => {
+    $workspaceIsPage.set(false)
+    closeSwitcher()
+    document.body.replaceChildren()
+  })
+
+  afterEach(() => {
+    $layoutTree.set(null)
+    $workspaceIsPage.set(false)
+    closeSwitcher()
+    document.body.replaceChildren()
+  })
+
+  it('blocks type-to-focus when the terminal tab shows where the chat was', () => {
+    $layoutTree.set(treeWithTerminal('terminal'))
+
+    expect(terminalCoversChat()).toBe(true)
+    expect(composerFocusBlockedBySurface()).toBe(true)
+    expect(composerFocusKeysAllowed(keydown({ key: 'e', target: document.body }), 'type')).toBe(false)
+  })
+
+  it('stays out of the way while the chat tab is the one showing', () => {
+    $layoutTree.set(treeWithTerminal('workspace'))
+
+    expect(terminalCoversChat()).toBe(false)
+    expect(composerFocusBlockedBySurface()).toBe(false)
+    expect(composerFocusKeysAllowed(keydown({ key: 'e', target: document.body }), 'type')).toBe(true)
+  })
+
+  it('stays out of the way when the terminal has a zone of its own', () => {
+    // Terminal deck: the chat is on screen beside the terminal, so typing on
+    // empty chat chrome still belongs to the composer.
+    $layoutTree.set(
+      split('column', [
+        split('row', [
+          group(['sessions'], { id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+          group(['files'], { id: 'grp-files' })
+        ]),
+        group(['terminal'], { active: 'terminal', id: 'grp-terminal' })
+      ])
+    )
+
+    expect(terminalCoversChat()).toBe(false)
+    expect(composerFocusBlockedBySurface()).toBe(false)
+  })
+
+  it('stays out of the way once the chat takes its tab back', () => {
+    $layoutTree.set(treeWithTerminal('terminal'))
+    $layoutTree.set(treeWithTerminal('workspace'))
+
+    expect(terminalCoversChat()).toBe(false)
   })
 })

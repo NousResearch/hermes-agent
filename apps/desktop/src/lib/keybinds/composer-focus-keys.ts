@@ -8,7 +8,9 @@
 
 import { $workspaceIsPage } from '@/app/routes'
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
-import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $hoveredTreeGroup, $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { TILE_PANE_PREFIX } from '@/store/session-focus'
 import { switcherActive } from '@/store/session-switcher'
 
 import { isEditableTarget, isFocusWithin, OVERLAY_SURFACE } from './combo'
@@ -159,11 +161,35 @@ export function clarifyCardOwnsKey(event: KeyboardEvent): boolean {
  * mounted behind an overlay). A live clarify card is handled per-key by
  * `clarifyCardOwnsKey`, not here — it only owns its own shortcuts.
  */
+/**
+ * The terminal is showing in a chat's place: it is the active tab of a zone that
+ * also stacks a chat pane, so the chat it replaced stays MOUNTED and hidden
+ * behind it (keep-alive tabs). Type-to-focus and paste-to-focus have no visible
+ * composer to aim at there, and the draft they write lands in a conversation
+ * nobody can see — a typed shell command ends up as a chat message. They stand
+ * down instead.
+ */
+export function terminalCoversChat(): boolean {
+  if (!isPaneVisible('terminal')) {
+    return false
+  }
+
+  const tree = $layoutTree.get()
+  const group = tree ? findGroupOfPane(tree, 'terminal') : null
+
+  return Boolean(
+    group &&
+      group.active === 'terminal' &&
+      group.panes.some(id => id === 'workspace' || id.startsWith(TILE_PANE_PREFIX))
+  )
+}
+
 export function composerFocusBlockedBySurface(): boolean {
   return (
     switcherActive() ||
     $workspaceIsPage.get() ||
     isFocusWithin('[data-terminal]') ||
+    terminalCoversChat() ||
     Boolean(document.querySelector(OVERLAY_SURFACE))
   )
 }

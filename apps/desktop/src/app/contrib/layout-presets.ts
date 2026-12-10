@@ -79,6 +79,33 @@ export const TERMINAL_TREE = split(
 // does not leave ⌘G reading open while nothing shows.
 const TERMINAL_RESTING = ['files', 'review'] as const
 
+// Terminal center opens the terminal in the CENTER panel: a tab in the main zone
+// beside the chat, full height, instead of a rail under the right sidebars. Files
+// and review keep their own right column, so no zone is left empty, and the
+// terminal pane is not pinned to the center either: dragging its tab into the
+// right zone (or the zone menu's "open in this panel") keeps it there, the way
+// every other pane moves. One terminal pane exists, so it lives in one zone at a
+// time; the center is where it opens by default.
+export const TERMINAL_CENTER_TREE = split(
+  'row',
+  [
+    group(['sessions'], { id: 'grp-sessions' }),
+    group(['workspace', 'terminal'], { id: 'grp-main' }),
+    split(
+      'row',
+      [group(['review'], { id: 'grp-review' }), group(['files'], { id: 'grp-files' })],
+      [1, 1.2],
+      'spl-rail'
+    )
+  ],
+  [1, 3.4, 1.25],
+  'spl-root'
+)
+
+// Files and review rest closed; the terminal does not, so applying this preset
+// puts the terminal on screen in the center panel immediately.
+const TERMINAL_CENTER_RESTING = ['files', 'review'] as const
+
 // The first-run intro's borrowed layout: the chat alone, no tab strip. Unlisted,
 // and applied while layout persistence is held (onboarding/first-run/assembly.ts).
 export const DEMO_LAYOUT_ID = 'demo'
@@ -110,6 +137,14 @@ export function registerLayoutPresets() {
     { id: 'default', title: 'Default', order: 0, tree: DEFAULT_TREE, tier: 'advanced' },
     { id: 'basic', title: 'Basic', order: 5, tree: BASIC_TREE, resting: BASIC_RESTING, tier: 'advanced' },
     { id: 'focus', title: 'Focus', order: 10, tree: FOCUS_TREE, resting: ['terminal'], tier: 'advanced' },
+    {
+      id: 'terminal-center',
+      title: 'Terminal center',
+      order: 15,
+      tree: TERMINAL_CENTER_TREE,
+      resting: TERMINAL_CENTER_RESTING,
+      tier: 'advanced'
+    },
     {
       id: 'terminal-deck',
       title: 'Terminal deck',

@@ -329,27 +329,21 @@ export async function detectPluginComponents(pluginRoot: string): Promise<Plugin
   }
 }
 
-/** The agent manifest's `capabilities:` ids, read the way the gateway's `capability_disclosure` reads them
- *  (native YAML first, then the portable manifest; a non-list declares nothing). Undefined when no manifest
- *  can be read, which the install dialog treats as "unknown, ask the host". */
+/** The agent manifest's `capabilities:` ids, read the way the gateway's `capability_disclosure` reads them:
+ *  from native YAML only (a non-list declares nothing). A portable `plugin.json` declares none, since Agent
+ *  Plugins v1 drops unknown top-level fields before the installer, its consent or the runtime sees them.
+ *  Undefined when no manifest can be read, which the install dialog treats as "unknown, ask the host". */
 export async function declaredManifestCapabilities(pluginRoot: string): Promise<string[] | undefined> {
   const yamlPath = ['plugin.yaml', 'plugin.yml']
     .map(name => path.join(pluginRoot, name))
     .find(candidate => pathExistsSync(candidate))
 
-  const jsonPath = path.join(pluginRoot, 'plugin.json')
+  if (!yamlPath) {
+    return pathExistsSync(path.join(pluginRoot, 'plugin.json')) ? [] : undefined
+  }
 
   try {
-    const manifest: unknown = yamlPath
-      ? parseYaml(await fsp.readFile(yamlPath, 'utf8'))
-      : pathExistsSync(jsonPath)
-        ? JSON.parse(await fsp.readFile(jsonPath, 'utf8'))
-        : undefined
-
-    if (manifest === undefined) {
-      return undefined
-    }
-
+    const manifest: unknown = parseYaml(await fsp.readFile(yamlPath, 'utf8'))
     const raw = (manifest as { capabilities?: unknown } | null)?.capabilities
 
     const ids = Array.isArray(raw)

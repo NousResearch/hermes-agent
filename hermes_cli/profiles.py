@@ -29,7 +29,7 @@ from hermes_cli.profiles_export_scrub import (
 from hermes_cli.profiles_run_elsewhere import own_profile_dir_when_unlistable, without_profiles_run_elsewhere
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, clear_named_profile_deleted, mark_named_profile_deleted,
-    named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live,
+    named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live, profile_layout_root,
 )
 from hermes_cli.config_backend import (
     config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling)
@@ -2315,8 +2315,7 @@ def profile_root_for_env_home(env_home: str, default_root: Path) -> Path:
     env_home = env_home.strip()
     if not env_home:
         return default_root
-    env_path = Path(env_home)
-    return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+    return profile_layout_root(Path(env_home))
 
 
 def resolve_profile_env(profile_name: str) -> str:

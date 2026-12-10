@@ -132,11 +132,16 @@ def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
     try:
         env_path.resolve().relative_to(native_home.resolve())  # under ~/.hermes (normal or profile mode)
     except ValueError:  # Docker/custom root: <root>/profiles/<name> -> <root>, else HERMES_HOME itself
-        home = env_path  # a NUL in it failed resolve() above, so it stays its own root, as it always did
-        if os.pardir in env_path.parts and "\0" not in str(env_path):
-            home = Path(_apply_pardir(str(env_path)))
-        return home.parent.parent if home.parent.name == "profiles" else env_path
+        return profile_layout_root(env_path)
     return native_home
+
+
+def profile_layout_root(env_path: Path) -> Path:
+    """Strip a named-profile suffix without rewriting an unrelated home or a plain root alias."""
+    home = env_path
+    if os.pardir in env_path.parts and "\0" not in str(env_path):
+        home = Path(_apply_pardir(str(env_path)))
+    return home.parent.parent if home.parent.name == "profiles" else env_path
 
 
 _ENV_REFERENCE = re.compile(r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z0-9_-]+)")

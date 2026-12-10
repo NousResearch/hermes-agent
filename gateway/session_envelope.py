@@ -349,8 +349,13 @@ def restore_native(payload, runner=None):
     if 'webhook_delivery' in envelope:
         # Only the validated target names the committed destination carries, never its extras.
         event.set_webhook_delivery_platforms((envelope.get('webhook_delivery') or {}).get('deliver'))
+    if source.platform.value == 'webhook':
+        event.allow_gateway_control = False  # a row an earlier build committed stores the flag on
     if 'automation' in envelope:
         event.internal = True
+        # A producer's text is never a gateway command. The row keeps no flag; admission already
+        # refused command-shaped text from producers that left it on.
+        event.allow_gateway_control = False
         if envelope['automation'].get('heartbeat'):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
         event.metadata = {'gateway_session_key': envelope['route'],

@@ -342,3 +342,21 @@ class MessageEvent:
         args = parts[1] if len(parts) > 1 else ""
         # iOS auto-corrects -- to — (em dash) and - to – (en dash)
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+
+
+def shared_sender_suffix(event: MessageEvent) -> str:
+    """Batch-key suffix naming the sender: two members addressing the bot inside one batch window
+    of a shared session are two requests with two actors, never one merged turn under the first
+    sender. Observed-group events keep the sender on ``event.user_id`` while the shared source has
+    none, so the event's own user wins."""
+    actor = getattr(event, "user_id", None) or getattr(event.source, "user_id", None)
+    return f":from:{actor}" if actor else ""
+
+
+def text_batch_slot(pending: dict[str, MessageEvent], key: str, event: MessageEvent) -> str:
+    """The pending-batch key *event* joins: *key*, unless another sender's batch already holds it
+    (an adapter key without the sender), in which case *event* starts its own batch beside it."""
+    held = pending.get(key)
+    if held is None or shared_sender_suffix(held) == shared_sender_suffix(event):
+        return key
+    return key + (shared_sender_suffix(event) or ":from:")

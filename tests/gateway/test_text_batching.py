@@ -16,6 +16,7 @@ import pytest
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import SessionSource
 from gateway.platforms.event import MessageEvent, MessageType
+from tests.waiting import async_wait_until
 
 
 # =====================================================================
@@ -147,3 +148,70 @@ class TestMatrixTextBatching:
         text = adapter.handle_message.call_args[0][0].text
         assert "first part" in text
         assert "second part" in text
+
+    @pytest.mark.asyncio
+    async def test_two_senders_in_shared_thread_never_share_a_batch(self):
+        """A shared thread keys one session for every participant; a second sender's text inside
+        the batch window is its own turn under its own source, not part of the first sender's."""
+        adapter = _make_matrix_adapter()
+
+        adapter._enqueue_text_event(_thread_event("alice part one", "@alice:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("bob text", "@bob:matrix.org"))
+        assert len(adapter._pending_text_batches) == 2
+        adapter._enqueue_text_event(_thread_event("alice part two", "@alice:matrix.org"))
+
+        assert await _dispatched_after_flush(adapter) == [
+            ("@alice:matrix.org", "alice part one\nalice part two"), ("@bob:matrix.org", "bob text")]
+
+    @pytest.mark.asyncio
+    async def test_same_sender_in_shared_thread_still_batches(self):
+        adapter = _make_matrix_adapter()
+
+        adapter._enqueue_text_event(_thread_event("first part", "@alice:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("second part", "@alice:matrix.org"))
+
+        assert await _dispatched_after_flush(adapter) == [("@alice:matrix.org", "first part\nsecond part")]
+
+    @pytest.mark.asyncio
+    async def test_flushing_one_senders_batch_leaves_the_other_pending(self):
+        """A caller that takes a sender's batch by its key (``/mute`` flushes the sender's pending
+        text now) gets that sender's text only; the other participant's batch keeps waiting."""
+        adapter = _make_matrix_adapter()
+        alice, bob = _thread_event("alice text", "@alice:matrix.org"), _thread_event("bob text", "@bob:matrix.org")
+        adapter._enqueue_text_event(alice)
+        adapter._enqueue_text_event(bob)
+
+        await adapter._flush_text_batch_now(adapter._text_batch_key(bob))
+
+        dispatched = [(call.args[0].source.user_id, call.args[0].text) for call in adapter.handle_message.call_args_list]
+        assert dispatched == [("@bob:matrix.org", "bob text")]
+        assert [event.text for event in adapter._pending_text_batches.values()] == ["alice text"]
+        for task in adapter._pending_text_batch_tasks.values():
+            task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_key_override_without_sender_still_keeps_senders_apart(self):
+        """An adapter whose own batch key omits the sender still never merges two senders."""
+        adapter = _make_matrix_adapter()
+        adapter._text_batch_key = lambda event: "matrix:!room:matrix.org"
+
+        adapter._enqueue_text_event(_thread_event("alice part one", "@alice:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("bob text", "@bob:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("alice part two", "@alice:matrix.org"))
+
+        assert await _dispatched_after_flush(adapter) == [
+            ("@alice:matrix.org", "alice part one\nalice part two"), ("@bob:matrix.org", "bob text")]
+
+
+async def _dispatched_after_flush(adapter) -> list:
+    """Wait until every pending batch flushed; return the dispatched (sender, text) pairs, sorted."""
+    await async_wait_until(lambda: not adapter._pending_text_batches and not adapter._pending_text_batch_tasks,
+                           what="text batches flushed")
+    return sorted((call.args[0].source.user_id, call.args[0].text) for call in adapter.handle_message.call_args_list)
+
+
+def _thread_event(text: str, user_id: str) -> MessageEvent:
+    """A text event in one shared Matrix thread (``thread_sessions_per_user`` off, the default)."""
+    return MessageEvent(text=text, message_type=MessageType.TEXT, source=SessionSource(
+        platform=Platform.MATRIX, chat_id="!room:matrix.org", chat_type="group",
+        thread_id="$thread:matrix.org", user_id=user_id))

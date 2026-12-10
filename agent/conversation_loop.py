@@ -61,6 +61,7 @@ from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
+from agent.turn_usage import confirms_completed_compaction, reset_turn_compaction_record
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
@@ -230,9 +231,8 @@ def _should_rearm_compression_budget(
     """True once a provider proves a completed compaction worked: rough estimates cannot
     rearm the anti-thrash budget, only the completed-compaction latch plus a positive
     normalized prompt count below the threshold."""
-    return bool(
-        compression_attempts and completed_compaction_pending and 0 < prompt_tokens < threshold_tokens
-    )
+    return bool(compression_attempts) and confirms_completed_compaction(
+        completed_compaction_pending, prompt_tokens, threshold_tokens)
 
 
 # Modules whose presence in a traceback (without any API-call module) marks a
@@ -1689,10 +1689,10 @@ def _run_conversation_turn(
             user_message, persist_user_message
         )
 
-    # The gateway caches agents across turns; compression state is per-turn, or a stale
-    # in-place boundary would make a later uncompressed result look compacted.
+    # Cached gateway agents: compression state is per-turn (reset before prologue compaction can re-arm it).
     agent._last_compaction_in_place = agent._last_compression_attempt_recorded = False
     agent._last_compression_attempt_in_place = None
+    reset_turn_compaction_record(agent.context_compressor)
     begin_fast_mode_turn(agent, conversation_history)
 
     # Adopt ~/.hermes/.env credential/base-url edits made since the last turn — a

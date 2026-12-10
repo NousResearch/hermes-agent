@@ -60,6 +60,12 @@ def writable_copy(name: str, *, realize: bool = True, explicit: bool = False,
     if location[1].root == writable:
         return location
     copied = _installed_location(package, lockfile, target, verify=explicit, roots=(writable,))
+    # A prior source/CLI install can leave an unsigned tree for the exact same pin in the
+    # shared writable store; compare against the sealed payload's post-signing digest so a
+    # bundled Windows build replaces it with its signed copy instead of reusing it.
+    source_digest = (location[0].get(name) or {}).get("digest")
+    if copied is not None and source_digest and (copied[0].get(name) or {}).get("digest") != source_digest:
+        copied = None
     if copied is not None and realize:
         # Another install's copy of this pin: running on it makes this checkout an owner (#149497).
         _refresh_found_env(package, copied, target, None)

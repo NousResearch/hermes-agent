@@ -850,6 +850,24 @@ class TestNamedProfileHomeThroughDotdot:
             hermes_constants.mkdir_under_hermes_home(profiles / "x" / ".." / "w")
         assert not (profiles / "w").exists()
 
+    @pytest.mark.parametrize("spelled", ["w", "x/../w"])
+    def test_home_however_spelled_is_repaired_never_made(self, profiles, monkeypatch, spelled):
+        """An elevated run's leftover home is repaired by either spelling, never created by one."""
+        import hermes_dir_acl
+        calls = []
+        monkeypatch.setattr(hermes_dir_acl, "repair_user_dir", lambda path: calls.append(("repair", Path(path))))
+        monkeypatch.setattr(hermes_dir_acl, "make_user_dir", lambda path, *a, **k: calls.append(("make", Path(path))))
+        target = profiles / spelled
+        assert hermes_constants.mkdir_under_hermes_home(target) == target
+        assert calls == [("repair", target)]
+
+    @pytest.mark.parametrize("spelled", ["w", "x/../w"])
+    def test_home_that_is_a_file_is_an_existing_file_however_spelled(self, profiles, spelled):
+        shutil.rmtree(profiles / "w")
+        (profiles / "w").write_text("", encoding="utf-8")
+        with pytest.raises(FileExistsError):
+            hermes_constants.mkdir_under_hermes_home(profiles / spelled)
+
     def test_walk_stops_at_a_missing_filesystem_root(self, tmp_path, monkeypatch):
         """A root whose mkdir finds nothing (an unmounted drive) ends the climb: no parent to retry."""
         import hermes_dir_acl

@@ -1,15 +1,24 @@
-"""Primary rate-limit cooldown arming and per-session model rejection markers, shared by the
-fallback walk (chat_completion_helpers) and restore_primary_runtime (agent_runtime_helpers)."""
+"""Fallback timing and eager routing decisions, plus per-session model rejection markers."""
 import logging
 import math
 import time
+from typing import NamedTuple
+
 import hermes_time
 
-from agent.error_classifier import FailoverReason
+from agent.error_classifier import ClassifiedError, FailoverReason, names_quota_exhaustion
+from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
 logger = logging.getLogger(__name__)
 
 _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverReason.billing, FailoverReason.upstream_rate_limit})
+_TRANSPORT_FAILURE_REASONS = frozenset({FailoverReason.timeout, FailoverReason.overloaded})
+
+
+class PrimaryRateLimitWait(NamedTuple):
+    delay: float
+    charge_retry: bool
+
 
 # Fallback chain exhausted on a non-rate-limit failure (#24996): arm a short
 # cooldown so the NEXT turn's restore_primary_runtime stays gated instead of
@@ -74,6 +83,129 @@ def _on_primary_route(agent) -> bool:
 
     live = ident(getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", ""))
     return live == ident(rt.get("provider"), rt.get("model"), rt.get("base_url"))
+
+
+def _primary_rate_limit_retry_delay(
+    agent, api_error, classified: ClassifiedError, error_context, live_reset_at: float | None, *,
+    retry_count: int, max_retries: int,
+) -> float | None:
+    """A short provider wait that may displace an eager switch, without extending the retry loop."""
+    budget = getattr(agent, "_rate_limit_retry_before_fallback", 0)
+    if not budget or classified.reason != FailoverReason.rate_limit or not classified.retryable:
+        return None
+    ceiling = min(max_retries, agent._api_max_retries)
+    if retry_count >= ceiling:
+        return None
+    context = classified.error_context or {}
+    if classified.status_code != 429 or context.get("statusless_structured") or context.get("quota_exhausted"):
+        return None
+    if getattr(agent, "_fallback_activated", False) or not _on_primary_route(agent):
+        return None
+
+    from agent.credential_pool_model_cooldowns import usage_allowance_spent
+
+    delay = _provider_reset_delay(live_reset_at)
+    if delay is None or delay > LIVE_RETRY_WAIT_CAP_S:
+        return None
+
+    if usage_allowance_spent(error_context) or names_quota_exhaustion(classified.message):
+        return None
+    headers = getattr(getattr(api_error, "response", None), "headers", None)
+    if agent.provider == "nous":
+        from agent.nous_rate_guard import is_genuine_nous_rate_limit, is_long_welcome_rate_limit
+        from hermes_cli.anon_auth import is_anonymous_agent
+
+        if is_genuine_nous_rate_limit(headers=headers, last_known_state=agent._rate_limit_state) or (
+            is_long_welcome_rate_limit(context) and is_anonymous_agent(agent)
+        ):
+            return None
+    return delay
+
+
+def _has_locally_eligible_fallback(agent) -> bool:
+    """Find an untried candidate not ruled out locally, without advancing the chain."""
+    from agent.chat_completion_helpers import _fallback_entry_key, _should_skip_fallback_candidate
+
+    unavailable = getattr(agent, "_unavailable_fallback_keys", None)
+    for index in range(agent._fallback_index, len(agent._fallback_chain)):
+        entry = agent._fallback_chain[index]
+        key = _fallback_entry_key(entry)
+        if not _should_skip_fallback_candidate(agent, entry, key, key[0], key[1], unavailable, preview=True):
+            return True
+    return False
+
+
+def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
+    """True when all candidate credentials are benched past the retry loop's longest wait."""
+    pool = getattr(agent, "_credential_pool", None)
+    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
+        try:
+            from agent.credential_pool import load_pool
+            pool = load_pool(fb_provider)
+        except Exception:
+            return False
+    if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
+        return False
+    until = pool.next_available_at(model=fb_model)
+    return until is None or until - time.time() > 600
+
+
+def _eager_fallback_status(
+    classified: ClassifiedError, is_upstream: bool, is_transport_failure: bool,
+) -> str:
+    """Status line announcing an eager fallback switch."""
+    if is_upstream:
+        upstream_name = (classified.error_context or {}).get("upstream_provider", "aggregator")
+        return f"⚠️ Upstream {upstream_name} rate-limited — switching to fallback model..."
+    if classified.reason == FailoverReason.billing:
+        if classified.billing_unverified:
+            return (
+                "⚠️ Provider reported usage/credit exhaustion "
+                "(unverified — may be a content-filter rejection) "
+                "— switching to fallback provider..."
+            )
+        return "⚠️ Billing or credits exhausted — switching to fallback provider..."
+    if is_transport_failure:
+        return "⚠️ Provider unreachable — switching to fallback provider..."
+    return "⚠️ Rate limited — switching to fallback provider..."
+
+
+def try_eager_fallback(
+    agent, api_error, classified: ClassifiedError, error_context, *,
+    wrapped_output_cap_budget: int | None, retry_count: int, max_retries: int,
+    rate_limit_retries_used: int, live_reset_at: float | None,
+) -> tuple[bool, PrimaryRateLimitWait | None]:
+    """Return an activated fallback or the provider wait before a primary retry."""
+    is_rate_limited = classified.reason in _RATE_LIMIT_FAILOVER_REASONS
+    is_transport_failure = classified.reason in _TRANSPORT_FAILURE_REASONS
+    if not ((is_rate_limited and wrapped_output_cap_budget is None) or
+            (is_transport_failure and retry_count >= 2)):
+        return False, None
+    context = classified.error_context or {}
+    if context.get("usage_window") or context.get("hook_declines_fallback"):
+        return False, None
+    if agent._fallback_index >= len(agent._fallback_chain):
+        return False, None
+
+    from agent.conversation_loop import _ra
+    is_upstream = classified.reason == FailoverReason.upstream_rate_limit
+    # An upstream-aggregator throttle can't be healed by rotating the aggregator's key.
+    if not is_upstream and _ra()._pool_may_recover_from_rate_limit(agent._credential_pool):
+        return False, None
+    reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+    delay = _primary_rate_limit_retry_delay(
+        agent, api_error, classified, error_context, live_reset_at,
+        retry_count=retry_count, max_retries=max_retries,
+    )
+    if delay is not None:
+        # The time-only veto still wins when the counted budget is spent.
+        if switch_deferred_by_reset(agent, classified.reason, reset_at):
+            return False, PrimaryRateLimitWait(delay, charge_retry=False)
+        budget = min(agent._rate_limit_retry_before_fallback, agent._api_max_retries - 1, max_retries - 1)
+        if rate_limit_retries_used < budget and _has_locally_eligible_fallback(agent):
+            return False, PrimaryRateLimitWait(delay, charge_retry=True)
+    agent._buffer_diagnostic_status(_eager_fallback_status(classified, is_upstream, is_transport_failure))
+    return agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at), None
 
 
 def _arm_rate_limit_cooldown(

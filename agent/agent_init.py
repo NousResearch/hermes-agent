@@ -1190,7 +1190,6 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
 
 
 def _apply_agent_section(agent, _agent_cfg):
-    # Skills config: nudge interval for skill creation reminders
     agent._skill_nudge_interval = 10
     with suppress(Exception):
         agent._skill_nudge_interval = int(_agent_cfg.get("skills", {}).get("creation_nudge_interval", 10))
@@ -1199,18 +1198,15 @@ def _apply_agent_section(agent, _agent_cfg):
     agent.budget_warning_ratio = normalize_budget_warning_ratio(
         _agent_section.get("budget_warning_ratio")
     )
-    # Both: "auto" (model-list match), true, false, or list of model substrings; independent
-    # of each other (gates in agent/system_prompt.py).
+    # Independent gates; "auto" matches each gate's model list.
     agent._tool_use_enforcement = _agent_section.get("tool_use_enforcement", "auto")
     agent._execution_guidance = _agent_section.get("execution_guidance", "auto")
 
-    # Wall-clock run budget from config — only when the constructor arg was not given.
     if agent.run_budget_seconds is None:
         agent.run_budget_seconds = _normalize_run_budget_seconds(
             _agent_section.get("run_budget_seconds")
         )
 
-    # Empty-response guard: a malformed section falls back to schema defaults (on, $0.25).
     from agent.empty_response_guard import resolve_guard_settings
     (
         agent._empty_guard_enabled, agent._empty_guard_cost_threshold_usd
@@ -1245,18 +1241,22 @@ def _apply_agent_section(agent, _agent_cfg):
     # platform_hints: <platform>: {append|replace}, stored verbatim (agent/system_prompt.py).
     agent._platform_hint_overrides = _cfg_dict(_agent_cfg, "platform_hints")
 
-    # App-level API retry count (wraps each model API call). Default 3; 1 = single attempt.
+    # Total API attempts, including the initial call.
     try:
-        _api_retries = max(int(_agent_section.get("api_max_retries", 3)), 1)
+        agent._api_max_retries = max(int(_agent_section.get("api_max_retries", 3)), 1)
     except (TypeError, ValueError):
-        _api_retries = 3
-    agent._api_max_retries = _api_retries
-    # Bounded post-exhaustion auto-recovery cycles once retries AND the fallback chain are spent
-    # on a transient outage (agent/turn_recovery_autorecover.py). 0 disables the ladder.
+        agent._api_max_retries = 3
+    # Post-exhaustion recovery only starts after the fallback chain is spent.
     try:
         agent._auto_recovery_cycles = max(int(_agent_section.get("auto_recovery_cycles", 5)), 0)
     except (TypeError, ValueError):
         agent._auto_recovery_cycles = 5
+    _raw_retries = _agent_section.get("rate_limit_retry_before_fallback", 0)
+    _retry_count = _parse_config_int(_raw_retries, -1)
+    if _retry_count < 0:
+        _warn_invalid_config_int("agent.rate_limit_retry_before_fallback", _raw_retries,
+                                 "must be a non-negative integer", "0", agent=agent)
+    agent._rate_limit_retry_before_fallback = max(_retry_count, 0)
 
 
 def _positive_int(raw: Any, *, reject: tuple = ()) -> Optional[int]:

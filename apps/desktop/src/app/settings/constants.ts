@@ -862,6 +862,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'checkpoints.max_snapshots',
       'agent.max_turns',
       'agent.api_max_retries',
+      'agent.rate_limit_retry_before_fallback',
       'agent.service_tier',
       'agent.tool_use_enforcement',
       'updates.non_interactive_local_changes'

@@ -370,10 +370,14 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     if store.sessions.get(sid) is not None:
         saved = store.bindings.receipt(sid)
         original = restore_policy(saved.policy)
-        from session_rules.local_create import same_create_retry
+        from session_rules.local_create import create_divergence, same_create_retry
         if not same_create_retry(saved.policy, policy.request_json, params):
-            raise AuthorityRefusal('invalid_params', field='request_id',
-                                   detail='a resumed request_id must carry the same frozen request')
+            detail = 'a resumed request_id must carry the same frozen request'
+            if changed := create_divergence(saved.policy, policy.request_json, params):
+                # The client's only clue, and what the gateway's refusal log carries: a support
+                # ticket that names the field is debuggable, a bare refusal is not (#167404).
+                detail += f"; changed: {', '.join(changed)}"
+            raise AuthorityRefusal('invalid_params', field='request_id', detail=detail)
         import hmac
         import json
         if 'model_requested' in json.loads(original.request_json):

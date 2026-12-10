@@ -328,6 +328,175 @@ class TestSkillsList:
 
 
 class TestSkillView:
+    def test_long_skill_returns_bounded_table_of_contents_with_section_hints(self, tmp_path):
+        body = """\
+## Overview
+
+Explains the skill at a glance.
+
+### Details
+
+Detailed instructions that should not appear in the table of contents.
+
+## Workflow
+
+Describes the workflow.
+
+""" + ("Long implementation guidance.\n" * 120)
+
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            skill_dir = _make_skill(tmp_path, "long-skill", body=body)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir()
+            (refs_dir / "api.md").write_text("# API\n")
+            result = json.loads(skill_view("long-skill"))
+
+        assert result["success"] is True
+        assert len(result["content"]) <= 2400
+        assert "Overview" in result["content"]
+        assert "Explains the skill at a glance." in result["content"]
+        assert "Workflow" in result["content"]
+        assert "references/api.md" in result["content"]
+        assert 'skill_view(name, section="<id>")' in result["content"]
+        assert "Long implementation guidance." not in result["content"]
+
+    def test_section_returns_only_requested_section(self, tmp_path):
+        body = """\
+## Overview
+
+Overview text.
+
+### Details
+
+Details text.
+
+## Workflow
+
+Workflow text.
+""" + ("Padding.\n" * 300)
+
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            _make_skill(tmp_path, "sectioned-skill", body=body)
+            result = json.loads(skill_view("sectioned-skill", section="overview"))
+
+        assert result["success"] is True
+        assert result["section"] == "overview"
+        assert result["content"].startswith("## Overview")
+        assert "Overview text." in result["content"]
+        assert "### Details" in result["content"]
+        assert "Workflow text." not in result["content"]
+
+    def test_short_skill_still_returns_full_content(self, tmp_path):
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            skill_dir = _make_skill(tmp_path, "short-skill", body="## Only\n\nShort body.\n")
+            expected = (skill_dir / "SKILL.md").read_text()
+            result = json.loads(skill_view("short-skill"))
+
+        assert result["success"] is True
+        assert result["content"] == expected
+
+    def test_missing_section_returns_clear_error(self, tmp_path):
+        body = "## Existing\n\nExisting text.\n" + ("Padding.\n" * 300)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            _make_skill(tmp_path, "sectioned-skill", body=body)
+            result = json.loads(skill_view("sectioned-skill", section="missing"))
+
+        assert result["success"] is False
+        assert "Section 'missing' not found" in result["error"]
+        assert "existing" in result["available_sections"]
+
+    def test_long_skill_without_sections_returns_full_content(self, tmp_path):
+        # A document longer than the TOC bound but without any ##/### headings
+        # has nothing to index: returning only a TOC would hide the whole body
+        # with no section IDs to retrieve it.
+        body = "Flat guidance paragraph without any headings.\n" * 150
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            _make_skill(tmp_path, "headingless-skill", body=body)
+            result = json.loads(skill_view("headingless-skill"))
+
+        assert result["success"] is True
+        assert "table of contents" not in result["content"]
+        assert result["content"].count("Flat guidance paragraph") == 150
+
+    def test_toc_cache_invalidates_when_references_change(self, tmp_path):
+        # The cached TOC embeds the reference list, so the cache key must cover
+        # it: adding a reference file with SKILL.md untouched must not serve a
+        # stale TOC.
+        body = "## Overview\n\nOverview text.\n" + ("Padding.\n" * 300)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            skill_dir = _make_skill(tmp_path, "ref-skill", body=body)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir()
+            (refs_dir / "api.md").write_text("# API\n")
+            first = json.loads(skill_view("ref-skill"))
+            assert "references/api.md" in first["content"]
+            assert "references/second.md" not in first["content"]
+
+            (refs_dir / "second.md").write_text("# Second\n")
+            second = json.loads(skill_view("ref-skill"))
+
+        assert "references/second.md" in second["content"]
+        assert "references/api.md" in second["content"]
+
+    def test_fenced_code_headings_are_not_sections(self):
+        # ##/### inside a fenced block are examples, not structure: they must
+        # not pollute the TOC, and a requested section must not be truncated
+        # at an example heading.
+        content = (
+            "## Real Section\n\nReal text.\n\n"
+            "```markdown\n## Fake code heading\nfake example\n```\n\n"
+            "## Next Real Section\n\nNext text.\n"
+        )
+        sections = skills_tool_module._parse_skill_sections(content)
+        assert [item["title"] for item in sections] == ["Real Section", "Next Real Section"]
+
+        document = {
+            "content": content,
+            "sections": sections,
+            "toc": skills_tool_module._build_skill_toc(sections, []),
+        }
+        selected, error = skills_tool_module._select_skill_content(document, "real-section")
+        assert error is None
+        assert selected is not None
+        assert "## Fake code heading" in selected  # the fence stays inside the section
+        assert "Next text." not in selected
+
+        # Tilde fences behave the same.
+        tilde_content = content.replace("```markdown", "~~~markdown").replace("```", "~~~")
+        tilde_sections = skills_tool_module._parse_skill_sections(tilde_content)
+        assert [item["title"] for item in tilde_sections] == ["Real Section", "Next Real Section"]
+
+    def test_table_of_contents_cache_reuses_read_and_invalidates_on_file_change(self, tmp_path):
+        body = "## Overview\n\nOverview text.\n" + ("Padding.\n" * 300)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            skill_dir = _make_skill(tmp_path, "cached-skill", body=body)
+            skill_md = skill_dir / "SKILL.md"
+            original_read = skills_tool_module._read_skill_text
+            read_count = 0
+
+            def counting_read(path):
+                nonlocal read_count
+                read_count += 1
+                return original_read(path)
+
+            with patch("tools.skills_tool._read_skill_text", side_effect=counting_read):
+                first = json.loads(skill_view("cached-skill"))
+                reads_after_first = read_count
+                second = json.loads(skill_view("cached-skill"))
+                assert read_count == reads_after_first
+
+                before = skill_md.stat()
+                changed = skill_md.read_text().replace("Overview text.", "Changed! text.")
+                assert len(changed) == before.st_size
+                skill_md.write_text(changed)
+                os.utime(skill_md, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
+                third = json.loads(skill_view("cached-skill"))
+
+        assert first["content"] == second["content"]
+        assert third["success"] is True
+        assert "Changed! text." in third["content"]
+        assert read_count > reads_after_first
+
     def test_view_resolves_by_dir_name_and_frontmatter_name(self, tmp_path):
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
             _make_skill(

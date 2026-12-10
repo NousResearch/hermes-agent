@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Skills Tool — list and view skill documents (progressive disclosure). A skill is a directory
 holding SKILL.md (YAML frontmatter + instructions) plus optional references/, templates/, assets/,
-scripts/. `skills_list` returns name/description only; `skill_view` returns full content and
-linked files. Sibling modules (skills_tool_setup / _plugin / _dedup) re-export here."""
+scripts/. `skills_list` returns name/description only; `skill_view` returns a compact table of
+contents (or a full short skill), individual sections, and linked files. Sibling modules
+(skills_tool_setup / _plugin / _dedup) re-export here."""
 
 import contextvars
 import json
 import logging
 import os
+import re
+import threading
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -41,6 +44,18 @@ logger = logging.getLogger(__name__)
 # edits, which no directory signature can see.
 _SKILLS_CACHE: dict = {}
 _SKILLS_CACHE_TTL_SECONDS = 30.0
+
+# Progressive skill disclosure: short skills keep the legacy full-content response, while longer
+# skills return a compact heading index. Cached documents are keyed by the exact file signature so
+# repeated views need only stat(2), not another read/parse. Keeping the source in the entry also lets
+# section requests reuse the same read.
+_SKILL_TOC_MAX_CHARS = 2400
+_SKILL_VIEW_CACHE: dict[tuple[str, int, int, tuple[str, ...]], dict[str, Any]] = {}
+_SKILL_VIEW_CACHE_LOCK = threading.Lock()
+_SKILL_HEADING_RE = re.compile(r"^(#{2,3})[ \t]+(.+?)\s*$", re.MULTILINE)
+# Fence delimiters (``` / ~~~, up to 3 leading spaces) — headings inside a fenced
+# block are examples, not document structure.
+_FENCE_RE = re.compile(r"^(?P<indent> {0,3})(?P<fence>`{3,}|~{3,})")
 # Deepest directory the signature descends to below a root (a skill sits at <cat>/<sub>/<skill>/).
 _SIGNATURE_MAX_DEPTH = 6
 
@@ -451,7 +466,7 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
         return _json({
             "success": True, "skills": all_skills, "categories": categories,
             "count": len(all_skills),
-            "hint": "Use skill_view(name) to see full content, tags, and linked files"})
+            "hint": "Use skill_view(name) for the table of contents, tags, and linked files"})
     except Exception as e:
         return tool_error(str(e), success=False)
 
@@ -468,7 +483,7 @@ def _legacy_portable_skill_name(pm, namespace, bare):
                  if entry.get("plugin_key") in keys and entry.get("bare_name") == bare), None)
 
 
-def _resolve_plugin_skill(name, file_path, task_id, preprocess):
+def _resolve_plugin_skill(name, file_path, section, task_id, preprocess):
     """``plugin:skill`` dispatch: ``(result_json, None)`` when answered, else ``(None,
     local_category_name)`` to fall through to the flat-tree scan — categorized local skills also use
     ``category:skill`` in config/gateway prompts, so the on-disk ``category/skill`` form returns."""
@@ -512,7 +527,8 @@ def _resolve_plugin_skill(name, file_path, task_id, preprocess):
             f"has been cleaned up — try again after the plugin is reloaded."), None
     if plugin_skill_md is not None:
         return _serve_plugin_skill(
-            plugin_skill_md, namespace, bare, file_path=file_path, preprocess=preprocess, session_id=task_id), None
+            plugin_skill_md, namespace, bare, file_path=file_path, section=section,
+            preprocess=preprocess, session_id=task_id), None
     if available := pm.list_plugin_skills(namespace):  # plugin exists but this specific skill is missing
         return _fail(
             f"Skill '{bare}' not found in plugin '{namespace}'.",
@@ -606,6 +622,180 @@ def _skill_linked_files(skill_dir: Optional[Path]) -> dict:
         if found:
             files[sub] = found
     return files
+
+
+def _section_id(title: str) -> str:
+    """Stable, human-readable ID used by ``skill_view(section=...)``."""
+    normalized = re.sub(r"[^\w]+", "-", title.casefold(), flags=re.UNICODE).strip("-_")
+    return normalized or "section"
+
+
+def _section_description(content: str, start: int, end: int) -> str:
+    """First prose line after a heading, collapsed to one compact TOC line."""
+    for raw_line in content[start:end].splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "```", "---")):
+            continue
+        line = re.sub(r"\s+", " ", line)
+        return line if len(line) <= 140 else line[:137].rstrip() + "..."
+    return "No description."
+
+
+def _fenced_ranges(content: str) -> list[tuple[int, int]]:
+    """Character ranges of ``` / ~~~ fenced blocks, delimiters included.
+
+    A closing fence must use the same delimiter character, be at least as long
+    as the opening run, and carry no info string; an unterminated block runs to
+    the end of the document (CommonMark).
+    """
+    ranges: list[tuple[int, int]] = []
+    open_char = ""
+    open_len = 0
+    open_start = 0
+    pos = 0
+    for line in content.splitlines(keepends=True):
+        match = _FENCE_RE.match(line)
+        if match:
+            fence = match.group("fence")
+            if not open_char:
+                open_char, open_len, open_start = fence[0], len(fence), pos
+            elif (fence[0] == open_char and len(fence) >= open_len
+                    and not line[match.end():].strip()):
+                ranges.append((open_start, pos + len(line)))
+                open_char = ""
+        pos += len(line)
+    if open_char:
+        ranges.append((open_start, len(content)))
+    return ranges
+
+
+def _parse_skill_sections(content: str) -> list[dict[str, Any]]:
+    """Index level-2/3 Markdown sections and their exact source spans.
+
+    Headings inside fenced code blocks are examples, not document structure:
+    they are excluded so the TOC stays clean and a requested section is never
+    truncated at an example heading.
+    """
+    fenced = _fenced_ranges(content)
+    matches = [
+        match for match in _SKILL_HEADING_RE.finditer(content)
+        if not any(start <= match.start() < end for start, end in fenced)
+    ]
+    counts: dict[str, int] = {}
+    sections: list[dict[str, Any]] = []
+    for index, match in enumerate(matches):
+        level = len(match.group(1))
+        title = match.group(2).strip().rstrip("#").strip()
+        base_id = _section_id(title)
+        counts[base_id] = counts.get(base_id, 0) + 1
+        section_id = base_id if counts[base_id] == 1 else f"{base_id}-{counts[base_id]}"
+        end = len(content)
+        for following in matches[index + 1:]:
+            if len(following.group(1)) <= level:
+                end = following.start()
+                break
+        next_heading = matches[index + 1].start() if index + 1 < len(matches) else end
+        sections.append({
+            "id": section_id,
+            "title": title,
+            "level": level,
+            "start": match.start(),
+            "end": end,
+            "description": _section_description(content, match.end(), next_heading),
+        })
+    return sections
+
+
+def _bounded_reference_block(references: list[str], budget: int = 600) -> str:
+    if not references:
+        return ""
+    header = "\n## References\n"
+    lines: list[str] = []
+    used = len(header)
+    for index, path in enumerate(references):
+        line = f"- {path}\n"
+        remaining = len(references) - index
+        omitted = f"- ... {remaining} more reference file(s)\n"
+        if used + len(line) + (len(omitted) if remaining > 1 else 0) > budget:
+            if used + len(omitted) <= budget:
+                lines.append(omitted)
+            break
+        lines.append(line)
+        used += len(line)
+    return header + "".join(lines)
+
+
+def _build_skill_toc(sections: list[dict[str, Any]], references: list[str]) -> str:
+    """Compact Markdown TOC, hard-bounded to the ~600-token contract."""
+    header = "# Skill table of contents\n\n"
+    hint = '\nFull section: skill_view(name, section="<id>")\n'
+    reference_block = _bounded_reference_block(references)
+    available = _SKILL_TOC_MAX_CHARS - len(header) - len(reference_block) - len(hint)
+    lines: list[str] = []
+    for index, section in enumerate(sections):
+        indent = "  " if section["level"] == 3 else ""
+        line = (f'{indent}- `{section["id"]}` — {section["title"]}: '
+                f'{section["description"]}\n')
+        remaining = len(sections) - index
+        omitted = f"- ... {remaining} more section(s)\n"
+        if sum(map(len, lines)) + len(line) + (len(omitted) if remaining > 1 else 0) > available:
+            compact = f'{indent}- `{section["id"]}` — {section["title"]}\n'
+            if sum(map(len, lines)) + len(compact) + (len(omitted) if remaining > 1 else 0) <= available:
+                lines.append(compact)
+                remaining -= 1
+            if remaining and sum(map(len, lines)) + len(omitted) <= available:
+                lines.append(omitted)
+            break
+        lines.append(line)
+    toc = header + "".join(lines) + reference_block + hint
+    return toc[:_SKILL_TOC_MAX_CHARS]
+
+
+def _get_cached_skill_document(skill_md: Path, linked_files: dict) -> dict[str, Any]:
+    """Read and parse a SKILL.md once per ``(path, mtime_ns, size, references)`` signature.
+
+    The cached TOC embeds the reference list, so the references are part of the
+    key: a reference file added or removed between views must not serve a stale
+    TOC.
+    """
+    stat = skill_md.stat()
+    path_key = str(skill_md.resolve())
+    references = tuple(sorted(linked_files.get("references") or ()))
+    key = (path_key, stat.st_mtime_ns, stat.st_size, references)
+    with _SKILL_VIEW_CACHE_LOCK:
+        if cached := _SKILL_VIEW_CACHE.get(key):
+            return cached
+        content = _read_skill_text(skill_md)
+        sections = _parse_skill_sections(content)
+        document = {
+            "content": content,
+            "sections": sections,
+            "toc": _build_skill_toc(sections, linked_files.get("references", [])),
+        }
+        for stale_key in [candidate for candidate in _SKILL_VIEW_CACHE if candidate[0] == path_key]:
+            _SKILL_VIEW_CACHE.pop(stale_key, None)
+        _SKILL_VIEW_CACHE[key] = document
+        return document
+
+
+def _select_skill_content(document: dict[str, Any], section: str | None) -> tuple[str | None, str | None]:
+    """Return ``(content, error)`` for a full skill (short or without sections), a TOC, or a section."""
+    if section is not None:
+        requested = section.strip()
+        found = next((item for item in document["sections"] if item["id"] == requested), None)
+        if found is None:
+            available = [item["id"] for item in document["sections"]]
+            return None, _fail(
+                f"Section '{section}' not found.",
+                available_sections=available,
+                hint="Use an ID from the skill table of contents.",
+            )
+        return document["content"][found["start"]:found["end"]].rstrip() + "\n", None
+    if len(document["content"]) <= _SKILL_TOC_MAX_CHARS or not document["sections"]:
+        # No ##/### headings means nothing to index: a TOC here would hide the
+        # whole body with no section IDs to retrieve it, so serve the document.
+        return document["content"], None
+    return document["toc"], None
 
 
 def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict, dict]:
@@ -756,21 +946,57 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _ensure_skill_deps(frontmatter: dict) -> str | None:
+    """Ensure each declared ``deps:`` pm package is installed; return a remedy note on failure.
+
+    Loading the skill IS the activation moment: ensure each declared pm package now so the
+    skill's commands work when the model runs them. Failure never blocks the skill content —
+    the note carries the remedy.
+    """
+    declared_deps = frontmatter.get("deps") or []
+    if isinstance(declared_deps, str):
+        declared_deps = [declared_deps]
+    if not isinstance(declared_deps, list) or not declared_deps:
+        return None
+    failed_deps = []
+    for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
+        try:
+            import pm  # health: allow PLC0415 -- pm is an optional tool-manager extra; the lazy import keeps skill loading independent of pm availability
+
+            pm.ensure(dep)
+        except Exception as exc:  # health: allow BLE001 -- the failure text IS the deps_note remedy; an install failure must never block skill content
+            failed_deps.append(f"{dep}: {exc}")
+    if not failed_deps:
+        return None
+    return (
+        "Tool dependencies could not be installed — "
+        + "; ".join(failed_deps)
+        + ". Run `hermes pm install "
+        + " ".join(str(d) for d in declared_deps)
+        + "` and reload."
+    )
+
+
 @_host_skills
 def skill_view(
-    name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
-    """View a skill (SKILL.md) or a file within its directory, as JSON. ``name`` is a skill name
-    or path ("axolotl", "03-fine-tuning/axolotl"); "<plugin>:<skill>" resolves plugin-provided
-    skills. ``preprocess`` applies the configured SKILL.md template / inline shell rendering;
-    slash/preload callers render the message themselves."""
+    name: str, file_path: str | None = None, section: str | None = None,
+    task_id: str | None = None, preprocess: bool = True) -> str:
+    """View a skill, one section, or a linked file as JSON. Long SKILL.md files return a compact
+    table of contents by default; pass a listed ``section`` ID for that section's full text.
+    ``name`` is a skill name or path ("axolotl", "03-fine-tuning/axolotl");
+    "<plugin>:<skill>" resolves plugin-provided skills. ``preprocess`` applies configured SKILL.md
+    template / inline shell rendering; slash/preload callers render the message themselves."""
     try:
         # Validate before the ':' dispatch so a Windows drive path (C:\skills\foo) can't be
         # reinterpreted as a plugin namespace.
         if lookup_error := skill_lookup_path_error(name):
             return _fail(lookup_error, hint=_LOOKUP_HINT)
+        if file_path and section is not None:
+            return _fail("Pass either file_path or section, not both.")
         local_category_name: str | None = None
         if ":" in name:  # plugin registry; bare names use the flat-tree scan below
-            served, local_category_name = _resolve_plugin_skill(name, file_path, task_id, preprocess)
+            served, local_category_name = _resolve_plugin_skill(
+                name, file_path, section, task_id, preprocess)
             if served is not None:
                 return served
         # The fall-through form (namespace/bare) joins onto each search dir too; re-validate it
@@ -782,8 +1008,11 @@ def skill_view(
         error, skill_dir, skill_md = locate_skill(name, local_category_name, roots)
         if error is not None:
             return error
-        try:  # read once — reused for platform check and main content
-            content = _read_skill_text(skill_md)
+        assert skill_md is not None
+        linked_files = _skill_linked_files(skill_dir)
+        try:
+            document = _get_cached_skill_document(skill_md, linked_files)
+            content = document["content"]
         except Exception as e:
             return _fail(f"Failed to read skill '{name}': {e}")
         _log_security_warnings(name, skill_md, content, all_dirs, active_skills_dir)
@@ -806,41 +1035,20 @@ def skill_view(
         hermes_meta = (metadata.get("hermes", {}) or {}) if isinstance(metadata, dict) else {}
         tags, related_skills = (
             _parse_tags(hermes_meta.get(k) or frontmatter.get(k, "")) for k in ("tags", "related_skills"))
-        linked_files = _skill_linked_files(skill_dir)
         try:
             rel_path = str(skill_md.relative_to(active_skills_dir))
         except ValueError:  # external skill — relative to its own parent dir
             rel_path = str(skill_md.relative_to(skill_md.parent.parent)) if skill_md.parent.parent else skill_md.name
         skill_name = frontmatter.get("name", skill_md.stem if not skill_dir else skill_dir.name)
         readiness, readiness_extras = _skill_readiness(frontmatter, skill_name)
-        rendered_content = content if not preprocess else _preprocess_skill(
-            content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
-        # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
-        # Loading the skill IS the activation moment: ensure each declared
-        # pm package now so the skill's commands work when the model runs
-        # them. Failure never blocks the skill content — the note carries
-        # the remedy.
-        deps_note = None
-        declared_deps = frontmatter.get("deps") or []
-        if isinstance(declared_deps, str):
-            declared_deps = [declared_deps]
-        if isinstance(declared_deps, list) and declared_deps:
-            failed_deps = []
-            for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
-                try:
-                    import pm
-
-                    pm.ensure(dep)
-                except Exception as exc:
-                    failed_deps.append(f"{dep}: {exc}")
-            if failed_deps:
-                deps_note = (
-                    "Tool dependencies could not be installed — "
-                    + "; ".join(failed_deps)
-                    + ". Run `hermes pm install "
-                    + " ".join(str(d) for d in declared_deps)
-                    + "` and reload."
-                )
+        selected_content, selection_error = _select_skill_content(document, section)
+        if selection_error is not None:
+            return selection_error
+        assert selected_content is not None
+        is_toc = section is None and len(content) > _SKILL_TOC_MAX_CHARS and bool(document["sections"])
+        rendered_content = selected_content if not preprocess or is_toc else _preprocess_skill(
+            selected_content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
+        deps_note = _ensure_skill_deps(frontmatter)
 
         result = {
             "success": True, "name": skill_name, "description": frontmatter.get("description", ""),
@@ -850,6 +1058,8 @@ def skill_view(
             "usage_hint": "To view linked files, call skill_view(name, file_path) where file_path is e.g. 'references/api.md' or 'assets/config.yaml'" if linked_files else None,
             **readiness,
             **readiness_extras}
+        if section is not None:
+            result["section"] = section
         if deps_note:
             result["deps_note"] = deps_note
         _mark_background_review_read(skill_md)
@@ -864,7 +1074,7 @@ def skill_view(
 
 SKILLS_LIST_SCHEMA = {
     "name": "skills_list",
-    "description": "List available skills (name + description). Use skill_view(name) to load full content.",
+    "description": "List available skills (name + description). Use skill_view(name) to load its table of contents.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -879,7 +1089,7 @@ SKILLS_LIST_SCHEMA = {
 
 SKILL_VIEW_SCHEMA = {
     "name": "skill_view",
-    "description": "Load a skill's SKILL.md, or one of its linked references, templates or scripts. The first call returns SKILL.md plus a 'linked_files' dict; call again with file_path to read one.",
+    "description": "Load a skill's table of contents, one full section, or a linked file. Short skills are returned in full.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -889,7 +1099,11 @@ SKILL_VIEW_SCHEMA = {
             },
             "file_path": {
                 "type": "string",
-                "description": "OPTIONAL: Path to a linked file within the skill (e.g., 'references/api.md', 'templates/config.yaml', 'scripts/validate.py'). Omit to get the main SKILL.md content.",
+                "description": "OPTIONAL: Path to a linked file within the skill (e.g., 'references/api.md', 'templates/config.yaml', 'scripts/validate.py').",
+            },
+            "section": {
+                "type": "string",
+                "description": "OPTIONAL: Section ID from the table of contents. Returns that full section only.",
             },
         },
         "required": ["name"],
@@ -913,11 +1127,14 @@ def _skill_view_with_bump(args, **kw):
     # possibly-pruned transcript copy (#95976). No dedup in the fork; None also keeps its views
     # out of the parent's bucket.
     dedup_task_id = None if is_background_review() else task_id
-    result = skill_view(name, file_path=args.get("file_path"), task_id=task_id)
+    result = skill_view(
+        name, file_path=args.get("file_path"), section=args.get("section"), task_id=task_id)
     with suppress(Exception):
         parsed = json.loads(result)
         if isinstance(parsed, dict) and parsed.get("success"):
-            if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
+            if (stub := dedup_skill_view(
+                    dedup_task_id, name, args.get("file_path"), parsed, result,
+                    section=args.get("section"))) is not None:
                 return stub
             if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
                 from tools.skill_usage import bump_use, bump_view

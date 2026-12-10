@@ -124,8 +124,9 @@ def _preprocess_skill(content: str, skill_dir, session_id, debug_msg: str, *args
 
 
 def _serve_plugin_skill(
-    skill_md: Path, namespace: str, bare: str, file_path: str | None = None, *,
-    preprocess: bool = True, session_id: str | None = None) -> str:
+    skill_md: Path, namespace: str, bare: str, file_path: str | None = None,
+    section: str | None = None, *, preprocess: bool = True,
+    session_id: str | None = None) -> str:
     """Read a plugin-provided skill, apply guards, return JSON."""
     from hermes_cli.plugins import _get_disabled_plugins, get_plugin_manager
     from hermes_cli.plugins_content import plugin_skill_owners
@@ -133,8 +134,10 @@ def _serve_plugin_skill(
     qualified_name = f"{namespace}:{bare}"
     if disabled := sorted(plugin_skill_owners(get_plugin_manager(), qualified_name) & _get_disabled_plugins()):
         return _fail(f"Plugin '{disabled[0]}' is disabled. Re-enable with: hermes plugins enable {disabled[0]}")
+    linked_files = _plugin_skill_linked_files(skill_md.parent)
     try:
-        content = _read_skill_text(skill_md)
+        document = _st._get_cached_skill_document(skill_md, linked_files or {})
+        content = document["content"]
     except Exception as e:
         return _fail(f"Failed to read skill '{qualified_name}': {e}")
     parsed_frontmatter = _safe_frontmatter(content=content)
@@ -154,15 +157,28 @@ def _serve_plugin_skill(
         banner = f"[Bundle context: This skill is part of the '{namespace}' plugin." + (
             f"\nSibling skills: {', '.join(siblings)}.\nUse qualified form to invoke siblings "
             f"(e.g. {namespace}:{siblings[0]})." if siblings else "") + "]\n\n"
-    rendered_content = content if not preprocess else _preprocess_skill(
-        content, skill_md.parent, session_id, "Could not preprocess plugin skill %s:%s",
+    selected_content, selection_error = _st._select_skill_content(document, section)
+    if selection_error is not None:
+        return selection_error
+    assert selected_content is not None
+    is_toc = section is None and len(content) > _st._SKILL_TOC_MAX_CHARS and bool(document["sections"])
+    rendered_content = selected_content if not preprocess or is_toc else _preprocess_skill(
+        selected_content, skill_md.parent, session_id, "Could not preprocess plugin skill %s:%s",
         namespace, bare)
-    return _json({
-        "success": True, "name": qualified_name, "content": banner + rendered_content,
+    # Preserve the legacy plugin banner only when the whole skill is returned (short, or long but
+    # without sections — both come back in full). A requested section must contain only that
+    # section, and a TOC must stay within its hard size bound.
+    if section is None and (len(content) <= _st._SKILL_TOC_MAX_CHARS or not document["sections"]):
+        rendered_content = banner + rendered_content
+    result = {
+        "success": True, "name": qualified_name, "content": rendered_content,
         "description": _truncate_description(str(parsed_frontmatter.get("description", ""))),
-        "linked_files": _plugin_skill_linked_files(skill_md.parent),
+        "linked_files": linked_files,
         "readiness_status": SkillReadinessStatus.AVAILABLE.value,
-        "skill_dir": str(skill_md.parent)})
+        "skill_dir": str(skill_md.parent)}
+    if section is not None:
+        result["section"] = section
+    return _json(result)
 
 
 def _plugin_skill_linked_files(skill_root: Path) -> dict[str, list[str]] | None:

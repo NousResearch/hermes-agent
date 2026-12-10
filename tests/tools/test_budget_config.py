@@ -8,6 +8,7 @@ and the PINNED_THRESHOLDS escape-hatch for read_file.
 from unittest.mock import patch
 
 
+from tools.budget_config import configured_budget
 from tools.results import (
     DEFAULT_BUDGET,
     DEFAULT_RESULT_SIZE_CHARS,
@@ -68,7 +69,7 @@ class TestResolveThreshold:
         assert result == 42
 
 
-    @patch("tools.results.registry")
+    @patch("tools.budget_config.registry")
     def test_registry_value_capped_at_default(self, mock_registry):
         """A scaled-down budget caps an oversized registry value (#23767).
 
@@ -80,7 +81,7 @@ class TestResolveThreshold:
         assert cfg.resolve_threshold("web_search") == 30_000
 
 
-    @patch("tools.results.registry")
+    @patch("tools.budget_config.registry")
     def test_default_budget_unchanged_for_100k_tool(self, mock_registry):
         """Default budget keeps 100K registry tools at 100K (no behavior change)."""
         mock_registry.get_max_result_size.return_value = 100_000
@@ -175,3 +176,75 @@ class TestMcpPrefixThreshold:
         cfg = budget_for_context_window(16_384)  # scaled default < 50K
         assert cfg.default_result_size < 50_000
         assert cfg.resolve_threshold("mcp_tool") == cfg.default_result_size
+
+
+class TestConfiguredBudget:
+    def test_config_changes_default_result_threshold(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n  result_size_chars: 24000\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        cfg = budget_for_context_window(None)
+
+        assert cfg.default_result_size == 24_000
+        assert cfg.resolve_threshold("unregistered_tool") == 24_000
+
+    def test_configured_threshold_survives_window_scaling(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n  result_size_chars: 4000\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        cfg = budget_for_context_window(200_000)
+
+        assert cfg.default_result_size == 4_000
+
+    def test_tool_override_wins_over_configured_default(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n"
+            "  result_size_chars: 24000\n"
+            "  tool_overrides:\n"
+            "    web_search: 12000\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        cfg = configured_budget()
+
+        assert cfg.resolve_threshold("web_search") == 12_000
+        assert cfg.resolve_threshold("unregistered_tool") == 24_000
+
+    def test_read_file_stays_pinned_despite_config_override(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n"
+            "  result_size_chars: 24000\n"
+            "  tool_overrides:\n"
+            "    read_file: 1\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        assert configured_budget().resolve_threshold("read_file") == float("inf")
+
+    def test_missing_tool_budget_returns_historical_default(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text("model: test-model\n")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        cfg = configured_budget()
+
+        assert cfg is DEFAULT_BUDGET
+        assert cfg.resolve_threshold("read_file") == float("inf")
+        assert cfg.resolve_threshold("unregistered_tool") == DEFAULT_RESULT_SIZE_CHARS
+
+    def test_malformed_block_falls_back_without_exception(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text("tool_budget: not-a-mapping\n")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        assert configured_budget() is DEFAULT_BUDGET
+
+    def test_negative_result_size_falls_back_without_exception(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n  result_size_chars: -1\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        assert configured_budget() is DEFAULT_BUDGET

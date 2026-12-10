@@ -16,6 +16,7 @@ import re
 from typing import Any, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
+from tools.skills_tool_dedup import reset_skill_view_dedup
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
@@ -27,6 +28,64 @@ def _cc():
     ``agent.context_compressor.X`` effective (attributes are read at call time)."""
     from agent import context_compressor
     return context_compressor
+
+
+# Message-count window (distinct from the token-based tail boundary) in which a
+# just-loaded skill_view body must survive the Phase-1 prune.
+# A skill_view call within this many trailing messages counts as "just loaded": its full instruction body
+# must survive the Phase-1 prune even when the token-budget boundary would otherwise demote it (#32106).
+_SKILL_PRUNE_RECENT_WINDOW = 10
+
+
+def _skill_view_call_sites(messages: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """Yield ``(message_index, skill_name)`` for every skill_view tool call."""
+    tc_get = _cc()._tc_get
+    json_dict = _cc()._json_dict
+    sites: list[tuple[int, str]] = []
+    for i, msg in enumerate(messages):
+        if msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            fn = tc_get(tc, "function", {})
+            args_str = tc_get(fn, "arguments")
+            if tc_get(fn, "name") != "skill_view" or not isinstance(args_str, str):
+                continue
+            skill = json_dict(args_str).get("name", "")
+            if isinstance(skill, str) and skill:
+                sites.append((i, skill))
+    return sites
+
+
+def _collect_protected_skill_names(messages: list[dict[str, Any]], prune_boundary: int) -> set[str]:
+    """Skill names (lower-cased) whose skill_view bodies must survive Phase-1 demotion.
+    Recently loaded, loaded inside the protected tail, or named by a tail user message. Applies to
+    Phase-1/2 only; the Pass-4 pressure demotion ignores it."""
+    total = len(messages)
+    if not total:
+        return set()
+    recent_start = max(0, total - _SKILL_PRUNE_RECENT_WINDOW)
+    tail_start = max(0, prune_boundary)
+    tail_user_texts = [
+        m["content"].lower() for m in messages[tail_start:]
+        if m.get("role") == "user" and isinstance(m.get("content"), str) and m["content"]
+    ]
+    return {
+        skill.lower() for idx, skill in _skill_view_call_sites(messages)
+        if idx >= min(recent_start, tail_start) or any(skill.lower() in text for text in tail_user_texts)
+    }
+
+
+def invalidate_skill_view_dedup(pruned: int) -> None:
+    """Reset the skill_view dedup cache after a prune replaced loaded bodies with stubs.
+
+    Pruned rows lose their bodies, so a dedup entry recorded against one of them would answer a
+    later view with "refer to the earlier result" while that content is gone — the model then
+    works from memory instead of from the skill. A redundant full re-read costs tokens; a stale
+    stub costs correctness. ``reset_skill_view_dedup`` is a dict clear under a lock: it cannot
+    fail, so cache hygiene needs no guard here.
+    """
+    if pruned:
+        reset_skill_view_dedup()
 
 
 def terminal_stub(args: dict, content: str, line_count: int) -> str:

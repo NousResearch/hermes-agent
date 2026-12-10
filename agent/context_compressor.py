@@ -33,7 +33,8 @@ from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, _collect_protected_skill_names, delegate_stub,
+    invalidate_skill_view_dedup, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -1011,49 +1012,6 @@ def _build_anchor_index(turns: list[dict[str, Any]]) -> str:
         + "\n(Exact identifiers from the compacted region — use these verbatim, "
         "and as session_search query anchors to recover their full context.)"
     )
-
-
-# Message-count window (distinct from the token-based tail boundary) in which a
-# just-loaded skill_view body must survive the Phase-1 prune.
-# A skill_view call within this many trailing messages counts as "just loaded": its full instruction body
-# must survive the Phase-1 prune even when the token-budget boundary would otherwise demote it (#32106).
-_SKILL_PRUNE_RECENT_WINDOW = 10
-
-
-def _skill_view_call_sites(messages: list[dict[str, Any]]) -> list[tuple[int, str]]:
-    """Yield ``(message_index, skill_name)`` for every skill_view tool call."""
-    sites: list[tuple[int, str]] = []
-    for i, msg in enumerate(messages):
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            fn = _tc_get(tc, "function", {})
-            args_str = _tc_get(fn, "arguments")
-            if _tc_get(fn, "name") != "skill_view" or not isinstance(args_str, str):
-                continue
-            skill = _json_dict(args_str).get("name", "")
-            if isinstance(skill, str) and skill:
-                sites.append((i, skill))
-    return sites
-
-
-def _collect_protected_skill_names(messages: list[dict[str, Any]], prune_boundary: int) -> set[str]:
-    """Skill names (lower-cased) whose skill_view bodies must survive Phase-1 demotion.
-    Recently loaded, loaded inside the protected tail, or named by a tail user message. Applies to
-    Phase-1/2 only; the Pass-4 pressure demotion ignores it."""
-    total = len(messages)
-    if not total:
-        return set()
-    recent_start = max(0, total - _SKILL_PRUNE_RECENT_WINDOW)
-    tail_start = max(0, prune_boundary)
-    tail_user_texts = [
-        m["content"].lower() for m in messages[tail_start:]
-        if m.get("role") == "user" and isinstance(m.get("content"), str) and m["content"]
-    ]
-    return {
-        skill.lower() for idx, skill in _skill_view_call_sites(messages)
-        if idx >= min(recent_start, tail_start) or any(skill.lower() in text for text in tail_user_texts)
-    }
 
 
 _CHARS_PER_TOKEN = CHARS_PER_TOKEN
@@ -3131,6 +3089,7 @@ class ContextCompressor(
             pruned += self._pressure_demote_tail(
                 result, prune_boundary, protect_tail_tokens, call_id_to_tool, min_prune_chars, spared,
             )
+        invalidate_skill_view_dedup(pruned)
         return result, pruned
 
     def _reset_proactive_prune_rearm(self) -> None:

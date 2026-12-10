@@ -59,6 +59,7 @@ from tools.results import (
     extract_persisted_path,
 )
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
+from tools.tool_summary import persist_with_summary
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
 
@@ -1147,9 +1148,9 @@ def _commit_tool_result(
             persisted_result, function_name, tool_call_id, get_active_env(effective_task_id), budget,
         )
     else:
-        persisted_result = maybe_persist_tool_result(
+        persisted_result = persist_with_summary(
             content=persisted_result, tool_name=function_name, tool_use_id=tool_call_id,
-            env=get_active_env(effective_task_id), config=budget,
+            args=function_args, env=get_active_env(effective_task_id), config=budget,
         )
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)

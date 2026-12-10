@@ -4,7 +4,6 @@ import path from 'node:path'
 
 import type { Session, WebContents } from 'electron'
 
-import { normalizeRepoScanPath, repoScanPathIsWithin } from './git-repo-scan'
 import { resolveRequestedPathForIpc, sensitiveFileBlockReason, sensitiveHermesHomes } from './hardening'
 
 /** Where a preview tab's committed `file://` document lives. `file` is null for a directory listing. */
@@ -38,11 +37,15 @@ export function previewFileVerdict(
     return false
   }
 
-  return pin.fileOnly ? Boolean(pin.file) && samePath(target, pin.file!, platform) : repoScanPathIsWithin(target, pin.root, { platform })
+  return pin.fileOnly ? target === pin.file : pathIsWithin(target, pin.root, platform)
 }
 
-function samePath(a: string, b: string, platform: NodeJS.Platform): boolean {
-  return normalizeRepoScanPath(a, { platform })?.key === normalizeRepoScanPath(b, { platform })?.key
+// Both sides are fs.realpathSync.native output: absolute, normalized and in the on-disk case
+// (canonical case on macOS and Windows), so names compare exactly and are never trimmed or folded.
+function pathIsWithin(target: string, root: string, platform: NodeJS.Platform): boolean {
+  const separator = platform === 'win32' ? '\\' : '/'
+
+  return target === root || target.startsWith(root.endsWith(separator) ? root : root + separator)
 }
 
 function realLocalPath(value: string): null | string {
@@ -87,7 +90,7 @@ export function previewFilePinFor(url: string): null | PreviewFilePin {
 
   const file = fs.statSync(real, { throwIfNoEntry: false })?.isDirectory() ? null : real
   const root = file ? path.dirname(real) : real
-  const shared = path.parse(root).root === root || sharedFolders().some(folder => samePath(root, folder, process.platform))
+  const shared = path.parse(root).root === root || sharedFolders().includes(root)
 
   return { file, fileOnly: shared, root }
 }

@@ -135,6 +135,18 @@ describe('preview file:// gate', () => {
     expect(await load(at('A', 'style.css'), 'script')).toBe(false)
   })
 
+  // Trailing spaces are legal in POSIX names (not on Windows); a name is never trimmed or folded.
+  it.skipIf(process.platform === 'win32')('keeps folder names exactly as they are on disk', async () => {
+    for (const rel of ['site /index.html', 'site /leaf.txt', 'site/leaf.txt']) {
+      write(rel)
+    }
+
+    const { guest, load } = await openedAt(at('site ', 'index.html'))
+
+    expect(await load(at('site ', 'leaf.txt'), 'xhr', guest)).toBe(true)
+    expect(await load(at('site', 'leaf.txt'), 'xhr', guest)).toBe(false)
+  })
+
   it('forgets a tab when it is destroyed', async () => {
     const { guest, load } = await openedAt(at('A', 'index.html'))
 
@@ -209,11 +221,31 @@ describe('pages opened from a shared folder load only themselves', () => {
   })
 })
 
+describe('previewFileVerdict compares resolved paths exactly', () => {
+  const pin = (root: string, fileOnly = false, file = `${root}/index.html`): PreviewFilePin => ({ file, fileOnly, root })
+
+  it.each([
+    ['/f/site /leaf.txt', pin('/f/site '), true],
+    ['/f/site/leaf.txt', pin('/f/site '), false],
+    ['/f/Site/leaf.txt', pin('/f/site'), false],
+    ['/f/site-other/leaf.txt', pin('/f/site'), false],
+    ['/f/other/leaf.txt', pin('/f/site'), false],
+    ['/f/shared/page.html', pin('/f/shared', true, '/f/shared/page.html'), true],
+    ['/f/shared/page.html ', pin('/f/shared', true, '/f/shared/page.html'), false],
+    ['/f/shared/Page.html', pin('/f/shared', true, '/f/shared/page.html'), false]
+  ])('%s', (target, scope, allowed) => {
+    expect(previewFileVerdict(target, 'xhr', scope, 'linux')).toBe(allowed)
+  })
+})
+
+// Inputs are fs.realpathSync.native output, which carries the on-disk (canonical) case on Windows,
+// so a case variant is a different folder (per-directory case sensitivity), never the same one.
 describe('previewFileVerdict on Windows paths', () => {
   const pin = (root: string, fileOnly = false): PreviewFilePin => ({ file: `${root}\\index.html`, fileOnly, root })
 
   it.each([
-    ['C:\\Users\\Ana\\Site\\css\\app.css', pin('c:\\users\\ana\\site'), true],
+    ['C:\\Users\\Ana\\Site\\css\\app.css', pin('C:\\Users\\Ana\\Site'), true],
+    ['C:\\Fixture\\Site\\leaf.txt', pin('C:\\Fixture\\site'), false],
     ['C:\\Users\\Ana\\Other\\x.txt', pin('C:\\Users\\Ana\\Site'), false],
     ['D:\\Users\\Ana\\Site\\x.txt', pin('C:\\Users\\Ana\\Site'), false],
     ['\\\\server\\share\\site\\app.js', pin('\\\\server\\share\\site'), true],
@@ -221,7 +253,8 @@ describe('previewFileVerdict on Windows paths', () => {
     ['\\\\wsl.localhost\\Ubuntu\\home\\u\\site\\a.css', pin('\\\\wsl.localhost\\Ubuntu\\home\\u\\site'), true],
     ['C:\\Users\\Ana\\Site\\.env', pin('C:\\Users\\Ana\\Site'), false],
     ['C:\\Users\\Ana\\notes.txt', pin('C:\\Users\\Ana', true), false],
-    ['c:\\users\\ana\\INDEX.HTML', pin('C:\\Users\\Ana', true), true]
+    ['C:\\Users\\Ana\\index.html', pin('C:\\Users\\Ana', true), true],
+    ['C:\\Site\\a.css', pin('C:\\'), true]
   ])('%s', (target, scope, allowed) => {
     expect(previewFileVerdict(target, 'xhr', scope, 'win32')).toBe(allowed)
   })

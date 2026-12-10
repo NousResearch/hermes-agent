@@ -306,6 +306,55 @@ class TestSlashOwnerScope:
         assert wire.out[1:] == [("url", "plan", "reply to U1"), ("url", "steer", "reply to U2")]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["folded", "opener", "other_sender"])
+    async def test_turn_reusing_the_openers_source_is_not_its_reply(self, adapter, monkeypatch, row):
+        """A turn the runner builds on the opener's source is not a turn of the slash invocation
+        unless the invoker sent it and it is not literal carry-over text: carry-over text (after
+        another member's input folded in, or the opener's own) and another sender's turn answer in
+        the channel, as without a slash, even though the adapter's dequeue and the processing hook
+        both run."""
+        from gateway.config import Platform
+        from gateway.run import _dequeue_pending_event
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(
+            {"final_response": "carry-over reply", "messages": []})
+        runner.adapters = {Platform.SLACK: adapter}
+        runner._delivery_adapter_for.return_value = adapter
+        adapter.config.extra["group_sessions_per_user"] = False
+        turn_ctx._cleanup_adapter, turn_ctx._cleanup_msg_ids, turn_ctx._cleanup_progress = None, [], False
+
+        async def dispatch(opening):
+            turn_ctx.source = opening.source
+            runner._session_state(turn_ctx.session_key).turn.event = opening
+            if row == "other_sender":
+                adapter._pending_messages[turn_ctx.session_key] = MessageEvent(
+                    text="other text", source=opening.source, user_id="U2")
+            else:
+                later = wire.message("U2", "folded text")
+                if row == "folded":
+                    runner._fold_into_running_turn(None, turn_ctx.session_key, later)
+                assert runner._defer_past_exhaustion_reset(  # builds the carry-over on the opener's source
+                    {"pending_steer": "leftover text"}, adapter, opening.source, turn_ctx.session_key, later)
+            pending = _dequeue_pending_event(adapter, turn_ctx.session_key)
+            assert pending.source is opening.source
+            assert pending.sender_id() == {"folded": "", "opener": "U1", "other_sender": "U2"}[row]
+            assert runner._intake_adapter_for(pending.source) is adapter
+
+            async def first_reply(*_args):
+                await adapter.send("C1", "reply to U1", metadata={"slack_team_id": "T1"})
+            runner._run_agent_deliver_first_response = first_reply
+            merged = await runner_type._run_agent_queued_followup(
+                runner, turn_ctx, adapter, pending.text, pending, "reply to U1", {"messages": []}, None)
+            return merged["final_response"]
+
+        adapter._message_handler = dispatch
+        await wire.slash("/plan")
+        await wire.settle()
+        assert wire.out == [("url", "plan", "reply to U1"), ("public", "carry-over reply")]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["delayed", "retry"])
     async def test_dm_slash_reply_after_the_first_attempt_stays_in_history(
             self, adapter, monkeypatch, row):

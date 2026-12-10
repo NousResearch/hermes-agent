@@ -23,6 +23,7 @@ from hermes_cli.bundle_migration.models import MigrationResult, SourceInstallIns
 from hermes_cli.bundle_migration.pending_state import bundle_migration_lock
 from hermes_cli.bundle_migration.service_handoff import (
     _collect_handoff_failures,
+    _preflight_service_removability,
     _remove_source_services,
     _reregister_bundled_services,
     _stop_source_gateway_pids,
@@ -405,6 +406,23 @@ def _cleanup_dangling_artifacts_only(
             error="Active gateway work is in progress; confirm force-stop before cleaning up leftover source services.",
             warnings=tuple(warnings),
         )
+    # Verify every OS service definition can actually be removed BEFORE signaling any live gateway,
+    # so a non-root user never kills a system-unit gateway whose unit cannot be removed or replaced.
+    if remove_service_fn is None:
+        unremovable = _preflight_service_removability(inspection.services, platform=platform, warnings=warnings)
+        if unremovable:
+            return MigrationResult(
+                ok=False,
+                status="failed",
+                source_root=None,
+                deleted_checkout=False,
+                warnings=tuple(warnings),
+                error=(
+                    "Cannot modify leftover source service(s) ("
+                    + ", ".join(unremovable)
+                    + "); running gateways and leftover services were left untouched."
+                ),
+            )
     # Stop and verify any surviving source gateway BEFORE removing dangling units or re-registering replacements,
     # so a failed PID stop leaves the dangling unit intact for the next retry.
     dangling_roots_by_pid = {
@@ -647,6 +665,22 @@ def _migrate_from_source_locked(
             error="Active gateway work is in progress; confirm force-stop before migrating.",
             warnings=tuple(warnings),
         )
+
+    if remove_service_fn is None:
+        unremovable = _preflight_service_removability(inspection.services, platform=plat, warnings=warnings)
+        if unremovable:
+            return MigrationResult(
+                ok=False,
+                status="refused",
+                source_root=str(target_root),
+                deleted_checkout=False,
+                warnings=tuple(warnings),
+                error=(
+                    "Preserved source checkout because source service(s) cannot be modified ("
+                    + ", ".join(unremovable)
+                    + "); running gateways were left untouched."
+                ),
+            )
 
     # 1. Stop & remove source-owned gateway/dashboard services + running source gateway processes.
     removed_services, services_to_reregister = _remove_source_services(

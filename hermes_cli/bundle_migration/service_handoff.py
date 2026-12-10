@@ -28,6 +28,44 @@ _STOP_GRACE_S = 8.0
 _STOP_FORCE_S = 4.0
 
 
+def _preflight_service_removability(
+    services: Sequence[SourceServiceRef],
+    *,
+    platform: str,
+    warnings: list[str],
+) -> list[str]:
+    """Check whether every discovered OS service definition can be modified before signaling live gateways."""
+    blockers: list[str] = []
+    for svc in services:
+        if svc.kind == "pending_reregister":
+            continue
+        if svc.kind == "systemd_system" and platform == "linux":
+            if os.geteuid() != 0:  # windows-footgun: ok — Linux-only systemd path
+                warnings.append(f"System gateway unit {svc.path} requires root privileges to remove.")
+                blockers.append(f"{svc.kind}:{svc.identifier}")
+            continue
+        if svc.kind in {"systemd_user", "launchd_gateway", "launchd_dashboard"} and svc.path and os.name != "nt":
+            unit_path = Path(svc.path)
+            if (
+                unit_path.exists()
+                and os.geteuid() != 0  # windows-footgun: ok — POSIX-only branch guarded by os.name != "nt"
+                and not os.access(unit_path.parent, os.W_OK)
+            ):
+                warnings.append(f"Service definition {svc.path} requires elevated privileges to remove.")
+                blockers.append(f"{svc.kind}:{svc.identifier}")
+            continue
+        if svc.kind == "windows_task" and platform == "win32" and svc.hermes_home:
+            conflict = check_windows_task_ownership(svc.identifier, Path(svc.hermes_home))
+            if conflict is not None:
+                _, foreign_home = conflict
+                warnings.append(
+                    f"Refusing to remove Scheduled Task {svc.identifier}: live task belongs to another "
+                    f"Hermes home ({foreign_home})."
+                )
+                blockers.append(f"{svc.kind}:{svc.identifier}")
+    return blockers
+
+
 def _stop_and_remove_service_checked(
     svc: SourceServiceRef, *, platform: str, warnings: list[str]
 ) -> tuple[bool, bool]:

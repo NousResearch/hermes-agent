@@ -20,7 +20,7 @@ import zipfile
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -473,8 +473,10 @@ class _Undeclared(ValueError):
     """No installed memory provider declares the path."""
 
 
-_RERUN_REASON = ("left out because memory provider '{}' was not installed when this import started; "
-                 "this import installed it, so run the same import again to restore this file")
+_RERUN_REASON = ("left out because no memory provider installed when this import started declares this path; "
+                 "this import installed memory provider plugin{} {}, so running the same import again may restore "
+                 "this file")
+RERUN_LINE = "Run the same import again; it may restore them."  # the closing line when nothing else failed
 
 
 def display_text(text: str) -> str:
@@ -524,14 +526,6 @@ class ExternalRestoreRoots:
                               "install the provider, then re-run the import")
         return target
 
-    def declares(self, rel: str) -> bool:
-        """Whether ``_external/<rel>`` restores under these roots."""
-        try:
-            self.target(rel)
-        except ValueError:
-            return False
-        return True
-
     def plan(self, members: list[str], prefix: str) -> "ExternalPlan":
         """Judge every ``prefix`` (``_external/``) member once, before the restore writes anything."""
         targets: dict[str, Path] = {}
@@ -557,27 +551,29 @@ class ExternalPlan:
     targets: Mapping[str, Path]  # member -> the path it is written to
     refused: Mapping[str, str]  # member -> why it is not restored
     undeclared: frozenset[str] = frozenset()  # refused: no installed memory provider declares them
-    rerun: Mapping[str, str] = field(default_factory=dict)  # refused member -> provider whose second run restores it
+    rerun: frozenset[str] = frozenset()  # undeclared members a second run of the same import may restore
+    arrived: tuple[str, ...] = ()  # memory provider plugin folders this import added
 
     def refusal(self, member: str, reason: object) -> str:
         """The warning line for ``member``, which the import does not restore for ``reason``."""
         return f"  {display_text(member)}: {reason}"
 
     def settled(self, errors: list[str]) -> tuple["ExternalPlan", list[str]]:
-        """After the restore: the plan with the undeclared members a second run of this import restores
-        (judged as the writer judges, against the memory providers this import installed, loaded as
-        that run loads them), and ``errors`` with their warning lines naming that provider."""
+        """After the restore: when undeclared members were left out and this import added memory
+        provider plugin folders, the plan marking those members for a second run of the same import,
+        and ``errors`` with their warning lines naming the folders. The folders are told apart on disk,
+        as discovery lists them; no plugin is loaded, so nothing the archive brought runs here. The
+        next run loads them as on any start: a provider that declares none of the files leaves them
+        out again without asking for another run."""
         if not self.undeclared:
             return self, errors
         from plugins.memory import list_memory_provider_names
-        home = self.roots.home
-        arriving = {name: ExternalRestoreRoots(home, frozenset(_provider_roots(name, home)))
-                    for name in list_memory_provider_names() if name not in self.roots.installed}
-        rerun = {member: name for member in sorted(self.undeclared) for name, roots in arriving.items()
-                 if roots.declares(member[len(self.prefix):])}
-        lines = {self.refusal(m, self.refused[m]): self.refusal(m, _RERUN_REASON.format(display_text(name)))
-                 for m, name in rerun.items()}
-        return replace(self, rerun=rerun), [lines.get(line, line) for line in errors]
+        arrived = tuple(name for name in list_memory_provider_names() if name not in self.roots.installed)
+        if not arrived:
+            return self, errors
+        reason = _RERUN_REASON.format("s" if len(arrived) > 1 else "", ", ".join(f"'{display_text(n)}'" for n in arrived))
+        lines = {self.refusal(m, self.refused[m]): self.refusal(m, reason) for m in self.undeclared}
+        return replace(self, rerun=self.undeclared, arrived=arrived), [lines.get(line, line) for line in errors]
 
     def unless_rerun(self, step: Callable[..., None], *args: Any) -> None:
         """Run ``step`` unless the import has to run again; that run does it."""
@@ -585,16 +581,20 @@ class ExternalPlan:
             step(*args)
 
     def incomplete(self, skipped: int, args: Any, archive: Path) -> str:
-        """The closing lines of an import that did not restore ``skipped`` members: how to finish it
-        when some of them wait for a provider this import installed."""
+        """The closing lines of an import that did not restore ``skipped`` members: how to run it again
+        when this import added memory provider plugins, ending with :data:`RERUN_LINE` when nothing
+        else failed."""
         head = f"Import incomplete: {skipped} file(s) were not restored (see Warnings above)."
         if not self.rerun:
             return f"{head} Fix the cause and re-run the import."
         others = skipped - len(self.rerun)
-        return "\n  ".join([f"{head} {len(self.rerun)} file(s) wait for memory providers this import installed; "
-                            "the gateway service was not started, so it cannot refuse the next run.\n"
-                            f"{f'Fix the cause for the other {others}, then run' if others else 'Run'} the same "
-                            "import again to restore them:", *rerun_lines(args, archive)])
+        plugins = ", ".join(f"'{display_text(name)}'" for name in self.arrived)
+        return "\n".join([
+            f"{head} This import installed memory provider plugin{'s' if len(self.arrived) > 1 else ''} {plugins}; "
+            f"running the same import again may restore {len(self.rerun)} of them. The gateway service was not "
+            "started, so it cannot refuse that run:", *(f"  {line}" for line in rerun_lines(args, archive)),
+            f"Fix the cause for the other {others}, then run the same import again; it may restore the "
+            f"{len(self.rerun)} left out for now." if others else RERUN_LINE])
 
     def restorable(self, members: list[str]) -> list[str]:
         """``members`` without the ``_external/`` ones the restore skips."""
@@ -637,26 +637,20 @@ def _declared_roots(declared: Any, home: Path) -> set[Path]:
             if path.is_absolute() and path.resolve() != home and path.resolve().is_relative_to(home)}
 
 
-def _provider_roots(name: str, home: Path) -> set[Path]:
-    """The resolved ``backup_paths()`` of memory provider ``name``; none, with a warning, when it does
-    not load or does not declare a valid list (one broken plugin must not block the restore)."""
-    from plugins.memory import load_memory_provider
-    try:
-        provider = load_memory_provider(name, register_skills=False)
-        return _declared_roots(provider.backup_paths(), home) if provider else set()
-    except Exception as exc:
-        logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
-        return set()
-
-
 def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     """Collect the ``backup_paths()`` of every installed memory provider (not only the active one:
     a restore brings back the archive's provider choice, which may differ from this machine's).
     Providers are loaded only when the archive carries ``_external/`` members."""
-    from plugins.memory import list_memory_provider_names
+    from plugins.memory import list_memory_provider_names, load_memory_provider
     home = Path.home().resolve()
+    roots: set[Path] = set()
     names = list_memory_provider_names() if has_external else []
-    roots = {root for name in names for root in _provider_roots(name, home)}
+    for name in names:
+        try:
+            provider = load_memory_provider(name, register_skills=False)
+            roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
+        except Exception as exc:  # one broken plugin must not block the rest of the restore
+            logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
     return ExternalRestoreRoots(home, frozenset(roots), frozenset(names))
 
 

@@ -172,10 +172,11 @@ def test_the_backup_a_transfer_sends_carries_every_job_paused(tmp_path, monkeypa
             assert [j["state"] for j in cron_jobs.list_jobs(include_disabled=True)] == ["scheduled"]
 
 
-def test_a_restore_that_must_run_again_lists_only_its_skipped_files_and_says_a_retry_finishes_it(
+def test_a_restore_that_may_finish_on_a_second_run_lists_only_its_skipped_files_and_says_so(
         tmp_path, monkeypatch, capsys, install_memory_provider):
     """The text a failed transfer shows is the import's skipped files, not the guidance lines printed
-    after them, and says that running the transfer again finishes a restore that must run twice."""
+    after them, and says that running the transfer again may finish a restore that installed memory
+    provider plugins."""
     import zipfile
     from argparse import Namespace
     from pathlib import Path
@@ -198,29 +199,30 @@ def test_a_restore_that_must_run_again_lists_only_its_skipped_files_and_says_a_r
     text = failure_text(capsys.readouterr().out.splitlines()[-40:]).splitlines()
 
     assert text[0] == "Warnings (1 files skipped):"
-    assert text[1].startswith("_external/.probemem/marker.txt: left out because memory provider 'probemem'")
+    assert text[1].startswith("_external/.probemem/marker.txt: left out because no memory provider installed")
     assert text[2:] == [_RETRY_FINISHES]
 
 
-_RETRY_FINISHES = ("Run the transfer again to finish it: this run installed the memory providers these files "
-                   "wait for, and the next run restores them.")
+_RETRY_FINISHES = ("Run the transfer again: this run installed memory provider plugins, and the next run may "
+                   "restore these files.")
 
 
 @pytest.mark.parametrize("closing, retry_finishes", [
-    (["Run the same import again to restore them:", "  hermes -p default import --force -- /b.zip"], True),
-    (["Fix the cause for the other 1, then run the same import again to restore them:",
-      "  hermes -p default import --force -- /b.zip"], False),
+    (["  hermes -p default import --force -- /b.zip", "Run the same import again; it may restore them."], True),
+    (["  hermes -p default import --force -- /b.zip",
+      "Fix the cause for the other 1, then run the same import again; it may restore the 1 left out for now."], False),
     (["Import incomplete: 2 file(s) were not restored (see Warnings above). Fix the cause and re-run the import."],
      False),
 ], ids=["only-files-a-second-run-restores", "other-problems-too", "no-second-run"])
 def test_a_failed_transfer_says_a_retry_finishes_it_only_when_nothing_else_went_wrong(closing, retry_finishes):
-    """Running the transfer again finishes it only when the import's closing line says every file it
-    left out waits for that second run; otherwise the failure text is the import's own list, unchanged."""
+    """Running the transfer again may finish it only when the import's closing line says every file it
+    left out may be restored by that second run; otherwise the failure text is the import's own list."""
     from hermes_cli.cloud_agents.transfer import failure_text
 
     warnings = ["  Warnings (2 files skipped):", "  a: [Errno 13] Permission denied",
-                "  _external/.m/b: left out because memory provider 'm' was not installed when this import started; "
-                "this import installed it, so run the same import again to restore this file", ""]
+                "  _external/.m/b: left out because no memory provider installed when this import started declares "
+                "this path; this import installed memory provider plugin 'm', so running the same import again may "
+                "restore this file", ""]
 
     text = failure_text([*warnings, *closing]).splitlines()
 

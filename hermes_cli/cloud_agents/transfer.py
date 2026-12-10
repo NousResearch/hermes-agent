@@ -285,21 +285,21 @@ def copy_archive(dashboard: AgentDashboard, archive: Path, on_fraction: Callable
     return size, upload_id
 
 
-_RERUN_ONLY = "Run the same import again to restore them:"  # the import's closing line when nothing else failed
+_RERUN_ONLY = "Run the same import again; it may restore them."  # the import's closing line when nothing else failed
 
 
 def failure_text(lines: list[str]) -> str:
     """What went wrong, from an action's log: the import's own list of files it could not restore
     (up to the blank line that ends it) when it printed one, else the last lines; plus that running
-    the transfer again finishes an import whose only missing files wait for its second run."""
+    the transfer again may finish an import whose only missing files may come with its second run."""
     start = next((i for i, line in enumerate(lines) if line.strip().startswith("Warnings (")
                   and "skipped):" in line), -1)
     end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
     text = ([lines[start].strip(), *[line.strip() for line in lines[start + 1:end] if line[:1].isspace()][:5]]
             if start >= 0 else lines[-3:])
     if any(line.strip() == _RERUN_ONLY for line in lines):
-        text.append("Run the transfer again to finish it: this run installed the memory providers these "
-                    "files wait for, and the next run restores them.")
+        text.append("Run the transfer again: this run installed memory provider plugins, and the next run "
+                    "may restore these files.")
     return "\n".join(text)
 
 

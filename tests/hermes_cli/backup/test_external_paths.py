@@ -179,7 +179,8 @@ class TestMemoryProviderExternalPaths:
     def test_fresh_machine_restores_provider_files_when_the_import_is_re_run(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
         """On a machine without the backup's memory provider, the first import installs the provider
-        from the backup and reports its outside files; re-running the import restores them."""
+        from the backup without running it and reports its outside files; re-running the import
+        restores them."""
         src_home, dst_home = tmp_path / "src", tmp_path / "dst"
         src_hermes, dst_hermes = src_home / ".hermes", dst_home / ".hermes"
         self._make_min_tree(src_hermes)
@@ -188,7 +189,10 @@ class TestMemoryProviderExternalPaths:
         store.mkdir()
         (store / "peer.json").write_text('{"peer":"bob"}')
         monkeypatch.setattr(Path, "home", lambda: src_home)
-        install_memory_provider(src_hermes, ".memstore")
+        plugin = install_memory_provider(src_hermes, ".memstore")
+        with (plugin / "__init__.py").open("a", encoding="utf-8") as init:
+            init.write('\n(Path.home() / "provider-ran.marker").touch()\n')
+        ran = dst_home / "provider-ran.marker"
         monkeypatch.setenv("HERMES_HOME", str(src_hermes))
         zip_path = tmp_path / "backup.zip"
 
@@ -205,23 +209,26 @@ class TestMemoryProviderExternalPaths:
         restored = dst_home / ".memstore" / "peer.json"
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
         assert not restored.exists()
+        assert not ran.exists()  # the plugin this import installed was not loaded by it
         out = capsys.readouterr().out
-        assert ("_external/.memstore/peer.json: left out because memory provider 'declaring' was not installed "
-                "when this import started; this import installed it") in out
+        assert ("_external/.memstore/peer.json: left out because no memory provider installed when this import "
+                "started declares this path; this import installed memory provider plugin 'declaring', so running "
+                "the same import again may restore this file") in out
         assert "install the provider" not in out
-        assert out.rstrip().endswith(f"hermes -p default import --force -- {zip_path}")
+        assert out.splitlines()[-2:] == [f"  hermes -p default import --force -- {zip_path}",
+                                         "Run the same import again; it may restore them."]
         assert revived == []  # a gateway started now would refuse the run that restores the rest
-        assert "the gateway service was not started" in out
+        assert "The gateway service was not started" in out
 
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) is None
         assert restored.read_text() == '{"peer":"bob"}'
         assert revived == [dst_hermes]
 
-    def test_a_skipped_file_names_the_memory_provider_this_import_installed(
+    def test_a_skipped_file_names_the_memory_provider_plugins_this_import_installed(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
-        """A file under a path a memory provider the archive brings declares names that provider; a
-        file no such provider declares is reported as not restored. Other plugins, and providers
-        installed before the import (even when the archive declares more for them), are not named."""
+        """Files no provider installed at the start declares name the memory provider plugin folders
+        the import added. Other plugins, and providers installed before the import (even when the
+        archive brings a new copy of them), are not named."""
         dst_home = tmp_path / "dst"
         hermes_home = dst_home / ".hermes"
         hermes_home.mkdir(parents=True)
@@ -241,23 +248,22 @@ class TestMemoryProviderExternalPaths:
         assert run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
 
         out = capsys.readouterr().out
-        assert ("_external/.honcho/config.json: left out because memory provider 'honcho' was not installed "
-                "when this import started; this import installed it, so run the same import again") in out
-        assert "_external/.misc/b.json: no installed memory provider declares this path" in out
+        for member in ("_external/.honcho/config.json", "_external/.misc/b.json"):
+            assert (f"{member}: left out because no memory provider installed when this import started declares "
+                    "this path; this import installed memory provider plugin 'honcho', so running the same "
+                    "import again may restore this file") in out
         assert "tools_only" not in out and "'zeta'" not in out
-        assert "1 file(s) wait for memory providers this import installed" in out
+        assert "running the same import again may restore 2 of them" in out
         assert not (dst_home / ".honcho").exists()
 
-    @pytest.mark.parametrize("declared, member, waits", [
-        (".memstore", "_external/.memstore/peer.json", True),
-        (".memstore", "_external/.other/peer.json", False),
-        (None, "_external/.mem/peer.json", False),
-    ], ids=["declared-by-the-arriving-provider", "a-path-it-does-not-declare", "a-provider-declaring-nothing"])
-    def test_the_gateway_stays_stopped_only_when_a_second_run_restores_the_skipped_files(
-            self, tmp_path, monkeypatch, capsys, install_memory_provider, declared, member, waits):
-        """An import that brings a memory provider leaves the gateway service stopped and asks for a
-        second run only for files under a path that provider declares; otherwise it starts the
-        service as usual and reports the file as not restored."""
+    @pytest.mark.parametrize("declared, member", [
+        (".memstore", "_external/.other/peer.json"),
+        (None, "_external/.mem/peer.json"),
+    ], ids=["a-path-it-does-not-declare", "a-provider-declaring-nothing"])
+    def test_a_second_run_that_restores_nothing_more_starts_the_gateway(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider, declared, member):
+        """When the memory provider plugin an import brings turns out not to declare the left-out
+        file, the second run reports it as not restored and starts the gateway service as usual."""
         import hermes_cli.backup as backup_mod
         dst_home = tmp_path / "dst"
         hermes_home = dst_home / ".hermes"
@@ -275,11 +281,14 @@ class TestMemoryProviderExternalPaths:
         monkeypatch.setattr(backup_mod, "_revive_gateway_after_import", revived.append)
 
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+        assert revived == [] and "running the same import again may restore" in capsys.readouterr().out
+
+        assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
 
         out = capsys.readouterr().out
-        assert revived == ([] if waits else [hermes_home])
-        assert ("run the same import again" in out) == waits
-        assert (f"{member}: no installed memory provider declares this path" in out) == (not waits)
+        assert revived == [hermes_home]
+        assert f"{member}: no installed memory provider declares this path" in out
+        assert "may restore" not in out
 
     def test_a_damaged_plugin_is_refused_by_the_integrity_check_before_anything_is_restored(
             self, tmp_path, monkeypatch, capsys):
@@ -455,23 +464,25 @@ class TestMemoryProviderExternalPaths:
 
         assert run_import(Namespace(zipfile="--profile=work.zip", force=True, keep_host=False)) == 1
 
-        argv = shlex.split(capsys.readouterr().out.splitlines()[-1])
+        argv = shlex.split(capsys.readouterr().out.splitlines()[-2])
         assert argv == ["hermes", "-p", profile, "import", "--force", "--", str(tmp_path.resolve() / "--profile=work.zip")]
         assert scan_profile_flag(argv[1:])[0] == profile
 
     @pytest.mark.platforms("posix")
     def test_archive_text_is_shown_on_one_line_with_its_hidden_characters_escaped(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
-        """Member names and the archive path come from outside: printed, their tabs, line breaks,
-        terminal controls and text-direction overrides show as escapes, and an archive path holding
-        any is not printed as a command to paste."""
+        """Member names, plugin folder names and the archive path come from outside: printed, their
+        tabs, line breaks, terminal controls and text-direction overrides show as escapes, and an
+        archive path holding any is not printed as a command to paste."""
         from hermes_cli.backup import run_import
         dst_home = tmp_path / "dst"
         hermes_home = dst_home / ".hermes"
         hermes_home.mkdir(parents=True)
         zip_path = self._run_twice_archive(tmp_path, install_memory_provider, "back\tup\u202e.zip")
         with zipfile.ZipFile(zip_path, "a") as zf:
+            zf.writestr("plugins/m\x1b[2Jem/__init__.py", "from agent.memory_provider import MemoryProvider\n")
             zf.writestr("_external/.other/a\tb\x1b[2J\u202ec\x85.json", "{}")
+            zf.writestr("_external/a/../../b.json", "{}")
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         monkeypatch.setattr(Path, "home", lambda: dst_home)
 
@@ -479,8 +490,10 @@ class TestMemoryProviderExternalPaths:
 
         out = capsys.readouterr().out
         assert not any(ch in out for ch in "\t\x1b\u202e\x85")
-        assert "_external/.other/a\\tb\\x1b[2J\\u202ec\\x85.json: no installed memory provider declares" in out
+        assert ("_external/.other/a\\tb\\x1b[2J\\u202ec\\x85.json: left out because no memory provider installed "
+                "when this import started declares this path; this import installed memory provider plugins "
+                "'m\\x1b[2Jem', 'mem'") in out
         assert out.splitlines()[-3:] == [
-            "Fix the cause for the other 1, then run the same import again to restore them:",
             "  the same `hermes import` command again, adding --force; the archive:",
-            f"  {tmp_path.resolve()}/back\\tup\\u202e.zip"]
+            f"  {tmp_path.resolve()}/back\\tup\\u202e.zip",
+            "Fix the cause for the other 1, then run the same import again; it may restore the 2 left out for now."]

@@ -176,12 +176,12 @@ export async function waitForAction(
   }
 }
 
-/** The import's closing line when the only files it left out wait for its second run. */
-const RERUN_ONLY = 'Run the same import again to restore them:'
+/** The import's closing line when the only files it left out may come with its second run. */
+const RERUN_ONLY = 'Run the same import again; it may restore them.'
 
 /** What went wrong, from an action's log: the import's own warning list (the files it could not
  *  restore, up to the blank line that ends it) when it printed one, else the last lines; plus that a
- *  retry finishes an import whose only missing files wait for its second run. */
+ *  retry may finish an import whose only missing files may come with its second run. */
 export function failureText(lines: string[]): string {
   const start = lines.findIndex(line => /^\s*Warnings \(\d+ files? skipped\):/.test(line))
   const end = lines.findIndex((line, index) => index > start && !line.trim())
@@ -200,7 +200,7 @@ export function failureText(lines: string[]): string {
 
   if (lines.some(line => line.trim() === RERUN_ONLY)) {
     text.push(
-      'Retry finishes the transfer: this run installed the memory providers these files wait for, and the next run restores them.'
+      'Retry the transfer: this run installed memory provider plugins, and the next run may restore these files.'
     )
   }
 

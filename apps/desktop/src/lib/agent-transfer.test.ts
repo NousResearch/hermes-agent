@@ -347,22 +347,22 @@ describe('failureText', () => {
     expect(failureText(['a', 'b', 'c', 'Error: bad archive'])).toBe('b\nc\nError: bad archive')
   })
 
-  it('stops at the end of the warning list and says a retry finishes an import that must run twice', () => {
+  it('stops at the end of the warning list and says a retry may finish an import that installed memory providers', () => {
     const lines = [
       '  Warnings (1 files skipped):',
-      "  _external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started",
+      "  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
       '',
       'Note: The hermes-agent codebase was not included in the backup.',
       '  If this is a fresh install, run: hermes update',
-      'Import incomplete: 1 file(s) were not restored (see Warnings above). 1 file(s) wait for memory providers this import installed.',
-      'Run the same import again to restore them:',
-      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip'
+      "Import incomplete: 1 file(s) were not restored (see Warnings above). This import installed memory provider plugin 'honcho'; running the same import again may restore 1 of them.",
+      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip',
+      'Run the same import again; it may restore them.'
     ]
 
     expect(failureText(lines).split('\n')).toEqual([
       'Warnings (1 files skipped):',
-      "_external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started",
-      'Retry finishes the transfer: this run installed the memory providers these files wait for, and the next run restores them.'
+      "_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      'Retry the transfer: this run installed memory provider plugins, and the next run may restore these files.'
     ])
   })
 
@@ -370,17 +370,17 @@ describe('failureText', () => {
     const lines = [
       '  Warnings (2 files skipped):',
       '  memories/MEMORY.md: [Errno 13] Permission denied',
-      "  _external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started",
+      "  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
       '',
-      'Import incomplete: 2 file(s) were not restored (see Warnings above). 1 file(s) wait for memory providers this import installed.',
-      'Fix the cause for the other 1, then run the same import again to restore them:',
-      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip'
+      "Import incomplete: 2 file(s) were not restored (see Warnings above). This import installed memory provider plugin 'honcho'; running the same import again may restore 1 of them.",
+      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip',
+      'Fix the cause for the other 1, then run the same import again; it may restore the 1 left out for now.'
     ]
 
     expect(failureText(lines).split('\n')).toEqual([
       'Warnings (2 files skipped):',
       'memories/MEMORY.md: [Errno 13] Permission denied',
-      "_external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started"
+      "_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path"
     ])
   })
 })

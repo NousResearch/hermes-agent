@@ -55,12 +55,19 @@ function noticeEnding(ctx: GatewayEventContext, cleared: AgentNoticePayload | un
 
 /** Lifecycle text that announces the session left its selected model for a fallback. */
 export function isFallbackSwitchStatus(kind: string | undefined, text: string): boolean {
+  // A validation warning can mention a fallback without announcing a second switch.
+  if (kind === 'model-switch-warning') {
+    return false
+  }
+
   if (kind === 'fallback') {
     return Boolean(text.trim())
   }
 
   return /model fallback|provider fallback|switched to fallback|switching to fallback/i.test(text)
 }
+
+let modelSwitchWarningSequence = 0
 
 /** The toast for a gateway `error`, raised only when the card can't fully say it: a session off
  *  screen, or a bare error (no recovered code) whose card copy is generic — the server's own
@@ -211,6 +218,19 @@ function appendNoticeOnce(
 function appendStatusNotice(ctx: GatewayEventContext, sessionId: string): void {
   const { deps, event, payload, occurredAt } = ctx
   const text = coerceGatewayText(payload?.text).trim()
+
+  if (payload?.kind === 'model-switch-warning') {
+    // Never assign a queued pick to the focused fallback. Preserve the full validation text.
+    if (ctx.explicitSid && text) {
+      appendNoticeOnce(deps, ctx.explicitSid, {
+        at: occurredAt,
+        id: noticeId('model-switch-warning', event, '', `${occurredAt}-${++modelSwitchWarningSequence}`),
+        text: `warning: ${coerceGatewayText(payload.text)}`
+      })
+    }
+
+    return
+  }
 
   // Proposed jobs are not saved until the turn-end card settles.
   if (payload?.kind === 'schedule_outcome') {

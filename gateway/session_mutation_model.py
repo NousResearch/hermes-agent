@@ -18,6 +18,7 @@ class _Route(NamedTuple):
     base_url: str
     api_key: object  # a callable bearer (Azure Entra) stays callable
     api_mode: str = ''
+    warning_provider: str = ''  # identity only; routing keeps the configured provider
 
 
 def refuse_persistent(effort, provider, model, base_url, api_mode, field):
@@ -39,7 +40,8 @@ def _current_route(authority, live, old):
     pick on the same entry must not read as a route change. Only the session's own route counts:
     a fallback is where a turn lands, not what the user switches from. A route that cannot be
     resolved here must not block leaving it: like main's agent-less ``--provider`` path, the
-    pick then switches from the configured provider alone and resolves its own target.
+    pick then switches from the configured provider alone and resolves its own target. Auto/unset
+    warning identity uses the resolved runtime provider; routing keeps its original value.
     """
     from gateway.session_policy import profile_read_scope
     from hermes_cli.auth import AuthError
@@ -56,9 +58,11 @@ def _current_route(authority, live, old):
                          "the configured provider instead", exc)
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
                                   block.get('base_url') or '', '', block.get('api_mode') or '')
-    return config, _Route(block.get('provider') or runtime.get('provider') or '', model or '',
+    provider = block.get('provider') or runtime.get('provider') or ''
+    warning_provider = runtime.get('provider') if provider.strip().lower() in ('', 'auto') else provider
+    return config, _Route(provider, model or '',
                           runtime.get('base_url') or '', runtime.get('api_key') or '',
-                          runtime.get('api_mode') or block.get('api_mode') or '')
+                          runtime.get('api_mode') or block.get('api_mode') or '', warning_provider or '')
 
 
 def resolve_model_pick(**kwargs):
@@ -80,7 +84,10 @@ def resolve_model_pick(**kwargs):
     return result
 
 
-async def prepare_model(authority, live, payload, prepared):
+async def prepare_model(authority, live, payload, prepared, *, implicit_provider=False):
+    """Prepare a ``model`` mutation's policy. *implicit_provider*: the payload pins the provider a typed
+    ``/model`` without ``--provider`` resolved to, so a provider change is still reported (also when
+    the payload confirms such a deferred pick its boundary asked about)."""
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
     from hermes_cli.model_switch import apply_model_selection
@@ -99,6 +106,7 @@ async def prepare_model(authority, live, payload, prepared):
     # the profile's current read; every other session keeps ``config`` for its own route below.
     resolution = config if old.follows_profile else await asyncio.to_thread(
         _provider_resolution_config, authority, config, old.ignore_user_config)
+    custom_providers = get_compatible_custom_providers(resolution)
 
     def switch(**kwargs):
         result = resolve_model_pick(**kwargs)
@@ -107,7 +115,7 @@ async def prepare_model(authority, live, payload, prepared):
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
         current_api_key=current.api_key, explicit_provider=payload.get('provider', ''),
         is_global=False, user_providers=resolution.get('providers'),
-        custom_providers=get_compatible_custom_providers(resolution))
+        custom_providers=custom_providers)
     if 'reasoning' in payload:
         # Measured on the resolved TARGET route (typed, picked or deferred), before any commit.
         refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,
@@ -121,6 +129,9 @@ async def prepare_model(authority, live, payload, prepared):
     session_id = prepared['snapshot']['receipt']['session_id']
     # A pick off the trial makes a trial chat an ordinary one, so it holds whatever the default becomes.
     old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result) or old
+    if 'confirm' in payload and not implicit_provider:
+        implicit_provider = await asyncio.to_thread(
+            _confirms_implicit_pick, authority, session_id, payload)
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
@@ -196,7 +207,39 @@ async def prepare_model(authority, live, payload, prepared):
         key = None
     policy = bind_launch_key(authority, session_id, policy, key,
                              config_secrets=secrets)
-    return dict(prepared, policy=asdict(policy))
+    # Reset returns to the user's configured default route; it is never an automatic provider
+    # choice and therefore must not emit the implicit-switch cost warning.
+    notice = _provider_change_notice(
+        result, current.warning_provider or current.provider, resolution, custom_providers,
+        not reset and (implicit_provider or not payload.get('provider')))
+    return dict(prepared, policy=asdict(policy), **notice)
+
+
+def _confirms_implicit_pick(authority, session_id, payload):
+    """Whether *payload* confirms the deferred pick asked for *session_id* (its stored payload plus the
+    ``confirm`` token) and that pick left the provider to the resolver (``implicit_provider``). A pick
+    confirmed while a turn ran was deferred with that confirmation's (now stale) token, so the token
+    is ignored on both sides."""
+    from gateway.session_persistence import authority_persistence
+    stored = authority_persistence(authority).runtime.deferred_pick(session_id)
+    pick = stored.pick if stored is not None else {}
+
+    def selection(value):
+        return {k: v for k, v in value.items() if k != 'confirm'}
+    return (bool(pick.get('implicit_provider')) and 'awaiting_confirm' in pick
+            and selection(pick.get('payload') or {}) == selection(payload))
+
+
+def _provider_change_notice(result, previous, resolution, custom_providers, implicit_provider):
+    """Combine the implicit provider change and validation warnings for publication after commit.
+
+    The provider identity comes from the previous runtime, independently of the routing input."""
+    from hermes_cli.model_switch_provider_warning import implicit_provider_change_warning
+    provider_warning = implicit_provider_change_warning(
+        previous, result.target_provider, resolution.get('providers'), custom_providers
+    ) if implicit_provider and previous.strip().lower() not in ('', 'auto') else ''
+    warning = '\n\n'.join(w for w in (provider_warning, result.warning_message) if w)
+    return {'provider_switch_warning': warning} if warning else {}
 
 
 def is_model_reset(payload):

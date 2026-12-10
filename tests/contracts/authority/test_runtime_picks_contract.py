@@ -63,6 +63,24 @@ def test_defer_model_pick_keeps_the_latest_pick_and_its_receipt(backend, scope_a
         _defer(store, epoch + 1, "m6", "model", {"model": "x"})
 
 
+def test_a_deferred_model_pick_keeps_its_implicit_provider_intent_through_the_slot_merges(backend, scope_a):
+    # CONTRACT: a model pick whose provider the resolver chose stores ``implicit_provider: true``; a level deferred beside it and the asked mark keep it; a later model pick stores its own intent (none when explicit).
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    payload = {"model": "gpt", "provider": "openrouter"}
+    key, digest = mutation_receipt_key("p", SESSION, "m1", operation="model", payload=payload, expected_revision=0)
+    store.runtime.defer_model_pick(epoch, key=key, digest=digest, session_id=SESSION,
+                                   pick=DeferredPick("model", "p", "m1", payload, implicit_provider=True))
+    assert store.runtime.deferred_pick(SESSION).pick["implicit_provider"] is True
+    _defer(store, epoch, "r1", "reasoning", {"effort": "high"})
+    slot = store.runtime.deferred_pick(SESSION)
+    assert slot.pick["implicit_provider"] is True and slot.pick["reasoning"]["request_id"] == "r1"
+    store.runtime.mark_deferred_pick_asked(SESSION, stored=slot.stored, confirm="tok")
+    assert store.runtime.deferred_pick(SESSION).pick["implicit_provider"] is True
+    _defer(store, epoch, "m2", "model", {"model": "claude", "provider": "anthropic"})
+    assert "implicit_provider" not in store.runtime.deferred_pick(SESSION).pick
+
+
 def test_forget_and_mark_asked_compare_the_stored_value(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

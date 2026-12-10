@@ -24,6 +24,7 @@ from utils import base_url_host_matches, base_url_hostname, base_url_origin
 from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
+from hermes_cli.model_switch_provider_warning import canonical_provider, implicit_provider_change_warning
 from hermes_cli.route_identity import normalize_route_base_url
 
 
@@ -459,6 +460,7 @@ class ModelSwitchResult:
     # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
     # entry or a process provider's declared id, which name a model like a plain pick.
     alias_endpoint_applied: bool = False
+    provider_switch_warning: str = ""  # a pick without --provider moved to another canonical provider
 
 
 @dataclass(frozen=True)
@@ -751,14 +753,6 @@ def _ambiguous_alias_message(err: AmbiguousAliasError) -> str:
         f"Pick one with /model <exact-model-name>.")
 
 
-def _provider_identity(name: str, user_providers: Optional[dict] = None,
-                       custom_providers: Optional[list] = None) -> str:
-    """Id a provider name routes to, e.g. ``custom:<name>`` for a legacy ``custom_providers``
-    entry, so an alias naming it by its bare name compares equal to the resolved provider."""
-    pdef = resolve_provider_full(name, user_providers, custom_providers) if name else None
-    return pdef.id if pdef is not None else normalize_provider(name or "")
-
-
 def resolve_alias(raw_input: str, current_provider: str, user_providers: Optional[dict] = None,
                   custom_providers: Optional[list] = None) -> Optional[tuple[str, str, str]]:
     """Resolve a short alias against the current provider's catalog.
@@ -779,11 +773,11 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
     # different providers: prefer the one served by current_provider, since insertion order is
     # not a routing decision and the wrong alias hands back another provider's base_url.
     reverse_fallback: Optional[tuple[str, str, str]] = None
-    current_id = _provider_identity(current_provider, user_providers, custom_providers)
+    current_id = canonical_provider(current_provider, user_providers, custom_providers)
     for alias_name, da in DIRECT_ALIASES.items():
         if da.model.lower() != key:
             continue
-        if _provider_identity(da.provider, user_providers, custom_providers) == current_id:
+        if canonical_provider(da.provider, user_providers, custom_providers) == current_id:
             return (da.provider, da.model, alias_name)
         if reverse_fallback is None:
             reverse_fallback = (da.provider, da.model, alias_name)
@@ -1286,8 +1280,8 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     if alias_result is not None:
         alias_provider, st.new_model, alias_name = alias_result
         # Adopt the alias (its url/key) only if it is the named provider's, else it borrows this identity.
-        if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
-                == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
+        if (canonical_provider(alias_provider, st.user_providers, st.custom_providers)
+                == canonical_provider(st.target_provider, st.user_providers, st.custom_providers)):
             st.resolved_alias = alias_name
             if (da := DIRECT_ALIASES.get(alias_name)) and normalize_provider(da.provider) == "custom" and (
                     normalize_route_base_url(da.base_url) not in ("", normalize_route_base_url(pdef.base_url))):
@@ -1814,7 +1808,12 @@ def switch_model(
         fail = step(st)
         if fail is not None:
             return fail
-    return _build_switch_result(st)
+    result = _build_switch_result(st)
+    # Config routing may promote st.explicit_provider; only the caller knows the user's intent.
+    if not explicit_provider:
+        result.provider_switch_warning = implicit_provider_change_warning(
+            current_provider, result.target_provider, user_providers, custom_providers)
+    return result
 
 
 def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any, alias_credential: Optional[dict] = None) -> dict[str, Any]:

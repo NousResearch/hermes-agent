@@ -44,6 +44,7 @@ import {
 import { reportGatewayStartTimeout } from './gatewayStartTimeout.js'
 import type { GatewayEventHandlerContext, NoticeLevel } from './interfaces.js'
 import { applyControlSnapshot } from './loopStatus.js'
+import { migrateModelSwitchWarnings, showModelSwitchWarning } from './modelSwitchWarnings.js'
 import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlayStore.js'
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
@@ -694,9 +695,12 @@ interface SessionInfoSinks {
   setStatus: (status: string) => void
 }
 
-function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, setStatus }: SessionInfoSinks): void {
-  const current = getUiState().info
-  const incoming = payload as SessionInfo | undefined
+function applySessionInfo(
+  ev: Extract<AnyGatewayEvent, { type: 'session.info' }>,
+  { appendMessage, setHistoryItems, setStatus }: SessionInfoSinks
+): void {
+  const { info: current, sid, storedSid: previousStoredSid } = getUiState()
+  const incoming: SessionInfo | undefined = ev.payload
 
   if (!incoming) {
     return
@@ -708,8 +712,7 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
 
   let info: SessionInfo = { ...current, ...incoming }
 
-  // A busy-time admission painted no bubble at submit; paint it when the
-  // authority starts it, so it lands after the previous assistant reply.
+  // Show a queued message only when it starts, after the previous reply.
   for (const started of newlyStartedRows(current?.pending_submissions, incoming.pending_submissions)) {
     markBubbleShown(started.input_id)
     // Submitted here: show it as it was typed, chips and their sections.
@@ -717,26 +720,23 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
     appendMessage({ role: 'user', text: pastes?.display ?? started.user, ...(pastes && { pastes: pastes.pastes }) })
   }
 
-  // A replayed snapshot can be the only terminal signal after reconnect.
-  // Missing running on older gateways must not clear a live turn.
+  // A replay can end a turn after reconnect; a missing running flag cannot.
   if (incoming.running === true) {
     patchUiState({ busy: true, status: 'running…' })
   }
 
   if (incoming.running === false) {
     turnController.clearStatusTimer()
-    // The authority settles the row before it publishes the final, so this snapshot
-    // can land a frame ahead of `message.complete`; the trail (tool rows, reasoning)
-    // stays parked for that final to archive instead of being dropped here.
+    // The snapshot can precede message.complete; keep the trail for the final to archive.
     turnController.idle({ keepTurnArchive: true })
     setStatus('ready')
   }
 
-  // Agent-less producers (lazy cwd switches, `_fallback_session_info`) send
-  // payloads without a durable id — keep the one we already track so a
-  // later reconnect still resumes this session.
-  const storedSid = info.stored_session_id || getUiState().storedSid
-
+  // Agent-less snapshots omit the durable ID needed to resume after reconnect.
+  const storedSid = info.stored_session_id || previousStoredSid
+  if (sid && ev.session_id === sid && incoming.stored_session_id) {
+    migrateModelSwitchWarnings(previousStoredSid || sid, incoming.stored_session_id)
+  }
   if (storedSid) {
     info = { ...info, stored_session_id: storedSid }
   }
@@ -1319,7 +1319,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return true
     }
 
-    return settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+    if (settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)) return true
+    return showModelSwitchWarning(ev, ctx)
   }
 
   return (ev: AnyGatewayEvent) => {
@@ -1390,7 +1391,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'session.info':
-        applySessionInfo(ev.payload, { appendMessage, setHistoryItems, setStatus })
+        applySessionInfo(ev, { appendMessage, setHistoryItems, setStatus })
 
         return
 

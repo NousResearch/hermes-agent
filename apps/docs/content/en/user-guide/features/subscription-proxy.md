@@ -64,12 +64,13 @@ Model:      Hermes-4-70B    # or Hermes-4.3-36B, Hermes-4-405B
 ```
 
 Every other local OS account can reach a loopback port, so the proxy
-answers only callers that send its token as `Authorization: Bearer <token>`.
+answers only callers that send its token as a Bearer token in the `Authorization` header.
 A new token is minted on each start and, once the port is bound, written
-owner-only to `proxy_token` in the active profile's home (`~/.hermes/proxy_token`
+owner-only (0600 on POSIX; on Windows the file inherits its directory's permissions)
+to `proxy_token` in the active profile's home (`~/.hermes/proxy_token`
 for the default profile); to keep one across restarts (for apps whose config
 you don't want to edit each time) set `HERMES_PROXY_TOKEN` in that profile's
-`.env` (no leading or trailing whitespace).
+`.env` (no leading or trailing whitespace, no control characters).
 The token never leaves the proxy: it attaches your real Portal credential to
 the upstream request instead. Refreshes happen automatically when the bearer
 approaches expiry.

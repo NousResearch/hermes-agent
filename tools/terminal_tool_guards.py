@@ -21,8 +21,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
-from pm import shell as pm_shell
-from terminal_backends.local import build_subprocess_env
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -524,6 +522,11 @@ def _bash_parses(command: str) -> bool:
     """`bash -n` accepts *command*. Bash reads a script line by line, so a syntax error on a later
     line ends the shell after earlier lines started their jobs. Uses the bash the local backend
     runs commands with (``pm.shell.bash``); none found keeps the refusal."""
+    # Lazy on purpose: only an `&` command reaches this, and the guard module must stay importable
+    # without the local backend (tool harnesses stub `terminal_backends` before importing it).
+    from pm import shell as pm_shell  # health: allow PLC0415 -- rare path; guards import without the local backend
+    from terminal_backends.local import build_subprocess_env  # health: allow PLC0415 -- same
+
     bash = pm_shell.bash()
     if not bash:
         return False

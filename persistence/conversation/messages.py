@@ -1456,3 +1456,17 @@ class MessageRepository(Protocol):
     def transcript_cursor_state(self, session_id: SessionId, through_id: MessageId, lineage_ids: Sequence[SessionId]) -> tuple[int, int, int]:
         """``(live rows, inactive rows, transcript revision)`` over ``lineage_ids``: the session's own live rows with id at most ``through_id`` plus every live row of the other segments, every inactive row, and the summed per-session revision. An append to the session moves none of them; a compaction or rewind moves the second, a deletion of a counted row the first, an in-place rewrite of a displayed row (a reaction, a display kind) the third."""
         ...
+
+
+def is_bare_silence_verdict_row(role: Any, content: Any, tool_calls: Any = None) -> bool:
+    """Return True for an assistant row whose entire content is a silence verdict marker.
+
+    Silence-verdict rows (e.g. ``[SILENT]``, ``NO_REPLY``) are persisted in the
+    transcript for crash recovery (visible in ``TranscriptView.ALL``), but must
+    not leak into ``ACTIVE`` or ``DISPLAY`` transcript reads.
+    """
+    if role != "assistant" or tool_calls:
+        return False
+    from gateway.response_filters import is_intentional_silence_response
+
+    return is_intentional_silence_response(content)

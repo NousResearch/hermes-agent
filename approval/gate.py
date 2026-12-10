@@ -875,9 +875,56 @@ def _allowlisted(command: str) -> dict:
     return allowlisted_result(rule, "; ".join(text for _, text in findings))
 
 
+_UNATTENDED_SMART_NOTE = (
+    " Nobody can approve it in this unattended run. If it edits files, make the same edit with the patch or write_file tool; "
+    "otherwise do not retry it another way, and block with the command and why it is needed."
+)
+
+
+def _log_unattended_refusal(command: str, description: str, pattern_key: str, pattern_keys: list[str],
+                            session_key: str, reason: str) -> None:
+    """Tell the observer hooks (the approval log) that an unattended run was refused, and why. Never raises."""
+    try:
+        from agent.redact import redact_sensitive_text
+        approval_context._fire_approval_hook(
+            "post_approval_response",
+            command=redact_sensitive_text(command, force=True),
+            description=redact_sensitive_text(reason, force=True),
+            pattern_key=pattern_key, pattern_keys=list(pattern_keys), session_key=session_key,
+            surface="unattended", choice="unattended_refused", decided_by="policy")
+    except Exception as exc:
+        logger.debug("Unattended refusal hook failed: %s", exc)
+
+
+def _unattended_smart(spec: "_GateSpec", command: str, description: str, pattern_key: str,
+                      pattern_keys: list[str]) -> dict | None:
+    """``approvals.<ctx>_mode: smart``: the guardian LLM decides, nobody is ever asked. None = APPROVE
+    (run it); a blocked result for DENY or ESCALATE, which an unattended run cannot resolve. A command the
+    scanners could not read to the end never reaches the guardian. DENY counts toward the denial breaker."""
+    session_key = get_current_session_key()
+    if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
+        return {"approved": False, "message": _scan_incomplete_block(_NO_REVIEWER_PRESENT)["message"]}
+    result, _ = _smart_gate(spec, command, description, pattern_key, pattern_keys, session_key,
+                            human_present=False)
+    if result is None:
+        _log_unattended_refusal(command, description, pattern_key, pattern_keys, session_key,
+                                f"guardian could not clear it (ESCALATE): {description}")
+        return {"approved": False, "message": (
+            f"BLOCKED by smart approval: {description}. The guardian could not clear it (ESCALATE).{_UNATTENDED_SMART_NOTE}"),
+            "pattern_key": pattern_key, "description": description}
+    if result.get("approved"):
+        return None
+    _log_unattended_refusal(command, description, pattern_key, pattern_keys, session_key,
+                            f"guardian denied it (DENY): {description}")
+    result["message"] += _UNATTENDED_SMART_NOTE
+    return result
+
+
 def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
-    """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
-    if ctx.mode() != "deny":
+    """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow.
+    ``smart`` mode sends the findings to the guardian LLM instead; the remote-write check below still applies."""
+    mode = ctx.mode()
+    if mode not in ("deny", "smart"):
         return None
 
     def block(subject: str, noun: str = "dangerous commands",
@@ -885,7 +932,12 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
         return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
-    if pending is not None:
+    if pending is not None and mode == "smart":
+        keys, description = pending
+        smart_result = _unattended_smart(_COMMAND_GATE, command, description, keys[0], keys)
+        if smart_result is not None:
+            return smart_result
+    elif pending is not None:
         keys, description = pending
         result = block(f"Command flagged as dangerous ({description})")
         if ctx.name == "single_query":
@@ -1323,6 +1375,13 @@ def _run_approval_gate(
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(message, pattern_key=pattern_key, description=description)
+        for ctx in contexts:
+            if ctx.mode() == "smart":
+                smart_result = _unattended_smart(_ACTION_GATE, display_target, description, pattern_key,
+                                                 pattern_keys or [pattern_key])
+                if smart_result is None:
+                    return _approved()
+                return _blocked(smart_result["message"], pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
@@ -1594,6 +1653,14 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
             "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
+    for ctx in contexts:
+        if ctx.mode() == "smart":
+            smart_result = _unattended_smart(_EXECUTE_CODE_GATE, f"execute_code <<'PY'\n{code}\nPY\n", description,
+                                             pattern_key, [pattern_key])
+            if smart_result is None:
+                return _approved()
+            return _denied(smart_result["message"], pattern_key=pattern_key, description=description,
+                           outcome="blocked", noun="code")
     if contexts:
         return _approved()
 

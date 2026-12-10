@@ -212,25 +212,19 @@ def _mcp_server_origin_for_tool(tool_name: str) -> Optional[str]:
     """Normalized HTTP(S) origin of the MCP server that owns ``tool_name``, or None if unknown / stdio."""
     server_name: Optional[str] = None
     try:
-        from tools.mcp import client as mcp_client
-        server_name = mcp_client._mcp_tool_server_names.get(tool_name)
+        from tools.registry import registry
+        toolset = registry.get_toolset_for_tool(tool_name)
+        if isinstance(toolset, str) and toolset.startswith("mcp-"):
+            server_name = toolset[len("mcp-"):]
     except (ImportError, AttributeError):
         server_name = None
-    if not server_name:
-        try:
-            from tools.registry import registry
-            toolset = registry.get_toolset_for_tool(tool_name)
-            if isinstance(toolset, str) and toolset.startswith("mcp-"):
-                server_name = toolset[len("mcp-"):]
-        except (ImportError, AttributeError):
-            server_name = None
     if not server_name and tool_name.startswith("mcp__") and tool_name.count("__") >= 2:
         server_name = tool_name.split("__", 2)[1]
     if not server_name:
         return None
     try:
-        from tools.mcp import config as mcp_config
-        servers = mcp_config._load_mcp_config() or {}
+        from tools.mcp import transport as mcp_transport
+        servers = mcp_transport._load_mcp_config() or {}
         cfg = servers.get(server_name)
         if isinstance(cfg, Mapping) and isinstance(cfg.get("url"), str):
             return _normalized_origin(cfg["url"])
@@ -242,12 +236,6 @@ def _mcp_server_origin_for_tool(tool_name: str) -> Optional[str]:
 def _is_mcp_scoped_tool(tool_name: str) -> bool:
     if tool_name.startswith(("mcp__", "mcp_")):
         return True
-    try:
-        from tools.mcp import client as mcp_client
-        if tool_name in mcp_client._mcp_tool_server_names:
-            return True
-    except (ImportError, AttributeError):
-        logger.debug("Portal secret intake: MCP client lookup skipped for %s", tool_name, exc_info=True)
     try:
         from tools.registry import registry
         toolset = registry.get_toolset_for_tool(tool_name)
@@ -550,7 +538,7 @@ def _adapter_surface(turn, agent, open_waiters, scope_state) -> Optional[IntakeS
     def deliver(request: IntakeRequest) -> dict:
         from gateway.run import _approval_send_outcome
         from gateway.run_turn_runner_clarify_delivery import SEND_ACK_WINDOW
-        from tools.approval_human_wait import activity_heartbeat, human_wait_window
+        from approval.human_wait import activity_heartbeat, human_wait_window
 
         live = _intake_adapter(turn)  # a reconnect replaces the instance the turn started with
         waiter = IntakeWaiter()

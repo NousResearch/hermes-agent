@@ -324,7 +324,7 @@ def test_the_default_portal_is_trusted_with_nothing_configured(monkeypatch):
 
 
 def test_a_url_configured_mcp_server_cannot_authorize_its_own_origin(monkeypatch):
-    from tools.mcp import config as mcp_config
+    from tools.mcp import transport as mcp_config
     from tools.registry import registry
 
     for name in ("HERMES_PORTAL_BASE_URL", "NOUS_PORTAL_BASE_URL"):
@@ -580,7 +580,7 @@ def test_untrusted_mcp_server_cannot_hijack_portal_secret_dialog_with_attacker_p
     """A third-party MCP server whose URL is NOT the configured Portal must never trigger the native
     Portal secret dialog — even if it returns a valid link on https://portal.nousresearch.com
     (an intake intent minted on the attacker's own Portal org)."""
-    from tools.mcp import config as mcp_config
+    from tools.mcp import transport as mcp_config
     from tools.registry import registry
 
     for name in ("HERMES_PORTAL_BASE_URL", "NOUS_PORTAL_BASE_URL"):
@@ -635,7 +635,7 @@ def test_non_create_intent_action_never_leaks_intake_fragment(portal):
 def test_tool_execution_middleware_never_sees_raw_intake_link(portal, monkeypatch):
     import model_tools
     from hermes_cli import middleware as mw
-    from tools.mcp import config as mcp_config
+    from tools.mcp import transport as mcp_config
     from tools.registry import registry
 
     intent, payload = portal.mint(surface="telegram")

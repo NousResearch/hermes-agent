@@ -110,6 +110,57 @@ class _SlashWire:
             await asyncio.gather(*pending)
 
 
+async def _shared_session_drain(adapter, monkeypatch):
+    """A real session authority (SQLite ledger, drain) over one shared Slack channel session: the
+    turn the drain executes is stood in for (sends ``working on X``, waits for ``gates[X]``, raises
+    for a text in ``failing``, answers ``answer X``). ``find(text)`` is that input's ledger row."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_ingress import executing_admission
+
+    monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1,U2")
+    wire = _SlashWire(adapter, monkeypatch)
+    config = GatewayConfig()
+    config.group_sessions_per_user = adapter.config.extra["group_sessions_per_user"] = False
+    runner = GatewayRunner(config)
+    runner.adapters = {Platform.SLACK: adapter}
+    handle, gates, failing = runner._handle_message, {"A": asyncio.Event(), "B": asyncio.Event()}, set()
+
+    async def turn(event):
+        if not executing_admission.get():
+            return await handle(event)
+        await adapter.send("C1", f"working on {event.text}", metadata={"slack_team_id": "T1"})
+        await gates[event.text].wait()
+        if event.text in failing:
+            raise RuntimeError("turn failed")
+        return f"answer {event.text}"
+    runner._handle_message = turn
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="drain")
+    runner._wire_adapter_handlers(adapter)
+
+    def find(text):
+        return next((row for sid in authority.sessions for row in authority.persistence.admissions.list(
+            session_id=sid, pending_only=False) if row.payload.get("text") == text), None)
+    return authority, wire, find, gates, failing
+
+
+async def _wait(predicate, what):
+    from tests.waiting import async_wait_until
+    await async_wait_until(predicate, what=what)
+
+
+async def _wait_status(find, text, status):
+    await _wait(lambda: getattr(find(text), "status", None) == status, f"{text} {status}")
+
+
+def _close(authority, gates):
+    from persistence_assembly import close_stores_under
+    for gate in gates.values():
+        gate.set()
+    close_stores_under(authority.persistence.scope.profile_dir)
+
+
 class TestSlashInvocationPrivateReply:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("row", [
@@ -523,6 +574,43 @@ class TestSlashOwnerScope:
                     "plain-message": [("public", "working on B")], "cancelled": []}[row]
         assert [lane for lane in wire.out if lane[-1].startswith("working on")] == [
             ("url", "queue A", "working on A"), *expected]
+        assert authority.admission_raw == {}
+
+    @pytest.mark.asyncio
+    async def test_a_row_run_before_its_admitter_resumes_answers_its_own_invocation(self, adapter, monkeypatch):
+        """A running drain may claim a queued command's row as soon as it is committed, before the
+        admitting task resumes (here held right after the real SQLite commit). The row's in-turn text
+        and its final reply, sent by the drain with no live waiter, both reach its own invocation,
+        and nothing of it is kept once it is terminal."""
+        import threading
+        authority, wire, find, gates, _failing = await _shared_session_drain(adapter, monkeypatch)
+        committed, release_write = threading.Event(), threading.Event()
+        write = authority._admit_native_write
+
+        def pause_after_commit(**kwargs):
+            row = write(**kwargs)
+            if row["payload"]["text"] == "B":
+                committed.set()
+                assert release_write.wait(10)
+            return row
+        monkeypatch.setattr(authority, "_admit_native_write", pause_after_commit)
+        gates["B"].set()
+        try:
+            await wire.slash("/queue A", user="U1")
+            await _wait_status(find, "A", "started")
+            second = asyncio.create_task(wire.slash("/queue B", user="U2"))
+            await _wait(committed.is_set, "B committed, its admitter not resumed")
+            gates["A"].set()
+            await _wait(lambda: any(lane[-1] == "answer B" for lane in wire.out), "B settled and delivered")
+            release_write.set()
+            await second
+            await wire.settle()
+            assert find("B").status == "terminal"
+        finally:
+            release_write.set()
+            _close(authority, gates)
+        assert [lane for lane in wire.out if lane[-1] in ("working on B", "answer B")] == [
+            ("url", "queue B", "working on B"), ("url", "queue B", "answer B")]
         assert authority.admission_raw == {}
 
     @pytest.mark.asyncio

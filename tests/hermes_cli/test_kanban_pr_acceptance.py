@@ -9,6 +9,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_connect import connect
+from hermes_cli.kanban_pr_acceptance import collect_acceptance
 
 
 @pytest.fixture
@@ -347,3 +348,98 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
             "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
+
+
+# --- #167148: a failed acceptance read names its cause instead of one generic "infra" ---
+
+_PR_URL = "https://github.com/acme/repo/pull/7"
+
+
+def _gh_shim(tmp_path, monkeypatch, body: str) -> None:
+    """Install a ``gh`` on PATH that runs ``body`` (Python source) — no server needed.
+
+    PATH is replaced outright, so an accidental real ``gh`` can never answer.
+    """
+    shim = tmp_path / "bin"
+    shim.mkdir(exist_ok=True)
+    gh = shim / "gh"
+    gh.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(shim))
+
+
+def _receipt(tmp_path, monkeypatch) -> dict:
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    return collect_acceptance("acme/repo", _PR_URL)
+
+
+@pytest.mark.platforms("posix")
+def test_acceptance_without_gh_is_config_not_infra(tmp_path, monkeypatch):
+    """A missing ``gh`` binary is a fixable install/config problem, not a blip to retry."""
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    receipt = _receipt(tmp_path, monkeypatch)
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "config"
+    assert "FileNotFoundError" in receipt["detail"] and "gh not on PATH" in receipt["detail"]
+    assert "endpoint graphql" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_acceptance_graphql_error_envelope_names_the_error_type(tmp_path, monkeypatch, exit_code):
+    """gh prints the GraphQL envelope even when it exits non-zero; its ``type`` must survive
+    (with the endpoint) instead of the collapsed "evidence unavailable … retry" text."""
+    _gh_shim(tmp_path, monkeypatch,
+             "import json, sys\n"
+             "print(json.dumps({'data': {'repository': None}, 'errors': [{'type': 'NOT_FOUND'}]}))\n"
+             f"sys.exit({exit_code})")
+    receipt = _receipt(tmp_path, monkeypatch)
+    assert receipt["classification"] == "malformed_response"
+    assert "GraphQL errors: NOT_FOUND" in receipt["detail"]
+    assert "endpoint graphql" in receipt["detail"]
+    assert "stderr" not in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_acceptance_shape_drift_names_the_exception_class_and_phase(tmp_path, monkeypatch):
+    """``["data"]["repository"]`` missing is shape drift: a KeyError, not a transient blip."""
+    _gh_shim(tmp_path, monkeypatch, "import json\nprint(json.dumps({'data': {}}))")
+    receipt = _receipt(tmp_path, monkeypatch)
+    assert receipt["classification"] == "malformed_response"
+    assert "KeyError" in receipt["detail"] and "endpoint graphql" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_acceptance_non_json_stdout_is_malformed_response(tmp_path, monkeypatch):
+    _gh_shim(tmp_path, monkeypatch, "print('not json at all')")
+    receipt = _receipt(tmp_path, monkeypatch)
+    assert receipt["classification"] == "malformed_response"
+    assert "JSONDecodeError" in receipt["detail"] and "endpoint graphql" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_acceptance_empty_check_run_page_names_the_check_runs_phase(tmp_path, monkeypatch):
+    """An empty pagination page (``pages[0]["total_count"]``) is an IndexError naming the
+    phase that consumed it — the repository/PR read itself succeeded."""
+    _gh_shim(tmp_path, monkeypatch,
+             "import json, sys\n"
+             "graphql = {'data': {'repository': {'pullRequest': {\n"
+             "    'headRefOid': 'a' * 40, 'baseRefName': 'main', 'state': 'OPEN',\n"
+             "    'baseRef': {'branchProtectionRule': {'requiredStatusChecks': [\n"
+             "        {'context': 'required', 'app': {'databaseId': 1}}]}}}}}}\n"
+             "endpoint = sys.argv[2]\n"
+             "print(json.dumps(graphql if endpoint == 'graphql' else ([] if 'check-runs' in endpoint else [[]])))")
+    receipt = _receipt(tmp_path, monkeypatch)
+    assert receipt["classification"] == "malformed_response"
+    assert "IndexError" in receipt["detail"] and "endpoint check-runs" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_acceptance_unexpected_gh_exit_is_infra_with_the_class_and_phase(tmp_path, monkeypatch):
+    """A non-auth, non-GraphQL gh failure stays retryable but names its class and endpoint."""
+    _gh_shim(tmp_path, monkeypatch, "import sys\nsys.stderr.write('network unreachable')\nsys.exit(1)")
+    receipt = _receipt(tmp_path, monkeypatch)
+    assert receipt["classification"] == "infra"
+    assert "CalledProcessError" in receipt["detail"] and "endpoint graphql" in receipt["detail"]
+    # gh's stderr can carry host/credential detail and must never be persisted.
+    assert "network unreachable" not in receipt["detail"]

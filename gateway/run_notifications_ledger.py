@@ -64,13 +64,13 @@ async def settle_claims(settle: Settle, ops: Iterable[tuple[str, str, str]]) -> 
         return
     future = _submit(lambda: [settle(*op) for op in ops])
     task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        # Settling on the way out of a cancel (a finally after a stuck claim): wait only as long as a
+        # cancelled caller would, once; the settle keeps running on the pool if it is stuck behind a lock.
+        await _landed(future)
+        return
     try:
-        if task is not None and task.cancelling():
-            # Settling on the way out of a cancel (a finally after a stuck claim): wait only as long as a
-            # cancelled caller would; the settle keeps running on the pool if it is stuck behind a lock.
-            await _landed(future)
-        else:
-            await asyncio.shield(future)
+        await asyncio.shield(future)
     except asyncio.CancelledError:
         await _landed(future)
         raise

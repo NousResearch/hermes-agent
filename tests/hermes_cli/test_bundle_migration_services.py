@@ -19,7 +19,7 @@ from hermes_cli.bundle_migration.pending_state import (
 )
 from hermes_cli.gateway_windows import _build_scheduled_task_xml, _build_startup_launcher
 
-from tests.hermes_cli.test_bundle_migration import _fake_bundle_root, _seed_hermes_home
+from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _seed_hermes_home
 
 
 def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force_unit_path(

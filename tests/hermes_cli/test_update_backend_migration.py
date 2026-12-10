@@ -640,7 +640,8 @@ def test_the_real_dry_run_on_a_home_without_a_backend_has_nothing_to_move(tmp_pa
     home.mkdir(mode=0o700)
     user.mkdir()
     env = child_env()
-    env.update(HOME=str(user), HERMES_HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
+               PYTHONPATH=str(Path(__file__).resolve().parents[2]))
     code = ("import json, sys; from pathlib import Path; from hermes_cli import update_backend_migration as m; "
             "print('RESULT ' + json.dumps(m.dry_run(Path(sys.argv[1]))))")
     res = subprocess.run([sys.executable, "-c", code, str(home)], env=env, capture_output=True, text=True,
@@ -675,7 +676,7 @@ def _status_child(tmp_path, sticky: str, target: str) -> dict:
     for key in ("HERMES_SUPERVISED_CHILD", "HERMES_S6_SUPERVISED_CHILD", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR",
                 "HERMES_GATEWAY_PROFILE_PIN", "INVOCATION_ID"):
         env.pop(key, None)
-    env.update(HOME=str(user), HERMES_HOME=str(root), XDG_CONFIG_HOME=str(user / "cfg"),
+    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(root), XDG_CONFIG_HOME=str(user / "cfg"),
                XDG_STATE_HOME=str(user / "state"), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
     code = ("import json, sys; from pathlib import Path; from hermes_cli import update_backend_migration as m; "
             "print('RESULT ' + json.dumps(m._run_json(Path(sys.argv[1]), m._STATUS_ARGS, 120, 'the status')))")

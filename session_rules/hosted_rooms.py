@@ -207,6 +207,11 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
             return False
         previous, current = dict(previous), dict(current)
         previous_target, current_target = previous.pop("target", None), current.pop("target", None)
+        # A label is presentation and an older room never stored one, so adoption may now carry it. Ignore
+        # it on both sides: it never decides who is seated, and refusing it would strand every legacy room
+        # behind a titled profile.
+        previous.pop("display_name", None)
+        current.pop("display_name", None)
         if previous != current or (previous_target not in (None, {}) and previous_target != current_target):
             return False
     return True

@@ -1157,6 +1157,62 @@ def test_legacy_adoption_fills_missing_targets_but_rejects_target_changes(tmp_pa
         )
 
 
+def test_legacy_adoption_accepts_a_label_an_older_room_could_not_store(tmp_path, handle):
+    legacy_members = [
+        {"member_id": "ops", "profile": "ops", "handle": "ops"},
+    ]
+    rooms.create_room(
+        handle, placement="profile",
+        room_id="legacy-label",
+        name="Legacy label",
+        members=legacy_members,
+        authority_gateway_id="legacy",
+        now=1,
+    )
+
+    # A titled profile now sends a label it did not send before. The label never decides who is seated, so
+    # adoption must not refuse on it — an older room simply never stored one.
+    adopted = rooms.create_room(
+        handle, placement="profile",
+        room_id="legacy-label",
+        name="Legacy label",
+        members=[
+            {
+                **legacy_members[0],
+                "display_name": "Ops",
+                "target": {"kind": "local", "profile": "ops"},
+            },
+        ],
+        authority_gateway_id="gateway-a",
+        now=2,
+    )
+
+    assert adopted["members"] == [
+        {
+            **legacy_members[0],
+            "display_name": "Ops",
+            "target": {"kind": "local", "profile": "ops"},
+        },
+    ]
+
+    # And the seat behind the label is still checked: a handle change refuses as it always did.
+    with pytest.raises(RoomConflictError, match="different state"):
+        rooms.create_room(
+            handle, placement="profile",
+            room_id="legacy-label",
+            name="Legacy label",
+            members=[
+                {
+                    "member_id": "ops", "profile": "ops", "handle": "someone-else",
+                    "display_name": "Ops",
+                    "target": {"kind": "local", "profile": "ops"},
+                },
+            ],
+            authority_gateway_id="gateway-a",
+            now=3,
+        )
+
+
 def test_draft_schema_migration_is_safe_across_processes(tmp_path, handle):
     db = tmp_path / "state.db"
     _create_pre_actor_database(db)

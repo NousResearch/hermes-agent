@@ -299,7 +299,7 @@ def row_turn_author(policy, row):
 
 async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
-    raw = authority.admission_raw.pop(row['admission_id'], None)  # every path below ends the row
+    raw = authority.take_admission_raw(row['admission_id'])  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
     noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
     if noted is not None:

@@ -937,6 +937,52 @@ def _final_text_response(text):
     )
 
 
+def _content_filter_incomplete_response(text):
+    """A Responses stream terminated with ``incomplete_details.reason=content_filter`` after emitting text."""
+    return SimpleNamespace(
+        status="incomplete", incomplete_details=SimpleNamespace(reason="content_filter"), output_text=text,
+        output=[SimpleNamespace(
+            type="message", role="assistant", status="incomplete", id="msg_1",
+            content=[SimpleNamespace(type="output_text", text=text)],
+        )],
+    )
+
+
+def test_normalize_codex_response_drops_content_filtered_partial_text():
+    """#167096: the text of a content-filtered incomplete response is the fragment the safety filter cut
+    off, not a partial answer. It must not become assistant content: the refusal path echoes content back
+    as ``Provider said: ...``, leaking filtered text into the refusal summary the user sees."""
+    assistant_message, finish_reason = _normalize_codex_response(
+        _content_filter_incomplete_response("The draft starts by explaining how to..."))
+
+    assert finish_reason == "content_filter"
+    assert assistant_message.content == ""
+    # The finish reason still routes the turn to the policy-refusal handler; only the fragment is gone.
+    assert assistant_message.tool_calls == []
+
+
+def test_normalize_codex_response_content_filter_without_text_still_refuses():
+    """The empty-output variant (no text delta before the filter) keeps classifying as content_filter."""
+    response = _content_filter_incomplete_response("")
+    response.output = []
+    assistant_message, finish_reason = _normalize_codex_response(response)
+
+    assert finish_reason == "content_filter"
+    assert assistant_message.content == ""
+
+
+def test_normalize_codex_response_content_filter_does_not_fall_back_to_output_text():
+    """#167096 second path: with no message parts in ``output`` the normalizer falls back to the flat
+    ``output_text``; a content-filtered response must not take that fallback either."""
+    response = _content_filter_incomplete_response("")
+    response.output = []
+    response.output_text = "PARTIAL-OUTPUT-TEXT"
+    assistant_message, finish_reason = _normalize_codex_response(response)
+
+    assert finish_reason == "content_filter"
+    assert assistant_message.content == ""
+
+
 @pytest.mark.parametrize("text", [
     'Creating the PowerShell script now.\n{"cmd": "mkdir -p /c/Temp && cat > /c/Temp/x.ps1 <<\'EOF\'"}',
     'Sure, let me run the tests.\n{"cmd": "pytest -q", "workdir": "/repo", "timeout": 120}',

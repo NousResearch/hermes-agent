@@ -136,20 +136,24 @@ export function savePendingInput(item: QueueItem): void {
   syncDirectory(dir)
 }
 
-export function removePendingInput(item: QueueItem): void {
+export function removePendingInput(item: QueueItem, retainInMemory = false): void {
   if (!item.submissionId) {
     return
   }
 
-  unsaved.delete(item.submissionId)
   const dir = directory(item.destination?.profileHome)
-
-  if (!existsSync(dir)) {
-    return
+  const present = existsSync(dir)
+  if (present) {
+    rmSync(join(dir, `${item.submissionId}.json`), { force: true })
   }
-
-  rmSync(join(dir, `${item.submissionId}.json`), { force: true })
-  syncDirectory(dir)
+  if (retainInMemory) {
+    unsaved.add(item.submissionId)
+  } else {
+    unsaved.delete(item.submissionId)
+  }
+  if (present) {
+    syncDirectory(dir)
+  }
 }
 
 export function loadPendingInputs(destination: SubmissionDestination, durableResume = false): QueueItem[] {

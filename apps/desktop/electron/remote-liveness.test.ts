@@ -265,6 +265,34 @@ describe('revalidateRemoteConnection', () => {
     await expect(revalidateRemoteConnection(rejected.options)).resolves.toEqual({ ok: true, rebuilt: false })
     expect(rejected.probe).not.toHaveBeenCalled()
   })
+
+  it('keeps the process primary when forced recovery targets another window route', async () => {
+    const other = harness({ force: true, matchesForcedTarget: () => false })
+
+    await expect(revalidateRemoteConnection(other.options)).resolves.toEqual({ ok: true, rebuilt: false })
+    expect(other.resetConnection).not.toHaveBeenCalled()
+    expect(other.probe).not.toHaveBeenCalled()
+
+    const same = harness({ force: true, matchesForcedTarget: () => true })
+
+    await expect(revalidateRemoteConnection(same.options)).resolves.toEqual({ ok: true, rebuilt: true })
+    expect(same.resetConnection).toHaveBeenCalledOnce()
+  })
+
+  it('drops a cached remote descriptor immediately when forced without trusting public /api/status', async () => {
+    const test = harness({ force: true })
+
+    await expect(revalidateRemoteConnection(test.options)).resolves.toEqual({ ok: true, rebuilt: true })
+    expect(test.probe).not.toHaveBeenCalled()
+    expect(test.resetConnection).toHaveBeenCalledOnce()
+
+    const localConnection = { baseUrl: 'http://127.0.0.1:3000', mode: 'local' }
+    const localPromise = Promise.resolve(localConnection)
+    const local = harness({ connectionPromise: localPromise, currentConnectionPromise: () => localPromise, force: true })
+
+    await expect(revalidateRemoteConnection(local.options)).resolves.toEqual({ ok: true, rebuilt: false })
+    expect(local.resetConnection).not.toHaveBeenCalled()
+  })
 })
 
 describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
@@ -838,5 +866,29 @@ describe('revalidatePooledRemoteBackends', () => {
     await expect(pool.run(tracker)).resolves.toEqual({ dropped: ['coder'] })
     expect(pool.stopBackend).toHaveBeenCalledTimes(1)
     expect(pool.stopBackend).toHaveBeenCalledWith('coder')
+  })
+
+  it('drops only matching pooled remote descriptors immediately when forced', async () => {
+    const entries = new Map([
+      ['conn:vps-a::default', { process: null, remoteBaseUrl: 'https://a.example.com' }],
+      ['conn:vps-b::default', { process: null, remoteBaseUrl: 'https://b.example.com' }]
+    ])
+    const stopBackend = vi.fn()
+    const probe = vi.fn().mockResolvedValue({ ok: true })
+
+    const result = await revalidatePooledRemoteBackends({
+      entries,
+      force: true,
+      log: vi.fn(),
+      matchKey: key => key.startsWith('conn:vps-a::'),
+      probe,
+      stopBackend,
+      tracker: new RemoteLivenessTracker()
+    })
+
+    expect(result).toEqual({ dropped: ['conn:vps-a::default'] })
+    expect(probe).not.toHaveBeenCalled()
+    expect(stopBackend).toHaveBeenCalledTimes(1)
+    expect(stopBackend).toHaveBeenCalledWith('conn:vps-a::default')
   })
 })

@@ -9,7 +9,10 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * a repo that does not clone, or a pin that is not a reachable commit object;
 * a subdir or any symlink in the clone that resolves outside the pinned clone;
 * a subdir with no ``plugin.yaml``/``plugin.yml``/``plugin.json``;
-* a failing ``hermes plugins validate --install-deps``. When the entry's own ``requires_hermes``
+* a failing ``hermes plugins validate --install-deps --catalog-entry <entry>``: the entry's
+  maintainer-reviewed ``reviewed_scan_findings`` leave the scan verdict at this pin exactly as they
+  do for a catalog install, each one printed with its reason; one that no longer occurs warns.
+  When the entry's own ``requires_hermes``
   excludes the core it is validated against (an entry capped below this core loads on the older
   Hermes it names, not on this one), only the capability probe, the one check that imports the
   pin on this core, may fail; every other admission check must pass, and the PASS line names the
@@ -283,9 +286,9 @@ def _report_line(text: object) -> str:
     return "  " + str(text).replace("\r", " ").replace("\n", " ").replace("::", ": :")
 
 
-def _validate_without_load(plugin_dir: str) -> None:
+def _validate_without_load(plugin_dir: str, entry: str) -> None:
     """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
-    run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", plugin_dir],
+    run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", "--catalog-entry", entry, plugin_dir],
                timeout=_VALIDATE_SECONDS, stdout=subprocess.PIPE)
     out = os.fsdecode(run.stdout or b"")
     # The report is printed last, its "{" alone at column 0; the dependency sync may print first.
@@ -408,8 +411,8 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
     # older Hermes it names, so its import here may fail; every check that reads files still gates.
     skipped = core_excluded(fields["REQUIRES_HERMES"], core_version)
     if skipped:
-        _validate_without_load(plugin_dir)
-    elif _run(["hermes", "plugins", "validate", "--install-deps", plugin_dir],
+        _validate_without_load(plugin_dir, entry)
+    elif _run(["hermes", "plugins", "validate", "--install-deps", "--catalog-entry", entry, plugin_dir],
               timeout=_VALIDATE_SECONDS).returncode != 0:
         raise EntryRejected("hermes plugins validate failed")
     _check_self_updater(plugin_dir, repo, sha)

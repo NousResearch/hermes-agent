@@ -29,7 +29,8 @@ _LABELS = {
     _R.model_entitlement: MODEL_INCOMPATIBLE, _R.incomplete_response: "invalid provider response",
     _R.overloaded: "provider overloaded", _R.server_error: "server error", _R.long_context_tier: "long context tier",
 }
-_PROVIDER_REFUSALS = TRANSIENT_REASONS | {_R.auth, _R.auth_permanent, _R.billing, _R.rate_limit, _R.upstream_rate_limit}
+_PROVIDER_REFUSALS = TRANSIENT_REASONS | {_R.auth, _R.auth_permanent, _R.billing, _R.rate_limit, _R.upstream_rate_limit,
+                                          _R.provider_policy_blocked}
 
 
 class Failure(NamedTuple):

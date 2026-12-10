@@ -124,7 +124,7 @@ def body_hash(node: ast.AST) -> str:
     finally:
         for ref, original in saved:
             _rename(ref, original)
-    return hashlib.sha1(dumped.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(dumped.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 def _rename(ref: ast.Name | ast.Attribute, value: str) -> None:

@@ -7,10 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
+import { $composerAttachments } from '@/store/composer'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
 
+import { useComposerActions } from '../../hooks/use-composer-actions'
+
 import { PortalAttachMenu } from './portal-attach-menu'
+import { PortalComposerBelowCard } from './portal-composer-below-card'
 import { PortalComposerHost } from './portal-composer-host'
 import { PortalDictationStrip } from './portal-dictation-strip'
 import { PortalPlaceholder } from './portal-placeholder'
@@ -46,6 +50,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $composerAttachments.set([])
+  Reflect.deleteProperty(window, 'hermesDesktop')
   vi.restoreAllMocks()
 })
 
@@ -94,6 +100,47 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.getByText('@ for files, / for commands')).toBeTruthy()
   })
 
+  it('attaches picked photos from Files and photos as images and non-images as @file: refs', async () => {
+    const selectPaths = vi.fn(async () => ['/client/photo.png', '/workspace/readme.md'])
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,cGhvdG8=')
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    function Harness() {
+      const composer = useComposerActions({
+        activeSessionId: null,
+        currentCwd: '/workspace',
+        requestGateway: vi.fn()
+      })
+
+      return (
+        <PortalAttachMenu
+          advanced={false}
+          disabled={false}
+          onInsertText={() => {}}
+          onOpenUrlDialog={() => {}}
+          onPickFiles={() => void composer.pickContextPaths('file')}
+          onPickFilesOrPhotos={() => void composer.pickContextPaths('file', { attachImages: true })}
+          onPickFolders={() => void composer.pickContextPaths('folder')}
+          onPickImages={() => void composer.pickImages()}
+        />
+      )
+    }
+
+    wrap(<Harness />)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Add files or links' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Files and photos/ }))
+
+    await waitFor(() => expect($composerAttachments.get()).toHaveLength(2))
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({ kind: 'image', label: 'photo.png', path: '/client/photo.png' }),
+      expect.objectContaining({ kind: 'file', label: 'readme.md', refText: '@file:readme.md' })
+    ])
+  })
+
   it('one-click dictation strip cancels on × and Escape and exposes stop / stop-and-send', async () => {
     const cancel = vi.fn()
     const stop = vi.fn()
@@ -134,6 +181,31 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.getByRole('menuitemcheckbox', { name: /Read replies aloud/ })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /Voice settings/ })).toBeTruthy()
     expect(screen.queryByText(/GPT-Live/)).toBeNull()
+  })
+
+  it('mounts the voice glow outside the card during Talk and nothing below it', () => {
+    const view = wrap(
+      <div data-slot="composer-shell">
+        <div data-slot="composer-surface" />
+        <PortalComposerBelowCard
+          conversation={{ levelStore: atom(0.4), muted: false, status: 'listening' }}
+          conversationActive
+          guidedChat={false}
+          portal
+        />
+      </div>
+    )
+
+    const card = view.container.querySelector<HTMLElement>("[data-slot='composer-surface']")
+    const glow = view.container.querySelector<HTMLElement>("[data-slot='portal-voice-glow']")
+
+    expect(glow).toBeTruthy()
+    // The glow is a sibling of the card, never clipped by its overflow; nothing
+    // else renders below the card.
+    expect(card!.contains(glow)).toBe(false)
+    expect(glow!.previousElementSibling).toBe(card)
+    expect(view.container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
+    expect(view.container.querySelector('.portal-composer-meta')).toBeNull()
   })
 
   it('End stops the voice conversation through its own callback, and Mute reflects the state', () => {
@@ -198,6 +270,7 @@ describe('PortalComposerHost', () => {
         canSteer={false}
         canSubmit={false}
         cardWaiting={false}
+        composing={false}
         conversation={conversation}
         conversationActive={false}
         dictate={vi.fn()}

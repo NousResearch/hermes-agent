@@ -681,7 +681,7 @@ def _workdir_reraise_disk_full(exc: BaseException, log_msg: str) -> None:
     from storage_errors import is_disk_full_error
     if is_disk_full_error(exc):
         raise exc
-    logger.debug(log_msg, exc_info=True)
+    logger.debug(log_msg, exc_info=exc)
 
 
 # Seed row fields copied from the parent transcript. display_kind/metadata: timeline markers ride as role=user;
@@ -737,6 +737,8 @@ def _persist_branch_seed(session: dict) -> None:
             # Bounded-chunk transactions (see #23254): a branch seed can be hundreds of rows; chunking keeps
             # each BEGIN IMMEDIATE short so concurrent writers aren't starved.
             batch = persistence.messages.append_batch(key, [_new_message(row) for row in seed], chunk_rows=500)
+            if session.get("parent_session_id") and (patch_cfg := getattr(persistence.sessions, "patch_model_config", None)):
+                patch_cfg(key, {"_fork_after_row_id": max((int(o.id) for o in batch.outcomes if o.id is not None), default=0)})
             for row, outcome in zip(seed, batch.outcomes):  # the row state the write gave each seed row
                 row.update({k: v for k, v in outcome.as_row_annotation().items() if v is not None})
             with session["history_lock"]:

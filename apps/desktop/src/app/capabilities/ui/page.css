@@ -22,6 +22,42 @@
   padding-inline: 24px;
 }
 
+/* Bot Mode's Advanced section embeds the whole Capabilities view in the dialog's bordered,
+   scrolling frame (plugins/hermes-bots/dialog-parts.tsx, data-slot="capabilities-frame").
+   The Portal card primitive bleeds --portal-settings-inset outward and pads it straight back,
+   which assumes a page text edge; the frame has none, so bleed and padding cancelled and every
+   section head, row and switch landed on the frame border. Give the frame the page inset (and one
+   block step): text, tags and switches keep the standalone Plugins/Skills rhythm, and the card
+   fill reaches the frame edge cleanly. The standalone page never renders this class. */
+:root[data-shell='portal'] .capabilities-frame {
+  padding-block: var(--portal-settings-card-pad, 1rem);
+  padding-inline: var(--page-content-inset, 1.5rem);
+}
+
+/* The dialog frame is the ONE scroller (CapabilitiesFrame in the bot dialogs); inside it the
+   embedded PageSearchShell must grow to its content like the agent-settings body does, or its
+   own `h-full` / `overflow-hidden` frame clips the --portal-settings-inset card bleed. */
+:root[data-shell='portal'] .capabilities-frame > section {
+  height: auto;
+  min-height: auto;
+  overflow: visible;
+  background: transparent;
+}
+
+:root[data-shell='portal'] .capabilities-frame .page-search-body {
+  flex: none;
+  overflow: visible;
+  background: transparent;
+}
+
+/* The embedded shell has no window titlebar and no page gutter of its own: the frame already
+   supplies --page-content-inset, so ClassicPageHeader's px-6/pt-titlebar would double both and
+   knock the tab strip off the section headers' text edge. */
+:root[data-shell='portal'] .capabilities-frame > section > .shrink-0 > div {
+  padding-inline: 0;
+  padding-top: 0;
+}
+
 /* Scrollers reserve the gutter on both sides so the column stays centred on
    the same axis as the chrome above it. */
 .capabilities-scroll {

@@ -126,6 +126,14 @@ def _looks_like_credential(name: str) -> bool:
     return any(name.endswith(suf) for suf in _CREDENTIAL_SUFFIXES)
 
 
+# Families a config bridge writes straight into ``os.environ`` (importing ``gateway.run`` or
+# ``cli`` runs the launch dotenv load, which mirrors config.yaml's ``terminal:`` section, ~25
+# ``TERMINAL_*`` keys incl. ``TERMINAL_DOCKER_ENV`` values; ``apply_media_policy_env`` writes
+# ``HERMES_MEDIA_*``). No monkeypatch records those writes, so blank the whole family by prefix:
+# a hand list missed ``TERMINAL_DOCKER_IMAGE_PINNED`` and leaked it into later files' tests.
+_BRIDGED_ENV_PREFIXES = ("HERMES_BRIDGED_", "TERMINAL_", "HERMES_MEDIA_")
+
+
 # HERMES_* vars that change test behavior by being set. Unset all of these
 # unconditionally — individual tests that need them set do so explicitly.
 _HERMES_BEHAVIORAL_VARS = frozenset({
@@ -219,18 +227,13 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
     "HERMES_SERVE_HEADLESS",
     "HERMES_LANGUAGE",
     "HERMES_SINGLE_QUERY_SESSION",
-    "TERMINAL_CWD",
-    "TERMINAL_ENV",
-    "TERMINAL_VERCEL_RUNTIME",
-    "TERMINAL_CONTAINER_CPU",
-    "TERMINAL_CONTAINER_DISK",
-    "TERMINAL_CONTAINER_MEMORY",
-    "TERMINAL_CONTAINER_PERSISTENT",
-    "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES",
-    "TERMINAL_DOCKER_ORPHAN_REAPER",
-    "TERMINAL_DOCKER_RUN_AS_HOST_USER",
     "BROWSER_CDP_URL",
     "CAMOFOX_URL",
+    # Proxy routing. A test that loads a .env writes the proxy it names straight into
+    # os.environ (env_loader overrides), so a later test's loopback daemon/websocket
+    # would dial the proxy host and hit the network fence instead of 127.0.0.1.
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+    "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
     # Platform allowlists — not credentials, but if set from any source
     # (user shell, earlier leaky test, CI env), they change gateway auth
     # behavior and flake button-authorization tests.

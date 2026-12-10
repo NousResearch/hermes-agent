@@ -60,6 +60,7 @@ import { Computer as PxComputer } from 'pixelarticons/react/Computer.js'
 import { Copy as PxCopy } from 'pixelarticons/react/Copy.js'
 import { CopyX as PxCopyX } from 'pixelarticons/react/CopyX.js'
 import { CornerDownLeft as PxCornerDownLeft } from 'pixelarticons/react/CornerDownLeft.js'
+import { CornerDownRight as PxCornerDownRight } from 'pixelarticons/react/CornerDownRight.js'
 import { CornerUpLeft as PxCornerUpLeft } from 'pixelarticons/react/CornerUpLeft.js'
 import { Cpu as PxCpu } from 'pixelarticons/react/Cpu.js'
 import { CreditCard as PxCreditCard } from 'pixelarticons/react/CreditCard.js'
@@ -166,7 +167,6 @@ import { SquareAlert as PxSquareAlert } from 'pixelarticons/react/SquareAlert.js
 import { SquareCursor as PxSquareCursor } from 'pixelarticons/react/SquareCursor.js'
 import { Star as PxStar } from 'pixelarticons/react/Star.js'
 import { Stop as PxStop } from 'pixelarticons/react/Stop.js'
-import { StopSolid as PxStopSolid } from 'pixelarticons/react/StopSolid.js'
 import { Sun as PxSun } from 'pixelarticons/react/Sun.js'
 import { Target as PxTarget } from 'pixelarticons/react/Target.js'
 import { Terminal as PxTerminal } from 'pixelarticons/react/Terminal.js'
@@ -180,6 +180,8 @@ import { Unlink as PxUnlink } from 'pixelarticons/react/Unlink.js'
 import { Unlock as PxUnlock } from 'pixelarticons/react/Unlock.js'
 import { Upload as PxUpload } from 'pixelarticons/react/Upload.js'
 import { User as PxUser } from 'pixelarticons/react/User.js'
+import { UserMinus as PxUserMinus } from 'pixelarticons/react/UserMinus.js'
+import { UserPlus as PxUserPlus } from 'pixelarticons/react/UserPlus.js'
 import { Users as PxUsers } from 'pixelarticons/react/Users.js'
 import { Volume2 as PxVolume2 } from 'pixelarticons/react/Volume2.js'
 import { VolumeX as PxVolumeX } from 'pixelarticons/react/VolumeX.js'
@@ -264,7 +266,10 @@ const PxZapFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
   )
 
 /** A solid star: the set ships only the outline `star`, so an active favorite draws its own filled
- *  twin on the same 24×24 2px grid (Tabler/codicon `star-full`, e.g. the model picker's favorite). */
+ *  twin on the same 24×24 grid (Tabler/codicon `star-full`, e.g. the model picker's favorite).
+ *  The path fills the outline star's exact silhouette — five balanced points, top tip at x11–13 and
+ *  arms at y7–11 — so the solid glyph reads at the same weight as the outline instead of the raw
+ *  rect-stack that missed the tip and splayed into a blob (#HADESK-579). */
 const PxStarFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
   createElement(
     'svg',
@@ -277,7 +282,28 @@ const PxStarFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
       ...props
     },
     createElement('path', {
-      d: 'M10 0h4v2h-4Zm-2 2h8v2h-8Zm-2 2h12v2H6Zm-2 2h16v2H4ZM0 8h24v4H0Zm2 4h20v2H2Zm2 2h16v4H4Zm0 4h6v2H4Zm10 0h6v2h-6Zm-12 2h4v2H2Zm16 0h4v2h-4ZM0 22h4v2H0Zm20 0h4v2h-4Z'
+      d: 'M11 1h2v2h-2ZM9 3h6v4H9ZM1 7h22v4H1ZM3 11h18v2H3ZM5 13h14v3H5ZM3 16h18v2H3ZM3 18h7v2H3ZM14 18h7v2h-7ZM3 20h5v2H3ZM16 20h5v2h-5Z'
+    })
+  )
+
+/** A solid stop square: the set's own `stop-solid` is a frame with a punched-out centre (its inner
+ *  subpath winds against the outer one), so the composer's stop control read as a hollow box with a
+ *  white dot in the middle. This draws the filled twin on the same 24×24 2px grid — a 20-unit square
+ *  (larger than the set's 16, so it sits proportioned inside the 36px circle) with one 2px step per
+ *  corner. Every subpath winds the same way and none nests, so the fill stays solid (#HADESK-580). */
+const PxStopSolid: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M4 2h16v2H4zM2 4h20v2H2zM2 6h20v12H2zM2 18h20v2H2zM4 20h16v2H4z'
     })
   )
 
@@ -343,6 +369,7 @@ export const PIXEL_ICONS = {
   copy: PxCopy,
   'copy-x': PxCopyX,
   'corner-down-left': PxCornerDownLeft,
+  'corner-down-right': PxCornerDownRight,
   'corner-up-left': PxCornerUpLeft,
   cpu: PxCpu,
   'credit-card': PxCreditCard,
@@ -466,6 +493,8 @@ export const PIXEL_ICONS = {
   unlock: PxUnlock,
   upload: PxUpload,
   user: PxUser,
+  'user-minus': PxUserMinus,
+  'user-plus': PxUserPlus,
   users: PxUsers,
   'volume-2': PxVolume2,
   'volume-x': PxVolumeX,

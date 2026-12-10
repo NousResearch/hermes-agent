@@ -23,7 +23,7 @@ import {
   $interfaceMode,
   INTERFACE_MODES,
   type InterfaceMode,
-  setInterfaceMode,
+  selectInterfaceMode,
   shownInMode
 } from '@/store/interface-mode'
 
@@ -147,7 +147,7 @@ function ModeCard({ mode }: { mode: InterfaceMode }) {
         selectableCardClass({ active, prominent: true }),
         'flex w-full flex-col gap-0.5 px-2.5 py-2 text-left'
       )}
-      onClick={() => setInterfaceMode(mode)}
+      onClick={() => selectInterfaceMode(mode)}
       type="button"
     >
       <span className={cn('text-[0.68rem] font-medium', active ? 'text-foreground' : 'text-muted-foreground/80')}>

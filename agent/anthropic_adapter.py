@@ -490,23 +490,23 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     # Per-provider ``custom_providers[].extra_headers`` last: the most specific config level wins
     # over the SDK User-Agent and the attribution/beta sets above, on every builder path (init,
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
-    merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity))
+    merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
     if merged:
         kwargs["default_headers"] = merged
     return sdk.Anthropic(**kwargs)
 
 
-def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None) -> dict[str, str]:
+def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None, api_key=None) -> dict[str, str]:
     """``extra_headers`` of the ``custom_providers`` entry routed at *base_url*, else ``{}``: a named
     route's own entry's only (two named routes on one URL are two accounts), bare ``custom`` by URL.
     SECURITY: values routinely carry credentials (Cloudflare Access tokens) — never log them."""
     if not base_url:
         return {}
     try:
-        from agent.custom_entry_pool import custom_runtime_name
+        from agent.custom_entry_pool import custom_header_name
         from hermes_cli.config import get_custom_provider_extra_headers
         return get_custom_provider_extra_headers(
-            str(base_url), provider_name=custom_runtime_name(provider, requested_provider, str(base_url)))
+            str(base_url), provider_name=custom_header_name(provider, requested_provider, str(base_url), api_key))
     except Exception:
         logger.debug("custom-provider extra_headers skipped for Anthropic client", exc_info=True)
         return {}

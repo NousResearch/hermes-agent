@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from scripts import pre_push
 
 REPO = Path(__file__).resolve().parents[2]
@@ -604,3 +606,42 @@ def test_omitted_checks_notice_lists_ty_and_unhandled_scripts_check_guards(tmp_p
     _git(repo, "commit", "-q", "-m", "docs only")
     assert pre_push.main(["--repo", str(repo), "--base", docs_base, "--head", "HEAD"]) == 0
     assert "not run:" not in capsys.readouterr().out
+
+
+def test_hook_from_linked_worktree_runs_subdirectory_checks_against_the_worktree_root(tmp_path, monkeypatch):
+    """git exports GIT_DIR to hooks run from a linked worktree; a check run from a subdirectory must still see the root."""
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "add check")
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "-b", "feature", str(wt))
+    (wt / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
+    _git(wt, "commit", "-q", "-am", "change")
+    local_sha = _git(wt, "rev-parse", "HEAD")
+
+    probe = (
+        "import pathlib, subprocess, sys; "
+        "top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip(); "
+        "sys.exit(0 if pathlib.Path(top).resolve() == pathlib.Path(sys.argv[1]).resolve() "
+        "else f'top level seen from pkg/: {top}')"
+    )
+    job = pre_push.CheckJob("subdir git probe", (pre_push.sys.executable, "-c", probe, str(wt.resolve())), wt / "pkg")
+    monkeypatch.setattr(pre_push, "plan_checks", lambda *_a, **_kw: ([job], []))
+    monkeypatch.setenv("GIT_DIR", _git(wt, "rev-parse", "--absolute-git-dir"))
+    monkeypatch.setenv("GIT_WORK_TREE", "")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/feature {local_sha} refs/heads/feature {'0' * 40}\n"))
+    assert pre_push.main(["--repo", str(wt), "--from-stdin"]) == 0
+
+
+def test_oxlint_job_passes_when_every_changed_file_is_ignored_by_the_workspace_config():
+    """Regenerated contracts are oxlint-ignored; a push that only changes them must not fail on an empty selection."""
+    oxlint = REPO / "node_modules/oxlint/bin/oxlint"
+    if shutil.which("node") is None or not oxlint.is_file():
+        pytest.skip("node + root node_modules (just js-install) are needed to run the real oxlint")
+    changed = ["apps/shared/src/gateway-contract.generated.ts"]
+    jobs, _notices = pre_push._plan_js_jobs(REPO, changed, set(changed), "HEAD", has_js_tools=True, oxlint_bin=oxlint)
+    (job,) = [j for j in jobs if j.label.startswith("oxlint (shared")]
+    proc = subprocess.run(job.argv, cwd=job.cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

@@ -45,7 +45,8 @@ def active_work_verb(runner, loop) -> Callable[[dict[str, Any]], dict[str, Any]]
             # Everything that reads live authority state runs here, on the loop: a read on the socket
             # thread can race a worker being added and raise, and an error reads as "no work".
             try:
-                units = list(runner._describe_active_work())  # delegations included (restart_when_idle)
+                from gateway.session_runtime_workers import annotate_waiting_prompts
+                units = annotate_waiting_prompts(runner, list(runner._describe_active_work()))  # delegations included (restart_when_idle)
                 if scoped:
                     units = _profile_units(runner, profile, units)
                     box.append({"active_agents": len(units), "active_work": units, "profile": profile})

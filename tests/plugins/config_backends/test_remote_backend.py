@@ -420,16 +420,16 @@ def test_old_writer_version_migrates_in_memory_only(plane):
 
 
 def test_migration_steps_persist_into_memory(plane, monkeypatch):
-    """A migration step's ``_persist_migration`` lands in the in-memory layer, not on disk/plane."""
+    """A transformed document lands in the in-memory layer, not on disk/plane."""
     from hermes_cli import config as config_mod
     from hermes_cli import config_migrations
     latest = backend_mod._latest_config_version()
     plane.profile("default").update(values={"old_key": 1}, version=1, writer=latest - 1)
 
     def fake_run_migrations(current, results, quiet, **kwargs):
-        doc = config_mod.read_raw_config()
+        doc = kwargs["config"].copy()
         doc["new_key"] = doc.pop("old_key")
-        config_mod._persist_migration(doc)
+        return doc
 
     monkeypatch.setattr(config_migrations, "run_migrations", fake_run_migrations)
     doc = config_mod.read_raw_config()
@@ -1015,10 +1015,11 @@ def test_edit_during_an_in_memory_migration_never_sends_the_migration(plane, mon
     real_run = config_migrations.run_migrations
 
     def paused(*args, **kwargs):
-        real_run(*args, **kwargs)
+        result = real_run(*args, **kwargs)
         if threading.current_thread().name == "migrator":  # the edit's own checks run unpaused
             steps_ran.set()
             assert resume.wait(10), "the edit waited for the migration"
+        return result
 
     monkeypatch.setattr(config_migrations, "run_migrations", paused)
     failures = []
@@ -1488,7 +1489,6 @@ def test_config_only_migration_ladder_touches_no_file(tmp_path, monkeypatch, con
     """The whole ladder from the support floor, config-only, over a home whose files every
     file-touching step would change (.env dead/legacy values, a legacy SOUL.md section, no logs/):
     the only output is the config document. Control: a file-mode run does change them."""
-    from hermes_cli import config as config_mod
     from hermes_cli import config_migrations
     home = tmp_path / "home"
     home.mkdir()
@@ -1500,16 +1500,18 @@ def test_config_only_migration_ladder_touches_no_file(tmp_path, monkeypatch, con
     (home / "SOUL.md").write_text(_LEGACY_SOUL)
     _sibling_with_legacy_soul(home)
     doc = {"_config_version": config_migrations.SUPPORT_FLOOR_VERSION, "model": {"default": "m"}}
-    persisted = []
-    monkeypatch.setattr(config_mod, "read_raw_config", lambda: dict(persisted[-1] if persisted else doc))
-    monkeypatch.setattr(config_mod, "_persist_migration", lambda cfg: persisted.append(dict(cfg)))
+    effects = []
     before = _home_files(home)
 
-    config_migrations.run_migrations(config_migrations.SUPPORT_FLOOR_VERSION,
+    migrated = config_migrations.run_migrations(config_migrations.SUPPORT_FLOOR_VERSION,
                                      {"env_added": [], "config_added": [], "warnings": []}, True,
-                                     config_only=config_only)
+                                     config=doc, effects=effects, config_only=config_only)
+    assert _home_files(home) == before
+    for effect in effects:
+        effect()
 
-    assert persisted  # the document itself was migrated either way
+    assert migrated != doc  # the document itself was migrated either way
+    assert doc == {"_config_version": config_migrations.SUPPORT_FLOOR_VERSION, "model": {"default": "m"}}
     assert (_home_files(home) == before) is config_only
 
 

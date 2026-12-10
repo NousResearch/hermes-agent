@@ -1,6 +1,15 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
+import {
+  type ClipboardEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
@@ -273,13 +282,23 @@ function composerDockStyle(
 
 /** Coordinates IME composition state and deferred trigger-list dismissal on blur. */
 function useEditorBlurComposition({
+  activeQueueSessionKey,
+  clearComposing,
   closeTrigger,
   composingRef,
-  flushEditorToDraft
+  flushEditorToDraft,
+  inputDisabled,
+  setComposing,
+  voiceConversationActive
 }: {
+  activeQueueSessionKey: string | null
+  clearComposing: () => void
   closeTrigger: () => void
   composingRef: { current: boolean }
   flushEditorToDraft: (target: HTMLDivElement) => void
+  inputDisabled: boolean
+  setComposing: (next: boolean) => void
+  voiceConversationActive: boolean
 }) {
   // The blur-close timer must not outlive the composer: an unmounted editor's
   // deferred closeTrigger() would setState after teardown (vitest reported it as
@@ -295,6 +314,20 @@ function useEditorBlurComposition({
     []
   )
 
+  // A session switch swaps the draft under the editor; any preedit from the old
+  // session is gone, so a flag left true would hide the Portal headline forever.
+  useEffect(() => {
+    clearComposing()
+  }, [activeQueueSessionKey, clearComposing])
+
+  // The editor is replaced for a voice conversation and cannot own a
+  // composition while disabled; either way any live preedit is gone.
+  useEffect(() => {
+    if (inputDisabled || voiceConversationActive) {
+      clearComposing()
+    }
+  }, [clearComposing, inputDisabled, voiceConversationActive])
+
   return {
     onBlur: () => {
       // A composition never survives focus loss (Chromium commits the
@@ -302,7 +335,7 @@ function useEditorBlurComposition({
       // missed, the wedged flag would block the Send button's form-submit
       // guard forever (#44135). Clear unconditionally: by the time blur
       // runs there is nothing left composing in this editor.
-      composingRef.current = false
+      clearComposing()
 
       if (blurCloseTimer.current !== null) {
         window.clearTimeout(blurCloseTimer.current)
@@ -314,7 +347,7 @@ function useEditorBlurComposition({
       }, 80)
     },
     onCompositionEnd: (event: FormEvent<HTMLDivElement>) => {
-      composingRef.current = false
+      clearComposing()
 
       // The input events fired *during* composition were skipped (they
       // carried uncommitted preedit text), and Chromium does NOT reliably
@@ -327,6 +360,7 @@ function useEditorBlurComposition({
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
       composingRef.current = true
+      setComposing(true)
 
       // Input events are skipped for the rest of the composition, so
       // nothing else would clear the empty marker until it ends — and the
@@ -359,6 +393,7 @@ export function ChatBar({
   onAttachPastedText,
   onPasteClipboardImage,
   onPickFiles,
+  onPickFilesOrPhotos,
   onPickFolders,
   onPickImages,
   onRemoveAttachment,
@@ -425,7 +460,7 @@ export function ChatBar({
 
   // Coarse edge: re-renders ChatBar only when the stack shows/hides, NOT on
   // every per-item status mutation or other sessions' churn (see the hook).
-  const statusPresent = useSessionStatusPresence(statusSessionId, busy)
+  const statusPresent = useSessionStatusPresence(statusSessionId, busy, queueSessionKey)
 
   // Publishes contributed micro actions for this session; the status stack
   // renders them as the pill strip at the top of the overlay lane.
@@ -454,6 +489,13 @@ export function ChatBar({
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
+  // Reactive mirror of `composingRef`: the Portal placeholder is a React
+  // overlay, so only a state update can take it down.
+  const [composing, setComposing] = useState(false)
+  const clearComposing = useCallback(() => {
+    composingRef.current = false
+    setComposing(false)
+  }, [])
 
   const { availableThemes, themeName } = useTheme()
   const at = useAtCompletions({ gateway: gateway ?? null, sessionId: sessionId ?? null, cwd: cwd ?? null })
@@ -506,7 +548,7 @@ export function ChatBar({
     syncDraftFromEditor
   })
 
-  useComposerImageRequests(scope.target, onAttachImageBlob)
+  useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -753,9 +795,30 @@ export function ChatBar({
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')
 
-      for (const blob of imageBlobs) {
-        void onAttachImageBlob(blob)
-      }
+      // Capture the surface and session this paste was aimed at. A paste can
+      // yield the editor before its images finish saving; the remaining blobs
+      // must not land in the composer of another session (or a dead editor).
+      const editor = event.currentTarget
+      const pastedSessionKey = activeQueueSessionKeyRef.current
+      const isCurrent = () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey
+
+      // Serialize a multi-image paste so chips keep clipboard order: attach
+      // writes the chip only after its bytes are saved, so firing the saves in
+      // parallel lets whichever IPC settles first jump ahead. One refused
+      // image must not drop the rest.
+      void (async () => {
+        for (const blob of imageBlobs) {
+          if (!isCurrent()) {
+            return
+          }
+
+          try {
+            await onAttachImageBlob(blob, isCurrent)
+          } catch {
+            // The attach path reports its own failure; keep ingesting the batch.
+          }
+        }
+      })()
     }
 
     // Trim surrounding whitespace so a copy that dragged along leading/trailing
@@ -858,7 +921,7 @@ export function ChatBar({
     // keydown of a genuine composition, so when the native flag says we're
     // not composing, trust it and recover.
     if (composingRef.current && !event.nativeEvent.isComposing) {
-      composingRef.current = false
+      clearComposing()
     }
 
     // IME composition: Enter confirms composed text, not a message submission.
@@ -1359,7 +1422,16 @@ export function ChatBar({
     hermes: t.composer.messageHermes
   })
   const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
-  const blurCompositionHandlers = useEditorBlurComposition({ closeTrigger, composingRef, flushEditorToDraft })
+  const blurCompositionHandlers = useEditorBlurComposition({
+    activeQueueSessionKey,
+    clearComposing,
+    closeTrigger,
+    composingRef,
+    flushEditorToDraft,
+    inputDisabled,
+    setComposing,
+    voiceConversationActive
+  })
 
   const input = (
     <div className={cn('relative', inputWidthClass)}>
@@ -1625,6 +1697,7 @@ export function ChatBar({
                       canSteer={canSteer}
                       canSubmit={canSubmit}
                       cardWaiting={cardWaiting}
+                      composing={composing}
                       conversation={conversation}
                       conversationActive={voiceConversationActive}
                       dictate={dictate}
@@ -1638,6 +1711,7 @@ export function ChatBar({
                       onInsertText={insertText}
                       onOpenUrlDialog={openUrlDialog}
                       onPickFiles={onPickFiles}
+                      onPickFilesOrPhotos={onPickFilesOrPhotos}
                       onPickFolders={onPickFolders}
                       onPickImages={onPickImages}
                       onQueue={() => {
@@ -1683,21 +1757,14 @@ export function ChatBar({
                   )}
                 </div>
               </div>
-              {/* The card is done: the voice glow and the Engineer/Simple sub-row are its
-                  SIBLINGS, so the glow is never clipped by the card's overflow and the
-                  card itself stays a single 52–54px bar. Both are decided in the portal
-                  body, keeping this component's branch count flat. */}
+              {/* The card is done: the voice glow is its SIBLING, so it is never clipped
+                  by the card's overflow and the card itself stays a single 52–54px bar.
+                  It is decided in the portal body, keeping this component's branch count flat. */}
               <PortalComposerBelowCard
-                busy={busy}
                 conversation={conversation}
                 conversationActive={voiceConversationActive}
-                cwd={cwd}
-                disabled={controlsDisabled(disabled, backendTransition)}
                 guidedChat={guidedChat}
-                onChangeCwd={onChangeCwd}
                 portal={surfaceMode.portal}
-                profile={profile}
-                sessionId={sessionId}
               />
             </div>
           </ComposerPrimitive.Root>

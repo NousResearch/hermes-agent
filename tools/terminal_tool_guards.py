@@ -15,14 +15,14 @@ import logging
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+from pm import shell as pm_shell
+from terminal_backends.local import build_subprocess_env
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -522,14 +522,15 @@ def _scope_waits_for_its_jobs(scope: str) -> bool:
 
 def _bash_parses(command: str) -> bool:
     """`bash -n` accepts *command*. Bash reads a script line by line, so a syntax error on a later
-    line ends the shell after earlier lines started their jobs. No bash on the host (or Windows,
-    where `bash` may be a WSL launcher) keeps the refusal."""
-    bash = shutil.which("bash")
-    if not bash or sys.platform == "win32":
+    line ends the shell after earlier lines started their jobs. Uses the bash the local backend
+    runs commands with (``pm.shell.bash``); none found keeps the refusal."""
+    bash = pm_shell.bash()
+    if not bash:
         return False
     try:
-        return subprocess.run([bash, "-n", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=5, check=False).returncode == 0
+        return subprocess.run([bash, "-n", "-c", command], env=build_subprocess_env(), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                              check=False).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 

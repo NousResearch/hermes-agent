@@ -125,7 +125,7 @@ _EXCUSED_WAIT_SHAPES = [
 
 
 @pytest.mark.parametrize("command, expected", [
-    *[(shape, None) for shape in _EXCUSED_WAIT_SHAPES],
+    *[pytest.param(shape, None, marks=pytest.mark.platforms("posix")) for shape in _EXCUSED_WAIT_SHAPES],
     # Not a bare final wait that always runs: one job, conditional, backgrounded, or more after it.
     ("{j1} & {j2}; wait $!", "'&' backgrounding"),
     ("{j1} & {j2} && wait", "'&' backgrounding"),
@@ -157,8 +157,6 @@ def test_jobs_awaited_by_a_final_bare_wait_run_in_the_foreground(command, expect
     foreground call. Only the provable shape is excused; every other spelling keeps the refusal."""
     from tools.terminal_tool_guards import _foreground_background_guidance
 
-    if expected is None and not shutil.which("bash"):
-        pytest.skip("the excuse needs bash -n")
     msg = _foreground_background_guidance(command.format(j1="sleep 0.1", j2="echo b"))
     if expected is None:
         assert msg is None
@@ -166,19 +164,37 @@ def test_jobs_awaited_by_a_final_bare_wait_run_in_the_foreground(command, expect
         assert msg is not None and expected in msg
 
 
-@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
-@pytest.mark.parametrize("shape", [*_EXCUSED_WAIT_SHAPES, "{j1} & {j2} &"])
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shape", _EXCUSED_WAIT_SHAPES)
 def test_excused_command_returns_only_after_every_job_finished(tmp_path, shape):
     """The excuse is sound only if bash returns after ALL jobs. Each job sleeps, then creates its
-    marker; output goes to DEVNULL so a leaked job cannot hold a pipe open. Excused shapes have
-    every marker the moment bash exits; the no-`wait` control has none."""
+    marker; output goes to DEVNULL so a leaked job cannot hold a pipe open. A shell that did not
+    wait would return before the markers exist."""
     from tools.terminal_tool_guards import _foreground_background_guidance
 
     jobs = {name: f"sleep 0.4 && touch {tmp_path / name}" for name in ("j1", "j2")}
     command = shape.format(**jobs)
-    excused = _foreground_background_guidance(command) is None
-    assert excused == (shape in _EXCUSED_WAIT_SHAPES)
+    assert _foreground_background_guidance(command) is None
     subprocess.run(["bash", "-c", command], cwd=tmp_path, check=True, timeout=20,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    finished = [(tmp_path / name).exists() for name in jobs]
-    assert finished == ([True, True] if excused else [False, False])
+    assert all((tmp_path / name).exists() for name in jobs)
+
+
+@pytest.mark.platforms("posix")
+def test_the_marker_check_sees_a_job_bash_did_not_wait_for(tmp_path):
+    """Negative control for the test above, race-free: the jobs block on a release file, so their
+    markers cannot exist when a shell without `wait` returns; releasing them lets them exit."""
+    from tools.terminal_tool_guards import _foreground_background_guidance
+
+    release, marker = tmp_path / "release", tmp_path / "marker"
+    job = f"until [ -e {release} ]; do sleep 0.05; done; touch {marker}"
+    command = f"{{ {job}; }} & {{ {job}; }} &"
+    assert _foreground_background_guidance(command) is not None
+    subprocess.run(["bash", "-c", command], cwd=tmp_path, check=True, timeout=20,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert not marker.exists()
+    release.touch()
+    deadline = time.time() + 10
+    while not marker.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert marker.exists()

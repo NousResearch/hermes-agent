@@ -32,6 +32,13 @@ logger = logging.getLogger(__name__)
 try:  # lazy/optional dep — mirrors gateway/platforms/feishu.py
     import websockets
     from websockets.asyncio.client import ClientConnection as _ClientConnection
+
+    class _LoopbackConnect(websockets.connect):
+        async def create_connection(self):
+            # websockets updates uri between redirects, but reuses the same connect object.
+            self.proxy = True if self.uri.lower().startswith("wss://") else None
+            return await super().create_connection()
+
 except ImportError:  # pragma: no cover - exercised only when the extra is absent
     websockets = None  # type: ignore[assignment]
     _ClientConnection = object  # type: ignore[assignment,misc]
@@ -518,14 +525,15 @@ class WebSocketRelayTransport:
         # walk over AAAA then A): race IPv6/IPv4 so a blackholed IPv6 route costs
         # 250 ms, not the connect timeout (#114265).
         kwargs: dict[str, Any] = {"ping_interval": 30, "ping_timeout": 60, "happy_eyeballs_delay": 0.25}
+        connect = websockets.connect  # ty: ignore[missing-union-attribute]  # __init__ refuses without websockets
         if headers:
             kwargs["additional_headers"] = headers
             kwargs["create_connection"] = _TlsOrLoopbackHops
             if self._url.lower().startswith("ws://"):
                 # Plaintext is allowed only to loopback (checked above): dial it directly so
                 # the bearer never reaches an HTTP proxy in clear text.
-                kwargs["proxy"] = None
-        self._ws = await websockets.connect(self._url, **kwargs)  # type: ignore[union-attr]
+                connect = _LoopbackConnect
+        self._ws = await connect(self._url, **kwargs)
         if self._auth_retry_pending:
             # The upgrade was ACCEPTED, so this connection's freshly minted token
             # reached an auth outcome: it is the fresh-token retry generation. A

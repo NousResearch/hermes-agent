@@ -80,3 +80,27 @@ async def test_credentialed_dial_follows_a_redirect_that_stays_on_loopback(monke
 
     assert len(seen) == 1 and b"Authorization: Bearer " in seen[0]
     assert "502" in error
+
+
+@pytest.mark.asyncio
+async def test_loopback_redirect_to_wss_uses_configured_proxy(monkeypatch):
+    first, port, _ = await _server(_redirect_to("wss://relay.example/relay"))
+    monkeypatch.setenv("wss_proxy", "http://proxy.example:8123")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    loop = asyncio.get_running_loop()
+    real_connect = loop.create_connection
+    routed = []
+
+    async def connect(factory, host=None, port=None, **kwargs):
+        if host == "127.0.0.1":
+            return await real_connect(factory, host, port, **kwargs)
+        routed.append((host, port))
+        raise OSError("route recorded")
+
+    monkeypatch.setattr(loop, "create_connection", connect)
+    transport = WebSocketRelayTransport(f"ws://127.0.0.1:{port}/relay", "discord", "bot1",
+                                        gateway_id="gw-sentinel", upgrade_secret="sentinel-secret")
+    async with first:
+        with pytest.raises(OSError, match="route recorded"):
+            await transport.connect()
+    assert routed == [("proxy.example", 8123)]

@@ -204,6 +204,7 @@ def dials(monkeypatch):
         raise OSError("recorded, not dialed")
 
     monkeypatch.setattr(ws_transport_mod.websockets, "connect", _connect)
+    monkeypatch.setattr(ws_transport_mod, "_LoopbackConnect", _connect)
     return seen
 
 

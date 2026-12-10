@@ -283,6 +283,26 @@ def test_update_channel_endpoint_validation_and_fail_closed_guards(checkout_env,
     stamp.unlink()
 
 
+def test_external_update_lock_blocks_channel_switch_with_409(checkout_env, monkeypatch):
+    from hermes_cli.update_lock import UpdateLock
+
+    env = checkout_env
+    client = _rest_client(env.repo, env.root, env.worker, monkeypatch)
+
+    # An update started outside this server (CLI/terminal/another host process) holds
+    # the cross-process UpdateLock marker/checkout lock; channel switches must fail closed.
+    with UpdateLock(install_root=env.repo) as lock:
+        assert lock.acquired
+        blocked = client.post("/api/hermes/update/channel?profile=worker", json={"channel": "canary"})
+        assert blocked.status_code == 409
+        assert not (env.root / "config.yaml").exists()
+
+    # Once the external update releases the lock, switching succeeds normally.
+    ok = client.post("/api/hermes/update/channel?profile=worker", json={"channel": "canary"})
+    assert ok.status_code == 200
+    assert ok.json()["channel"] == "canary"
+
+
 def test_unreachable_check_preserves_channel_and_selectable_so_user_can_switch_away(checkout_env, monkeypatch):
     env = checkout_env
     client = _rest_client(env.repo, env.root, env.worker, monkeypatch)

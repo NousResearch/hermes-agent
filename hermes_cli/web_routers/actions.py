@@ -626,6 +626,13 @@ async def set_hermes_update_channel(request: Request, profile: Optional[str] = N
         raise HTTPException(status_code=403, detail="Update channel is managed and cannot be changed.")
 
     from hermes_cli.update_channel import set_install_channel
+    from hermes_cli.update_lock import update_in_progress
+
+    def _save_channel() -> bool:
+        if update_in_progress(root):
+            return False
+        set_install_channel(channel, root)
+        return True
 
     async with _update_start_lock():
         existing = _ACTION_PROCS.get("hermes-update")
@@ -634,9 +641,14 @@ async def set_hermes_update_channel(request: Request, profile: Optional[str] = N
         try:
             with http_failure("Failed to save update channel", 500, "Failed to save update channel"):
                 try:
-                    await config_scoped_to_thread(profile, lambda: set_install_channel(channel, root))
+                    saved = await config_scoped_to_thread(profile, _save_channel)
                 except ValueError as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if not saved:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot change the update channel while an update is running.",
+                )
         except HTTPException:
             raise
         except ConfigBackendUnavailable as exc:

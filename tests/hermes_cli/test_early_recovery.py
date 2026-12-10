@@ -343,3 +343,45 @@ def test_the_foreign_lock_record_is_fsynced_under_a_per_writer_temp(tmp_path, mo
     assert [(dst, count > 0) for _src, dst, count in replaced] == [(marker, True)]
     assert replaced[0][0].name != marker.name + ".tmp"
     assert marker.read_text(encoding="utf-8").endswith(f"foreign_lock={er._lock_identity(lock)}\n")
+
+
+def test_pytest_ownership_is_decided_before_the_marker_probe(monkeypatch):
+    """The pytest refusal must come FIRST, before any file I/O against the git dir.
+
+    Found running the suite from a GIT WORKTREE: ``interrupted_pull_marker(root)``
+    resolves to ``<worktree-gitdir>/hermes-update-pull``, and for a worktree that
+    git dir physically lives inside the MAIN checkout (``.git/worktrees/<name>``)
+    — i.e. inside the real Hermes home. ``tests/home_io_guard.py`` therefore
+    refused the probe as "file I/O against the REAL hermes home", failing two
+    unrelated compression tests with a guard error that looked like a code
+    defect. Reordering changes no decision (the owning checkout was already never
+    repaired under pytest) and removes the probe.
+
+    RED control: with the probe ordered first, the sentinel below raises.
+    """
+
+    def _explode(_root):
+        raise AssertionError("the marker was probed before the pytest refusal")
+
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/hermes_cli/test_early_recovery.py")
+    monkeypatch.setattr(er, "interrupted_pull_marker", _explode)
+    root = Path(er.__file__).resolve().parent.parent  # the checkout that owns this module
+
+    assert er.restore_interrupted_pull(root) is False
+
+
+def test_pytest_ownership_does_not_excuse_a_copied_installation(tmp_path, monkeypatch):
+    """Only the checkout running the suite is spared; a copy stays eligible for repair."""
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/hermes_cli/test_early_recovery.py")
+    root = _project(tmp_path)
+    probed = []
+    real = er.interrupted_pull_marker
+
+    def _record(r):
+        probed.append(r)
+        return real(r)
+
+    monkeypatch.setattr(er, "interrupted_pull_marker", _record)
+
+    assert er.restore_interrupted_pull(root) is False
+    assert probed == [root], "a copied installation must still be probed for its marker"

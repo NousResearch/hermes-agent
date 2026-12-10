@@ -8,7 +8,8 @@ export const zhSharedMetrics = {
   collectedModels: '模型：使用了哪些模型、token 总量',
   collectedNames: '功能：使用的内置工具、命令、应用区域，以及更改或关闭的设置',
   collectedMilestones: '设置：完成了哪些步骤、提供商连接，以及技能、插件和任务的数量',
-  collectedReliability: '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的网关数量、它们的登录与启动方式以及连接是否成功',
+  collectedReliability:
+    '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的网关数量、它们的登录与启动方式以及连接是否成功',
   collectedUsage: '代理质量：未成功的编辑、出错的工具调用、卡住的循环、每个任务的成本',
   collectedMachine: '机器：操作系统、内存范围、GPU 类型、Hermes 版本、本地模型使用情况',
   sending:

@@ -34,9 +34,7 @@ describe('ambiguousSessionIds', () => {
     for (const connectionId of [null, 'local']) {
       $apiRequestScope.set({ connectionId, profile: 'default' })
 
-      expect(
-        ambiguousSessionIds([makeSessionInfo({ id: 'same', profile: 'default' }), remote]).has('same')
-      ).toBe(true)
+      expect(ambiguousSessionIds([makeSessionInfo({ id: 'same', profile: 'default' }), remote]).has('same')).toBe(true)
       expect(
         ambiguousSessionIds([makeSessionInfo({ connection_id: 'local', id: 'same', profile: 'default' }), remote]).has(
           'same'

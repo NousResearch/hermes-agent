@@ -504,3 +504,18 @@ def test_marker_naming_a_plugin_without_catalog_capability_reserves_no_name():
     result = create('managed', category='other')
     assert result['success'], result
     assert (home / 'skills/other/managed/SKILL.md').exists()
+
+
+def test_unreadable_marker_refuses_its_own_folder_only():
+    home = get_hermes_home()
+    stray = home / 'skills/managed'
+    stray.mkdir(parents=True)
+    (stray / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
+    (stray / '.hermes-catalog.json').write_text('{')
+    from tools.skill_manager_tool import skill_manage
+    result = json.loads(skill_manage(action='write_file', name='managed', file_path='references/new.md',
+                                     file_content='Changed'))
+    assert not result['success'], result
+    (stray / 'SKILL.md').unlink()  # a marker-only folder is not a skill, so the name is free elsewhere
+    result = create('managed', category='other')
+    assert result['success'], result

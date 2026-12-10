@@ -258,7 +258,11 @@ export function ConnectionsDirectoryRedesign({
                 meta={category === null && section.kind === 'category' ? section.totalCount : undefined}
                 title={sectionTitle(section, copy)}
               >
-                {section.cards.length === 0 ? null : (
+                {section.cards.length === 0 ? (
+                  // Every app in this category already sits in Connected or
+                  // Suggested above; say so instead of leaving a bare heading.
+                  <p className="conn-section-note">{copy.sections.shownAbove}</p>
+                ) : (
                   <PageCard>
                     <div className="conn-grid">
                       {section.cards.map(card => (

@@ -29,10 +29,45 @@ def uncounted_runtime_work(runner):
             + sum(len(mutation_tasks(authority)) + len(side_agents(authority)) for authority in authorities))
 
 
-def managed_worker_units(authority):
+def _authority_profile_name(runner, authority) -> str | None:
+    """Resolve *authority*'s served profile name without assuming the launch home is ``default``."""
+    registry = getattr(runner, 'session_authorities', None)
+    profile_fn = getattr(registry, 'profile_name', None)
+    if callable(profile_fn):
+        with suppress(Exception):
+            name = profile_fn(authority)
+            if name:
+                return name
+    home = getattr(authority, 'profile_id', None) or getattr(authority, 'home', None)
+    if home:
+        with suppress(Exception):
+            from pathlib import Path
+            from hermes_constants import get_default_hermes_root
+            resolved = Path(str(home)).resolve()
+            root = get_default_hermes_root(home=resolved).resolve()
+            if resolved == root:
+                return 'default'
+            if resolved.parent == root / 'profiles' and resolved.name:
+                return resolved.name
+    return None
+
+
+def managed_worker_units(authority, *, profile: str | None = None):
     """One ``active_work`` entry per live managed worker of *authority*: its session and its own process."""
-    return [{'kind': 'managed', 'session': sid, 'pid': (worker.worker or (worker.process.pid,))[0]}
-            for sid, worker in list(getattr(authority, '_managed_workers', {}).items()) if not worker.closed.is_set()]
+    sessions = getattr(authority, 'sessions', None) or {}
+    out = []
+    for sid, worker in list(getattr(authority, '_managed_workers', {}).items()):
+        if worker.closed.is_set():
+            continue
+        unit = {'kind': 'managed', 'session': sid, 'pid': (worker.worker or (worker.process.pid,))[0]}
+        if profile:
+            unit['profile'] = profile
+        live = sessions.get(sid)
+        route = getattr(live, 'route', None)
+        if route:
+            unit['route'] = route
+        out.append(unit)
+    return out
 
 
 def wedged_managed_turn_count(runner, timeout):
@@ -51,6 +86,38 @@ def _open_prompts(authority, sid):
     return bool(getattr(getattr(live, 'controls', None), 'remote_responders', None))
 
 
+def annotate_waiting_prompts(runner, units):
+    """Mark ``chat``/``managed``/``session`` active-work entries parked on an approval or clarify."""
+    if not units:
+        return units
+    waiting_routes = set()
+    waiting_sids = set()
+    try:
+        authorities = all_authorities(runner)
+    except TypeError:
+        authorities = []
+    for authority in authorities:
+        for sid, live in list(getattr(authority, 'sessions', {}).items()):
+            controls = getattr(live, 'controls', None)
+            waiting_fn = getattr(controls, 'waiting_kinds', None)
+            if callable(waiting_fn) and waiting_fn():
+                waiting_sids.add(sid)
+                route = getattr(live, 'route', None)
+                if route:
+                    waiting_routes.add(route)
+    if not waiting_routes and not waiting_sids:
+        return units
+    for unit in units:
+        if not isinstance(unit, dict):
+            continue
+        if unit.get('kind') in ('chat', 'managed', 'session'):
+            session = unit.get('session')
+            route = unit.get('route')
+            if session in waiting_routes or session in waiting_sids or route in waiting_routes:
+                unit['waiting_for_user'] = True
+    return units
+
+
 def uncounted_runtime_work_units(runner):
     """One ``active_work`` entry per unit ``uncounted_runtime_work`` counts, each naming the real
     unit: a managed worker's session and process, an executing session's id and route, a tracked
@@ -59,14 +126,18 @@ def uncounted_runtime_work_units(runner):
     running = getattr(runner, '_running_agents', {})
     units = []
     for authority in all_authorities(runner):
-        units.extend(managed_worker_units(authority))
+        profile = _authority_profile_name(runner, authority)
+        units.extend(managed_worker_units(authority, profile=profile))
         workers = getattr(authority, '_managed_workers', {})
-        units.extend({'kind': 'session', 'session': sid, 'route': live.route, 'pid': os.getpid()}
+        units.extend({'kind': 'session', 'session': sid, 'route': live.route, 'pid': os.getpid(),
+                      **({'profile': profile} if profile else {})}
                      for sid, live, _ in executing_sessions(authority)
                      if live.route not in running and sid not in workers)
-        units.extend({'kind': 'mutation', 'task': task.get_name(), 'pid': os.getpid()}
+        units.extend({'kind': 'mutation', 'task': task.get_name(), 'pid': os.getpid(),
+                      **({'profile': profile} if profile else {})}
                      for task in mutation_tasks(authority))
-        units.extend({'kind': 'side_agent', 'thread': thread.name, 'pid': os.getpid()}
+        units.extend({'kind': 'side_agent', 'thread': thread.name, 'pid': os.getpid(),
+                      **({'profile': profile} if profile else {})}
                      for thread, _ in side_agents(authority))
     return units
 
@@ -167,7 +238,7 @@ def track_mutation(authority, operation):
     return task
 
 
-async def tracked_write(authority, write, then=None, *, ordered=False, after=None):
+async def tracked_write(authority, write, then=None, *, ordered=False, after=None, refused=None):
     """Run a synchronous ledger write (``write()``) in a worker thread, off the owner loop.
 
     A held SQLite writer (``_WRITE_PATIENCE_S``) must not freeze every session, timer, socket,
@@ -181,17 +252,23 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
     write returns, as it did when admission was synchronous: the caller registers its delivery
     waiter before any drain it scheduled can claim, settle or pause that admission. A caller
     cancelled while the commit is in flight hands ``after`` to the commit's completion instead,
-    so a committed row is never stranded without a drain."""
+    so a committed row is never stranded without a drain. ``refused(exc)`` (sync or a coroutine)
+    runs in the same tracked task when the write raises, so a cancelled caller still runs it."""
     order = getattr(authority, '_ordered_writes', None)
     if ordered and order is None:
         order = authority._ordered_writes = asyncio.Lock()
 
     async def run():
-        if ordered:
-            async with order:
+        try:
+            if ordered:
+                async with order:
+                    result = await asyncio.to_thread(write)
+            else:
                 result = await asyncio.to_thread(write)
-        else:
-            result = await asyncio.to_thread(write)
+        except Exception as exc:  # health: allow BLE001 -- not swallowed: re-raised after the hook
+            if refused is not None and asyncio.iscoroutine(handled := refused(exc)):
+                await handled
+            raise
         if then is None:
             return result
         followed = then(result)

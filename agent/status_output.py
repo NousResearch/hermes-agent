@@ -8,6 +8,8 @@ import logging
 import sys
 
 from agent.i18n import t
+from agent.credits_tracker import AgentNotice
+from agent.manual_compression_feedback import summary_blocked_by_data_policy
 from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
@@ -177,6 +179,9 @@ class StatusOutputMixin:
         # cooldown + anti-thrash (ineffective) are both "compression blocked".
         if _warn_kind in ("cooldown", "ineffective"):
             self._touch_activity(f"compression blocked ({reason})", provenance=ActivityProvenance.AGENT_COMPRESSION_COOLDOWN)
+        # The refusal's own warning already named the compression-model setting; "/compress to retry" is refused again.
+        if summary_blocked_by_data_policy(getattr(getattr(self, "context_compressor", None), "_last_summary_error", None)):
+            return
         self._emit_warning(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE.format(
             tokens=preflight_tokens, threshold=threshold_tokens, reason=reason,
         ))
@@ -198,8 +203,9 @@ class StatusOutputMixin:
         """Reset the blocked-overflow warning dedup so it can re-fire on the next blocked turn."""
         self._last_ctx_overflow_warn = None
 
-    def _emit_notice(self, notice) -> None:
-        """Fire a structured ``AgentNotice`` to the active driver (TUI / CLI)."""
+    def _emit_notice(self, notice: AgentNotice) -> None:
+        """Fire a structured ``AgentNotice`` to the active driver (TUI / CLI). The annotation is the
+        contract the plugin host uses to rebuild a notice a hosted provider sent over the wire."""
         self._call_callback("notice_callback", notice, origin="_emit_notice")
 
     def _emit_notice_clear(self, key: str, *, scope: str | None = None) -> None:

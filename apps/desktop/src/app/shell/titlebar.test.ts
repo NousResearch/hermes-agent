@@ -22,6 +22,8 @@ import {
   titlebarControlsYNudge,
   titlebarToolsRightCss,
   TOUCH_TITLEBAR_HEIGHT,
+  WINDOW_CONTROLS_RESERVE_CSS,
+  WINDOW_CONTROLS_TOP_CSS,
   windowLightsInRail
 } from './titlebar'
 import { installTitlebarBandProperty, titlebarHeightNow, useTitlebarHeight } from './use-touch-titlebar'
@@ -77,6 +79,13 @@ describe('titlebarToolsRightCss', () => {
     expect(titlebarToolsRightCss(144)).toBe('144px')
   })
 
+
+  it('reserves the drawn cluster plus the 1px frame-stroke seat', () => {
+    // The cluster sits on the workspace frame stroke's inner edge (portal-shell.css), so its
+    // footprint measured from the window end is the 138px stage + the 6px trailing inset + 1px.
+    expect(WINDOW_CONTROLS_RESERVE_CSS).toBe('calc(3 * 2.875rem + 0.375rem + 1px)')
+    expect(titlebarToolsRightCss(144, {}, true)).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+  })
   it('matches the left edge inset on macOS fullscreen', () => {
     expect(titlebarToolsRightCss(0, { darwinMajor: 25, isFullscreen: true })).toBe(`${TITLEBAR_EDGE_INSET}px`)
   })
@@ -122,8 +131,101 @@ describe('titlebarBandHeight', () => {
     stop()
   })
 
-  // Main placed the find bar, toast stack and floating HUDs (and pets, floating panes) against the
-  // compact 34px band on every host; a touch browser host must not push them down in classic.
+  it('publishes the trailing-controls flag while Windows/Linux caption buttons are live', () => {
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+    const flag = () => root.hasAttribute('data-window-controls-end')
+
+    // macOS lights sit at the start: no trailing controls.
+    $connection.set({ isFullscreen: false, nativeChrome: { end: 0, start: 72, top: 34 } } as HermesConnection)
+    expect(flag()).toBe(false)
+
+    // Windows/Linux/WSLg: the renderer-drawn cluster owns the top-right corner.
+    $connection.set({ isFullscreen: false, nativeChrome: { end: 138, start: 0, top: 34 } } as HermesConnection)
+    expect(flag()).toBe(true)
+
+    // Fallback before nativeChrome arrives.
+    $connection.set({ isFullscreen: false, nativeOverlayWidth: 138 } as HermesConnection)
+    expect(flag()).toBe(true)
+
+    // Fullscreen hides the cluster.
+    $connection.set({ isFullscreen: true, nativeChrome: { end: 138, start: 0, top: 34 } } as HermesConnection)
+    expect(flag()).toBe(false)
+
+    $connection.set({ isFullscreen: false, nativeChrome: { end: 138, start: 0, top: 34 } } as HermesConnection)
+    stop()
+    expect(flag()).toBe(false)
+    $connection.set(null)
+  })
+
+  it('publishes the renderer-drawn controls as a scale-safe rem footprint', () => {
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 36 }
+    } as HermesConnection)
+
+    expect(root.style.getPropertyValue('--window-controls-right')).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+    expect(root.style.getPropertyValue('--window-native-top')).toBe(WINDOW_CONTROLS_TOP_CSS)
+
+    // A native overlay (no renderer cluster) keeps its physical CSS-px reservation.
+    $connection.set({
+      customWindowControls: false,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 36 }
+    } as HermesConnection)
+
+    expect(root.style.getPropertyValue('--window-controls-right')).toBe('144px')
+    expect(root.style.getPropertyValue('--window-native-top')).toBe('36px')
+
+    stop()
+    $connection.set(null)
+  })
+
+  it('clears the rem footprint through fullscreen and restores it identically', () => {
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+    const reserve = () => root.style.getPropertyValue('--window-controls-right')
+    const top = () => root.style.getPropertyValue('--window-native-top')
+    const flag = () => root.hasAttribute('data-window-controls-end')
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+    } as HermesConnection)
+
+    expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+    expect(top()).toBe(WINDOW_CONTROLS_TOP_CSS)
+    expect(flag()).toBe(true)
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: true,
+      nativeChrome: { end: 0, start: 0, top: 0 },
+    } as HermesConnection)
+
+    expect(reserve()).toBe('0px')
+    expect(top()).toBe('0px')
+    expect(flag()).toBe(false)
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+    } as HermesConnection)
+
+    expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+    expect(top()).toBe(WINDOW_CONTROLS_TOP_CSS)
+    expect(flag()).toBe(true)
+
+    stop()
+    $connection.set(null)
+  })
+
   it("keeps classic's body-portalled readers on the compact band under a touch pointer", () => {
     const root = document.createElement('html')
     const stop = installTitlebarBandProperty(root)

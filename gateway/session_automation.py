@@ -762,7 +762,8 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
             replay.created = created
         return admission_row(row)
     return await tracked_write(authority, admit, then=admitted, ordered=True,
-                               after=partial(authority._schedule_admitted, ref))
+                               after=partial(authority._schedule_admitted, ref),
+                               refused=partial(authority._wake_full_fifo, ref))
 
 
 _ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick'})

@@ -254,6 +254,113 @@ def exe_is_venv_bound(exe: Path, venv_dir: Path | None) -> bool:
     return any(needle in data for needle in needles)
 
 
+_WINERROR_SHARING_VIOLATION = 32
+
+
+def _same_resolved_path(left: Path | None, right: Path) -> bool:
+    if left is None:
+        return False
+    try:
+        return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
+    except OSError:
+        return False
+
+
+def _is_compatible_locked_exe(
+    existing: Path,
+    name: str,
+    repo_root: Path,
+    python_exe: Path,
+) -> bool:
+    """Whether a sharing-locked ``.exe`` already boots this exact checkout and Python.
+
+    Pre-fix Windows updaters leave their own ``hermes.exe`` zipapp on ``sys.path``;
+    ``importlib.metadata.FastPath`` then caches an open ``ZipFile`` handle on it
+    without ``FILE_SHARE_DELETE``, so NTFS refuses both delete and rename
+    (``WinError 32``) until the parent updater exits. When the locked ``.exe``
+    still binds the same interpreter, checkout, entry point, and PM bootstrap
+    contract (only embedded bootstrap text changed, never a Python repin),
+    keeping it lets the update finish and stamp; ``boot_bootstrap`` retries
+    ``expose_cli`` on the next launch once the parent has exited.
+    """
+    from zipfile import BadZipFile, ZipFile
+
+    if not _same_resolved_path(_launcher_python(existing), python_exe):
+        return False
+    if not _same_resolved_path(_launcher_checkout(existing), repo_root):
+        return False
+    module, func = ENTRY_POINTS[name]
+    try:
+        with ZipFile(existing) as archive:
+            if archive.namelist() != ["__main__.py"]:
+                return False
+            script = archive.read("__main__.py").decode("utf-8", errors="replace")
+    except (OSError, BadZipFile, KeyError):
+        return False
+    required = (
+        "import hermes_bootstrap\n",
+        f"sys.{PIN_DEFAULT_HOME_FLAG} = True\n",
+        "--print-runtime-command",
+        "--run-module",
+        f"from {module} import {func}\n",
+    )
+    return all(marker in script for marker in required)
+
+
+def _install_staged_exe(candidate: Path, target: Path) -> tuple[Path | None, bool]:
+    """Atomically publish a staged ``.exe`` at ``target``.
+
+    Tries a direct rename first; when ``target`` is mapped in memory, renames
+    ``target`` aside to a PID-unique ``.deleteme`` copy and moves ``candidate``
+    into place. Returns ``(target, False)`` on success or ``(None, sharing_violation)``
+    on failure.
+    """
+    try:
+        os.replace(candidate, target)
+        return target, False
+    except OSError:
+        pass
+    aside, sharing_violation = _retire_exe_aside(target)
+    if aside is None:
+        return None, sharing_violation
+    try:
+        os.replace(candidate, target)
+    except OSError:
+        with suppress(OSError):
+            os.replace(aside, target)
+        return None, False
+    with suppress(OSError):
+        aside.unlink()
+    return target, False
+
+
+def _has_deferred_windows_launcher(root: Path, directory: Path) -> bool:
+    """Whether any published ``.exe`` kept a compatible older script due to a sharing lock."""
+    from zipfile import BadZipFile, ZipFile
+
+    store_python = resolve_store_python(root, publication=True)
+    if store_python is None:
+        return False
+    dirs = [directory]
+    local = root / ".hermes" / "bin"
+    if local != directory:
+        dirs.append(local)
+    for out_dir in dirs:
+        for name in WINDOWS_BIN_LAUNCHERS:
+            exe = out_dir / f"{name}.exe"
+            if not exe.is_file():
+                continue
+            expected = _launcher_script(name, root, None).encode("utf-8")
+            try:
+                with ZipFile(exe) as archive:
+                    if archive.namelist() == ["__main__.py"] and archive.read("__main__.py") != expected:
+                        if _is_compatible_locked_exe(exe, name, root, store_python):
+                            return True
+            except (OSError, BadZipFile, KeyError):
+                continue
+    return False
+
+
 def _write_atomic(target: Path, write) -> Path | None:
     """Stage under a pid-suffixed name then os.replace, so a concurrent
     process start never sees a torn launcher."""
@@ -321,15 +428,19 @@ def mint_launcher(
                             return target
                 except (OSError, BadZipFile, KeyError):
                     pass
-                # For changed launchers, distlib's .deleteme replacement can
-                # move an executable Windows still has mapped in memory.
-                try:
-                    written = make(out_dir)
-                except Exception:
-                    written = []
-                for path in written:
-                    if Path(path).suffix.lower() == ".exe":
-                        return Path(path)
+                # Publish atomically from the staged exe: rename directly when
+                # idle, or retire a mapped executable to a PID-unique .deleteme
+                # aside copy first. When a pre-fix updater holds a sharing lock
+                # (WinError 32) on an already-compatible .exe (same Python and
+                # checkout), keep it so the update can finish and stamp, and let
+                # boot_bootstrap refresh it on the next launch once that parent
+                # exits.
+                installed, sharing_violation = _install_staged_exe(candidate, target)
+                if installed is not None:
+                    return installed
+                if (sharing_violation and site_packages is None
+                        and _is_compatible_locked_exe(target, name, repo_root, python_exe)):
+                    return target
         # distlib ran but produced no exe (unexpected) — fall through to cmd.
 
     # A prepared app environment need not include distlib, even when the
@@ -442,8 +553,11 @@ def _hermes_closure_repair():
             shutil.rmtree(staging, ignore_errors=True)
         if not verified():
             return
-    for name in [n for n in sys.modules if n.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm')]:
-        del sys.modules[name]
+    # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
+    # walks the live dict and can race a concurrent import (#132259).
+    for name in list(sys.modules):
+        if name.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm'):
+            sys.modules.pop(name, None)
     tree = os.path.normcase(os.path.realpath(root))
     sys.path[:] = [str(closure)] + [p for p in sys.path if p and os.path.normcase(os.path.realpath(p)) != tree
                                     and not os.path.normcase(os.path.realpath(p)).startswith(tree + os.sep)]
@@ -614,6 +728,7 @@ def stage_launcher(name: str, repo_root: Path, out_dir: Path) -> Path | None:
     # runtime override must not displace the tree's own interpreter.
     store_python = resolve_store_python(repo_root, publication=True)
     if store_python is not None:
+        had_cmd = (Path(out_dir) / f"{name}.cmd").exists()
         path = mint_launcher(name, repo_root, out_dir, store_python, None)
         if path is None:
             return None
@@ -624,6 +739,9 @@ def stage_launcher(name: str, repo_root: Path, out_dir: Path) -> Path | None:
             # cmd.exe prefers .exe. An older launcher must not shadow the
             # newly published command when distlib is unavailable.
             if not _retire_exe(Path(out_dir) / f"{name}.exe"):
+                if not had_cmd:
+                    with suppress(OSError):
+                        path.unlink()
                 return None
         return path
     return None
@@ -635,6 +753,27 @@ def _collect_retired(exe: Path) -> None:
     for leftover in exe.parent.glob(f"{exe.name}*.deleteme"):
         with suppress(OSError):
             leftover.unlink()
+
+
+def _retire_exe_aside(exe: Path) -> tuple[Path | None, bool]:
+    """Rename a running ``exe`` to a PID-unique ``.deleteme`` aside copy.
+
+    Returns ``(aside_path, sharing_violation)``. Picking an unused suffix avoids
+    colliding with a lingering ``<name>.exe.deleteme`` still mapped by another
+    process (which breaks distlib's fixed ``.deleteme`` name).
+    """
+    pid = os.getpid()
+    for index in range(16):
+        suffix = f".{pid}.deleteme" if index == 0 else f".{pid}.{index}.deleteme"
+        aside = exe.with_name(f"{exe.name}{suffix}")
+        if aside.exists():
+            continue
+        try:
+            os.replace(exe, aside)
+            return aside, False
+        except OSError as exc:
+            return None, getattr(exc, "winerror", None) == _WINERROR_SHARING_VIOLATION
+    return None, False
 
 
 def _retire_exe(exe: Path) -> bool:
@@ -651,10 +790,8 @@ def _retire_exe(exe: Path) -> bool:
         return True
     except OSError:
         pass
-    aside = exe.with_name(f"{exe.name}.{os.getpid()}.deleteme")
-    try:
-        os.replace(exe, aside)
-    except OSError:
+    aside, _ = _retire_exe_aside(exe)
+    if aside is None:
         return False
     with suppress(OSError):
         aside.unlink()
@@ -1116,10 +1253,15 @@ def _expose_windows_user_bin(root: Path, *, create: bool) -> dict:
         if len(written) != len(WINDOWS_BIN_LAUNCHERS):
             return {"ok": False, "error": "source launcher publication failed"}
         names = [Path(path).name for path in written]
+        owed = _has_deferred_windows_launcher(root, directory)
         if not owns_user_path(directory.parent):
             # New consoles resolve another home; its launchers stay in its own bin.
-            return {"ok": True, "skipped": "User PATH belongs to the home new consoles use", "written": names}
-        return {"ok": True, "path": _register_windows_user_path(directory), "written": names}
+            result = {"ok": True, "skipped": "User PATH belongs to the home new consoles use", "written": names}
+        else:
+            result = {"ok": True, "path": _register_windows_user_path(directory), "written": names}
+        if owed:
+            result["owed"] = True
+        return result
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
 

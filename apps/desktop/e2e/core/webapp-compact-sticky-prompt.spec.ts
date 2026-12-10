@@ -131,7 +131,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       await settleFrames(page)
 
       // 1) Compact live tool-only turn (no msg-actions yet): verify 1-line clamp, touch expand toggle,
-      // compact bottom clearance (+8px vs desktop +32px), and compact group padding-bottom (8px vs 18px).
+      // Portal surface-relative bottom clearance (+0.5rem / 8px), and compact group padding-bottom (8px vs 18px).
       const liveToolTurn = await page.evaluate(() => {
         const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
         const surface = scroller.closest<HTMLElement>('[data-chat-surface]')!
@@ -140,14 +140,15 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         const prompt2 = turn2.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
         const clamp = turn2.querySelector<HTMLElement>('.sticky-human-clamp')!
         const clearance = scroller.querySelector<HTMLElement>('[data-slot="aui_composer-clearance"]')!
-        const composerMeasured = Number.parseFloat(surface.style.getPropertyValue('--composer-measured-height')) || 0
+        const composerSurfaceMeasured =
+          Number.parseFloat(surface.style.getPropertyValue('--composer-surface-measured-height')) || 0
 
         return {
           clampLineHeight: Number.parseFloat(getComputedStyle(clamp.firstElementChild!).lineHeight),
           clampMask: getComputedStyle(clamp).maskImage,
           clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
           clampedAttr: clamp.dataset.clamped ?? null,
-          clearanceExtraPx: clearance.getBoundingClientRect().height - composerMeasured,
+          clearanceExtraPx: clearance.getBoundingClientRect().height - composerSurfaceMeasured,
           hasMsgActions: Boolean(turn2.querySelector('[data-slot="aui_msg-actions"]')),
           promptHeight: prompt2.getBoundingClientRect().height,
           turn2PaddingBottom: Number.parseFloat(getComputedStyle(turn2).paddingBottom)
@@ -160,6 +161,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       expect(liveToolTurn.clampMaxHeight).toBeGreaterThanOrEqual(liveToolTurn.clampLineHeight)
       expect(liveToolTurn.clampMaxHeight).toBeLessThan(liveToolTurn.clampLineHeight * 1.5)
       expect(liveToolTurn.clampMask).toMatch(/^linear-gradient\((90deg|to right),/)
+      expect(liveToolTurn.clearanceExtraPx).toBeGreaterThanOrEqual(4)
       expect(liveToolTurn.clearanceExtraPx).toBeLessThanOrEqual(12)
       expect(liveToolTurn.turn2PaddingBottom).toBeGreaterThan(0)
       expect(liveToolTurn.turn2PaddingBottom).toBeLessThanOrEqual(10)
@@ -307,13 +309,21 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         const clamp = turn2.querySelector<HTMLElement>('.sticky-human-clamp')!
         const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
         const clearance = scroller.querySelector<HTMLElement>('[data-slot="aui_composer-clearance"]')!
-        const composerMeasured = Number.parseFloat(surface.style.getPropertyValue('--composer-measured-height')) || 0
+        const composerSurface = surface.querySelector<HTMLElement>('[data-slot="composer-surface"]')!
+        const composerSurfaceMeasured =
+          Number.parseFloat(surface.style.getPropertyValue('--composer-surface-measured-height')) || 0
+        const prevScrollTop = scroller.scrollTop
+        scroller.scrollTop = scroller.scrollHeight
+        const bottomGapPx = composerSurface.getBoundingClientRect().top - turn2.getBoundingClientRect().bottom
+        scroller.scrollTop = prevScrollTop
+        scroller.dispatchEvent(new Event('scroll'))
 
         return {
+          bottomGapPx,
           clampLineHeight: Number.parseFloat(getComputedStyle(clamp.firstElementChild!).lineHeight),
           clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
           clampedAttr: clamp.dataset.clamped ?? null,
-          clearanceExtraPx: clearance.getBoundingClientRect().height - composerMeasured,
+          clearanceExtraPx: clearance.getBoundingClientRect().height - composerSurfaceMeasured,
           edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
           edgeHeight: edge.getBoundingClientRect().height
         }
@@ -323,7 +333,9 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       expect(at639.clampedAttr).toBe('true')
       expect(at639.edgeActive).toBe(true)
       expect(at639.edgeHeight).toBeLessThanOrEqual(20)
+      expect(at639.clearanceExtraPx).toBeGreaterThanOrEqual(4)
       expect(at639.clearanceExtraPx).toBeLessThanOrEqual(12)
+      expect(at639.bottomGapPx, 'last message clears the composer surface at 639px').toBeGreaterThanOrEqual(8)
 
       await page.setViewportSize({ height: 800, width: 640 })
       await page.evaluate(() => {
@@ -344,12 +356,20 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         const clamp = turn2.querySelector<HTMLElement>('.sticky-human-clamp')!
         const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
         const clearance = scroller.querySelector<HTMLElement>('[data-slot="aui_composer-clearance"]')!
-        const composerMeasured = Number.parseFloat(surface.style.getPropertyValue('--composer-measured-height')) || 0
+        const composerSurface = surface.querySelector<HTMLElement>('[data-slot="composer-surface"]')!
+        const composerSurfaceMeasured =
+          Number.parseFloat(surface.style.getPropertyValue('--composer-surface-measured-height')) || 0
+        const prevScrollTop = scroller.scrollTop
+        scroller.scrollTop = scroller.scrollHeight
+        const bottomGapPx = composerSurface.getBoundingClientRect().top - turn2.getBoundingClientRect().bottom
+        scroller.scrollTop = prevScrollTop
+        scroller.dispatchEvent(new Event('scroll'))
 
         return {
+          bottomGapPx,
           clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
           clampedAttr: clamp.dataset.clamped ?? null,
-          clearanceExtraPx: clearance.getBoundingClientRect().height - composerMeasured,
+          clearanceExtraPx: clearance.getBoundingClientRect().height - composerSurfaceMeasured,
           edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
           edgeHeight: edge.getBoundingClientRect().height,
           edgeMask: getComputedStyle(edge).maskImage
@@ -357,13 +377,16 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       })
 
       // Desktop (>= 640px) preserves 4-line clamp (~92px), unclamps the 3-line prompt,
-      // keeps the full 2.8rem (44.8px) 3-stop DESIGN.md fade, and keeps +2rem (32px) clearance.
+      // keeps the full 2.8rem (44.8px) 3-stop DESIGN.md fade, and keeps Portal's tightened
+      // surface-relative clearance (+0.5rem, with the dock's top fade band outside the scroller).
       expect(at640.clampMaxHeight).toBeGreaterThan(84)
       expect(at640.clampedAttr).toBeNull()
       expect(at640.edgeActive).toBe(true)
       expect(at640.edgeHeight).toBeGreaterThan(40)
       expect(at640.edgeMask).toContain('50%')
-      expect(at640.clearanceExtraPx).toBeGreaterThanOrEqual(28)
+      expect(at640.clearanceExtraPx).toBeGreaterThanOrEqual(4)
+      expect(at640.clearanceExtraPx).toBeLessThanOrEqual(12)
+      expect(at640.bottomGapPx, 'last message clears the composer surface at 640px').toBeGreaterThanOrEqual(16)
 
       // 5) Compact under 125% Webapp UI scale: sticky clip and edge stay aligned.
       await page.setViewportSize({ height: 800, width: 520 })

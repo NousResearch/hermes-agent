@@ -10,21 +10,25 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Plus } from '@/lib/icons'
-import { $hiddenSidebarAgents, $portalAgentsSectionOpen, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { recordIaAction } from '@/store/ia-metrics'
 import { notifyError } from '@/store/notifications'
+import { machineOrderKey } from '@/store/portal-agent-order'
 import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { setSettingsScope } from '@/store/settings-scope'
+
+import type { NewSessionSplitHandler } from '../new-session-drag'
 
 import { type NewAgentOffer, useNewAgentOffers } from './portal/new-agent-offers'
 import { agentMatches, PortalAgentGroups } from './portal/portal-agent-groups'
 import { PortalSectionHeader } from './portal/portal-section-header'
 import { useFleetRoster } from './use-fleet-roster'
 import { agentKey, type SimplifiedAgent, type useSimplifiedAgents } from './use-simplified-agents'
+import { RevealRowContext } from './windowed-rows'
 
 // Loaded when first opened: the dialog belongs to the Agents page's chunk.
 const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'))
@@ -32,6 +36,7 @@ const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'
 interface SimplifiedAgentListProps {
   query: string
   filtering?: boolean
+  hideMessaging?: boolean
   revealSession?: { key: string } | null
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]
@@ -43,6 +48,8 @@ interface SimplifiedAgentListProps {
   headerAction?: ReactNode
   onToggle: (id: string, open: boolean) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
+  /** Create a new chat as its own tab when main already holds one (HADESK-437). */
+  onNewSessionSplit?: NewSessionSplitHandler
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
   hasMore?: (agent: SimplifiedAgent) => boolean
 }
@@ -260,7 +267,6 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   const { t } = useI18n()
   const { openAgent, pending } = useOpenAgent(props.agents.owner)
   const scroll = useAgentScroll(props)
-  const open = useStore($portalAgentsSectionOpen)
   const hidden = useStore($hiddenSidebarAgents)
   // The New agent dialog's owner: an agent of the machine whose "+" opened it.
   const [creating, setCreating] = useState<AgentSettingsOwner | null>(null)
@@ -268,17 +274,28 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
 
   const offers = useNewAgentOffers(props.agents)
   const query = props.query.trim()
-  // Each machine's row offers New agent; the header stands in while no row is on screen.
-  const rowsShown = open && (!query || props.agents.agents.some(agent => agentMatches(props.agents, agent, query)))
-
   // The badge counts what the section lists: hidden agents live in their own row below it.
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
+  // Each machine's row offers New agent; the header stands in while no machine row is on screen.
+  // An empty or fully hidden list still needs that entry, or hiding would strand the user. A saved
+  // machine the roster lists no agent for still has a row of its own.
+  const emptyMachine =
+    !query &&
+    offers.some(
+      offer =>
+        !props.agents.agents.some(
+          agent => machineOrderKey(agent.connectionId) === machineOrderKey(offer.connectionId)
+        )
+    )
+  // A status/archive filter keeps each non-hidden agent's machine row (with its empty-filter hint),
+  // so only a search needs a match to draw one.
+  const rowsShown =
+    emptyMachine || (query ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query)) : listed > 0)
 
   return (
     <section
       aria-label={t.simplifiedAgents.agents}
       className="portal-section"
-      data-open={open}
       // Every non-pinned chat list of the redesigned sidebar lives here, so the section is the
       // classic sections' own unpin target (sessions-section.tsx): a chat carried out of Pinned
       // and let go on it is unpinned by the pinned list's own drag (HADESK-58, HADESK-167).
@@ -294,19 +311,18 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
         }
         count={listed}
         label={t.simplifiedAgents.agents}
-        onToggle={() => $portalAgentsSectionOpen.set(!open)}
-        open={open}
       />
-      {/* Hidden, not unmounted: the scroller owns restored position and reveal listeners. */}
-      <div className="portal-section-body" hidden={!open}>
-        <PortalAgentGroups
-          {...props}
-          newAgent={offers}
-          onNewAgent={setCreating}
-          onOpenAgent={agent => void openAgent(agent)}
-          pending={pending}
-          scrollRef={scroll}
-        />
+      <div className="portal-section-body">
+        <RevealRowContext.Provider value={props.revealSession ?? null}>
+          <PortalAgentGroups
+            {...props}
+            newAgent={offers}
+            onNewAgent={setCreating}
+            onOpenAgent={agent => void openAgent(agent)}
+            pending={pending}
+            scrollRef={scroll}
+          />
+        </RevealRowContext.Provider>
       </div>
       {creating && (
         <Suspense fallback={null}>

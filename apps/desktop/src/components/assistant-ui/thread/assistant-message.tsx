@@ -10,7 +10,7 @@ import {
   useThreadRuntime
 } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useState } from 'react'
+import { type FC, type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import {
@@ -34,9 +34,11 @@ import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
+import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { FoldedMessageMark } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
@@ -98,6 +100,7 @@ import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
+import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { $voicePlayback } from '@/store/voice-playback'
 
@@ -315,7 +318,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   return (
     <MessagePrimitive.Root
       className={cn(
-        'group flex w-full min-w-0 max-w-full flex-col gap-0 self-start overflow-hidden',
+        'flex w-full min-w-0 max-w-full flex-col gap-0 self-start overflow-hidden',
         collapsedNotice && 'pb-(--conversation-turn-gap)'
       )}
       data-approval-activity-only={approval && activityOnly ? '' : undefined}
@@ -365,6 +368,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
           turn on its summary rather than burying it above the controls. */}
           <SettledChangedFiles />
           <StreamingMarker />
+          <FoldedMessageMark />
         </>
       )}
     </MessagePrimitive.Root>
@@ -626,11 +630,26 @@ const useErrorFailedAt = () =>
 // Isolated because useNavigate() THROWS outside a <Router> (bare test
 // harnesses, embedded panes render threads router-free). The parent gates
 // these children's mount on useInRouterContext(), which is safe anywhere.
-const SettingsLinkAction: FC<{ className: string; label: string; to: string }> = ({ className, label, to }) => {
+// `scopeProfile` is the chat's owning profile: Settings then edits THAT profile, not whichever one the
+// settings scope last pointed at, so a key or account added here unblocks this chat.
+const SettingsLinkAction: FC<{ className: string; label: string; scopeProfile?: null | string; to: string }> = ({
+  className,
+  label,
+  scopeProfile,
+  to
+}) => {
   const navigate = useNavigate()
 
+  const open = () => {
+    if (scopeProfile) {
+      setSettingsScope(scopeProfile)
+    }
+
+    void navigate(to)
+  }
+
   return (
-    <button className={className} onClick={() => navigate(to)} type="button">
+    <button className={className} onClick={open} type="button">
       {label}
     </button>
   )
@@ -1153,6 +1172,7 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     return suggestion ? <SwitchToModelAction className={className} suggestion={suggestion} /> : null
   },
   use_credits: ({ className }) => <UseCreditsAction className={className} />,
+  upgrade_plan: ({ className, copy }) => textButton(className, requestBillingSettings, copy.errorUpgradePlan),
   open_billing: ({ className, copy, surface }) => (
     <OpenBillingAction className={className} label={copy.errorOpenBillingSettings} surface={surface} />
   ),
@@ -1172,9 +1192,14 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   ),
   retry_at_reset: ({ className, surface }) =>
     surface?.resetsAt !== undefined ? <ScheduledRetryAction className={className} resetsAt={surface.resetsAt} /> : null,
-  update_api_key: ({ className, copy, inRouter, surface }) =>
+  update_api_key: ({ className, copy, inRouter, ownerProfile, surface }) =>
     inRouter ? (
-      <SettingsLinkAction className={className} label={copy.errorUpdateApiKey} to={updateApiKeyRoute(surface)} />
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorUpdateApiKey}
+        scopeProfile={ownerProfile}
+        to={updateApiKeyRoute(surface)}
+      />
     ) : null,
   sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
     if (!isOAuthReauthSurface(surface)) {
@@ -1193,6 +1218,15 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     )
   },
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
+  connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
+    inRouter ? (
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorConnectProvider}
+        scopeProfile={ownerProfile}
+        to={`${SETTINGS_ROUTE}?tab=providers`}
+      />
+    ) : null,
   switch_provider: ({ className, copy, inRouter }) =>
     inRouter ? <SwitchProviderAction className={className} label={copy.errorSwitchProvider} /> : null,
   open_model_settings: ({ className, copy, inRouter }) =>
@@ -1426,8 +1460,9 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
           // whole conversation when the turn resolves. The bar is already
           // invisible by default (opacity-0 + pointer-events-none, reveals on
           // hover), so keeping it mounted reserves stable layout height with
-          // no visual change during streaming.
-          'relative flex flex-row items-center justify-end gap-1.5 py-1.5 opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'
+          // no visual change during streaming. The footer carries the hover
+          // state (response-hover.ts), not a `group` on the whole turn.
+          'relative flex flex-row items-center justify-end gap-1.5 py-1.5 opacity-0 pointer-events-none in-data-response-hover:pointer-events-auto in-data-response-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'
         }
         data-slot="aui_msg-actions"
       >
@@ -1545,8 +1580,15 @@ const ReadAloudButton: FC<{ action: ReadAloudActionState }> = ({ action }) => {
 }
 
 const AssistantFooter: FC<MessageActionProps & { durationS?: number }> = ({ durationS, ...props }) => {
+  const footerRef = useRef<HTMLDivElement>(null)
+  useResponseHover(footerRef)
+
   return (
-    <div className="flex min-h-6 flex-col items-end gap-1 pr-(--message-text-indent) pl-(--message-text-indent)">
+    <div
+      className="flex min-h-6 flex-col items-end gap-1 pr-(--message-text-indent) pl-(--message-text-indent)"
+      data-slot="aui_msg-footer"
+      ref={footerRef}
+    >
       <BranchPickerPrimitive.Root
         className="inline-flex h-6 items-center gap-1 text-xs text-muted-foreground"
         hideWhenSingleBranch

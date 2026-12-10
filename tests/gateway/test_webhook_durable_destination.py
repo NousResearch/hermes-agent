@@ -56,6 +56,117 @@ async def test_destination_commits_with_input_and_survives_adapter_restart():
 
 
 @pytest.mark.asyncio
+async def test_profile_bound_dynamic_webhook_admits_from_listener_store(tmp_path, monkeypatch):
+    """A profile-bound route lives only in the shared listener's store (#142889)."""
+    import asyncio
+    from contextlib import suppress
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.run_runtime import _build_profile_authority
+    from gateway.session_authorities import SessionAuthorities
+    from persistence_assembly import close_stores_under
+
+    owner = (tmp_path / "hermes").resolve()
+    worker = owner / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    homes = [("default", owner), ("worker", worker)]
+    monkeypatch.setenv("HERMES_HOME", str(owner))
+    monkeypatch.setattr("hermes_cli.profiles._get_default_hermes_home", lambda: owner)
+    monkeypatch.setattr("hermes_cli.profiles._get_profiles_root", lambda: owner / "profiles")
+    monkeypatch.setattr("hermes_cli.profiles.profiles_to_serve", lambda *args, **kwargs: homes)
+    (owner / "webhook_subscriptions.json").write_text(json.dumps({
+        "fixture": {"profile": "worker", "secret": "worker-secret", "prompt": "{text}", "deliver": "log"}
+    }), encoding="utf-8")
+
+    runner = GatewayRunner(GatewayConfig(multiplex_profiles=True))
+    runner.config._runtime_profile_homes = homes
+    runner._primary_profile_name = "default"
+    runner.session_authorities = SessionAuthorities(owner, multiplexed=True)
+    runner.session_runtime_descriptor = {"instance_id": "webhook-route-test", "parked_profiles": {}}
+    adapter = None
+    try:
+        primary = await _build_profile_authority(runner, "default", owner, register=True)
+        routed = await _build_profile_authority(runner, "worker", worker, register=False)
+        for authority in (primary, routed):
+            monkeypatch.setattr(authority, "_schedule", lambda ref: None)
+        adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={}))
+        adapter.gateway_runner = runner
+        runner.adapters[Platform.WEBHOOK] = adapter
+        runner._wire_adapter_handlers(adapter)
+        app = web.Application()
+        app.router.add_post("/p/{profile}/webhooks/{route_name}", adapter._handle_webhook)
+        body = b'{"text":"hello"}'
+        headers = {
+            "X-GitHub-Delivery": "profile-bound-dynamic",
+            "X-Hub-Signature-256": "sha256=" + hmac.new(b"worker-secret", body, hashlib.sha256).hexdigest(),
+        }
+        async with TestClient(TestServer(app)) as client:
+            url = "/p/worker/webhooks/fixture"
+            response = await client.post(url, data=body, headers=headers)
+            assert response.status == 202, await response.text()
+            duplicate = await client.post(url, data=body, headers=headers)
+            assert duplicate.status == 200
+            assert (await duplicate.json())["status"] == "duplicate"
+        rows = raw_holder(routed.persistence)._read_all("SELECT request_id FROM session_admissions")
+        assert [row["request_id"] for row in rows] == ["profile-bound-dynamic"]
+        assert not raw_holder(primary.persistence)._read_all("SELECT request_id FROM session_admissions")
+    finally:
+        if adapter is not None:
+            for task in list(adapter._background_tasks):
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        for authority in runner.session_authorities:
+            authority.persistence.close()
+        close_stores_under(owner)
+
+
+def test_dynamic_webhook_routes_follow_pinned_launch_home_under_mirrored_env_and_scope(tmp_path, monkeypatch):
+    """Mirrored HERMES_HOME + pin_process_hermes_home() and routed-profile overrides keep the launch registry."""
+    from gateway.platforms.webhook import _WebhookDeliveryIdentity
+    from gateway.platforms.webhook_delivery import route_digest
+    from hermes_constants import (
+        pin_process_hermes_home,
+        reset_hermes_home_override,
+        set_hermes_home_override,
+    )
+
+    launch = (tmp_path / "launch").resolve()
+    routed = launch / "profiles" / "worker"
+    routed.mkdir(parents=True)
+    dynamic_route = {"profile": "worker", "secret": "launch-secret", "prompt": "{text}", "deliver": "log"}
+    static_route = {"secret": "static-secret", "prompt": "{text}", "deliver": "log"}
+    (launch / "webhook_subscriptions.json").write_text(
+        json.dumps({"dyn-route": dynamic_route}),
+        encoding="utf-8",
+    )
+    expected_digest = hashlib.sha256(
+        json.dumps(dynamic_route, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    chat_id = _WebhookDeliveryIdentity.from_parts("worker", "dyn-route", "d1").session_chat_id
+
+    monkeypatch.setenv("HERMES_HOME", str(routed))
+    pin_process_hermes_home(launch)
+    try:
+        adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={"routes": {"static-route": static_route}}))
+        adapter._reload_dynamic_routes()
+        assert "dyn-route" in adapter._dynamic_routes
+        assert set(adapter._routes) == {"dyn-route", "static-route"}
+        assert route_digest(adapter, chat_id) == expected_digest
+
+        token = set_hermes_home_override(routed)
+        try:
+            adapter._reload_dynamic_routes()
+            assert "dyn-route" in adapter._dynamic_routes
+            assert set(adapter._routes) == {"dyn-route", "static-route"}
+            assert route_digest(adapter, chat_id) == expected_digest
+        finally:
+            reset_hermes_home_override(token)
+    finally:
+        pin_process_hermes_home(None)
+
+
+@pytest.mark.asyncio
 async def test_later_automation_completion_keeps_original_destination_resolvable():
     """F28: a process/watch completion admitted for the same webhook chat never competes with the signed origin."""
     config = PlatformConfig(enabled=True, extra={'secret': 'owned-secret', 'routes': {

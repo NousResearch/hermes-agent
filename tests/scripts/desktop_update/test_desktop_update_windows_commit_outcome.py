@@ -61,11 +61,23 @@ def main():
     receipt = os.environ.get('HANDOFF_RECEIPT')   # this run's finalized receipt: outcome[,correlation]
     if receipt:
         outcome, correlation = (receipt.split(',') + [''])[:2]
-        path = Path(os.environ['HERMES_HOME']) / 'logs' / 'update_receipts' / 'latest.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'correlation_id': correlation or os.environ.get('HERMES_UPDATE_CORRELATION_ID'),
-                                    'outcome': outcome, 'finished_at': '2026-10-05T12:00:00+00:00'}, indent=2),
-                        encoding='utf-8')
+        receipt_dir = Path(os.environ['HERMES_HOME']) / 'logs' / 'update_receipts'
+        receipt_dir.mkdir(parents=True, exist_ok=True)
+        record = json.dumps({'correlation_id': correlation or os.environ.get('HERMES_UPDATE_CORRELATION_ID'),
+                             'outcome': outcome, 'finished_at': '2026-10-05T12:00:00+00:00'}, indent=2)
+        if os.environ.get('HANDOFF_PM_OVERWRITES_LATEST'):
+            (receipt_dir / 'latest-update.json').write_text(record, encoding='utf-8')
+            (receipt_dir / 'latest.json').write_text(
+                json.dumps({'kind': 'sync', 'outcome': 'ok', 'finished_at': '2026-10-05T12:00:01+00:00'}, indent=2),
+                encoding='utf-8',
+            )
+        elif os.environ.get('HANDOFF_OLD_PARENT_CLOSED'):   # new child left it open; a pre-PMF-01 parent closed it
+            open_copy = json.loads(record)
+            open_copy.update(outcome='running', finished_at=None)
+            (receipt_dir / 'latest-update.json').write_text(json.dumps(open_copy, indent=2), encoding='utf-8')
+            (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
+        else:
+            (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
         return int(os.environ.get('HANDOFF_EXIT', '0'))
     print('Update complete!', flush=True)
     return 0
@@ -150,6 +162,33 @@ def test_nonzero_exit_after_the_commit_point_is_installed_with_a_followup(tmp_pa
     else:
         assert code == 130, out
         assert (result['ok'], result['exit_code']) == (False, 130), result
+
+
+@pytest.mark.platforms('windows')
+def test_committed_receipt_survives_intervening_pm_sync_in_latest_json(tmp_path: Path) -> None:
+    """PMF-01: a PM sync overwriting ``latest.json`` must not blind ``windows.ps1`` to a committed
+    update recorded in ``latest-update.json``."""
+    code, out, argv, result, _ = _handoff(
+        tmp_path, HANDOFF_RECEIPT='interrupted', HANDOFF_EXIT='130', HANDOFF_PM_OVERWRITES_LATEST='1',
+    )
+    assert code == 0, out
+    assert (result['ok'], result['exit_code'], result['manual']) == (True, 0, True), result
+    assert result['message'].startswith('Hermes was updated, but'), result
+    assert argv[-1] == ['gateway', 'start', '--all'], argv
+
+
+@pytest.mark.platforms('windows')
+def test_run_left_open_in_latest_update_but_closed_by_pre_pmf01_parent_is_committed(tmp_path: Path) -> None:
+    """Updating FROM a pre-PMF-01 release: the new completion child's open copy stays in
+    ``latest-update.json`` when the old parent, Ctrl-C'd after the commit point, closes the run
+    in ``latest.json`` only. The hand-off still sees the commit."""
+    code, out, argv, result, _ = _handoff(
+        tmp_path, HANDOFF_RECEIPT='interrupted', HANDOFF_EXIT='130', HANDOFF_OLD_PARENT_CLOSED='1',
+    )
+    assert code == 0, out
+    assert (result['ok'], result['exit_code'], result['manual']) == (True, 0, True), result
+    assert result['message'].startswith('Hermes was updated, but'), result
+    assert argv[-1] == ['gateway', 'start', '--all'], argv
 
 
 _TIMED_CHECKOUT_HOLDER = """

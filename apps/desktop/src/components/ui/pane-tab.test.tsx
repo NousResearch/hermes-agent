@@ -223,6 +223,22 @@ describe('PaneTabStrip horizontal overflow & scrolling', () => {
     expect(rightBtn).toBeTruthy()
   })
 
+  it('keeps an overflowing tablist inside the drag region so empty strip space moves the window', () => {
+    render(
+      <PaneTabStrip titlebar>
+        <PaneTab active role="tab">
+          <PaneTabLabel>Browser</PaneTabLabel>
+        </PaneTab>
+      </PaneTabStrip>
+    )
+
+    const list = screen.getByRole('tablist')
+    stubOverflow(list, { clientWidth: 300, scrollLeft: 0, scrollWidth: 900 })
+    fireEvent.scroll(list)
+
+    expect(list.className).not.toContain('[-webkit-app-region:no-drag]')
+  })
+
   it("flips the overflow edges for Chromium's negative RTL scroll origin", () => {
     render(
       <PaneTabStrip>

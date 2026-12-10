@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
+from .resume import read_with_retry as _resume_read_with_retry
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -606,10 +607,11 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 # the first real turn (prompt.submit) reopens it. But a restart discarded the
                 # busy-queue, so retire never-drained accept rows (#125577) before the read —
                 # with #128508 the reopen (and its retire) no longer runs on this path.
-                if handle is not None:
-                    handle.sessions.retire_undrained_queue_rows(stored_id)
-                raw_history, display_history, prefix = _load_resume_transcript(
-                    handle, stored_id, model_history_only=model_history_only)
+                def read():
+                    if handle is not None:
+                        handle.sessions.retire_undrained_queue_rows(stored_id)
+                    return _load_resume_transcript(handle, stored_id, model_history_only=model_history_only)
+                raw_history, display_history, prefix = _resume_read_with_retry(read)
             # Display keeps the full transcript; the model-fed history uses the
             # same canonicalization as gateway resume and the send path.
             history = canonicalize_replay_history(raw_history)

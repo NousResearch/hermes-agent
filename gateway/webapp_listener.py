@@ -67,15 +67,17 @@ class WebappMount:
 
 def _config_document(home: Path) -> dict:
     """*home*'s config: the merged one (managed overlay, ``${ENV}`` expansion) for this process's own
-    home, which is always the case in the gateway; otherwise that home's file as written, which only
-    ``hermes webapp`` reads, about the gateway it targets, before asking that gateway itself."""
+    home, which is always the case in the gateway; otherwise that home's file as written under the
+    administrator's managed overlay (machine-wide, so that home's gateway applies it too), which
+    ``hermes webapp`` reads about the gateway it targets, before asking that gateway itself."""
     from hermes_cli.config import load_config_readonly, read_user_config_raw
+    from hermes_cli.managed_scope import apply_managed_overlay
     from hermes_constants import get_hermes_home
     try:
         own = home.resolve() == Path(get_hermes_home()).resolve()
     except OSError:
         own = False
-    return load_config_readonly() if own else read_user_config_raw(home / "config.yaml")
+    return load_config_readonly() if own else apply_managed_overlay(read_user_config_raw(home / "config.yaml"))
 
 
 def webapp_settings(home, *, document: dict | None = None) -> WebappSettings:
@@ -423,13 +425,15 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             from hermes_cli.dashboard_auth.single_owner import multi_account_providers
             if multi_account := multi_account_providers():
                 status["multi_account_sign_in"] = multi_account
+        bound = getattr(getattr(getattr(web, "app", None), "state", None), "bound_host", None)
+        if status["state"] == "serving" and isinstance(bound, str):
+            # The host this listener bound, loopback and wildcard included (``address`` names only a
+            # specific one), so hermes webapp can tell 127.0.0.1 from 0.0.0.0 and restart onto its config.
+            status["bind_host"] = bound
         return status
 
     def webapp_launch(params, _peer):
-        from urllib.parse import urlencode
-
-        from hermes_cli.web_routers.webapp import (
-            LAUNCH_TICKET_TTL_SECONDS, mint_launch_ticket, mint_printed_launch_ticket)
+        from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
         from hermes_constants import PROFILE_ID_RE
         profile = params.get("profile")
         if profile is not None and not (isinstance(profile, str) and PROFILE_ID_RE.match(profile)):
@@ -458,9 +462,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         # to open by hand ("private": printed, never passed to a browser launcher), and its ticket spends
         # without that check. Either way it works once, for 60 seconds, and carries no lasting credential.
         checked = _one_use_links_work() if links_checked is None else links_checked
-        ticket = mint_launch_ticket(web.app.state) if checked else mint_printed_launch_ticket(web.app.state)
-        fragment = urlencode({"ticket": ticket, **({"query": query} if query else {})})
-        return {"url": f"{status['url']}/webapp/launch#{fragment}", "private": not checked,
+        return {"url": launch_url(web.app.state, status["url"], query, checked=checked), "private": not checked,
                 "expires_in_seconds": LAUNCH_TICKET_TTL_SECONDS}
 
     def webapp_sign_out(_params, _peer):

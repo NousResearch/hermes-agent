@@ -221,3 +221,63 @@ async def test_stop_authority_work_cancels_pending_retry_timer(tmp_path, monkeyp
     assert live.pending_retry_timer is None
     assert live.pending_retry_scheduled is False
     assert _authority_tasks(authority) is not None
+
+
+@pytest.mark.asyncio
+async def test_join_authority_work_waits_for_running_retry_thread_after_task_cancel(tmp_path, monkeypatch):
+    """Even if ``pending_retry_task`` is cancelled, ``join_authority_work`` still waits for the
+    physically running retry thread registered via ``track_owner_thread`` before releasing ownership."""
+    from gateway.session_runtime_workers import join_authority_work
+
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    worker_entered = threading.Event()
+    release_worker = threading.Event()
+
+    def blocked_publish(ref_arg):
+        worker_entered.set()
+        release_worker.wait(10.0)
+
+    monkeypatch.setattr(authority, '_publish_pending', blocked_publish)
+    authority._schedule_pending_retry(live, ref)
+    assert await asyncio.to_thread(worker_entered.wait, 2.0)
+
+    task = live.pending_retry_task
+    assert task is not None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    try:
+        with pytest.raises(TimeoutError):
+            await join_authority_work(authority, 2.0)
+    finally:
+        release_worker.set()
+
+    await join_authority_work(authority, 2.0)
+
+
+@pytest.mark.asyncio
+async def test_failed_retry_thread_start_does_not_block_shutdown(tmp_path, monkeypatch):
+    """If ``worker.start()`` raises, the unstarted thread is untracked so ``join_authority_work``
+    does not hang waiting on a thread that never started."""
+    from gateway.session_runtime_workers import join_authority_work, owner_threads
+
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    started_failed = asyncio.Event()
+
+    real_start = threading.Thread.start
+
+    def boom_start(self):
+        if self.name.startswith('pending-retry-'):
+            started_failed.set()
+            raise RuntimeError('cannot start thread')
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, 'start', boom_start)
+    authority._schedule_pending_retry(live, ref)
+    await asyncio.wait_for(started_failed.wait(), 2.0)
+    await asyncio.sleep(0)
+    assert owner_threads(authority) == []
+    await join_authority_work(authority, 2.0)

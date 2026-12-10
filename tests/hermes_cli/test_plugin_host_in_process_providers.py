@@ -291,6 +291,29 @@ def test_an_ordinary_provider_plugin_stays_in_the_plugin_host(home):
     assert providers.plugin_load_error("plainprov") == ""
 
 
+@pytest.mark.platforms("posix")  # a chmod-read-only dir
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores a read-only dir")
+def test_a_hosted_plugin_loads_without_a_writable_snapshot_dir(home, monkeypatch):
+    import providers
+    from providers import plugin_reload
+
+    monkeypatch.setattr(plugin_reload, "_snapshot_root", None)  # this process has made no copy yet
+    marker = _plugin(home, "plainprov", _PLAIN)
+    _config(home, isolation="host")
+    runtime = home / "runtime"
+    runtime.mkdir()
+    runtime.chmod(0o555)
+    try:
+        profile = providers.get_provider_profile("plainprov")
+    finally:
+        runtime.chmod(0o755)
+    assert providers.plugin_load_error("plainprov") == ""
+    assert profile is not None and type(profile).__module__ == "hermes_cli.plugin_host_profiles"
+    assert profile.build_extra_body(session_id="s")["pid"] != os.getpid()
+    assert str(os.getpid()) not in _pids(marker)
+    assert plugin_reload._snapshot_root is None, "a hosted plugin made a frozen copy in this process"
+
+
 @pytest.mark.platforms("any")
 def test_a_recalled_plugin_is_refused_before_any_child_starts(home):
     import providers

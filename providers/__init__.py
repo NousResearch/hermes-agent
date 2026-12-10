@@ -42,7 +42,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -710,15 +710,17 @@ def _import_user_plugin_dir(plugin_dir: Path, source: str, module_name: str) -> 
         _import_user_module(plugin_dir, source, module_name)
 
 
-def _import_user_module(plugin_dir: Path, source: str, module_name: str, code_dir: Path | None = None) -> None:
-    """*code_dir*: where in-process code is imported from (a frozen copy of *plugin_dir*), default the dir."""
+def _import_user_module(plugin_dir: Path, source: str, module_name: str,
+                        code_dir: Callable[[], Path] | None = None) -> None:
+    """*code_dir*: makes the dir in-process code is imported from (a frozen copy of *plugin_dir*), default the
+    dir. Called only on the in-process path: the plugin host reads *plugin_dir*."""
     from hermes_cli.config import load_config_readonly
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     config = load_config_readonly() or {}  # one read decides this load, refusal included
     if isolation_mode(config) == ISOLATION_HOST:  # the plugin's code runs in the plugin host
         _import_hosted_plugin_dir(plugin_dir, source, module_name, config=config)
     else:
-        _exec_plugin_module(code_dir or plugin_dir, source, module_name)
+        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name)
 
 
 def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *,

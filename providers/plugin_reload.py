@@ -250,9 +250,9 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
     staging = P._HomeLayer()
     token = P._REGISTRATION_TARGET.set(staging)
     try:
-        # In-process code reads the frozen copy; the plugin host keeps the installed path, the stable key
-        # of its extraction cache.
-        P._import_user_module(plugin_dir, source, module_name, code_dir=_snapshot(plugin_dir, module_name))
+        # In-process code reads the frozen copy, made only on that path; the plugin host keeps the installed
+        # path, the stable key of its extraction cache.
+        P._import_user_module(plugin_dir, source, module_name, code_dir=lambda: _snapshot(plugin_dir, module_name))
     except OSError as exc:  # the frozen copy could not be made: keep serving the previous version
         logger.warning("Could not stage provider plugin %s: %s", plugin_dir.name, exc)
         staging.errors[plugin_dir.name] = f"{type(exc).__name__}: {exc}"

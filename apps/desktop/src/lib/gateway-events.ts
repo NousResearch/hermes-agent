@@ -38,6 +38,7 @@ export const UNSCOPED_STREAM_EVENT_TYPES = new Set([
   'status.update',
   'sudo.request',
   'thinking.delta',
+  'tool.arguments.delta',
   'tool.complete',
   'tool.generating',
   'tool.progress',

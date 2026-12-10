@@ -38,3 +38,41 @@ def test_same_name_fresh_id_splits_only_after_complete_arguments():
         ("terminal", '{"command": "ls"}'),
         ("read_file", "{}"),
     ]
+
+
+def test_accumulator_reports_argument_fragments_in_order_without_changing_final_calls():
+    seen = []
+    acc = _ToolCallAccumulator(
+        on_arguments_delta=lambda index, call_id, tool_name, fragment: seen.append(
+            (index, call_id, tool_name, fragment)
+        )
+    )
+    acc.feed(SimpleNamespace(
+        index=2, id=None, function=SimpleNamespace(name=None, arguments='{"title":')
+    ))
+    acc.feed(SimpleNamespace(
+        index=2, id="call-1", function=SimpleNamespace(name="show_blocks", arguments='"Live"}')
+    ))
+
+    assert seen == [
+        (2, None, None, '{"title":'),
+        (2, "call-1", "show_blocks", '"Live"}'),
+    ]
+    assert [(entry["function"]["name"], entry["function"]["arguments"])
+            for entry in acc.materialize().values()] == [("show_blocks", '{"title":"Live"}')]
+
+
+def test_accumulator_notifies_when_name_arrives_after_argument_bytes():
+    seen = []
+    acc = _ToolCallAccumulator(
+        on_arguments_delta=lambda index, call_id, tool_name, fragment: seen.append(
+            (index, call_id, tool_name, fragment)
+        )
+    )
+    acc.feed(SimpleNamespace(index=0, id="call-late", function=SimpleNamespace(name=None, arguments='{"x":')))
+    acc.feed(SimpleNamespace(index=0, id="call-late", function=SimpleNamespace(name="show_blocks", arguments=None)))
+
+    assert seen == [
+        (0, "call-late", None, '{"x":'),
+        (0, "call-late", "show_blocks", ""),
+    ]

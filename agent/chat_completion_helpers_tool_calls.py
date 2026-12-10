@@ -11,9 +11,10 @@ class _ToolCallAccumulator:
     for every call in a parallel batch, distinguishing them only by id, so a new
     id at an already-seen raw index is redirected to a fresh slot."""
 
-    def __init__(self):
+    def __init__(self, on_arguments_delta=None):
         self.acc: dict = {}
         self._notified: set = set()
+        self._on_arguments_delta = on_arguments_delta
         self._last_id_at_idx: dict = {}      # raw_index -> last seen non-empty id
         self._active_slot_by_idx: dict = {}  # raw_index -> current slot in acc
         # Argument deltas are collected per slot and joined once in ``materialize`` —
@@ -91,13 +92,21 @@ class _ToolCallAccumulator:
         if tc_id:
             entry["id"] = tc_id
         tc_function = getattr(tc_delta, "function", None)
-        if tc_function:
+        if tc_function is not None:
             if getattr(tc_function, "name", None):
                 # Assignment, not +=: names arrive complete and some providers (MiniMax via
                 # NVIDIA NIM) resend the full name every chunk — += gives "read_fileread_file".
                 entry["function"]["name"] = tc_function.name
-            if getattr(tc_function, "arguments", None):
-                parts.append(tc_function.arguments)
+            arguments = getattr(tc_function, "arguments", None)
+            if arguments:
+                parts.append(arguments)
+            if self._on_arguments_delta is not None:
+                self._on_arguments_delta(
+                    idx,
+                    entry.get("id") or None,
+                    entry["function"].get("name") or None,
+                    arguments if isinstance(arguments, str) else "",
+                )
             # Some gateways sign Gemini 3 calls inside ``function``.
             if isinstance(fn_sig := field(tc_function, "thought_signature"), str) and fn_sig:
                 entry["thought_signature"] = fn_sig

@@ -460,6 +460,26 @@ class ToolStartPayload(Payload):
 event("tool.start", ToolStartPayload, doc="A tool call began (stable id + full args).")
 
 
+class ToolArgumentsDeltaPayload(Payload):
+    """``agent/tool_arguments_stream.py``: one ordered JSON-argument fragment for an opted-in tool."""
+
+    session_id: str
+    plugin_id: str
+    turn_id: str
+    call_key: str
+    call_index: int | None = None
+    call_id: str | None = None
+    tool_name: str
+    fragment: str
+    offset: int
+    final: bool
+    aborted: bool
+
+
+event("tool.arguments.delta", ToolArgumentsDeltaPayload,
+      doc="A fragment of a tool's arguments. Only tools explicitly opted in receive this event.")
+
+
 class ToolCompletePayload(Payload):
     """``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools."""
 
@@ -986,7 +1006,7 @@ __all__ = [
     "SessionUsagePayload", "SessionsChangedPayload",
     "SetupReadyPayload", "SideAgentCompletePayload", "SkinPayload", "StatusUpdatePayload",
     "StreamDeltaPayload", "SubagentEventPayload", "SubagentOutputTailEntry", "TerminalClosePayload",
-    "TerminalOutputPayload", "TipShowPayload", "TodoUpdatedPayload", "ToolCompletePayload",
+    "TerminalOutputPayload", "TipShowPayload", "TodoUpdatedPayload", "ToolArgumentsDeltaPayload", "ToolCompletePayload",
     "ToolGeneratingPayload", "ToolLabel", "ToolLabelKind", "ToolOutputRiskPayload", "ToolProgressPayload",
     "ToolStartPayload",
     "TurnStatus", "VoicePartialPayload", "VoiceStatusPayload",

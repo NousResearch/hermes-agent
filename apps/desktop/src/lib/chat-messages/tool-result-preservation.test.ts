@@ -8,6 +8,24 @@ import { upsertToolPart } from './tool-parts'
 import type { ChatMessagePart } from './types'
 
 describe('live tool result evidence', () => {
+  it('preserves incomplete streamed JSON in assistant-ui argsText without changing parsed args', () => {
+    const partial = '{"title":"Live'
+    const [part] = upsertToolPart(
+      [],
+      { name: 'genui_build', tool_id: 'call-1', args_text: partial },
+      'running',
+      1
+    )
+
+    expect(part.type).toBe('tool-call')
+    if (part.type !== 'tool-call') {
+      throw new Error('Missing tool call')
+    }
+
+    expect(part.argsText).toBe(partial)
+    expect(part.args).toEqual({})
+  })
+
   it('preserves every JSON value and display hints through the real runtime adapter and replay', () => {
     const values = [
       'plain text\n',

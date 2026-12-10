@@ -31,6 +31,12 @@ export {
   type KanbanCardBadgeTone,
   type KanbanCardBoard
 } from '@/contrib/kanban-card-badges'
+/** Render an opted-in tool call's provisional JSON in the transcript while it is assembled. */
+export {
+  TOOL_ARGUMENT_RENDERER_AREA,
+  type ToolArgumentRendererContribution,
+  type ToolArgumentRendererProps
+} from '@/lib/tool-argument-renderers'
 /** Draw the `MEDIA:` files your package's OWN tools produced, in place of the
  *  built-in player (ownership is checked against the backend's tool registry). */
 export {

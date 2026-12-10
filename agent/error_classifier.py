@@ -1919,7 +1919,7 @@ def _status_code_from_body(body: Any) -> Optional[int]:
     error object inside an HTTP-200 SSE stream — leaving the SDK to raise a
     status-less ``APIError`` whose ``body`` carries the status (#121270). String
     codes stay symbolic (``_code_from_payload``'s ``"400" is not a code``), unlike the
-    string-parsing text-SSE sibling ``chat_completion_helpers._status_code_from_payload``."""
+    string-parsing text-SSE sibling ``provider_stream.errors.status_code_from_payload``."""
     if not isinstance(body, dict):
         return None
     error_obj = _error_obj(body)

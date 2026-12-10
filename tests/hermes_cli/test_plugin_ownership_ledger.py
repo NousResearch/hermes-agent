@@ -344,6 +344,44 @@ def test_rejected_tool_registration_does_not_claim_global_fallback():
             registry.restore_registration(name, base_entry, previous)
 
 
+def test_plugin_context_exposes_argument_streaming_opt_in(tmp_path):
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from tools.registry import registry
+
+    scope = str(tmp_path / "stream_arguments_home")
+    manager = PluginManager(scope_key=scope)
+    context = PluginContext(PluginManifest(name="streamable_plugin", key="streamable_plugin"), manager)
+    streamed_name = "streamable_plugin_live_board"
+    default_name = "streamable_plugin_default"
+    schema = lambda name: {"name": name, "parameters": {"type": "object", "properties": {}}}
+
+    try:
+        assert context.register_tool(
+            name=streamed_name,
+            toolset="streamable_plugin",
+            schema=schema(streamed_name),
+            handler=lambda args, **kwargs: "{}",
+            stream_arguments=True,
+        ) is not None
+        streamed_entry = registry.get_entry(streamed_name, scope=manager.scope_key)
+        assert streamed_entry is not None
+        assert streamed_entry.stream_arguments is True
+        assert streamed_entry.owner_plugin_id == "streamable_plugin"
+
+        assert context.register_tool(
+            name=default_name,
+            toolset="streamable_plugin",
+            schema=schema(default_name),
+            handler=lambda args, **kwargs: "{}",
+        ) is not None
+        default_entry = registry.get_entry(default_name, scope=manager.scope_key)
+        assert default_entry is not None
+        assert default_entry.stream_arguments is False
+    finally:
+        registry.deregister(streamed_name, scope=manager.scope_key)
+        registry.deregister(default_name, scope=manager.scope_key)
+
+
 def test_plugin_context_cannot_shadow_same_toolset_global_with_core_callable():
     """Explicit context scope cannot launder an imported/core handler."""
     from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest

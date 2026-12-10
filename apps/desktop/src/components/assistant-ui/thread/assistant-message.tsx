@@ -85,6 +85,7 @@ import {
 } from '@/lib/icons'
 import { extractPreviewTargets } from '@/lib/preview-targets'
 import { markAssistantIdSpoken } from '@/lib/spoken-reply'
+import { ToolArgumentPreviewSlot } from '@/lib/tool-argument-preview-slot'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
@@ -240,6 +241,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   onDismissError
 }) => {
   const messageId = useAuiState(s => s.message.id)
+  const isLastMessage = useAuiState(s => s.message.isLast)
   // Tool drawers retract when this message's agent moves on, and a message
   // mounted out of history rests with every drawer closed (HADESK-328).
   // Subscribed in a leaf so status/step flips never re-render this root.
@@ -247,6 +249,8 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   const threadRuntime = useThreadRuntime()
   const responseIds = useContext(ResponseMessageIds)
   const responseTail = responseIds.length === 0 || responseIds.at(-1) === messageId
+  const sessionView = useSessionView()
+  const runtimeSessionId = useStore(sessionView.$runtimeId)
   const { t } = useI18n()
 
   // PERF: this component must NOT subscribe to the streaming text, and no
@@ -339,6 +343,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
           >
             {/* Todos render in the composer status stack now, not inline. */}
             {MESSAGE_PARTS}
+            {responseTail && isLastMessage && <ToolArgumentPreviewSlot inline sessionId={runtimeSessionId} />}
             <StoppedNotice />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />

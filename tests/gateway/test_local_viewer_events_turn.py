@@ -73,6 +73,22 @@ def test_turn_sinks_publish_and_restore_on_the_shared_agent():
     assert agent.tool_gen_callback is sentinel and agent._print_fn is None
 
 
+def test_local_viewer_streams_tool_argument_deltas_and_restores_the_callback():
+    from gateway import local_viewer_events
+    published = []
+    turn = _turn(Platform.LOCAL, published)
+    sentinel = lambda _payload: None
+    agent = SimpleNamespace(tool_arguments_delta_callback=sentinel, tool_gen_callback=None, _print_fn=None)
+
+    previous = local_viewer_events.wire(turn, agent)
+    payload = {"call_key": "index:0", "tool_name": "show_blocks", "fragment": "{", "offset": 0}
+    agent.tool_arguments_delta_callback(payload)
+    local_viewer_events.restore(agent, previous)
+
+    assert published == [("tool.arguments.delta", payload)]
+    assert agent.tool_arguments_delta_callback is sentinel
+
+
 def test_status_lines_the_agent_prints_reach_the_viewer():
     """``_safe_print`` (subagent completion, compaction, errors) routes through ``_print_fn``."""
     from agent.status_output import StatusOutputMixin

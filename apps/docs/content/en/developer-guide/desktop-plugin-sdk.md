@@ -294,6 +294,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
 | Kanban card badges | `KANBAN_CARD_AREAS.badges` | `data: KanbanCardBadgeContribution` — short text labels per card, painted by the board |
 | Appearance settings | `APPEARANCE_AREAS.extra` | `render` — controls appended to Settings → Appearance |
 | Tool media | `TOOL_MEDIA_RENDERER_AREA` (`'transcript.toolMedia'`) | `data: { tools, render }` — draw the `MEDIA:` files your package's own tools produced ([Tool media renderers](#tool-media-renderers)) |
+| In-progress tool arguments | `TOOL_ARGUMENT_RENDERER_AREA` (`'transcript.toolArguments'`) | `data: { tools, render }` — draw partial arguments for opted-in calls ([In-progress argument previews](#in-progress-tool-argument-previews)) |
 | Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children? })` — your own entry (with sub-pages) under Settings → Plugins |
 
 ### Panes
@@ -1323,6 +1324,46 @@ Before this area existed, a plugin had to make the model emit its own
 non-Desktop users with a raw directive line. With a renderer, the tool returns
 the ordinary `MEDIA:` tag every surface understands and Desktop alone upgrades
 it.
+
+### In-progress tool argument previews {#in-progress-tool-argument-previews}
+
+A unified package can render a tool's argument JSON while the provider is still assembling it. The tool's Python registration must opt in; ordinary tools remain silent:
+
+```python
+ctx.register_tool(
+    name="genui_build",
+    toolset="genui",
+    schema=GENUI_BUILD_SCHEMA,
+    handler=build_board,
+    stream_arguments=True,
+)
+```
+
+The opt-in tool emits the dedicated `tool.arguments.delta` gateway event. This is separate from assistant-text `message.delta`; fragments are ordered per call and include the owning `plugin_id`, session and turn identity, call key, offset, tool name, and final/aborted state. Arguments can contain user data: opt in only for tools whose plugin needs the preview, and treat the fragments as sensitive. Desktop only delivers this event to the plugin that registered the opted-in tool; other plugin listeners never receive its argument text. A plugin that only needs the live stream can subscribe with `host.onEvent('tool.arguments.delta', listener)`. For a visual preview, register the transcript renderer area instead; the host accumulates each call and passes the current text to the renderer:
+
+```javascript
+import * as sdk from '@hermes/plugin-sdk'
+import { jsx } from 'react/jsx-runtime'
+
+export default {
+  id: 'genui-reader',
+  register(ctx) {
+    // Feature-detect so an older Desktop can still load this module.
+    if (typeof sdk.TOOL_ARGUMENT_RENDERER_AREA !== 'string') return
+
+    ctx.register({
+      id: 'board-preview',
+      area: sdk.TOOL_ARGUMENT_RENDERER_AREA,
+      data: {
+        tools: ['genui_build'],
+        render: props => jsx(BoardPreview, { props })
+      }
+    })
+  }
+}
+```
+
+The same accumulated text is written to the active assistant-ui tool-call part's existing `argsText` field, so the transcript uses assistant-ui's native partial-argument model instead of inventing a second visible representation. Its parsed `args` remain untouched until the regular tool-start event provides the complete arguments. `final` means the provider closed the argument stream, not that the tool finished executing; `aborted` means the provider stopped before a complete argument payload arrived. Use `running` to remove or label a settled preview, and tolerate partial JSON while `running` is true. Only the active transcript mounts the preview slot; historical chats do not replay provisional UI.
 
 ### Mount-scoped chrome (`Contribute`)
 

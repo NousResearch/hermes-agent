@@ -20,7 +20,8 @@ from gateway import local_desktop_ui
 logger = logging.getLogger(__name__)
 
 # Attributes ``wire`` may overwrite on the cached agent for one local-viewer turn.
-_TURN_ATTRS = ("tool_gen_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
+_TURN_ATTRS = ("tool_gen_callback", "tool_arguments_delta_callback", "_print_fn", "thinking_callback",
+               "reaction_callback", "reasoning_callback",
                *local_desktop_ui.CALLBACK_ATTRS)
 # Private key in ``wire``'s return value: the desktop window bridge registration ``restore`` releases.
 _DESKTOP_UI_TOKEN = "__desktop_ui_token__"
@@ -36,6 +37,8 @@ def wire(turn, agent) -> dict:
     previous = {name: getattr(agent, name, None) for name in _TURN_ATTRS}
     publish = turn._publish_execution
     agent.tool_gen_callback = lambda name: publish("tool.generating", {"name": str(name or "")})
+    agent.tool_arguments_delta_callback = lambda payload: publish(
+        "tool.arguments.delta", dict(payload or {}))
 
     def print_fn(*args, **kwargs):
         publish("agent.print", {"text": str(kwargs.get("sep", " ")).join(str(a) for a in args)})

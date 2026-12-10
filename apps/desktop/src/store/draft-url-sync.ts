@@ -12,11 +12,9 @@ export interface CommittedDraftOwner {
 let committedDraftSequence = 0
 
 export const $committedDraftOwner = atom<CommittedDraftOwner | null>(null)
-export const $freshSessionServedCount = atom(0)
-
-export function noteFreshSessionServed(request: number): void {
-  $freshSessionServedCount.set(Math.max($freshSessionServedCount.get(), request))
-}
+// Last fresh-session request served by the chat controller; shared by
+// freshSessionServed() and useBrowserDraftUrlSync so both observe one counter.
+export const $freshSessionServed = atom(0)
 
 export function noteCommittedDraftOwner(route: SessionOwnerRoute, intent: number, request = 0): void {
   committedDraftSequence += 1
@@ -35,5 +33,5 @@ export function noteCommittedDraftOwner(route: SessionOwnerRoute, intent: number
 export function _resetDraftUrlSyncForTests(): void {
   committedDraftSequence = 0
   $committedDraftOwner.set(null)
-  $freshSessionServedCount.set(0)
+  $freshSessionServed.set(0)
 }

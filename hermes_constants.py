@@ -652,15 +652,18 @@ def _mkdir_through_pardir(home: Path | None, path: Path) -> None:
     where mkdir puts it: never inside a missing or retired named profile, and a named home itself is
     only found, never made, so ``profiles/w/../gone/sub`` and ``profiles/gone/../w/sub`` never create
     ``gone``. Once the climb is plainly below *home*, the rest is :func:`_mkdir_below_home`'s."""
-    from hermes_dir_acl import make_user_dir
+    from hermes_dir_acl import make_user_dir, repair_user_dir
     if home is not None and os.pardir not in path.parts and home in path.parents:
         _mkdir_below_home(home, path)
         return
     if path.name != os.pardir:
         landed = Path(_apply_pardir(str(path))) if os.pardir in path.parts else path
         if assert_named_profile_home_live(path) == landed:
-            if os.path.isdir(path):
+            if os.path.isdir(path):  # found, not made: repaired as the direct spelling repairs it
+                repair_user_dir(path)
                 return
+            if os.path.exists(path):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))
             raise FileNotFoundError(errno.ENOENT, "the way to this named profile home is a missing directory",
                                     str(path))
     try:

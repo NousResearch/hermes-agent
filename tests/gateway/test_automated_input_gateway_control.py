@@ -130,7 +130,8 @@ async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_ret
                 'X-GitHub-Delivery': 'd-old', 'X-Hub-Signature-256':
                 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()})
 
-        with patch.object(webhook, 'MessageEvent', _flag_on_event):
+        with patch.object(webhook, 'MessageEvent', _flag_on_event), patch.object(
+                webhook, '_delivery_id', side_effect=lambda _family, headers, _body: webhook._header_delivery_id(headers)):
             assert (await post('ordinary text')).status == 202
         retry = await post('ordinary text')
         assert (retry.status, (await retry.json())['status']) == (200, 'duplicate')

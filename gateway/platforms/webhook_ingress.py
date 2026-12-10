@@ -1,5 +1,7 @@
 """Receipt-only adapter ingress: the authority, not an HTTP/WS task, owns execution."""
 import asyncio
+import hashlib
+import json
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import asdict
@@ -170,6 +172,8 @@ async def _admit_once(authority, event, webhook, hooks, live, committed):
     from gateway.run_inbound_consumer import POST_ADMISSION_HOOK
     if webhook:
         prior = await _webhook_retry(authority, event, *committed)
+        if prior is None:
+            prior = _pre_upgrade_retry(authority, event, committed[0])
         if prior is not None:
             return prior
     if not webhook and committed[1]:  # a relay re-send of a committed delivery: its row answers it
@@ -243,7 +247,6 @@ async def _release_preparation(authority, payload):
 async def _prepared(authority, event):
     """``(validated payload, principal)`` of this delivery. Preparing the payload runs the same
     authorization as admission, so a refused sender raises here."""
-    import json
     from gateway.session_envelope import prepare_native, restore_native
     from gateway.session_ingress_media import abandon_capture, capture_lease
     with capture_lease(authority) as scope:
@@ -252,10 +255,13 @@ async def _prepared(authority, event):
         except BaseException:
             await abandon_capture(scope)
             raise
-    source = restore_native(payload).source
+    return payload, _principal(restore_native(payload).source)
+
+
+def _principal(source):
     identity = json.dumps([source.profile, source.platform.value, source.chat_id,
                            source.thread_id, source.user_id], separators=(',', ':'))
-    return payload, 'messaging:' + identity
+    return 'messaging:' + identity
 
 
 def _committed(authority, principal, request_id):
@@ -265,30 +271,87 @@ def _committed(authority, principal, request_id):
 async def _webhook_retry(authority, event, payload, rows):
     # One-shot finalization ends the route. Resolve an existing provider receipt
     # before SessionStore would rotate it into a new physical session.
-    from gateway.session_ingress_media import ingress_fingerprint
     if not rows:
         return None
     row = asdict(authority_store(authority).admissions.get(admission_id=rows[0].admission_id))
+    if len(rows) != 1 or not _same_delivery(row, payload, event):
+        raise AuthorityRefusal('admission_conflict')
+    return _duplicate(authority, event, row)
+
+
+def _same_delivery(row, payload, event):
+    """``row`` committed this delivery, *payload* as prepared now (fields a pre-destination receipt
+    lacks are dropped from it)."""
+    from gateway.session_ingress_media import ingress_fingerprint
     retained = row['payload']['native_text_v1']
     if 'ingress_sha256' in retained:
         # Committed rewritten: the provider resends the delivery as received.
-        same = retained['ingress_sha256'] in {ingress_fingerprint(received, event.raw_message)
-                                              for received in _received_forms(payload)}
-    else:
-        if 'webhook_delivery' not in retained and 'webhook_route' not in retained:
-            # A pre-destination receipt is still a receipt, not permission to infer
-            # again. Do not retrofit today's destination into its queued execution.
-            payload['native_text_v1'].pop('webhook_delivery')
-            payload['native_text_v1'].pop('webhook_route')
-            if 'provenance' not in retained:
-                payload['native_text_v1'].pop('provenance', None)
-        same = row['payload'] in _received_forms(payload)
-    if len(rows) != 1 or not same:
-        raise AuthorityRefusal('admission_conflict')
+        return retained['ingress_sha256'] in {ingress_fingerprint(received, event.raw_message)
+                                                for received in _received_forms(payload)}
+    if 'webhook_delivery' not in retained and 'webhook_route' not in retained:
+        # A pre-destination receipt is still a receipt, not permission to infer
+        # again. Do not retrofit today's destination into its queued execution.
+        payload['native_text_v1'].pop('webhook_delivery')
+        payload['native_text_v1'].pop('webhook_route')
+        if 'provenance' not in retained:
+            payload['native_text_v1'].pop('provenance', None)
+    return row['payload'] in _received_forms(payload)
+
+
+def _duplicate(authority, event, row):
     event._webhook_duplicate = True
     receipt = authority._receipt(row)
     finalize_webhook(authority, receipt)
     return receipt
+
+
+# state_meta key prefix: this delivery's identity -> the admission an earlier build committed it as.
+_PRE_UPGRADE_ALIAS = 'gateway.webhook.pre_upgrade_receipt.v1.'
+
+
+def _pre_upgrade_retry(authority, event, payload):
+    """The receipt of a delivery an earlier build keyed by its unsigned id header, when this request is
+    that delivery retried unchanged; else None (admitted as new). ``event._webhook_pre_upgrade_key`` is
+    that build's ``(chat id, request id)``. The lookup only reads: a row answers this request only when
+    it equals *payload* in everything but the chat id and request id it was keyed by, so the header
+    never answers or blocks a signed delivery by itself. A match records this delivery's own identity
+    as an alias of the row inside the delivery's turn lock, so a later retry resolves through the
+    alias like any committed delivery: a duplicate, or a conflict if its rendering changed."""
+    from gateway.session_envelope import restore_native
+    store = authority_store(authority)
+    source = restore_native(payload).source
+    alias = _PRE_UPGRADE_ALIAS + hashlib.sha256(
+        json.dumps([_principal(source), event.message_id]).encode()).hexdigest()
+    aliased = store.state_meta.get(alias)
+    pre_upgrade_key = event._webhook_pre_upgrade_key
+    if aliased:
+        rows = store.admissions.match(admission_id=aliased)
+    elif pre_upgrade_key:
+        source.chat_id, request_id = pre_upgrade_key
+        rows = store.admissions.match(principal_id=_principal(source), request_id=request_id)
+    else:
+        return None
+    if len(rows) != 1:
+        return None
+    row = asdict(store.admissions.get(admission_id=rows[0].admission_id))
+    if not _same_delivery(row, _keyed_as(authority, payload, row), event):
+        if aliased:
+            raise AuthorityRefusal('admission_conflict')
+        return None
+    if not aliased:
+        store.state_meta.set(alias, row['admission_id'])
+    return _duplicate(authority, event, row)
+
+
+def _keyed_as(authority, payload, row):
+    """A copy of *payload* under the chat id and request id *row* was committed with."""
+    from gateway.session_envelope import restore_native
+    keyed = deepcopy(payload)
+    envelope, retained = keyed['native_text_v1'], row['payload']['native_text_v1']
+    envelope['source']['chat_id'] = retained['source']['chat_id']
+    envelope['event']['message_id'] = retained['event']['message_id']
+    envelope['route'] = authority.runner.session_store._generate_session_key(restore_native(keyed).source)
+    return keyed
 
 
 def _received_forms(payload):

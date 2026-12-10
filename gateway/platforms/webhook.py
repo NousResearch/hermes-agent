@@ -113,6 +113,16 @@ def _delivery_id(family: Optional[str], headers, body: bytes) -> str:
     return rule(headers, body) if rule else _header_delivery_id(headers)
 
 
+def _pre_upgrade_delivery_id(family: Optional[str], headers, delivery_id: str) -> Optional[str]:
+    """The id header an earlier build keyed this signed delivery's receipt by, when it is not
+    *delivery_id*: only a lookup key for that receipt (``webhook_ingress._pre_upgrade_retry``)."""
+    if family not in _SIGNED_DELIVERY_IDS:
+        return None
+    header = next((headers[name] for name in ("X-GitHub-Delivery", "svix-id", "webhook-id", "X-Request-ID")
+                   if name in headers), None)
+    return header if header and header != delivery_id else None
+
+
 @dataclass(frozen=True)
 class _WebhookDeliveryIdentity:
     """Collision-free identity for one provider delivery on one routed webhook route."""
@@ -740,7 +750,10 @@ class WebhookAdapter(BasePlatformAdapter):
         mcp_control = await handle_mcp_event_control(self, route_name, route_config, payload, profile)
         if mcp_control is not None:
             return mcp_control
+        signed_id = delivery_id
         delivery_id = mcp_event_delivery_id(route_config, payload) or delivery_id
+        # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
+        pre_upgrade_id = _pre_upgrade_delivery_id(family, headers, delivery_id) if delivery_id == signed_id else None
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
                       or payload.get("event_type", "") or payload.get("type", "") or "unknown")
         allowed_events = route_config.get("events", [])
@@ -792,15 +805,17 @@ class WebhookAdapter(BasePlatformAdapter):
             return web.json_response({"status": "coalesced", "route": route_name, "event": event_type,
                                       "delivery_id": delivery_id}, status=202)
         return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
-                                        delivery_id, now)
+                                        delivery_id, now, pre_upgrade_id=pre_upgrade_id)
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
-                            event_type: str, delivery_id: str, now: float) -> web.Response:
+                            event_type: str, delivery_id: str, now: float,
+                            pre_upgrade_id: Optional[str] = None) -> web.Response:  # ty: ignore[missing-union-attribute]
         """Acknowledge only after the authority commits the immutable delivery."""
         logger.info("[webhook] %s event=%s route=%s prompt_len=%d delivery=%s", request.method, event_type, route_name,
                     len(prompt), delivery_id)
         outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
-                                              route_name=route_name, profile=profile, event_type=event_type)
+                                              route_name=route_name, profile=profile, event_type=event_type,
+                                              pre_upgrade_id=pre_upgrade_id)
         if outcome is None:
             return _json_error("Admission unavailable; retry this delivery", 503)
         if outcome == "duplicate":
@@ -842,9 +857,11 @@ class WebhookAdapter(BasePlatformAdapter):
         return source
 
     async def _admit_agent_run(self, payload: Any, prompt: str, delivery_id: str, now: float, *, route_config: dict,
-                               route_name: str, profile, event_type: str) -> Optional[str]:
+                               route_name: str, profile, event_type: str,
+                               pre_upgrade_id: Optional[str] = None) -> Optional[str]:
         """Record delivery info and admit the run through the durable producer (shared by the immediate
-        and coalesced paths). ``"accepted"`` / ``"duplicate"``, or None when admission failed."""
+        and coalesced paths). ``"accepted"`` / ``"duplicate"``, or None when admission failed.
+        *pre_upgrade_id* (``_pre_upgrade_delivery_id``) finds a receipt an earlier build committed."""
         # (profile, route, delivery_id) in the session key → concurrent webhooks get independent runs.
         identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         session_chat_id = identity.session_chat_id
@@ -864,6 +881,9 @@ class WebhookAdapter(BasePlatformAdapter):
                              message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC),
                              allow_gateway_control=False)
         event.set_webhook_delivery_platforms(route_config.get("deliver", "log"))
+        if pre_upgrade_id:
+            event._webhook_pre_upgrade_key = (
+                _WebhookDeliveryIdentity.from_parts(profile, route_name, pre_upgrade_id).session_chat_id, pre_upgrade_id)
         from gateway.platforms.webhook_ingress import admit_producer
         try:
             receipt = await admit_producer(self, event)

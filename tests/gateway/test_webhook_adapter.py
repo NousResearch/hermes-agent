@@ -1324,7 +1324,7 @@ class TestMultiplexProfileWebhookAuthentication:
         seen = []
 
         async def _capture(request, route_config, route_name, profile, payload, prompt,
-                           event_type, delivery_id, now):
+                           event_type, delivery_id, now, **_kwargs):
             seen.append((profile, prompt))
             return web.Response(status=202)
 

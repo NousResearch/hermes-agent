@@ -1,11 +1,16 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatBarState } from '@/app/chat/composer/types'
 import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { applySessionInfoStatePatch, sessionInfoStatePatch } from '@/app/session/hooks/use-message-stream/utils'
+import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
+import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
+import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { queryClient } from '@/lib/query-client'
 import {
   $activeSessionId,
   $defaultReasoningEffort,
@@ -13,9 +18,9 @@ import {
   setCurrentReasoningEffort
 } from '@/store/session'
 import { $sessionStates, publishSessionState } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { ReasoningPill } from './reasoning-pill'
-
 const modelState = (over: Partial<ChatBarState['model']> = {}): ChatBarState['model'] => ({
   canSwitch: true,
   model: 'gpt-6',
@@ -50,6 +55,8 @@ afterEach(() => {
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $sessionStates.set({})
+  $shellChoice.set(null)
+  queryClient.clear()
 })
 
 describe('ReasoningPill', () => {
@@ -212,5 +219,113 @@ describe('ReasoningPill', () => {
     )
 
     expect(screen.getByTestId('reasoning-pill')).toBeTruthy()
+  })
+
+  it('keeps the disclosure caret on ReasoningPill and opens a scoped floating surface in Portal', () => {
+    $shellChoice.set(true)
+
+    render(
+      <SessionViewProvider value={tileView('high', 'high')}>
+        <ReasoningPill disabled={false} model={modelState({ reasoningMenuContent: <div>Direct effort menu</div> })} />
+      </SessionViewProvider>
+    )
+
+    const pill = screen.getByTestId('reasoning-pill')
+
+    expect(pill.querySelector('.portal-composer-pill-caret')).toBeTruthy()
+    fireEvent.pointerDown(pill)
+    fireEvent.click(pill)
+
+    const content = pill.ownerDocument.querySelector('[data-slot="dropdown-menu-content"]')
+
+    expect(content?.getAttribute('data-model-picker-surface')).toBe('true')
+  })
+
+  it('renders a localized current-model context header in ReasoningMenuPanel for Portal and updates only the active surface', async () => {
+    $shellChoice.set(true)
+    const requestSpy = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+      if (method === 'model.options') {
+        return {
+          providers: [
+            {
+              capabilities: { 'claude-sonnet-4-6': { can_disable_reasoning: true, reasoning: true } },
+              models: ['claude-sonnet-4-6'],
+              name: 'Anthropic',
+              slug: 'anthropic'
+            }
+          ]
+        }
+      }
+
+      return {}
+    })
+    const requestGateway = <T,>(method: string, params?: Record<string, unknown>) =>
+      requestSpy(method, params) as Promise<T>
+    const view: SessionView = { ...tileView('medium'), $model: atom('anthropic/claude-sonnet-4-6') }
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <SessionViewProvider value={view}>
+            <DropdownMenu modal={false} open>
+              <DropdownMenuContent>
+                <ReasoningMenuPanel onSelectModel={vi.fn()} requestGateway={requestGateway} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </SessionViewProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+
+    const context = await screen.findByText('Effort · Sonnet 4.6')
+
+    expect(context.getAttribute('data-slot')).toBe('reasoning-menu-context')
+    expect(context.getAttribute('data-model-picker-heading')).toBe('context')
+
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'High' }))
+    await waitFor(() =>
+      expect(requestSpy).toHaveBeenCalledWith('config.set', {
+        key: 'reasoning',
+        session_id: 'tile-runtime',
+        value: 'high'
+      })
+    )
+    unmount()
+
+    // Localized Portal header (German) renders Aufwand · Sonnet 4.6.
+    const deRender = render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider configClient={null} initialLocale="de">
+          <SessionViewProvider value={view}>
+            <DropdownMenu modal={false} open>
+              <DropdownMenuContent>
+                <ReasoningMenuPanel onSelectModel={vi.fn()} requestGateway={requestGateway} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </SessionViewProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('Aufwand · Sonnet 4.6')).toBeTruthy()
+    deRender.unmount()
+
+    // Classic shell keeps the reasoning panel without the Portal context header.
+    $shellChoice.set(false)
+    const classicRender = render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider configClient={null} initialLocale="de">
+          <SessionViewProvider value={view}>
+            <DropdownMenu modal={false} open>
+              <DropdownMenuContent>
+                <ReasoningMenuPanel onSelectModel={vi.fn()} requestGateway={requestGateway} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </SessionViewProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+
+    expect(classicRender.baseElement.querySelector('[data-slot="reasoning-menu-context"]')).toBeNull()
   })
 })

@@ -144,3 +144,31 @@ def test_a_busy_desktop_narrows_but_never_refuses(tmp_path, monkeypatch):
     entry = presets.preset_for_model(gguf, capacity, set(), live=live)
     assert entry.refusal is None and entry.window > 0
     assert entry.keys["cache-ram"] == "0"
+
+
+def test_a_window_bound_by_free_commit_leaves_room_for_the_prompt_cache(tmp_path, monkeypatch):
+    """A model whose native window is larger than free commit holds (Qwen4's is 1M) would take the
+    whole budget and leave the prompt cache nothing. Measured on a 64 GB RTX Spark: at 324K with no
+    cache a return to a parked 55K-token chat read all of it again (35 s); at 216K with a 4.2 GiB
+    cache it read 28 tokens."""
+    from hermes_cli.local_runtime.context_policy import FLOOR
+    from hermes_cli.local_runtime.estimator import LayerKind
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    gguf = tmp_path / "model.gguf"
+    gguf.touch()
+    native = 1024 * 1024
+    monkeypatch.setattr(presets, "read_gguf_header", lambda p: SimpleNamespace(path=p, sampling_defaults={}))
+    monkeypatch.setattr(presets, "profile_from_gguf", lambda h: ModelProfile(
+        name="model", weights_bytes=8 * G, embd_table_bytes=0, n_ctx_train=native,
+        layers=[(LayerKind.FULL, 4096)] * 24))
+    capacity = HardwareBudget(int(40 * G), int(50 * G), 0, uma=True)
+    windows = set()
+    for sixteenths in range(16 * 14, 16 * 30):  # free commit from 14 to 30 GiB in 64 MiB steps
+        room = sixteenths * G // 16
+        live = HardwareBudget(int(room * 0.8), int(50 * G), 0, uma=True, commit_room_bytes=room)
+        entry = presets.preset_for_model(gguf, capacity, set(), live=live)
+        if FLOOR < entry.window < native:
+            windows.add(entry.window)
+            assert int(entry.keys["cache-ram"]) << 20 >= hw._PROMPT_CACHE_MIN, room / G
+    assert len(windows) > 1

@@ -9,6 +9,7 @@ Siblings: ``cua_backend_driver`` (binary/contract), ``cua_backend_capture`` + ``
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import os
 import subprocess
@@ -285,6 +286,12 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._clear_active_target()
 
     def start(self) -> None:
+        self._prepare_runtime()
+        self._open_transport()
+        self._declare_session()
+
+    def _prepare_runtime(self) -> None:
+        """Check the driver binary's contract and the optional MCP SDK before the transport opens."""
         # Driver inside the terminal backend: the sandbox image pins its own cua-driver; the host
         # binary (if any) is not the one that will run, so neither its acquisition nor its contract
         # matters. On the host, runtime acquisition is on-demand, never the explicit install command
@@ -293,7 +300,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             contract = {"ready": True}
         else:
             if not os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip():
-                from pm import ensure
+                from pm import ensure  # health: allow PLC0415 -- on-demand runtime acquisition, host path only
                 ensure("cua-driver")
             contract = cua_driver_runtime_contract_status()
         if not contract.get("ready"):
@@ -309,17 +316,20 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # (default on); when it's disabled or fails, ensure_import() raises
         # InstallError explaining why PM could not enable the SDK,
         # which surfaces via the backend-unavailable path in tool.py.
-        from pm import ensure_import
+        from pm import ensure_import  # health: allow PLC0415 -- lazy install of the optional computer-use extra
         ensure_import("computer-use")
         # A just-installed package may not be importable until the import
         # machinery's caches are refreshed within this process.
-        import importlib
         importlib.invalidate_caches()
+
+    def _open_transport(self) -> None:
         with contextlib.ExitStack() as rollback:  # a failed start stops the private daemon, then re-raises
             if self._embedded_daemon is not None:
                 rollback.callback(self._embedded_daemon.stop) and self._embedded_daemon.start()
             self._session.start()
             rollback.pop_all()
+
+    def _declare_session(self) -> None:
         # Declare this run's identity. Non-fatal: cua-driver accepts anonymous calls (cursor won't render), so degrade.
         self._best_effort("start_session failed (continuing anonymous)",
                           self._session.call_tool, "start_session", {"session": self._session_id})

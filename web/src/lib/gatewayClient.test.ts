@@ -52,6 +52,7 @@ class FakeWebSocket {
 
 type EventLike = {
   code?: number;
+  reason?: string;
 };
 
 beforeEach(() => {
@@ -93,4 +94,30 @@ describe("GatewayClient", () => {
     ).toHaveBeenCalledWith(4401);
     expect(gw.connectionState).toBe("open");
   });
+
+  it.each([
+    { code: 4513, reason: "gateway_unavailable: starting" },
+    { code: 4514, reason: "gateway_lost" },
+  ])(
+    "treats relay close $code as transient retryable disconnect without auth reload",
+    async ({ code, reason }) => {
+      reloadMocks.maybeReloadForLoopbackWsAuthFailure.mockReturnValue(true);
+      const gw = new GatewayClient();
+      const connectPromise = gw.connect();
+
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0];
+      socket.readyState = 1;
+      socket.emit("open", {});
+      await connectPromise;
+
+      socket.emit("close", { code, reason });
+
+      expect(
+        reloadMocks.maybeReloadForLoopbackWsAuthFailure,
+      ).not.toHaveBeenCalled();
+      expect(gw.connectionState).toBe("closed");
+      expect(gw.lastSocketClose).toEqual({ code, reason });
+    },
+  );
 });

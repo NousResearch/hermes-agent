@@ -63,6 +63,8 @@ DEFAULT_NOUS_CLIENT_ID = "hermes-cli"
 WELCOME_CLAIM_FLAG = "welcome_claim"
 NOUS_INFERENCE_INVOKE_SCOPE = "inference:invoke"
 NOUS_BILLING_MANAGE_SCOPE = "billing:manage"
+# Lets a ``hermes-cli`` login open, create and start Hermes Cloud machines (``hermes_cli/cloud_agents``).
+NOUS_CLOUD_AGENTS_MANAGE_SCOPE = "cloud_agents:manage"
 DEFAULT_NOUS_SCOPE = NOUS_INFERENCE_INVOKE_SCOPE
 NOUS_DEVICE_CODE_SOURCE = "device_code"
 NOUS_AUTH_PATH_INVOKE_JWT = "invoke_jwt"
@@ -72,7 +74,12 @@ DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS = 1     # poll at most every 1s
 DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 _FORM_JSON_HEADERS = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
 DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
-DEFAULT_XAI_OAUTH_BASE_URL = "https://api.x.ai/v1"
+DEFAULT_XAI_API_BASE_URL = "https://api.x.ai/v1"
+XAI_GROK_PROXY_HOST = "cli-chat-proxy.grok.com"
+DEFAULT_XAI_GROK_CLIENT_VERSION = "1.0.67"
+# xAI serves OAuth subscription inference on cli-chat-proxy.grok.com (api.x.ai applies
+# pay-as-you-go API-team RPM limits / 0/0 to OAuth tokens). Keep `xai` API-key on api.x.ai.
+DEFAULT_XAI_OAUTH_BASE_URL = f"https://{XAI_GROK_PROXY_HOST}/v1"
 MINIMAX_OAUTH_CLIENT_ID = "78257093-7e40-4613-99e0-527b14b39113"
 MINIMAX_OAUTH_SCOPE = "group_id profile model.completion"
 MINIMAX_OAUTH_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:user_code"

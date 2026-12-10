@@ -3,6 +3,7 @@ import { type BundledLocale, isBundledLocale } from '@/i18n'
 /** Destination names of the redesigned global Settings rail (Figma 856:1834). Classic keeps its own. */
 export interface RedesignNavigationCopy {
   accountPlan: string
+  models: string
   gateways: string
   sessions: string
   about: string
@@ -13,6 +14,7 @@ export interface RedesignNavigationCopy {
 const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   en: {
     accountPlan: 'Account & Plan',
+    models: 'Models',
     gateways: 'Machines',
     sessions: 'Chats & History',
     about: 'About & Updates',
@@ -21,6 +23,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   fr: {
     accountPlan: 'Compte et forfait',
+    models: 'Modèles',
     gateways: 'Machines',
     sessions: 'Discussions et historique',
     about: 'À propos et mises à jour',
@@ -29,6 +32,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   de: {
     accountPlan: 'Konto & Tarif',
+    models: 'Modelle',
     gateways: 'Rechner',
     sessions: 'Chats & Verlauf',
     about: 'Info & Updates',
@@ -37,6 +41,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   es: {
     accountPlan: 'Cuenta y plan',
+    models: 'Modelos',
     gateways: 'Máquinas',
     sessions: 'Chats e historial',
     about: 'Acerca de y actualizaciones',
@@ -45,6 +50,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   ja: {
     accountPlan: 'アカウントとプラン',
+    models: 'モデル',
     gateways: 'マシン',
     sessions: 'チャットと履歴',
     about: '情報とアップデート',
@@ -53,6 +59,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   zh: {
     accountPlan: '账户与套餐',
+    models: '模型',
     gateways: '机器',
     sessions: '对话与历史',
     about: '关于与更新',
@@ -61,6 +68,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   'zh-hant': {
     accountPlan: '帳戶與方案',
+    models: '模型',
     gateways: '機器',
     sessions: '對話與記錄',
     about: '關於與更新',
@@ -69,6 +77,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   ru: {
     accountPlan: 'Аккаунт и тариф',
+    models: 'Модели',
     gateways: 'Компьютеры',
     sessions: 'Чаты и история',
     about: 'О программе и обновления',
@@ -77,6 +86,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   },
   ar: {
     accountPlan: 'الحساب والخطة',
+    models: 'النماذج',
     gateways: 'الأجهزة',
     sessions: 'المحادثات والسجل',
     about: 'حول والتحديثات',

@@ -506,20 +506,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_assistant_calls_by_session
     ON messages(session_id)
     WHERE role = 'assistant' AND tool_calls IS NOT NULL;
--- Local-lineage lookup (persistence.sqlite.conversation._store.local.local_lineage_index)
--- runs on every session-list / count read, including cold StoreHolder opens (/api/status,
--- dashboard self-test) and post-write cache misses. Without this index it reads and
--- JSON-parses every gateway.local_policy.v1:* row (each carries a full config snapshot,
--- tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
--- of MB per call.
-CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR});
--- Local-policy target lookups (live_listing_facts, session_current_segments,
--- retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
--- tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
--- so those lookups never read the receipt blob or JSON-parse it.
-CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
-    ON state_meta(key, {local_policy_target_expr()})
-    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL};
 CREATE INDEX IF NOT EXISTS idx_compression_locks_expires ON compression_locks(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_turn_leases_expires ON session_turn_leases(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id);
@@ -527,6 +513,40 @@ CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(
 CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
 """
+
+# These state_meta indexes read ``value``; create_state_meta_value_indexes builds them after _reconcile_columns.
+# Local-lineage lookup (persistence.sqlite.conversation._store.local.local_lineage_index)
+# runs on every session-list / count read, including cold StoreHolder opens (/api/status,
+# dashboard self-test) and post-write cache misses. Without this index it reads and
+# JSON-parses every gateway.local_policy.v1:* row (each carries a full config snapshot,
+# tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
+# of MB per call.
+LOCAL_LINEAGE_INDEX_SQL = f"""
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR})
+"""
+
+# Local-policy target lookups (live_listing_facts, session_current_segments,
+# retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
+# tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
+# so those lookups never read the receipt blob or JSON-parse it.
+LOCAL_POLICY_TARGET_INDEX_SQL = f"""
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
+    ON state_meta(key, {local_policy_target_expr()})
+    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL}
+"""
+
+# Keep the expression and partial-index predicate in sync with moved_receipts.
+LOCAL_RECEIPT_TARGET_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_target ON state_meta (
+    CAST(CASE WHEN json_valid(value) THEN json_extract(value, '$.entry.session_id') END AS TEXT)
+) WHERE key GLOB 'gateway.local_policy.v1:*'
+"""
+
+
+def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
+    """Create the state_meta indexes that read ``value``; both writable schema paths call this after _reconcile_columns."""
+    for sql in (LOCAL_LINEAGE_INDEX_SQL, LOCAL_POLICY_TARGET_INDEX_SQL, LOCAL_RECEIPT_TARGET_INDEX_SQL):
+        cursor.execute(sql)
 
 SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
 SESSIONS_LIST_REVISION_TRIGGERS = (

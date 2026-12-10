@@ -43,8 +43,9 @@ def _messaging_platform(label):
 def _routed_entry(authority, sid, route):
     """The routing entry that still names *sid* under *route*, else None."""
     store = authority.runner.session_store
+    store._ensure_loaded()
     with store._lock:
-        entry = store._entry_locked(route)
+        entry = store._entries.get(route)
     if (entry is None or entry.origin is None or entry.session_key != route
             or authority.logical_owner(entry.session_id) != sid):
         return None
@@ -72,8 +73,9 @@ def _row_source(row, platform, profile):
 def _names_another_conversation(authority, sid, route):
     """The lane's current routing entry names a conversation other than *sid* (``/new``, reset)."""
     store = authority.runner.session_store
+    store._ensure_loaded()
     with store._lock:
-        entry = store._entry_locked(route)
+        entry = store._entries.get(route)
     return entry is not None and authority.logical_owner(entry.session_id) != sid
 
 

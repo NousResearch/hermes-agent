@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "表現を変えて再送し�
 userMessages.turn.code.contentPolicyBlocked.title: "モデルプロバイダーがこのリクエストを拒否しました（コンテンツポリシー）"
 userMessages.turn.code.contextOverflow.hint: "/compress を実行し、/retry してください。"
 userMessages.turn.code.contextOverflow.title: "このモデルには会話が長すぎます"
+userMessages.turn.code.dataPolicyDenied.hint: "/model で学習しないモデルに切り替えるか、/new で新しいチャットを開始してください。"
+userMessages.turn.code.dataPolicyDenied.title: "このモデルはあなたのデータで学習する可能性があり、このチャットには接続済みアプリの結果が含まれています"
 userMessages.turn.code.formatError.hint: "/retry をお試しください。続く場合は /model で切り替えてください。"
 userMessages.turn.code.formatError.hintNoRetry: "/model で別のモデルを選んでください。続く場合は /model で切り替えてください。"
 userMessages.turn.code.formatError.title: "モデルプロバイダーがリクエスト形式を拒否しました"

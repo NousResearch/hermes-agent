@@ -5,6 +5,10 @@ import {
   $portalAgentProjects,
   $portalLocalProjectSessions,
   agentPortalProjectsFor,
+  capturePortalSyncEpoch,
+  clearLegacyPortalSessionProjectEntries,
+  isPortalOwnerRegistered,
+  isPortalSyncCurrent,
   type PortalLocalProjectReads,
   type PortalProject,
   type PortalProjectBackendSessions,
@@ -12,7 +16,11 @@ import {
 } from '@/store/portal-projects'
 import { scopeForPortalOwner, sessionRowMatchesPortalOwner } from '@/store/portal-projects-sync'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
-import { captureSessionTombstoneGenerations, sessionRemovalIntersected, tombstoneRowIds } from '@/store/session-removal'
+import {
+  captureSessionTombstoneGenerations,
+  sessionRemovalIntersected,
+  tombstoneRowIds
+} from '@/store/session-removal'
 
 // Chats filed in a local-only project that `$sessions` had not loaded when the project was opened.
 // The backend cannot list a local-only project (its membership is the local filing), so the filed
@@ -25,6 +33,7 @@ import { captureSessionTombstoneGenerations, sessionRemovalIntersected, tombston
 const RETRY_DELAYS_MS = [2_000, 8_000, 30_000]
 
 const inFlight = new Map<string, Promise<void>>()
+const pendingLocalRecheck = new Set<string>()
 /** Failed lookups awaiting their next try, by `failureKeyFor`: how many failed and when the next may run. */
 const transientFailures = new Map<string, { failures: number; retryAt: number }>()
 const retryTimers = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>()
@@ -51,14 +60,32 @@ export function portalProjectSessionsEntry(
     return undefined
   }
 
+  if (
+    reads.loading &&
+    reads.rows.length === 0 &&
+    reads.sessionIds.length === 0 &&
+    (reads.failedIds?.length ?? 0) === 0
+  ) {
+    return { failed: false, loading: true, sessionCount: 0, sessionIds: [], sessions: null }
+  }
+
   const { sessionProject } = agentPortalProjectsFor($portalAgentProjects.get(), owner)
 
   const sessions = reads.rows
     .filter(({ filedId }) => sessionProject[filedId] === project.id)
+    .filter(({ row }) => !row.hidden)
     .filter(({ row, tombstones }) => !tombstoneRowIds(row).some(id => sessionRemovalIntersected(tombstones, id)))
     .map(({ row }) => row)
 
-  return { failed: false, loading: false, sessionCount: sessions.length, sessionIds: reads.sessionIds, sessions }
+  const attemptedIds = reads.failedIds?.length ? [...reads.sessionIds, ...reads.failedIds] : reads.sessionIds
+
+  return {
+    failed: false,
+    loading: Boolean(reads.loading),
+    sessionCount: sessions.length,
+    sessionIds: attemptedIds,
+    sessions
+  }
 }
 
 function filedSessionIds(owner: AgentSidebarOwner, projectId: string): string[] {
@@ -76,6 +103,14 @@ function ownerRow(row: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
     ...row,
     profile: row.profile?.trim() || owner.profile || 'default',
     ...(connectionId ? { connection_id: connectionId } : {})
+  }
+}
+
+function callGetSession(id: string, scope: ReturnType<typeof scopeForPortalOwner>): Promise<SessionInfo> {
+  try {
+    return Promise.resolve(getSession(id, scope))
+  } catch (error) {
+    return Promise.reject(error)
   }
 }
 
@@ -118,16 +153,39 @@ function scheduleNextRetry(owner: AgentSidebarOwner, projectId: string, key: str
   retryTimers.set(key, { at: next, timer })
 }
 
+function failedIdsForKey(key: string): string[] {
+  const prefix = failureKeyFor(key, '')
+  const out: string[] = []
+
+  for (const failureKey of transientFailures.keys()) {
+    if (failureKey.startsWith(prefix)) {
+      out.push(failureKey.slice(prefix.length))
+    }
+  }
+
+  return out
+}
+
 /** Read this local-only project's filed chats that are not loaded yet; a no-op once every filed id
- *  has settled. A chat the backend says is gone is left out; a failed lookup is retried a bounded
- *  number of times before it is too. A failed id is not re-read before its wait passes, so sidebar
- *  re-renders cannot spend the attempts early. */
+ *  has settled. A chat the backend says is gone is left out (and pruned from `sessionProject`); a
+ *  failed lookup is retried a bounded number of times before it is too. A failed id is not re-read
+ *  before its wait passes, so sidebar re-renders cannot spend the attempts early. */
 export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
   const key = portalProjectCacheKey(owner, projectId)
   const existing = inFlight.get(key)
 
   if (existing) {
-    return existing
+    pendingLocalRecheck.add(key)
+
+    return existing.then(() => {
+      if (pendingLocalRecheck.delete(key)) {
+        return fetchLocalPortalProjectSessions(owner, projectId)
+      }
+    })
   }
 
   const previous = $portalLocalProjectSessions.get()[key]
@@ -150,12 +208,28 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
   }
 
   const tombstones = captureSessionTombstoneGenerations()
+  const syncEpoch = capturePortalSyncEpoch(owner)
 
-  const job = Promise.allSettled(missing.map(id => getSession(id, scopeForPortalOwner(owner))))
+  $portalLocalProjectSessions.set({
+    ...$portalLocalProjectSessions.get(),
+    [key]: {
+      ...(previous?.failedIds ? { failedIds: previous.failedIds } : {}),
+      loading: true,
+      rows: previous?.rows ?? [],
+      sessionIds: previous?.sessionIds ?? []
+    }
+  })
+
+  const job = Promise.allSettled(missing.map(id => callGetSession(id, scopeForPortalOwner(owner))))
     .then(results => {
+      if (!isPortalSyncCurrent(owner, syncEpoch)) {
+        return
+      }
+
       const current = $portalLocalProjectSessions.get()[key]
       const rows = new Map((current?.rows ?? []).map(entry => [entry.filedId, entry]))
       const settled = new Set(current?.sessionIds ?? [])
+      const goneIds: string[] = []
 
       results.forEach((result, index) => {
         const filedId = missing[index]
@@ -171,24 +245,58 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
 
             return
           }
+        } else if (result.status === 'rejected' && isGoneLookup(result.reason)) {
+          goneIds.push(filedId)
         }
 
         transientFailures.delete(failureKey)
         settled.add(filedId)
       })
 
+      const failedIds = failedIdsForKey(key)
+
       $portalLocalProjectSessions.set({
         ...$portalLocalProjectSessions.get(),
-        [key]: { rows: [...rows.values()], sessionIds: [...settled] }
+        [key]: {
+          ...(failedIds.length > 0 ? { failedIds } : {}),
+          loading: false,
+          rows: [...rows.values()],
+          sessionIds: [...settled]
+        }
       })
+
+      if (goneIds.length > 0) {
+        const { sessionProject } = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+        const stillFiledGone = goneIds.filter(id => sessionProject[id] === projectId)
+
+        if (stillFiledGone.length > 0) {
+          clearLegacyPortalSessionProjectEntries(owner, stillFiledGone)
+        }
+      }
 
       scheduleNextRetry(owner, projectId, key)
     })
     .finally(() => {
       inFlight.delete(key)
+
+      if (isPortalSyncCurrent(owner, syncEpoch)) {
+        const current = $portalLocalProjectSessions.get()[key]
+
+        if (current?.loading) {
+          $portalLocalProjectSessions.set({
+            ...$portalLocalProjectSessions.get(),
+            [key]: { ...current, loading: false }
+          })
+        }
+      }
     })
 
   inFlight.set(key, job)
 
   return job
+}
+
+/** Clear pending local-project recheck state (test helper). */
+export function resetLocalPortalProjectHydration(): void {
+  pendingLocalRecheck.clear()
 }

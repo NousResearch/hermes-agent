@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "换个说法后重新发送�
 userMessages.turn.code.contentPolicyBlocked.title: "模型提供方拒绝了此请求（内容政策）"
 userMessages.turn.code.contextOverflow.hint: "运行 /compress，然后 /retry。"
 userMessages.turn.code.contextOverflow.title: "对话过长，超出了此模型的限制"
+userMessages.turn.code.dataPolicyDenied.hint: "用 /model 切换到不训练的模型，或用 /new 新建聊天。"
+userMessages.turn.code.dataPolicyDenied.title: "此模型可能会用你的数据进行训练，而此聊天包含来自已连接应用的结果"
 userMessages.turn.code.formatError.hint: "试试 /retry；如果仍然失败，用 /model 切换。"
 userMessages.turn.code.formatError.hintNoRetry: "用 /model 选择其他模型；如果仍然失败，用 /model 切换。"
 userMessages.turn.code.formatError.title: "模型提供方拒绝了请求格式"

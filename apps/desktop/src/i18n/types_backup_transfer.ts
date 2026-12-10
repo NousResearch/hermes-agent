@@ -6,6 +6,8 @@ export interface BackupTransferTranslations {
   transferCommand: string
   backupTitle: string
   backupHelp: string
+  /** Why backup and transfer are off on a machine whose settings live in remote configuration. */
+  unavailableHere: string
   backup: string
   backupRunning: string
   backupSaved: string

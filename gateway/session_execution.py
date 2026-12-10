@@ -20,7 +20,9 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_runtime_locked
 from gateway.turn_context import TurnContext
+from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
+from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -205,9 +207,15 @@ class GatewaySessionAgentMixin:
         ctx = self._ctx
         runner = self._runner
         skip_context_files = self._skip_context_files(platform_key)
+        # The session's user computer (gateway/user_device_bridge.py): its tools and prompt block are
+        # built into the agent, so turning it on/off or another device attaching rebuilds it.
+        device = turn_device(self)
+        cache_keys = runner._extract_cache_busting_config(ctx.user_config)
+        if device:
+            cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
-            cache_keys=runner._extract_cache_busting_config(ctx.user_config),
+            cache_keys=cache_keys,
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
             skip_context_files=skip_context_files,
@@ -238,7 +246,7 @@ class GatewaySessionAgentMixin:
             # read once, by the agent's first tool build, then carried by its delegate_task schema and pin.
             inline = gateway_delegation_inline(
                 ctx.user_config, platform_key, interim_enabled=ctx.interim_assistant_messages_enabled)
-            with gateway_delegation_inline_scope(inline):
+            with gateway_delegation_inline_scope(inline), user_device_build_scope(device):
                 agent = self._build_fresh_agent(
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
                     skip_context_files,

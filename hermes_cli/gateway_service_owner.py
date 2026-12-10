@@ -422,11 +422,16 @@ def foreign_service_home_account(home: str | Path) -> str | None:
     return _home_decision(home)[1]
 
 
-def inspects_only(home: str | Path) -> bool:
-    """Whether a check of *home* must not change it: this operation judged it another account's (or
-    could not confirm whose), as for a service home adopted from a unit systemd runs as another uid.
-    Endpoint discovery then reads its ``gateway.lock`` without narrowing the mode."""
-    return foreign_service_home_account(home) is not None
+def may_repair_lock(home: str | Path) -> bool:
+    """Whether endpoint discovery asked about *home* may narrow a same-owner ``gateway.lock`` to 0600.
+    No when this operation judged *home*, or any home it adopted, another account's (or could not
+    confirm whose): the decision belongs to the command, not to whatever path a lock resolves to (an
+    overlay lock's target home has no record of its own). Discovery takes it once per request
+    (``gateway_runtime.lock_decision``) and passes it down."""
+    operation = _operation.get()
+    if operation is not None and any(account for account, _referent in operation.unit_homes.values()):
+        return False
+    return foreign_service_home_account(home) is None
 
 
 def _home_decision(home: str | Path) -> tuple[bool, str | None]:

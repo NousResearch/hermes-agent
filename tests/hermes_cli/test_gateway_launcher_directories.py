@@ -83,3 +83,27 @@ def test_a_launcher_directory_changed_after_its_mkdir_is_not_opened_up(tmp_path,
 
     assert not (target / "bin").exists()
     assert target.stat().st_mode & 0o777 != 0o755  # (for the link: the moved directory it names)
+
+
+@pytest.mark.parametrize("which", ["relative-safe", "relative-through-writable", "loop", "dotdot-in-link-target",
+                                   "dotdot-after-link-in-input"])
+def test_launcher_route_is_walked_as_the_kernel_resolves_it(monkeypatch, tmp_path, which):
+    """``..`` after a link is taken from the link's target, not cancelled against the link's name."""
+    import pwd
+
+    monkeypatch.setattr(pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=0o7654321))
+    owner = (os.geteuid() + 1, "hermes-test-svc")
+    route = tmp_path / "route"
+    (route / "safe" / "safe").mkdir(parents=True)
+    (route / "writable" / "nested").mkdir(parents=True)
+    (route / "writable").chmod(0o777)
+    link = route / "link"
+    link.symlink_to({"relative-safe": "safe", "loop": "link", "dotdot-in-link-target": "writable/nested/../../safe"}
+                    .get(which, "writable/nested"))
+    root = link / ".." / "safe" if which == "dotdot-after-link-in-input" else link
+
+    checked = gso.launcher_root(root, owner)
+
+    assert (checked is None) is (which != "relative-safe")
+    if checked is not None:
+        assert checked == ((route / "safe").resolve(), (route / "safe").resolve() / ".hermes" / "bin")

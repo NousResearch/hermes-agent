@@ -226,19 +226,18 @@ def _identify_response(data: bytes) -> dict:
     return response["result"]
 
 
-def _private_lock(lock: Path) -> None:
+def _private_lock(lock: Path, *, repair: bool) -> None:
     """Validate ``gateway.lock``; narrow an upgraded same-owner lock to 0600 first.
 
     Main created the inode with ``open(path, "a+")`` under the umask (0644), and lock inodes are
     never replaced, so without this an upgraded home reads ``inaccessible`` forever and nothing
     auto-starts its owner. Only the mode is touched, only on a regular single-link inode this user
-    owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises. In another
-    account's service home (``gateway_service_owner.inspects_only``) nothing is narrowed: it raises."""
-    from hermes_cli import gateway_service_owner
+    owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises. Without *repair*
+    (the request's ``gateway_runtime.lock_decision``) nothing is narrowed: it raises."""
     try:
         _private_node(lock, kind="file")
     except DiscoveryError as exc:
-        if exc.reason != "unsafe_control_permissions" or gateway_service_owner.inspects_only(lock.parent):
+        if exc.reason != "unsafe_control_permissions" or not repair:
             raise
         from gateway.runtime_ownership import tighten_lock_mode
         fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # windows-footgun: ok — POSIX lock only
@@ -249,13 +248,14 @@ def _private_lock(lock: Path) -> None:
         _private_node(lock, kind="file")
 
 
-def missing_owner_state(home: Path) -> Literal["starting", "absent", "inaccessible"]:
-    """A reservation before PID/control publication already excludes a new owner."""
+def missing_owner_state(home: Path, *, repair: bool) -> Literal["starting", "absent", "inaccessible"]:
+    """A reservation before PID/control publication already excludes a new owner. *repair*: as for
+    :func:`_private_lock`."""
     from gateway.status import _is_gateway_runtime_lock_active_strict
     lock = home / "gateway.lock"
     try:
         if os.name != "nt":
-            _private_lock(lock)
+            _private_lock(lock, repair=repair)
         return "starting" if _is_gateway_runtime_lock_active_strict(lock) else "absent"
     except FileNotFoundError:
         return "absent"

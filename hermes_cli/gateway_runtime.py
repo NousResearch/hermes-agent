@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 import ipaddress
 import math
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Callable, Iterator, Literal
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -78,23 +80,46 @@ def _canonical_home(home: str | Path) -> str:
     return os.path.normcase(str(Path(home).expanduser().resolve()))
 
 
+_LOCK_REPAIR: ContextVar[bool | None] = ContextVar("gateway_lock_repair", default=None)
+
+
+@contextmanager
+def lock_decision(home: str | Path) -> Iterator[bool]:
+    """Whether this discovery request may narrow a same-owner ``gateway.lock``
+    (``gateway_service_owner.may_repair_lock``). The outermost entry decides it for the home it was
+    asked about, before any overlay is resolved; nested entries (``ensure``'s discoveries of the
+    resolved owner home, a caller resolving then discovering) reuse it instead of judging a path."""
+    held = _LOCK_REPAIR.get()
+    if held is not None:
+        yield held
+        return
+    from hermes_cli.gateway_service_owner import may_repair_lock
+    token = _LOCK_REPAIR.set(may_repair_lock(home))
+    try:
+        yield bool(_LOCK_REPAIR.get())
+    finally:
+        _LOCK_REPAIR.reset(token)
+
+
 def gateway_profile_home(home: str | Path) -> Path:
     """The profile home whose gateway serves *home*: the home itself, or for a private overlay home
     (a task dir mirroring a profile through symlinks, its ``gateway.lock`` among them) the profile its
     lock names. A client compares the owner's ``profile_id`` with this, never the overlay path.
     Not normcased: ``profile_id`` keeps the owner's own spelling (Windows)."""
-    return _overlay_owner_home(Path(home).expanduser().resolve())
+    with lock_decision(home) as repair:
+        return _overlay_owner_home(Path(home).expanduser().resolve(), repair=repair)
 
 
 class OverlayOutsideScope(Exception):
     """An overlay lock names an owner home outside the caller's ``within`` scope."""
 
 
-def _overlay_owner_home(home: Path, *, within: Callable[[Path], bool] | None = None) -> Path:
+def _overlay_owner_home(home: Path, *, repair: bool, within: Callable[[Path], bool] | None = None) -> Path:
     """Return the owner named by a private overlay's gateway lock, if it has one.
 
     With *within*, an owner home that fails it raises :class:`OverlayOutsideScope` before that
-    home or its lock is inspected or tightened (``resolve-profile`` stays inside its own root)."""
+    home or its lock is inspected or tightened (``resolve-profile`` stays inside its own root).
+    *repair*: the request's ``lock_decision``, applied to the target lock as given."""
     if os.name == "nt":
         return home
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_lock, _private_node
@@ -110,7 +135,7 @@ def _overlay_owner_home(home: Path, *, within: Callable[[Path], bool] | None = N
         if within is not None and not within(target.parent):
             raise OverlayOutsideScope(str(target.parent))
         _private_node(target.parent, kind="directory", home=True)
-        _private_lock(target)
+        _private_lock(target, repair=repair)
     except (FileNotFoundError, OSError, DiscoveryError):
         return home
     return target.parent
@@ -181,7 +206,7 @@ def control_home_for(home: Path, endpoint: GatewayEndpoint | None) -> Path:
     return home
 
 
-def _starting_multiplexer_root(home: Path) -> Path | None:
+def _starting_multiplexer_root(home: Path, *, repair: bool) -> Path | None:
     """The root whose reservation is pending AND whose boot policy would serve *home*, else None.
     A ``gateway.standalone: true`` secondary is never served by it, so a reserved (or ready) root
     must not make its client wait out the deadline instead of starting the profile's own owner.
@@ -189,7 +214,7 @@ def _starting_multiplexer_root(home: Path) -> Path | None:
     from hermes_cli.gateway_runtime_discovery import missing_owner_state
     from hermes_cli.gateway_runtime_multiplex import implied_host_root
     root = implied_host_root(home)
-    return root if root is not None and missing_owner_state(root) == "starting" else None
+    return root if root is not None and missing_owner_state(root, repair=repair) == "starting" else None
 
 
 def _standalone_multiplexer_reason(root: Path) -> str | None:
@@ -315,12 +340,12 @@ def _refused(home: Path, *, windows: bool = _NATIVE_WINDOWS) -> GatewayDiscovery
     return GatewayDiscovery("inaccessible", reason_code="authorization")
 
 
-def _missing_owner_verdict(home: Path) -> GatewayDiscovery:
+def _missing_owner_verdict(home: Path, *, repair: bool) -> GatewayDiscovery:
     """Discovery's verdict when no control socket answers for *home*: its lock state, plus the
     repair for a lock another user left behind. The control socket's ``resolve-profile`` verb
     answers an unserved secondary with this same verdict."""
     from hermes_cli.gateway_runtime_discovery import missing_owner_state
-    state = missing_owner_state(home)
+    state = missing_owner_state(home, repair=repair)
     if state == "inaccessible" and os.name != "nt":
         from gateway.runtime_ownership import unreadable_lock_recovery
         if detail := unreadable_lock_recovery(home / "gateway.lock"):
@@ -329,6 +354,12 @@ def _missing_owner_verdict(home: Path) -> GatewayDiscovery:
 
 
 def discover_gateway_endpoint(profile_home: str | Path, *, timeout: float = 2.0) -> GatewayDiscovery:
+    """``_discover_gateway_endpoint`` under the request's ``lock_decision`` for *profile_home*."""
+    with lock_decision(profile_home) as repair:
+        return _discover_gateway_endpoint(profile_home, timeout=timeout, repair=repair)
+
+
+def _discover_gateway_endpoint(profile_home: str | Path, *, timeout: float, repair: bool) -> GatewayDiscovery:
     """Read live control identity, preserving uncertainty instead of spawning.
 
     A named profile served by the default multiplexer resolves to the multiplexer's endpoint
@@ -338,14 +369,14 @@ def discover_gateway_endpoint(profile_home: str | Path, *, timeout: float = 2.0)
 
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
-    home = _overlay_owner_home(Path(_canonical_home(profile_home)))
+    home = _overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)
     try:
         return _endpoint(query_identify(home, timeout=timeout), home)
     except (FileNotFoundError, ConnectionRefusedError):
         served = _served_by_multiplexer(home, timeout=timeout)
         if served is not None:
             return served
-        return _missing_owner_verdict(home)
+        return _missing_owner_verdict(home, repair=repair)
     except TimeoutError:
         return GatewayDiscovery("inaccessible", reason_code="control_timeout")
     except DiscoveryError as exc:
@@ -471,6 +502,15 @@ def _spawn_mode(sessions_only: bool) -> dict:
 
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
                            idle_exit: bool = False, sessions_only: bool = False) -> GatewayDiscovery:
+    """``_ensure_gateway_runtime`` under the request's ``lock_decision`` for *profile_home*: the
+    discoveries it runs for the resolved owner home reuse that decision."""
+    with lock_decision(profile_home) as repair:
+        return _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
+                                       sessions_only=sessions_only, repair=repair)
+
+
+def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, idle_exit: bool,
+                            sessions_only: bool, repair: bool) -> GatewayDiscovery:
     """Ensure once; pending remains pending at deadline.
 
     ``timeout`` None: :data:`DEFAULT_ENSURE_TIMEOUT`, extended while the pending start's owner keeps
@@ -505,7 +545,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     from hermes_cli.gateway_runtime_progress import StartRunway
     runway = StartRunway(timeout, DEFAULT_ENSURE_TIMEOUT)
     deadline = runway.deadline
-    home = _overlay_owner_home(Path(_canonical_home(profile_home)))
+    home = _overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)
     requested = False
     child = None
     child_home, child_offset = home, 0
@@ -559,7 +599,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
                 waiting[home] = None
             if observed.state == "absent":
                 retiring = False
-            reserved = _starting_multiplexer_root(home) if observed.state == "absent" and not requested else None
+            reserved = _starting_multiplexer_root(home, repair=repair) if observed.state == "absent" and not requested else None
             # Every pass, not only before joining: a root reserves before it publishes a standalone
             # refusal, and its CPU (now sampled) must not stretch a doomed wait.
             if reason := _awaited_root_refusal(home, reserved, waiting):

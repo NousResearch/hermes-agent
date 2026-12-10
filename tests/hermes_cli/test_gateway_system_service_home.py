@@ -1198,30 +1198,6 @@ def test_a_home_judged_this_accounts_is_not_written_once_its_link_moves(service_
     assert not (target / status._PLANNED_STOP_MARKER_FILENAME).exists()
 
 
-@pytest.mark.parametrize("which", ["relative-safe", "relative-through-writable", "loop", "dotdot-in-link-target",
-                                   "dotdot-after-link-in-input"])
-def test_launcher_route_is_walked_as_the_kernel_resolves_it(monkeypatch, tmp_path, which):
-    """``..`` after a link is taken from the link's target, not cancelled against the link's name."""
-    import pwd
-
-    monkeypatch.setattr(pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=0o7654321))
-    owner = (os.geteuid() + 1, SERVICE_USER)
-    route = tmp_path / "route"
-    (route / "safe" / "safe").mkdir(parents=True)
-    (route / "writable" / "nested").mkdir(parents=True)
-    (route / "writable").chmod(0o777)
-    link = route / "link"
-    link.symlink_to({"relative-safe": "safe", "loop": "link", "dotdot-in-link-target": "writable/nested/../../safe"}
-                    .get(which, "writable/nested"))
-    root = link / ".." / "safe" if which == "dotdot-after-link-in-input" else link
-
-    checked = gso.launcher_root(root, owner)
-
-    assert (checked is None) is (which != "relative-safe")
-    if checked is not None:
-        assert checked == ((route / "safe").resolve(), (route / "safe").resolve() / ".hermes" / "bin")
-
-
 def test_launcher_route_publishes_where_the_kernel_resolves_a_parent_segment(service_account, monkeypatch,
                                                                              tmp_path):
     """The checkout is named through ``<link>/..``: the launcher lands under the link target's parent,
@@ -1762,24 +1738,6 @@ def test_status_as_root_does_not_compare_a_dynamic_user_unit_as_roots(service_ac
     assert "--force --run-as-user <account>" in capsys.readouterr().out
 
 
-def test_repair_command_selects_the_refused_unit_after_sudo_clears_home(tmp_path, monkeypatch, capsys):
-    selected = tmp_path / "custom home"
-    monkeypatch.setenv("HERMES_HOME", str(selected))
-    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path)
-    unit = gw.get_systemd_unit_path(system=True)
-    unit.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
-    assert gso.refuse_unknown_unit_account(unit)
-    command = shlex.split(capsys.readouterr().out.split("\n  sudo ", 1)[1])
-
-    monkeypatch.delenv("HERMES_HOME")  # default sudo environment, before applying any explicit assignment
-    if command[0] == "env":
-        key, value = command[1].split("=", 1)
-        monkeypatch.setenv(key, value)
-        command = command[2:]
-    assert command == ["hermes", "gateway", "install", "--system", "--force", "--run-as-user", "daemon"]
-    assert gw.get_systemd_unit_path(system=True) == unit
-
-
 def test_refresh_as_root_leaves_a_private_users_unit_alone(service_account, monkeypatch, capsys):
     """Root operator, no SUDO_USER: a ``PrivateUsers=managed`` unit without ``User=`` is neither compared
     nor regenerated as static root; the repair note is printed."""
@@ -1958,17 +1916,24 @@ def test_a_unit_of_another_home_is_not_adopted_because_its_account_is_unknown(se
     assert "Refusing to rewrite" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("overlay", [False, True], ids=["lock", "overlay-lock"])
 @pytest.mark.parametrize("verb", ["status", "start", "stop", "restart"])
-def test_lifecycle_verbs_leave_every_file_in_another_accounts_home_as_it_was(service_account, monkeypatch, verb):
+def test_lifecycle_verbs_leave_every_file_in_another_accounts_home_as_it_was(service_account, monkeypatch, verb,
+                                                                           overlay):
     """The manager reports another uid: the adopted home is inspected only. An operator-owned 0644
-    ``gateway.lock`` left there keeps its mode (endpoint discovery does not narrow it to 0600), and
+    ``gateway.lock`` left there keeps its mode (endpoint discovery does not narrow it to 0600), also
+    when it is an overlay's link to a lock in a home of its own that the command never judged, and
     no entry under the home changes mode, inode, mtime or content."""
     _install(False)
     service_account.manager.user = str(os.geteuid() + 1)
     monkeypatch.delenv("HERMES_HOME")  # sudo strips it: the unit's home is adopted
     home = service_account.target_home
-    (home / "gateway.lock").touch()
-    (home / "gateway.lock").chmod(0o644)
+    lock = home / "owner" / "gateway.lock" if overlay else home / "gateway.lock"
+    lock.parent.mkdir(exist_ok=True)
+    lock.touch()
+    lock.chmod(0o644)
+    if overlay:
+        (home / "gateway.lock").symlink_to(lock)
     monkeypatch.setattr(gw, "_read_systemd_unit_properties",
                         lambda *a, **k: {"MainPID": "0", "ActiveState": "active", "SubState": "running"})
     monkeypatch.setattr(gw, "run_gateway", lambda *a, **k: None)
@@ -1981,3 +1946,20 @@ def test_lifecycle_verbs_leave_every_file_in_another_accounts_home_as_it_was(ser
     _cli(verb, "--system")
 
     assert tree() == before
+
+
+
+def test_status_of_this_accounts_own_service_still_narrows_an_upgraded_lock(service_account, monkeypatch):
+    """The same discovery for a unit that runs as this process's account repairs a 0644 lock to 0600."""
+    _install(False)
+    service_account.manager.user = str(os.geteuid())
+    monkeypatch.delenv("HERMES_HOME")
+    lock = service_account.target_home / "gateway.lock"
+    lock.touch()
+    lock.chmod(0o644)
+    monkeypatch.setattr(gw, "_read_systemd_unit_properties",
+                        lambda *a, **k: {"MainPID": "0", "ActiveState": "active", "SubState": "running"})
+
+    _cli("status", "--system")
+
+    assert lock.stat().st_mode & 0o777 == 0o600

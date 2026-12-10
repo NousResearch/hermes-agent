@@ -321,17 +321,17 @@ def test_upgraded_same_owner_0644_lock_is_narrowed_not_inaccessible(tmp_path):
     lock = home / 'gateway.lock'
     lock.touch()
     lock.chmod(0o644)
-    assert missing_owner_state(home) == 'absent'
+    assert missing_owner_state(home, repair=True) == 'absent'
     assert stat.S_IMODE(lock.stat().st_mode) == 0o600
     lock.chmod(0o644)
     owner = ProfileOwnership()
     owner.reserve([home])
     try:
         assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-        assert missing_owner_state(home) == 'starting'
+        assert missing_owner_state(home, repair=True) == 'starting'
     finally:
         owner.close()
     lock.chmod(0o644)
     os.link(lock, tmp_path / 'alias')
-    assert missing_owner_state(home) == 'inaccessible'
+    assert missing_owner_state(home, repair=True) == 'inaccessible'
     assert stat.S_IMODE(lock.stat().st_mode) == 0o644

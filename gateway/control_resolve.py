@@ -79,7 +79,9 @@ def _verdict(payload: dict, requested: Optional[Path], own: Path):
         return "self", runtime._endpoint(payload, requested)
     verdict = runtime._endpoint(payload, requested, control_home=own)
     if verdict.state == "inaccessible" and verdict.reason_code == "profile_mismatch":
-        verdict = runtime._parked_by_multiplexer(payload, requested) or runtime._missing_owner_verdict(requested)
+        with runtime.lock_decision(requested) as repair:
+            verdict = (runtime._parked_by_multiplexer(payload, requested)
+                       or runtime._missing_owner_verdict(requested, repair=repair))
     return "host", verdict
 
 
@@ -95,8 +97,9 @@ def _contained_home(home: str, own: Path) -> Optional[Path]:
     if not _in_scope(requested, own):
         return None
     try:
-        owner = runtime._overlay_owner_home(
-            requested, within=lambda target: _in_scope(Path(runtime._canonical_home(target)), own))
+        with runtime.lock_decision(requested) as repair:
+            owner = runtime._overlay_owner_home(
+                requested, repair=repair, within=lambda target: _in_scope(Path(runtime._canonical_home(target)), own))
     except runtime.OverlayOutsideScope:
         return None
     return Path(runtime._canonical_home(owner))

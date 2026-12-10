@@ -3,6 +3,7 @@ systemd's line rules, the fail-closed cases, and the keys Hermes itself writes."
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -279,3 +280,21 @@ def test_a_default_named_unit_that_is_not_the_selected_one_gets_no_repair_comman
 
     out = capsys.readouterr().out
     assert "sudo" not in out and "Select this unit's original home" in out
+
+
+def test_repair_command_selects_the_refused_unit_after_sudo_clears_home(tmp_path, monkeypatch, capsys):
+    selected = tmp_path / "custom home"
+    monkeypatch.setenv("HERMES_HOME", str(selected))
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
+    assert gso.refuse_unknown_unit_account(unit)
+    command = shlex.split(capsys.readouterr().out.split("\n  sudo ", 1)[1])
+
+    monkeypatch.delenv("HERMES_HOME")  # default sudo environment, before applying any explicit assignment
+    if command[0] == "env":
+        key, value = command[1].split("=", 1)
+        monkeypatch.setenv(key, value)
+        command = command[2:]
+    assert command == ["hermes", "gateway", "install", "--system", "--force", "--run-as-user", "daemon"]
+    assert gw.get_systemd_unit_path(system=True) == unit

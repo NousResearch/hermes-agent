@@ -597,7 +597,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         return _discover_payload(persistence, query, detail, [], message=(
             "No matching sessions found. FTS5 ANDs all terms by default — "
             "broaden with OR (`alpha OR beta`), exact-match with quoted "
-            "phrases, exclude with NOT, or prefix-match with `deploy*`."),
+            "phrases, exclude with NOT, or prefix-match stems with `deploy*` "
+            "(for inflected/non-English forms)."),
             **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
     seen_sessions: dict[str, Optional[SearchHit]] = {}
     results = [title_result] if title_result else []
@@ -743,7 +744,8 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
     if not results:
         extra["message"] = ("Matches exist only in your active context; nothing earlier in this session matched."
                             if live_skipped else "No matching messages in this session. FTS5 ANDs all terms by "
-                            "default — broaden with OR (`alpha OR beta`) or prefix-match with `deploy*`.")
+                            "default — broaden with OR (`alpha OR beta`) or prefix-match stems with `deploy*` "
+                            "(for inflected/non-English forms).")
     return _discover_payload(persistence, query, detail, results, **extra, link_hint=(
         "Results are matching messages inside this session. To read around one, scroll: "
         "session_search(session_id=<result session_id>, around_message_id=match_message_id)."))

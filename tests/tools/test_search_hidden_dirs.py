@@ -60,7 +60,7 @@ class TestGrepExcludesHiddenDirs:
             LocalEnvironment(cwd=str(searchable_tree)),
             cwd=str(searchable_tree),
         )
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
         return ops
 
     def test_grep_fallback_finds_visible_content(self, searchable_tree, monkeypatch):
@@ -135,7 +135,7 @@ class TestGrepSearchesRootsUnderHiddenDirs:
     ):
         home = self._hidden_tree(tmp_path)
         ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
 
         result = ops.search("visible document", path=str(home), target="content")
 
@@ -145,7 +145,7 @@ class TestGrepSearchesRootsUnderHiddenDirs:
     def test_relative_root_resolves_against_a_hidden_cwd(self, tmp_path, monkeypatch):
         home = self._hidden_tree(tmp_path)
         ops = ShellFileOperations(LocalEnvironment(cwd=str(home)), cwd=str(home))
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
 
         result = ops.search("visible document", path=".", target="content")
 
@@ -156,7 +156,7 @@ class TestGrepSearchesRootsUnderHiddenDirs:
     def test_single_file_root_under_hidden_dir_is_searched(self, tmp_path, monkeypatch):
         home = self._hidden_tree(tmp_path)
         ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
 
         result = ops.search("visible document", path=str(home / "skills" / "SKILL.md"), target="content")
 

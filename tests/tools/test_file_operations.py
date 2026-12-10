@@ -1,4 +1,4 @@
-"""Tests for tools/builtin/files/operations.py — deny list, result dataclasses, helpers."""
+"""Tests for tools/file_operations.py — deny list, result dataclasses, helpers."""
 
 import base64
 import os
@@ -431,7 +431,7 @@ class TestSearchFilesIncludesDirectories:
         regular_file.write_text("x")
 
         ops = ShellFileOperations(LocalEnvironment("/"))
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
         result = ops.search("vault*", path=str(root), target="files")
 
         assert result.error is None
@@ -445,7 +445,7 @@ class TestSearchFilesIncludesDirectories:
         hidden_dir.mkdir(parents=True)
 
         ops = ShellFileOperations(LocalEnvironment("/"))
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
         result = ops.search("cache", path=str(root), target="files")
 
         assert result.error is None
@@ -465,7 +465,7 @@ class TestSearchFilesIncludesDirectories:
         (root / "pkg" / "nodes.yaml").write_text("x")
 
         ops = ShellFileOperations(LocalEnvironment("/"))
-        dirs, _ = ops._search_directories_with_find("nodes.yaml", str(root), 50)
+        dirs, _ = ops.searcher._search_directories_with_find("nodes.yaml", str(root), 50)
 
         assert dirs == []
 
@@ -478,7 +478,7 @@ class TestSearchFilesIncludesDirectories:
         child.mkdir(parents=True)
 
         ops = ShellFileOperations(LocalEnvironment("/"))
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
         result = ops.search("vault", path=str(root), target="files")
 
         assert result.error is None
@@ -494,7 +494,7 @@ class TestSearchFilesIncludesDirectories:
         regular_file.write_text("x")
 
         ops = ShellFileOperations(LocalEnvironment("/"))
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
 
         first = ops.search("*", path=str(root), target="files", limit=1, offset=0)
         second = ops.search("*", path=str(root), target="files", limit=1, offset=1)
@@ -525,8 +525,8 @@ class TestSearchFilesFallbackHiddenPaths:
             p.write_text("x")
 
         ops = ShellFileOperations(self._make_env())
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
-        result = ops._search_files("*.log", str(root), limit=50, offset=0)
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
+        result = ops.searcher._search_files("*.log", str(root), limit=50, offset=0)
 
         assert result.error is None
         assert set(result.files) == {str(visible_file), str(visible_nested_file)}
@@ -544,8 +544,8 @@ class TestSearchFilesFallbackHiddenPaths:
             p.write_text("x")
 
         ops = ShellFileOperations(self._make_env())
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
-        result = ops._search_files("*.log", str(root), limit=50, offset=0)
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
+        result = ops.searcher._search_files("*.log", str(root), limit=50, offset=0)
 
         assert result.error is None
         assert set(result.files) == {str(visible_file), str(visible_nested_file)}
@@ -942,7 +942,7 @@ class TestEscapeNativeToolArg:
 
         mock_env.execute.side_effect = side_effect
         ops = self._ops(mock_env)
-        result = ops._check_lint(r"C:\Users\alice\app\main.js")
+        result = ops.linter.check(r"C:\Users\alice\app\main.js")
         assert result.skipped is False
         node_cmds = [c for c in commands if "node --check" in c]
         assert node_cmds, f"no node command captured in: {commands}"

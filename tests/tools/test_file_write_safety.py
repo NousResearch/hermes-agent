@@ -589,7 +589,7 @@ class TestBomHandling:
         fifo = tmp_path / "pipe"
         os.mkfifo(fifo)  # no writer: a blocking open never returns
         ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
-        monkeypatch.setattr(ops, "_exec",
+        monkeypatch.setattr(ops.shell, "run",
                             lambda *a, **k: ExecuteResult(stdout="handed to the shell", exit_code=1))
 
         def _bail(*_args):

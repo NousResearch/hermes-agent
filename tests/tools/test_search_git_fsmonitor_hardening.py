@@ -58,5 +58,5 @@ class TestPathNotFoundHint:
         (tmp_path / "--width").mkdir()
         (tmp_path / "--width" / "gone_sibling.txt").write_text("x\n")
         ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
-        result = ops._path_not_found_result("--width/gone")
+        result = ops.searcher._path_not_found_result("--width/gone")
         assert "gone_sibling.txt" in (result.error or "")

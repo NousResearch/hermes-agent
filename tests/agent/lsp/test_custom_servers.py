@@ -1,6 +1,4 @@
 """Config-declared LSP servers (``lsp.servers.<id>`` with ``extensions``) route files and spawn like built-ins."""
-from __future__ import annotations
-
 import json
 import os
 import subprocess
@@ -63,9 +61,9 @@ def test_service_gets_diagnostics_from_config_declared_server(tmp_path, monkeypa
         assert svc._server_for(str(ws / "x.rs")).server_id == "rust-analyzer"
         # The write path captures pre-write content for the custom extension only via the service.
         fops = ShellFileOperations(LocalEnvironment())
-        with patch.object(fops, "_lsp_service", return_value=svc):
-            assert fops._lsp_handles_extension(".pnch")
-        with patch.object(fops, "_lsp_service", return_value=None):
-            assert not fops._lsp_handles_extension(".pnch") and fops._lsp_handles_extension(".rs")
+        with patch.object(fops.linter, "_lsp_service", return_value=svc):
+            assert fops.linter.handles_extension(".pnch")
+        with patch.object(fops.linter, "_lsp_service", return_value=None):
+            assert not fops.linter.handles_extension(".pnch") and fops.linter.handles_extension(".rs")
     finally:
         svc.shutdown()

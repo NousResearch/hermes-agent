@@ -5,8 +5,6 @@ sandbox.  When the agent's terminal env isn't ``LocalEnvironment``,
 the file_operations layer must not query the service at all — falling back to the in-process
 syntax check exactly as if LSP were disabled.
 """
-from __future__ import annotations
-
 from unittest.mock import MagicMock
 
 import pytest
@@ -45,7 +43,7 @@ def test_maybe_lsp_diagnostics_returns_empty_for_non_local(monkeypatch):
 
     monkeypatch.setattr("agent.lsp.get_service", lambda: FakeService())
 
-    result = fops._maybe_lsp_diagnostics("/sandbox/x.py")
+    result = fops.linter.lsp_diagnostics("/sandbox/x.py")
     assert result == ""
     assert called == [], "service must not be queried for non-local backends"
 
@@ -67,5 +65,5 @@ def test_edit_check_started_for_local_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr("agent.lsp.get_service", lambda: FakeService())
 
-    assert fops._maybe_lsp_diagnostics(str(tmp_path / "x.py"), pre_content="x = 1\n", post_content="x = 2\n") == ""
+    assert fops.linter.lsp_diagnostics(str(tmp_path / "x.py"), pre_content="x = 1\n", post_content="x = 2\n") == ""
     assert started == [(str(tmp_path / "x.py"), "x = 1\n", "x = 2\n")]

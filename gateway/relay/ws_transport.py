@@ -24,6 +24,7 @@ from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_
 from gateway.session import SessionSource
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.transport import InboundHandler, RelayCredentialsMissing
+from hermes_cli.urllib_security import require_tls_or_loopback
 
 logger = logging.getLogger(__name__)
 
@@ -476,6 +477,11 @@ class WebSocketRelayTransport:
         headers = self._upgrade_headers()
         if not headers and not self._handshake_succeeded and self._url in _CREDENTIALS_REQUIRED_URLS:
             raise RelayCredentialsMissing(_credentials_missing_message())
+        if headers:
+            try:
+                require_tls_or_loopback(self._url)
+            except ValueError as exc:
+                raise ConnectionError(f"relay not dialed with credentials: GATEWAY_RELAY_URL {exc}") from exc
         self._dialed_without_credentials = not headers
         # A handshake() still waiting on an earlier dial (its socket dropped before the
         # descriptor; this is the supervisor's re-dial) waits on this one: keep its future,

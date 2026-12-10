@@ -74,8 +74,10 @@ def _arm(monkeypatch, *, url="wss://connector.example/relay", token="nas-token")
 
 def test_provision_url_maps_ws_to_http():
     assert relay._provision_url("wss://c.example/relay") == "https://c.example/relay/provision"
-    assert relay._provision_url("ws://c.example/relay") == "http://c.example/relay/provision"
+    assert relay._provision_url("ws://127.0.0.1:8080/relay") == "http://127.0.0.1:8080/relay/provision"
     assert relay._provision_url("https://c.example") == "https://c.example/relay/provision"
+    with pytest.raises(ValueError, match="wss://"):
+        relay._provision_url("ws://c.example/relay")
 
 
 # ─────────────────────────── trigger logic ───────────────────────────

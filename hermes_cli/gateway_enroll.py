@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from hermes_cli.urllib_security import open_credentialed_url
+from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
 
 
 def _default_gateway_id() -> str:
@@ -60,6 +60,13 @@ def _post_enroll(
 ) -> dict:
     """POST to the connector's ``/relay/enroll``; return ``{secret, deliveryKey, tenant, gatewayId}``.
     Raises RuntimeError with a user-facing message on any non-2xx / transport failure."""
+    try:
+        require_tls_or_loopback(connector_base_url)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"connector URL {exc}. Enrollment sends your identity and enrollment tokens and "
+            "receives the relay secret; use the connector's wss:// or https:// address."
+        ) from exc
     url = f"{connector_base_url.rstrip('/')}/relay/enroll"
     data = json.dumps({"enrollmentToken": enrollment_token, "gatewayId": gateway_id}).encode("utf-8")
     req = urllib.request.Request(

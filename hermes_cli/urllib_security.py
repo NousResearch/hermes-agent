@@ -10,6 +10,8 @@ import urllib.request
 from collections.abc import Callable, Iterable
 from typing import Any, ClassVar
 
+from agent.proxy_bypass import is_loopback_host
+
 logger = logging.getLogger(__name__)
 
 # Headers safe to forward to a different origin. Everything else is dropped:
@@ -26,6 +28,22 @@ def url_origin(url: str) -> tuple[str, str, int | None]:
     # request closed instead of collapsing it to a default.
     port = parsed.port
     return scheme, (parsed.hostname or "").lower().rstrip("."), port if port is not None else _DEFAULT_PORTS.get(scheme)
+
+
+def require_tls_or_loopback(url: str) -> str:
+    """Return ``url`` if a credential may be sent to it, else raise ``ValueError``.
+
+    ``https``/``wss`` go anywhere; plaintext ``http``/``ws`` only to a loopback host (a local
+    connector in development or tests), so a bearer or a minted secret never crosses the
+    network unencrypted. Same rule as the RoomLink and Bitwarden endpoint checks."""
+    parsed = urllib.parse.urlsplit(url or "")
+    scheme = parsed.scheme.lower()
+    if scheme in ("https", "wss") or (scheme in ("http", "ws") and is_loopback_host(parsed.hostname)):
+        return url
+    raise ValueError(
+        f"{scheme or '(no scheme)'}://{parsed.hostname or ''} must use https:// or wss:// "
+        "(plaintext http:// and ws:// are accepted only for localhost)"
+    )
 
 
 def _strip_headers(request, keep: frozenset[str]) -> None:
@@ -163,4 +181,4 @@ def open_credentialed_url(
     return opener.open(request, timeout=timeout)
 
 
-__all__ = ["SafeCredentialRedirectHandler", "open_credentialed_url", "url_origin"]
+__all__ = ["SafeCredentialRedirectHandler", "open_credentialed_url", "require_tls_or_loopback", "url_origin"]

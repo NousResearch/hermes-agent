@@ -96,7 +96,11 @@ def _bearer_and_base() -> tuple[str, str]:
         raise RelayLinkError(
             "relay_not_provisioned",
             "The gateway has not connected to Team Gateway yet. Wait a minute and try again.")
-    return make_upgrade_token(gateway_id, secret), _connector_url(dial_url, "")
+    try:
+        base = _connector_url(dial_url, "")
+    except ValueError as exc:
+        raise RelayLinkError("relay_url_not_encrypted", f"Team Gateway's address {exc}.") from exc
+    return make_upgrade_token(gateway_id, secret), base
 
 
 # Connector HTTP status -> (slug, sentence the surfaces show). Anything else 4xx is a refusal; 5xx/408/429

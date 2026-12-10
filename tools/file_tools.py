@@ -1231,6 +1231,14 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     errored, so no claim is made then; a failed hidden-file probe leaves that part unverified."""
     if result_dict.get("error") or result_dict.get("warning") or result_dict.get("_omitted"):
         return
+    if result.total_count == 0 and not result.matches and not result.files and not result.counts:
+        # _zero_match_probe() already checked hidden/gitignored files for 0-match searches.
+        result_dict["complete"] = (
+            f"Complete: 0 files in the requested search scope under {path} "
+            "(hidden and gitignored files checked too, except dependency/build trees such as "
+            ".git, node_modules, .venv, build, dist, vendor): none match among the additional files checked."
+        )
+        return
     if output_mode == "count":
         # Highest first, so the per-file counts read as the ranking they are asked for.
         result_dict["counts"] = dict(sorted(result.counts.items(), key=lambda kv: (-kv[1], kv[0])))

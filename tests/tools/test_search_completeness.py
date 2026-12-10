@@ -213,3 +213,26 @@ def test_an_unreadable_hidden_dir_leaves_hidden_files_unverified(proj, monkeypat
     finally:
         locked.chmod(0o755)
     assert "were not verified" in r["complete"]
+
+
+def test_file_ext_glob_skips_find_directory_walk(proj, monkeypatch):
+    """Filename globs ending in common file extensions (*.py) skip the extra `find -type d` walk."""
+    task = "t-skip-find"
+    ops = _get_file_ops(task_id=task)
+    if not ops._has_command("rg"):
+        pytest.skip("rg not installed")
+    calls = []
+    orig = ops._search_directories_with_find
+
+    def tracking(*a, **kw):
+        calls.append(a[0])
+        return orig(*a, **kw)
+
+    monkeypatch.setattr(ops, "_search_directories_with_find", tracking)
+    res_py = ops.search("*.py", path=str(proj), target="files")
+    assert res_py.error is None and res_py.files
+    assert calls == [], f"expected find skipped for *.py, got {calls}"
+
+    # Generic / non-extension globs still run directory discovery.
+    ops.search("*sub*", path=str(proj), target="files")
+    assert calls == ["*sub*"]

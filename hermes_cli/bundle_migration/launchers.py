@@ -526,6 +526,46 @@ def _pid_hermes_home(pid: int, argv: list[str], platform: str) -> Path | None:
     return _argv_hermes_home(argv, platform)
 
 
+def find_surviving_dangling_gateway_pids(
+    hermes_home: Path,
+    *,
+    running_bundle_root: Path | None = None,
+    platform: str | None = None,
+) -> list[int]:
+    """PIDs of live non-bundled gateway processes for *hermes_home* whose source checkout is gone."""
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError, query_identify
+
+    plat = platform or sys.platform
+    pids: list[int] = []
+    for _, home in _profile_homes(hermes_home):
+        try:
+            payload = query_identify(home, timeout=1.5)
+        except (OSError, ValueError, TypeError, DiscoveryError):
+            continue
+        pid = payload.get("pid")
+        if type(pid) is not int or pid <= 1:
+            continue
+        argv = _process_argv(pid, plat)
+        if argv:
+            if any(_is_bundle_path_text(arg) for arg in argv):
+                continue
+            if running_bundle_root is not None and _argv_references_source(
+                argv, running_bundle_root, hermes_home, platform=plat
+            ):
+                continue
+            pids.append(pid)
+            continue
+        cmd = _process_cmdline(pid, plat)
+        if not cmd or _is_bundle_path_text(cmd):
+            continue
+        if running_bundle_root is not None and _text_references_source(
+            cmd, running_bundle_root, hermes_home, platform=plat
+        ):
+            continue
+        pids.append(pid)
+    return sorted(set(pids))
+
+
 def find_running_source_gateway_pids(
     source_root: Path,
     hermes_home: Path,

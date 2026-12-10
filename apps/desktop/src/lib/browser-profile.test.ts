@@ -60,7 +60,11 @@ it('persists the default separately from the active chat and synchronizes only t
   window.localStorage.setItem(key, JSON.stringify(updated))
 
   const storageEvent = () =>
-    Object.assign(new Event('storage'), { key, newValue: window.localStorage.getItem(key), storageArea: window.localStorage })
+    Object.assign(new Event('storage'), {
+      key,
+      newValue: window.localStorage.getItem(key),
+      storageArea: window.localStorage
+    })
 
   window.dispatchEvent(storageEvent())
   expect(changed).toHaveBeenLastCalledWith(updated, 'chosen')
@@ -300,9 +304,7 @@ it('opens a relayed peer agent window on Webapp when warm or cold, refuses unkno
   ;(window as Window & { __HERMES_UI_SURFACE__?: string }).__HERMES_UI_SURFACE__ = 'webapp'
   const paths: string[] = []
   const registry = {
-    connections: [
-      { id: 'mini', kind: 'remote', label: 'Mini', mode: 'remote', url: 'http://127.0.0.1:8642' }
-    ],
+    connections: [{ id: 'mini', kind: 'remote', label: 'Mini', mode: 'remote', url: 'http://127.0.0.1:8642' }],
     local: { id: 'local', kind: 'local', label: 'This device', mode: 'local' },
     version: 2
   }

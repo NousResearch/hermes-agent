@@ -598,7 +598,7 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
 
     def consumed(name: str) -> bool:
         upper = name.upper()
-        return name in declared or upper in _ALWAYS_STRIP_FOLDED or _is_hermes_internal_secret(name) or any(
+        return name in declared or _is_always_strip(name) or _is_hermes_internal_secret(name) or any(
             _is_provider_env_blocklisted(candidate, registered) or candidate in adapter_keys
             for candidate in (upper, _NUMBERED_SIBLING_RE.sub("", upper)))
 
@@ -715,6 +715,18 @@ def _provider_profile_secret_env() -> frozenset:
         return frozenset()
 
 
+# 1Password vault access besides the service-account token: the Connect server credentials and the
+# session tokens ``op signin`` exports (``OP_SESSION``, ``OP_SESSION_<account>``; the account part is
+# open-ended, so :func:`_is_op_vault_auth` matches that one prefix). Tier 1 like the service token
+# (:func:`_is_always_strip`); Hermes' own ``op`` children build their env from the process env.
+_OP_VAULT_AUTH_ENV: frozenset[str] = frozenset({"OP_CONNECT_HOST", "OP_CONNECT_TOKEN", "OP_SESSION"})
+
+
+def _is_op_vault_auth(key: str) -> bool:
+    upper = key.upper()
+    return upper in _OP_VAULT_AUTH_ENV or upper.startswith("OP_SESSION_")
+
+
 # Tier-1 secrets: stripped from EVERY spawned subprocess even under inherit_credentials
 # (claude/codex/gemini). Not provider credentials — no child needs them and they are the
 # highest-value secrets to keep from a compromised dependency. Provider keys = Tier 2.
@@ -745,3 +757,8 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
 }) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV
 # ^ every declared adapter secret, every secret source's bootstrap token and every deployment stamp is Tier 1
 _ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRIP_KEYS)
+
+
+def _is_always_strip(key: str) -> bool:
+    """Tier 1 by name: :data:`_ALWAYS_STRIP_FOLDED` plus 1Password's :func:`_is_op_vault_auth` names."""
+    return key.upper() in _ALWAYS_STRIP_FOLDED or _is_op_vault_auth(key)

@@ -55,7 +55,7 @@ def _is_hermes_provider_credential(name: str) -> bool:
     registerable. Fails closed when the blocklist cannot be imported."""
     try:
         from terminal_backends.local_env_policy import (
-            _ALWAYS_STRIP_FOLDED, _is_hermes_internal_secret, _is_provider_env_blocklisted)
+            _is_always_strip, _is_hermes_internal_secret, _is_provider_env_blocklisted)
     except Exception as e:
         logger.warning(
             "env passthrough: provider credential blocklist import failed; "
@@ -64,7 +64,7 @@ def _is_hermes_provider_credential(name: str) -> bool:
     # Case-folded membership too: the remote-exec env builder resolves each
     # registered name via os.getenv(), which is case-insensitive on Windows, so
     # ``openai_api_key`` would tunnel the real OPENAI_API_KEY into children.
-    return (_is_hermes_internal_secret(name) or name.upper() in _ALWAYS_STRIP_FOLDED
+    return (_is_hermes_internal_secret(name) or _is_always_strip(name)
             or _is_provider_env_blocklisted(name))
 
 

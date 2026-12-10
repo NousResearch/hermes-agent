@@ -32,7 +32,7 @@ from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
-    _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE,
+    _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE, _is_always_strip, _is_op_vault_auth,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
@@ -344,7 +344,7 @@ def _filter_secret_env(
         first_party = _is_terminal_first_party_env(key)
         # Tier 1 is stripped here as in hermes_subprocess_env; only the context-gated BUZZ_* carve-out
         # outranks it, never an env_passthrough registration.
-        if key.upper() in _ALWAYS_STRIP_FOLDED and not first_party:
+        if _is_always_strip(key) and not first_party:
             continue
         passthrough = is_env_passthrough(key)
         if _is_provider_env_blocklisted(key, registered) and not (passthrough or first_party):
@@ -437,7 +437,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
     for key in list(env):
-        if (key.upper() in strip_folded
+        if (key.upper() in strip_folded or _is_op_vault_auth(key)
                 or (not inherit_credentials and _is_provider_env_blocklisted(key, registered))
                 or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
                 or _is_hermes_internal_secret(key)):
@@ -584,12 +584,13 @@ def _carry_bridge_markers(env: dict, source: Mapping[str, str], *, own_profile: 
 
 def _restore_bootstrap_tokens(env: dict[str, str], source: Mapping[str, str]) -> None:
     """A credentialed child of the launch home (a gateway it starts, a ``key_cmd`` helper such as
-    ``op read``) authenticates to the home's vault itself, so it keeps the bootstrap token the Tier-1
-    scrub removed, from the process env (systemd, Docker ``-e``) or ``.env`` (an overlay wins). The
-    names are the ones the scrub removed (:func:`_bootstrap_token_env_now`), renamed tokens included."""
+    ``op read``) authenticates to the home's vault itself, so it keeps the bootstrap token and the
+    1Password session/Connect credentials the Tier-1 scrub removed, from the process env (systemd,
+    Docker ``-e``) or ``.env`` (an overlay wins). The token names are the ones the scrub removed
+    (:func:`_bootstrap_token_env_now`), renamed tokens included."""
     names = _bootstrap_token_env_now()
     for key, value in source.items():
-        if key.upper() in names and key not in env and value:
+        if (key.upper() in names or _is_op_vault_auth(key)) and key not in env and value:
             env[key] = value
 
 

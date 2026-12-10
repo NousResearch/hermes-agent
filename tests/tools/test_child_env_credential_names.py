@@ -9,18 +9,26 @@ import pytest
 from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal, project_python, run_code
 from terminal_backends import local
 
+# 1Password vault access: Connect server credentials and ``op signin`` session tokens.
+OP_VAULT_AUTH = ["OP_SESSION", "OP_SESSION_myacct", "OP_CONNECT_TOKEN", "OP_CONNECT_HOST"]
 # Hermes' own non-provider secrets: no child gets them, credentialed CLIs included.
-ALWAYS_WITHHELD = ["SLACK_SIGNING_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH"]
+ALWAYS_WITHHELD = ["SLACK_SIGNING_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", *OP_VAULT_AUTH]
 # Inference / upload keys Hermes reads in code: withheld unless the child runs with the profile's
 # provider credentials (``inherit_credentials=True``).
 PROVIDER_KEYS = ["HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_TOKEN",
                  "AZURE_ANTHROPIC_KEY", "CUSTOM_API_KEY"]
 USER_VAR = "MY_TOOL_SETTING"
-NAMES = [*ALWAYS_WITHHELD, *PROVIDER_KEYS, USER_VAR]
+# Ordinary names that only look like 1Password session names.
+LOOKALIKES = ["OP_SESSIONX", "OPS_SESSION_HOME"]
+NAMES = [*ALWAYS_WITHHELD, *PROVIDER_KEYS, USER_VAR, *LOOKALIKES]
 
 
 def _sentinel(name):
     return "sentinel-" + name
+
+
+def _ordinary(names=(USER_VAR, *LOOKALIKES)):
+    return {k: _sentinel(k) for k in names}
 
 
 @pytest.fixture
@@ -36,7 +44,7 @@ def test_terminal_foreground_child_never_sees_hermes_credentials(sentinels):
         observed = observe_terminal(env, NAMES)
     finally:
         env.cleanup()
-    assert observed == {**dict.fromkeys(ALWAYS_WITHHELD + PROVIDER_KEYS), USER_VAR: _sentinel(USER_VAR)}
+    assert observed == {**dict.fromkeys(ALWAYS_WITHHELD + PROVIDER_KEYS), **_ordinary()}
 
 
 @pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal", "credentialed"])
@@ -49,7 +57,7 @@ def test_child_env_builders_withhold_hermes_credentials(sentinels, builder):
     }
     observed = observe_child(factories[builder](), NAMES)
     provider = {k: _sentinel(k) for k in PROVIDER_KEYS} if builder == "credentialed" else dict.fromkeys(PROVIDER_KEYS)
-    assert observed == {**dict.fromkeys(ALWAYS_WITHHELD), **provider, USER_VAR: _sentinel(USER_VAR)}
+    assert observed == {**dict.fromkeys(ALWAYS_WITHHELD), **provider, **_ordinary()}
 
 
 def test_env_passthrough_cannot_forward_always_withheld_names(sentinels):
@@ -57,10 +65,11 @@ def test_env_passthrough_cannot_forward_always_withheld_names(sentinels):
     from terminal_backends.remote_common import resolve_passthrough_env
     from tools.code_execution_env import _scrub_child_env
 
-    refused = register_env_passthrough([*ALWAYS_WITHHELD, USER_VAR])
+    refused = register_env_passthrough([*ALWAYS_WITHHELD, USER_VAR, *LOOKALIKES])
     assert sorted(refused) == sorted(ALWAYS_WITHHELD)
-    assert is_env_passthrough(USER_VAR) and not any(is_env_passthrough(n) for n in ALWAYS_WITHHELD)
-    expected = {**dict.fromkeys(ALWAYS_WITHHELD), USER_VAR: _sentinel(USER_VAR)}
+    assert all(is_env_passthrough(n) for n in (USER_VAR, *LOOKALIKES))
+    assert not any(is_env_passthrough(n) for n in ALWAYS_WITHHELD)
+    expected = {**dict.fromkeys(ALWAYS_WITHHELD), **_ordinary()}
     for child in (local._make_run_env({}), local._sanitize_subprocess_env(dict(os.environ)),
                   _scrub_child_env(dict(os.environ))):
         assert {k: child.get(k) for k in expected} == expected
@@ -76,7 +85,7 @@ def test_mcp_stdio_child_withholds_source_supplied_hermes_credentials(sentinels,
         monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
     env = _build_safe_env(None)
     assert {k: env.get(k) for k in NAMES} == {
-        **dict.fromkeys(ALWAYS_WITHHELD + PROVIDER_KEYS), USER_VAR: _sentinel(USER_VAR)}
+        **dict.fromkeys(ALWAYS_WITHHELD + PROVIDER_KEYS), **_ordinary()}
 
 
 def test_launch_profile_gateway_restart_keeps_an_env_only_dashboard_login(sentinels, monkeypatch):
@@ -92,6 +101,24 @@ def test_launch_profile_gateway_restart_keeps_an_env_only_dashboard_login(sentin
     withheld = dict.fromkeys(login)
     assert observe_child(local.gateway_child_env(other), login) == withheld
     assert observe_child(local._make_run_env({}), login) == withheld
+
+
+def test_hermes_own_vault_children_keep_1password_access(sentinels):
+    """Hermes' own ``op`` (secret source), a ``key_cmd`` helper and a restart of the launch profile's
+    gateway keep the 1Password session/Connect credentials they authenticate with; another
+    profile's gateway and a credentialed CLI never get them."""
+    from agent.secret_sources.onepassword import _op_child_env
+
+    session_and_connect = {k: _sentinel(k) for k in OP_VAULT_AUTH if k != "OP_SESSION"}
+    assert observe_child(_op_child_env(""), session_and_connect) == session_and_connect
+    kept = {k: _sentinel(k) for k in OP_VAULT_AUTH}
+    other = sentinels / "hermes" / "profiles" / "other"
+    other.mkdir(parents=True)
+    assert observe_child(local.served_profile_child_env(inherit_credentials=True), kept) == kept
+    assert observe_child(local.host_gateway_child_env(), kept) == kept
+    withheld = dict.fromkeys(OP_VAULT_AUTH)
+    assert observe_child(local.gateway_child_env(other), kept) == withheld
+    assert observe_child(local.hermes_subprocess_env(inherit_credentials=True), kept) == withheld
 
 
 def test_execute_code_project_interpreter_startup_never_sees_hermes_credentials(

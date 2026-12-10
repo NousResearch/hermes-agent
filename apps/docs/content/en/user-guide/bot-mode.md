@@ -194,7 +194,17 @@ Open the group’s settings, turn on **Host orchestrates**, choose a seated agen
 
 An unaddressed request or a human’s `@everyone` goes to the host. When another member addresses `@everyone`, the host receives it once. Direct `@name` messages still reach that member. A member whose foreground turn has ended can answer new messages while a background child is running. A late, explicitly addressed reply in an ordinary discussion can wake its recipient even after the room showed **Settled**. Stop, roster changes and the room’s turn limits still apply.
 
-To assign work, the host starts its public message with the handles it wants to address, or with `@everyone` for the other members. For example, `@everyone run your local checks and report ready or blocked` starts one assignment per peer from that message. The room collects final outcomes, including failures and delegated results, and publishes them in roster order. The host then receives one turn with the reports. Handles mentioned inside a worker’s final report do not start another round.
+To give everyone the same task, the host can start a message with `@everyone`. To give peers different tasks, the host can open one message with a set of addressed paragraphs or list items. For example, the following message starts all three assignments together.
+
+```text
+@build Measure the build time with a cold cache.
+@test Find the slowest service test.
+@review Check which assertions cover that test.
+
+Report your findings and how you measured them.
+```
+
+Each selected peer receives the same host message. After all have reported or failed, the room publishes their outcomes in roster order and returns them to the host in one turn. A host summary can start with ordinary prose. Quoting a handle later in the summary does not assign new work.
 
 Expand **Delegated tasks** under a member in the chat or Overview to see its children. An unreachable member can show unknown status. Tracking and returning a remote child’s result require support on its gateway.
 

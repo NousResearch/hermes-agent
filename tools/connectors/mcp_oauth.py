@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
+from hermes_constants import get_hermes_home
 from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
@@ -117,22 +118,24 @@ def cancel_attempt(flow) -> bool:
 
 
 _SERVER_LOCKS_GUARD = threading.Lock()
-_SERVER_LOCKS: dict[str, threading.RLock] = {}
+_SERVER_LOCKS: dict[tuple[str, str], threading.RLock] = {}
 
 
-def server_mutation_guard(server_name: str) -> threading.RLock:
+def server_mutation_guard(server_name: str, hermes_home: Optional[str] = None) -> threading.RLock:
+    home = hermes_home or str(get_hermes_home().expanduser().resolve(strict=False))
+    key = (home, server_name)
     with _SERVER_LOCKS_GUARD:
-        lock = _SERVER_LOCKS.get(server_name)
+        lock = _SERVER_LOCKS.get(key)
         if lock is None:
             lock = threading.RLock()
-            _SERVER_LOCKS[server_name] = lock
+            _SERVER_LOCKS[key] = lock
         return lock
 
 
 def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[], None]) -> None:
-    # Serialize config/runtime mutations per server and cancel any in-flight OAuth attempt before writing config.yaml.
+    # Serialize config/runtime mutations per (profile, server) and cancel any in-flight OAuth attempt before writing config.yaml.
     stale_flow = None
-    with server_mutation_guard(server_name):
+    with server_mutation_guard(server_name, hermes_home=hermes_home):
         with _COMMIT_GUARD:
             stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
             if stale_flow is not None:

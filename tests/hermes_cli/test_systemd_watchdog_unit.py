@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -171,6 +173,36 @@ def test_another_accounts_unit_reads_the_bridged_settings_without_exporting_them
 
     assert "WatchdogSec=52s" in unit
     assert "TELEGRAM_REQUIRE_MENTION" not in os.environ and "SIGNAL_REQUIRE_MENTION" not in os.environ
+
+
+_ADOPTED_HOME_WATCHDOG_READ = r'''
+import json, os, sys
+from pathlib import Path
+from hermes_cli import gateway
+print(json.dumps(gateway._systemd_watchdog_seconds(Path(sys.argv[1]), os.geteuid() + 1)))
+'''
+
+
+@pytest.mark.platforms("linux")
+def test_another_accounts_watchdog_read_writes_nothing_there_in_a_fresh_process(tmp_path):
+    """A system verb reads the unit's watchdog after adopting the service account's home (``systemd_unit_is_current``).
+    In a fresh CLI process nothing the reader imports may read config there: a cold ``gateway.platforms``
+    import runs plugin discovery and ``load_config``, which back config.yaml up through ``backups/config`` and
+    build the home skeleton as the invoking account. This test's own process has those modules loaded already."""
+    home, elsewhere = tmp_path / "account" / ".hermes", tmp_path / "elsewhere"
+    (home / "backups").mkdir(parents=True)
+    elsewhere.mkdir()
+    (home / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\n", encoding="utf-8")
+    os.symlink(elsewhere, home / "backups" / "config")
+    before = sorted(p.relative_to(home) for p in home.rglob("*"))
+    env = {**os.environ, "HOME": str(tmp_path), "HERMES_HOME": str(home), "PYTHONPATH": os.getcwd()}
+
+    done = subprocess.run([sys.executable, "-c", _ADOPTED_HOME_WATCHDOG_READ, str(home)], cwd=os.getcwd(), env=env,
+                          text=True, capture_output=True, check=True)
+
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == 52
+    assert sorted(p.relative_to(home) for p in home.rglob("*")) == before
+    assert list(elsewhere.iterdir()) == []
 
 
 @pytest.mark.parametrize("legacy", [None, {"systemd_watchdog_seconds": 41}], ids=["no-gateway-json", "gateway-json"])

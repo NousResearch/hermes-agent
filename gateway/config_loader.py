@@ -582,7 +582,7 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
     then falls back to gateway.json while this reader keeps config.yaml's value. This account's own
     active home therefore goes through the loader itself (``gateway_service_owner.watchdog_setting``).
     """
-    from gateway.platforms._shared import check_bridged_env
+    from gateway.bridged_env import check_bridged_env  # not gateway.platforms: importing it reads config here
     from hermes_cli.left_core_migration import LEFT_CORE
 
     key = "systemd_watchdog_seconds"

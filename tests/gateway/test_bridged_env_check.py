@@ -3,7 +3,8 @@ import os
 
 import pytest
 
-from gateway.platforms._shared import bridged_env_digest, bridged_env_marker, check_bridged_env, yaml_env_setter
+from gateway.bridged_env import check_bridged_env
+from gateway.platforms._shared import bridged_env_digest, bridged_env_marker, yaml_env_setter
 
 NAME = "HERMES_TEST_BRIDGED_CHECK"
 

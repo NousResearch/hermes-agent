@@ -476,7 +476,17 @@ export function ChatSidebar({
         // Re-minted every attempt: tickets are single-use with a short TTL,
         // so a reconnect cannot replay the URL from the first connection.
         await feed.connect(channel)
-      } catch {
+      } catch (err) {
+        // An HTTP 401/403 during ticket minting is a terminal auth failure —
+        // stop retrying instead of burning tickets against an expired/cookie-less session.
+        const status =
+          err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+            ? (err as { status: number }).status
+            : undefined
+        if (!unmounting && (status === 401 || status === 403)) {
+          surface(eventsRejectedMessage(status === 403 ? 4403 : 4401))
+          return
+        }
         // Connect-phase failures (ticket mint, handshake timeout, close
         // during handshake) reach the reconnect ladder through the close
         // handler when a socket existed; a pre-socket failure has no close

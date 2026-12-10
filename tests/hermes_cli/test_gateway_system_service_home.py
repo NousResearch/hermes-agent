@@ -1740,7 +1740,7 @@ def test_an_explicit_root_install_warns_however_the_name_is_spaced(service_accou
     ("# a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
     ("; a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
     ("  # indented note \\\n# second note\nUser=nobody\n", (True, "nobody")),
-    ("Environment=A=1 \\\nUser=nobody\n", (True, None)),
+    ("Environment=A=1 \\\nUser=nobody\n", (False, None)),
     ("Environment=A=1 \\\n# inside the continuation\n  B=2\nUser=nobody\n", (True, "nobody")),
     ("User=nobody \\\n  # inside\nExecStart=/usr/bin/true\n", (False, None)),
     ("User=nobody\nnot an assignment\n", (False, None)),
@@ -1810,3 +1810,59 @@ def test_an_unknown_installed_account_fails_install_and_names_a_repair_that_work
 
     assert f"User={SERVICE_USER}" in unit.read_text().splitlines()
     assert gso.unit_service_user(unit) == (True, SERVICE_USER)
+
+
+@pytest.mark.parametrize(("environment_end", "expected"), [
+    ("", (True, "nobody")),
+    ("\\\\", (True, "nobody")),
+    ("\\ ", (True, "nobody")),
+    ("\\\t", (True, "nobody")),
+    ("\\\\\\", (False, None)),
+    ("\\", (False, None)),
+], ids=["control", "escaped-backslash", "backslash-space", "backslash-tab", "odd-backslashes", "backslash"])
+def test_only_an_odd_final_backslash_continues_and_a_continuation_never_yields_root(tmp_path, environment_end, expected):
+    """``systemd-analyze verify`` (systemd 262, an invalid name in place of nobody) parsed the following
+    ``User=`` after ``\\\\``, ``\\ `` and ``\\<tab>`` and swallowed it into Environment= after one or three
+    backslashes. A swallowed ``User=`` leaves no account read, and a continuation could hide one: unknown."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(f"[Service]\nEnvironment=A=1 {environment_end}\nUser=nobody\nExecStart=/usr/bin/true\n",
+                    encoding="utf-8")
+
+    assert gso.unit_service_user(unit) == expected
+    assert gso.installed_unit_account(unit) == (expected[1] if expected[0] else None)
+
+
+@pytest.mark.parametrize("service_lines", [
+    "Environment=A=1 \\\n  B=2\n",
+    "Environment=A=1 \\ \n",
+    "Environment=A=1 \\\\\n",
+], ids=["continued", "backslash-space", "escaped-backslash"])
+def test_a_service_section_with_a_backslash_ended_line_and_no_user_is_not_roots(tmp_path, service_lines):
+    """No ``User=`` is root only in a cleanly parsed ``[Service]``; one with any line ending in a backslash
+    is unknown, so a disagreement with systemd's continuation rules can never select root."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n",
+                    encoding="utf-8")
+
+    assert gso.unit_service_user(unit) == (False, None)
+    assert gso.installed_unit_account(unit) is None
+
+
+def test_a_continuation_outside_the_service_section_keeps_the_root_default(tmp_path):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\nExecStart=/usr/bin/true\n", encoding="utf-8")
+
+    assert gso.installed_unit_account(unit) == "root"
+
+
+
+@pytest.mark.parametrize("text", [
+    "[Service]\nExecStart=/usr/bin/true\nEnvironment=A=1 \\",
+    "[Service]\nUser=nobody \\\n\nExecStart=/usr/bin/true\n",
+    "[Service]\nExecStart=/usr/bin/true\nUser=nobody\\",
+], ids=["dangling-continuation", "continued-user-line", "dangling-user-line"])
+def test_a_continued_or_dangling_service_line_leaves_the_account_unknown(tmp_path, text):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(text, encoding="utf-8")
+
+    assert gso.installed_unit_account(unit) is None

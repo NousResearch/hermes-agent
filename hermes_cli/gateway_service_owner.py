@@ -411,51 +411,57 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
 
 
 def _unit_lines(text: str):
-    """Logical lines of a unit file in systemd's order: a line whose first non-blank character is ``#`` or
-    ``;`` is a comment, never continued and skipped inside a continuation; any other line ending in ``\\``
-    continues onto the next one (the backslash becomes a space)."""
-    pending = None
+    """``(logical line, ends_in_backslash)`` of a unit file in systemd's order: a line whose first non-blank
+    character is ``#`` or ``;`` is a comment, never continued and skipped inside a continuation; any other
+    physical line whose very last characters are an ODD number of backslashes continues onto the next
+    (that backslash becomes a space; ``\\\\``, or a backslash before trailing blanks, does not).
+    *ends_in_backslash*: some physical line of it ends in a backslash, blanks aside."""
+    pending, marked = None, False
     for raw in text.splitlines():
         line = raw.strip()
         if line[:1] in ("#", ";"):
             continue
-        if line.endswith("\\"):
+        marked = marked or line.endswith("\\")
+        if (len(raw) - len(raw.rstrip("\\"))) % 2:
             pending = f"{pending} {line[:-1]}" if pending is not None else line[:-1]
             continue
-        yield f"{pending} {line}".strip() if pending is not None else line
-        pending = None
+        yield (f"{pending} {line}".strip() if pending is not None else line), marked
+        pending, marked = None, False
     if pending is not None:
-        yield pending.strip()
+        yield pending.strip(), True
 
 
 def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
     """``(readable, User=)`` of the unit file's ``[Service]`` section, read as systemd reads it
     (``_unit_lines``; whitespace around the key and ``=`` ignored, other sections skipped, the last
-    assignment wins and an empty one resets it). ``(True, None)``: no ``User=`` (or no file).
-    ``(False, hint)``: unreadable file, a ``[Service]`` line without ``=``, or a user line this cannot
-    interpret (another case or spacing of the key, quotes, whitespace, escapes or ``%`` specifiers in
-    the value); *hint* is that value without surrounding quotes, or None."""
+    assignment wins and an empty one resets it). ``(True, None)``: no ``User=`` (or no file), with a
+    cleanly parsed ``[Service]``. ``(False, hint)``: unreadable file, a ``[Service]`` line without
+    ``=``, a user line this cannot interpret (another case or spacing of the key, quotes, whitespace,
+    escapes or ``%`` specifiers in the value), or no ``User=`` while some ``[Service]`` line ends in a
+    backslash: a continuation could hide one, so the account is unknown rather than root. *hint* is
+    the uninterpretable value without surrounding quotes, or None."""
     if not unit_path.exists():
         return True, None
     try:
         text = unit_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return False, None
-    section, user = None, None
-    for line in _unit_lines(text):
+    section, user, continued = None, None, False
+    for line, marked in _unit_lines(text):
         if not line or line.startswith("["):
             section = line or section
             continue
         key, sep, value = line.partition("=")
         if section != "[Service]":
             continue
+        continued = continued or marked
         key, value = key.strip(), value.strip()
         if not sep or key.lower().replace(" ", "").replace("\t", "") == "user" and (
-                key != "User" or set(value) & set(" \t\"'%\\")):
+                key != "User" or marked or set(value) & set(" \t\"'%\\")):
             return False, value.strip("\"'") or None
         if key == "User":
             user = value or None
-    return True, user
+    return (False, None) if continued and user is None else (True, user)
 
 
 def refuse_unknown_unit_account(unit_path: Path) -> bool:

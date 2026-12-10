@@ -52,27 +52,30 @@ afterEach(() => {
 })
 
 describe('FindBar search-hit carry', () => {
-  it('opens the chat a search hit named with its query highlighted once the transcript renders', async () => {
+  it('opens the chat a search hit named with its searched words highlighted once the transcript renders', async () => {
     const { open, surface } = renderShell()
 
-    carryFindQuery('zanzibar', 'session-b')
+    // The sidebar search matches a quoted phrase or any word; the bar highlights the first the chat shows.
+    carryFindQuery('"to zanzibar" ferries', 'session-b')
     await open('session-b', 'We sailed to Zanzibar last spring.')
 
-    await waitFor(() => expect($findInPage.get()).toMatchObject({ active: true, query: 'zanzibar', matchCount: 1 }))
-    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('zanzibar')
-    expect(surface.querySelector('mark.find-hit')?.textContent).toBe('Zanzibar')
+    await waitFor(() => expect($findInPage.get()).toMatchObject({ active: true, query: 'to zanzibar', matchCount: 1 }))
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('to zanzibar')
+    expect(surface.querySelector('mark.find-hit')?.textContent).toBe('to Zanzibar')
   })
 
   it('leaves the find bar closed when a chat opens any other way', async () => {
     const { open, surface } = renderShell()
+    const settle = () => act(async () => await new Promise(resolve => setTimeout(resolve, 60)))
 
     // A search-hit click elsewhere followed by an ordinary open replaces the carry.
     carryFindQuery('zanzibar', 'session-c')
     carryFindQuery('', 'session-b')
-    await open('session-b', 'We sailed to Zanzibar last spring.')
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 60))
-    })
+    await open('session-b', 'Nothing about islands here.')
+    // A hit for the chat already open whose words have not rendered, then leaving it some other way.
+    carryFindQuery('zanzibar', 'session-b')
+    await open('session-d', 'We sailed to Zanzibar last spring.')
+    await settle()
 
     expect($findInPage.get().active).toBe(false)
     expect(screen.queryByRole('search')).toBeNull()

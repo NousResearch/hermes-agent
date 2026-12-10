@@ -146,6 +146,25 @@ def test_fetch_parses_dotenv_blob(tmp_path):
     assert result.secrets == {"CMDTEST_API_KEY": "sk-applied", "CMDTEST_TOKEN": "tok-applied"}
 
 
+def test_parse_dotenv_map_delegates_to_dotenv_parser_without_var_expansion():
+    from agent.secret_sources.command import _parse_dotenv_map
+
+    blob = (
+        "# comment line\n"
+        "export CMDTEST_API_KEY=\"sk-quoted\"  # trailing comment\r\n"
+        "CMDTEST_LITERAL=${HOME}/unchanged\n"
+        "CMDTEST_EMPTY=\n"
+        "BARE_KEY_NO_EQUALS\n"
+        "123_INVALID=ignored\n"
+        "not an assignment line\n"
+    )
+    assert _parse_dotenv_map(blob) == {
+        "CMDTEST_API_KEY": "sk-quoted",
+        "CMDTEST_LITERAL": "${HOME}/unchanged",
+        "CMDTEST_EMPTY": "",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Dispatch E2E through env_loader against a real temp HERMES_HOME
 # ---------------------------------------------------------------------------

@@ -150,6 +150,40 @@ describe('useBrowserDraftUrlSync', () => {
     expect(window.location.hash).toBe('#/')
   })
 
+  it('keeps a saved-chat link opened while a remote or local draft pick finishes', async () => {
+    mount('/?profile=home#/')
+
+    const remoteDial = deferred<boolean>()
+    ensureGatewayForAgent.mockImplementationOnce(() => remoteDial.promise)
+    act(() => newSessionInAgent({ connectionId: 'hosted', profile: 'reviewer' }))
+    await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalled())
+
+    await act(async () => {
+      window.location.hash = '#/saved-chat'
+      remoteDial.resolve(true)
+    })
+
+    expect(window.location.hash).toBe('#/saved-chat')
+    expect(window.location.search).toBe('?profile=home')
+
+    cleanup()
+    _resetDraftUrlSyncForTests()
+    mount('/?profile=home#/')
+
+    const localDial = deferred<boolean>()
+    ensureGatewayForAgent.mockImplementationOnce(() => localDial.promise)
+    act(() => newSessionInAgent({ connectionId: 'local', profile: 'work' }))
+    await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      window.location.hash = '#/saved-chat'
+      localDial.resolve(true)
+    })
+
+    expect(window.location.hash).toBe('#/saved-chat')
+    expect(window.location.search).toBe('?profile=home')
+  })
+
   it('does not update the URL on failed activation or superseded picks', async () => {
     mount('/?profile=home#/')
 
@@ -166,7 +200,8 @@ describe('useBrowserDraftUrlSync', () => {
     expect(window.location.hash).toBe('#/')
 
     const first = deferred<boolean>()
-    ensureGatewayForAgent.mockImplementationOnce(() => first.promise).mockResolvedValueOnce(true)
+    const second = deferred<boolean>()
+    ensureGatewayForAgent.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise)
 
     act(() => {
       newSessionInAgent({ connectionId: 'hosted-services', profile: 'Reviewer' })
@@ -177,6 +212,14 @@ describe('useBrowserDraftUrlSync', () => {
 
     await act(async () => {
       first.resolve(true)
+      await Promise.resolve()
+    })
+
+    expect(window.location.search).toBe('?profile=home')
+    expect(window.location.hash).toBe('#/')
+
+    await act(async () => {
+      second.resolve(true)
       await Promise.resolve()
     })
 

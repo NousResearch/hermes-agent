@@ -189,6 +189,24 @@ describe('browser-session-url', () => {
     expect(window.location.search).toBe('?profile=work')
   })
 
+  it('syncBrowserNewChatUrl refuses to mutate search or hash once live hash leaves the draft route', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    window.history.replaceState(null, '', '/?profile=home#/saved-chat')
+    expect(syncBrowserNewChatUrl({ connectionId: 'hosted', profile: 'Reviewer' })).toBe(false)
+    expect(window.location.search).toBe('?profile=home')
+    expect(window.location.hash).toBe('#/saved-chat')
+
+    expect(syncBrowserNewChatUrl({ connectionId: 'local', profile: 'work' })).toBe(false)
+    expect(window.location.search).toBe('?profile=home')
+    expect(window.location.hash).toBe('#/saved-chat')
+
+    // Empty hash and draft hashes remain writable.
+    window.history.replaceState(null, '', '/?profile=home')
+    expect(syncBrowserNewChatUrl({ connectionId: 'local', profile: 'work' })).toBe(true)
+    expect(window.location.search).toBe('?profile=work')
+  })
+
   it('gates browserDraftOwnerFromHash and browserOuterLocalDraftOwner strictly to the main Webapp window', () => {
     delete window.document.documentElement.dataset.hermesDesktopHost
     window.history.replaceState(null, '', '/?profile=work#/?connection=hosted&profile=Reviewer')

@@ -159,6 +159,12 @@ export function syncBrowserNewChatUrl(
   }
 
   const url = new URL(window.location.href)
+  const livePath = routePathname(url.hash.replace(/^#/, '')) || NEW_CHAT_ROUTE
+
+  if (livePath !== NEW_CHAT_ROUTE) {
+    return false
+  }
+
   const target = normalizedRouteOwner(owner)
 
   if (!target) {

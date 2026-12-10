@@ -112,3 +112,54 @@ def test_conversion_never_changes_what_runs_or_how_it_is_approved(command):
         def out(script):
             return subprocess.run(["bash", "-c", script], check=False, capture_output=True, timeout=10).stdout
         assert out(stripped) == out(command + " wait")
+
+
+_EXCUSED_WAIT_SHAPES = [
+    "{j1} & {j2} & wait",
+    "{j1} & {j2}; wait",
+    "for i in 1 2; do {j1} & done; {j2} & wait;",
+    "({j1}) & ({j2} 2>&1 | cat) &\nwait",
+    "cd . || exit 1; {j1} & {j2} && true & wait",
+    "({j1} & {j2} & wait) 2>&1",
+]
+
+
+@pytest.mark.parametrize("command, expected", [
+    *[(shape, None) for shape in _EXCUSED_WAIT_SHAPES],
+    # Not a bare final wait: one job, a conditional wait, a backgrounded wait, or more work after it.
+    ("{j1} & {j2}; wait $!", "'&' backgrounding"),
+    ("{j1} & {j2} && wait", "'&' backgrounding"),
+    ("{j1} & wait &", "'&' backgrounding"),
+    ("{j1} & wait; {j2} &", "'&' backgrounding"),
+    # The shell could end before `wait`, or a job hides where this shell's wait cannot reach it.
+    ("{j1} & exit 0; wait", "'&' backgrounding"),
+    ("set -euo pipefail; {j1} & {j2}; wait", "'&' backgrounding"),
+    ("( {j1} & ); wait", "'&' backgrounding"),
+    ("({j1} & wait) & {j2}", "'&' backgrounding"),
+    ('x="$({j1} & echo 1)"; {j2} & wait', "'&' backgrounding"),
+    ("{j1} & # ; wait", "'&' backgrounding"),
+    ("bash <<EOF\n{j1} &\nEOF\nwait", "'&' backgrounding"),
+    # A server under `wait` still never returns: its own refusal stands.
+    ("python3 -m http.server 8765 & curl -s localhost:8765; wait", "long-lived server"),
+])
+def test_jobs_awaited_by_a_final_bare_wait_run_in_the_foreground(command, expected):
+    """Inspired by Muse Code 1.4.28: a command that starts jobs and waits for them is one bounded
+    foreground call. Only the provable shape is excused; every other spelling keeps the refusal."""
+    from tools.terminal_tool_guards import _foreground_background_guidance
+
+    msg = _foreground_background_guidance(command.format(j1="sleep 0.1", j2="echo b"))
+    if expected is None:
+        assert msg is None
+    else:
+        assert msg is not None and expected in msg
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize("shape", _EXCUSED_WAIT_SHAPES)
+def test_excused_command_returns_only_after_every_job_finished(tmp_path, shape):
+    """The excuse is sound only if bash returns after ALL jobs: each job sleeps, then writes its
+    marker; every marker must exist the moment the shell exits."""
+    jobs = {name: f"{{ sleep 0.3; echo {name} >> {tmp_path / name}; }}" for name in ("j1", "j2")}
+    subprocess.run(["bash", "-c", shape.format(**jobs)], cwd=tmp_path, check=True, timeout=20,
+                   capture_output=True)
+    assert all((tmp_path / name).exists() for name in jobs)

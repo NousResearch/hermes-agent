@@ -679,6 +679,26 @@ def test_skill_md_and_marker_at_the_skills_root_lock_nothing():
     assert_skill_stays_editable(target, 'references/ok.md')
 
 
+# The nested check stops at the skills root: a SKILL.md at the skills root (a flat archive) or above it (a Hermes
+# home kept inside a folder that has one) does not unmanage a provider skill.
+@pytest.mark.parametrize('stray', ['skills/SKILL.md', 'SKILL.md'], ids=['skills-root', 'above-skills-root'])
+def test_skill_md_at_or_above_the_skills_root_does_not_unmanage_a_provider_skill(stray):
+    from hermes_cli.skill_catalog import installed
+    from tools.skill_manager_tool import skill_manage
+    home = get_hermes_home()
+    make_plugin(home)
+    target = home / 'skills/managed'
+    target.mkdir(parents=True)
+    (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nManaged')
+    (target / '.hermes-catalog.json').write_text(provider_marker())
+    (home / stray).write_text('---\nname: flat\ndescription: Flat\n---\nFlat')
+    row, = installed.extend_installed_rows([dict(name='managed')])
+    assert row.get('provenance') == 'provider', row
+    result = json.loads(skill_manage(action='write_file', name='managed', file_path='references/n.md',
+                                     file_content='x'))
+    assert not result['success'] and 'provider policy' in result['error'], result
+
+
 def provider_marker(local_edits='refuse'):
     return json.dumps(dict(schema_version=1, plugin_id='fixture-catalog',
         source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'], local_edits=local_edits))

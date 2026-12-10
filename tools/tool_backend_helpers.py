@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
 from utils import is_truthy_value
@@ -138,31 +138,27 @@ def _own_pool_row_ids(auth_store: dict[str, Any], pool_key: str) -> set[str]:
     return {r.get("id") for r in rows if isinstance(r, dict) and r.get("id")} if isinstance(rows, list) else set()
 
 
-def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = "",
-                            env_getter=None) -> str:
-    """Resolve a voice-provider API key (single owner for STT/TTS lookup). Order: explicit
-    ``config_value`` -> profile secret scope / env -> ``.env`` via ``env_getter`` (or
-    ``hermes_cli.config.get_env_value``) -> credential pool for ``provider_id``. Under an
-    active multiplex turn the profile scope is authoritative for env/.env, and the pool is read
-    only for a bound scope and only the active profile's own auth.json rows (never the
-    global-root fallback another profile owns, #156913). Never raises. The env/.env tier is skipped
-    entirely while ``env:<env_var>`` is suppressed for ``provider_id`` (#116155).
+def _env_tier_secret(env_var: str, provider_id: str, env_getter=None) -> str:
+    """Profile secret scope / env, then ``.env`` (via ``env_getter`` or
+    ``hermes_cli.config.get_env_value``) for one variable. ``""`` while ``env:<env_var>`` is
+    suppressed for ``provider_id``; under multiplex the scope is authoritative, so ``.env`` is
+    never read."""
+    if _env_source_suppressed(provider_id, env_var):
+        return ""
+    if key := _scoped_credential(env_var):
+        return key
+    if is_multiplex_active():
+        return ""
+    return str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
 
-    Resolution order (fixes #68003 — keys added via ``hermes auth add <provider>`` were invisible to the
-    voice tools, which only consulted env/.env):
-    """
-    key = str(config_value or "").strip()
-    if key:
-        return key
-    env_suppressed = _env_source_suppressed(provider_id, env_var)
-    if not env_suppressed and (key := _scoped_credential(env_var)):
-        return key
+
+def _pool_tier_secret(provider_id: str, env_var: str, env_getter=None) -> str:
+    """Credential pool for ``provider_id`` (``env_var`` only names the lookup in the debug log and
+    keys nothing). Never raises."""
     multiplexed = is_multiplex_active()
-    if not env_suppressed and not multiplexed:
-        key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
     # An unscoped multiplexed read has no owning profile: no pool may answer it.
-    if key or not provider_id or (multiplexed and current_secret_scope() is None):
-        return key
+    if not provider_id or (multiplexed and current_secret_scope() is None):
+        return ""
     try:
         # health: allow PLC0415 -- credential_pool pulls in hermes_cli.config/auth; tool registration imports this module
         from agent.credential_pool import _load_auth_store, load_pool
@@ -202,6 +198,38 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     except Exception as exc:
         logger.debug("Could not read %s credential pool for %s: %s", provider_id, env_var, exc)
     return ""
+
+
+def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = "",
+                            env_getter=None) -> str:
+    """Resolve a voice-provider API key (single owner for STT/TTS lookup). Order: explicit
+    ``config_value`` -> profile secret scope / env -> ``.env`` via ``env_getter`` (or
+    ``hermes_cli.config.get_env_value``) -> credential pool for ``provider_id``. Under an
+    active multiplex turn the profile scope is authoritative for env/.env, and the pool is read
+    only for a bound scope and only the active profile's own auth.json rows (never the
+    global-root fallback another profile owns, #156913). Never raises. The env/.env tier is skipped
+    entirely while ``env:<env_var>`` is suppressed for ``provider_id`` (#116155).
+
+    Resolution order (fixes #68003 — keys added via ``hermes auth add <provider>`` were invisible to the
+    voice tools, which only consulted env/.env). For a provider with several env aliases use
+    ``resolve_provider_secret_chain``.
+    """
+    key = str(config_value or "").strip()
+    return key or _env_tier_secret(env_var, provider_id, env_getter) or _pool_tier_secret(
+        provider_id, env_var, env_getter)
+
+
+def resolve_provider_secret_chain(env_vars: Sequence[str], provider_id: str, env_getter=None) -> str:
+    """``resolve_provider_secret`` for a provider with several env aliases (``GEMINI_API_KEY`` /
+    ``GOOGLE_API_KEY``). Every alias's env/.env tier is tried in order BEFORE the credential pool:
+    chaining ``resolve_provider_secret`` per alias would answer ``GEMINI_API_KEY`` from the pool
+    before ``GOOGLE_API_KEY`` was ever read, so a pooled credential would shadow a key the profile
+    set in its own env. Suppression is per alias; the multiplex/secret-scope rules are those of
+    ``resolve_provider_secret``. Never raises."""
+    for env_var in env_vars:
+        if key := _env_tier_secret(env_var, provider_id, env_getter):
+            return key
+    return _pool_tier_secret(provider_id, env_vars[0] if env_vars else "", env_getter)
 
 
 _AUDIO_PROVIDER_ORIGINS: dict[str, str] = {

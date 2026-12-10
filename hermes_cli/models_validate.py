@@ -787,7 +787,7 @@ def validate_requested_model(
     model_name: str,
     provider: Optional[str],
     *,
-    api_key: Optional[str] = None,
+    api_key: Optional[str] | Callable[[], str] = None,
     base_url: Optional[str] = None,
     api_mode: Optional[str] = None,
     headers: Optional[dict[str, str]] = None,
@@ -797,6 +797,15 @@ def validate_requested_model(
     ``message`` (optional warning / guidance). The requested id is never rewritten: what the user
     selected is what the wire sees."""
     from hermes_cli import models as _m
+
+    # A ``key_cmd`` provider reaches this boundary as a callable token source, not a literal key (the
+    # switch keeps it lazy so every request mints its own). Each branch below spends ``req.api_key``
+    # as a string -- f-string'd into an Authorization header, or handed to a catalog fetch -- so mint
+    # once here. Without this the probe signs with the object's repr ("Bearer <...object at 0x...>"),
+    # the endpoint 401s, and a reachable ``/models`` is reported as unreachable (#154004).
+    from agent.command_token_source import materialize_probe_api_key
+    if api_key is not None and not isinstance(api_key, str):
+        api_key = materialize_probe_api_key(api_key)
 
     requested = (model_name or "").strip()
     normalized = _m.normalize_provider(provider)

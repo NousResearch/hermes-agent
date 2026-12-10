@@ -291,7 +291,7 @@ _RERUN_ONLY = "Run the same import again; it may restore them."  # the import's 
 def failure_text(lines: list[str]) -> str:
     """What went wrong, from an action's log: the import's own list of files it could not restore
     (up to the blank line that ends it) when it printed one, else the last lines; plus that running
-    the transfer again may finish an import whose only missing files may come with its second run,
+    the same action again may finish an import whose only missing files may come with its second run,
     which the import says in its closing line (the log's last non-empty line) and nowhere else."""
     start = next((i for i, line in enumerate(lines) if line.strip().startswith("Warnings (")
                   and "skipped):" in line), -1)
@@ -300,8 +300,9 @@ def failure_text(lines: list[str]) -> str:
             if start >= 0 else lines[-3:])
     last = next((line.strip() for line in reversed(lines) if line.strip()), "")
     if last == _RERUN_ONLY:
-        text.append("Run the transfer again: this run installed memory provider plugins, and the next run "
-                    "may restore these files.")
+        # Neutral: an undo (``undo()``) reads its log through here too, and the transfer is what it reverses.
+        text.append("Run it again: this run installed memory provider plugins, and the next run may restore "
+                    "these files.")
     return "\n".join(text)
 
 

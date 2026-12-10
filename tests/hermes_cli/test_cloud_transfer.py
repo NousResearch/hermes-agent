@@ -203,8 +203,8 @@ def test_a_restore_that_may_finish_on_a_second_run_lists_only_its_skipped_files_
     assert text[2:] == [_RETRY_FINISHES]
 
 
-_RETRY_FINISHES = ("Run the transfer again: this run installed memory provider plugins, and the next run may "
-                   "restore these files.")
+_RETRY_FINISHES = ("Run it again: this run installed memory provider plugins, and the next run may restore "
+                   "these files.")
 
 
 @pytest.mark.parametrize("closing, retry_finishes", [

@@ -200,9 +200,8 @@ export function failureText(lines: string[]): string {
       : lines.slice(-3)
 
   if (lines.findLast(line => line.trim())?.trim() === RERUN_ONLY) {
-    text.push(
-      'Retry the transfer: this run installed memory provider plugins, and the next run may restore these files.'
-    )
+    // Neutral: undoTransfer reads its log through here too, and the transfer is what it reverses.
+    text.push('Try again: this run installed memory provider plugins, and the next run may restore these files.')
   }
 
   return text.join('\n')

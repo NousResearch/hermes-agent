@@ -457,6 +457,31 @@ def test_undo_after_an_import_run_twice_brings_back_the_files_only_the_second_ru
     assert marker.read_text() == "original\n"
 
 
+def test_an_undo_that_may_finish_on_a_second_run_asks_for_the_undo_again_not_the_transfer(
+        homes, monkeypatch, capsys, install_memory_provider):
+    """The transfer's prune removes the memory provider plugin this agent ran (the archive lacks it),
+    so undoing reinstalls it and leaves that provider's files outside the home for a second undo run.
+    The text both Cloud clients show for that failed undo must not send the user back to the transfer
+    the undo reverses; running the undo again finishes it."""
+    from hermes_cli.cloud_agents.transfer import failure_text
+    src, dst, tmp = homes
+    install_memory_provider(dst, "host-state", name="hostprov")
+    with (dst / "config.yaml").open("a") as config:
+        config.write("memory:\n  provider: hostprov\n")
+    _write(tmp, "host-state/marker.txt", "host original\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+    undo = _undo_point(dst)
+    capsys.readouterr()
+
+    assert _run(monkeypatch, dst, undo, keep_host=True) == 1
+    text = failure_text(capsys.readouterr().out.splitlines()[-40:])
+
+    assert "transfer" not in text.casefold()
+    assert text.splitlines()[-1].startswith("Run it again:")
+    assert _run(monkeypatch, dst, undo, keep_host=True) is None
+    assert (dst / "SOUL.md").read_text() == "cloud persona\n" and not (dst / "skills/mine").exists()
+
+
 @pytest.mark.parametrize("refusal", [errno.EXDEV, errno.EBUSY], ids=["cross-device", "busy"])
 def test_a_second_run_that_cannot_rename_its_extended_undo_point_leaves_it_and_restores_nothing(
         homes, monkeypatch, capsys, install_memory_provider, refusal):

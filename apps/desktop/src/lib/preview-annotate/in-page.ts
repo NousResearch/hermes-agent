@@ -277,7 +277,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
    * not always show up as attributes. Target text is taken from this same
    * clone so a textarea body cannot leak after the HTML is clean.
    */
-  const { echoes, isSecretControl, looksSecret } = secrets
+  const { echoes, isSecretControl, looksSecret, repeats, ties } = secrets
 
   const clearControlValue = (node: Element): void => {
     const tag = node.tagName.toLowerCase()
@@ -322,11 +322,19 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
       nodes.push(nested[i])
     }
 
+    // A password field's label, hint, output or legend can show what the
+    // field holds. The page may have changed since the last pick, so the ties
+    // are looked up afresh for each one.
+    const tied = ties(doc)
+
     nodes.forEach((node, i) => {
       const live = originals[i]
+      const held = tied(live)
 
       for (const name of node.getAttributeNames()) {
-        if (looksSecret(name) || echoes(live, node.getAttribute(name) || '')) {
+        const value = node.getAttribute(name) || ''
+
+        if (looksSecret(name) || echoes(live, value) || repeats(held, value)) {
           node.setAttribute(name, '[redacted]')
         }
       }
@@ -335,6 +343,22 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
         clearControlValue(node)
       }
     })
+
+    // Innermost first, so only the smallest part that repeats the contents is
+    // blanked. A copy can be split across text nodes, hence the whole text.
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const held = tied(originals[i])
+
+      if (held.length && repeats(held, nodes[i].textContent || '')) {
+        const texts = doc.createTreeWalker(nodes[i], 4)
+
+        for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+          text.nodeValue = ''
+        }
+
+        nodes[i].insertBefore(doc.createTextNode('[redacted]'), nodes[i].firstChild)
+      }
+    }
 
     return clone
   }

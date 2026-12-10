@@ -19,6 +19,7 @@ import {
   sortConnectionsForDisplay
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
+import { hostHas } from '@/lib/host-capabilities'
 import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
@@ -887,7 +888,7 @@ export function ConnectionsRegistrySection({
       </SettingsGroup>
       {afterMachines}
       <SettingsDisclosure
-        count={advancedCount + 2 + (updateAllRow ? 1 : 0)}
+        count={advancedCount + 1 + Number(hasLocalStartupSwitch()) + (updateAllRow ? 1 : 0)}
         description={pages.gateway.advancedDesc}
         title={t.settings.sections.advanced}
       >
@@ -899,6 +900,10 @@ export function ConnectionsRegistrySection({
     </>
   )
 }
+
+/** The This device startup switch drives native Desktop's gateway keeper; a Webapp tab has no
+ *  This device of its own. */
+const hasLocalStartupSwitch = () => hostHas('gatewayManagement')
 
 function ConnectionLaunchPolicy({
   available,
@@ -916,6 +921,7 @@ function ConnectionLaunchPolicy({
   const { t } = useI18n()
   const s = t.settings.connections
   const localOnDemand = useStore($localDeviceOnDemand)
+  const localStartupSwitch = hasLocalStartupSwitch()
 
   // A registry reduced to local-only still needs its launch policy editable (#90174).
   if (loading || !registry) {
@@ -931,12 +937,14 @@ function ConnectionLaunchPolicy({
         label={s.launchModeTitle}
         onChange={enabled => void onChange(enabled ? 'last-used' : 'primary')}
       />
-      <ToggleRow
-        checked={!localOnDemand}
-        description={s.localStartupDesc}
-        label={s.localStartupTitle}
-        onChange={enabled => setLocalDeviceOnDemand(!enabled)}
-      />
+      {localStartupSwitch && (
+        <ToggleRow
+          checked={!localOnDemand}
+          description={s.localStartupDesc}
+          label={s.localStartupTitle}
+          onChange={enabled => setLocalDeviceOnDemand(!enabled)}
+        />
+      )}
     </SettingsCard>
   )
 }

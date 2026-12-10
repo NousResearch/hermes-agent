@@ -51,25 +51,36 @@ afterEach(() => {
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
-it('with a remote primary, a This device set to connect on demand is never dialed at launch or on a redial tick', async () => {
+it('a This device set to connect on demand is never dialed while another machine is Primary, and is once it is Primary', async () => {
   $primaryGatewayRoute.set({ connectionId: 'homelab', mode: 'remote' })
   stop = startPersistentGateways()
   await vi.advanceTimersByTimeAsync(90_000)
 
   expect(dialed()).toContain('vps')
   expect(dialed()).not.toContain('local')
+
+  // Make primary on This device: the window's own socket still serves the remote until a relaunch.
+  $connectionsRegistry.set({ ...registry, primary: 'local' })
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(dialed()).toContain('local')
 })
 
 it('turning startup back on keeps This device connected again, without a relaunch', async () => {
   const { setLocalDeviceOnDemand } = await import('@/store/local-device-on-demand')
 
-  $primaryGatewayRoute.set({ connectionId: 'homelab', mode: 'remote' })
-  stop = startPersistentGateways()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(dialed()).not.toContain('local')
+  try {
+    $primaryGatewayRoute.set({ connectionId: 'homelab', mode: 'remote' })
+    stop = startPersistentGateways()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dialed()).not.toContain('local')
 
-  setLocalDeviceOnDemand(false)
-  await vi.advanceTimersByTimeAsync(0)
+    setLocalDeviceOnDemand(false)
+    await vi.advanceTimersByTimeAsync(0)
 
-  expect(dialed()).toContain('local')
+    expect(dialed()).toContain('local')
+  } finally {
+    // The stored choice the other test starts from.
+    setLocalDeviceOnDemand(true)
+  }
 })

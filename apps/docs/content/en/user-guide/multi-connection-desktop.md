@@ -219,8 +219,10 @@ The union roster is what multi-machine surfaces (and the built-in
   installed here, so its local gateway starts with Desktop. To stop that,
   turn off **Connect This device at startup** under Settings → Machines →
   Advanced: while another machine is Primary, the gateway on this computer
-  then starts only when you open **This device**. Terminals and running work
-  on a machine keep going when you pick another one.
+  then starts only when you open **This device** (or when a Hermes Cloud
+  sign-in needs it, since that sign-in runs through this computer's gateway).
+  Terminals and running work on a machine keep going when you pick another
+  one.
 - Opening an agent dials **its own machine** — chats, sessions, and memory
   live on the machine that owns the agent, exactly as if you were using
   that instance directly.

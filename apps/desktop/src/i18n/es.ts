@@ -1715,7 +1715,7 @@ export const esOverrides = {
       launchModeDesc: 'Si está desactivado, Sesiones se abre en el gateway principal.',
       localStartupTitle: 'Conectar Este dispositivo al iniciar',
       localStartupDesc:
-        'Si está desactivado y otro gateway es el principal, el gateway de este equipo solo se inicia cuando abres Este dispositivo.',
+        'Si está desactivado y otro gateway es el principal, el gateway de este equipo solo se inicia cuando abres Este dispositivo o un inicio de sesión de Hermes Cloud lo necesita.',
       searchPlaceholder: 'Buscar gateways…',
       noSearchResults: 'Ningún gateway coincide con tu búsqueda.',
       loadFailed: 'No se pudieron cargar las conexiones',

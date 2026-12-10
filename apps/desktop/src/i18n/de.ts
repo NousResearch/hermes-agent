@@ -1715,7 +1715,7 @@ export const deOverrides = {
       launchModeDesc: 'Wenn deaktiviert, öffnet Sessions auf dem primären Gateway.',
       localStartupTitle: 'Dieses Gerät beim Start verbinden',
       localStartupDesc:
-        'Wenn deaktiviert und ein anderes Gateway primär ist, startet das Gateway auf diesem Computer erst, wenn du Dieses Gerät öffnest.',
+        'Wenn deaktiviert und ein anderes Gateway primär ist, startet das Gateway auf diesem Computer erst, wenn du Dieses Gerät öffnest oder eine Hermes-Cloud-Anmeldung es braucht.',
       searchPlaceholder: 'Gateways durchsuchen…',
       noSearchResults: 'Keine Gateways entsprechen Ihrer Suche.',
       loadFailed: 'Verbindungen konnten nicht geladen werden',

@@ -234,7 +234,7 @@ export const deRedesign: RedesignOverlay = {
       launchModeTitle: 'Beim Start zu Chats auf dem zuletzt verwendeten Rechner zurückkehren',
       launchModeDesc: 'Wenn deaktiviert, öffnet Chats auf dem primären Rechner.',
       localStartupDesc:
-        'Wenn deaktiviert und ein anderer Rechner primär ist, startet Hermes auf diesem Computer erst, wenn du Dieses Gerät öffnest.',
+        'Wenn deaktiviert und ein anderer Rechner primär ist, startet Hermes auf diesem Computer erst, wenn du Dieses Gerät öffnest oder eine Hermes-Cloud-Anmeldung es braucht.',
       searchPlaceholder: 'Rechner durchsuchen…',
       noSearchResults: 'Keine Rechner entsprechen Ihrer Suche.',
       kindRemote: 'Remote-Rechner',

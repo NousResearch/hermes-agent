@@ -230,7 +230,7 @@ export const zhRedesign: RedesignOverlay = {
       launchModeTitle: '启动时返回上次使用机器上的对话',
       launchModeDesc: '关闭时，“对话”将在主机器上打开。',
       localStartupDesc:
-        '关闭后，如果另一台机器是主机器，这台电脑上的 Hermes 只会在你打开此设备时启动。',
+        '关闭后，如果另一台机器是主机器，这台电脑上的 Hermes 只会在你打开此设备或 Hermes Cloud 登录需要时启动。',
       searchPlaceholder: '搜索机器…',
       noSearchResults: '没有与搜索匹配的机器。',
       kindRemote: '远程机器',

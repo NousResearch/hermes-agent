@@ -269,7 +269,7 @@ export const frRedesign: RedesignOverlay = {
       launchModeTitle: 'Au démarrage, revenir aux discussions de la dernière machine utilisée',
       launchModeDesc: 'Si cette option est désactivée, les discussions s’ouvrent sur la machine principale.',
       localStartupDesc:
-        'Si cette option est désactivée et qu’une autre machine est principale, Hermes sur cet ordinateur ne démarre que lorsque vous ouvrez Cet appareil.',
+        'Si cette option est désactivée et qu’une autre machine est principale, Hermes sur cet ordinateur ne démarre que lorsque vous ouvrez Cet appareil ou qu’une connexion Hermes Cloud en a besoin.',
       searchPlaceholder: 'Rechercher des machines…',
       noSearchResults: 'Aucune machine ne correspond à votre recherche.',
       kindRemote: 'Machine distante',

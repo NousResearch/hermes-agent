@@ -227,7 +227,7 @@ export const esRedesign: RedesignOverlay = {
       launchModeTitle: 'Al iniciar, volver a Chats en la última máquina usada',
       launchModeDesc: 'Si está desactivado, Chats se abre en la máquina principal.',
       localStartupDesc:
-        'Si está desactivado y otra máquina es la principal, Hermes en este equipo solo se inicia cuando abres Este dispositivo.',
+        'Si está desactivado y otra máquina es la principal, Hermes en este equipo solo se inicia cuando abres Este dispositivo o un inicio de sesión de Hermes Cloud lo necesita.',
       searchPlaceholder: 'Buscar máquinas…',
       noSearchResults: 'Ninguna máquina coincide con tu búsqueda.',
       kindRemote: 'Máquina remota',

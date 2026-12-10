@@ -1427,7 +1427,7 @@ export const zhOverrides = {
       launchModeDesc: '关闭时，会话将在主网关上打开。',
       localStartupTitle: '启动时连接此设备',
       localStartupDesc:
-        '关闭后，如果另一个网关是主网关，这台电脑上的网关只会在你打开此设备时启动。',
+        '关闭后，如果另一个网关是主网关，这台电脑上的网关只会在你打开此设备或 Hermes Cloud 登录需要时启动。',
       searchPlaceholder: '搜索网关…',
       noSearchResults: '没有与搜索匹配的网关。',
       loadFailed: '无法加载连接',

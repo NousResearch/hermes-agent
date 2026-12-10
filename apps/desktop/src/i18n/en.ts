@@ -1349,7 +1349,7 @@ export const en: Translations = {
       launchModeDesc: 'When off, Sessions opens on the Primary gateway.',
       localStartupTitle: 'Connect This device at startup',
       localStartupDesc:
-        'When off and another gateway is Primary, the gateway on this computer starts only when you open This device.',
+        'When off and another gateway is Primary, the gateway on this computer starts only when you open This device or a Hermes Cloud sign-in needs it.',
       searchPlaceholder: 'Search gateways…',
       noSearchResults: 'No gateways match your search.',
       loadFailed: 'Could not load connections',

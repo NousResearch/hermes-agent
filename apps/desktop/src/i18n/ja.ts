@@ -310,7 +310,7 @@ export const jaOverrides = {
     connections: {
       localStartupTitle: '起動時にこのデバイスに接続',
       localStartupDesc:
-        'オフにすると、別のゲートウェイがプライマリのとき、このコンピューターのゲートウェイは「このデバイス」を開いたときにだけ起動します。',
+        'オフにすると、別のゲートウェイがプライマリのとき、このコンピューターのゲートウェイは「このデバイス」を開いたときか、Hermes Cloud のサインインに必要なときだけ起動します。',
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
       updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています'

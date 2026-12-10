@@ -1720,7 +1720,7 @@ export const frOverrides = {
       launchModeDesc: "Si cette option est désactivée, les sessions s'ouvrent sur la gateway principale.",
       localStartupTitle: 'Connecter Cet appareil au démarrage',
       localStartupDesc:
-        'Si cette option est désactivée et qu’une autre gateway est principale, la gateway de cet ordinateur ne démarre que lorsque vous ouvrez Cet appareil.',
+        'Si cette option est désactivée et qu’une autre gateway est principale, la gateway de cet ordinateur ne démarre que lorsque vous ouvrez Cet appareil ou qu’une connexion Hermes Cloud en a besoin.',
       searchPlaceholder: 'Rechercher des gateways…',
       noSearchResults: 'Aucune gateway ne correspond à votre recherche.',
       loadFailed: 'Impossible de charger les connexions',

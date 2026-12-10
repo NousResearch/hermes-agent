@@ -39,11 +39,13 @@ function persistentGatewayIds(
 ): string[] {
   // A synced Hermes Cloud machine is kept only once the roster found it awake: a kept socket to a
   // sleeping one redials it every tick and wakes it. Opening it from the UI still dials it.
-  // This device set to connect on demand is left alone the same way: keeping it would start its
-  // gateway at every launch.
+  // This device set to connect on demand is left alone the same way while another machine is the
+  // registry's Primary: keeping it would start its gateway at every launch.
+  const skipLocal = localOnDemand && registry?.primary !== LOCAL_CONNECTION_ID
+
   return (registry?.connections ?? [])
     .filter(c => !servedByPrimary(c, primary) && !cloudMachineAsleep(c.id))
-    .filter(c => !(localOnDemand && c.id === LOCAL_CONNECTION_ID))
+    .filter(c => !(skipLocal && c.id === LOCAL_CONNECTION_ID))
     .map(c => c.id)
 }
 

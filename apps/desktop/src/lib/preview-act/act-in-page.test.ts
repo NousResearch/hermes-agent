@@ -298,6 +298,26 @@ describe('elements tied to a password field by markup', () => {
     expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled'])
   })
 
+  // The other fields followed: a credential autocomplete, `data-secret`, and a
+  // password box that a show-password toggle turned into plain text.
+  it.each([
+    ['a credential autocomplete', '<input id="pw" autocomplete="current-password" />', false],
+    ['data-secret', '<input id="pw" data-secret />', false],
+    ['data-secret on an output', '<output id="pw" data-secret tabindex="0"></output>', false],
+    ['a password box shown as plain text', '<input id="pw" type="password" />', true]
+  ])('keeps the contents out of the label of a field with %s', (_kind, field, toggle) => {
+    show(`<label id="target" for="pw">@</label>${field}`, held)
+
+    if (toggle) {
+      inventory({})
+      document.getElementById('pw')!.setAttribute('type', 'text')
+    }
+
+    for (const engine of [actInPage, injected()]) {
+      expect(leaks(engine(document, {}, { kind: 'elements', full: true }))).toBe(false)
+    }
+  })
+
   it('leaves an element with no tie to the field alone, whatever the field holds', () => {
     show('<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>', 'x', '1')
 

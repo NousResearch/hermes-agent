@@ -8,9 +8,11 @@ Match on a shadow copy with that noise removed, then mask the corresponding span
 import re
 from bisect import bisect_left
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 # Control / zero-width characters that can split a token body (``sk-abc\x1bdef``,
 # ``ghp_abc\n123``) and escape the contiguous prefix regexes.
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060\ufeff]")
+_CONTROL_CHARS_RE = lazy_compile(r"[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060\ufeff]")
 
 # A complete escape sequence, in the utils/text.py shapes: 7-/8-bit CSI, nF (``ESC ( B`` from
 # ``tput sgr0``), SS2/SS3 + one char (``ESC O A``), and the cursor escapes ``ESC 7/8/=/>/M``.
@@ -19,7 +21,7 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060\
 # introducer: a search from an orphan ESC would jump to a later sequence and treat the live text
 # between as noise. Terminated strings (OSC/DCS) are not matched: an unterminated one would make
 # every ESC scan to the end of the text.
-_CSI_SEQ_RE = re.compile(
+_CSI_SEQ_RE = lazy_compile(
     r"(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]"
     r"|\x1b(?:[\x20-\x2f]+[\x30-\x7e]|[NO][^\x00-\x1f\x7f]|[78=>M])"
 )

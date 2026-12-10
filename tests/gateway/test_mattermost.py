@@ -87,16 +87,47 @@ class TestMattermostConfigLoading:
 # Adapter format / truncate
 # ---------------------------------------------------------------------------
 
-def _make_adapter():
+def _make_adapter(url="https://mm.example.com"):
     """Create a MattermostAdapter with mocked config."""
     from plugins.platforms.mattermost.adapter import MattermostAdapter
     config = PlatformConfig(
         enabled=True,
         token="test-token",
-        extra={"url": "https://mm.example.com"},
+        extra={"url": url},
     )
     adapter = MattermostAdapter(config)
     return adapter
+
+
+@pytest.mark.asyncio
+async def test_mattermost_reuses_recent_http_connections_but_discards_idle_ones(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    transports = []
+
+    async def get_current_user(request):
+        transports.append(request.transport)
+        return web.json_response({"id": "test-bot", "username": "test-bot"})
+
+    app = web.Application()
+    app.router.add_get("/api/v4/users/me", get_current_user)
+    now = time.monotonic()
+    monkeypatch.setattr("aiohttp.connector.monotonic", lambda: now)
+
+    async with TestServer(app) as server:
+        adapter = _make_adapter(url=str(server.make_url("/")))
+        monkeypatch.setattr(adapter, "_ws_loop", AsyncMock())
+        try:
+            assert await adapter.connect()
+            assert await adapter._api_get("users/me")
+            assert transports[0] is transports[1]
+
+            now += 3
+            assert await adapter._api_get("users/me")
+            assert transports[1] is not transports[2]
+        finally:
+            await adapter.disconnect()
 
 
 class TestMattermostFormatMessage:

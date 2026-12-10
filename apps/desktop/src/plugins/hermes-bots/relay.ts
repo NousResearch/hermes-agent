@@ -574,7 +574,14 @@ async function drainRelayOutboxes() {
     const queued: RelayQueuedEnvelope[] = []
 
     for (const sender of connections) {
-      if (pushDoor && !routeSignaledOutboxWork(sender.id, work)) {
+      // A route with a pinned, un-ACKed envelope already has work by
+      // definition: the push signal that announced it was consumed by the
+      // pass that claimed it, so gating on that signal alone strands the
+      // envelope until an unrelated DM to the same route signals again
+      // (#147756).
+      const senderPending = pendingRelaysFor(sender)
+
+      if (pushDoor && !routeSignaledOutboxWork(sender.id, work) && senderPending.size === 0) {
         continue
       }
 
@@ -585,7 +592,7 @@ async function drainRelayOutboxes() {
           {}
         )
 
-        const pending = pendingRelaysFor(sender)
+        const pending = senderPending
 
         for (const envelope of Array.isArray(res?.envelopes) ? res.envelopes : []) {
           if (envelope.id && !pending.has(envelope.id)) {pending.set(envelope.id, structuredClone(envelope))}

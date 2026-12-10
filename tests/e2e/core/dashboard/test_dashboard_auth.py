@@ -57,6 +57,11 @@ _QUERY_TOKEN_ROUTES = frozenset({"/api/files/download"})
 # ``peer_access: 0``; with one, a missing or wrong pass is 401. Held to that by its own test below.
 _PEER_PREFIX = "/api/peer/"
 _PEER_REFUSALS = {401: "unauthenticated", 404: "peer_access_unavailable"}
+# ``/api/pool/claim`` is opened only by an unclaimed warm-pool slot's ``HERMES_POOL_CLAIM_SECRET``
+# launch secret, never by the dashboard session token (``hermes_cli.pool_claim``). On an ordinary
+# instance (no launch secret, like this sandbox) it answers 404 ``{"detail": "Not Found"}`` for
+# every credential. Held to that contract by its own test below.
+_POOL_CLAIM_PATH = "/api/pool/claim"
 
 
 def _concrete(path: str) -> str:
@@ -90,7 +95,7 @@ def _gated_http(inv: dict) -> list[tuple[str, str]]:
     public = set(inv["public"])
     return [(m, p) for m, p in inv["http"]
             if p.startswith("/api/") and p not in public and not p.startswith(_BROWSER_REDIRECT_PREFIXES)
-            and not p.startswith(_PEER_PREFIX)]
+            and not p.startswith(_PEER_PREFIX) and p != _POOL_CLAIM_PATH]
 
 
 def _bad_credentials(dash: H.Dashboard, path: str) -> list[tuple[str, dict, dict]]:
@@ -143,6 +148,25 @@ def test_peer_route_refuses_every_credential_but_a_peer_pass(dash: H.Dashboard, 
     assert not bad, "the peer route served or misanswered a caller without a peer pass:\n  " + "\n  ".join(bad)
     status = dash.http.get("/api/status").json()
     assert status.get("peer_access") == 0, f"404 answers but /api/status reports peer_access={status.get('peer_access')!r}"
+
+
+def test_pool_claim_route_refuses_every_credential_on_ordinary_instance(dash: H.Dashboard, inventory: dict) -> None:
+    """The warm-pool claim exemption is held to its own contract: on an ordinary instance without
+    ``HERMES_POOL_CLAIM_SECRET``, every method with every bad credential AND with the dashboard's
+    real session token answers 404 ``Not Found`` (never 2xx/409/5xx)."""
+    pool_routes = [(m, p) for m, p in inventory["http"] if p == _POOL_CLAIM_PATH]
+    assert pool_routes, f"no {_POOL_CLAIM_PATH} route mounted: the exemption is stale"
+    real = [("real session token", {H.TOKEN_HEADER: dash.token}, {}),
+            ("real token as bearer", {"Authorization": f"Bearer {dash.token}"}, {})]
+    bad = []
+    for method, path in pool_routes:
+        for label, headers, query in [*_bad_credentials(dash, path), *real]:
+            r = dash.http.request(method, _concrete(path), headers=headers, params=query,
+                                  json={} if method != "GET" else None)
+            body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            if r.status_code != 404 or body.get("detail") != "Not Found":
+                bad.append(f"{method} {path} ({label}) -> {r.status_code} {r.text[:120]!r}")
+    assert not bad, "the pool-claim route answered on an ordinary instance:\n  " + "\n  ".join(bad)
 
 
 def test_public_exemptions_hold_their_own_contract(dash: H.Dashboard, inventory: dict) -> None:

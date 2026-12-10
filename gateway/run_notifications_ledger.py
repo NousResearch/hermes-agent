@@ -7,12 +7,15 @@ this ledger's ``state.db`` follows the hop.
 
 A submitted op is never abandoned: on a cancel the caller waits for it to land and settles what it
 claimed before re-raising, so a cancelled delivery cannot leave a row claimed until its lease ends.
+That wait is bounded: an op stuck behind a held SQLite lock (#160366) must not hold a cancelled
+caller, and so gateway shutdown, forever. A claim that lands after the bound is deferred when it does.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any, Callable, Iterable
 
 # Log-record parity with the origin module.
@@ -20,11 +23,20 @@ logger = logging.getLogger("gateway.run")
 
 Settle = Callable[[str, str, str], None]
 
+# How long a cancelled caller waits for its in-flight ledger op before leaving it to finish alone.
+CANCEL_LAND_TIMEOUT_S = 5.0
+_NOT_LANDED = object()
+
 
 async def _landed(future: asyncio.Future) -> Any:
-    """The result of a worker op the caller was cancelled out of, once it lands; None if it raised."""
+    """The result of a worker op the caller was cancelled out of, once it lands; None if it raised,
+    ``_NOT_LANDED`` if it is still running after ``CANCEL_LAND_TIMEOUT_S``."""
     try:
-        return await asyncio.shield(future)
+        return await asyncio.wait_for(asyncio.shield(future), CANCEL_LAND_TIMEOUT_S)
+    except TimeoutError:
+        logger.warning("Ledger op still running %.0fs after its caller was cancelled; not waiting for it",
+                       CANCEL_LAND_TIMEOUT_S)
+        return _NOT_LANDED
     except asyncio.CancelledError:
         raise
     # health: allow BLE001 -- the cancelled caller only needs to know whether the op claimed a row
@@ -54,6 +66,17 @@ async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        if result := await _landed(future):
+        result = await _landed(future)
+        if result is _NOT_LANDED:
+            future.add_done_callback(lambda f: _defer_late_claim(settle, f, delegation_id, claim_id))
+        elif result:
             await settle_claims(settle, [("defer", delegation_id, claim_id or str(result))])
         raise
+
+
+def _defer_late_claim(settle: Settle, future: asyncio.Future, delegation_id: str, claim_id: str) -> None:
+    """Defer a claim that landed after its cancelled caller stopped waiting, off the loop."""
+    if future.cancelled() or future.exception() is not None or not (result := future.result()):
+        return
+    threading.Thread(target=settle, args=("defer", delegation_id, claim_id or str(result)),
+                     name="ledger-late-defer", daemon=True).start()

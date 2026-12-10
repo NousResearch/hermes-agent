@@ -17,7 +17,7 @@ from hermes_cli.nous_account import NousPortalAccountInfo
 def _feature_snapshot(monkeypatch, *, managed: bool = True):
     """Stub the subscription snapshot everywhere the picker/router resolve it."""
     import hermes_cli.nous_subscription as ns
-    import hermes_cli.tools_config as tools_config
+    from hermes_cli import tools_config
 
     account = NousPortalAccountInfo(
         logged_in=True, source="jwt", fresh=True, paid_service_access=True)

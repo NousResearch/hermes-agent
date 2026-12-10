@@ -22,6 +22,7 @@ full CLI (which needs a real provider config).
 from __future__ import annotations
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -131,11 +132,17 @@ def _spawn_synthetic(env_overrides: dict) -> subprocess.Popen:
     )
     # Wait for "READY" so we know the signal handler is installed.
     assert proc.stdout is not None
-    deadline = time.time() + 30.0
-    while time.time() < deadline:
+    # readline() blocks, so a child that stays alive without printing would outlive the deadline:
+    # read only once select() says a line (or EOF) is there.
+    deadline = time.monotonic() + 30.0
+    while (remaining := deadline - time.monotonic()) > 0:
+        if not select.select([proc.stdout], [], [], remaining)[0]:
+            break
         line = proc.stdout.readline()
-        if line and line.startswith(b"READY"):
+        if line.startswith(b"READY"):
             return proc
+        if not line:  # EOF: the child exited before READY
+            break
     proc.kill()
     raise RuntimeError("synthetic worker never signalled READY")
 

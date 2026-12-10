@@ -685,6 +685,8 @@ class VoiceReceiver:
 
         # SSRC -> user_id mapping (populated from SPEAKING events)
         self._ssrc_to_user: dict[int, int] = {}
+        # Unmapped SSRC -> sole_allowed_speaker() when its buffered audio began (0 = nobody)
+        self._capture_speaker: dict[int, int] = {}
         self._lock = threading.Lock()
         self._buffers: dict[int, bytearray] = defaultdict(bytearray)
         self._last_packet_time: dict[int, float] = {}
@@ -812,6 +814,7 @@ class VoiceReceiver:
             self._last_packet_time.clear()
             self._decoders.clear()
             self._ssrc_to_user.clear()
+            self._capture_speaker.clear()
         logger.info(
             "VoiceReceiver stopped (frames ok=%d, decrypt_failed=%d, "
             "dave_unmapped_dropped=%d)",
@@ -1049,6 +1052,7 @@ class VoiceReceiver:
             pcm = self._decoders[ssrc].decode(decrypted)
             self._decode_ok += 1
             with self._lock:
+                note_capture_start(self, ssrc)
                 self._buffers[ssrc].extend(pcm)
                 self._last_packet_time[ssrc] = time.monotonic()
         except Exception as e:
@@ -1059,14 +1063,16 @@ class VoiceReceiver:
 
     # --- Silence detection ---
 
-    def _infer_user_for_ssrc(self, ssrc: int) -> int:
-        """Infer user_id for an unmapped SSRC (SPEAKING may not be resent after a
-        rejoin): only when the channel's sole other participant is an allowed human."""
+    def _infer_user_for_ssrc(self, ssrc: int, captured: Optional[int] = None) -> int:
+        """Infer user_id for an unmapped SSRC (SPEAKING may not be resent after a rejoin): only
+        when the channel's sole other participant is an allowed human. Buffered audio passes
+        *captured*, the answer from when it began; a different answer now attributes nothing."""
         uid = sole_allowed_speaker(self._vc, self._allowed_user_ids)
-        if uid:
+        if uid and captured in (None, uid):
             self._ssrc_to_user[ssrc] = uid
             logger.info("Auto-mapped ssrc=%d -> user=%d (sole allowed member)", ssrc, uid)
-        return uid
+            return uid
+        return 0
 
     def check_silence(self) -> list:
         """Return list of (user_id, pcm_bytes) for completed utterances."""
@@ -1083,9 +1089,10 @@ class VoiceReceiver:
                 buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
                 if silence_duration >= self.SILENCE_THRESHOLD and buf_duration >= self.MIN_SPEECH_DURATION:
                     user_id = ssrc_user_map.get(ssrc, 0)
+                    captured = self._capture_speaker.pop(ssrc, 0)
                     if not user_id:
                         # SSRC unmapped (SPEAKING missing after rejoin) — infer from channel.
-                        user_id = self._infer_user_for_ssrc(ssrc)
+                        user_id = self._infer_user_for_ssrc(ssrc, captured)
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                     self._buffers[ssrc] = bytearray()
@@ -1094,6 +1101,7 @@ class VoiceReceiver:
                     # Stale buffer with no valid user — discard
                     self._buffers.pop(ssrc, None)
                     self._last_packet_time.pop(ssrc, None)
+                    self._capture_speaker.pop(ssrc, None)
         return completed
 
     def flush_pending(self) -> list:
@@ -1107,11 +1115,12 @@ class VoiceReceiver:
                 if buf_duration >= self.MIN_SPEECH_DURATION:
                     user_id = ssrc_user_map.get(ssrc, 0)
                     if not user_id:
-                        user_id = self._infer_user_for_ssrc(ssrc)
+                        user_id = self._infer_user_for_ssrc(ssrc, self._capture_speaker.get(ssrc, 0))
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                 self._buffers.pop(ssrc, None)
                 self._last_packet_time.pop(ssrc, None)
+                self._capture_speaker.pop(ssrc, None)
         return completed
 
     def discard_pending(self) -> None:
@@ -1119,6 +1128,7 @@ class VoiceReceiver:
         with self._lock:
             self._buffers.clear()
             self._last_packet_time.clear()
+            self._capture_speaker.clear()
 
     # --- PCM -> WAV conversion (for Whisper STT) ---
 
@@ -1167,7 +1177,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
-from plugins.platforms.discord.adapter_voice_speaker import sole_allowed_speaker
+from plugins.platforms.discord.adapter_voice_speaker import note_capture_start, sole_allowed_speaker
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 

@@ -25,3 +25,10 @@ def sole_allowed_speaker(voice_client: Any, allowed_user_ids: set) -> int:
     if getattr(member, "bot", False) or (allowed_user_ids and str(member.id) not in allowed_user_ids):
         return 0
     return member.id
+
+
+def note_capture_start(receiver: Any, ssrc: int) -> None:
+    """Before an unmapped SSRC's buffer takes its first PCM, record who the roster names then;
+    the drain attributes that buffer only if the roster still names the same user."""
+    if not receiver._buffers[ssrc] and ssrc not in receiver._ssrc_to_user:
+        receiver._capture_speaker[ssrc] = sole_allowed_speaker(receiver._vc, receiver._allowed_user_ids)

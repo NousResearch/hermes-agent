@@ -4,8 +4,8 @@ After a bot rejoin Discord may not resend SPEAKING, so the receiver infers the
 speaker when the voice channel holds exactly one other participant: a human
 who is allowed. Every other case leaves the audio unattributed (and the SSRC
 uncached) until SPEAKING maps it: more than one participant, another bot
-(also an audio source), or a participant in ``voice_states`` that
-``members`` does not list.
+(also an audio source), a participant in ``voice_states`` that ``members``
+does not list, or a roster that only became unambiguous after the audio began.
 """
 
 import struct
@@ -53,6 +53,11 @@ def _receiver(members, allowed=None, voice_states=None):
     receiver = VoiceReceiver(vc, allowed_user_ids=allowed)
     receiver.start()
     return receiver
+
+
+def _set_roster(receiver, members):
+    receiver._vc.channel.members = list(members)
+    receiver._vc.channel.voice_states = {m.id: SimpleNamespace() for m in members}
 
 
 def _capture(receiver, ssrc, age_s=3.0):
@@ -141,4 +146,29 @@ def test_participant_without_a_cached_member_blocks_inference():
     assert receiver.check_silence() == []
     _capture(receiver, 100, age_s=0.0)
     assert receiver.flush_pending() == []
+    assert 100 not in receiver._ssrc_to_user
+
+
+@pytest.mark.parametrize("drain", ["check_silence", "flush_pending"])
+def test_roster_that_settles_after_capture_does_not_claim_the_audio(drain):
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    receiver = _receiver([bot, alice, bob], allowed={"42"})
+
+    _capture(receiver, 100, age_s=3.0 if drain == "check_silence" else 0.0)
+    _set_roster(receiver, [bot, alice])  # bob leaves before the buffer drains
+    assert getattr(receiver, drain)() == []
+    assert 100 not in receiver._ssrc_to_user
+
+    # The next utterance starts with alice alone, so it is hers.
+    _capture(receiver, 100)
+    assert _speakers(receiver.check_silence()) == [42]
+
+
+def test_roster_that_changes_speaker_after_capture_does_not_claim_the_audio():
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    receiver = _receiver([bot, bob])
+
+    _capture(receiver, 100)
+    _set_roster(receiver, [bot, alice])  # bob leaves, alice joins before the drain
+    assert receiver.check_silence() == []
     assert 100 not in receiver._ssrc_to_user

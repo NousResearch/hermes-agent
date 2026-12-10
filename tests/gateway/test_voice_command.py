@@ -1262,6 +1262,10 @@ class TestVoiceReception:
         ]
         receiver = self._make_receiver(allowed_ids={"42"}, members=members)
         receiver.start()
+        self._inject_mock_decoder(receiver, 100)
+        with patch("nacl.secret.Aead") as mock_aead:
+            mock_aead.return_value.decrypt.return_value = b"\xf8\xff\xfe"
+            receiver._on_packet(self._build_rtp_packet(ssrc=100))
         self._fill_buffer(receiver, 100)
         receiver.check_silence()
         assert receiver._ssrc_to_user[100] == 42

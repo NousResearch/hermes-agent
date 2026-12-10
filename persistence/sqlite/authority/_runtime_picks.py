@@ -210,17 +210,20 @@ def commit_chat_pick(holder, *, epoch, key, digest, session_id, params, result):
     return holder._execute_write(write)
 
 
-def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_id, request_id, payload, shown=None):
+def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_id, request_id, payload, shown=None,
+               implicit_provider=False):
     """Record the ``model`` or ``reasoning`` pick *payload* (an authorized mutation refused only because a turn
     is running) under the receipt *key* and *digest*.
 
     Acceptance writes the request's durable mutation receipt in the same transaction, so an exact retry
     returns this result instead of overwriting a newer pick, and the stored pick carries a stable
     application id. A model pick's receipt names *shown* when given (the configured default a queued reset
-    adopts), else the payload's model."""
+    adopts), else the payload's model. A model pick whose provider the resolver chose (*implicit_provider*)
+    stores ``implicit_provider: true``, read by its commit at the boundary after an owner restart too."""
     parse_mutation(operation, payload)
     pick = {'principal_id': principal_id, 'request_id': request_id, 'payload': payload,
-            'application_id': 'deferred-pick:' + request_id}
+            'application_id': 'deferred-pick:' + request_id,
+            **({'implicit_provider': True} if implicit_provider and operation == 'model' else {})}
 
     def write(conn):
         _epoch(conn, epoch)

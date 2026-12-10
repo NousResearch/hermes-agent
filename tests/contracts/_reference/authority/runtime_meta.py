@@ -96,7 +96,8 @@ class RuntimeMetaMixin:
     def defer_model_pick(self, epoch: int, *, key: str, digest: str, session_id: str, pick: DeferredPick) -> dict[str, Any]:
         parse_mutation(pick.operation, dict(pick.payload))
         entry = {"principal_id": pick.principal_id, "request_id": pick.request_id, "payload": rows.encode(dict(pick.payload)),
-                 "application_id": "deferred-pick:" + pick.request_id}
+                 "application_id": "deferred-pick:" + pick.request_id,
+                 **({"implicit_provider": True} if pick.implicit_provider and pick.operation == "model" else {})}
         state = self._state()
         with state.transaction() as staged:
             meta = staged.authority["meta"]

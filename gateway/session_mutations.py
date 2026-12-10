@@ -6,6 +6,7 @@ branch/compress/model still require their own prepared runtime publication.
 """
 import asyncio
 import logging
+import time
 from contextlib import nullcontext
 from functools import partial
 
@@ -142,8 +143,15 @@ async def _owned_mutation(authority, actor, ref, params):
                         or getattr(exc, 'reason', 'session_busy') != 'session_busy'):
                     raise
                 from gateway.session_deferred_pick import defer_pick
+                implicit = False
+                if params['operation'] == 'model' and 'confirm' in params['payload']:
+                    # A confirmed resend of the asked implicit pick keeps that intent in the slot it replaces.
+                    from gateway.session_mutation_model import _confirms_implicit_pick
+                    implicit = await asyncio.to_thread(_confirms_implicit_pick, authority, ref.session_id,
+                                                       params['payload'])
                 # Its own BEGIN IMMEDIATE: off the loop, like the receipt commit.
-                return await asyncio.to_thread(defer_pick, authority, actor, ref, params)
+                return await asyncio.to_thread(partial(defer_pick, implicit_provider=implicit),
+                                               authority, actor, ref, params)
     if params.get('operation') in {*_POLICY, 'compress', 'reset'} and not is_chat_pick(live, params['operation']):
         authority._schedule(ref)
     return result
@@ -210,11 +218,13 @@ def _runtime_owns_authority(authority) -> bool:
     return getattr(runner, 'session_authority', None) is authority
 
 
-async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None):
+async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None,
+                         implicit_provider=False):
     """The writer phase of ``session.mutate``, and of the admission-start editor MCP re-freeze
     (``refreeze_editor_mcp``): fenced prepare, the receipt commit, then its runtime projections.
     The caller authorized the change and holds the session's locks; this takes neither. *history* is the
-    history-control write the receipt transaction runs (a cold-history claim or an import's binding)."""
+    history-control write the receipt transaction runs (a cold-history claim or an import's binding).
+    *implicit_provider*: a typed ``/model``'s pinned provider was the resolver's choice (``prepare_model``)."""
     from persistence.authority.admissions import GateRefusal
     from persistence.authority.runtime import LocalSnapshot, MutationOutcome, PreparedMutation, parse_mutation
     operation = params['operation']
@@ -251,6 +261,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                              'target_revision': snapshot.target_revision}}
 
     prepared = None
+    notice = ''
     if operation == 'branch':
         from gateway.session_local_mcp import prepare_branch_editor
         # Discovery launches the child's servers: the fences (receipt, revision, generation, idle) answer first.
@@ -262,7 +273,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             from gateway.session_mutation_compress import prepare_compress
             from gateway.session_mutation_policy import PREPARE
             from gateway.session_local_mcp import prepare_editor_mcp
-            prepare = {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
+            model = partial(prepare_model, implicit_provider=True) if implicit_provider else prepare_model
+            prepare = {'model': model, 'compress': prepare_compress, **PREPARE,
                        'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers)}[operation]
             prepared = await prepare(authority, live, params['payload'], prepared)
             if prepared.get('status') in {'preview', 'noop', 'confirmation_required'}:
@@ -270,6 +282,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
                 # no eviction.
                 return {'session_id': ref.session_id, 'operation': operation, **prepared}
+            # Announced by the projection once the commit applied; never part of the receipt.
+            notice = prepared.pop('provider_switch_warning', '')
     applied = False
     result = None
     async with commit_lock or nullcontext():
@@ -308,7 +322,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     from gateway.session_mutation_compress import finish_compress_engine
                     await finish_compress_engine(authority, prepared, result if applied else None)
         try:
-            await _project_result(authority, ref, live, params, result, editor_servers, applied=applied)
+            await _project_result(authority, ref, live, params, result, editor_servers, applied=applied,
+                                  notice=notice)
         finally:
             # The receipt is committed: a failed projection must not swallow the hook, and an exact
             # retry (applied=False) never refires it.
@@ -323,10 +338,10 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
     return result
 
 
-async def _project_result(authority, ref, live, params, result, editor_servers, *, applied):
+async def _project_result(authority, ref, live, params, result, editor_servers, *, applied, notice):
     """A committed receipt's projections, under the writer's commit lock. They are idempotent reads
     of the committed receipt, so exact retries repeat them (like delete's retirement); only the
-    one-shot event is fenced."""
+    one-shot events are fenced. *notice*: a model pick's implicit provider change."""
     operation = params['operation']
     current = authority_persistence(authority).sessions.get(ref.session_id)
     owns_projection = current is not None and (
@@ -363,6 +378,11 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
             authority.runner._evict_cached_agent(live.route)
         if applied:
             live.event_stream.publish(ref.session_id, result, event_type='session.updated')
+            if notice:
+                # The row Ink and Desktop render for this session's transcript, after the repaint.
+                live.event_stream.publish(ref.session_id, {
+                    'kind': 'model-switch-warning', 'text': notice, 'timestamp': time.time()},
+                    event_type='status.update')
             from gateway.session_local_mcp import announce_tools_changed
             announce_tools_changed(live, ref.session_id, result)
 

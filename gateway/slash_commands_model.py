@@ -78,6 +78,7 @@ class _ModelSwitchContext:
     persist_global: bool
     one_turn: bool = False
     reasoning_effort: str = ""  # `--reasoning <level>` riding with the pick (typed path only)
+    implicit_provider: bool = False  # the typed pick named no `--provider` (typed path only)
     restore_snapshot: Optional[dict] = None
     current_model: str = ""
     current_provider: str = "openrouter"
@@ -172,6 +173,15 @@ class GatewayModelCommandsMixin:
         )
         if not result.success:
             return None, t("gateway.model.error_prefix", error=result.error_message)
+        if not explicit_provider and str(ctx.route_provider or "").strip().lower() in ("", "auto"):
+            from hermes_cli.model_switch_provider_warning import implicit_provider_change_warning
+            # Auto/unset are routing inputs, not the provider the session was actually using.
+            runner: Any = self  # cached-agent lookup is supplied by the runner's cache mixin
+            previous = getattr(runner._cached_agent_for(ctx.session_key), "provider", "") or (
+                await self._resolve_display_provider(ctx.config_path.parent))
+            result.provider_switch_warning = implicit_provider_change_warning(
+                previous, result.target_provider, ctx.user_provs, ctx.custom_provs
+            ) if str(previous or "").strip().lower() not in ("", "auto") else ""
         try:
             from hermes_cli.context_switch_guard import enrich_model_switch_warnings_for_gateway
             # Off-loop: merge_preflight_compression_warning() runs the sync provider probe ladder.
@@ -303,9 +313,10 @@ class GatewayModelCommandsMixin:
 
     async def _model_switch_confirmation(
         self, result, ctx: _ModelSwitchContext, *, one_turn: bool, picker: bool,
-        global_error: Optional[str] = None,
+        global_error: Optional[str] = None, queued: bool = False,
     ) -> str:
-        """Confirmation text with full metadata (display form shortens opaque Palantir IDs)."""
+        """Confirmation text with full metadata (display form shortens opaque Palantir IDs). A *queued*
+        local pick is not applied yet: its provider change is announced when the owner commits it."""
         from gateway.run import _load_gateway_config
         from hermes_cli.model_switch import (
             effective_context_pin, format_model_for_display, resolve_display_context_length_async)
@@ -314,6 +325,8 @@ class GatewayModelCommandsMixin:
             t("gateway.model.switched", model=format_model_for_display(result.new_model)),
             t("gateway.model.provider_label", provider=result.provider_label or result.target_provider),
         ]
+        if not queued and (provider_warning := getattr(result, "provider_switch_warning", "")):
+            lines.insert(0, f"🚨 **{provider_warning}**\n")
         # Provider-aware chain: Codex OAuth, Nous and profile live-catalog caps win over the raw models.dev entry.
         mi = result.model_info
         model_cfg: dict = {}
@@ -430,7 +443,8 @@ class GatewayModelCommandsMixin:
             from hermes_constants import parse_reasoning_effort
             effort = (ctx.reasoning_effort or "").strip().lower()
             level = effort if parse_reasoning_effort(effort) is not None else ""
-            await asyncio.to_thread(defer_local_model_pick, authority, live, result, level)
+            await asyncio.to_thread(defer_local_model_pick, authority, live, result, level,
+                                    implicit_provider=ctx.implicit_provider)
             self._record_switch_metrics(result, ctx, source)
             global_error = None
             if ctx.persist_global:
@@ -447,7 +461,7 @@ class GatewayModelCommandsMixin:
             global_error = await self._record_model_switch(
                 result, ctx, source=source, one_turn=one_turn, picker=picker)
         reply = await self._model_switch_confirmation(
-            result, ctx, one_turn=one_turn, picker=picker, global_error=global_error,
+            result, ctx, one_turn=one_turn, picker=picker, global_error=global_error, queued=live is not None,
         )
         if level:
             # Committed with the local pick: only the config write-through and the reply remain.
@@ -652,6 +666,7 @@ class GatewayModelCommandsMixin:
             ),
             one_turn=request.is_once,
             reasoning_effort=request.reasoning_effort,
+            implicit_provider=not request.explicit_provider and not request.is_reset,
             restore_snapshot=self._snapshot_session_model_override(session_key) if request.is_once else None,
         )
         ctx.read_config()

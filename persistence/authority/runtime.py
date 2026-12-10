@@ -515,18 +515,19 @@ HistoryWrite = ClaimHistory | ImportControl
 
 @dataclass(frozen=True, slots=True)
 class DeferredPick:
-    """A model or reasoning pick refused only because a turn is running, kept for the next turn boundary. ``shown`` is the model a model pick's receipt names instead of the payload's (the configured default a queued reset adopts)."""
+    """A model or reasoning pick refused only because a turn is running, kept for the next turn boundary. ``shown`` is the model a model pick's receipt names instead of the payload's (the configured default a queued reset adopts). ``implicit_provider``: the user named no provider for this model pick (the payload pins the one the resolver chose), so its commit reports a provider change."""
 
     operation: Literal["model", "reasoning"]
     principal_id: str
     request_id: str
     payload: Mapping[str, Any]
     shown: str | None = None
+    implicit_provider: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class StoredDeferredPick:
-    """A session's deferred slot: ``pick`` is the stored value decoded (a dict: the model pick's fields, a ``reasoning`` entry, ``awaiting_confirm``), ``stored`` the raw value, the compare token."""
+    """A session's deferred slot: ``pick`` is the stored value decoded (a dict: the model pick's fields, ``implicit_provider: true`` when the pick carried it, a ``reasoning`` entry, ``awaiting_confirm``), ``stored`` the raw value, the compare token."""
 
     pick: Mapping[str, Any]
     stored: str
@@ -615,7 +616,7 @@ class SessionRuntimeRepository(Protocol):
         ...
 
     def defer_model_pick(self, epoch: int, *, key: str, digest: str, session_id: str, pick: DeferredPick) -> dict[str, Any]:
-        """Keep ``pick`` in the session's deferred slot with its receipt: epoch; an exact retry returns its receipt; the session (``not_found``); the slot merge (a reasoning pick drops the slot model pick's own level; a model pick keeps an older level only when it carries none); the receipt ``{session_id, operation, status: deferred, <picked>, revision, execution_generation}``, where a model pick's ``model`` is ``pick.shown`` when given, else the payload's."""
+        """Keep ``pick`` in the session's deferred slot with its receipt: epoch; an exact retry returns its receipt; the session (``not_found``); the slot merge (a reasoning pick drops the slot model pick's own level; a model pick keeps an older level only when it carries none); the receipt ``{session_id, operation, status: deferred, <picked>, revision, execution_generation}``, where a model pick's ``model`` is ``pick.shown`` when given, else the payload's. A model pick's ``implicit_provider`` is kept in the slot (``implicit_provider: true``) through every later rewrite of it until a model pick replaces it."""
         ...
 
     def forget_deferred_pick(self, session_id: str, *, stored: str) -> None:

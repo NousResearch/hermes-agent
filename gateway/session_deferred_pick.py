@@ -5,6 +5,8 @@ wins, survives an owner restart), and committed through ``session.mutate``'s own
 drain at the next claim boundary, when nothing is executing. The running turn keeps its route.
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
 runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
+A typed ``/model`` without ``--provider`` stores that intent in the slot, so its commit reports a
+provider change measured from the route the session then runs, after a restart too.
 """
 import logging
 
@@ -13,9 +15,9 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 
-def defer_pick(authority, actor, ref, params):
+def defer_pick(authority, actor, ref, params, *, implicit_provider=False):
     """Record *params* (an authorized ``model`` or ``reasoning`` mutation refused only because a turn
-    is running).
+    is running). *implicit_provider*: a model pick whose provider the user left to the resolver.
 
     Blocking SQLite: callers run it off the event loop. Acceptance writes the request's durable
     mutation receipt in the same transaction, so an exact retry returns this result instead of
@@ -35,7 +37,7 @@ def defer_pick(authority, actor, ref, params):
     result = authority_persistence(authority).runtime.defer_model_pick(
         authority.epoch, key=key, digest=digest, session_id=ref.session_id, pick=DeferredPick(
             operation=operation, principal_id=actor.subject, request_id=params['request_id'], payload=params['payload'],
-            shown=shown))
+            shown=shown, implicit_provider=implicit_provider))
     return result
 
 
@@ -50,7 +52,7 @@ async def reask_on_attach(authority, ref, live):
         authority._schedule(ref)
 
 
-async def _commit(authority, ref, entry, operation):
+async def _commit(authority, ref, entry, operation, *, implicit_provider=False):
     """Commit the deferred *entry* as an *operation* mutation. Returns None while a worker still holds
     the transcript (the pick waits for the next boundary), else the mutation's result."""
     import asyncio
@@ -66,7 +68,8 @@ async def _commit(authority, ref, entry, operation):
               'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
               'operation': operation, 'payload': entry['payload']}
     try:
-        return await write_mutation(authority, ref, params, None, principal_id=entry['principal_id'])
+        return await write_mutation(authority, ref, params, None, principal_id=entry['principal_id'],
+                                    implicit_provider=implicit_provider)
     except MUTATION_GUARD_REFUSALS:
         return None
     except AuthorityRefusal as exc:
@@ -120,7 +123,8 @@ async def apply_deferred_pick(authority, ref, live):
         # that still applies mints a fresh token (the stored one is never replayed as consent).
         pick = {k: v for k, v in pick.items() if k != 'awaiting_confirm'}
     live.reask_pick = False
-    result = await _commit(authority, ref, pick, 'model')
+    # A typed /model that left the provider to the resolver reports a move once this commit lands.
+    result = await _commit(authority, ref, pick, 'model', implicit_provider=bool(pick.get('implicit_provider')))
     if result is None:
         return
     if result.get('status') == 'confirmation_required':

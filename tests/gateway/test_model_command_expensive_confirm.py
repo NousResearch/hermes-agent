@@ -165,3 +165,179 @@ async def test_failed_inplace_swap_aborts_commit(tmp_path, monkeypatch):
     assert evicted == []
     # The agent stayed on its old model (rolled back).
     assert agent.model == "old-model"
+
+
+_PROVIDER_WARNING = (
+    "PROVIDER AUTOMATICALLY CHANGED: openai-codex -> openrouter. "
+    "No --provider argument was supplied. This change may incur additional costs."
+)
+
+
+def _provider_change_setup(tmp_path, monkeypatch, *, warn):
+    """A resolved implicit switch that moved providers, applied to a cached live agent."""
+    _setup_isolated_home(tmp_path, monkeypatch, warn=warn)
+    runner = _make_runner()
+    result = _fake_switch_result()
+    result.provider_changed = True
+    result.provider_switch_warning = _PROVIDER_WARNING
+    result.warning_message = "Ordinary validation warning."
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **kw: result)
+
+    class _Agent:
+        model = "old-model"
+        provider = "openai-codex"
+        fail = False
+
+        def switch_model(self, **kwargs):
+            if self.fail:
+                raise RuntimeError("offline swap failure")
+            self.model, self.provider = kwargs["new_model"], kwargs["new_provider"]
+
+    agent = _Agent()
+    runner._cached_agent_for = lambda session_key: agent
+    evicted = []
+    runner._evict_cached_agent = evicted.append
+    return runner, agent, result, evicted
+
+
+@pytest.mark.asyncio
+async def test_provider_warning_waits_for_confirmation_then_leads_applied_reply(tmp_path, monkeypatch):
+    runner, agent, result, _ = _provider_change_setup(tmp_path, monkeypatch, warn=True)
+    captured = {}
+
+    async def _fake_request_slash_confirm(**kwargs):
+        captured.update(kwargs)
+        return kwargs["message"]
+
+    runner._request_slash_confirm = _fake_request_slash_confirm
+    pending = await runner._handle_model_command(_make_event("/model openai/gpt-5.5-pro --session"))
+
+    assert _PROVIDER_WARNING not in pending
+    assert agent.model == "old-model"
+    reply = await captured["handler"]("once")
+
+    assert reply.startswith(f"🚨 **{_PROVIDER_WARNING}**\n")
+    assert reply.index(_PROVIDER_WARNING) < reply.index("gpt-5.5-pro")
+    assert result.warning_message in reply
+    assert agent.model == result.new_model
+
+
+@pytest.mark.asyncio
+async def test_cancelled_confirmation_has_no_provider_warning(tmp_path, monkeypatch):
+    runner, agent, _, evicted = _provider_change_setup(tmp_path, monkeypatch, warn=True)
+    captured = {}
+
+    async def _fake_request_slash_confirm(**kwargs):
+        captured.update(kwargs)
+        return kwargs["message"]
+
+    runner._request_slash_confirm = _fake_request_slash_confirm
+    pending = await runner._handle_model_command(_make_event("/model openai/gpt-5.5-pro --session"))
+    reply = await captured["handler"]("cancel")
+
+    assert _PROVIDER_WARNING not in pending + reply
+    assert agent.model == "old-model"
+    assert runner._session_model_overrides == {}
+    assert evicted == []
+
+
+@pytest.mark.asyncio
+async def test_failed_cached_swap_has_no_provider_warning(tmp_path, monkeypatch):
+    runner, agent, _, evicted = _provider_change_setup(tmp_path, monkeypatch, warn=False)
+    agent.fail = True
+
+    reply = await runner._handle_model_command(_make_event("/model openai/gpt-5.5-pro --session"))
+
+    assert "failed" in reply.lower()
+    assert _PROVIDER_WARNING not in reply
+    assert agent.model == "old-model"
+    assert runner._session_model_overrides == {}
+    assert evicted == []
+
+
+@pytest.mark.asyncio
+async def test_immediately_applied_switch_leads_with_provider_warning(tmp_path, monkeypatch):
+    runner, agent, result, _ = _provider_change_setup(tmp_path, monkeypatch, warn=False)
+
+    async def _no_confirm(**kwargs):
+        raise AssertionError("the provider warning adds no confirmation gate")
+
+    runner._request_slash_confirm = _no_confirm
+    reply = await runner._handle_model_command(_make_event("/model openai/gpt-5.5-pro --session"))
+
+    assert reply.startswith(f"🚨 **{_PROVIDER_WARNING}**\n")
+    assert result.warning_message in reply
+    assert agent.model == result.new_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured_provider", ["auto", None], ids=["auto", "unset"])
+@pytest.mark.parametrize("runtime_provider,target_provider", [
+    ("openrouter", "openrouter"),
+    ("openrouter", "anthropic"),
+    ("anthropic", "openrouter"),
+    ("anthropic", "anthropic"),
+], ids=["openrouter-same", "openrouter-changed", "anthropic-changed", "anthropic-same"])
+@pytest.mark.parametrize("cached", [True, False], ids=["cached", "cold"])
+async def test_auto_provider_warning_uses_previous_runtime_without_changing_routing(
+        tmp_path, monkeypatch, configured_provider, runtime_provider, target_provider, cached):
+    """The real shared resolver must not compare the target with auto or its openrouter default."""
+    from unittest.mock import AsyncMock
+
+    from hermes_cli import model_switch as ms
+    from hermes_cli.model_switch_provider_warning import implicit_provider_change_warning
+
+    real_switch = ms.switch_model
+    cfg_path = _setup_isolated_home(tmp_path, monkeypatch, warn=False)
+    config = {
+        "model": {"default": "old-model", **({"provider": configured_provider} if configured_provider else {})},
+        "model_aliases": {"chosen-model": {"model": "next-model", "provider": target_provider}},
+    }
+    monkeypatch.setattr("gateway.run._load_gateway_config", lambda *a, **k: config)
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    monkeypatch.setattr(ms, "DIRECT_ALIASES", {})
+    monkeypatch.setattr(ms, "_DIRECT_ALIAS_LOADED", None)
+    monkeypatch.setattr(ms, "list_provider_models", lambda *a, **k: [])
+    monkeypatch.setattr(ms, "get_model_capabilities", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "get_model_info", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **k: {
+        "provider": target_provider, "api_key": "test-key", "base_url": "https://example.invalid/v1",
+        "api_mode": "chat_completions",
+    })
+    monkeypatch.setattr("hermes_cli.runtime_provider._get_named_custom_provider", lambda p: None)
+    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **k: {
+        "accepted": True, "recognized": True, "message": "Ordinary validation warning.",
+    })
+    monkeypatch.setattr("agent.native_compaction.resolve_native_compaction_capabilities", lambda **k: {})
+    routed_from = []
+
+    def resolve(**kwargs):
+        routed_from.append(kwargs["current_provider"])
+        return real_switch(**kwargs)
+
+    monkeypatch.setattr(ms, "switch_model", resolve)
+    runner = _make_runner()
+    agent = SimpleNamespace(provider=runtime_provider, model="old-model")
+    agent.switch_model = lambda **kwargs: setattr(agent, "provider", kwargs["new_provider"])
+    monkeypatch.setattr(runner, "_cached_agent_for", lambda key: agent if cached else None)
+    monkeypatch.setattr(runner, "_evict_cached_agent", lambda key: None)
+    # The existing read-only detector supplies the effective provider when no agent is cached.
+    detect_provider = AsyncMock(return_value=runtime_provider)
+    monkeypatch.setattr(runner, "_resolve_display_provider", detect_provider)
+
+    reply = await runner._handle_model_command(_make_event("/model chosen-model --session"))
+
+    assert reply is not None
+    assert routed_from == [configured_provider or "openrouter"]
+    assert next(iter(runner._session_model_overrides.values()))["provider"] == target_provider
+    expected = implicit_provider_change_warning(runtime_provider, target_provider)
+    if expected:
+        assert reply.startswith(f"🚨 **{expected}**\n"), reply
+        assert reply.count("PROVIDER AUTOMATICALLY CHANGED") == 1
+    else:
+        assert "PROVIDER AUTOMATICALLY CHANGED" not in reply
+    assert "Ordinary validation warning." in reply
+    if cached:
+        detect_provider.assert_not_awaited()
+    else:
+        detect_provider.assert_awaited_once_with(cfg_path.parent)

@@ -54,6 +54,39 @@ export function isFallbackSwitchStatus(kind: string | undefined, text: string): 
   return /model fallback|provider fallback|switched to fallback|switching to fallback/i.test(text)
 }
 
+let modelSwitchWarningSequence = 0
+
+/** A queued model switch's warning (`status.update` kind `model-switch-warning`): one system row in
+ *  its owning session per replay occurrence, at the event's time. As a renderer-made notice the
+ *  post-turn refresh re-grafts it (`preserveLocalSystemNotices`); turn and busy state stay as they are. */
+function appendModelSwitchWarning({ deps, event, payload, sessionId, occurredAt }: GatewayEventContext): void {
+  const text = coerceGatewayText(payload?.text)
+
+  if (!sessionId || payload?.kind !== 'model-switch-warning' || !text) {
+    return
+  }
+
+  const epoch = event.replay_epoch ?? event.replayEpoch
+
+  const id =
+    epoch && event.seq !== undefined
+      ? `model-switch-warning-${epoch}-${event.seq}`
+      : `model-switch-warning-${occurredAt}-${++modelSwitchWarningSequence}`
+
+  deps.flushQueuedDeltas(sessionId)
+  deps.updateSessionState(sessionId, state =>
+    state.messages.some(message => message.id === id)
+      ? state
+      : {
+          ...state,
+          messages: [
+            ...state.messages,
+            { id, role: 'system', parts: [textPart(`warning: ${text}`, occurredAt)], timestamp: occurredAt }
+          ]
+        }
+  )
+}
+
 /** The toast for a gateway `error`, raised only when the card can't fully say it: a session off
  *  screen, or a bare error (no recovered code) whose card copy is generic — the server's own
  *  sentence is often the fix (e.g. which process holds a lock). On screen, a recovered code's
@@ -120,6 +153,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   } = deps
 
   if (event.type === 'status.update') {
+    appendModelSwitchWarning(ctx)
+
     // `compacting`/`compacted` is auto-compaction's pair. Manual /compress
     // pins `compressing` and always clears it with `ready` (the `finally` in
     // methods_session._compress_live). Both spellings drive the same phase —

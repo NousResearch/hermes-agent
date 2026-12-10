@@ -332,6 +332,7 @@ class StatusUpdatePayload(Payload):
 
     kind: str
     text: str
+    timestamp: float | None = None  # epoch seconds the event happened; older emitters omit it
 
 
 event("status.update", StatusUpdatePayload, doc="Transient status line (kind: status, lifecycle, compacting, goal, loop, heartbeat, process, …).")

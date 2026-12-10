@@ -177,6 +177,8 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         f"via {result.provider_label or result.target_provider}. "
         f"{'This override applies to the next turn only. ' if one_turn else ''}"
         f"Adjust your self-identification accordingly.]")
+    if provider_warning := getattr(result, "provider_switch_warning", ""):
+        _cprint(f"\033[1;31m  🚨 {provider_warning}\033[0m")
     _cprint(f"  {t('cli.model.switched', model=_display_new)}")
     _cprint(f"    {t('gateway.model.provider_label', provider=result.provider_label or result.target_provider)}")
     if result.target_provider == "moa":
@@ -1081,6 +1083,10 @@ class CLIModelSwitchMixin:
         if not result.success:
             _cprint(f"  ✗ {result.error_message}")
             return
+        # Reset is explicit intent to return to config.yaml's default route, even when that route's
+        # provider is ``auto`` and resolution crosses providers.
+        if request.is_reset:
+            result.provider_switch_warning = ""
         _merge_preflight_warning(self, result, custom_provs)
         extra = (request.reasoning_effort,) if request.reasoning_effort else ()
         _run_confirm_and_apply(

@@ -24,6 +24,7 @@ from utils import base_url_host_matches, base_url_hostname, base_url_origin
 from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, user_alias_table)
+from hermes_cli.model_switch_provider_warning import implicit_provider_change_warning
 
 
 logger = logging.getLogger(__name__)
@@ -451,6 +452,7 @@ class ModelSwitchResult:
     runtime_capabilities: Optional[dict[str, bool]] = None
     model_info: Optional[ModelInfo] = None
     is_global: bool = False
+    provider_switch_warning: str = ""  # a pick without --provider moved to another canonical provider
     # The resolved direct alias's own ``base_url`` (and the credential decided for it) replaced the
     # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
     # entry or a process provider's declared id, which name a model like a plain pick.
@@ -1809,7 +1811,10 @@ def switch_model(
         fail = step(st)
         if fail is not None:
             return fail
-    return _build_switch_result(st)
+    result = _build_switch_result(st)  # caller intent: config routing may promote st.explicit_provider
+    result.provider_switch_warning = "" if explicit_provider else implicit_provider_change_warning(
+        current_provider, result.target_provider, user_providers, custom_providers)
+    return result
 
 
 def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any, alias_credential: Optional[dict] = None) -> dict[str, Any]:

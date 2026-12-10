@@ -215,6 +215,10 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
         # Honour the expensive-model confirm: drop the switch rather than spend on a model the user
         # never confirmed.
         if not result.get("confirm_required"):
+            if result.get("warning"):  # the queued pick's notice reaches the transcript once, when applied
+                _emit("status.update", sid, {  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                    "kind": "model-switch-warning", "text": result["warning"],
+                    "timestamp": time.time()})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             return
         detail = result.get("confirm_message") or result.get("warning") or ""
         logger.warning("Queued model switch to %s dropped for session %s: %s", model, sid, detail.split("\n", 1)[0])

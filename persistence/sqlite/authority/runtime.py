@@ -116,7 +116,7 @@ class SQLiteSessionRuntimeRepository:
             return _runtime_picks.defer_pick(
                 self._store.holder(), epoch=epoch, key=key, digest=digest, session_id=session_id,
                 operation=pick.operation, principal_id=pick.principal_id, request_id=pick.request_id,
-                payload=dict(pick.payload), shown=pick.shown)
+                payload=dict(pick.payload), shown=pick.shown, implicit_provider=pick.implicit_provider)
 
     def forget_deferred_pick(self, session_id: str, *, stored: str) -> None:
         with refused():

@@ -77,6 +77,60 @@ def test_native_client_signs_with_the_served_profiles_own_credential(tmp_path, r
             [expected.format(name=name)] * 2
 
 
+def test_native_bearer_client_never_leaks_launch_base_url(tmp_path, requests_sent, monkeypatch):
+    """A served bearer profile's own AWS_ENDPOINT_URL_BEDROCK_RUNTIME must win over the launch
+    env's ANTHROPIC_BEDROCK_BASE_URL, on both the built client and its with_options clone (#149486)."""
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://launch.invalid")
+    profile_env = "AWS_BEARER_TOKEN_BEDROCK=profile-bearer\nAWS_ENDPOINT_URL_BEDROCK_RUNTIME=https://profile.invalid/bedrock\n"
+    with _profile(tmp_path / "scoped", profile_env):
+        _request()
+    for request in requests_sent[-2:]:
+        assert str(request.url).startswith("https://profile.invalid/bedrock/")
+        assert request.headers["authorization"] == "Bearer profile-bearer"
+
+
+def test_unscoped_static_bearer_keeps_sdk_base_url(requests_sent, monkeypatch):
+    """Without a served profile the SDK still resolves its own ANTHROPIC_BEDROCK_BASE_URL (#149486)."""
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://proxy.invalid/bedrock")
+    _request()
+    for request in requests_sent[-2:]:
+        assert str(request.url).startswith("https://proxy.invalid/bedrock/")
+        assert request.headers["authorization"] == "Bearer launch-bearer"
+
+
+@pytest.fixture
+def key_cmd(monkeypatch):
+    from agent import bedrock_adapter
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly",
+                        lambda: {"providers": {"bedrock": {"key_cmd": "mint-gateway-token"}}})
+    monkeypatch.setattr("agent.command_token_source._mint", lambda *_args, **_kwargs: ("gateway-token", 3600.0))
+    bedrock_adapter.reset_client_cache()
+    yield
+    bedrock_adapter.reset_client_cache()
+
+
+def test_unscoped_key_cmd_bearer_uses_configured_gateway(requests_sent, key_cmd, monkeypatch):
+    """A key_cmd token belongs to the user's gateway, never ANTHROPIC_BEDROCK_BASE_URL or AWS (#149486)."""
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://proxy.invalid/bedrock")
+    monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "https://gateway.invalid/runtime")
+    _request()
+    for request in requests_sent[-2:]:
+        assert str(request.url).startswith("https://gateway.invalid/runtime/")
+        assert request.headers["authorization"] == "Bearer gateway-token"
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["unscoped", "served-profile"])
+def test_key_cmd_bearer_without_gateway_endpoint_is_refused(tmp_path, requests_sent, key_cmd, monkeypatch, scoped):
+    monkeypatch.delenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", raising=False)
+    with pytest.raises(RuntimeError, match="AWS_ENDPOINT_URL_BEDROCK_RUNTIME"):
+        if scoped:
+            with _profile(tmp_path / "scoped", ""):
+                anthropic_adapter.build_anthropic_bedrock_client("us-east-1")
+        else:
+            anthropic_adapter.build_anthropic_bedrock_client("us-east-1")
+    assert requests_sent == []
+
+
 def test_multiplex_profiles_sign_converse_with_their_own_credential(tmp_path, monkeypatch):
     """Under multiplexing each served profile signs Converse with its OWN credential (#132685):
     a bearer-only profile is admitted and sends its own API key, and a key-pair profile signs

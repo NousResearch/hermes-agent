@@ -24,7 +24,8 @@ export interface SecretKit {
   isSecretControl(node: Element): boolean
   /** Does a name, id, or autocomplete token read like a credential? */
   looksSecret(value: string): boolean
-  /** `node`'s text, with the text of every secret control inside it left out. */
+  /** `node`'s text, with the text of every secret control inside it left out,
+   *  and none at all when `node` sits inside one. Bounded: enough for a name. */
   textOf(node: Node): string
 }
 
@@ -35,8 +36,12 @@ export function secretKit(): SecretKit {
 
   // Every trip into the page builds a fresh kit, and a show-password toggle
   // turns a box seen as a password into `type=text` holding the same contents.
-  // So boxes seen as passwords are remembered on the page's own window.
+  // So boxes seen as passwords are remembered on the page's own window. Page
+  // script can put anything under that key; whatever is not a real WeakSet
+  // counts as nothing remembered rather than breaking the whole trip.
   const local = new WeakSet<Element>()
+  const has = WeakSet.prototype.has
+  const add = WeakSet.prototype.add
 
   const passwordBoxes = (node: Element): WeakSet<Element> => {
     const view = node.ownerDocument ? node.ownerDocument.defaultView : null
@@ -45,10 +50,25 @@ export function secretKit(): SecretKit {
       return local
     }
 
-    const store = view as unknown as Record<symbol, WeakSet<Element> | undefined>
+    const store = view as unknown as Record<symbol, unknown>
     const key = Symbol.for('hermes.preview.password-boxes')
 
-    return store[key] || (store[key] = new WeakSet<Element>())
+    try {
+      const found = store[key]
+
+      if (found) {
+        has.call(found as WeakSet<Element>, node)
+
+        return found as WeakSet<Element>
+      }
+
+      const made = new WeakSet<Element>()
+      store[key] = made
+
+      return made
+    } catch {
+      return local
+    }
   }
 
   const isSecretControl = (node: Element): boolean => {
@@ -57,13 +77,13 @@ export function secretKit(): SecretKit {
     const seen = passwordBoxes(node)
 
     if (tag === 'input' && type === 'password') {
-      seen.add(node)
+      add.call(seen, node)
 
       return true
     }
 
     if (
-      seen.has(node) ||
+      has.call(seen, node) ||
       (tag === 'input' && type === 'hidden') ||
       node.hasAttribute('data-secret') ||
       looksSecret(node.getAttribute('autocomplete') || '')
@@ -78,19 +98,37 @@ export function secretKit(): SecretKit {
     return false
   }
 
+  // Names are clamped to 80 characters, so the walk stops early: after enough
+  // text, or after enough nodes however little text they held.
   const textOf = (node: Node): string => {
-    if (node.nodeType === 3) {
-      return node.nodeValue || ''
-    }
-
-    if (node.nodeType === 1 && isSecretControl(node as Element)) {
-      return ''
+    for (let up = node.parentElement; up; up = up.parentElement) {
+      if (isSecretControl(up)) {
+        return ''
+      }
     }
 
     let out = ''
+    let budget = 2000
+    let at: Node | null = node
 
-    for (let child = node.firstChild; child; child = child.nextSibling) {
-      out += textOf(child)
+    while (at && budget-- > 0 && out.length < 400) {
+      const secret: boolean = at.nodeType === 1 && isSecretControl(at as Element)
+
+      if (at.nodeType === 3) {
+        out += (at.nodeValue || '').replace(/\s+/g, ' ')
+      }
+
+      let next: Node | null = secret ? null : at.firstChild
+
+      while (!next && at && at !== node) {
+        next = at.nextSibling
+
+        if (!next) {
+          at = at.parentNode
+        }
+      }
+
+      at = next
     }
 
     return out

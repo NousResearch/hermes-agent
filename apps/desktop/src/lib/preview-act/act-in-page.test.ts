@@ -169,6 +169,32 @@ describe('secret-shaped fields', () => {
     expect(leaks(trip())).toBe(false)
     expect(leaks(inventory({}))).toBe(false)
   })
+
+  it('lends no name from a labelling element inside a secret control', () => {
+    page(`
+      <button aria-labelledby="part">Go</button>
+      <div data-secret role="textbox"><span id="part">Made-Up-Secret-1</span></div>
+    `)
+
+    expect(leaks(inventory({}))).toBe(false)
+  })
+
+  it('still takes an inventory after the page overwrote the remembered password boxes', () => {
+    page('<input id="pw" type="password" /><button>Go</button>')
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+    const store = window as unknown as Record<symbol, unknown>
+    const key = Symbol.for('hermes.preview.password-boxes')
+
+    try {
+      store[key] = {}
+      const result = inventory({})
+
+      expect(result.success).toBe(true)
+      expect(leaks(result)).toBe(false)
+    } finally {
+      delete store[key]
+    }
+  })
 })
 
 describe('elements', () => {

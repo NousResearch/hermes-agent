@@ -152,6 +152,35 @@ describe('labelOf', () => {
   it('still names an ordinary control after its value attribute', () => {
     expect(naming().labelOf(el('<input type="submit" value="Send" />'))).toBe('Send')
   })
+
+  // The labelling element can sit inside the secret control rather than
+  // contain it: an option of a secret select, a span in a marked widget.
+  it('takes no name from text that sits inside a secret control', () => {
+    document.body.innerHTML = `
+      <button id="a" aria-labelledby="opt">Go</button>
+      <select data-secret><option id="opt">Made-Up-Secret-1</option></select>
+      <button id="b" aria-labelledby="part">Go</button>
+      <div data-secret role="textbox"><span id="part">Made-Up-Secret-2</span></div>
+      <div data-secret><span id="c" role="button">Made-Up-Secret-3</span></div>
+    `
+
+    for (const id of ['a', 'b', 'c']) {
+      expect(naming().labelOf(document.getElementById(id)!)).not.toMatch(/made-up-secret/i)
+    }
+  })
+
+  it('names an element whose subtree is very large', () => {
+    const wide = el('<button>Save changes</button>')
+
+    for (let i = 0; i < 5000; i++) {
+      wide.appendChild(document.createElement('span')).textContent = ' more'
+    }
+
+    const wideName = naming().labelOf(wide)
+
+    expect(wideName.startsWith('Save changes more more')).toBe(true)
+    expect(wideName.length).toBe(80)
+  })
 })
 
 describe('selectorFor', () => {
@@ -202,6 +231,36 @@ describe('valueOf', () => {
     expect(valueOf(el('<textarea data-secret>Made-Up-Secret-123</textarea>'))).toBe('filled')
     expect(valueOf(el('<select data-secret><option>Made-Up-Secret-123</option></select>'))).toBe('filled')
     expect(valueOf(el('<input autocomplete="one-time-code" value="123456" />'))).toBe('filled')
+  })
+
+  // The memory of password boxes lives on the page's window, where page
+  // script can put anything under its key.
+  it('still reports a password box as filled when the page overwrote the remembered boxes', () => {
+    const key = Symbol.for('hermes.preview.password-boxes')
+    const store = window as unknown as Record<symbol, unknown>
+    const box = el('<input type="password" />') as HTMLInputElement
+
+    box.value = 'Made-Up-Secret-123'
+
+    try {
+      for (const junk of [{}, 'x', 1, new Set()]) {
+        store[key] = junk
+
+        expect(naming().valueOf(box)).toBe('filled')
+        expect(naming().labelOf(box)).toBe('')
+      }
+
+      Object.defineProperty(window, key, {
+        configurable: true,
+        get() {
+          throw new Error('no')
+        }
+      })
+
+      expect(naming().valueOf(box)).toBe('filled')
+    } finally {
+      delete store[key]
+    }
   })
 
   // A show-password toggle turns the same box, holding the same contents,

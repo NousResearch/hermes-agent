@@ -89,3 +89,60 @@ def test_local_probe_caps_launch_args_only_by_a_real_trained_window(trained, pla
         return SimpleNamespace(status_code=400, json=lambda: {"error": {"message": "model is not loaded"}})
 
     assert llamacpp_context(SimpleNamespace(get=get), "http://127.0.0.1:1", "qwen") == planned
+
+
+@pytest.mark.parametrize("n_ctx, planned", [(4096, 4096), (True, 8192), (-1, 8192), ("4096", 8192)])
+def test_child_failing_mid_probe_plans_at_launch_args_without_aborting_siblings(monkeypatch, n_ctx, planned):
+    from agent import model_metadata_llamacpp as lc
+
+    urls = []
+
+    def get(url, params=None, **_):
+        urls.append(url)
+        if url.endswith("/models"):
+            return httpx.Response(200, json={"data": [
+                {"id": m, "status": {"value": "loaded", "args": ["llama-server", "--ctx-size=8192"]}} for m in ("gone", "live")]})
+        if (params or {}).get("model") == "gone":
+            raise httpx.ConnectError("unloaded since /models")
+        if url.endswith("/v1/props"):
+            return httpx.Response(200, json={"object": "list", "data": []})  # a proxy's 200, not /props
+        return httpx.Response(200, json={"default_generation_settings": {"n_ctx": n_ctx if params else 0}})
+
+    monkeypatch.setattr(lc.model_metadata_http, "get", get)
+    cache = {"gone": {"context_length": 262144}, "live": {"context_length": 262144}}
+    lc._apply_llamacpp_props(cache, "http://h/v1/proxy/v1", {}, None)
+
+    assert cache == {"gone": {"context_length": 8192}, "live": {"context_length": planned}}
+    assert all(u.startswith("http://h/v1/proxy/") for u in urls)  # only the trailing /v1 is the API suffix
+
+
+def test_rejected_or_hung_child_and_many_unloaded_children_keep_their_launch_window(monkeypatch):
+    from agent import model_metadata_llamacpp as lc
+    from agent.deadline import DeadlineExpired
+
+    loaded, unloaded = ["gone", "slow", "live"], [f"idle{i}" for i in range(17)]
+
+    def get(url, params=None, **_):
+        if url.endswith("/models"):
+            return httpx.Response(200, json={"data": [
+                {"id": m, "status": {"value": "loaded" if m in loaded else "unloaded", "args": ["--ctx-size", "8192"]}}
+                for m in loaded + unloaded]})
+        child = (params or {}).get("model")
+        if child == "slow":
+            raise DeadlineExpired("model metadata http://h", 15)
+        if child != "live":  # an older router's bare /props, or a child gone since /models
+            return httpx.Response(400, stream=httpx.ByteStream(b"{}"))  # unread, as the transport leaves it
+        return httpx.Response(200, json={"default_generation_settings": {"n_ctx": 4096}})
+
+    monkeypatch.setattr(lc.model_metadata_http, "get", get)
+    cache = {m: {"context_length": 262144} for m in loaded + unloaded}
+    lc._apply_llamacpp_props(cache, "http://h/v1", {}, None)
+
+    assert cache == {m: {"context_length": 4096 if m == "live" else 8192} for m in loaded + unloaded}
+
+
+@pytest.mark.parametrize("args, ctx", [(["--ctx-size=8192"], 8192), (["-c=4096"], 4096), (["-c", "2048"], 2048), (["-c=0"], None)])
+def test_launch_args_accept_equals_syntax(args, ctx):
+    from agent.model_metadata_llamacpp import launch_ctx_from_args
+
+    assert launch_ctx_from_args(["llama-server", *args]) == ctx

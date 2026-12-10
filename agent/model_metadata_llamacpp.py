@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from itertools import pairwise
 from typing import Any, Optional
 from urllib.parse import quote
@@ -11,6 +12,8 @@ from agent import model_metadata_http
 
 def _json_object(resp) -> dict:
     """The response body when it is a JSON object, else an empty dict."""
+    if getattr(resp, "is_error", False):  # the transport leaves a rejection's body unread
+        return {}
     try:
         body = resp.json()
     except ValueError:
@@ -44,7 +47,7 @@ def llamacpp_context(client, server_url: str, model: str) -> Optional[int]:
 def launch_ctx_from_args(raw_args, trained: Optional[int] = None) -> Optional[int]:
     """``--ctx-size`` from a router child's launch args (a /models ``status.args`` list), capped by the model's
     *trained* window because llama-server caps each slot there, or None."""
-    args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+    args = [part for a in raw_args for part in str(a).split("=", 1)] if isinstance(raw_args, list) else []  # --ctx-size=N
     cap = trained if type(trained) is int and trained > 0 else None  # a router's "unknown" (-1, true) is no cap
     for flag, value in pairwise(args):
         if flag in ("--ctx-size", "-c") and value.isdigit() and int(value) > 0:
@@ -80,34 +83,38 @@ def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: s
     ``n_ctx`` from /props (``/v1/props``, then ``/props`` for older builds). A reply without a window is a
     router answering for itself (n_ctx 0; older builds 400), so each child is read instead: a LOADED one via
     ``/props?model=`` (never autoloading it), an unloaded one from its ``--ctx-size``."""
-    base = request_candidate.rstrip("/").replace("/v1", "")
+    import httpx
+
+    from agent.deadline import DeadlineExpired
+
+    base = request_candidate.rstrip("/").removesuffix("/v1")
     def _props(params=None):
         resp = model_metadata_http.get(base + "/v1/props", params=params, headers=headers, timeout=5, verify=verify)
-        if resp.is_error:
+        if resp.is_error or "default_generation_settings" not in _json_object(resp):  # a proxy's 200 is not /props
             resp = model_metadata_http.get(base + "/props", params=params, headers=headers, timeout=5, verify=verify)
         return resp
-    def _n_ctx(props: dict[str, Any]) -> Any:
-        return (props.get("default_generation_settings") or {}).get("n_ctx")
-    props_resp = _props()
-    if not props_resp.is_error:
-        props = props_resp.json()
-        n_ctx, model_alias = _n_ctx(props), props.get("model_alias", "")
-        if n_ctx:
-            if model_alias and model_alias in cache:
-                cache[model_alias]["context_length"] = n_ctx
-            return
-    native = model_metadata_http.get(base + "/models", headers=headers, timeout=5, verify=verify)
-    if native.is_error:
+    def _n_ctx(props: dict) -> Optional[int]:
+        settings = props.get("default_generation_settings")
+        n_ctx = settings.get("n_ctx") if isinstance(settings, dict) else None
+        return n_ctx if type(n_ctx) is int and n_ctx > 0 else None
+    props = _json_object(_props())
+    n_ctx, model_alias = _n_ctx(props), props.get("model_alias")
+    if n_ctx:
+        if isinstance(model_alias, str) and model_alias in cache:
+            cache[model_alias]["context_length"] = n_ctx
         return
-    for child in (native.json() or {}).get("data", [])[:16]:
+    children = _json_object(model_metadata_http.get(base + "/models", headers=headers, timeout=5, verify=verify)).get("data")
+    probes = 0  # only the /props reads cost a request; launch args come with /models
+    for child in children if isinstance(children, list) else []:
         child_id = child.get("id") if isinstance(child, dict) else None
-        if not child_id or child_id not in cache:
+        if not isinstance(child_id, str) or child_id not in cache:
             continue
         status = child.get("status") if isinstance(child.get("status"), dict) else {}
         child_ctx = None
-        if status.get("value") in ("loaded", "ready"):
-            pr = _props({"model": child_id, "autoload": "false"})  # it may have unloaded since /models
-            child_ctx = _n_ctx(pr.json()) if not pr.is_error else None
+        if status.get("value") in ("loaded", "ready") and probes < 16:
+            probes += 1
+            with contextlib.suppress(httpx.HTTPError, DeadlineExpired):  # it may have unloaded or hung since /models
+                child_ctx = _n_ctx(_json_object(_props({"model": child_id, "autoload": "false"})))
         child_ctx = child_ctx or launch_ctx_from_args(status.get("args"), cache[child_id].get("context_length"))
         if child_ctx:
             cache[child_id]["context_length"] = child_ctx

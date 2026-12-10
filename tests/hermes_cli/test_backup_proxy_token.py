@@ -36,10 +36,11 @@ def test_full_backup_leaves_the_proxy_token_and_its_staging_file_out(tmp_path):
     for rel in _TOKEN_PATHS + _KEPT:
         _touch(root, rel)
 
-    selected = {rel.as_posix() for _, rel in _iter_backup_files(root, tmp_path / "out.zip")}
+    # Compared case-folded: on a case-insensitive volume the walk returns each entry's first spelling.
+    selected = {rel.as_posix().casefold() for _, rel in _iter_backup_files(root, tmp_path / "out.zip")}
 
-    assert not selected & set(_TOKEN_PATHS)
-    assert set(_KEPT) <= selected
+    assert not selected & {rel.casefold() for rel in _TOKEN_PATHS}
+    assert {rel.casefold() for rel in _KEPT} <= selected
 
 
 def _import(tmp_path, monkeypatch, members: dict[str, str], user_home: Path | None = None, *,

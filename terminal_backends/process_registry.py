@@ -29,7 +29,7 @@ from hermes_cli.config import get_hermes_home
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 
 from gateway.systemd_scope import (
-    _IS_LINUX, _build_systemd_scope_argv, _is_supervised_gateway_process, _stop_systemd_unit,
+    _IS_LINUX, _build_systemd_scope_argv, _in_supervised_gateway_context, _stop_systemd_unit,
     _systemd_run_user_scope_available, systemd_user_bus_env)
 
 from agent.completion_notices.rendering import (
@@ -710,7 +710,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         gateway and its messaging control plane)."""
         argv = [_find_shell(), "-lic", f"set +m; {safe_command}"]
         # This applies to both pipe mode and the PTY path above. See #70716.
-        in_supervised_gateway = _IS_LINUX and _is_supervised_gateway_process()
+        in_supervised_gateway = _IS_LINUX and _in_supervised_gateway_context()
         if in_supervised_gateway and _systemd_run_user_scope_available():
             session.systemd_unit = f"hermes-worker-{unit_suffix}.scope"
             return _build_systemd_scope_argv(argv, unit_suffix=unit_suffix)

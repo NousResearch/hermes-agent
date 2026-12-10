@@ -1,6 +1,12 @@
 import { atom } from 'nanostores'
 
-import { captureFindScope, currentFindScope, performScopedFind, releaseFindScope } from '@/lib/find-in-page-scope'
+import {
+  captureFindScope,
+  currentFindScope,
+  performScopedFind,
+  releaseFindScope,
+  resolveCurrentFindScope
+} from '@/lib/find-in-page-scope'
 
 export interface FindInPageState {
   active: boolean
@@ -119,6 +125,118 @@ function step(forward: boolean): void {
   const result = performScopedFind(scope, query, { forward, findNext: true })
 
   $findInPage.set({ ...$findInPage.get(), matchOrdinal: result.activeOrdinal, matchCount: result.count })
+}
+
+// ── Search-hit carry ────────────────────────────────────────────────────────
+// A sidebar search hit opens its chat with the searched words highlighted: the
+// row's click records the query here, FindBar reports each settled route, and
+// once that chat's transcript shows the words the bar opens prefilled with
+// them. Any other way of opening a chat never sets a carry, so it never opens
+// the bar. Bounded so a hit whose words never render (a match outside the
+// loaded history window) can't open the bar later by surprise.
+const CARRY_TIMEOUT_MS = 10_000
+
+interface FindCarry {
+  deadline: number
+  query: string
+  sessionId: string
+}
+
+let carry: FindCarry | null = null
+let routedSessionId: null | string = null
+let stopCarryWatch: (() => void) | null = null
+
+/** Highlight `query` in chat `sessionId` once it is open; called right before a search hit navigates. */
+export function carryFindQuery(query: string, sessionId: string): void {
+  stopCarryWatch?.()
+  const trimmed = query.trim()
+  carry = trimmed ? { deadline: Date.now() + CARRY_TIMEOUT_MS, query: trimmed, sessionId } : null
+
+  // Clicking the hit for the chat already on screen changes no route.
+  if (carry && sessionId === routedSessionId) {
+    watchCarry(carry)
+  }
+}
+
+/**
+ * FindBar calls this after each route change has closed the previous bar, with
+ * the routed chat's stored id. Returns the leave-route cleanup: leaving the chat
+ * before its carry landed drops the carry instead of applying it elsewhere.
+ */
+export function settleFindRoute(sessionId: null | string): () => void {
+  routedSessionId = sessionId
+  const pending = carry
+
+  if (pending && pending.sessionId === sessionId && Date.now() < pending.deadline) {
+    watchCarry(pending)
+  }
+
+  return () => {
+    routedSessionId = null
+
+    if (pending && carry === pending) {
+      stopCarryWatch?.()
+      carry = null
+    }
+  }
+}
+
+function watchCarry(pending: FindCarry): void {
+  stopCarryWatch?.()
+  const needle = pending.query.toLowerCase()
+  let frame = 0
+  const observer = new MutationObserver(schedule)
+
+  const timer = window.setTimeout(expire, Math.max(0, pending.deadline - Date.now()))
+
+  function expire() {
+    stop()
+
+    if (carry === pending) {
+      carry = null
+    }
+  }
+
+  function stop() {
+    observer.disconnect()
+    window.clearTimeout(timer)
+    cancelAnimationFrame(frame)
+
+    if (stopCarryWatch === stop) {
+      stopCarryWatch = null
+    }
+  }
+
+  function schedule() {
+    frame ||= requestAnimationFrame(check)
+  }
+
+  // The transcript loads after the route settles, so wait for the words to render.
+  function check() {
+    frame = 0
+
+    if (!resolveCurrentFindScope()?.textContent?.toLowerCase().includes(needle)) {
+      return
+    }
+
+    if ($findInPage.get().active) {
+      // Same-chat click with the bar already up: close it first so the next
+      // open is a fresh one that takes the carried words into its input.
+      closeFindBar()
+      schedule()
+
+      return
+    }
+
+    stop()
+    carry = null
+    openFindBar()
+    void setFindQuery(pending.query)
+  }
+
+  observer.observe(document.body, { characterData: true, childList: true, subtree: true })
+  stopCarryWatch = stop
+  schedule()
 }
 
 /** Called by the preload bridge when `found-in-page` fires on webContents.

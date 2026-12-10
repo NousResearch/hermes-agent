@@ -20,21 +20,32 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, MutableMapping, Optional
 
+from agent.provider_registry import ProviderRegistry, exact_key
 from agent.secret_sources.base import (
     SECRET_SOURCE_API_VERSION, ErrorKind, FetchResult, SecretSource, is_valid_env_name,
     reset_source_environment, set_source_environment,
 )
-from hermes_constants import hermes_home_key, normalize_scope
+from hermes_constants import hermes_home_key, is_launch_only_env_key, normalize_scope
 
 logger = logging.getLogger(__name__)
 
 # Ordered registry: name → source. Dict insertion order doubles as the default
 # apply order. Origin is recorded so consumers never infer ownership from names.
-_SOURCES: dict[str, SecretSource] = {}
+# Storage and the snapshot/restore pair are the shared ProviderRegistry; the lock is
+# reentrant because ``_ensure_builtin_sources`` registers while holding it.
+_registry: ProviderRegistry[SecretSource] = ProviderRegistry(
+    label="Secret source", provider_cls=SecretSource, logger=logger, normalize=exact_key,
+    lock=threading.RLock(),
+)
+_SOURCES: dict[str, SecretSource] = _registry._providers
 _SOURCE_ORIGINS: dict[str, str] = {}
-_SCOPED_SOURCES: dict[str, dict[str, SecretSource]] = {}
+_SCOPED_SOURCES: dict[str, dict[str, SecretSource]] = _registry._scoped_providers
 _BUILTINS_LOADED = False
-_REGISTRY_LOCK = threading.RLock()
+_REGISTRY_LOCK = _registry._lock
+# (scope, name) -> (source, name, default bootstrap env, token_env_key), recorded at registration. Keyed
+# like the registry layers, not by the source (a dataclass source is unhashable), and pruned to the
+# live registrations, so a replaced plugin-host proxy is still released.
+_BOOTSTRAP_DECLS: dict[tuple, tuple] = {}
 
 # (module, class, label) for the bundled sources, in registration order.
 _BUILTIN_SOURCES = (
@@ -113,6 +124,7 @@ def register_source(source: SecretSource, *, replace: bool = False, builtin: boo
         return False
     scope = normalize_scope(scope)
     name = source.name
+    decl = _bootstrap_decl(source)
     with _REGISTRY_LOCK:
         effective = dict(_SOURCES)
         if scope is not None:
@@ -126,56 +138,34 @@ def register_source(source: SecretSource, *, replace: bool = False, builtin: boo
             logger.warning("Ignoring secret source '%s': scheme '%s://' is already owned by source '%s'",
                            name, source.scheme, owner)
             return False
-        target = _SOURCES if scope is None else _SCOPED_SOURCES.setdefault(scope, {})
-        target[name] = source
+        _registry._target(scope, create=True)[name] = source
+        _BOOTSTRAP_DECLS[(scope, name)] = (source, *decl)
         if scope is None:
             _SOURCE_ORIGINS[name] = "builtin" if builtin else "plugin"
     return True
 
 
-def _merged(scope: Optional[str]) -> dict[str, SecretSource]:
-    """Global sources overlaid with the scope's (default: current home) registrations."""
-    merged = dict(_SOURCES)
-    merged.update(_SCOPED_SOURCES.get(hermes_home_key(scope), {}))
-    return merged
-
-
 def get_source(name: str, *, scope: Optional[str] = None) -> Optional[SecretSource]:
     _ensure_builtin_sources()
-    with _REGISTRY_LOCK:
-        return _merged(scope).get(name)
+    return _registry.merged(scope).get(name)
 
 
 def snapshot_registration(name: str, *, scope: Optional[str] = None) -> Optional[SecretSource]:
     """Return the registration owned by exactly one registry layer."""
     _ensure_builtin_sources()
-    scope = normalize_scope(scope)
-    with _REGISTRY_LOCK:
-        return (_SOURCES if scope is None else _SCOPED_SOURCES.get(scope, {})).get(name)
+    return _registry.snapshot_registration(name, scope=scope)
 
 
 def restore_registration(name: str, current: SecretSource, previous: Optional[SecretSource], *,
                          scope: Optional[str] = None) -> bool:
     """Restore a host-owned source registration if it is still current."""
     _ensure_builtin_sources()
-    scope = normalize_scope(scope)
-    with _REGISTRY_LOCK:
-        target = _SOURCES if scope is None else _SCOPED_SOURCES.setdefault(scope, {})
-        if target.get(name) is not current:
-            return False
-        if previous is None:
-            target.pop(name, None)
-        else:
-            target[name] = previous
-        if scope is not None and not target:
-            _SCOPED_SOURCES.pop(scope, None)
-    return True
+    return _registry.restore_registration(name, current, previous, scope=scope)
 
 
 def list_sources(*, scope: Optional[str] = None) -> list[SecretSource]:
     _ensure_builtin_sources()
-    with _REGISTRY_LOCK:
-        return list(_merged(scope).values())
+    return list(_registry.merged(scope).values())
 
 
 def list_plugin_sources() -> list[SecretSource]:
@@ -191,6 +181,38 @@ def list_plugin_sources() -> list[SecretSource]:
         merged = {n: s for n, s in _SOURCES.items() if _SOURCE_ORIGINS.get(n) == "plugin"}
         merged.update(_SCOPED_SOURCES.get(hermes_home_key(), {}))
         return list(merged.values())
+
+
+def _bootstrap_decl(source: SecretSource) -> tuple:
+    """``(name, default bootstrap env, token_env_key)`` read from *source*. Read once, at registration,
+    and kept as registry data: a plugin-host proxy answers each attribute with a live request, and a
+    child-env scrub must neither stall on nor fail with another profile's exited host."""
+    return (source.name, source.token_env({}), source.token_env_key)
+
+
+def bootstrap_token_names(secrets_cfg: dict) -> frozenset[str]:
+    """Bootstrap-token env names of every registered source, global and under EVERY profile scope:
+    each source's default name and the one *secrets_cfg* renames it to (``secrets.<source>.<token_env_key>``,
+    :meth:`SecretSource.token_env`'s rule, applied to the declaration recorded at registration).
+    For the child-env scrub: no spawned child needs a vault's unlock token, and a token profile A's
+    plugin source reads from the service environment must not reach profile B's children either."""
+    _ensure_builtin_sources()
+    with _REGISTRY_LOCK:
+        entries = [((None, n), src) for n, src in _SOURCES.items()] + [
+            ((scope, n), src) for scope, layer in _SCOPED_SOURCES.items() for n, src in layer.items()]
+        for stale in _BOOTSTRAP_DECLS.keys() - {key for key, _ in entries}:
+            del _BOOTSTRAP_DECLS[stale]
+        known = dict(_BOOTSTRAP_DECLS)
+    cfg = secrets_cfg if isinstance(secrets_cfg, dict) else {}
+    names = set()
+    for key, source in entries:
+        decl = known.get(key)
+        name, default, token_key = decl[1:] if decl is not None and decl[0] is source else _bootstrap_decl(source)
+        names.add(default)
+        if token_key:
+            names.add(str(_section(cfg, name).get(token_key) or default))
+    names.discard("")
+    return frozenset(names)
 
 
 def _ensure_builtin_sources() -> None:
@@ -212,9 +234,8 @@ def _ensure_builtin_sources() -> None:
 def _reset_registry_for_tests() -> None:
     global _BUILTINS_LOADED
     with _REGISTRY_LOCK:
-        _SOURCES.clear()
+        _registry.reset_for_tests()
         _SOURCE_ORIGINS.clear()
-        _SCOPED_SOURCES.clear()
         _BUILTINS_LOADED = False
 
 
@@ -357,7 +378,7 @@ class _Applier:
         if not is_valid_env_name(var):
             sr.skipped_invalid.append(var)
             return False
-        if var in self.protected:
+        if var in self.protected or is_launch_only_env_key(var):
             sr.skipped_protected.append(var)
             return False
         if var in self.claimed:
@@ -367,15 +388,27 @@ class _Applier:
                                          "remove one binding or reorder secrets.sources)")
             return False
         existed = bool(self.env.get(var))
-        if existed and (var in self.preserve or not override):
+        if existed and not overrides_existing(var, override, self.preserve):
             sr.skipped_existing.append(var)
             return False
         self.env[var] = value
         self.claimed[var] = source.name
         sr.applied.append(var)
         self.report.provenance[var] = AppliedVar(var, source.name, source.shape, overrode_env=existed,
-                                                 authoritative=override and var not in self.preserve)
+                                                 authoritative=overrides_existing(var, override, self.preserve))
         return True
+
+
+def preserve_existing_names(secrets_cfg: Optional[dict]) -> frozenset:
+    """``secrets.preserve_existing``: names whose pre-existing value no source replaces."""
+    raw = secrets_cfg.get("preserve_existing") if isinstance(secrets_cfg, dict) else None
+    return frozenset(n.strip() for n in raw if isinstance(n, str) and n.strip()) if isinstance(raw, list) else frozenset()
+
+
+def overrides_existing(var: str, override: bool, preserve: frozenset) -> bool:
+    """Whether a source with *override* (its ``override_existing``) replaces a value *var* already has.
+    The one rule startup applies and ``hermes secrets <source> sync`` previews and applies."""
+    return override and var not in preserve
 
 
 def apply_all(secrets_cfg: dict, home_path: Path,
@@ -405,9 +438,7 @@ def apply_all(secrets_cfg: dict, home_path: Path,
     if not enabled:
         return report
 
-    preserve_raw = secrets_cfg.get("preserve_existing")
-    preserve = frozenset(n.strip() for n in preserve_raw if isinstance(n, str) and n.strip()
-                         ) if isinstance(preserve_raw, list) else frozenset()
+    preserve = preserve_existing_names(secrets_cfg)
     profile = _active_profile_name(home_path) if secrets_cfg.get("profile_alias", True) else ""
 
     # Mapped outranks bulk regardless of list order.

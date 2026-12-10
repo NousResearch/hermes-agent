@@ -2,7 +2,7 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
-import { mediaKind, mediaMarkdownHref } from '@/lib/media'
+import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 import { linkifySessionRefs } from '@/lib/session-refs'
@@ -213,13 +213,251 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 // Markdown links whose target is a filesystem path on the agent's machine:
 // `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
 // `[todo](~/todo.md)`, `[log](C:\logs\run.txt)`. Negative lookbehind keeps
-// image syntax (`![alt](path)`) on its existing inline pipeline. Plain
+// image syntax (`![alt](path)`) on FILE_IMAGE_RE below so images keep their
+// alt text and render through MarkdownImage instead of file cards. Plain
 // targets exclude `)`/whitespace, matching how LLMs actually emit these;
 // CommonMark angle-bracket destinations (`[notes](<~/My Notes/todo.md>`) are
 // matched separately so paths with spaces route to the preview pipeline too
 // (#102782) — `routeFileLinksToPreview` strips the surrounding `<>`.
 const FILE_LINK_RE =
   /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
+
+// Local filesystem prefixes recognized on Markdown image destinations
+// (`![alt](target)`): POSIX absolute (`/` but not `//` or `/\`), local
+// `file:///` (empty host only), `~/`, and Windows drive (`C:\`, `C:/`).
+// Remote UNC (`\\host\share`) and remote-host `file://host/...` are excluded
+// intentionally so untrusted markdown cannot trigger silent Windows SMB/NTLM
+// connections on render. Streamdown's rehype-sanitize/rehype-harden strip
+// `file:`/`C:` and block `~/` into `[Image blocked: ...]` before MarkdownImage
+// runs, and percent-encode spaces inside `<...>`. Routing local targets through
+// `#media-image:` preserves alt text, literal spaces, and balanced parentheses.
+const LOCAL_FILESYSTEM_IMAGE_PREFIX_RE = /^(?:file:\/\/\/(?![/\\])|\/(?![/\\])|~\/|[a-z]:[\\/])/i
+
+interface LineImageIndex {
+  closeBracket: Map<number, number>
+  lastDoubleQuote: number
+  lastSingleQuote: number
+  tokenCloseParen: Map<number, number>
+}
+
+function skipHorizontalSpaces(line: string, start: number): number {
+  let index = start
+
+  while (index < line.length && (line[index] === ' ' || line[index] === '\t')) {
+    index += 1
+  }
+
+  return index
+}
+
+/** Single linear pass over one line to pair `![...](` brackets and balanced
+ *  parentheses within non-whitespace tokens, so repeated unmatched openers
+ *  cannot make image rewriting quadratic on the UI thread. */
+function indexLineForImages(line: string): LineImageIndex {
+  const closeBracket = new Map<number, number>()
+  const tokenCloseParen = new Map<number, number>()
+  const bracketStack: number[] = []
+  const parenStack: number[] = []
+  let bracketEscaped = false
+  let lastDoubleQuote = -1
+  let lastSingleQuote = -1
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+
+    if (ch === '"') {
+      lastDoubleQuote = i
+    } else if (ch === "'") {
+      lastSingleQuote = i
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      parenStack.length = 0
+    } else if (ch === '(') {
+      parenStack.push(i)
+    } else if (ch === ')' && parenStack.length > 0) {
+      tokenCloseParen.set(parenStack.pop()!, i)
+    }
+
+    if (bracketEscaped) {
+      bracketEscaped = false
+    } else if (ch === '\\') {
+      bracketEscaped = true
+    } else if (ch === '[') {
+      bracketStack.push(i)
+    } else if (ch === ']' && bracketStack.length > 0) {
+      const open = bracketStack.pop()!
+
+      if (open > 0 && line[open - 1] === '!' && line[i + 1] === '(') {
+        closeBracket.set(open, i)
+      }
+    }
+  }
+
+  return { closeBracket, lastDoubleQuote, lastSingleQuote, tokenCloseParen }
+}
+
+function parseAngleBracketDestination(line: string, start: number): { nextIndex: number; target: string } | null {
+  for (let index = start + 1; index < line.length; index += 1) {
+    const ch = line[index]
+
+    // CommonMark forbids unescaped `<` inside `<...>` destinations; stopping on
+    // `<` also prevents repeated `![a](<` openers from scanning quadratically.
+    if (ch === '<') {
+      return null
+    }
+
+    if (ch === '>') {
+      return { nextIndex: index + 1, target: line.slice(start + 1, index) }
+    }
+  }
+
+  return null
+}
+
+function parseImageDestination(
+  line: string,
+  start: number,
+  lineIndex: LineImageIndex
+): { nextIndex: number; target: string } | null {
+  if (start >= line.length) {
+    return null
+  }
+
+  if (line[start] === '<') {
+    return parseAngleBracketDestination(line, start)
+  }
+
+  let index = start
+
+  while (index < line.length) {
+    const ch = line[index]
+
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === ')') {
+      break
+    }
+
+    if (ch === '(') {
+      const close = lineIndex.tokenCloseParen.get(index)
+
+      if (close === undefined) {
+        return null
+      }
+
+      index = close + 1
+      continue
+    }
+
+    index += 1
+  }
+
+  return index === start ? null : { nextIndex: index, target: line.slice(start, index) }
+}
+
+function skipOptionalMarkdownTitle(line: string, start: number, lineIndex: LineImageIndex): number {
+  const quoteStart = skipHorizontalSpaces(line, start)
+
+  if (quoteStart === start || quoteStart >= line.length) {
+    return quoteStart
+  }
+
+  const quote = line[quoteStart]
+
+  if (quote !== '"' && quote !== "'") {
+    return quoteStart
+  }
+
+  const lastQuote = quote === '"' ? lineIndex.lastDoubleQuote : lineIndex.lastSingleQuote
+
+  if (quoteStart >= lastQuote) {
+    return start
+  }
+
+  const close = line.indexOf(quote, quoteStart + 1)
+
+  return skipHorizontalSpaces(line, close + 1)
+}
+
+function parseFilesystemImageAt(
+  line: string,
+  start: number,
+  lineIndex: LineImageIndex
+): { alt: string; end: number; target: string } | null {
+  const altClose = lineIndex.closeBracket.get(start + 1)
+
+  if (altClose === undefined) {
+    return null
+  }
+
+  const destStart = skipHorizontalSpaces(line, altClose + 2)
+  const prefixProbeStart = line[destStart] === '<' ? destStart + 1 : destStart
+
+  if (!LOCAL_FILESYSTEM_IMAGE_PREFIX_RE.test(line.slice(prefixProbeStart, prefixProbeStart + 9))) {
+    return null
+  }
+
+  const parsed = parseImageDestination(line, destStart, lineIndex)
+
+  if (!parsed || !isLocalFilesystemImageTarget(parsed.target)) {
+    return null
+  }
+
+  const afterTitle = skipOptionalMarkdownTitle(line, parsed.nextIndex, lineIndex)
+
+  if (line[afterTitle] !== ')') {
+    return null
+  }
+
+  return { alt: line.slice(start + 2, altClose), end: afterTitle + 1, target: parsed.target }
+}
+
+function rewriteFilesystemImagesInLine(line: string): string {
+  const firstOpen = line.indexOf('![')
+
+  if (firstOpen === -1 || line.indexOf('](', firstOpen + 2) === -1) {
+    return line
+  }
+
+  const lineIndex = indexLineForImages(line)
+
+  if (lineIndex.closeBracket.size === 0) {
+    return line
+  }
+
+  let cursor = 0
+  let out = ''
+
+  while (cursor < line.length) {
+    const start = line.indexOf('![', cursor)
+
+    if (start === -1) {
+      out += line.slice(cursor)
+      break
+    }
+
+    const match = parseFilesystemImageAt(line, start, lineIndex)
+
+    if (!match) {
+      out += line.slice(cursor, start + 2)
+      cursor = start + 2
+      continue
+    }
+
+    out += line.slice(cursor, start)
+    out += `[${match.alt}](${mediaImageMarkdownHref(match.target)})`
+    cursor = match.end
+  }
+
+  return out
+}
+
+function rewriteFilesystemImages(text: string): string {
+  if (!text.includes('![') || !text.includes('](')) {
+    return text
+  }
+
+  return text.split('\n').map(rewriteFilesystemImagesInLine).join('\n')
+}
 
 // Transcript directives (`::name{...}`) carry DATA in their attributes: a task
 // brief, a signed URL with `_`/`~`/`&` in its query. Every prose rewrite here
@@ -510,7 +748,9 @@ function escapeUnknownHtmlLikeTags(text: string): string {
 // reads the file directly, remote fetches it over the authenticated /api/fs
 // bridge — so the same transcript works from every machine that opens it.
 function routeFileLinksToPreview(text: string): string {
-  return text.replace(FILE_LINK_RE, (match: string, ...args: unknown[]) => {
+  const withImages = rewriteFilesystemImages(text)
+
+  return withImages.replace(FILE_LINK_RE, (_match: string, ...args: unknown[]) => {
     const groups = args.at(-1) as { label: string; target: string }
     const target = groups.target.replace(/^<|>$/g, '')
 

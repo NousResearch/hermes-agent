@@ -6,13 +6,12 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { _electron, type ElectronApplication, type Page } from '@playwright/test'
-import { z } from 'zod'
-
+import { mountTypeFor } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { resolveDesktopHermesHome } from '../../../apps/desktop/electron/data-paths.mjs'
 import { applyBundleEnvironment } from '../../../apps/desktop/scripts/bundle-env.mjs'
 import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForChatReady } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
-import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readInstallationCommit, reusedDesktopBuildCommit } from '../../../tests-js/scripts/desktop-smoke-process.ts'
+import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readBundledBundleEnvFromStamp, readInstallationCommit, reusedDesktopBuildCommit } from '../../../tests-js/scripts/desktop-smoke-process.ts'
+import { _electron, type ElectronApplication, type Page, z } from '../../../tests-js/scripts/e2e-driver-deps.ts'
 import { validateMockUrl, writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config.ts'
 import { type MockServer, startMockServer } from '../../../tests-js/scripts/mock-server.ts'
 
@@ -27,14 +26,14 @@ const absolutePath = z.string().refine(path.isAbsolute, 'Expected an absolute pa
 const optionsSchema = z.object({
   exe: absolutePath, root: absolutePath, origin: z.enum(['source', 'bundled']),
   home: absolutePath, 'user-data': absolutePath, out: absolutePath,
-  phase: z.enum(['old', 'new', 'installed']), 'expect-commit': z.string().regex(/^[0-9a-f]{40}$/),
+  phase: z.enum(['old', 'new', 'installed', 'relaunch']), 'expect-commit': z.string().regex(/^[0-9a-f]{40}$/),
   'launch-spec': absolutePath.optional(), 'mock-url': z.string().optional(),
+  appimage: z.boolean().optional(), stamp: absolutePath.optional(),
 })
 type SmokeOptions = z.infer<typeof optionsSchema>
 
 const launchSpecSchema = z.object({
   argv: z.array(z.string()).min(1), cwd: absolutePath,
-  // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
   env: z.record(z.string(), z.string()), matchedShape: z.enum(['source', 'packaged']),
 })
 
@@ -51,6 +50,8 @@ interface RunningDesktop {
   resources: string
   userData: string
   home: string
+  appImage?: string | null
+  appDir?: string | null
 }
 
 interface ElectronProcess extends NodeJS.Process {
@@ -95,6 +96,19 @@ function requireEmptyHermesHome(home: string): void {
   }
 }
 
+/** After an update or relaunch the app reopens the profile the earlier phase left,
+ * so the follow-up smoke expects state there. Reseeding it is safe only when the
+ * prediction is one of this run's own homes, never a real profile the resolver fell through to. */
+export function admitPredictedHermesHome(home: string, phase: SmokeOptions['phase'], runHomes: readonly string[]): void {
+  if (phase !== 'new' && phase !== 'relaunch') {
+    requireEmptyHermesHome(home)
+    return
+  }
+  if (!runHomes.some((runHome: string): boolean => path.relative(runHome, home) === '')) {
+    throw new Error(`Predicted Hermes home ${home} is not one of this run's homes (${runHomes.join(', ')}); refusing to seed it after the update`)
+  }
+}
+
 export function resolveSmokeLaunch(options: SmokeOptions): Launch {
   const spec = options['launch-spec'] ? launchSpecSchema.parse(JSON.parse(fs.readFileSync(options['launch-spec'], 'utf8').replace(/^\uFEFF/, ''))) : null
   const env = smokeEnvironment({ ...process.env, ...spec?.env }, options.home, options['user-data'])
@@ -108,7 +122,6 @@ export function resolveSmokeLaunch(options: SmokeOptions): Launch {
       throw new Error('Source launch cwd is outside the expected installation')
     }
     cwd = spec.cwd
-    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
     if (spec.matchedShape === 'source') {
       const index = spec.argv.indexOf('electron')
       if (index < 0 || !spec.argv.includes('.')) {
@@ -228,11 +241,36 @@ async function gracefulClose(app: ElectronApplication): Promise<void> {
   }
 }
 
+function verifyAppImageDesktop(running: RunningDesktop, options: SmokeOptions): void {
+  if (!running.appImage || fs.realpathSync(running.appImage) !== fs.realpathSync(options.exe)) {
+    throw new Error('Running AppImage differs from --exe')
+  }
+  if (!running.appDir || !within(running.appDir, running.executable) || !within(running.appDir, running.resources)) {
+    throw new Error('Running Electron executable or resources escaped the AppImage mount')
+  }
+  const mountType = mountTypeFor(fs.realpathSync(running.resources), fs.readFileSync('/proc/self/mountinfo', 'utf8'))
+  if (!mountType || !/^fuse(\.|blk$|$)/.test(mountType)) {
+    throw new Error(`Expected a FUSE-mounted AppImage, got mount type ${mountType ?? '(none)'}`)
+  }
+  if (fs.readFileSync(path.join(running.resources, 'install-stamp.json'), 'utf8') !== fs.readFileSync(options.stamp!, 'utf8')) {
+    throw new Error('Mounted AppImage install-stamp.json differs from the verified artifact stamp')
+  }
+  const copyDir = path.dirname(options.root)
+  const marker = z.object({ key: z.string() }).parse(JSON.parse(fs.readFileSync(path.join(copyDir, 'complete.json'), 'utf8')))
+  if (marker.key !== path.basename(copyDir) || !fs.existsSync(options.root)) {
+    throw new Error('Expected a verified stable AppImage payload copy beside complete.json')
+  }
+}
+
 async function verifyRunningDesktop(app: ElectronApplication, options: SmokeOptions, launch: Launch, predictedHome?: string): Promise<RunningDesktop> {
   const running = await app.evaluate(({ app: electronApp }): RunningDesktop => {
     // SAFETY: this callback runs in Electron main, whose process includes resourcesPath.
     const runtime = process as ElectronProcess
-    return { pid: runtime.pid, executable: runtime.execPath, resources: runtime.resourcesPath, userData: electronApp.getPath('userData'), home: electronApp.getPath('home') }
+    return {
+      pid: runtime.pid, executable: runtime.execPath, resources: runtime.resourcesPath,
+      userData: electronApp.getPath('userData'), home: electronApp.getPath('home'),
+      appImage: runtime.env.APPIMAGE ?? null, appDir: runtime.env.APPDIR ?? null,
+    }
   })
   // Chromium resolves DIR_HOME from the HOME env only on Linux; macOS
   // (NSHomeDirectory) and Windows (CSIDL_PROFILE) ignore it, so the home
@@ -249,6 +287,10 @@ async function verifyRunningDesktop(app: ElectronApplication, options: SmokeOpti
     if (fs.realpathSync(running.userData) !== fs.realpathSync(options['user-data']) || !homeHonored) {
       throw new Error('Desktop did not honor the isolated home and userData directories')
     }
+  }
+  if (options.appimage) {
+    verifyAppImageDesktop(running, options)
+    return running
   }
   if (fs.realpathSync(running.executable) !== fs.realpathSync(options.exe)) {
     throw new Error('Running Electron executable differs from --exe')
@@ -275,6 +317,31 @@ function assertResolvedIdentity(identity: ChatIdentity, options: SmokeOptions, p
 
 export type LaunchElectron = (launch: Parameters<typeof _electron.launch>[0]) => Promise<ElectronApplication>
 
+const LAUNCH_KIND: Record<SmokeOptions['phase'], string> = {
+  old: 'installed-launch',
+  installed: 'installed-launch',
+  new: 'post-update-launch',
+  relaunch: 'relaunch',
+}
+
+function readSmokeBundleEnv(options: SmokeOptions): Record<string, string | null> | undefined {
+  fs.accessSync(options.exe, fs.constants.X_OK)
+  if (options.appimage) {
+    if (process.platform !== 'linux' || options.origin !== 'bundled' || !options.stamp) {
+      throw new Error('--appimage requires Linux bundled mode and --stamp')
+    }
+    fs.accessSync(options.stamp)
+    if (options.phase !== 'installed') { fs.accessSync(options.root) }
+    return readBundledBundleEnvFromStamp(options.stamp)
+  }
+  fs.accessSync(options.root)
+  return options.origin === 'bundled' ? readBundledBundleEnv(options.root) : undefined
+}
+
+function readyTimeoutMs(options: SmokeOptions): number {
+  return options.appimage && options.phase === 'installed' ? 240_000 : 120_000
+}
+
 // `launchApp` is a parameter so a test can substitute a failing launcher and
 // exercise the seeding that happens before the launch without touching Playwright.
 export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp: LaunchElectron = (launch) => _electron.launch(launch)): Promise<void> {
@@ -287,14 +354,12 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
   let predictedHome: string | undefined
   const consoleLines: string[] = []
   try {
-    fs.accessSync(options.exe, fs.constants.X_OK)
-    fs.accessSync(options.root)
+    const bundleEnv = readSmokeBundleEnv(options)
     const launch: Launch = resolveSmokeLaunch(options)
-    const bundleEnv: Record<string, string | null> | undefined = options.origin === 'bundled' ? readBundledBundleEnv(options.root) : undefined
     predictedHome = bundleEnv ? predictSmokeHermesHome(launch.env, bundleEnv) : undefined
 
     // Check before the driver creates its sandbox folders inside this home.
-    if (predictedHome) { requireEmptyHermesHome(predictedHome) }
+    if (predictedHome) { admitPredictedHermesHome(predictedHome, options.phase, candidateSmokeHermesHomes(options.home, options['user-data'])) }
 
     fs.mkdirSync(options.home, { recursive: true })
     fs.mkdirSync(options['user-data'], { recursive: true })
@@ -327,7 +392,11 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     page = await pickAppWindow(app, (message: string): void => { consoleLines.push(redact(message)) })
     page.on('pageerror', (error: Error): void => { consoleLines.push(redact(error.message)) })
     await prepareWindowForInput(app, page)
-    await waitForChatReady(page)
+    let discoverySplashDismissed: 'first-time' | 'rename' | null = null
+    await waitForChatReady(page, readyTimeoutMs(options), {
+      discoverySplash: options.phase === 'relaunch' ? 'forbid' : 'dismiss',
+      onDiscoverySplashDismissed: (kind): void => { discoverySplashDismissed = kind },
+    })
     const running = await verifyRunningDesktop(app, options, launch, predictedHome)
     const connection = await backendConnection(page)
     const base = new URL(connection.baseUrl)
@@ -348,16 +417,20 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     // environment, those two facts are the available evidence; a ledger-attached host
     // backend is not tied to the app by ancestry and must prove its tree itself; a canonical
     // gateway whose cwd is unreadable must report the installed commit.
-    const provenanceCommit = readInstallationCommit(options.root, options.origin)
+    const provenanceRoot = options.appimage ? path.join(running.resources, 'agent-payload') : options.root
+    const provenanceCommit = readInstallationCommit(provenanceRoot, options.origin)
     assertBackendOrigin(backend, options.root, options.origin, { appReportedRoot: identity.hermesRoot, installedCommit: provenanceCommit })
     if (provenanceCommit !== options['expect-commit']) { throw new Error('Installed commit differs from --expect-commit') }
     // Trace only chat actions. Connection probes can return credential-bearing logs.
     await app.context().tracing.start({ screenshots: true, snapshots: false, sources: false })
     const reusedBuildCommit = reusedDesktopBuildCommit(options.root, options.origin, provenanceCommit)
-    const chat = await runDesktopChatSmoke(page, { mockUrl, phase: options.phase, outDir: out, expectCommit: options['expect-commit'], provenanceCommit, reusedBuildCommit })
+    const chat = await runDesktopChatSmoke(page, {
+      mockUrl, phase: options.phase, outDir: out, expectCommit: options['expect-commit'],
+      provenanceCommit, reusedBuildCommit, discoverySplash: 'forbid', discoverySplashDismissed,
+    })
     fs.writeFileSync(receiptPath, `${JSON.stringify({ ...chat, status: 'closing' }, null, 2)}\n`)
     const result = { ...chat, origin: options.origin, root: options.root, executable: options.exe, running, predictedHome,
-      localModeConfigured: true, backend: { ...backend, command: redact(backend.command) }, launchKind: options.phase === 'new' ? 'post-update-launch' : 'installed-launch' }
+      localModeConfigured: true, backend: { ...backend, command: redact(backend.command) }, launchKind: LAUNCH_KIND[options.phase] }
     await app.context().tracing.stop({ path: path.join(out, `desktop-chat-${options.phase}.zip`) })
     await gracefulClose(app)
     app = undefined
@@ -384,6 +457,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     exe: { type: 'string' }, root: { type: 'string' }, origin: { type: 'string' }, home: { type: 'string' },
     'user-data': { type: 'string' }, out: { type: 'string' }, phase: { type: 'string' },
     'expect-commit': { type: 'string' }, 'launch-spec': { type: 'string' }, 'mock-url': { type: 'string' },
+    appimage: { type: 'boolean', default: false }, stamp: { type: 'string' },
   } })
 
   // When the app exits before printing its debugger line, Playwright's Electron.launch rejects

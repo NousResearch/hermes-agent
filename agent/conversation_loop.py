@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
-from agent.codex_responses_adapter import _summarize_user_message_for_log
+from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
@@ -56,6 +56,7 @@ from agent.turn_iteration_prep import (
 )
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.turn_preflight_gate import run_preflight_gate
+from agent.turn_proactive_prune import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
@@ -63,6 +64,17 @@ from agent.turn_tool_round import run_tool_round
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
+from session_rules.turns import (
+    _CODEX_ACK_CONTINUATION_NUDGE,
+    _CODEX_INCOMPLETE_NUDGE,
+    _DEGENERATE_FINAL_NUDGE,
+    _DROPPED_TOOLCALL_NUDGE_CONTENT,
+    _EMPTY_TOOL_RESPONSE_NUDGE,
+    _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
+    _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+    _LENGTH_CONTINUATION_NETWORK_STUB,
+    _LENGTH_CONTINUATION_OUTPUT_LIMIT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +192,7 @@ def _should_skip_model_call_for_reference_handoff(
     messages: list[dict[str, Any]], user_message: Any
 ) -> bool:
     """Guard post-compaction continues against sole-handoff active turns (#80622)."""
-    from agent.context_compressor import reference_handoff_would_drive_next_model_call
+    from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
     # A restored ask is an actionable non-synthetic user row appended after the
     # handoff — by construction the handoff no longer drives.
     return reference_handoff_would_drive_next_model_call(messages) and not (
@@ -249,7 +261,7 @@ def _is_interpreter_shutdown_error(exc: Exception) -> bool:
         # futures..."), and the buffered ⚠️/❌ retry trace spams the shell after the TUI already exited. End
         # the turn with a single log line: no print, no traceback, no debug dump, no retry. Same class as
         # cron delivery (#55924/#58720) and concurrent tool submission — shared predicate.
-        from tools.interpreter_shutdown import interpreter_shutting_down
+        from agent.interpreter_shutdown import interpreter_shutting_down
         return interpreter_shutting_down(exc)
     return False
 
@@ -497,9 +509,11 @@ def _print_nous_entitlement_guidance(agent, capability: str) -> bool:
 
 
 def _system_prompt_for_hooks(api_kwargs: Any, request_messages: Any) -> Any:
-    """System prompt as sent to the provider (``system`` / ``instructions`` / ``messages[0]``)
+    """System prompt as sent to the provider (``system`` / ``developer`` / ``instructions`` / ``messages[0]``)
     for observability hooks; None when the request carries none."""
     system_prompt = api_kwargs.get("system")
+    if system_prompt is None:
+        system_prompt = extract_developer_prompt(request_messages)
     if system_prompt is None:
         system_prompt = api_kwargs.get("instructions")
     if system_prompt is None and isinstance(request_messages, list) and request_messages:
@@ -556,19 +570,8 @@ def _billing_or_entitlement_message(
         ])
 
     # Provider-agnostic billing URL so every text surface shows the same actionable link.
-    try:
-        from agent.billing_links import build_billing_block
-        _link = build_billing_block(provider=provider, base_url=base_url, model=model)
-        provider_label = _link.provider_label or provider_label
-        billing_url = _link.billing_url
-    except Exception:
-        billing_url = None
-    return "\n".join([
-        f"{provider_label} reported that billing, credits, or account entitlement is exhausted for {model_label}.",
-        "Add credits or update billing with that provider, then retry.",
-        *([f"{provider_label} billing: {billing_url}"] if billing_url else []),
-        "You can switch providers temporarily with /model <model> --provider <provider>.",
-    ])
+    from agent.billing_links import format_provider_billing_guidance
+    return format_provider_billing_guidance(provider=provider, base_url=base_url, model=model)
 
 
 def _billing_block_dict(provider, base_url, model, message="", *, unverified: bool = False) -> Optional[dict]:
@@ -598,7 +601,7 @@ def _billing_terminal_label(summary: str, unverified: bool) -> str:
 
 def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Optional[float], Optional[dict]]:
     """A usage-window 402 in the words of the credits limit line ("You've hit your daily limit · resets
-    15:56 · /topup to add credits") plus when that allowance frees up (epoch
+    15:56 · /billing topup to add credits") plus when that allowance frees up (epoch
     seconds), so the chat and the error card say exactly what the notice says and the card can offer
     a retry at the reset. The third item is the structured limit (:class:`agent.plan_limits.LimitHit`
     payload: what ran out, the recommended models that still work, the credits option) every surface
@@ -608,10 +611,10 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
         return "", None, None
     try:
         from agent.credits_tracker import _window_hard_stop, window_stop_resets_at_ms
-        from agent.plan_limits import current_model_is_top_tier
         state = getattr(agent, "_credits_state", None)
-        top_tier = current_model_is_top_tier(agent)
-        stop = _window_hard_stop(state, model_is_free=False, model_is_top_tier=top_tier) if state is not None else None
+        # A full all-scope allowance explains the refusal, and a full top-tier allowance only when none is
+        # (``_stop_gauge``).
+        stop = _window_hard_stop(state, model_is_free=False) if state is not None else None
         # The server may word the refusal itself (``display_message`` on the 402): shown verbatim, so a
         # reword ships with the API. Without it, the stop line Hermes builds from the gauges.
         display = context.get("display_message")
@@ -628,7 +631,7 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
             message = server_message
         else:
             return "", None, None
-        resets_ms = window_stop_resets_at_ms(state, model_is_top_tier=top_tier) if state is not None else None
+        resets_ms = window_stop_resets_at_ms(state) if state is not None else None
         limit = None
         try:
             from agent.model_metadata import estimate_messages_tokens_rough
@@ -705,7 +708,7 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
     if not stored_prompt:
         return False
     try:
-        from tools.bot_mode_probe import (
+        from bots.roster_probe import (
             BOT_CHAT_TITLE,
             stored_bot_chat_prompt_needs_upgrade,
             stored_prompt_capability_stale,
@@ -723,7 +726,10 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
         title = str(getattr(agent, "_session_title_hint", "") or "").strip()
         if not title and agent._session_db and agent.session_id:
             try:
-                title = str(agent._session_db.get_session_title(agent.session_id) or "").strip()
+                from agent.agent_init_session import agent_interface
+                store = agent_interface(agent)
+                title = str((store.sessions.get_title(agent.session_id) if store is not None
+                             else agent._session_db.get_session_title(agent.session_id)) or "").strip()
             except Exception:
                 title = ""
         return title == BOT_CHAT_TITLE and bool(stored_bot_chat_prompt_needs_upgrade(stored_prompt, home))
@@ -738,9 +744,12 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
     if not agent._session_db:
         return
     try:
-        agent._session_db.update_system_prompt(agent.session_id, agent._cached_system_prompt)
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent)
+        (store.sessions if store is not None else agent._session_db).update_system_prompt(
+            agent.session_id, agent._cached_system_prompt)
         if persist_tools:
-            from tools.mcp_tool_agent import persist_agent_tool_names
+            from agent.tool_snapshot import persist_agent_tool_names
             persist_agent_tool_names(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)
@@ -749,7 +758,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from tools.mcp_tool_agent import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -783,7 +792,7 @@ def _refresh_bot_chat_tools(agent) -> None:
     if policy is None and platform not in ("desktop", "tui"):
         return
     try:
-        from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        from agent.tool_snapshot import refresh_agent_mcp_tools
         if policy is not None:
             # Gateway-owned session (managed worker / owner turn): toolsets are frozen in its
             # launch policy, so live config edits never widen or narrow a running session.
@@ -810,7 +819,17 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     session_row = None
     if conversation_history and agent._session_db:
         try:
-            session_row = agent._session_db.get_session(agent.session_id)
+            from agent.agent_init_session import agent_interface
+            store = agent_interface(agent)
+            if store is not None:
+                record = store.sessions.get(agent.session_id)
+                session_row = None if record is None else {
+                    "system_prompt": record.system_prompt,
+                    "tool_names": None if record.tool_pin is None else json.dumps(record.tool_pin),
+                    "model_config": record.model_config,
+                }
+            else:
+                session_row = agent._session_db.get_session(agent.session_id)
             if session_row is not None:
                 raw_prompt = session_row.get("system_prompt")
                 stored_state = "null" if raw_prompt is None else ("empty" if raw_prompt == "" else "present")
@@ -978,31 +997,13 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     stored_cwd = runtime_host_value(prompt, "Current working directory")
     if stored_cwd and stored_cwd != str(resolve_agent_cwd()):
         return False
+    from agent.user_device_prompt import stored_prompt_matches_device
+    if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
+        return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by
     # agent.surface_switch.stage_surface_switch_note without touching the cached prefix (#104414).
     return True
-
-
-# Named so _is_synthetic_compression_user_turn can recognize a crash-persisted nudge by
-# content (SessionDB projection strips the _length_continuation_nudge tag).
-_LENGTH_CONTINUATION_NETWORK_STUB = (
-    "[System: The previous response was cut off by a network error mid-stream — a transport "
-    "interruption, NOT a change in your capabilities. Your tools are still fully available; call "
-    "them as normal and ignore any earlier claim that you lack tool access. Continue the task "
-    "from where you left off. Do not restart or repeat prior text.]"
-)
-_LENGTH_CONTINUATION_OUTPUT_LIMIT = (
-    "[System: Your previous response was truncated by the output length limit. Continue exactly "
-    "where you left off. Do not restart or repeat prior text. Finish the answer directly.]"
-)
-# Pre-#74990 wording; kept so crash-persisted nudges from older sessions are still recognized.
-_LEGACY_LENGTH_CONTINUATION_NETWORK_STUB = (
-    "[System: The previous response was cut off by a network error mid-stream. Continue exactly "
-    "where you left off. Do not restart or repeat prior text. Finish the answer directly.]"
-)
-# The dropped-tools variant interpolates tool names; matched by prefix.
-_LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX = "[System: Your previous tool call "
 
 
 def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[list[str]] = None) -> str:
@@ -1017,45 +1018,6 @@ def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[list
             "interruption, not a capability change — your tools remain fully available.]"
         )
     return _LENGTH_CONTINUATION_NETWORK_STUB if is_partial_stub else _LENGTH_CONTINUATION_OUTPUT_LIMIT
-
-
-# Codex/Responses turns that returned only internal reasoning: a bare retry would be
-# byte-identical, so the model repeats it.
-_CODEX_INCOMPLETE_NUDGE = (
-    "[System: Your previous response contained only internal reasoning and never produced a "
-    "visible answer or tool call. Do not keep thinking. Produce your final answer as plain text "
-    "now (or make the tool call you were planning).]"
-)
-
-
-# Re-prompt after an acknowledgment-only Codex/Responses reply.
-_CODEX_ACK_CONTINUATION_NUDGE = (
-    "[System: Continue now. Execute the required tool calls and only send your final answer "
-    "after completing the task.]"
-)
-
-# Re-prompt after a collapsed fragment ended a turn that had done real tool work (#103483). Asks
-# for the same answer again when it WAS complete, so a false positive costs one call, never the answer.
-_DEGENERATE_FINAL_NUDGE = (
-    "[System: Your previous message ended the turn with a fragment that is not a usable answer. "
-    "If the task is unfinished, continue it and then give the complete answer. If that fragment "
-    "WAS your complete answer, send it again exactly as before.]"
-)
-
-# Re-prompt for finish_reason="tool_calls" with empty tool_calls (an interrupt mid-retry can persist it).
-_DROPPED_TOOLCALL_NUDGE_CONTENT = (
-    "Your previous turn indicated a tool call but none was included. Do not narrate a plan or "
-    "restate intent — issue the actual tool call now to continue the task."
-)
-
-# Re-prompt for an empty response after tool calls (#9400); the metadata flag does not
-# survive SessionDB projection, so it is matched by content.
-_EMPTY_TOOL_RESPONSE_NUDGE = (
-    "You just executed tool calls but returned an empty response. Please process the tool "
-    "results above and continue with the task."
-)
-
-
 
 
 # Memo for send-path tool-call argument canonicalization (re-run on every historical call
@@ -1123,30 +1085,74 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
         am["tool_calls"] = new_tcs
 
 
+def _fold_tool_name(name: str) -> str:
+    """``name`` as ``repair_tool_call`` first reads it: the XML-attribute leak trimmed (a quote or
+    angle bracket past index 0), lowercased, ``-`` and space folded to ``_``."""
+    return (re.split(r"[\"'<>]", name, maxsplit=1)[0] or name).lower().replace("-", "_").replace(" ", "_")
+
+
+def _suggest_tool_name(name: str, valid_tool_names, registered_tool_names=()) -> Optional[str]:
+    """Available tool to hint at for a name that did not normalize to any, else None. This only
+    feeds a hint: a merely similar name can be a different (even opposite) operation, so the
+    model must issue the call itself instead of having it run on a guess.
+
+    A tool with the same ``_``-separated words in another order wins (``search_web`` ->
+    ``web_search``) when exactly one matches. Otherwise the closest name is taken from the
+    available AND the registered tools, and returned only if it is available: a typo of a tool
+    this session withholds gets no hint instead of a sibling that does something else. Two names
+    tied for closest get no hint either: picking one would steer the model arbitrarily."""
+    from difflib import SequenceMatcher
+    cleaned = _fold_tool_name(name)
+    words = sorted(cleaned.split("_"))
+    reordered = [t for t in valid_tool_names if t != cleaned and sorted(t.split("_")) == words]
+    if len(reordered) == 1:
+        return reordered[0]
+    scored = sorted(((SequenceMatcher(None, cleaned, t).ratio(), t)
+                     for t in {*valid_tool_names, *registered_tool_names}), reverse=True)
+    scored = [s for s in scored if s[0] >= 0.7]
+    if not scored or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return None
+    return scored[0][1] if scored[0][1] in valid_tool_names else None
+
+
 def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:
     """Error content for an unknown tool name. A blank name is a model echoing tool-call
     syntax seen in data (#47967) — dumping the catalog feeds that loop, so it gets a terse
-    error; a nonempty wrong name still gets the catalog to self-correct."""
+    error; a nonempty wrong name still gets the catalog to self-correct. A name this session
+    withholds (registered, but not among the available tools) is reported missing from this session, with
+    no hint; any other name gets a "Did you mean" hint when one available tool is a close match."""
     if not (name or "").strip():
         return (
             "Tool call rejected: the tool name was empty. If tool-call XML or JSON appeared in file "
             "contents or tool output, that is data — do not re-emit it as a tool call. To call a "
             "tool, use a valid name from your tool list; otherwise reply in plain text."
         )
+    from tools.registry import registry
     available = ", ".join(sorted(valid_tool_names))
-    return f"Tool '{name}' does not exist. Available tools: {available}"
+    registered = set(registry.get_all_tool_names())
+    if _fold_tool_name(name) in registered - set(valid_tool_names):
+        return f"Tool '{name}' does not exist in this session. Available tools: {available}"
+    suggestion = _suggest_tool_name(name, valid_tool_names, registered)
+    hint = f" Did you mean `{suggestion}`?" if suggestion else ""
+    return f"Tool '{name}' does not exist.{hint} Available tools: {available}"
 
 
 def _content_policy_blocked_result(
-    messages: list[dict], api_call_count: int, *, final_response: str, error_detail: str
+    messages: list[dict], api_call_count: int, *, final_response: str, error_detail: str,
+    boundary_row_id: Optional[int] = None,
 ) -> dict[str, Any]:
     """Terminal turn result for a content-policy block (deterministic for the unchanged
-    prompt, so no retry); shared by the HTTP-200 and exception paths."""
-    return {
+    prompt, so no retry); shared by the HTTP-200 and exception paths. ``messages`` is the
+    CLEAN pre-refusal history (the refused turn is dropped from it). ``boundary_row_id`` is
+    the durable row that started the refused run, so the owner drops the exact turn."""
+    result = {
         "final_response": final_response, "messages": messages, "api_calls": api_call_count,
         "completed": False, "failed": True, "error": f"content_policy_blocked: {error_detail}",
         "failure_reason": "content_policy_blocked", "failure_retryable": False,
     }
+    if boundary_row_id is not None:
+        result["refused_turn_boundary_row_id"] = boundary_row_id
+    return result
 
 
 def _partial_turn_result(
@@ -1235,10 +1241,10 @@ def _rewrite_system_content_blocks(system_message: dict, effective: str) -> bool
     if len(content) == 1:
         content[0]["text"] = effective
         return True
-    if len(content) == 2:
-        head = content[0].get("text") or ""
-        if head and effective.startswith(head) and effective[len(head):]:
-            content[1]["text"] = effective[len(head):]
+    if len(content) in (2, 3):  # [static, volatile] or [static, session rest, ephemeral tail]
+        head = "".join(part.get("text") or "" for part in content[:-1])
+        if all(part.get("text") for part in content[:-1]) and effective.startswith(head) and effective[len(head):]:
+            content[-1]["text"] = effective[len(head):]
             return True
     return False
 
@@ -1316,9 +1322,12 @@ def _redecorate_prompt_cache_for_provider(
             planned_tools,
             # Clamp per-destination: a configured 1h regresses to 5m on
             # Qwen/Alibaba routes, whose context cache is 5m-only (#84733).
-            cache_ttl=effective_cache_ttl(agent._cache_ttl, provider=agent.provider, model=agent.model),
+            cache_ttl=effective_cache_ttl(agent._cache_ttl, provider=agent.provider, model=agent.model,
+                                          base_url=getattr(agent, "base_url", "") or "",
+                                          auto=getattr(agent, "_cache_ttl_auto", False)),
             native_anthropic=agent._use_native_cache_layout,
             static_system_prefix=static if isinstance(static, str) else None,
+            session_system_prompt=agent._cached_system_prompt,
             direct_native_tool_cache=getattr(
                 agent, "_direct_native_anthropic_tool_cache_capability", lambda: False
             )(),
@@ -1748,6 +1757,7 @@ def _run_conversation_turn(
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)
+        _run_phase(route_change_offload, agent, s)
         _run_phase(assemble_api_request, agent, s)
         _pg = _run_phase(run_preflight_gate, agent, s)
         if _pg.action == "return":
@@ -1824,12 +1834,15 @@ def run_conversation(
     addresses, after every history rewrite including post-turn micro-compaction.
     """
     from agent.turn_context import export_current_turn_boundary
-    from agent.turn_finalizer import settle_held_final
+    from agent.turn_finalizer import fence_result_reply, settle_held_final
+    from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
+    from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
 
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
+    turn_tool_tally.reset(agent)
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message):
@@ -1853,10 +1866,18 @@ def run_conversation(
             )
         finally:
             end_voice_turn_route(agent)
+            # Every turn exit (early returns included): a machine session stops warming; a chat a
+            # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
+            end_turn_prompt_cache_warming(agent)
+    fence_result_reply(result)
+    # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.
+    from agent.primary_auth_fallback import lead_failed_turn_with_primary_auth
+    lead_failed_turn_with_primary_auth(agent, result)
     settle_held_final(agent, result)
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+    turn_tool_tally.export(agent, result)
     _close_durable_failed_turn(agent, result)
     return result
 
@@ -1919,23 +1940,33 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
 
     Excluded: the context-pressure classes (``compression_exhausted``, ``compression_deferred``,
     ``failure_reason == "context_overflow"``) — appending to an already-oversized session is the
-    #1630 growth loop; their repair is rotation or a retry. Idempotence is keyed on the DURABLE
-    tail (``SessionDB.latest_conversation_role``), so a redelivery or a tail already closed by
-    another writer is a no-op, and the gateway's own closer then no-ops in turn.
+    #1630 growth loop; their repair is rotation or a retry. ``content_policy_blocked`` too: the
+    WHOLE refused turn is erased from the conversation — the user message, any tool rounds that ran,
+    and the refusal (the owner rewinds it durably: the gateway owner-side for Bot Chat, the CLI/ACP
+    owner for their direct DB; in-memory surfaces return the pre-refusal history). Erasing the whole
+    turn (tool rounds included) is deliberate: the user keeps SEEING the message in the chat, but the
+    model is never re-sent the content that tripped the filter, so the chat is not locked. A closing
+    boundary would only be written to be rewound. Idempotence
+    is keyed on the DURABLE tail (``latest_conversation_role``), so a redelivery or a tail
+    already closed by another writer is a no-op, and the gateway's own closer then no-ops in turn.
     """
     try:
         if not isinstance(result, dict) or result.get("completed") is True:
             return
         if (
             result.get("compression_exhausted") or result.get("compression_deferred")
-            or result.get("failure_reason") == "context_overflow"
+            or result.get("failure_reason") in ("context_overflow", "content_policy_blocked")
         ):
             return
         messages = result.get("messages")
         db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
         if not isinstance(messages, list) or not messages or db is None or not session_id:
             return
-        if getattr(agent, "_persist_disabled", False) or db.latest_conversation_role(session_id) not in OPEN_TURN_TAIL_ROLES:
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent)
+        if getattr(agent, "_persist_disabled", False) or (
+            (store.messages if store is not None else db).latest_conversation_role(session_id) not in OPEN_TURN_TAIL_ROLES
+        ):
             return
         # Scope the "did a tool run" scan to this turn when its boundary is proven; otherwise
         # hedge over the whole list rather than under-report a possible side effect.

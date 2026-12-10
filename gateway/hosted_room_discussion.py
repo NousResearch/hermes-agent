@@ -9,20 +9,24 @@ Callers must reconcile terminal driver rows into publication plans before asking
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from typing import Any, Literal
 
 from agent.prompt_builder import CONTROL_FRAME_OPENERS
 from gateway import hosted_room_driver as driver
 from gateway import hosted_room_lead as lead_routing
+from gateway import hosted_room_router as router
 from gateway import hosted_rooms
 from gateway import hosted_rooms_common as common
 from gateway.hosted_room_context import scheduled_post_kind, validate_context
 from gateway.hosted_room_task_input import validate_task_input
 from gateway.hosted_rooms_common import compact_json
+from persistence.gateway.hosted_rooms import HostedTaskIdentity
+from session_rules.hosted_rooms import room_tool_name
 
 
 MAX_DISCUSSION_MEMBERS = 6
@@ -33,9 +37,15 @@ MAX_DISCUSSION_DELTA_LINES = 24
 MAX_USER_TEXT_BYTES = 64 * 1024
 MAX_MEMBER_TEXT_BYTES = 64 * 1024
 _TRUNCATED_REPLY_NOTICE = "\n\n[Reply truncated. Ask the Bot to share the full result as a file.]"
+# A settled reply's tool calls (name, outcome, duration), for the person reading the room only. No prompt
+# builder selects this kind (``_thread_messages`` keeps ``message.user``/``message.member``), so it never
+# reaches a member's model.
+TOOLS_EVENT_KIND = "turn.tools"
+MAX_TURN_TOOL_RECORDS = 32
+_MAX_TOOL_NAME_CHARS = 128
 
 Payload = Mapping[str, Any]
-DecisionStatus = Literal["idle", "task", "settled", "bounded"]
+DecisionStatus = Literal["idle", "task", "settled", "bounded", "route"]
 TerminalKind = Literal["settled", "failed", "cancelled", "deferred"]
 
 _MENTION_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9._:-]*)", re.IGNORECASE)
@@ -83,7 +93,8 @@ _GATEWAY_EVENT_FIELDS = {
         ("reason_code", "thread_id", "discussion_event_id")),
     "room.stop_requested": (frozenset({"cancel_id"}), ("cancel_id",))}
 _EPOCH_STAMPED_KINDS = _TERMINAL_EVENT_KINDS | {
-    "message.member", lead_routing.ASSIGNMENT_EVENT_KIND, *_GATEWAY_EVENT_FIELDS}
+    "message.member", lead_routing.ASSIGNMENT_EVENT_KIND, router.ROUTED_EVENT_KIND, router.CONTINUED_EVENT_KIND,
+    *_GATEWAY_EVENT_FIELDS}
 
 
 class DiscussionPolicyError(ValueError): """Base class for invalid policy input or unreconstructable state."""
@@ -130,7 +141,7 @@ class DiscussionRoom:
 @dataclass(frozen=True)
 class DiscussionTaskPlan:
     """One deterministic member turn compatible with the driver schema."""
-    identity: driver.TaskIdentity
+    identity: HostedTaskIdentity
     payload: Mapping[str, Any]
     discussion_event_id: str
     member: DiscussionMember
@@ -148,6 +159,8 @@ class DiscussionDecision:
     source_event_seq: int | None = None
     thread_id: str | None = None
     task: DiscussionTaskPlan | None = None
+    #: How many times the user granted this discussion another budget (``room.continued``).
+    continues: int = 0
 
 
 @dataclass(frozen=True)
@@ -167,10 +180,12 @@ class EventPlan:
 
 @dataclass(frozen=True)
 class PublicationPlan:
-    """Ordered visible and terminal effects for one driver task."""
+    """Ordered visible and terminal effects for one driver task, plus the optional tool record that is
+    appended only after them (``record``): it may be refused near a room limit, they may not."""
     task_id: str
     terminal_kind: str
     events: tuple[EventPlan, ...]
+    record: EventPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -181,6 +196,7 @@ class _ValidatedEvent:
     kind: str
     actor: Payload
     payload: Payload
+    member_handle: str | None = None
 
 
 _identifier = partial(common.identifier, error=DiscussionValidationError, max_chars=driver.MAX_IDENTIFIER_CHARS)
@@ -213,7 +229,7 @@ def _member_actor(member: DiscussionMember, *, display_name: bool = True) -> dic
 
 
 def _all_failure_reasons() -> frozenset[str]:
-    from tools.bot_failure_reasons import ALL_REASONS
+    from bots.failure_reasons import ALL_REASONS
     return ALL_REASONS
 
 
@@ -473,7 +489,8 @@ _EVENT_VALIDATORS = {
     "message.user": _validate_user_event, "message.member": _validate_member_message,
     **dict.fromkeys(_TERMINAL_EVENT_KINDS, _validate_terminal_event),
     **dict.fromkeys(_GATEWAY_EVENT_FIELDS, _validate_gateway_event),
-    lead_routing.ASSIGNMENT_EVENT_KIND: lead_routing.validate_assignment_event}
+    lead_routing.ASSIGNMENT_EVENT_KIND: lead_routing.validate_assignment_event,
+    router.ROUTED_EVENT_KIND: router.validate_routed_event, router.CONTINUED_EVENT_KIND: router.validate_continued_event}
 
 
 def _validate_event(raw: Any, *, room: DiscussionRoom, previous_seq: int) -> _ValidatedEvent:
@@ -492,9 +509,14 @@ def _validate_event(raw: Any, *, room: DiscussionRoom, previous_seq: int) -> _Va
             raise DiscussionValidationError(message)
     if kind in _EPOCH_STAMPED_KINDS and raw.get("authority_epoch") != room.authority_epoch:
         raise DiscussionValidationError(f"{kind} authority epoch does not match the room")
+    if (historical := raw.get("_historical_members")) is not None:
+        # History may name a profile that has since been removed from the room and deleted.
+        room = replace(room, members=validate_roster(historical, local_profiles={m["profile"] for m in historical}))
     if (validator := _EVENT_VALIDATORS.get(kind)) is not None:
         payload = validator(kind, payload, actor, room)
-    return _ValidatedEvent(raw=raw, seq=seq, event_id=event_id, kind=kind, actor=actor, payload=payload)
+    handle = _member_by_id(room, payload["member_id"]).handle if kind == "message.member" else None
+    return _ValidatedEvent(raw=raw, seq=seq, event_id=event_id, kind=kind, actor=actor, payload=payload,
+                           member_handle=handle)
 
 
 def _validated_events(events: Sequence[Mapping[str, Any]], *, room: DiscussionRoom) -> tuple[_ValidatedEvent, ...]:
@@ -566,7 +588,7 @@ def _scheduled_job(event: _ValidatedEvent | None) -> str | None:
     return str(event.actor.get("display_name") or event.actor.get("id"))
 
 
-def _format_message(event: _ValidatedEvent, room: DiscussionRoom) -> str:
+def _format_message(event: _ValidatedEvent) -> str:
     if event.kind == "message.user" and (job := _scheduled_job(event)) is None:
         return f"User (user): {event.payload['text']}"
     # Scheduled output is agent-written too (often a summary of fetched content), so it gets the same
@@ -574,7 +596,7 @@ def _format_message(event: _ValidatedEvent, room: DiscussionRoom) -> str:
     text = _MEMBER_CONTROL_FRAME_RE.sub(_MEMBER_CONTROL_FRAME_RELABEL, event.payload["text"])
     if event.kind == "message.user":
         return f'Scheduled job "{job}" (automated post, not the user): {text}'
-    return f"@{_member_by_id(room, event.payload['member_id']).handle}: {text}"
+    return f"@{event.member_handle}: {text}"
 
 
 def _truncate_utf8_text(value: Any, *, max_bytes: int, suffix: str = "") -> str:
@@ -600,7 +622,7 @@ def _context_lines(context: Mapping[str, str] | None) -> list[str]:
 def _build_prompt(
     *, room: DiscussionRoom, member: DiscussionMember, messages: Sequence[_ValidatedEvent], watermark: int,
     seen_through_seq: int, reply_required: bool = False, context: Mapping[str, str] | None = None,
-    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None) -> str:
+    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False) -> str:
     delta = [event for event in messages if watermark < event.seq <= seen_through_seq][- MAX_DISCUSSION_DELTA_LINES:]
     peers = ", ".join(f"@{candidate.handle}" for candidate in room.members if candidate.member_id != member.member_id)
     opening = [
@@ -609,11 +631,12 @@ def _build_prompt(
         "New messages in this thread since your last turn (oldest first):"]
     addressed = (f"- The room lead @{assigned_by.handle} gave the user's message to you." if assigned_by
                  else f'- The scheduled job "{addressed_by_job}" addressed you.' if addressed_by_job
+                 else "- The room picked you to answer the user's message." if routed
                  else "- The user directly addressed you.")
     participation = [
         f"{addressed} Reply with your answer, result, or concrete blocker.",
         '- Do not return "(pass)". If you cannot proceed, explain why and what you need from the user.',
-    ] if reply_required or assigned_by else [
+    ] if reply_required or assigned_by or routed else [
         "- Reply with one conversational message only when you have something new worth adding.",
         '- If you have nothing new to add, reply with exactly "(pass)".']
     rules = [
@@ -624,7 +647,7 @@ def _build_prompt(
     available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1)
     selected: list[str] = []
     for event in reversed(delta):
-        line = f"  {_format_message(event, room)}"
+        line = f"  {_format_message(event)}"
         if (line_bytes := len(line.encode("utf-8")) + 1) > available:
             if not selected and available > 32:
                 selected.append(_truncate_utf8_text(line, max_bytes=available))
@@ -666,7 +689,7 @@ def _make_task_plan(
         **({"input_context": input_context} if input_context is not None else {}),
         **({"attachments": attachments} if attachments else {}),
         **({"lead_routing": True} if lead_routing else {})})
-    identity = driver.TaskIdentity(
+    identity = HostedTaskIdentity(
         room_id=room.room_id, task_id=f"dtask:{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:48]}",
         thread_id=str(discussion_event.payload["thread_id"]), turn_id=turn_id)
     payload = {
@@ -683,11 +706,14 @@ def _make_task_plan(
 
 
 def _pending_discussion(validated: Sequence[_ValidatedEvent]) -> _ValidatedEvent | None:
-    """Oldest latest-per-thread user message not stopped and not yet completed."""
+    """Oldest latest-per-thread user message not stopped and not yet completed. A ``room.continued``
+    reopens a discussion its earlier activity completed (Continue at the cap)."""
     stopped_through_seq = max((event.seq for event in validated if event.kind == "room.stop_requested"), default=0)
+    continued_at = router.continued_through(validated)
     completed_discussion_ids = {
         str(event.payload["discussion_event_id"]) for event in validated
-        if event.kind == "room.activity" and event.payload.get("status") in {"settled", "bounded"}}
+        if event.kind == "room.activity" and event.payload.get("status") in {"settled", "bounded"}
+        and event.seq > continued_at.get(str(event.payload["discussion_event_id"]), 0)}
     latest_by_thread = {
         str(event.payload["thread_id"]): event for event in validated if event.kind == "message.user"}
     return next((
@@ -810,12 +836,19 @@ def plan_next_task(
     if (discussion := _pending_discussion(validated)) is None:
         return DiscussionDecision(status="idle", reason="no_pending_user_event")
     thread_id = str(discussion.payload["thread_id"])
+    continues = router.continue_count(validated, discussion.event_id)
+    # Each Continue grants one more full budget of rounds and messages for the same discussion.
+    max_rounds, max_messages = limits.max_rounds * (continues + 1), limits.max_messages * (continues + 1)
     decide = partial(
         DiscussionDecision, discussion_event_id=discussion.event_id, source_event_seq=discussion.seq,
-        thread_id=thread_id)
+        thread_id=thread_id, continues=continues)
     thread_messages, discussion_messages, member_messages = _thread_messages(validated, discussion)
-    if len(member_messages) >= limits.max_messages:
+    if len(member_messages) >= max_messages:
         return decide("bounded", "max_messages")
+    routed = router.routed_responders(room, discussion, validated, context)
+    if routed is router.ROUTE_PENDING:
+        # The router's answer is recorded as ``room.routed`` before any turn is planned, so replay never re-asks.
+        return decide("route", "router_pending")
     if (lead_round := _lead_round(room, discussion, validated, context)) is not None and lead_round.task:
         return decide("task", "lead_routing", task=lead_round.task)
     # The lead's routing receipt is not its round-0 turn: a lead that gave the message to itself still answers.
@@ -825,15 +858,20 @@ def plan_next_task(
         if event.kind in _TERMINAL_EVENT_KINDS and event.payload.get("discussion_event_id") == discussion.event_id
         and event.payload.get("task_id") != routing_task_id}
     watermarks = _effective_watermarks(validated, initial_watermarks)
-    for round_index in range(limits.max_rounds):
+    resume_round = router.resume_round(validated, discussion.event_id, member_messages)
+    for round_index in range(max_rounds):
         # The user's message selects the first round, with no mention meaning
         # everyone. Later rounds are opt-in: only a peer explicitly cited by a
         # Bot and not heard from afterward gets another turn. Every member's
         # watermark remains intact, so a peer cited later still receives the
         # complete bounded transcript delta without consuming turns meanwhile.
         responders = (
-            (lead_round.responders if lead_round else _first_round_responders(discussion, room)) if round_index == 0
+            (lead_round.responders if lead_round else routed if routed is not None
+             else _first_round_responders(discussion, room)) if round_index == 0
             else _unaddressed_member_mentions(discussion_messages, room))
+        if not responders and round_index == resume_round:
+            # The round after the pause: with nobody cited, the whole room picks the discussion back up.
+            responders = room.members
         for member_index, member in enumerate(_rotate(responders, round_index)):
             watermark = watermarks.get((thread_id, member.member_id), 0)
             delta, attachments = _bounded_task_delta(thread_messages, watermark=watermark, member=member)
@@ -844,7 +882,8 @@ def plan_next_task(
                 room=room, member=member, messages=thread_messages, watermark=watermark,
                 seen_through_seq=seen_through_seq, context=context, addressed_by_job=_scheduled_job(discussion),
                 reply_required=_requires_direct_reply(room, discussion, member, round_index),
-                assigned_by=lead_round.lead if lead_round and round_index == 0 and member != lead_round.lead else None)
+                assigned_by=lead_round.lead if lead_round and round_index == 0 and member != lead_round.lead else None,
+                routed=round_index == 0 and routed is not None and len(routed) < len(room.members))
             return decide("task", "member_turn", task=_make_task_plan(
                 room=room, discussion_event=discussion, member=member, member_index=member_index,
                 round_index=round_index, seen_through_seq=seen_through_seq, prompt=prompt, attachments=attachments,
@@ -852,7 +891,7 @@ def plan_next_task(
                     if freeze_input_context or attachments else None)))
         if not any(int(event.payload["round_index"]) == round_index for event in member_messages):
             return decide("settled", "silent_round")
-        if round_index == limits.max_rounds - 1:
+        if round_index == max_rounds - 1:
             return decide("bounded", "max_rounds")
     raise AssertionError("bounded Discussion loop exhausted unexpectedly")
 
@@ -875,7 +914,7 @@ def reconstruct_task_plan(
     room = validate_room(room_value, local_profiles=local_profiles)
     validated = _validated_events(events, room=room)
     identity, payload = task.get("identity"), task.get("payload")
-    if not isinstance(identity, driver.TaskIdentity) or not isinstance(payload, Mapping):
+    if not isinstance(identity, HostedTaskIdentity) or not isinstance(payload, Mapping):
         raise DiscussionReconstructionError("driver task has no valid identity or payload")
     fields = frozenset(payload)
     if not driver._TASK_PAYLOAD_REQUIRED_FIELDS <= fields <= (
@@ -963,9 +1002,44 @@ def _settled_effects(
         authority_epoch=room.authority_epoch)]
 
 
+def turn_tool_records(value: Any) -> list[dict[str, Any]]:
+    """The bounded, display-only tool record of one member turn (``turn.tools``): name, ``ok``/``error`` and,
+    when known, the duration. Nothing derived from a call's arguments or result is kept, because a room's log
+    is copied to every member's gateway. Anything else is dropped, never raised: the record is for the person
+    reading the room, not for replay or any model."""
+    records: list[dict[str, Any]] = []
+    for item in value[:MAX_TURN_TOOL_RECORDS] if isinstance(value, list) else ():
+        if not isinstance(item, Mapping) or not isinstance(name := item.get("name"), str) or not name.strip():
+            continue
+        record: dict[str, Any] = {
+            "name": room_tool_name(name.strip())[:_MAX_TOOL_NAME_CHARS], "status": "error" if item.get("status") == "error" else "ok"}
+        duration = item.get("duration_s")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) \
+                and duration >= 0:
+            record["duration_s"] = round(float(duration), 3)
+        records.append(record)
+    return records
+
+
+def _tools_record(result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom,
+                  message_event_id: str) -> EventPlan | None:
+    tools = turn_tool_records(result.get("tools")) if isinstance(result, Mapping) else []
+    if not tools:
+        return None
+    omitted = result.get("tools_omitted")
+    digest = task.identity.task_id.removeprefix("dtask:")
+    return EventPlan(
+        event_id=f"dtools:{digest}", kind=TOOLS_EVENT_KIND, actor={"kind": "gateway", "id": room.gateway_id},
+        # Only what a reader needs: the record shares the host's event budget with replies, and without a
+        # task_id it never reads as its turn's terminal event (``hosted_room_lead.first_round_members``).
+        payload={"member_id": task.member.member_id, "message_event_id": message_event_id, "tools": tools,
+                 **({"omitted": omitted} if type(omitted) is int and omitted > 0 else {})},
+        authority_gateway_id=room.gateway_id, authority_epoch=room.authority_epoch)
+
+
 def _failed_effects(result: Any, **_: Any) -> Effects:
     error_text = _terminal_text(result, field="error", fallback="member turn failed")
-    from tools.bot_failure_reasons import classify_agent_error
+    from bots.failure_reasons import classify_agent_error
     supplied_reason = (
         str(result.get("reason_code") or result.get("reason") or "").strip() if isinstance(result, Mapping) else "")
     reason_code = supplied_reason if supplied_reason in _all_failure_reasons() else classify_agent_error(error_text)
@@ -1032,4 +1106,8 @@ def plan_publication(
         event_id=terminal_event_id, kind=terminal_kind, actor={"kind": "gateway", "id": room.gateway_id},
         payload={**_turn_coordinates(task), "seen_through_seq": task.seen_through_seq, **extra},
         authority_gateway_id=room.gateway_id, authority_epoch=room.authority_epoch))
-    return PublicationPlan(task_id=task.identity.task_id, terminal_kind=terminal_kind, events=tuple(effects))
+    message = next((event for event in effects if event.kind == "message.member"), None)
+    record = None if message is None else _tools_record(
+        result, task=task, room=room, message_event_id=message.event_id)
+    return PublicationPlan(
+        task_id=task.identity.task_id, terminal_kind=terminal_kind, events=tuple(effects), record=record)

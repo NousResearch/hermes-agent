@@ -1,11 +1,11 @@
 name: auto-fix lint issues & formatting
 
-# On push to main (or manual trigger), run `npm run fix` on each workspace
+# On push to main (or manual trigger), run `pnpm run fix` on each workspace
 # package and apply any changes via a PR.
 #
 # Fixable lint issues (import sorting, unused imports, curly braces, etc.) are
-# auto-corrected on merge so PRs aren't blocked by them. The PR-time eslint
-# check in typecheck.yml fails only when un-fixable errors remain.
+# auto-corrected on merge so PRs aren't blocked by them. The PR-time oxlint
+# check in js-tests.yml fails only when un-fixable errors remain.
 #
 # NOTE: App token pushes DO trigger further workflow runs (unlike
 # secrets.GITHUB_TOKEN). The concurrency group (ts-autofix-${{ github.ref }})
@@ -15,19 +15,19 @@ name: auto-fix lint issues & formatting
 #
 # ── Security model: two-job split ───────────────────────────────────────────
 #
-# The eslint process executes repo code (eslint.config.mjs, package.json
+# The oxlint process executes repo code (oxlint.config.ts, package.json
 # scripts, installed plugins). To prevent a malicious PR from getting arbitrary
 # code execution on a runner with push access, the work is split:
 #
 #   1. generate-patch (unprivileged, contents: read only)
-#      Checks out, installs deps, runs eslint --fix, produces a .patch artifact.
+#      Checks out, installs deps, runs oxlint --fix, produces a .patch artifact.
 #      Worst case: malicious code runs here on an ephemeral runner with zero
 #      push permissions.
 #
 #   2. apply-patch (privileged, contents: write + pull-requests: write)
 #      Checks out, downloads the patch artifact, applies it, pushes to the
 #      bot/js-autofix branch, creates/updates a PR, and enables auto-merge.
-#      This job never runs npm, never installs anything, never executes any
+#      This job never runs pnpm, never installs anything, never executes any
 #      repo code. The only input it trusts is the patch artifact.
 #      Skipped entirely when generate-patch reports no fixes (has-fixes != true).
 #      The PR auto-merges (squash) once CI passes. If CI fails or main moves,
@@ -44,7 +44,7 @@ on:
       - '**/*.ts'
       - '**/*.tsx'
       - 'package.json'
-      - 'package-lock.json'
+      - 'pnpm-lock.yaml'
   workflow_dispatch:
 
 permissions:
@@ -56,7 +56,7 @@ concurrency:
 
 jobs:
   generate-patch:
-    name: Generate eslint --fix patch
+    name: Generate oxlint --fix patch
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
@@ -65,7 +65,7 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
 
-      - name: Set up locked Node and npm
+      - name: Set up locked Node and pnpm
         id: node
         uses: ./.github/actions/setup-pm
         with:
@@ -74,14 +74,14 @@ jobs:
       # --ignore-scripts: eslint only needs TS sources + eslint packages.
       - uses: ./.github/actions/retry
         with:
-          command: npm ci --ignore-scripts
+          command: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: npm run fix in all workspaces
+      - name: pnpm run fix in all workspaces
         # continue-on-error: if un-fixable errors exist on main, we still want
         # to commit whatever fixes were applied. The PR-time check in
         # typecheck.yml is what blocks un-fixable errors from landing.
         continue-on-error: true
-        run: npm run fix
+        run: pnpm run fix
 
       - name: Produce patch
         id: produce-patch
@@ -96,7 +96,9 @@ jobs:
           EXCLUDES=(
             ':(exclude,glob)**/package.json'
             ':(exclude,glob)**/package-lock.json'
-            ':(exclude,glob)**/eslint.config.*'
+            ':(exclude,glob)**/oxlint.config.*'
+            ':(exclude,glob)**/oxlint-plugins/**'
+            ':(exclude,glob)**/.oxfmtrc.json'
             ':(exclude,glob).github/**'
           )
           if git diff --quiet -- . "${EXCLUDES[@]}"; then
@@ -110,8 +112,8 @@ jobs:
             echo "Patch size: $(wc -c < js-fix.patch) bytes"
 
             # Reject patches that touch anything outside JS/TS/JSON sources.
-            # `npm run fix` should only ever modify those; anything else means
-            # eslint/prettier or a plugin went rogue and we refuse to ship it.
+            # `pnpm run fix` should only ever modify those; anything else means
+            # oxlint/oxfmt or a plugin went rogue and we refuse to ship it.
             BAD=$(git diff --name-only -- . "${EXCLUDES[@]}" | grep -vE '\.(js|cjs|mjs|ts|tsx|json)$' || true)
             if [ -n "$BAD" ]; then
               echo "::error::Refusing to upload patch — touches disallowed files:"
@@ -182,7 +184,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "fmt(js): \`npm run fix\` on merge"
+          git commit -m "fmt(js): \`pnpm run fix\` on merge"
 
           # Push to the dedicated bot branch. Force-push is safe here:
           # bot/js-autofix is a bot-only branch that gets rewritten each run.
@@ -205,7 +207,7 @@ jobs:
             # (https://github.com/<org>/<repo>/pull/<number>).
             PR_URL=$(gh pr create \
               --head "$BOT_BRANCH" --base main \
-              --title 'fmt(js): `npm run fix` auto-fix' \
+              --title 'fmt(js): `pnpm run fix` auto-fix' \
               --body 'Auto-generated by the `auto-fix lint issues & formatting` workflow. Auto-merges (squash) once CI passes. If CI fails or `main` moves, the PR is auto-closed and the branch deleted — the next run re-applies on the current state.')
             PR_NUM=$(echo "$PR_URL" | grep -oE '[0-9]+$')
           fi

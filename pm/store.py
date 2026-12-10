@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import stat
+import struct
 import sys
 import threading
 import tempfile
@@ -14,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import IO
 
-from pm.filesystem import is_junction, long_root, retry_held
+from pm.filesystem import inherit_parent_acl, is_junction, long_root, retry_held
 
 # Inert desktop metadata that must never decide a package's layout or digest.
 JUNK_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", ".localized"})
@@ -40,7 +42,7 @@ def _native_machine() -> str:
     try:
         from hermes_platform.host.facts import native_arch
     except ModuleNotFoundError as exc:
-        if exc.name != "hermes_platform":
+        if exc.name != "hermes_platform" and not "hermes_platform".startswith(f"{exc.name}."):
             raise
     else:
         return native_arch()
@@ -103,18 +105,40 @@ def _is_bionic_libc() -> bool:
 
 
 def _elf_loader_is_musl(binary: Path) -> bool | None:
-    """Read an ELF's interpreter string without executing foreign bytes."""
+    """Read PT_INTERP directly: PIEs can store it far beyond the ELF header."""
     try:
         with binary.resolve().open("rb") as handle:
-            head = handle.read(8192)
-    except OSError:
+            ident = handle.read(16)
+            if ident[:4] != b"\x7fELF":
+                return None
+            endian = {1: "<", 2: ">"}[ident[5]]
+            header_format, program_format, offset_index, size_index = {
+                1: ("HHIIIIIHHHHHH", "IIIIIIII", 1, 4),
+                2: ("HHIQQQIHHHHHH", "IIQQQQQQ", 2, 5),
+            }[ident[4]]
+            header_struct = struct.Struct(endian + header_format)
+            header = header_struct.unpack(handle.read(header_struct.size))
+            program_struct = struct.Struct(endian + program_format)
+            file_size = os.fstat(handle.fileno()).st_size
+            table_offset, entry_size, count = header[4], header[8], header[9]
+            if entry_size < program_struct.size or table_offset + entry_size * count > file_size:
+                return None
+            for index in range(count):
+                handle.seek(table_offset + index * entry_size)
+                program = program_struct.unpack(handle.read(program_struct.size))
+                if program[0] == 3:  # PT_INTERP
+                    offset, size = program[offset_index], program[size_index]
+                    if offset + size > file_size:
+                        return None
+                    handle.seek(offset)
+                    loader = handle.read(size).rstrip(b"\0")
+                    if b"ld-musl-" in loader:
+                        return True
+                    if b"ld-linux" in loader:
+                        return False
+                    return None
+    except (OSError, IndexError, KeyError, struct.error):
         return None
-    if not head.startswith(b"\x7fELF"):
-        return None
-    if b"ld-musl-" in head:
-        return True
-    if b"ld-linux" in head:
-        return False
     return None
 
 
@@ -224,7 +248,7 @@ def extract_tar(archive: Path | IO[bytes], dest: Path) -> None:
     real_dest = os.path.realpath(dest)
     opened = tarfile.open(archive) if isinstance(archive, (str, os.PathLike)) else tarfile.open(fileobj=archive)
     with opened as tf:
-        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))
+        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
 
 
 def extract(archive: Path, dest: Path) -> None:
@@ -378,6 +402,25 @@ def _tree_digest(root: Path, *, skip_metadata: bool) -> str:
     return digest.hexdigest()
 
 
+def entry_component(name: str) -> str:
+    """A store entry name built from lock fields (package name, version,
+    target) that is removed or published must be exactly one component, or
+    the rmtree/rename aims outside the store root (#138359)."""
+    if (not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\\" in name
+            or Path(name).name != name):
+        raise ValueError(f"store entry name is not a single path component: {name!r}")
+    return name
+
+
+def fetch_entry_name(digest: str) -> str:
+    """Fetch-cache entries are keyed `fetch-<sha256>` and the digest becomes
+    a path component under the store root, so anything off the 64-hex shape
+    fails closed here instead of traversing out of the store (#138359)."""
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError(f"malformed artifact sha256: {digest!r}")
+    return f"fetch-{digest}"
+
+
 class Store:
     """One directory of immutable published entries plus a scratch area.
     Hash-keyed archives survive failed installs. Publication releases them."""
@@ -411,7 +454,7 @@ class Store:
             if pause_event is not None and pause_event.is_set():
                 raise DownloadPaused("download paused")
             url, digest = artifact["url"], artifact["sha256"]
-            entry_name = f"fetch-{digest}"
+            entry_name = fetch_entry_name(digest)
             entry = self.entry(entry_name)
             files = list(entry.iterdir()) if entry.is_dir() else []
             if len(files) == 1 and files[0].is_file():
@@ -419,7 +462,10 @@ class Store:
             else:
                 if entry.exists():
                     shutil.rmtree(entry)
-                destination = scratch / entry_name / url.rsplit("/", 1)[-1]
+                filename = url.rsplit("/", 1)[-1]
+                if filename in ("", ".", "..") or "\\" in filename or Path(filename).name != filename:
+                    raise ValueError(f"artifact url does not end in a file name: {url}")
+                destination = scratch / entry_name / filename
             sources.append(pinned_source(url, destination, digest))
 
         # Progress keeps the lockfile URL even when the transport is a mirror (#123132).
@@ -435,13 +481,20 @@ class Store:
             # Only finalized, hash-verified files can exist at these paths.
             for source in sources:
                 if source.dest.is_relative_to(scratch) and source.dest.is_file():
-                    self.publish(source.dest.parent, f"fetch-{source.sha256}")
-        return [self.entry(f"fetch-{source.sha256}") / source.dest.name for source in sources]
+                    self.publish(source.dest.parent, fetch_entry_name(source.sha256))
+        return [self.entry(fetch_entry_name(source.sha256)) / source.dest.name for source in sources]
 
     @contextmanager
     def scratch(self):
         self.root.mkdir(parents=True, exist_ok=True)
         path = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
+        # mkdtemp gives the folder a protected owner-only Windows DACL (Python >= 3.12.4) and
+        # publish() renames staged trees out with the DACL they were built under, so an entry
+        # staged by an elevated process is owned by Administrators and denies the same user's
+        # non-elevated processes (#122935). Inheriting the store root's entries while the folder
+        # is still empty fixes everything staged below it. Best effort: a volume without ACLs
+        # has nothing to fix, and a refusal keeps mkdtemp's descriptor.
+        inherit_parent_acl(path, staging=True)
         try:
             yield path
         finally:

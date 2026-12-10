@@ -59,7 +59,7 @@ SID = "op-rpc-session"
 
 @pytest.fixture
 def owned(monkeypatch):
-    live.reset_for_tests()
+    live._open.clear()
     # A connect from the panel creates the guest identity first; in an empty test home that is a
     # real mint on the live Portal (up to 5s), which outlived the 2s reply wait on a slow Portal.
     monkeypatch.setattr("tools.connectors.ensure_guest_identity", lambda: None)
@@ -71,7 +71,7 @@ def owned(monkeypatch):
                        source="desktop")
         monkeypatch.setitem(server._sessions, SID, session)
         yield owner, stranger, session
-    live.reset_for_tests()
+    live._open.clear()
 
 
 def _rpc(client, method, **params):
@@ -205,7 +205,7 @@ def test_panel_connect_reissues_only_a_dead_link(owned, monkeypatch):
     monkeypatch.setattr("tools.connectors.gateway.client.ConnectorClient", Client)
     # The real dispatcher: availability gate passes, then the open operation routes to _reissue.
     monkeypatch.setattr("tools.connectors.connectors_available", lambda: True)
-    monkeypatch.setattr("model_tools._select_tool_names", lambda *a, **k: {"manage_connections"})
+    monkeypatch.setattr("tools.toolsets._select_tool_names", lambda *a, **k: {"manage_connections"})
 
     refused = _connect_rpc(owner, connectors=["gmail"])
     assert refused["error"]["code"] == 4002 and mints == []
@@ -236,7 +236,7 @@ def test_a_failed_reissue_leaves_the_row_failed_with_no_link(owned, monkeypatch,
 
     monkeypatch.setattr("tools.connectors.gateway.client.ConnectorClient", Client)
     monkeypatch.setattr("tools.connectors.connectors_available", lambda: True)
-    monkeypatch.setattr("model_tools._select_tool_names", lambda *a, **k: {"manage_connections"})
+    monkeypatch.setattr("tools.toolsets._select_tool_names", lambda *a, **k: {"manage_connections"})
 
     before = len(owner.frames)
     _rpc(owner, "connectors.connect", connectors=["notion"])

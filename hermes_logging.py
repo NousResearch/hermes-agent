@@ -238,9 +238,9 @@ def _is_unavailable_log_stream(exc: BaseException | None) -> bool:
 
 # Third-party loggers that are noisy at DEBUG/INFO level.
 _NOISY_LOGGERS = (
-    "openai", "openai._base_client", "httpx", "httpcore", "asyncio", "hpack", "hpack.hpack",
-    "grpc", "modal", "urllib3", "urllib3.connectionpool", "websockets", "charset_normalizer",
-    "markdown_it",
+    "openai", "openai._base_client", "httpx", "httpx2", "httpcore", "asyncio", "hpack",
+    "hpack.hpack", "grpc", "modal", "urllib3", "urllib3.connectionpool", "websockets",
+    "charset_normalizer", "markdown_it",
 )
 
 
@@ -291,15 +291,39 @@ def _install_session_record_factory() -> None:
 _install_session_record_factory()
 
 
+def canonical_logger_name(name: str) -> str:
+    """*name* without the ``hermes_agent.`` package prefix, so a module's logger keeps its component
+    and diagnostics scope whether it runs under its top-level name or inside the package."""
+    return name.removeprefix("hermes_agent.")
+
+
+def display_record(record: logging.LogRecord) -> logging.LogRecord:
+    """*record* as Hermes log formats print it: with its canonical logger name. ``record.name`` itself,
+    which filters and third-party handlers read, is left unchanged."""
+    shown = canonical_logger_name(record.name)
+    if shown == record.name:
+        return record
+    record = copy.copy(record)
+    record.name = shown
+    return record
+
+
+class DisplayNameFormatter(logging.Formatter):
+    """``logging.Formatter`` whose ``%(name)s`` is the canonical logger name."""
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        return super().formatMessage(display_record(record))
+
+
 class _ComponentFilter(logging.Filter):
-    """Only pass records whose logger name starts with one of *prefixes*."""
+    """Only pass records whose canonical logger name starts with one of *prefixes*."""
 
     def __init__(self, prefixes: Sequence[str]) -> None:
         super().__init__()
         self._prefixes = tuple(prefixes)
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.name.startswith(self._prefixes)
+        return canonical_logger_name(record.name).startswith(self._prefixes)
 
 
 # Logger name prefixes per component; used by _ComponentFilter and ``hermes logs --component``.
@@ -310,7 +334,13 @@ COMPONENT_PREFIXES = {
     # memory-provider profile refusals (#140058), which the operator reads in gateway.log.
     "gateway": ("gateway", "hermes_plugins", "plugins.platforms", "agent.memory_caller_scope"),
     "agent": ("agent", "run_agent", "model_tools", "batch_runner"),
-    "tools": ("tools",),
+    # ``browser``: the browser sessions, launcher and CDP supervisor that left ``tools/`` keep their component.
+    # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.
+    # ``utils.url_safety``: the SSRF guard left ``tools/``; its "Blocked request" lines stay under this component.
+    # ``approval``: the approval gate, command detection and human prompts that left ``tools/`` keep their component.
+    # ``bots``: Bot Mode delivery and the Bot Desktop left ``tools/`` and stay under this component.
+    # ``terminal_backends``: the terminal backends left ``tools/environments/`` and stay under this component.
+    "tools": ("tools", "browser", "speech", "utils.url_safety", "approval", "bots", "terminal_backends"),
     "cli": ("hermes_cli", "cli"),
     "cron": ("cron",),
     "gui": ("hermes_cli.web_server", "hermes_cli.pty_bridge", "hermes_cli.desktop", "tui_gateway", "uvicorn"),

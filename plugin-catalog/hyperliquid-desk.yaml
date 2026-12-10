@@ -1,0 +1,29 @@
+name: hyperliquid-desk
+repo: https://github.com/KevinM0001/hermes-hyperliquid-plugin
+sha: "e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4"
+subdir: ""
+description: "A read-only Hyperliquid desk inside Hermes. See the stop clusters the public API never shows, straight from a Hyperliquid node, every number with a freshness label. Stops per price band, resting depth, taker flow and wallets on the tab or in the chat. Independent of Hyperliquid. Disclosure — Node panels default to the plugin author's hosted relay (wss://relay.perpdepth.com, node_feed \"hosted\"): while the collector runs and a node panel is open or a node tool is answering, it receives your IP address, the markets you follow and the one on screen; set node_feed to \"off\" or to your own socket/relay to stop it. Market data otherwise comes from Hyperliquid's public API (api.hyperliquid.xyz); no orders, signing or wallet keys."
+maintainer: KevinM0001
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+version: "1.1.1"
+image: "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4/docs/screenshots/card.png"
+screenshots:
+  - "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4/docs/screenshots/01-desk.png"
+  - "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4/docs/screenshots/02-chart-ladder.png"
+  - "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4/docs/screenshots/03-flow-deck.png"
+  - "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4/docs/screenshots/04-wallets.png"
+  - "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4/docs/screenshots/05-node-stop-map.png"
+  - "https://raw.githubusercontent.com/KevinM0001/hermes-hyperliquid-plugin/e3995df82d0c3a11a052f7f5ea5ebdd4ec2ab2a4/docs/screenshots/06-ask-hermes.png"
+readme: true
+platforms: [linux, macos]
+title: Hyperliquid Desk
+known_issues:
+  - Node panels use the plugin author's hosted relay by default (node_feed "hosted"), a third-party network call to relay.perpdepth.com; when it is down, full or switched off, the node panels say which and public mode keeps working, and a replay is never used in its place. Set node_feed to "off" to turn node data off, or to your own engine socket or relay.
+  - "The clock error bound is assumed where the system gives none: 250 ms on macOS (it doesn't report one), 500 ms on WSL (its clock follows the Windows host and reads as unsynchronized; it can lag minutes after the host resumes from sleep, and running hwclock -s as root re-syncs it) and 1000 ms on any other Linux whose clock isn't synchronized. Values can read fresh on that assumption; set clock_error_bound_ms to override, or treat freshness as unverified."
+capabilities:
+  provides_tools: [hl_market, hl_flow, hl_context, hl_status, hl_alerts, hl_wallets, hl_candles, hl_structure, hl_watch, node_status, node_book, node_stops]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

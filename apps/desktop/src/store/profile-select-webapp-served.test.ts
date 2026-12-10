@@ -1,9 +1,17 @@
+// @vitest-environment jsdom
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
-import { $gateway, activeGatewayProfileKey, setPrimaryGateway } from '@/store/gateway'
-import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
+import {
+  $gateway,
+  activeGatewayProfileKey,
+  requestGatewayForAgent,
+  setPrimaryGateway,
+  setPrimaryGatewayConnectionId
+} from '@/store/gateway'
+import { $activeGatewayProfile, ensureGatewayAgent, ensureGatewayProfile, openGatewayAgent } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
@@ -43,7 +51,9 @@ interface Gateway {
 function stubGateway(gateway: Gateway) {
   const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
     if (url.pathname.endsWith('/api/status')) {
-      return new Response(JSON.stringify({ gateway_running: true, gateway_shared_with: gateway.served }), { status: 200 })
+      return new Response(JSON.stringify({ gateway_running: true, gateway_shared_with: gateway.served }), {
+        status: 200
+      })
     }
 
     if (url.pathname.endsWith('/api/webapp/socket-ticket')) {
@@ -109,6 +119,79 @@ describe('selecting a profile in a Webapp tab', () => {
     expect(activeGatewayProfileKey()).toBe('default')
     expect($activeGatewayProfile.get()).toBe('fresh')
     expect($connection.get()).toMatchObject({ profile: 'fresh', sharedPrimary: true })
+  })
+
+  it("opens an agent started from this tab's own gateway once that gateway serves it", async () => {
+    const gateway: Gateway = { profiles: ['default'], served: ['default'] }
+    await openTab(gateway)
+
+    // Created from another process: a roster read sees it on disk before the gateway serves it.
+    gateway.profiles = ['default', 'fresh']
+    await win.hermesDesktop!.getAgentRoster?.()
+
+    // Adopted a moment later; its first chat starts within the set's 30 s reuse.
+    gateway.served = ['default', 'fresh']
+    await expect(ensureGatewayAgent(LOCAL_CONNECTION_ID, 'fresh', { rejectIfNotActivated: true })).resolves.toBe(
+      undefined
+    )
+    expect($activeGatewayProfile.get()).toBe('fresh')
+  })
+
+  // Created from another process: a roster read sees it on disk before the gateway serves it, and
+  // the gateway adopts it a moment later, within the cached set's 30 s reuse.
+  // Each test names its own agent: the store's socket pool outlives a test.
+  async function adoptAfterRosterRead(gateway: Gateway, agent: string) {
+    gateway.profiles = [...gateway.profiles, agent]
+    await win.hermesDesktop!.getAgentRoster?.()
+    gateway.served = [...gateway.served, agent]
+  }
+
+  // The tab's own socket as the primary route of its own connection: a served agent rides it.
+  const primaryRoutes = {
+    'its own dial': () => undefined,
+    'the primary socket': () => setPrimaryGatewayConnectionId(LOCAL_CONNECTION_ID, 'remote', 'default')
+  }
+
+  for (const [index, [route, publish]] of Object.entries(primaryRoutes).entries()) {
+    it(`opens a freshly created agent's row on ${route} once the gateway serves it`, async () => {
+      const gateway: Gateway = { profiles: ['default'], served: ['default'] }
+      await openTab(gateway)
+      publish()
+      const built = sockets.length
+
+      await adoptAfterRosterRead(gateway, `opened-${index}`)
+      await expect(openGatewayAgent(LOCAL_CONNECTION_ID, `opened-${index}`)).resolves.toBe(undefined)
+      expect(sockets.length - built).toBe(route === 'its own dial' ? 1 : 0)
+    })
+
+    it(`sends a Bot Mode row's first request on ${route} once the gateway serves it`, async () => {
+      const gateway: Gateway = { profiles: ['default'], served: ['default'] }
+      const { primary } = await openTab(gateway)
+      publish()
+
+      await adoptAfterRosterRead(gateway, `sent-${index}`)
+      await expect(
+        requestGatewayForAgent(LOCAL_CONNECTION_ID, `sent-${index}`, 'session.create', {}, undefined, undefined, {
+          spawnPriority: 'foreground'
+        })
+      ).resolves.toEqual({})
+
+      if (route === 'the primary socket') {
+        expect(primary.request).toHaveBeenCalledWith('session.create', { profile: `sent-${index}` })
+      }
+    })
+  }
+
+  it('leaves a background request on the cached set, without an inventory read of its own', async () => {
+    const gateway: Gateway = { profiles: ['default'], served: ['default'] }
+    const { fetchMock } = await openTab(gateway)
+
+    await adoptAfterRosterRead(gateway, 'polled')
+    const reads = callsTo(fetchMock, '/api/profiles')
+    await expect(requestGatewayForAgent(LOCAL_CONNECTION_ID, 'polled', 'inbox.list')).rejects.toBeInstanceOf(
+      UnservedProfileError
+    )
+    expect(callsTo(fetchMock, '/api/profiles')).toBe(reads)
   })
 
   it('still refuses and parks an unserved profile at once when the inventory read stalls', async () => {

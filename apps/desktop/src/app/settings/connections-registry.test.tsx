@@ -1,18 +1,24 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { en } from '@/i18n/en'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
-import { $connection } from '@/store/session'
+import { $notifications } from '@/store/notifications'
+import { $connection, setGatewayState } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
+
+import { connectionTargetKey } from '../../../electron/connection-target'
 
 import {
   ConnectionsRegistrySection,
   findDuplicateConnection,
   normalizeGatewayUrl,
-  sameBackendPeerLabel,
   sshCompositeKey
 } from './connections-registry'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 
 const list = vi.fn()
 const save = vi.fn()
@@ -40,6 +46,8 @@ const registry: DesktopConnectionsRegistry = {
 }
 
 beforeEach(() => {
+  // The classic page; the redesign's Manage menu is covered in its own block.
+  $shellChoice.set(false)
   $connection.set({
     baseUrl: 'http://homelab.lan:9119',
     connectionId: 'homelab',
@@ -64,6 +72,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $shellChoice.set(null)
   $connection.set(null)
   cleanup()
   vi.clearAllMocks()
@@ -92,7 +101,7 @@ describe('ConnectionsRegistrySection', () => {
     fireEvent.click(within(screen.getByDisplayValue('Delete').parentElement!).getByRole('button', { name: 'Remove' }))
     fireEvent.change(screen.getByPlaceholderText('Existing token ...abc123'), { target: { value: 'new-token' } })
     fireEvent.click(screen.getByText('Save connection'))
-    await screen.findByText('Store the gateway token in plain text?')
+    await screen.findByText(en.settings.gateway.plainTextConfirmTitle)
 
     const expected = {
       id: 'homelab',
@@ -176,6 +185,15 @@ describe('ConnectionsRegistrySection', () => {
       _resetFleetRosterForTests()
     }
   })
+  it('keeps a connection name and its pills on one truncating line', async () => {
+    render(<ConnectionsRegistrySection />)
+
+    const label = await screen.findByText('Homelab')
+
+    expect(label.className).toBe('truncate')
+    expect(label.parentElement?.className).toBe('flex items-center gap-2')
+  })
+
   it('opens the add-connection editor and saves with a required label', async () => {
     render(<ConnectionsRegistrySection />)
 
@@ -321,9 +339,7 @@ describe('ConnectionsRegistrySection', () => {
     })
     fireEvent.click(screen.getByText('Save connection').closest('button')!)
 
-    await waitFor(() =>
-      expect(screen.getByText('A connection to this gateway URL already exists (“Homelab”).')).toBeTruthy()
-    )
+    await waitFor(() => expect(screen.getByText(en.settings.connections.duplicateUrl('Homelab'))).toBeTruthy())
     expect(save).not.toHaveBeenCalled()
   })
 
@@ -343,9 +359,7 @@ describe('ConnectionsRegistrySection', () => {
   it('lets users opt into restoring the last-used source', async () => {
     render(<ConnectionsRegistrySection />)
 
-    fireEvent.click(
-      await screen.findByRole('switch', { name: 'At startup, return to Sessions on the last-used gateway' })
-    )
+    fireEvent.click(await screen.findByRole('switch', { name: en.settings.connections.launchModeTitle }))
 
     await waitFor(() => expect(setLaunchMode).toHaveBeenCalledWith('last-used'))
   })
@@ -359,7 +373,7 @@ describe('ConnectionsRegistrySection', () => {
     render(<ConnectionsRegistrySection />)
 
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
-    expect(screen.getByText('At startup, return to Sessions on the last-used gateway')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: en.settings.connections.launchModeTitle })).toBeTruthy()
   })
 
   it('sorts a large registry and searches names and endpoints', async () => {
@@ -400,7 +414,7 @@ describe('ConnectionsRegistrySection', () => {
       </div>
     )
 
-    const search = await screen.findByRole('searchbox', { name: 'Search gateways…' })
+    const search = await screen.findByRole('searchbox', { name: en.settings.connections.searchPlaceholder })
     const settingsScroller = screen.getByTestId('settings-scroller')
     settingsScroller.scrollTop = 200
     vi.spyOn(search, 'getBoundingClientRect')
@@ -467,6 +481,239 @@ describe('ConnectionsRegistrySection', () => {
 
     fireEvent.change(search, { target: { value: '' } })
     expect(search.closest<HTMLElement>('.border-t')?.style.minHeight).toBe('')
+  })
+})
+
+// HADESK-57: "Update all" updates and restarts every listed machine, so it names them and waits for
+// a yes in both shells; a cancel sends nothing.
+describe.each([
+  ['classic', false],
+  ['redesign', true]
+])('Update all in the %s shell', (_shell, redesign) => {
+  it('names every machine and dispatches nothing until confirmed', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    let dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('This device')).toBeTruthy()
+    expect(within(dialog).getByText('Homelab')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updateAll).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+    dialog = await screen.findByRole('dialog')
+    expect(updateAll).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
+    // Only the machines the dialog listed, each bound to the endpoint it named: a row another window
+    // adds meanwhile is not in the plan, and Electron refuses a listed id since pointed elsewhere.
+    await waitFor(() =>
+      expect(updateAll).toHaveBeenCalledExactlyOnceWith({
+        onlyTargets: registry.connections.map(row => ({ id: row.id, target: connectionTargetKey(row) }))
+      })
+    )
+  })
+
+  it('says a machine pointed elsewhere after the dialog was not updated', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({
+      ok: true,
+      results: [
+        { connectionId: 'homelab', kind: 'remote', label: 'Homelab', ok: false, reason: 'target-changed', skipped: true }
+      ]
+    })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() =>
+      expect($notifications.get()).toContainEqual(
+        expect.objectContaining({
+          kind: 'warning',
+          message: en.settings.connections.updateSkippedTargetChanged,
+          title: 'Homelab'
+        })
+      )
+    )
+  })
+
+  // It restarts running work on every machine, so it is a destructive confirm: the redesign opens it
+  // on Cancel, and Enter there sends nothing.
+  it.runIf(redesign)('opens on Cancel, so a stray Enter updates nothing', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const cancel = within(await screen.findByRole('dialog')).getByRole('button', { name: en.common.cancel })
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    fireEvent.keyDown(cancel, { key: 'Enter' })
+    expect(updateAll).not.toHaveBeenCalled()
+  })
+})
+
+describe('ConnectionsRegistrySection in the redesign', () => {
+  it('keeps every per-connection action behind one ··· menu and adds a machine from the page header', async () => {
+    $shellChoice.set(true)
+    render(
+      <SettingsPageHeaderActionsHost>
+        <SettingsPageHeaderSlot />
+        <ConnectionsRegistrySection />
+      </SettingsPageHeaderActionsHost>
+    )
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Manage: Homelab' }), { button: 0, ctrlKey: false })
+    const menu = await screen.findByRole('menu')
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map(item => item.textContent)
+    ).toEqual([
+      en.settings.connections.testConnection,
+      en.settings.connections.makePrimary,
+      en.settings.connections.editConnection,
+      en.settings.connections.removeConnection
+    ])
+
+    fireEvent.click(within(menu).getByRole('menuitem', { name: en.settings.connections.makePrimary }))
+    await waitFor(() => expect(setPrimary).toHaveBeenCalledWith('homelab'))
+
+    // The app-managed local entry can be tested but never edited or removed.
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Manage: This device' }), { button: 0, ctrlKey: false })
+    const localMenu = await screen.findByRole('menu')
+    expect(within(localMenu).queryByRole('menuitem', { name: en.settings.connections.removeConnection })).toBeNull()
+    fireEvent.keyDown(localMenu, { key: 'Escape' })
+
+    // The list card carries no footer action bar: the header's "+ Add machine" opens the editor.
+    const addButton = screen.getByRole('button', { name: en.settings.connections.addConnection })
+    expect(addButton.closest('.global-settings-add-row')).toBeNull()
+    fireEvent.click(addButton)
+    expect(await screen.findByRole('button', { name: en.settings.connections.save })).toBeTruthy()
+  })
+
+  it('files the fleet-wide update inside Advanced instead of a footer bar on the list card', async () => {
+    $shellChoice.set(true)
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop!.connections!, { updateAll })
+
+    const { container } = render(<ConnectionsRegistrySection />)
+
+    const row = await screen.findByRole('button', { name: en.settings.connections.updateAll })
+    expect(row.closest('.global-settings-disclosure')).toBeTruthy()
+    // It is the page's only closing action row: the list card keeps no footer bar of its own.
+    expect(container.querySelectorAll('.global-settings-add-row')).toHaveLength(1)
+  })
+})
+
+describe('saved connection status in the redesign', () => {
+  const roster = (sources: { connectionId: string; reachable: boolean; error?: string }[], agents: string[] = []) => ({
+    agents: agents.map(connectionId => ({
+      connectionId,
+      connectionKind: 'remote' as const,
+      connectionLabel: connectionId,
+      handle: 'a',
+      profile: 'a'
+    })),
+    sources: sources.map(source => ({ ...source, kind: 'remote' as const, label: source.connectionId }))
+  })
+
+  // The row's one status, right-aligned in the action column — never a pill beside the name.
+  const statusIn = (label: string) =>
+    screen
+      .getByText(label)
+      .closest('[data-slot="settings-row"]')
+      ?.querySelector<HTMLElement>('[data-slot="connection-status"]') ?? null
+  const statusTextFor = (label: string) => statusIn(label)?.textContent ?? null
+
+  afterEach(() => {
+    setGatewayState('idle')
+    _resetFleetRosterForTests()
+  })
+
+  it('reads the open socket for the current connection and the fleet probe for the others', async () => {
+    $shellChoice.set(true)
+    setGatewayState('open')
+
+    const getAgentRoster = vi
+      .fn()
+      .mockResolvedValue(roster([{ connectionId: 'local', reachable: false }], ['local', 'local']))
+
+    Object.assign(window.hermesDesktop!, { getAgentRoster })
+
+    render(<ConnectionsRegistrySection />)
+    await screen.findByText('Homelab')
+
+    // The page asks the probe itself; the window's own connection never waits on it.
+    await waitFor(() => expect(getAgentRoster).toHaveBeenCalled())
+    await waitFor(() => expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.offline))
+    expect(statusTextFor('Homelab')).toBe(en.shell.gatewayMenu.connected)
+
+    // The state is the dot's, and the name keeps only its one "Current" tag.
+    expect(statusIn('This device')!.dataset.tone).toBe('destructive')
+    expect(statusIn('Homelab')!.dataset.tone).toBe('success')
+    expect(statusIn('Homelab')!.querySelector('.gateway-connection-status-dot')).toBeTruthy()
+    const title = screen.getByText('Homelab').closest('[data-slot="connection-title"]') as HTMLElement
+    expect(within(title).getByText(en.settings.connections.currentPill)).toBeTruthy()
+    expect(within(title).queryByText(en.shell.gatewayMenu.connected)).toBeNull()
+
+    // An unreachable connection's agent count is not known, so none is claimed.
+    expect(screen.queryByText(/agents?$/)).toBeNull()
+  })
+
+  it('shows no status until the probe knows one, and counts the agents of a reachable connection', async () => {
+    $shellChoice.set(true)
+    setGatewayState('open')
+    // The registry's primary reads in the metadata line, not as a pill beside the name.
+    list.mockResolvedValue({ ...registry, primary: 'homelab' })
+    const probe = deferred<ReturnType<typeof roster>>()
+    Object.assign(window.hermesDesktop!, { getAgentRoster: vi.fn(() => probe.promise) })
+
+    render(<ConnectionsRegistrySection />)
+    await screen.findByText('This device')
+    expect(statusTextFor('This device')).toBeNull()
+
+    await act(async () => probe.resolve(roster([{ connectionId: 'local', reachable: true }], ['local', 'local'])))
+
+    expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.connected)
+    expect(screen.getByText(/2 agents/)).toBeTruthy()
+    expect(screen.getByText(/· Primary$/)).toBeTruthy()
+  })
+
+  it('leaves a connect-on-demand source without a guessed status', async () => {
+    $shellChoice.set(true)
+    Object.assign(window.hermesDesktop!, {
+      getAgentRoster: vi
+        .fn()
+        .mockResolvedValue(roster([{ connectionId: 'local', reachable: false, error: 'connect-on-demand' }]))
+    })
+
+    render(<ConnectionsRegistrySection />)
+    await screen.findByText('This device')
+    await waitFor(() => expect(window.hermesDesktop!.getAgentRoster).toHaveBeenCalled())
+    expect(statusTextFor('This device')).toBeNull()
   })
 })
 
@@ -546,20 +793,5 @@ describe('dedupe helpers', () => {
         connections
       )
     ).toBeNull()
-  })
-
-  it('hints "Same backend as" only on later rows sharing an install_id', () => {
-    const spark = { id: 'spark', installId: 'aaa', label: 'Spark' }
-    const sparkTs = { id: 'spark-ts', installId: 'aaa', label: 'Spark TS' }
-    const mini = { id: 'mini', installId: 'bbb', label: 'Mini' }
-    const legacy = { id: 'old', label: 'Old box' }
-    const connections = [spark, sparkTs, mini, legacy]
-
-    // The first occurrence carries no hint; the later duplicate points back.
-    expect(sameBackendPeerLabel(spark, connections)).toBeNull()
-    expect(sameBackendPeerLabel(sparkTs, connections)).toBe('Spark')
-    // Unique ids and id-less (older backend) rows never hint.
-    expect(sameBackendPeerLabel(mini, connections)).toBeNull()
-    expect(sameBackendPeerLabel(legacy, connections)).toBeNull()
   })
 })

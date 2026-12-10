@@ -69,6 +69,7 @@ interface UnionAgent {
   connectionKind: string
   connectionLabel?: string
   handle: string
+  profileMetadata?: { description?: string; display_name?: string; title?: string }
   profile: string
   reachable?: boolean
 }
@@ -764,7 +765,11 @@ describe('a launch that never opens the Bots pane', () => {
           connectionLabel: 'VPS',
           handle: 'default',
           profile: 'default',
-          profileMetadata: { display_name: 'Agent A', title: 'Agent A' }
+          profileMetadata: {
+            description: 'Builds prototypes',
+            display_name: 'Agent A',
+            title: 'Agent A'
+          }
         }
       ],
       primaryConnectionId: 'local'
@@ -777,6 +782,54 @@ describe('a launch that never opens the Bots pane', () => {
     expect(vps).toBeTruthy()
     // The composer's @handle and group prompts read these; the pane never ran.
     expect(botMentionTag(vps!)).toBe('agent-a')
+    expect(vps?.description).toBe('Builds prototypes')
     expect($botMeta.get()['vps::default']?.title).toBe('Agent A')
+  })
+})
+
+describe('remote active gateway keeps explicit connection ownership when union fails or omits it', () => {
+  it('stamps connectionId, sourceScoped, and route onto remote profiles when host.agents() fails', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
+      null,
+      'remote-b'
+    )
+
+    expect(rows.map(row => `${row.connectionId}:${row.name}:${Boolean(row.sourceScoped)}:${row.route?.connectionId}`)).toEqual([
+      'remote-b:default:true:remote-b',
+      'remote-b:agent-a:true:remote-b'
+    ])
+  })
+
+  it('stamps connectionId and route onto remote active profiles missing from a partial union', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
+      {
+        agents: [
+          { connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' }
+        ],
+        primaryConnectionId: 'local'
+      },
+      'remote-b'
+    )
+
+    const remoteAgent = rows.find(row => row.name === 'agent-a')
+
+    expect(remoteAgent?.connectionId).toBe('remote-b')
+    expect(remoteAgent?.sourceScoped).toBe(true)
+    expect(remoteAgent?.route?.connectionId).toBe('remote-b')
+  })
+
+  it('retains explicit local route ownership on fallback rows when activeConnectionId is local and union fails', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'local-only' }] },
+      null,
+      'local'
+    )
+
+    expect(rows.map(row => `${row.route?.connectionId}:${row.name}:${row.route?.mode}`)).toEqual([
+      'local:default:local',
+      'local:local-only:local'
+    ])
   })
 })

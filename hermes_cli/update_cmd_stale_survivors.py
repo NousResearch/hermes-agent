@@ -27,11 +27,11 @@ logger = logging.getLogger(__name__)
 
 
 def _expected_exec_start(unit_path) -> list[str]:
-    from hermes_cli.gateway import _read_systemd_user_from_unit, generate_systemd_unit
+    from hermes_cli.gateway import generate_systemd_unit
+    from hermes_cli.gateway_service_owner import installed_unit_account
     from hermes_cli.update_fleet_scope import systemd_exec_start_argv
 
-    return systemd_exec_start_argv(
-        generate_systemd_unit(system=True, run_as_user=_read_systemd_user_from_unit(unit_path)))
+    return systemd_exec_start_argv(generate_systemd_unit(system=True, run_as_user=installed_unit_account(unit_path)))
 
 
 def stale_system_unit_home(svc_name: str, scope: str) -> str | None:

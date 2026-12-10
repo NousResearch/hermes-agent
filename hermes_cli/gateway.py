@@ -2606,9 +2606,6 @@ def _system_service_identity(run_as_user: str | None = None) -> tuple[str, str, 
         raise ValueError(
             "Refusing to install the gateway system service as root; pass --run-as-user root to override (e.g. in LXC containers)"
         )
-    if username == "root":
-        print_warning("Installing gateway service to run as root.")
-        print_info("  This is fine for LXC/container environments but not recommended on bare-metal hosts.")
 
     try:
         user_info = pwd.getpwnam(username)
@@ -3172,7 +3169,7 @@ def systemd_unit_is_current(system: bool = False) -> bool:
         return False
 
     installed = unit_path.read_text(encoding="utf-8-sig")
-    expected_user = _read_systemd_user_from_unit(unit_path) if system else None
+    expected_user = gateway_service_owner.installed_unit_account(unit_path) if system else None
     expected = generate_systemd_unit(system=system, run_as_user=expected_user)
     # Ignore directives older systemd drops (RestartMaxDelaySec, RestartSteps) to avoid a perpetual "outdated" flag.
     norm = lambda text: _normalize_service_definition(_strip_optional_systemd_directives(text))
@@ -3213,7 +3210,7 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     elif current:
         return False
 
-    expected_user = _read_systemd_user_from_unit(unit_path) if system else None
+    expected_user = gateway_service_owner.installed_unit_account(unit_path) if system else None
     new_unit = generate_systemd_unit(system=system, run_as_user=expected_user)
 
     # Test safety belt: the user unit path is under Path.home(), which conftest does NOT sandbox, and a
@@ -3455,6 +3452,9 @@ def systemd_install(
         return
 
     unit_path.parent.mkdir(parents=True, exist_ok=True)
+    if system and run_as_user == "root":  # explicit: _system_service_identity refuses an implicit root
+        print_warning("Installing gateway service to run as root.")
+        print_info("  This is fine for LXC/container environments but not recommended on bare-metal hosts.")
     new_unit = generate_systemd_unit(system=system, run_as_user=run_as_user)
     if gateway_service_owner.refuse_service_write(new_unit, "systemd unit", system=system, run_as_user=run_as_user):
         sys.exit(1)

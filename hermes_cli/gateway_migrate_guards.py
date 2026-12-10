@@ -51,14 +51,13 @@ def pid_is_other_users(pid: int) -> bool:
 
 
 def _system_unit_uid(unit_path: Path) -> Optional[int]:
-    """uid a system unit runs as: its ``User=`` (root when absent); None when the name is unknown."""
-    from hermes_cli.gateway import _read_systemd_user_from_unit
-    user = _read_systemd_user_from_unit(unit_path)
-    if user is None:
-        return 0
+    """uid a system unit runs as (``installed_unit_account``: its ``User=``, root when absent); None
+    when the name is unknown."""
     import pwd
+
+    from hermes_cli.gateway_service_owner import installed_unit_account
     with contextlib.suppress(KeyError):
-        return pwd.getpwnam(user).pw_uid
+        return pwd.getpwnam(installed_unit_account(unit_path)).pw_uid
     return None
 
 

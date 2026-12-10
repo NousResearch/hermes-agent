@@ -1528,6 +1528,18 @@ def test_forced_reinstall_for_a_new_account_keeps_the_watchdog_when_the_old_acco
 
 
 _REAL_SERVICE_IDENTITY = gw._system_service_identity
+INVOKER, INVOKER_UID = "hermes-test-invoker", 4242
+
+
+def _invoking_account(monkeypatch, home_dir: Path) -> str:
+    """A non-root account that runs ``sudo hermes ...``, independent of the test runner's own (which may
+    be root): its passwd entry is stubbed; every other name resolves for real."""
+    import pwd
+
+    real = pwd.getpwnam
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(
+        pw_name=name, pw_uid=INVOKER_UID, pw_gid=os.getgid(), pw_dir=str(home_dir)) if name == INVOKER else real(name))
+    return INVOKER
 
 
 @pytest.mark.parametrize("old", ["no-user", "retired", "named-root"])
@@ -1538,16 +1550,13 @@ def test_forced_reinstall_for_the_installing_account_reads_the_watchdog_from_dis
     with one for the invoking account. The installed unit's account is root, not the installer's default
     for a new unit (``SUDO_USER``/``USER``), so the new unit is judged by the uid it will run as: its
     watchdog comes from the file on disk, and the home is not loaded as root's."""
-    import pwd
-
     _install(False)
     target = service_account.target_home
     unit = gw.get_systemd_unit_path(system=True)
     old_line = {"no-user": "", "retired": "User=retired-service-account\n", "named-root": "User=root\n"}[old]
     unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", old_line))
     (target / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 52}\n", encoding="utf-8")
-    username = pwd.getpwuid(os.getuid()).pw_name
-    assert os.getuid() != 0
+    username = _invoking_account(monkeypatch, target.parent)
     if sudo_user:
         monkeypatch.setenv("SUDO_USER", username)
     monkeypatch.setenv("USER", username)
@@ -1577,3 +1586,66 @@ def test_an_unjudged_home_is_read_from_disk_even_for_the_installed_units_account
     assert gso.reads_local_config_only(service_account.target_home, other_uid)
     with gso.service_operation():
         assert gso.reads_local_config_only(service_account.target_home, other_uid)
+
+
+def _installed_root_unit(service_account, monkeypatch) -> list[tuple[int, int]]:
+    """The installed system unit names no ``User=`` (systemd runs it as root). The home holds watchdog 52
+    on disk; the runner's own loader resolves 41. Returns the (uid, seconds) the unit generation reads."""
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", ""))
+    (service_account.target_home / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 52}\n",
+                                                              encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(service_account.target_home))
+    monkeypatch.setattr(gw, "_system_service_identity", _REAL_SERVICE_IDENTITY)
+    monkeypatch.setattr(gw, "load_gateway_config", lambda: SimpleNamespace(systemd_watchdog_seconds=41))
+    readings = []
+    read = gw._systemd_watchdog_seconds
+    monkeypatch.setattr(gw, "_systemd_watchdog_seconds",
+                        lambda home, uid: readings.append((uid, seconds := read(home, uid))) or seconds)
+    return readings
+
+
+@pytest.mark.parametrize("dropin", [False, True], ids=["root", "drop-in-runs-it-as-the-invoker"])
+def test_sudo_status_compares_an_installed_root_unit_as_roots(service_account, monkeypatch, dropin):
+    """``sudo hermes gateway status --system``: the installed unit without ``User=`` is judged as root's
+    (systemd's default), not as the sudo caller's (the installer's default for a new unit). A drop-in
+    that runs it as the caller makes the home another account's: its watchdog comes from disk."""
+    readings = _installed_root_unit(service_account, monkeypatch)
+    monkeypatch.setenv("SUDO_USER", _invoking_account(monkeypatch, service_account.target_home.parent))
+    monkeypatch.setattr(os, "geteuid", lambda: 0)  # root runs the verb
+    if dropin:
+        service_account.manager.user = str(INVOKER_UID)
+
+    _cli("status", "--system")
+
+    assert readings == [(0, 52 if dropin else 41)]
+
+
+def test_sudo_refresh_keeps_an_installed_root_unit_roots(service_account, monkeypatch):
+    """Refreshing the installed unit without ``User=`` regenerates it for root with root's watchdog,
+    not for the sudo caller."""
+    _installed_root_unit(service_account, monkeypatch)
+    monkeypatch.setenv("SUDO_USER", _invoking_account(monkeypatch, service_account.target_home.parent))
+    monkeypatch.setattr(os, "geteuid", lambda: 0)  # root runs the verb
+
+    assert gw.refresh_systemd_unit_if_needed(system=True)
+
+    rows = gw.get_systemd_unit_path(system=True).read_text().splitlines()
+    assert {row for row in rows if row.startswith(("User=", "WatchdogSec="))} == {"User=root", "WatchdogSec=41s"}
+
+
+@pytest.mark.parametrize("manager_uid", [INVOKER_UID, 0], ids=["drop-in-runs-it-as-the-caller", "root"])
+def test_status_by_a_non_root_caller_judges_an_installed_root_unit_by_its_uid(service_account, monkeypatch,
+                                                                            manager_uid):
+    """A non-root caller; the unit names no ``User=`` but a drop-in runs it as the caller: the home is
+    the caller's (root's own loader is not involved), so the generated unit reads the runner's 41. When
+    systemd runs it as root the home is another account's and the disk value 52 is read."""
+    readings = _installed_root_unit(service_account, monkeypatch)
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: INVOKER_UID)
+    service_account.manager.user = str(manager_uid)
+
+    _cli("status", "--system")
+
+    assert readings == [(0, 41 if manager_uid == INVOKER_UID else 52)]

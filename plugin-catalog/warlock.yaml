@@ -1,0 +1,20 @@
+name: "warlock"
+title: "Warlock"
+repo: "https://github.com/Lokee86/warlock-toolchain"
+sha: "c1de4465568a487fc64b8bf0ee8bab2002972f5a"
+subdir: "integrations/hermes"
+description: "Local repository analysis and architecture policy through Lexicon, Arcana, and Pitlord. Connects to the stdio MCP server in a separately installed official Warlock v0.4.0 bundle. Reads the selected trusted checkout, writes generated indexes and profile artifacts, and requests consent for index changes, watcher and consumer execution, policy or baseline writes, cleanup, Clippy, and embeddings. Clippy may execute build scripts and resolve dependencies. Optional embeddings send graph or query text to the operator-selected HTTP endpoint. No telemetry or self-updater."
+maintainer: "Lokee86"
+tier: "community"
+category: "tools"
+version: "0.1.0"
+requires_hermes: ">=1.0.0"
+docs_url: "https://github.com/Lokee86/warlock-toolchain/tree/c1de4465568a487fc64b8bf0ee8bab2002972f5a/integrations/hermes"
+readme: true
+platforms: ["windows", "linux", "macos"]
+known_issues: ["Requires the official Warlock v0.4.0 bundle, uv, and an installed Python interpreter on the Hermes backend.", "Warlock bundles support Windows and Linux x86-64, plus macOS Apple Silicon and Intel.", "Index changes and other effectful tools need an interactive MCP approval channel."]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

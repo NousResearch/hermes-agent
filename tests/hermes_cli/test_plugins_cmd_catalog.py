@@ -789,9 +789,9 @@ def test_skipped_example_warning_names_the_entry_verbatim(tmp_path):
     """The skip warning prints the repo's file names as text, never as console markup."""
     from rich.console import Console
 
-    (tmp_path / "[bold]cfg.yaml.example").symlink_to(tmp_path / "elsewhere")
+    (tmp_path / "[bold]:rocket:cfg.yaml.example").symlink_to(tmp_path / "elsewhere")
     console = Console(record=True, width=200)
 
     pc._copy_example_files(tmp_path, console)
 
-    assert "Skipped [bold]cfg.yaml.example: [bold]cfg.yaml or its example" in console.export_text()
+    assert "Skipped [bold]:rocket:cfg.yaml.example: [bold]:rocket:cfg.yaml or its example" in console.export_text()

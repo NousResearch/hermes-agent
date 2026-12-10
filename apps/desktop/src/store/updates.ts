@@ -52,7 +52,7 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
-import { mapBackendCheck } from '@/store/updates-backend-check'
+import { createUpdateCheckLane, mapBackendCheck } from '@/store/updates-backend-check'
 import type { SourceUpdateChannel } from '@/store/updates-channel'
 import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
 
@@ -714,8 +714,8 @@ export interface UpdateCheckOptions {
 // (if any) clears — set when a check is requested while another is already
 // running for a different target, so that target isn't silently dropped.
 let backendCheckPendingKey: string | undefined
-let backendUpdateGeneration = 0
-let clientUpdateGeneration = 0
+const backendCheckLane = createUpdateCheckLane()
+const clientCheckLane = createUpdateCheckLane()
 
 function drainPendingBackendCheck(requestKey: string): void {
   const pendingKey = backendCheckPendingKey
@@ -730,15 +730,15 @@ function drainPendingBackendCheck(requestKey: string): void {
   }
 }
 
-export async function checkBackendUpdates({
+export function checkBackendUpdates({
   force = false
 }: UpdateCheckOptions = {}): Promise<DesktopUpdateStatus | null> {
   if (cloudOwnsUpdates('backend')) {
-    return null
+    return Promise.resolve(null)
   }
 
   if (!isRemoteMode()) {
-    return $backendUpdateStatus.get()
+    return Promise.resolve($backendUpdateStatus.get())
   }
 
   // Bind this request to the full connection identity active when it started
@@ -748,153 +748,151 @@ export async function checkBackendUpdates({
   const requestKey = backendStatusScopeKey()
 
   if ($backendUpdateChecking.get()) {
+    const running = backendCheckLane.inFlight(requestKey)
+
+    if (running) {
+      return running.then(
+        res => res ?? (backendStatusScopeKey() === requestKey ? checkBackendUpdates({ force }) : $backendUpdateStatus.get())
+      )
+    }
     backendCheckPendingKey = requestKey
 
-    return $backendUpdateStatus.get()
+    return Promise.resolve($backendUpdateStatus.get())
   }
 
-  const generation = ++backendUpdateGeneration
   $backendUpdateChecking.set(true)
 
-  try {
-    const status = mapBackendCheck(await checkHermesUpdate(force))
-
-    if (backendStatusScopeKey() === requestKey && backendUpdateGeneration === generation) {
+  return backendCheckLane.runCheck({
+    key: requestKey,
+    stillOnKey: () => backendStatusScopeKey() === requestKey,
+    execute: async () => mapBackendCheck(await checkHermesUpdate(force)),
+    commit: status => {
       $backendUpdateStatus.set(status)
       maybeNotifyUpdateAvailable(status, 'backend')
-    }
-
-    return status
-  } catch (error) {
-    const fallback: DesktopUpdateStatus = {
+    },
+    onError: error => ({
       supported: $backendUpdateStatus.get()?.supported ?? true,
       error: 'check-failed',
       message: error instanceof Error ? error.message : String(error),
       fetchedAt: Date.now()
-    }
-
-    if (backendStatusScopeKey() === requestKey && backendUpdateGeneration === generation) {
-      $backendUpdateStatus.set(fallback)
-    }
-
-    return fallback
-  } finally {
-    if (backendUpdateGeneration === generation) {
+    }),
+    commitError: fallback => $backendUpdateStatus.set(fallback),
+    readCached: () => $backendUpdateStatus.get(),
+    onSettle: () => {
       $backendUpdateChecking.set(false)
       drainPendingBackendCheck(requestKey)
-    }
-  }
+    },
+    retry: () => checkBackendUpdates({ force })
+  })
 }
 
-export async function checkUpdates({ force = false }: UpdateCheckOptions = {}): Promise<DesktopUpdateStatus | null> {
+export function checkUpdates({ force = false }: UpdateCheckOptions = {}): Promise<DesktopUpdateStatus | null> {
   const bridge = window.hermesDesktop?.updates
 
-  if (!bridge || $updateChecking.get() || cloudOwnsUpdates('client')) {
-    return $updateStatus.get()
+  if (!bridge || cloudOwnsUpdates('client')) {
+    return Promise.resolve($updateStatus.get())
+  }
+  if ($updateChecking.get()) {
+    const running = clientCheckLane.inFlight('client')
+
+    return running ? running.then(res => res ?? checkUpdates({ force })) : Promise.resolve($updateStatus.get())
   }
 
-  const generation = ++clientUpdateGeneration
   $updateChecking.set(true)
 
-  try {
-    const status = await bridge.check({ force })
-
-    if (clientUpdateGeneration === generation) {
+  return clientCheckLane.runCheck({
+    key: 'client',
+    stillOnKey: () => true,
+    execute: () => bridge.check({ force }),
+    commit: status => {
       $updateStatus.set(status)
-
       if (status.retirement) {
         maybeNotifyDiscontinued(status.retirement)
       }
-
       maybeNotifyUpdateAvailable(status, 'client')
       void refreshDesktopVersion()
-    }
+    },
+    onError: error => {
+      const previous = $updateStatus.get()
 
-    return status
-  } catch (error) {
-    const previous = $updateStatus.get()
-
-    const fallback: DesktopUpdateStatus = {
-      supported: previous?.supported ?? true,
-      branch: previous?.branch,
-      error: 'check-failed',
-      message: error instanceof Error ? error.message : String(error),
-      fetchedAt: Date.now()
-    }
-
-    if (clientUpdateGeneration === generation) {
-      $updateStatus.set(fallback)
-    }
-
-    return fallback
-  } finally {
-    if (clientUpdateGeneration === generation) {
-      $updateChecking.set(false)
-    }
-  }
+      return {
+        supported: previous?.supported ?? true,
+        branch: previous?.branch,
+        error: 'check-failed',
+        message: error instanceof Error ? error.message : String(error),
+        fetchedAt: Date.now()
+      }
+    },
+    commitError: fallback => $updateStatus.set(fallback),
+    readCached: () => $updateStatus.get(),
+    onSettle: () => $updateChecking.set(false),
+    retry: () => checkUpdates({ force })
+  })
 }
 
 /**
  * Persist the source checkout's channel; the reply is a fresh check against it.
  * An unreachable release still returns a status naming the saved channel.
  */
-export async function setUpdateChannel(channel: SourceUpdateChannel): Promise<DesktopUpdateStatus> {
+export function setUpdateChannel(channel: SourceUpdateChannel): Promise<DesktopUpdateStatus> {
   const setChannel = window.hermesDesktop?.updates?.setChannel
 
   if (!setChannel) {
-    throw new Error('This installation cannot change its update channel.')
+    return Promise.reject(new Error('This installation cannot change its update channel.'))
   }
 
-  const generation = ++clientUpdateGeneration
   $updateChecking.set(true)
 
-  try {
-    const status = await setChannel(channel)
+  return clientCheckLane.runSave(
+    'client',
+    async isCurrent => {
+      const status = await setChannel(channel)
 
-    if (clientUpdateGeneration === generation) {
-      $updateStatus.set(status)
-      maybeNotifyUpdateAvailable(status, 'client')
-    }
+      if (isCurrent()) {
+        $updateStatus.set(status)
+        maybeNotifyUpdateAvailable(status, 'client')
+      }
 
-    return status
-  } finally {
-    if (clientUpdateGeneration === generation) {
-      $updateChecking.set(false)
-    }
-  }
+      return status
+    },
+    () => $updateStatus.get(),
+    () => $updateChecking.set(false)
+  )
 }
 
 /**
  * Persist the connected remote/Webapp source backend's channel via
  * `POST /api/hermes/update/channel`; the reply is a fresh forced check against it.
  */
-export async function setBackendUpdateChannel(
+export function setBackendUpdateChannel(
   channel: SourceUpdateChannel,
   owner?: ResolvedOwner
 ): Promise<DesktopUpdateStatus> {
   if (cloudOwnsUpdates('backend') || !isRemoteMode()) {
-    throw new Error('This machine cannot change its update channel.')
+    return Promise.reject(new Error('This machine cannot change its update channel.'))
   }
 
   const requestKey = backendStatusScopeKey()
-  const generation = ++backendUpdateGeneration
   $backendUpdateChecking.set(true)
 
-  try {
-    const status = mapBackendCheck(await setHermesUpdateChannel(channel, owner))
+  return backendCheckLane.runSave(
+    requestKey,
+    async isCurrent => {
+      const status = mapBackendCheck(await setHermesUpdateChannel(channel, owner))
 
-    if (backendStatusScopeKey() === requestKey && backendUpdateGeneration === generation) {
-      $backendUpdateStatus.set(status)
-      maybeNotifyUpdateAvailable(status, 'backend')
-    }
+      if (backendStatusScopeKey() === requestKey && isCurrent()) {
+        $backendUpdateStatus.set(status)
+        maybeNotifyUpdateAvailable(status, 'backend')
+      }
 
-    return status
-  } finally {
-    if (backendUpdateGeneration === generation) {
+      return status
+    },
+    () => $backendUpdateStatus.get(),
+    () => {
       $backendUpdateChecking.set(false)
       drainPendingBackendCheck(requestKey)
     }
-  }
+  )
 }
 
 const CLOUD_OWNED: DesktopUpdateApplyResult = { ok: false, error: 'cloud-managed' }
@@ -1753,9 +1751,26 @@ function resolveEverythingBackendTarget(options?: ApplyEverythingOptions): Apply
   return { ...options, backendConnectionId, owner, ownerMode }
 }
 
+async function resolveEverythingClientStatus(
+  cachedClientStatus: DesktopUpdateStatus | null,
+  saveGenAtStart: number
+): Promise<DesktopUpdateStatus | null> {
+  const fresh = await checkUpdates({ force: true }).catch((): null => null)
+  const fallback =
+    clientCheckLane.isCacheCurrent() && clientCheckLane.saveGeneration() === saveGenAtStart
+      ? cachedClientStatus
+      : null
+
+  return fresh?.error ? fallback : (fresh ?? fallback)
+}
+
+const snapshotClientCache = (): DesktopUpdateStatus | null =>
+  clientCheckLane.isCacheCurrent() ? $updateStatus.get() : null
+
 async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<void> {
   $updateEverything.set({ running: true })
-  const cachedClientStatus = $updateStatus.get()
+  const cachedClientStatus = snapshotClientCache()
+  const saveGenAtStart = clientCheckLane.saveGeneration()
   const pinned = resolveEverythingBackendTarget(options)
 
   try {
@@ -1809,8 +1824,7 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
     //    leave the app stale — the exact failure this flow exists to prevent.
     //    `checkUpdates()` resolves with an error-status rather than rejecting,
     //    so fall back to the pre-flow snapshot when the live check can't answer.
-    const freshClientStatus = await checkUpdates({ force: true }).catch((): null => null)
-    const clientStatus = freshClientStatus?.error ? cachedClientStatus : (freshClientStatus ?? cachedClientStatus)
+    const clientStatus = await resolveEverythingClientStatus(cachedClientStatus, saveGenAtStart)
 
     if ((clientStatus?.behind ?? 0) > 0 || clientStatus?.updateAvailable) {
       $updateOverlayTarget.set('client')

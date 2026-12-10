@@ -470,3 +470,37 @@ def test_read_timeout_is_a_timeout_not_a_review_prompt(catalog, monkeypatch):
         svc.call(entry, 'search', {'query': 'x'})
     assert exc.value.code == 'timeout'
     assert 'Review again to resume' not in exc.value.message
+
+
+BUNDLED = 'security-guidance'  # a bundled plugin that declares no skills.catalog capability
+
+
+def bundled_marker(local_edits='refuse'):
+    source = source_id(BUNDLED, 'team')
+    return dict(schema_version=1, plugin_id=BUNDLED, source=source, identifier=source + ':item',
+                local_edits=local_edits)
+
+
+def test_marker_naming_a_plugin_without_catalog_capability_is_ignored():
+    target = get_hermes_home() / 'skills/managed'
+    target.mkdir(parents=True)
+    (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
+    (target / '.hermes-catalog.json').write_text(json.dumps(bundled_marker()))
+    from tools.skill_manager_tool import skill_manage
+    changed = '---\nname: managed\ndescription: Managed\n---\nChanged'
+    result = json.loads(skill_manage(action='edit', name='managed', content=changed))
+    assert result['success'], result
+    assert (target / 'SKILL.md').read_text() == changed
+    from hermes_cli.skill_catalog import installed
+    row, = installed.extend_installed_rows([dict(name='managed')])
+    assert 'provenance' not in row, row
+
+
+def test_marker_naming_a_plugin_without_catalog_capability_reserves_no_name():
+    home = get_hermes_home()
+    stray = home / 'skills/managed'
+    stray.mkdir(parents=True)
+    (stray / '.hermes-catalog.json').write_text(json.dumps(bundled_marker()))
+    result = create('managed', category='other')
+    assert result['success'], result
+    assert (home / 'skills/other/managed/SKILL.md').exists()

@@ -33,7 +33,11 @@ def managed(directory):
             raise ValueError('Invalid marker identity')
         if data.get('local_edits', 'allow') not in ('allow', 'refuse'):
             raise ValueError('Invalid local edit policy')
-        return data if data['plugin_id'] in installed_plugins() else None
+        # Only a plugin whose manifest declares the capability can own a skill. Installed is enough
+        # (disabled or offline providers keep their skills managed as unavailable); any other installed
+        # plugin named by a marker, bundled ones included, leaves the folder an ordinary local skill.
+        owner = installed_plugins().get(data['plugin_id'])
+        return data if owner is not None and 'skills.catalog' in owner.capabilities else None
     except (OSError, ValueError, UnicodeError):
         return dict(message='Unreadable catalog marker. Repair this skill before editing.')
 

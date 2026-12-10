@@ -124,7 +124,7 @@ DEFAULT_WORKFLOW = Workflow(
         # Terminal after integration: done is a claim about a worktree, landed
         # is a claim about the trunk. Kernel-only (a manual move would skip the
         # merge and the gates), and only reachable on boards with a trunk.
-        Column("landed", "Landed", "✓✓", drag_target=False),
+        Column("landed", "Landed", "⇧", drag_target=False),
     ),
     manual=_frozen_manual({
         "triage": ("todo", "ready"),

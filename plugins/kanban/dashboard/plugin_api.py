@@ -316,7 +316,8 @@ def get_board(
             p["done"] += row["cstatus"] in ("done", "landed")
         diagnostics_per_task = _compute_task_diagnostics(conn, task_ids=None)
         latest_event_id = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM task_events").fetchone()["m"]
-        board_columns = list(BOARD_COLUMNS)
+        trunk = (kanban_db.read_board_metadata(board).get("trunk_branch") or "").strip()
+        board_columns = [c for c in BOARD_COLUMNS if c != "landed" or trunk]
         columns: dict[str, list[dict]] = {c: [] for c in board_columns}
         if include_archived:
             columns["archived"] = []

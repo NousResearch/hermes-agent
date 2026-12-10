@@ -121,9 +121,10 @@ class DispatchResult:
     workers), ``"elevated"`` (at most one), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
     awaiting_landing: list[str] = field(default_factory=list)
-    """Task ids completed but not merged into the board trunk. The tick
+    """Task ids completed but not merged into the board trunk. The ready lane
     spawned nothing: the next card must not fork from a base that lacks
-    already-finished work. Resolve with ``hermes kanban land <id>``."""
+    already-finished work. Review lane spawns may still proceed. Resolve with
+    ``hermes kanban land <id>``."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:

@@ -67,9 +67,9 @@ def test_board_empty(client):
     r = client.get("/api/plugins/kanban/board")
     assert r.status_code == 200
     data = r.json()
-    # All canonical columns present (triage + the rest), each empty.
+    # Canonical columns present; `landed` is opt-in with the board's trunk.
     names = [c["name"] for c in data["columns"]]
-    assert set(names) == kb.VALID_STATUSES - {"archived"}
+    assert set(names) == kb.VALID_STATUSES - {"archived", "landed"}
     for expected in ("triage", "todo", "scheduled", "ready", "running", "blocked", "done"):
         assert expected in names, f"missing column {expected}: {names}"
     assert all(len(c["tasks"]) == 0 for c in data["columns"])
@@ -79,6 +79,14 @@ def test_board_empty(client):
     # present even on an empty board (no task-holders yet).
     assert data["assignees"] == ["default"]
     assert data["latest_event_id"] == 0
+
+
+def test_board_shows_landed_column_when_trunk_is_set(client):
+    kb.write_board_metadata(None, trunk_branch="main")
+    r = client.get("/api/plugins/kanban/board")
+    assert r.status_code == 200
+    names = [c["name"] for c in r.json()["columns"]]
+    assert "landed" in names
 
 # ---------------------------------------------------------------------------
 # POST /tasks then GET /board sees it

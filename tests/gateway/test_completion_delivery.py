@@ -1371,6 +1371,56 @@ def test_cancel_after_the_durable_claim_during_preflight_leaves_no_row_claimed(i
     assert async_delegation.claim_completion_delivery(event["delegation_id"], "next-consumer:claim")
 
 
+
+def test_a_cancelled_delivery_leaves_a_late_claim_to_its_defer(monkeypatch, isolated_registry):
+    """The caller's settle must not release a claim still in flight: that would spend the attempt
+    the late defer refunds."""
+    import threading
+
+    from agent.subagents import background as async_delegation
+    from gateway import run_notifications_ledger as ledger
+
+    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
+    event = _distinct_async_event("deleg_inflight_claim")
+    _persist_pending_completion(event)
+    committed, unblock, deferred = threading.Event(), threading.Event(), threading.Event()
+    real_claim = async_delegation.claim_completion_delivery
+
+    def slow_claim(delegation_id, claim_id):
+        claimed = real_claim(delegation_id, claim_id)  # committed, but the call has not returned yet
+        committed.set()
+        unblock.wait(10)
+        return claimed
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    real_settle = runner._settle_durable_claim
+
+    def settle(operation, delegation_id, claim_id):
+        result = real_settle(operation, delegation_id, claim_id)
+        if operation == "defer" and delegation_id:
+            deferred.set()
+        return result
+
+    runner._settle_durable_claim = settle
+
+    async def cancelled_delivery():
+        task = asyncio.create_task(runner._deliver_completion_notification("result", dict(event)))
+        await asyncio.to_thread(committed.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with patch.object(async_delegation, "claim_completion_delivery", slow_claim):
+        asyncio.run(cancelled_delivery())
+        unblock.set()
+        assert deferred.wait(5)
+
+    adapter.handle_message.assert_not_awaited()
+    row = async_delegation.get_durable_delegation(event["delegation_id"])
+    assert (row["delivery_state"], row["delivery_attempts"]) == ("pending", 0)
+
+
 @pytest.mark.parametrize("unavailable", ["raw_adapter", "transport", "owner_db", "api_db"])
 @pytest.mark.parametrize("batch_size", [1, 2])
 def test_unavailable_delivery_preserves_budget_across_restarts(tmp_path, unavailable, batch_size):

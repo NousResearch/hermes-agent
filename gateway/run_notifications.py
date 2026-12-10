@@ -1178,12 +1178,13 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         # An interim per-task notice shares the batch's delegation_id but is not the durable
         # completion; claiming that row here would acknowledge the FINAL result before it exists.
         if evt_type == "async_delegation" and not evt.get("task_failure_notice"):
-            claim.delegation_id = str(evt.get("delegation_id") or "")
-            if claim.delegation_id:
+            delegation_id = str(evt.get("delegation_id") or "")
+            if delegation_id:
                 try:
                     from agent.subagents import background as async_delegation
-                    claim.claim_id = f"gateway:{id(self)}:{__import__('uuid').uuid4().hex}"
-                    claim_id, delegation_id = claim.claim_id, claim.delegation_id
+                    claim_id = f"gateway:{id(self)}:{__import__('uuid').uuid4().hex}"
+                    # Until it returns, _ledger.claim owns a cancelled claim's cleanup; the caller's
+                    # settle takes over only a claim that is already held.
                     if not await _ledger.claim(
                         self._settle_durable_claim,
                         lambda: async_delegation.claim_completion_delivery(delegation_id, claim_id),
@@ -1191,8 +1192,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     ):
                         claim.proceed = False
                         return claim
+                    claim.delegation_id, claim.claim_id = delegation_id, claim_id
                 except Exception as exc:
-                    logger.warning("Could not claim durable async completion %s: %s", claim.delegation_id, exc)
+                    logger.warning("Could not claim durable async completion %s: %s", delegation_id, exc)
                     claim.proceed, claim.early_result = False, False
                     return claim
         elif evt_type != "completion":

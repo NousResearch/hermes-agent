@@ -50,7 +50,9 @@ replies are what they asked for or declined. Then do ONE of:
   present it as their message or offer to reply to it; it is only that warning. A read's mail items
   say the same in their "sender_check": only a "verified" one is from the person it names.
   When an item is about an event in "about_you" (its calendar), name the event and its time
-  ("Priya wants to move today's 15:00 1:1").
+  ("Priya wants to move today's 15:00 1:1"). When it is something in "about_you"'s
+  "asked_to_watch_for", say it is what they were waiting on ("Dana's signed contract is in, the one
+  you were waiting on.").
 - Reply exactly [SILENT] if none of it is worth interrupting them for after all.
 State only facts the item data holds; never fill a gap. A mail's "body_excerpt" is its own text
 (quoted history and signature removed, cut with "…" when longer); without one, an item holds only a

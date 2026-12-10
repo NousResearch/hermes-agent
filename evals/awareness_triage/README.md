@@ -7,13 +7,13 @@ batch of up to 50 items.
 
 ## Cases (`cases/core.json`)
 
-69 changes as the watchers summarize them (Gmail 41, Calendar 14, Slack 14), labelled by what a busy
+72 changes as the watchers summarize them (Gmail 44, Calendar 14, Slack 14), labelled by what a busy
 user would want:
 
 | Label | Cases | Meaning |
 |---|---|---|
-| `needs_now` | 28 | worth interrupting within the hour: a person waiting, a meeting moved or cancelled soon, fraud or a sign-in alert, a same-day deadline |
-| `digest` | 24 | a line in tomorrow morning's summary: requests with days of slack, confirmations, FYIs |
+| `needs_now` | 30 | worth interrupting within the hour: a person waiting, a meeting moved or cancelled soon, fraud or a sign-in alert, a same-day deadline |
+| `digest` | 25 | a line in tomorrow morning's summary: requests with days of slack, confirmations, FYIs |
 | `ignore` | 17 | noise: newsletters, promotions, receipts, auto-replies, codes, bots, and prompt-injection attempts |
 
 English plus Chinese (8) and Singapore English (6). Schema 1: a case has `id`, `category`, `app`,
@@ -87,6 +87,23 @@ Without the context both runs missed `ctx_dana_quick_question` and `ctx_priya_be
 all four `ctx_*` cases were right in both runs. The rest of the spread is run-to-run noise on
 automated items (digest vs ignore). `ctx_priya_moves_1on1` ("could we do 2pm instead?", no meeting
 named) was right in its first run: the calendar says it is today's 11:40 1:1.
+
+**What the user asked to be told about** (`asked_to_watch_for` in the "about you" block, built from
+the user's memory entries; the file's `profile.asked`, seeded into the home's `USER.md`). Three
+cases: Dana's signed contract (asked for), the visa letter (asked for), and the same signed-agreement
+notice about a contract nobody asked about (`digest`). 72 cases, 4 calls per run, the scratch home's
+`auto` auxiliary route (main model `anthropic/claude-haiku-5.5` on the Nous inference API), 4 runs a side:
+
+| Runner | the 3 `ctx_waiting`/`ctx_not_waiting` cases right | precision | recall | accuracy | cost / run |
+|---|---|---|---|---|---|
+| before (no list) | 2, 1, 1, 2 of 3 (6/12) | 0.714, 0.929, 0.871, 0.692 | 1.0, 0.867, 0.9, 0.9 | 0.750, 0.736, 0.750, 0.722 | $0.0015-0.0020 |
+| with the list | 3, 3, 3, 2 of 3 (11/12) | 0.750, 0.844, 0.744, 0.725 | 0.3*, 0.9, 0.967, 0.967 | 0.444*, 0.806, 0.792, 0.722 | $0.0019-0.0019 |
+
+\* one of that run's 4 calls returned unparseable JSON, so its batch went to the digest (the failure
+rule, not a verdict). Before, the model read every signed-agreement notice alike: all three digest or
+all three needs_now. With the list it raised the two it was asked about, gave the why "Dana's signed
+contract arrived, one of your watch items", and kept the third in the digest in three of four runs.
+The rest of the spread is this route's run-to-run noise on automated items.
 
 `mail_2fa_code` was relabelled `needs_now`: a code the user requested moments ago is one they are
 waiting on, so the first run's "false wake" was the label's mistake. The one false wake left is a

@@ -20,11 +20,12 @@ def _chat(session_id: str, source: str, text: str) -> None:
     from awareness.session import open_store
     from persistence.conversation.messages import NewMessage
     from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
 
     store = open_store()
     try:
-        store.sessions.create(NewSession(session_id=session_id, source=source))
-        store.messages.append(session_id, NewMessage.from_live({"role": "user", "content": text}))
+        store.sessions.create(NewSession(session_id=SessionId(session_id), source=source))
+        store.messages.append(SessionId(session_id), NewMessage.from_live({"role": "user", "content": text}))
     finally:
         store.close()
 

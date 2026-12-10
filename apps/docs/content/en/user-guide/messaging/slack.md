@@ -337,7 +337,11 @@ replies are chunked into follow-up ephemeral messages. Slack caps the reply
 flow at 5 posts, so extremely long output is closed with an explicit
 truncation notice rather than silently dropped. If the primary ephemeral path
 fails, Hermes retries via a second ephemeral API path — a slash reply is never
-posted publicly to the channel as a fallback. (Commands typed as regular
+posted publicly to the channel as a fallback, however long the command takes or
+whether other commands are running. In a channel, every reply the command sends
+stays ephemeral, such as `/plan`'s acknowledgement and the answer that follows
+it; in a DM, which is already private, only the reply that replaces the
+placeholder is ephemeral. (Commands typed as regular
 messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible
 messages instead.)
 

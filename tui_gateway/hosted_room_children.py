@@ -89,9 +89,10 @@ class RoomChildActivity:
             return {key: room.revision for key, room in self.rooms.items() if room.revision}
 
     def _submit(self, room, method, *args):
-        if not self.slots.acquire(blocking=False):
+        pool = self.pool
+        if pool is None or not self.slots.acquire(blocking=False):
             return False
-        future = self.pool.submit(room.context.copy().run, method, *args)
+        future = pool.submit(room.context.copy().run, method, *args)
         future.add_done_callback(lambda _: self.slots.release())
         return True
 

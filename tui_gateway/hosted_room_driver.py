@@ -18,7 +18,7 @@ from contextvars import copy_context
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, ContextManager, Protocol, cast
+from typing import TYPE_CHECKING, Any, ContextManager, Protocol, TypedDict, cast
 
 from gateway import hosted_room_driver as state
 from gateway.hosted_room_discussion import turn_tool_records
@@ -102,7 +102,13 @@ class _RecoveryInspection:
 _NO_INSPECTION = _RecoveryInspection(terminal=None, active=False, status=None)
 
 
-def _session_kw(profile: str, session_id: str) -> dict[str, str]:
+class _SessionKw(TypedDict):
+    profile: str
+    session_id: str
+    source: str
+
+
+def _session_kw(profile: str, session_id: str) -> _SessionKw:
     return {"profile": profile, "session_id": session_id, "source": ROOM_SESSION_SOURCE}
 
 

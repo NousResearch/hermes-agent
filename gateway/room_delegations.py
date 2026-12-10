@@ -11,8 +11,8 @@ from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
 
-_origin = ContextVar('room_delegation_origin', default=None)
-_child_unit = ContextVar('room_delegation_child_unit', default=None)
+_origin: ContextVar[tuple[str, str, int] | None] = ContextVar('room_delegation_origin', default=None)
+_child_unit: ContextVar[str | None] = ContextVar('room_delegation_child_unit', default=None)
 _RESULT_BYTES = 8192
 _COHORT_BYTES = 32768
 

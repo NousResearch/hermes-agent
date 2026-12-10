@@ -184,6 +184,9 @@ class SessionAuthority:
         self.waiters = {}
         self.events = {}
         self.native_waiters = set()
+        # Queued native admission id -> its admitting event's raw_message, in memory until it runs or is
+        # cancelled: the drain hands it to the adapter's per-row scope (``session_ingress._adapter_turn``).
+        self.admission_raw = {}
         self.pending_results = {}
         # Replies of recovered no-waiter turns, sent only once their terminal outcome commits.
         self.pending_deliveries = {}
@@ -883,6 +886,8 @@ class SessionAuthority:
             if row['status'] == 'queued' and (committed := getattr(event, '_on_commit', None)) is not None:
                 committed()  # a queued slash command's ack follows its commit (``_queue_command_turn``)
             mark_producer_admission(self, event, row)
+            if row['status'] == 'queued' and getattr(event, 'raw_message', None) is not None:
+                self.admission_raw[row['admission_id']] = event.raw_message
         self._publish_pending(ref)
         return self._receipt(row)
 
@@ -1153,6 +1158,7 @@ class SessionAuthority:
         # Published once: a later exact retry re-collects media but never repeats the completion.
         self.cancel_obligations.discard(admission_id)
         self.native_waiters.discard(admission_id)
+        self.admission_raw.pop(admission_id, None)
         drop_producer_turn(self, admission_id)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is not None and not waiter.done():

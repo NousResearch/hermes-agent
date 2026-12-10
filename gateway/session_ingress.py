@@ -299,6 +299,7 @@ def row_turn_author(policy, row):
 
 async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
+    raw = authority.admission_raw.pop(row['admission_id'], None)  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
     noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
     if noted is not None:
@@ -375,7 +376,8 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            response = await authority.runner._handle_message(event)
+            with _adapter_turn(authority, event, raw):
+                response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
                 # No TurnRunner result means the handler answered without executing the turn.
@@ -421,6 +423,16 @@ async def execute_admission(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+
+
+def _adapter_turn(authority, event, raw):
+    """The adapter's optional per-row scope (``claim_admission_turn``): one drain task runs every row
+    of its session, so per-turn adapter state (Slack's slash reply lane) is bound per row, from the
+    admitting event's ``raw_message`` kept in memory since commit (None for a row recovered after a
+    restart), never inherited from the input whose admission started the drain."""
+    adapter = authority.runner._adapter_for_source(event.source)
+    claim = getattr(type(adapter), 'claim_admission_turn', None)
+    return claim(adapter, event, raw) if callable(claim) else nullcontext()
 
 
 def _launch_body_if_launch_owner(authority):

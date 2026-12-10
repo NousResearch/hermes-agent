@@ -33,13 +33,13 @@ def test_raw_read_cap_holds_on_the_shell_transport(tmp_path, monkeypatch):
     monkeypatch.setattr(ops, "_native_read_enabled", lambda: False)
     monkeypatch.setattr(ops, "_probe_regular_file", lambda path: (1, "ok"))
     replies = []
-    real_exec = ops._exec
+    real_exec = ops.shell.run
 
     def recording_exec(command, *args, **kwargs):
         replies.append(real_exec(command, *args, **kwargs))
         return replies[-1]
 
-    monkeypatch.setattr(ops, "_exec", recording_exec)
+    monkeypatch.setattr(ops.shell, "run", recording_exec)
     result = ops.read_file_raw(str(target))
     assert result.error and "too large" in result.error
     assert not result.content

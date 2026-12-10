@@ -95,7 +95,7 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_p
     monkeypatch.setattr(local_mod, "_kill_process_group_posix", kill_then_release)
     releaser.start()
     try:
-        result = ops._run_rg_native(argv, 3, timeout=30)
+        result = ops.searcher._run_rg_native(argv, 3, timeout=30)
     finally:
         monkeypatch.setattr(subprocess, "Popen", real_popen)
         teardown_done.set()
@@ -135,7 +135,7 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_a_zombie_at_the_kill(
 
     monkeypatch.setattr(subprocess, "Popen", ZombieOnFirstPoll)
     try:
-        result = ops._run_rg_native(["printf", shlex.quote("m1\\nm2\\nm3\\n")], 50, timeout=20)
+        result = ops.searcher._run_rg_native(["printf", shlex.quote("m1\\nm2\\nm3\\n")], 50, timeout=20)
     finally:
         monkeypatch.setattr(subprocess, "Popen", real_popen)
     assert spawned, "the lane never reached its kill check; the race was not exercised"

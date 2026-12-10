@@ -43,8 +43,8 @@ def _force_engine(monkeypatch, task, engine):
     ops = _get_file_ops(task_id=task)
     if not ops._has_command(engine):
         pytest.skip(f"{engine} not installed")
-    real = ops._has_command
-    monkeypatch.setattr(ops, "_has_command",
+    real = ops.shell.has_command
+    monkeypatch.setattr(ops.shell, "has_command",
                         lambda cmd: real(cmd) if cmd not in ("rg", "grep") or cmd == engine else False)
 
 
@@ -101,7 +101,7 @@ def test_hidden_check_uses_the_backend_root_and_never_costs_the_primary_result(p
     if not ops._has_command("rg"):
         pytest.skip("rg not installed")
     (proj / ".hidden.py").write_text("hit\n")
-    monkeypatch.setattr(ops, "_exec", _with_home(ops._exec, str(proj.parent)))
+    monkeypatch.setattr(ops.shell, "run", _with_home(ops.shell.run, str(proj.parent)))
     tilde = json.loads(search_tool(pattern="hit", path="~/proj", task_id=task))
     assert ".hidden.py" in tilde["complete"], tilde
 
@@ -147,8 +147,8 @@ def test_a_partial_search_still_lists_a_readable_filename_with_a_space(proj, mon
         pytest.skip("search engine not installed")
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if lane == "rg-native" else "0")
     if lane == "grep":
-        real = ops._has_command
-        monkeypatch.setattr(ops, "_has_command", lambda cmd: False if cmd == "rg" else real(cmd))
+        real = ops.shell.has_command
+        monkeypatch.setattr(ops.shell, "has_command", lambda cmd, cwd=None: False if cmd == "rg" else real(cmd))
     (proj / "visible file.txt").write_text("hit\n")
     locked = proj / "locked"
     locked.mkdir()
@@ -170,8 +170,8 @@ def test_a_filename_ending_in_a_space_reads_back_the_file_that_matched(proj, mon
         pytest.skip("search engine not installed")
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if lane == "rg-native" else "0")
     if lane == "grep":
-        real = ops._has_command
-        monkeypatch.setattr(ops, "_has_command", lambda cmd: False if cmd == "rg" else real(cmd))
+        real = ops.shell.has_command
+        monkeypatch.setattr(ops.shell, "has_command", lambda cmd, cwd=None: False if cmd == "rg" else real(cmd))
     (proj / "report.txt ").write_text("needle\n")
     (proj / "report.txt").write_text("other\n")
     r = ops.search("needle", path=".", output_mode="files_only")

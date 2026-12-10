@@ -1,0 +1,32 @@
+name: malibu
+title: Malibu
+repo: https://github.com/malibu-integrations/hermes-malibu
+sha: 378c55d2ca089bf2f3049a695d78c18415831b4a
+version: "1.0.0"
+description: >-
+  Malibu model provider (`--provider malibu` or Malibu in `hermes model`):
+  OpenAI-compatible Chat Completions router at https://api.malibu.tech/v1 serving
+  uncensored, hardware-attested Intel TDX / NVIDIA TEE, and frontier models including
+  GLM 5.3 Flash Uncensored (1M free tokens/day), DeepSeek V4.1 Flash, DeepSeek V4.1
+  Flash Uncensored, Gemini 4 Neon, Claude Opus 5.5, and GPT-6.2 Astra. Reads live
+  context windows, output limits, and supported reasoning efforts from GET /v1/models
+  (cached 10 minutes per base URL and key). Disclosure: registers one model provider
+  profile at import and nothing else (no tools, hooks, middleware, commands, shell
+  execution, local file access, or background daemons). Prompts, conversation history,
+  tool definitions, tool results, and attached images go to https://api.malibu.tech/v1
+  (or MALIBU_BASE_URL) using MALIBU_API_KEY read through Hermes's secret scope. The
+  plugin's only network call is GET {base_url}/models with HTTP redirects refused so
+  MALIBU_API_KEY never leaves the endpoint host. Collects no telemetry, performs no
+  self-updates, and uses only the Python standard library.
+maintainer: Malibu
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://malibu.tech/docs
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MALIBU_API_KEY

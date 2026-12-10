@@ -209,7 +209,7 @@ class TestMemoryProviderExternalPaths:
         assert ("_external/.memstore/peer.json: left out because memory provider 'declaring' was not installed "
                 "when this import started; this import installed it") in out
         assert "install the provider" not in out
-        assert out.rstrip().endswith(f"hermes import {zip_path} --force")
+        assert out.rstrip().endswith(f"hermes -p default import --force -- {zip_path}")
         assert revived == []  # a gateway started now would refuse the run that restores the rest
         assert "the gateway service was not started" in out
 
@@ -422,3 +422,65 @@ class TestMemoryProviderExternalPaths:
         out = capsys.readouterr().out
         assert "damaged" not in out
         assert "_external/notes.txt: no installed memory provider declares" in out
+
+    def _run_twice_archive(self, tmp_path: Path, install_memory_provider, name: str) -> Path:
+        """An archive whose memory provider arrives with it, so the import asks to be run again."""
+        zip_path = tmp_path / name
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("config.yaml", "memory:\n  provider: mem\n")
+            zf.writestr("plugins/mem/__init__.py", _provider_source(install_memory_provider, tmp_path, ".memstore"))
+            zf.writestr("_external/.memstore/peer.json", "{}")
+        return zip_path
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("home_rel, profile", [(".hermes", "default"), (".hermes/profiles/custom", "custom")],
+                             ids=["default-home", "a-profile-named-custom"])
+    def test_the_printed_command_repeats_the_import_into_the_same_home(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider, home_rel, profile):
+        """The command an import that must run again prints names the home it restored into (also the
+        default one, which a saved profile choice would otherwise replace), its flags, and the
+        archive by absolute path after ``--``, even when the archive's name looks like an option."""
+        import shlex
+
+        from hermes_cli._parser import scan_profile_flag
+        from hermes_cli.backup import run_import
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / home_rel
+        hermes_home.mkdir(parents=True)
+        (dst_home / ".hermes" / "config.yaml").write_text("model: {}\n")
+        self._run_twice_archive(tmp_path, install_memory_provider, "--profile=work.zip")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        assert run_import(Namespace(zipfile="--profile=work.zip", force=True, keep_host=False)) == 1
+
+        argv = shlex.split(capsys.readouterr().out.splitlines()[-1])
+        assert argv == ["hermes", "-p", profile, "import", "--force", "--", str(tmp_path.resolve() / "--profile=work.zip")]
+        assert scan_profile_flag(argv[1:])[0] == profile
+
+    @pytest.mark.platforms("posix")
+    def test_archive_text_is_shown_on_one_line_with_its_hidden_characters_escaped(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider):
+        """Member names and the archive path come from outside: printed, their tabs, line breaks,
+        terminal controls and text-direction overrides show as escapes, and an archive path holding
+        any is not printed as a command to paste."""
+        from hermes_cli.backup import run_import
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        zip_path = self._run_twice_archive(tmp_path, install_memory_provider, "back\tup\u202e.zip")
+        with zipfile.ZipFile(zip_path, "a") as zf:
+            zf.writestr("_external/.other/a\tb\x1b[2J\u202ec\x85.json", "{}")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        assert run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        out = capsys.readouterr().out
+        assert not any(ch in out for ch in "\t\x1b\u202e\x85")
+        assert "_external/.other/a\\tb\\x1b[2J\\u202ec\\x85.json: no installed memory provider declares" in out
+        assert out.splitlines()[-3:] == [
+            "Fix the cause for the other 1, then run the same import again to restore them:",
+            "  the same `hermes import` command again, adding --force; the archive:",
+            f"  {tmp_path.resolve()}/back\\tup\\u202e.zip"]

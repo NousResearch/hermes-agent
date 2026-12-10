@@ -31,7 +31,9 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 
 drop_stale_root_modules()
 
+from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_constants import get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
@@ -475,14 +477,25 @@ _RERUN_REASON = ("left out because memory provider '{}' was not installed when t
                  "this import installed it, so run the same import again to restore this file")
 
 
-def rerun_command(args: Any) -> str:
-    """The ``hermes import`` command line that repeats this import without asking."""
-    from hermes_cli.profiles import get_active_profile_name
-    profile = get_active_profile_name()
+def display_text(text: str) -> str:
+    """Archive-controlled ``text`` as one terminal line: its tabs, line breaks, other control
+    characters and text-direction overrides shown as escapes."""
+    return sanitize_command_for_display(text.replace("\t", "\\t").replace("\n", "\\n"), prose=True)
+
+
+def rerun_lines(args: Any, archive: Path) -> list[str]:
+    """How to run this import again: a POSIX command naming the home it restored into by profile
+    (``default`` too, so a saved profile choice cannot redirect it), its flags, and the archive by
+    absolute path after ``--``. On Windows, for a home no profile names, or when an operand would not
+    show as typed, the instruction and the archive path instead."""
+    from hermes_platform.host.facts import os_family
+    profile = profile_name_for_home(get_hermes_home())
     flags = [flag for attr, flag in (("keep_host", "--keep-host"), ("messaging_off", "--messaging-off"),
                                      ("routines_paused", "--routines-paused")) if getattr(args, attr, False)]
-    return shlex.join(["hermes", *(["-p", profile] if profile not in {"default", "custom"} else []),
-                       "import", args.zipfile, "--force", *flags])
+    argv = ["hermes", "-p", profile or "", "import", "--force", *flags, "--", str(archive)]
+    if profile and os_family() != "win32" and all(display_text(arg) == arg for arg in argv):
+        return [shlex.join(argv)]
+    return ["the same `hermes import` command again, adding --force; the archive:", display_text(str(archive))]
 
 
 @dataclass(frozen=True)
@@ -548,7 +561,7 @@ class ExternalPlan:
 
     def refusal(self, member: str, reason: object) -> str:
         """The warning line for ``member``, which the import does not restore for ``reason``."""
-        return f"  {member}: {reason}"
+        return f"  {display_text(member)}: {reason}"
 
     def settled(self, errors: list[str]) -> tuple["ExternalPlan", list[str]]:
         """After the restore: the plan with the undeclared members a second run of this import restores
@@ -562,7 +575,8 @@ class ExternalPlan:
                     for name in list_memory_provider_names() if name not in self.roots.installed}
         rerun = {member: name for member in sorted(self.undeclared) for name, roots in arriving.items()
                  if roots.declares(member[len(self.prefix):])}
-        lines = {self.refusal(m, self.refused[m]): self.refusal(m, _RERUN_REASON.format(name)) for m, name in rerun.items()}
+        lines = {self.refusal(m, self.refused[m]): self.refusal(m, _RERUN_REASON.format(display_text(name)))
+                 for m, name in rerun.items()}
         return replace(self, rerun=rerun), [lines.get(line, line) for line in errors]
 
     def unless_rerun(self, step: Callable[..., None], *args: Any) -> None:
@@ -570,17 +584,17 @@ class ExternalPlan:
         if not self.rerun:
             step(*args)
 
-    def incomplete(self, skipped: int, args: Any) -> str:
-        """The closing line of an import that did not restore ``skipped`` members: the command that
-        finishes it when some of them wait for a provider this import installed."""
+    def incomplete(self, skipped: int, args: Any, archive: Path) -> str:
+        """The closing lines of an import that did not restore ``skipped`` members: how to finish it
+        when some of them wait for a provider this import installed."""
         head = f"Import incomplete: {skipped} file(s) were not restored (see Warnings above)."
         if not self.rerun:
             return f"{head} Fix the cause and re-run the import."
         others = skipped - len(self.rerun)
-        return (f"{head} {len(self.rerun)} file(s) wait for memory providers this import installed; the "
-                "gateway service was not started, so it cannot refuse the next run.\n"
-                f"{f'Fix the cause for the other {others}, then run' if others else 'Run'} the same import "
-                f"again to restore them:\n  {rerun_command(args)}")
+        return "\n  ".join([f"{head} {len(self.rerun)} file(s) wait for memory providers this import installed; "
+                            "the gateway service was not started, so it cannot refuse the next run.\n"
+                            f"{f'Fix the cause for the other {others}, then run' if others else 'Run'} the same "
+                            "import again to restore them:", *rerun_lines(args, archive)])
 
     def restorable(self, members: list[str]) -> list[str]:
         """``members`` without the ``_external/`` ones the restore skips."""

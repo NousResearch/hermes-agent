@@ -817,7 +817,7 @@ def run_import(args) -> Optional[int]:
 
         external.unless_rerun(_revive_gateway_after_import, hermes_root)  # a running gateway refuses that run
         if errors:
-            print(external.incomplete(len(errors), args))
+            print(external.incomplete(len(errors), args, zip_path))
             return 1
         print("Done. Your Hermes configuration has been restored.")
 
@@ -870,7 +870,7 @@ def _import_external_member(
                 pass
         return True
     except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
-        errors.append(f"  {member}: {exc}")
+        errors.append(external.refusal(member, exc))
         return False
 
 

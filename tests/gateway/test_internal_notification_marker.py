@@ -286,3 +286,26 @@ def test_marked_row_replays_cleanly_and_never_reaches_provider(tmp_path):
         assert "display_metadata" not in api_msg
         assert api_msg["role"] == "user"
         assert user_row["display_kind"] == "internal_notification"
+
+
+# ── ORB-487: an API client's own turn is internal for trust, never machinery ──
+
+
+def test_api_client_turn_is_a_user_row_not_a_notification():
+    from gateway.response_filters import display_kind_for_event, silence_allowed
+
+    turn = _event(internal=True, text="[From Jose]\noh i meant sendblue sorry")
+    turn._api_client_turn = True
+    assert display_kind_for_event(turn) is None
+    # A person's turn needs a reply: a bare silence marker may not end it.
+    assert silence_allowed(display_kind_for_event(turn)) is False
+
+
+def test_other_internal_events_stay_notifications():
+    from gateway.response_filters import display_kind_for_event
+
+    wake = _event(internal=True, text="[ASYNC DELEGATION BATCH COMPLETE]")
+    assert display_kind_for_event(wake) == "internal_notification"
+    # Only a literal True counts: a stray truthy attribute does not unmark machinery.
+    wake._api_client_turn = "yes"
+    assert display_kind_for_event(wake) == "internal_notification"

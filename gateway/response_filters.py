@@ -308,6 +308,10 @@ def display_kind_for_event(event: Any) -> str | None:
     if kind := admission_display(event).get("kind"):
         # A canonical admission committed hidden (Desktop widget intent): never a user bubble.
         return kind
+    if getattr(event, "_api_client_turn", False) is True:
+        # An API client's own turn is internal only for trust (session_ingress): a person's words, so a user
+        # row that needs a reply, never a notification that may end silently (ORB-487).
+        return None
     if getattr(event, "internal", False) and _producer_card(event):
         return event.metadata["display_kind"]
     if getattr(event, "internal", False) or getattr(event, "_heartbeat_session_id", None):

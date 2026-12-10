@@ -374,6 +374,10 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
+                if 'api_turn_v1' in row['payload']:
+                    # A client's own turn (/v1/runs, /v1/responses, chat completions): internal for trust,
+                    # but a person spoke, so it persists as a user row, not machinery (ORB-487).
+                    event._api_client_turn = True
             response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:

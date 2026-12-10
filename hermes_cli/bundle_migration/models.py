@@ -74,9 +74,12 @@ class SourceServiceRef:
     path: str | None
     enabled: bool = True
     hermes_home: str | None = None
+    source_root: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data.pop("source_root", None)
+        return data
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,8 @@ class SourceInstallInspection:
     stale_install_keys: tuple[str, ...]
     can_delete_checkout: bool
     warnings: tuple[str, ...] = ()
+    running_gateway_start_times: tuple[tuple[int, float | None], ...] = ()
+    running_gateway_allowed_roots: tuple[tuple[int, tuple[str, ...]], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -11,12 +11,14 @@ import sys
 
 from hermes_cli.bundle_migration._paths import (
     _argv_references_source,
+    _extract_path_candidates,
     _is_bundle_path_text,
     _norm_path_key,
     _paths_overlap,
     _profile_homes,
     _text_references_source,
 )
+from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceServiceRef
 import hermes_cli.dashboard_procs as _dashboard_procs
 
 _SYS_PATH_INSERT_RE = re.compile(r"""sys\.path\.insert\(\s*0\s*,\s*(['"])(.*?)\1\s*\)""")
@@ -33,6 +35,10 @@ def _extract_source_root_from_text(text: str, hermes_home: Path) -> Path | None:
         raw = match.group(2).replace("\\\\", "\\")
         if raw and not _is_bundle_path_text(raw):
             return Path(raw)
+    for token in _extract_path_candidates(text):
+        root = _extract_source_root_from_path_token(token, hermes_home)
+        if root is not None:
+            return root
     for pattern in (_EXEC_BIN_RE, _VENV_BIN_RE):
         match = pattern.search(text)
         if match and not _is_bundle_path_text(match.group(2)):
@@ -245,15 +251,58 @@ def _process_matches_source(pid: int, source_root: Path, hermes_home: Path, plat
     return _text_references_source(cmd, source_root, hermes_home, platform=platform)
 
 
+def _extract_source_root_from_path_token(token: str, hermes_home: Path) -> Path | None:
+    """Extract a source checkout root from an intact path token without splitting on spaces."""
+    raw = token.strip().strip('"').strip("'")
+    if not raw or _is_bundle_path_text(raw):
+        return None
+    norm = raw.replace("\\", "/")
+    norm_lower = norm.lower()
+    for marker in ("/.venv/bin/", "/venv/bin/", "/.venv/scripts/", "/venv/scripts/", "/.venv/", "/venv/"):
+        idx = norm_lower.find(marker)
+        if idx > 0:
+            candidate = raw[:idx]
+            if _is_absolute_target_path(candidate, "win32") or _is_absolute_target_path(candidate, "linux"):
+                return Path(candidate)
+    for marker in ("/.hermes/bin/hermes", "/hermes_cli/"):
+        idx = norm_lower.find(marker)
+        if idx > 0:
+            candidate = raw[:idx]
+            if _is_absolute_target_path(candidate, "win32") or _is_absolute_target_path(candidate, "linux"):
+                return Path(candidate)
+    installs_match = re.search(r"installs[/\\]([0-9a-f]{16})[/\\]", raw, re.IGNORECASE)
+    if installs_match:
+        marker_file = hermes_home / "installs" / installs_match.group(1) / "inputs" / ".project-root"
+        if marker_file.is_file():
+            try:
+                recorded = marker_file.read_text(encoding="utf-8-sig").strip()
+                if recorded and not _is_bundle_path_text(recorded):
+                    return Path(recorded)
+            except (OSError, UnicodeError):
+                return None
+    return None
+
+
 def _extract_source_root_from_argv(argv: list[str], hermes_home: Path) -> Path | None:
+    """Extract a source checkout root from exact process/launcher argv tokens preserving spaces."""
     if not argv or any(_is_bundle_path_text(arg) for arg in argv):
         return None
     for arg in argv:
         if not arg:
             continue
-        root = _extract_source_root_from_text(f'"{arg}"' if any(ch.isspace() for ch in arg) else arg, hermes_home)
+        root = _extract_source_root_from_path_token(arg, hermes_home)
         if root is not None:
             return root
+        if "=" in arg:
+            _, _, rhs = arg.partition("=")
+            if rhs:
+                root = _extract_source_root_from_path_token(rhs, hermes_home)
+                if root is not None:
+                    return root
+        for match in _SYS_PATH_INSERT_RE.finditer(arg):
+            raw = match.group(2).replace("\\\\", "\\")
+            if raw and not _is_bundle_path_text(raw):
+                return Path(raw)
     return None
 
 
@@ -526,44 +575,177 @@ def _pid_hermes_home(pid: int, argv: list[str], platform: str) -> Path | None:
     return _argv_hermes_home(argv, platform)
 
 
-def find_surviving_dangling_gateway_pids(
+def _dangling_roots_by_home(
+    hermes_home: Path,
+    dangling_services: tuple[SourceServiceRef, ...] | list[SourceServiceRef],
+) -> tuple[list[tuple[str, Path]], dict[str, list[Path]]]:
+    """Return affected ``(profile, home)`` pairs and each home's own missing checkout roots."""
+    gateways = [s for s in dangling_services if s.kind in GATEWAY_SERVICE_KINDS]
+    if not gateways:
+        return [], {}
+    homes = _profile_homes(hermes_home)
+    matched_homes: list[tuple[str, Path]] = []
+    roots_by_home: dict[str, list[Path]] = {}
+    seen_homes: set[str] = set()
+    for svc in gateways:
+        svc_home_key = _norm_path_key(Path(svc.hermes_home)) if svc.hermes_home else None
+        for profile, home in homes:
+            norm_key = _norm_path_key(home)
+            lex_key = _lexical_path_key(home)
+            if (svc_home_key is not None and norm_key == svc_home_key) or (
+                svc_home_key is None and svc.profile == profile
+            ):
+                if norm_key not in seen_homes:
+                    seen_homes.add(norm_key)
+                    matched_homes.append((profile, home))
+                if svc.source_root:
+                    root = Path(svc.source_root)
+                    for key in (norm_key, lex_key):
+                        bucket = roots_by_home.setdefault(key, [])
+                        if root not in bucket:
+                            bucket.append(root)
+                break
+    return matched_homes, roots_by_home
+
+
+def _verified_pid_for_home_fallback(home: Path) -> int | None:
+    """Read a start-time- and identity-verified live gateway PID from *home*'s JSON pid/state files."""
+    with suppress(ImportError, OSError, ValueError, TypeError):
+        from gateway.status import live_gateway_pid_for_home
+
+        pid = live_gateway_pid_for_home(home)
+        return pid if type(pid) is int and pid > 1 else None
+    return None
+
+
+def _pid_is_bundled(pid: int, argv: list[str], cmd: str, running_bundle_root: Path | None, hermes_home: Path, plat: str) -> bool:
+    if argv:
+        if any(_is_bundle_path_text(arg) for arg in argv):
+            return True
+        if running_bundle_root is not None and _argv_references_source(
+            argv, running_bundle_root, hermes_home, platform=plat
+        ):
+            return True
+        return False
+    if not cmd:
+        return False
+    if _is_bundle_path_text(cmd):
+        return True
+    return running_bundle_root is not None and _text_references_source(
+        cmd, running_bundle_root, hermes_home, platform=plat
+    )
+
+
+def _pid_matches_any_missing_root(
+    pid: int,
+    missing_roots: list[Path],
+    hermes_home: Path,
+    plat: str,
+) -> bool:
+    return any(_process_matches_source(pid, root, hermes_home, plat) for root in missing_roots)
+
+
+def capture_pid_start_times(pids: tuple[int, ...] | list[int]) -> tuple[tuple[int, float | None], ...]:
+    """Snapshot OS process start times at discovery so later termination refuses recycled PIDs."""
+    if not pids:
+        return ()
+    from gateway.status import get_process_start_time
+
+    return tuple((pid, get_process_start_time(pid)) for pid in pids)
+
+
+def find_surviving_dangling_gateway_targets(
     hermes_home: Path,
     *,
+    dangling_services: tuple[SourceServiceRef, ...] | list[SourceServiceRef] = (),
     running_bundle_root: Path | None = None,
     platform: str | None = None,
-) -> list[int]:
-    """PIDs of live non-bundled gateway processes for *hermes_home* whose source checkout is gone."""
+) -> dict[int, tuple[Path, ...]]:
+    """Map surviving dangling-gateway PIDs to the missing checkout roots recorded for their own home."""
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, query_identify
 
     plat = platform or sys.platform
-    pids: list[int] = []
-    for _, home in _profile_homes(hermes_home):
+    target_homes, roots_by_home = _dangling_roots_by_home(hermes_home, dangling_services)
+    if not target_homes:
+        return {}
+
+    matched: dict[int, list[Path]] = {}
+
+    def _record(pid: int, roots: list[Path]) -> None:
+        bucket = matched.setdefault(pid, [])
+        for root in roots:
+            if root not in bucket:
+                bucket.append(root)
+
+    for _, home in target_homes:
+        home_keys = {_norm_path_key(home), _lexical_path_key(home)}
+        home_roots = roots_by_home.get(_norm_path_key(home), [])
+        identified_pid: int | None = None
         try:
             payload = query_identify(home, timeout=1.5)
+            raw_pid = payload.get("pid")
+            if type(raw_pid) is int and raw_pid > 1:
+                identified_pid = raw_pid
         except (OSError, ValueError, TypeError, DiscoveryError):
+            # Socket timed out or unavailable: verify gateway.pid / gateway_state.json via gateway.status.
+            identified_pid = _verified_pid_for_home_fallback(home)
+
+        if identified_pid is None:
             continue
-        pid = payload.get("pid")
-        if type(pid) is not int or pid <= 1:
+        argv = _process_argv(identified_pid, plat)
+        cmd = "" if argv else _process_cmdline(identified_pid, plat)
+        if _pid_is_bundled(identified_pid, argv, cmd, running_bundle_root, hermes_home, plat):
             continue
-        argv = _process_argv(pid, plat)
-        if argv:
-            if any(_is_bundle_path_text(arg) for arg in argv):
-                continue
-            if running_bundle_root is not None and _argv_references_source(
-                argv, running_bundle_root, hermes_home, platform=plat
-            ):
-                continue
-            pids.append(pid)
-            continue
-        cmd = _process_cmdline(pid, plat)
-        if not cmd or _is_bundle_path_text(cmd):
-            continue
-        if running_bundle_root is not None and _text_references_source(
-            cmd, running_bundle_root, hermes_home, platform=plat
+        proc_home = _pid_hermes_home(identified_pid, argv, plat)
+        if proc_home is not None and (
+            _lexical_path_key(proc_home) not in home_keys and _norm_path_key(proc_home) not in home_keys
         ):
             continue
-        pids.append(pid)
-    return sorted(set(pids))
+        if not argv and not cmd:
+            # Unreadable cmdline on a live PID serving this dangling home: retain ONLY this home's roots.
+            _record(identified_pid, home_roots)
+            continue
+        if home_roots and not _pid_matches_any_missing_root(identified_pid, home_roots, hermes_home, plat):
+            continue
+        _record(identified_pid, home_roots)
+
+    if roots_by_home:
+        all_missing_roots = list(dict.fromkeys(r for roots in roots_by_home.values() for r in roots))
+        with suppress(ImportError, OSError):
+            from hermes_cli.gateway import find_gateway_pids
+
+            for pid in find_gateway_pids(all_profiles=True):
+                if not _pid_matches_any_missing_root(pid, all_missing_roots, hermes_home, plat):
+                    continue
+                proc_home = _pid_hermes_home(pid, _process_argv(pid, plat), plat)
+                if proc_home is None:
+                    continue
+                pid_roots = roots_by_home.get(_lexical_path_key(proc_home)) or roots_by_home.get(
+                    _norm_path_key(proc_home)
+                )
+                if not pid_roots:
+                    continue
+                if _pid_matches_any_missing_root(pid, pid_roots, hermes_home, plat):
+                    _record(pid, pid_roots)
+    return {pid: tuple(matched[pid]) for pid in sorted(matched)}
+
+
+def find_surviving_dangling_gateway_pids(
+    hermes_home: Path,
+    *,
+    dangling_services: tuple[SourceServiceRef, ...] | list[SourceServiceRef] = (),
+    running_bundle_root: Path | None = None,
+    platform: str | None = None,
+) -> list[int]:
+    """PIDs of live source gateways attributable to *dangling_services* whose checkout is gone."""
+    return list(
+        find_surviving_dangling_gateway_targets(
+            hermes_home,
+            dangling_services=dangling_services,
+            running_bundle_root=running_bundle_root,
+            platform=platform,
+        )
+    )
 
 
 def find_running_source_gateway_pids(
@@ -603,13 +785,19 @@ def find_running_source_gateway_pids(
     return sorted(matched)
 
 
-def collect_live_work_units(hermes_home: Path) -> list[str]:
+def collect_live_work_units(
+    hermes_home: Path,
+    *,
+    profiles: set[str] | frozenset[str] | None = None,
+) -> list[str]:
     """Human-readable descriptions of active turns/work on gateways serving *hermes_home*."""
     from hermes_cli.gateway_lifecycle_guards import live_work
     from hermes_cli.update_cmd_drain_report import describe_active_work_unit
 
     descriptions: list[str] = []
     for profile, home in _profile_homes(hermes_home):
+        if profiles is not None and profile not in profiles:
+            continue
         work = live_work(home)
         if not work:
             continue

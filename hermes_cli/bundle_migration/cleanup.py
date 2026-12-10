@@ -405,6 +405,39 @@ def _cleanup_dangling_artifacts_only(
             error="Active gateway work is in progress; confirm force-stop before cleaning up leftover source services.",
             warnings=tuple(warnings),
         )
+    # Stop and verify any surviving source gateway BEFORE removing dangling units or re-registering replacements,
+    # so a failed PID stop leaves the dangling unit intact for the next retry.
+    dangling_roots_by_pid = {
+        pid: tuple(Path(r) for r in roots) for pid, roots in inspection.running_gateway_allowed_roots
+    }
+    stopped_pids = (
+        stop_pids_fn(inspection.running_gateway_pids, home, warnings)
+        if stop_pids_fn is not None
+        else _stop_source_gateway_pids(
+            inspection.running_gateway_pids,
+            home,
+            warnings,
+            source_root=None,
+            allowed_roots_by_pid=dangling_roots_by_pid,
+            expected_start_times=dict(inspection.running_gateway_start_times),
+            platform=platform,
+        )
+    )
+    unstopped_pids = [pid for pid in inspection.running_gateway_pids if pid not in set(stopped_pids)]
+    if unstopped_pids:
+        return MigrationResult(
+            ok=False,
+            status="failed",
+            source_root=None,
+            deleted_checkout=False,
+            stopped_pids=tuple(stopped_pids),
+            warnings=tuple(warnings),
+            error=(
+                "Could not stop surviving source gateway process(es) ("
+                + ", ".join(str(p) for p in unstopped_pids)
+                + "); leftover source services were left untouched."
+            ),
+        )
     removed_services, services_to_reregister = _remove_source_services(
         inspection.services,
         home=home,
@@ -412,13 +445,6 @@ def _cleanup_dangling_artifacts_only(
         re_register_service=re_register_service,
         remove_service_fn=remove_service_fn,
         warnings=warnings,
-    )
-    stopped_pids = (
-        stop_pids_fn(inspection.running_gateway_pids, home, warnings)
-        if stop_pids_fn is not None
-        else _stop_source_gateway_pids(
-            inspection.running_gateway_pids, home, warnings, source_root=None, platform=platform
-        )
     )
     reregistered, clear_failures = _reregister_bundled_services(
         services_to_reregister,
@@ -496,9 +522,13 @@ def migrate_from_source(
     reregister_service_fn: Callable[[str, bool, Path], bool] | None = None,
 ) -> MigrationResult:
     """Execute a scoped, bundle-safe migration off a source install (keeping all user data)."""
-    from hermes_constants import get_hermes_home
+    from hermes_constants import get_default_hermes_root
 
-    lock_home = Path(hermes_home).expanduser() if hermes_home is not None else get_hermes_home()
+    lock_home = (
+        Path(hermes_home).expanduser().resolve()
+        if hermes_home is not None
+        else get_default_hermes_root().resolve()
+    )
     try:
         with bundle_migration_lock(lock_home):
             return _migrate_from_source_locked(
@@ -631,7 +661,12 @@ def _migrate_from_source_locked(
         stop_pids_fn(inspection.running_gateway_pids, home, warnings)
         if stop_pids_fn is not None
         else _stop_source_gateway_pids(
-            inspection.running_gateway_pids, home, warnings, source_root=target_root, platform=plat
+            inspection.running_gateway_pids,
+            home,
+            warnings,
+            source_root=target_root,
+            expected_start_times=dict(inspection.running_gateway_start_times),
+            platform=plat,
         )
     )
 

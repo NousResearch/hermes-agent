@@ -21,6 +21,7 @@ import type { Dialog } from 'electron'
 
 import {
   type CompletedAppImageBuild,
+  isCompletedBuildStaged,
   listCompletedAppImageBuilds,
   payloadCopiesRoot,
   setCompletedBuildStaged,
@@ -94,8 +95,10 @@ export interface LinuxAppImageGuardDeps {
   refreshCliLinks?: (payloadRoot: string) => Promise<void> | void
   /** Refresh a user systemd gateway service if it pointed at the previous bundle payload. */
   refreshGatewayService?: (payloadRoot: string, previousPayloadDir?: string | null) => Promise<void> | void
-  /** Update complete.json's appImagePath after moving the AppImage file (overrideable in tests). */
+  /** Update complete.json's appImagePath and clear staged after adopting the target AppImage (overrideable in tests). */
   updateCompletedAppImagePath?: (buildDir: string, appImagePath: string) => Promise<boolean>
+  /** Mark or unmark a build's complete.json as staged before stopping the prior AppImage (overrideable in tests). */
+  setCompletedBuildStaged?: (buildDir: string, staged: boolean) => Promise<boolean>
   /** Relaunch the upgraded AppImage target after this process exits. */
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
@@ -544,7 +547,13 @@ async function performLinuxUpgrade(
     }
 
     if (prepared?.buildDir) {
-      await setCompletedBuildStaged(prepared.buildDir, true).catch(() => undefined)
+      const markStaged = deps.setCompletedBuildStaged ?? setCompletedBuildStaged
+      const stagedOk = await markStaged(prepared.buildDir, true).catch(() => false)
+
+      if (!stagedOk) {
+        deps.log(`[install] could not mark ${prepared.buildDir} as staged before stopping installed app`)
+        prepared = null
+      }
     }
 
     if (!prepared?.payloadRoot) {
@@ -589,7 +598,32 @@ async function performLinuxUpgrade(
 
   if (prepared?.buildDir) {
     const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
-    await syncMarker(prepared.buildDir, activeAppImage)
+    const activated = await syncMarker(prepared.buildDir, activeAppImage).catch(() => false)
+
+    if (!activated) {
+      deps.log(
+        `[install] aborting Linux AppImage upgrade (${existing.version} -> ${runningVersion}): failed to activate ${prepared.buildDir} marker`
+      )
+      await deps.dialog.showMessageBox({
+        type: 'error',
+        title: `Could not finish updating ${deps.appName}`,
+        message: `Could not finalize ${deps.appName} ${runningVersion} metadata`,
+        detail:
+          `Could not update the runtime marker for ${deps.appName} ${runningVersion}. ` +
+          'Existing CLI links and prior payload files were kept intact. Try launching the new AppImage again.',
+        buttons: ['Continue'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      })
+
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: 'could not activate upgraded payload marker'
+      }
+    }
   }
 
   if (prepared?.payloadRoot) {
@@ -612,6 +646,38 @@ async function performLinuxUpgrade(
   }
 
   return { action: 'continue', reason: 'upgraded' }
+}
+
+async function adoptStagedSoleInstall(
+  deps: LinuxAppImageGuardDeps,
+  env: NodeJS.ProcessEnv,
+  runningAppImage: string
+): Promise<LinuxAppImageGuardResult | null> {
+  if (!deps.runningBuildKey) {
+    return null
+  }
+
+  const buildDir = path.join(payloadCopiesRoot(env, deps.homeDir), deps.runningBuildKey)
+
+  if (!(await isCompletedBuildStaged(buildDir))) {
+    return null
+  }
+
+  const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
+  const activated = await syncMarker(buildDir, runningAppImage).catch(() => false)
+
+  if (!activated) {
+    deps.log(`[install] could not adopt staged sole AppImage build at ${buildDir} for ${runningAppImage}`)
+
+    return {
+      action: 'continue',
+      reason: 'upgrade-failed',
+      suppressCliProvision: true,
+      error: 'could not adopt staged AppImage payload marker'
+    }
+  }
+
+  return null
 }
 
 export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Promise<LinuxAppImageGuardResult> {
@@ -651,7 +717,9 @@ export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Pr
         })
 
     if (!existing) {
-      return { action: 'continue', reason: 'no-existing-bundle' }
+      const adoptFailure = await adoptStagedSoleInstall(deps, env, runningAppImage)
+
+      return adoptFailure ?? { action: 'continue', reason: 'no-existing-bundle' }
     }
 
     if (deps.runningBuildKey && existing.buildKey === deps.runningBuildKey) {

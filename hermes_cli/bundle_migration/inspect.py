@@ -12,12 +12,13 @@ from hermes_cli.bundle_migration.launchers import (
     _candidate_shim_paths,
     _source_root_from_active_gateways,
     _source_root_from_shim,
+    capture_pid_start_times,
     collect_live_work_units,
     find_running_source_gateway_pids,
     find_source_cli_shims,
     find_source_gui_leftovers,
     find_stale_install_keys,
-    find_surviving_dangling_gateway_pids,
+    find_surviving_dangling_gateway_targets,
     is_valid_source_checkout,
 )
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
@@ -129,13 +130,28 @@ def inspect_source_install(
             )
         else:
             dangling_services = ()
-        has_dangling_gateway = any(s.kind in GATEWAY_SERVICE_KINDS for s in raw_dangling)
-        dangling_pids = (
-            tuple(find_surviving_dangling_gateway_pids(home, running_bundle_root=bundle_root, platform=plat))
-            if has_dangling_gateway
+        dangling_gateways = [s for s in raw_dangling if s.kind in GATEWAY_SERVICE_KINDS]
+        dangling_targets = (
+            find_surviving_dangling_gateway_targets(
+                home,
+                dangling_services=dangling_gateways,
+                running_bundle_root=bundle_root,
+                platform=plat,
+            )
+            if dangling_gateways
+            else {}
+        )
+        dangling_pids = tuple(dangling_targets)
+        dangling_allowed_roots = tuple(
+            (pid, tuple(str(root) for root in roots)) for pid, roots in dangling_targets.items()
+        )
+        dangling_start_times = capture_pid_start_times(dangling_pids)
+        dangling_profiles = {s.profile for s in dangling_gateways if s.profile}
+        dangling_live_units = (
+            tuple(collect_live_work_units(home, profiles=dangling_profiles))
+            if (dangling_gateways or dangling_pids)
             else ()
         )
-        dangling_live_units = tuple(collect_live_work_units(home)) if (has_dangling_gateway or dangling_pids) else ()
         risk = assess_downgrade_risk(
             None,
             home,
@@ -160,6 +176,8 @@ def inspect_source_install(
             gui_leftovers=(),
             stale_install_keys=(),
             can_delete_checkout=False,
+            running_gateway_start_times=dangling_start_times,
+            running_gateway_allowed_roots=dangling_allowed_roots,
         )
 
     git_state = inspect_git_state(source_root, hermes_home=home, git_cmd=git_cmd)
@@ -190,6 +208,7 @@ def inspect_source_install(
         reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
         git_state = replace(git_state, safe_to_delete=False, keep_reasons=reasons)
     running_pids = tuple(find_running_source_gateway_pids(source_root, home, platform=plat))
+    running_start_times = capture_pid_start_times(running_pids)
     live_units = tuple(collect_live_work_units(home)) if running_pids else ()
     cli_shims = tuple(str(p) for p in find_source_cli_shims(source_root, home, platform=plat))
     gui_leftovers = tuple(
@@ -224,4 +243,5 @@ def inspect_source_install(
         stale_install_keys=stale_keys,
         can_delete_checkout=git_state.safe_to_delete,
         warnings=tuple(warnings),
+        running_gateway_start_times=running_start_times,
     )

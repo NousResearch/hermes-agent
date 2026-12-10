@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from hermes_cli.bundle_migration._paths import _argv_references_source, _profile_homes, _text_references_source
 from hermes_cli.bundle_migration.launchers import _process_argv, _process_cmdline
@@ -224,20 +224,58 @@ def _write_planned_stop_markers(pid: int, start_time: float | None, hermes_home:
                 )
 
 
-def _verify_live_pid_matches_source(
+def _verify_live_pid_matches_any_source(
     pid: int,
-    source_root: Path,
+    source_roots: Sequence[Path],
     hermes_home: Path,
     platform: str,
 ) -> bool | None:
-    """Return True if live PID matches *source_root*, False if verified unrelated, None if unreadable."""
+    """Return True if live PID matches any root in *source_roots*, False if unrelated, None if unreadable."""
     argv = _process_argv(pid, platform)
     if argv:
-        return _argv_references_source(argv, source_root, hermes_home, platform=platform)
+        return any(_argv_references_source(argv, root, hermes_home, platform=platform) for root in source_roots)
     cmd = _process_cmdline(pid, platform)
     if not cmd:
         return None
-    return _text_references_source(cmd, source_root, hermes_home, platform=platform)
+    return any(_text_references_source(cmd, root, hermes_home, platform=platform) for root in source_roots)
+
+
+def _classify_live_gateway_pid(
+    pid: int,
+    *,
+    roots_to_check: tuple[Path, ...],
+    expected_start_times: Mapping[int, float | None] | None,
+    hermes_home: Path,
+    plat: str,
+    warnings: list[str],
+) -> tuple[str, float | None]:
+    """Classify one live gateway PID as ``("signal", start_time)``, ``("already_exited", None)``, or ``("refuse", None)``."""
+    from gateway.status import get_process_start_time
+
+    current_start_time = get_process_start_time(pid)
+    expected_st = expected_start_times.get(pid) if expected_start_times is not None else None
+    if expected_st is not None:
+        if current_start_time is None:
+            warnings.append(f"Could not verify process start time of live gateway PID {pid}; refusing to signal.")
+            return ("refuse", None)
+        if abs(current_start_time - expected_st) > 1.0:
+            # Original gateway exited and the PID was reused by a newer process; do not signal it.
+            return ("already_exited", None)
+    if roots_to_check:
+        matches_source = _verify_live_pid_matches_any_source(pid, roots_to_check, hermes_home, plat)
+        if matches_source is None:
+            # Fail closed: live PID whose cmdline cannot be read must NOT be treated as stopped.
+            warnings.append(
+                f"Could not verify command line of live gateway PID {pid}; preserving source checkout."
+            )
+            return ("refuse", None)
+        if not matches_source:
+            # PID was recycled to a verified unrelated process after the source gateway exited; do not signal it.
+            return ("already_exited", None)
+    elif expected_st is None:
+        warnings.append(f"Could not verify process identity of live gateway PID {pid}; refusing to signal.")
+        return ("refuse", None)
+    return ("signal", expected_st if expected_st is not None else current_start_time)
 
 
 def _stop_source_gateway_pids(
@@ -246,14 +284,18 @@ def _stop_source_gateway_pids(
     warnings: list[str],
     *,
     source_root: Path | None = None,
+    allowed_source_roots: Sequence[Path] = (),
+    allowed_roots_by_pid: Mapping[int, Sequence[Path]] | None = None,
+    expected_start_times: Mapping[int, float | None] | None = None,
     platform: str | None = None,
 ) -> list[int]:
     """Stop running source-owned gateway processes cleanly (planned-stop marker + SIGTERM + bounded kill)."""
     if not pids:
         return []
-    from gateway.status import _pid_exists, get_process_start_time, terminate_pid
+    from gateway.status import _pid_exists, terminate_pid
 
     plat = platform or sys.platform
+    default_roots: tuple[Path, ...] = (source_root,) if source_root is not None else tuple(allowed_source_roots)
     stopped: list[int] = []
     targets: list[tuple[int, float | None]] = []
     for pid in pids:
@@ -261,19 +303,24 @@ def _stop_source_gateway_pids(
             # Already exited (e.g. stopped cleanly by systemctl/launchctl/schtasks in step 1).
             stopped.append(pid)
             continue
-        if source_root is not None:
-            matches_source = _verify_live_pid_matches_source(pid, source_root, hermes_home, plat)
-            if matches_source is None:
-                # Fail closed: live PID whose cmdline cannot be read must NOT be treated as stopped.
-                warnings.append(
-                    f"Could not verify command line of live gateway PID {pid}; preserving source checkout."
-                )
-                continue
-            if not matches_source:
-                # PID was recycled to a verified unrelated process after the source gateway exited; do not signal it.
-                stopped.append(pid)
-                continue
-        start_time = get_process_start_time(pid)
+        roots_to_check = (
+            tuple(allowed_roots_by_pid[pid])
+            if (source_root is None and allowed_roots_by_pid is not None and pid in allowed_roots_by_pid)
+            else default_roots
+        )
+        action, start_time = _classify_live_gateway_pid(
+            pid,
+            roots_to_check=roots_to_check,
+            expected_start_times=expected_start_times,
+            hermes_home=hermes_home,
+            plat=plat,
+            warnings=warnings,
+        )
+        if action == "already_exited":
+            stopped.append(pid)
+            continue
+        if action != "signal":
+            continue
         targets.append((pid, start_time))
         _write_planned_stop_markers(pid, start_time, hermes_home)
         if os.name != "nt":

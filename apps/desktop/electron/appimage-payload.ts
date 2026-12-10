@@ -331,6 +331,19 @@ async function updateCompletedBuildMarker(
   }
 }
 
+export async function isCompletedBuildStaged(buildDir: string): Promise<boolean> {
+  try {
+    const raw = await fs.promises.readFile(path.join(buildDir, MARKER), 'utf8')
+    const data = JSON.parse(raw) as unknown
+
+    return Boolean(
+      data && typeof data === 'object' && !Array.isArray(data) && (data as Record<string, unknown>).staged === true
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * Mark or unmark an existing build's `complete.json` as staged for an unfinished in-place upgrade.
  */
@@ -613,8 +626,9 @@ export async function preparePayloadCopy(host: PayloadCopyHost): Promise<string 
   const build: string = path.join(root, key)
 
   if (await holdPayloadCopy(build, key)) {
-    if (!host.staged) {
-      await setCompletedBuildStaged(build, false).catch(() => undefined)
+    // Preserve staged=true during ordinary reuse so an interrupted upgrade (e.g. primary
+    // upgrade-stop-failed continuing boot) still retries on the next launch until explicitly activated.
+    if (!host.staged && !(await isCompletedBuildStaged(build))) {
       const now = new Date()
       await fs.promises.utimes(path.join(build, MARKER), now, now).catch(() => undefined)
     }

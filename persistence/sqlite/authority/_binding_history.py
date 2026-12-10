@@ -97,7 +97,8 @@ def same_history_owner(conn, anchor_id, session_id, owner=None):
     row_owner = _owner_user(row, owner)
     return binding is not None or (
         (_history_row(row, owner) or routeless_peer)
-        and (row_owner in (None, '') or owners_agree(row_owner, anchor['user_id'], owner)))
+        and (row_owner in (None, '') or owners_agree(row_owner, anchor['user_id'], owner)
+             or login_owned_by(dict(row), anchor['user_id'], owner)))
 
 
 def require_history_claim(holder, conn, actor, sid, native_transport, owner=None):

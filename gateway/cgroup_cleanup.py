@@ -121,7 +121,15 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    return 1 if reap_cgroup() is None else 0
+    if reap_cgroup() is None:
+        # A live gateway is still in the unit: its turn scopes are its in-flight turns.
+        return 1
+    # Turn workers live in their own scopes bound to this unit (tools.process_registry); a
+    # restart does not stop those, so reap whatever the exited gateway left behind.
+    with contextlib.suppress(Exception):
+        from tools.process_registry import reap_orphaned_turn_scopes
+        reap_orphaned_turn_scopes()
+    return 0
 
 
 if __name__ == "__main__":

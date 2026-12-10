@@ -781,6 +781,11 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
         from gateway.run_startup import recover_left_core_at_gateway_start
         await asyncio.to_thread(recover_left_core_at_gateway_start)  # before the runner loads platform config
 
+        # A restart does not reach turn scopes bound to this unit; the previous instance's turns
+        # are SIGKILLed here as the shared service cgroup used to do (tools.process_registry).
+        from tools.process_registry import reap_orphaned_turn_scopes
+        await asyncio.to_thread(reap_orphaned_turn_scopes, keep_pid=os.getpid())
+
         from gateway.run_runtime import initialize_gateway_runtime, pin_launch_store, unpin_launch_store
         _launch_store_pin = await asyncio.to_thread(pin_launch_store)
         try:

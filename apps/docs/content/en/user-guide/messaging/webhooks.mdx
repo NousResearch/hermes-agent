@@ -430,7 +430,7 @@ hermes webhook subscribe antenna-matches \
 
 | Status | Meaning |
 |--------|---------|
-| `200 OK` | Delivered successfully. Body: `{"status": "delivered", "route": "...", "target": "...", "delivery_id": "..."}` |
+| `200 OK` | Delivered successfully. Body: `{"status": "delivered", "route": "...", "target": "...", "delivery_id": "..."}`. `delivery_id` is an opaque identity, not necessarily the provider's id header (see [Idempotency](#idempotency)). |
 | `200 OK` (status=duplicate) | The same delivery (see [Idempotency](#idempotency)) within the idempotency TTL (1 hour). Not re-delivered. |
 | `400 Bad Request` | Malformed JSON body. |
 | `404 Not Found` | Unknown route name, or HMAC signature invalid or missing (same response, so route names can't be probed). |
@@ -657,6 +657,10 @@ Requests exceeding the limit receive a `429 Too Many Requests` response.
 ### Idempotency
 
 Each delivery is identified by what its signature covers, never by an id header the signature leaves out: the signed message id for Standard Webhooks / Svix (`webhook-id`, `svix-id`), a SHA-256 of `<timestamp>.<body>` for generic V2, and a SHA-256 of the body for GitHub, Linear and GitLab tokens (their id headers such as `X-GitHub-Delivery` are not signed). Identities are cached for **1 hour**, and agent-run routes also keep them in the admission ledger for as long as the session is kept; a repeat (e.g. a provider retry or redelivery) is skipped with a `200` `duplicate` response, preventing duplicate agent runs. On GitHub, Linear and GitLab routes, two events with byte-identical bodies therefore count as one delivery (their bodies normally carry unique ids or timestamps). An `INSECURE_NO_AUTH` route still uses `X-GitHub-Delivery`, `svix-id`, `webhook-id` or `X-Request-ID`, else a random per-request ID.
+
+A GitLab custom webhook template can render the same body for distinct events (for example only the event kind and project name), so on an `X-Gitlab-Token` route those events count as one delivery. Use a GitLab signing token instead (the delivery is then identified by its signed message id), or include a field that differs per event, such as a commit SHA or timestamp, in the template.
+
+A repeat is recognised only while its identity is still remembered: 1 hour in memory, plus the admission ledger on agent-run routes. `deliver_only`, `cron_job` and coalesced routes keep only the in-memory cache, so it is lost on a gateway restart, and a coalesced batch that fails to start its agent run forgets its identities so a resend is processed. A route `script` runs before the duplicate check, so it also runs for a repeated delivery. The `delivery_id` in responses is an opaque identity (for example `sha256:…`) and is not necessarily the id header the provider sent.
 
 ### Body size limits
 

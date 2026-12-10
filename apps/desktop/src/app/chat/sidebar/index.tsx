@@ -44,6 +44,7 @@ import {
   $sidebarCronOpen,
   $sidebarFiltersActive,
   $sidebarGrouping,
+  $sidebarHideProjectSessions,
   $sidebarMessagingOpenIds,
   $sidebarOrdering,
   $sidebarPinsOpen,
@@ -165,6 +166,7 @@ import { filterToSessionBearingProjects, resolveLiveProjectFilter } from './proj
 import {
   enteredProjectLiveRows,
   excludeProjectSessions,
+  NO_PROJECT_ID,
   orderProjectsByIds,
   overlayLiveLanes,
   overlayLivePreviews,
@@ -459,6 +461,7 @@ export function ChatSidebar({
 
   const panesFlipped = useStore($panesFlipped)
   const grouping = useStore($sidebarGrouping)
+  const hideProjectSessions = useStore($sidebarHideProjectSessions)
   const ordering = useStore($sidebarOrdering)
   const statusFilter = useStore($sidebarStatusFilter)
   const persistedProjectFilter = useStore($sidebarProjectFilter)
@@ -749,8 +752,18 @@ export function ChatSidebar({
   )
 
   const unpinnedAgentSessions = useMemo(
-    () => sortedSessions.filter(s => !isPinnedSession(s)),
-    [sortedSessions, isPinnedSession]
+    () => sortedSessions.filter(s => {
+      if (isPinnedSession(s)) {return false}
+
+      if (hideProjectSessions) {
+        const bucket = sessionBucketId(s, projects, projectOwners)
+
+        if (bucket && bucket !== NO_PROJECT_ID) {return false}
+      }
+
+      return true
+    }),
+    [sortedSessions, isPinnedSession, hideProjectSessions, projects, projectOwners]
   )
 
   useEffect(() => {

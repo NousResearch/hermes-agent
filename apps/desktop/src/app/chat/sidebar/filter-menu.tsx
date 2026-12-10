@@ -26,6 +26,7 @@ import {
   $sidebarCardRows,
   $sidebarFiltersActive,
   $sidebarGrouping,
+  $sidebarHideProjectSessions,
   $sidebarListGroupIds,
   $sidebarOrdering,
   $sidebarPrFilter,
@@ -40,6 +41,7 @@ import {
   resetSidebarView,
   setSidebarCardRows,
   setSidebarGrouping,
+  setSidebarHideProjectSessions,
   setSidebarOrdering,
   setSidebarShowAllSessions,
   setSidebarShowArchived,
@@ -161,6 +163,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   ]
 
   const grouping = useStore($sidebarGrouping)
+  const hideProjectSessions = useStore($sidebarHideProjectSessions)
   const ordering = useStore($sidebarOrdering)
   const rowMeta = useStore($sidebarRowMeta)
   const cardRows = useStore($sidebarCardRows)
@@ -433,6 +436,12 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
             checked={showArchived}
             onCheck={() => setSidebarShowArchived(!showArchived)}
             option={{ id: 'archived', label: f.archived }}
+          />
+
+          <OptionCheckbox
+            checked={hideProjectSessions}
+            onCheck={() => setSidebarHideProjectSessions(!hideProjectSessions)}
+            option={{ icon: 'root-folder', id: 'hide-project-sessions', label: f.hideProjectSessions }}
           />
 
           {/* One way back rather than two near-identical ones: this drops the

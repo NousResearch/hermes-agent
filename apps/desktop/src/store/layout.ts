@@ -63,6 +63,7 @@ const SIDEBAR_STATUS_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarStatusFilter'
 const SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY = 'hermes.desktop.sidebarShowArchived'
 const SIDEBAR_PROJECT_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProjectFilter'
 const SIDEBAR_PROFILE_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProfileFilter'
+const SIDEBAR_HIDE_PROJECT_SESSIONS_STORAGE_KEY = 'hermes.desktop.sidebarHideProjectSessions'
 const SIDEBAR_PR_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarPrFilter'
 const SIDEBAR_WORKSPACE_ORDER_STORAGE_KEY = 'hermes.desktop.workspaceOrder'
 const SIDEBAR_WORKSPACE_PARENT_ORDER_STORAGE_KEY = 'hermes.desktop.workspaceParentOrder'
@@ -404,6 +405,18 @@ export const $sidebarPrFilter = persistentAtom<PullRequestBucket[]>(
   listOf(PR_FILTERS)
 )
 
+/** When true, the flat recents list hides sessions that belong to a project —
+ *  they only appear under their project in the project-grouped view. */
+export const $sidebarHideProjectSessions = persistentAtom(
+  SIDEBAR_HIDE_PROJECT_SESSIONS_STORAGE_KEY,
+  false,
+  Codecs.bool
+)
+
+export function setSidebarHideProjectSessions(hide: boolean) {
+  $sidebarHideProjectSessions.set(hide)
+}
+
 export const $sidebarGrouping: ReadableAtom<SidebarGrouping> = computed(
   [$sidebarAgentsGrouped, $sidebarFlatGrouping, $sidebarAllProfilesGrouping, $showAllProfiles],
   (grouped, flat, allProfiles, showAll) => (grouped ? 'project' : showAll ? allProfiles : flat)
@@ -417,9 +430,9 @@ export const $sidebarOrdering: ReadableAtom<SidebarOrdering> = computed(
 )
 
 export const $sidebarFiltersActive: ReadableAtom<boolean> = computed(
-  [$sidebarStatusFilter, $sidebarProjectFilter, $sidebarProfileFilter, $sidebarPrFilter, $sidebarShowArchived],
-  (statuses, projects, profiles, prs, archived) =>
-    statuses.length > 0 || projects.length > 0 || profiles.length > 0 || prs.length > 0 || archived
+  [$sidebarStatusFilter, $sidebarProjectFilter, $sidebarProfileFilter, $sidebarPrFilter, $sidebarShowArchived, $sidebarHideProjectSessions],
+  (statuses, projects, profiles, prs, archived, hideProjectSessions) =>
+    statuses.length > 0 || projects.length > 0 || profiles.length > 0 || prs.length > 0 || archived || hideProjectSessions
 )
 
 /** Anything at all moved off the shipped view — what makes a reset worth
@@ -432,15 +445,17 @@ export const $sidebarViewCustomized: ReadableAtom<boolean> = computed(
     $sidebarRowMeta,
     $sidebarCardRows,
     $sidebarShowAllSessions,
-    $sidebarFiltersActive
+    $sidebarFiltersActive,
+    $sidebarHideProjectSessions
   ],
-  (grouping, ordering, rowMeta, cardRows, showAllSessions, filtersActive) =>
+  (grouping, ordering, rowMeta, cardRows, showAllSessions, filtersActive, hideProjectSessions) =>
     grouping !== SIDEBAR_DEFAULT_GROUPING ||
     ordering !== SIDEBAR_DEFAULT_ORDERING ||
     !sameRowMeta(rowMeta, SIDEBAR_DEFAULT_ROW_META) ||
     cardRows ||
     showAllSessions ||
-    filtersActive
+    filtersActive ||
+    hideProjectSessions
 )
 
 // When true, the sessions sidebar moves to the right and the file browser +
@@ -955,6 +970,7 @@ export function resetSidebarView() {
   $sidebarCardRows.set(false)
   $sidebarShowAllSessions.set(false)
   clearSidebarFilters()
+  $sidebarHideProjectSessions.set(false)
 }
 
 /** Whether anything on screen needs PR data — the gate on shelling out to

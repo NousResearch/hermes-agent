@@ -2797,6 +2797,7 @@ export interface Translations extends NoticeTranslations {
       profile: string
       project: string
       archived: string
+      hideProjectSessions: string
       resetToDefaults: string
       expandAll: string
       collapseAll: string

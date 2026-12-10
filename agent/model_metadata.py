@@ -1282,6 +1282,18 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
     error_lower = error_msg.lower()
     if not _any_phrase_group(error_lower, _PARSEABLE_OUTPUT_CAP_SIGNALS):
         return None
+    # Self-hosted server policy ceiling: "max_tokens 131072 exceeds this server's cap of 65536" (#167307).
+    # Only that rejection shape counts: a message that also describes an oversized INPUT/context is an
+    # overflow for compression, and a quota message naming max_tokens must not become an output budget.
+    # Both word orders occur; providers also group digits ("65,536"). Only the rejection shapes count:
+    _m_server_cap = (
+        re.search(r"max_(?:completion_)?tokens[^\n]{0,80}?exceed\w*[^\n]{0,80}?\bcap of\s*([\d,]+)", error_lower)
+        or re.search(r"\bcap of\s*([\d,]+)[^\n]{0,80}?max_(?:completion_)?tokens[^\n]{0,80}?"
+                     r"(?:exceed|over|greater)", error_lower))
+    if (_m_server_cap
+            and not any(p in error_lower for p in _INPUT_OVERFLOW_SIGNALS)
+            and "context length" not in error_lower and "context window" not in error_lower):
+        return int(_m_server_cap.group(1).replace(",", ""))
     # Direct cap figures, most specific first: "exceeds model's maximum output tokens (65536)", "Range of
     # max_tokens should be [1, 65536]" (upper bound is the cap), Anthropic "max_tokens: 100000 > 64000, which
     # is the maximum allowed number of output tokens" (the ceiling is the right-hand side), Anthropic
@@ -1354,6 +1366,9 @@ _OUTPUT_CAP_SIGNALS = (
     ("output limit",), ("maximum allowed number of output tokens",),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
     ("limited to",),  # Scaleway: "max_completion_tokens is limited to 16384 for <model>" (#67453)
+    # self-hosted server policy ceiling: "max_tokens 131072 exceeds this server's cap of 65536" (#167307).
+    # Require the rejection verb so a quota line ("max_tokens today cap of 2000 requests") does not count.
+    ("cap of", "exceed"),
 )
 _INPUT_OVERFLOW_SIGNALS = (
     "prompt is too long", "prompt too long", "input is too long", "input token",
@@ -1372,6 +1387,11 @@ _PARSEABLE_OUTPUT_CAP_SIGNALS = (
     ("output limit",), ("max_tokens", "maximum allowed number of output tokens"),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
     ("limited to",),
+    # Self-hosted server policy ceiling: "max_tokens 131072 exceeds this server's cap of 65536" (#167307).
+    # Tie the wording to the OUTPUT parameter: a context-overflow message that says a context "cap of N"
+    # must not be parsed as an available output budget.
+    ("cap of", "max_tokens"), ("cap of", "max_completion_tokens"),
+    ("cap of", "output tokens"), ("cap of", "completion tokens"),
 )
 
 
@@ -1395,6 +1415,17 @@ def is_output_cap_error(error_msg: str) -> bool:
     # length", so it fails both gates below; the measured prompt decides instead (#90607).
     if _completion_split_budget(error_lower) is not None:
         return True
+    # A message naming the model's CONTEXT length (a figure for the window) alongside max_tokens is an
+    # input/context overflow: the max_tokens mention is the request's parameter, not the rejected bound.
+    if "max_tokens" in error_lower and re.search(
+            r"(?:maximum |model(?:'s)? )?context (?:length|window) (?:is|of) \d+", error_lower):
+        return False
+    # A "cap of N requests/rpm/..." line is a QUOTA, not an output-token budget: acting on it as an
+    # output cap turns a rate limit into a permanent fail-fast. "tokens respond with a cap of 2000
+    # requests" is the shape; the unit after the number decides.
+    if re.search(r"\bcap of\s*[\d,]+\s*(?:requests?|reqs?|rpm|rps|tpm|calls?|messages?|"
+                 r"per (?:day|hour|minute|second))", error_lower):
+        return False
     # An error that ALSO describes an oversized INPUT is a genuine overflow — compression can fix it.
     # SGLang states both figures: input >= window is that same genuine overflow.
     _m_sglang = _sglang_window_and_input(error_lower)

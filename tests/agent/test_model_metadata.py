@@ -1630,6 +1630,101 @@ class TestParseContextLimitFromError:
         ) == 32768
 
 
+class TestSelfHostedServerCapWording:
+    """Regression for #167307: a local OpenAI-compatible server rejects an over-cap ``max_tokens`` with
+    "max_tokens <N> exceeds this server's cap of <M>". Unparsed, the 400 fell through to context-overflow
+    recovery and Hermes reported an 18K-token chat as "too long"; the retry then asked for the same
+    oversized cap again. The cap must parse as M so the truncation retry clamps to it."""
+
+    MSG = (
+        "max_tokens 131072 exceeds this server's cap of 65536. The cap is server policy, not a model "
+        "limit: halogen is batch-1, so one long request holds the GPU for its whole run and every other "
+        "client queues behind it. Raise it with --max-tokens-cap; /health reports the live value as "
+        "max_tokens_cap."
+    )
+
+    def test_the_server_cap_is_the_available_output_budget(self):
+        from agent.model_metadata import parse_available_output_tokens_from_error
+        assert parse_available_output_tokens_from_error(self.MSG) == 65536
+
+    def test_the_rejection_is_an_output_cap_not_an_input_overflow(self):
+        from agent.model_metadata import is_output_cap_error
+        assert is_output_cap_error(self.MSG)
+
+    def test_the_cap_is_never_mistaken_for_the_context_window(self):
+        from agent.model_metadata import parse_context_limit_from_error
+        assert parse_context_limit_from_error(self.MSG) is None
+
+    def test_a_context_overflow_that_says_cap_of_is_not_an_output_budget(self):
+        """Review hardening: the new "cap of N" wording must stay tied to the output parameter. An
+        input-overflow message that quotes the context cap would otherwise parse as available output
+        tokens and make the retry clamp max_tokens to a context-sized value instead of compressing."""
+        from agent.model_metadata import (
+            parse_available_output_tokens_from_error,
+            parse_context_limit_from_error,
+        )
+        msg = "Input token count 300000 exceeds the model's maximum context length cap of 200000 tokens."
+        assert parse_available_output_tokens_from_error(msg) is None
+        # It must not fall into the output-cap fail-fast branch either; input overflow is compression's job.
+        from agent.model_metadata import is_output_cap_error
+        assert not is_output_cap_error(msg)
+
+    def test_a_message_naming_the_context_length_is_an_input_overflow(self):
+        """Review hardening: a message that quotes the model's context length AND max_tokens describes an
+        input/context overflow; treating it as an output cap skips compression and can suppress fallback."""
+        from agent.model_metadata import (
+            is_output_cap_error,
+            parse_available_output_tokens_from_error,
+            parse_context_limit_from_error,
+        )
+        msg = ("This model's maximum context length is 8192 tokens; your messages used 9500 and "
+               "max_tokens 4096 exceeds the context cap of 8192")
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert not is_output_cap_error(msg)
+        assert parse_context_limit_from_error(msg) == 8192
+
+    def test_a_quota_line_naming_max_tokens_is_not_an_output_cap(self):
+        """Review hardening: the cap wording must require the rejection verb; a quota line that merely
+        mentions max_tokens and a "cap of N" (requests) is not an output-token budget."""
+        from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
+        msg = "Rate limit: max_tokens today cap of 2000 requests"
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert not is_output_cap_error(msg)
+
+    def test_a_message_naming_the_context_window_is_an_input_overflow(self):
+        """Review hardening: the same guard must cover "context window" wording. Without it the new
+        "cap of N" signal makes a context-overflow message a fail-fast output cap: no compression,
+        no clamp, the turn just dies."""
+        from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
+        msg = ("This model's maximum context window is 8192 tokens; your messages used 9500 and "
+               "max_tokens 4096 exceeds the context cap of 8192")
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert not is_output_cap_error(msg)
+
+    def test_inverted_cap_of_word_order_is_parsed(self):
+        """Review hardening: some servers put the cap before the parameter ("cap of 65536 max_tokens
+        is exceeded by your request of 131072"); the number is the same output budget."""
+        from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
+        msg = "Provider rejected: cap of 65536 max_tokens is exceeded by your request of 131072"
+        assert parse_available_output_tokens_from_error(msg) == 65536
+        assert is_output_cap_error(msg)
+
+    def test_comma_grouped_cap_is_parsed(self):
+        """Providers localize digits ("65,536"): the cap must parse without the comma."""
+        from agent.model_metadata import parse_available_output_tokens_from_error
+        msg = "max_tokens 131,072 exceeds this server's cap of 65,536"
+        assert parse_available_output_tokens_from_error(msg) == 65536
+
+    def test_a_quota_line_with_exceeded_is_still_not_an_output_cap(self):
+        """Review hardening: once the rejection verb is present, a quota sentence ("...cap of 2000
+        requests was exceeded") still names requests, not output tokens; treating it as an output
+        cap converts a transient rate limit into a permanent fail-fast."""
+        from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
+        msg = "Rate limit: max_tokens today's cap of 2000 requests was exceeded"
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert not is_output_cap_error(msg)
+
+
 # =========================================================================
 # Persistent context length cache
 # =========================================================================

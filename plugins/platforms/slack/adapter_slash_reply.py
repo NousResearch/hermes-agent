@@ -4,8 +4,9 @@ The owner rides on the invocation's own event (its raw slash command dict, which
 of the event share) and is bound to a ContextVar for every event the adapter handles and every
 turn that starts (its processing hook, also for a follow-up the runner drains in-band). A turn a
 command produces with neither that dict nor a message id (the ``/steer`` queue fallback) gets the
-owner of the event whose source it reuses, or none, when it is drained. So a reply reaches only
-the invocation it answers: never one a task inherited from the turn before it, and never none (a
+owner of the event whose source it reuses when it is drained, but only when its sender is that
+invocation's user and it is not literal carry-over text; else none. So a reply reaches only the
+invocation it answers: never one a task inherited from the turn before it, and never none (a
 queued or replayed slash). It is process-local, never persisted.
 """
 
@@ -42,10 +43,14 @@ def attach_reply_owner(
 def claim_pending_turn(event: Any) -> Any:
     """Give a drained turn with neither a slash command dict nor a message id its owner (or
     explicitly none), so the runner fires its processing hook and the turn stops using the drain
-    task's owner."""
+    task's owner. A shared source alone does not tie a turn to the invocation: the runner reuses
+    the opener's source for carry-over text, which is literal and may have another actor."""
     if event is not None and not (event.message_id or event.raw_message):
         entry = _owner_by_source.get(id(event.source))  # dropped when its source is collected
-        event.raw_message = {REPLY_OWNER_KEY: entry[1] if entry else None}
+        owner = entry[1] if entry else None
+        if owner and not (event.allow_gateway_control and event.sender_id() == owner["user_id"]):
+            owner = None
+        event.raw_message = {REPLY_OWNER_KEY: owner}
     return event
 
 

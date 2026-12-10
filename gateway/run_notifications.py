@@ -1698,7 +1698,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     # Pace the tick on the batch still in delivery, as long as it moves at all.
                     await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
                 elif async_events:
-                    delivery = asyncio.create_task(_ledger.deliver_async_events(self, async_events, _pr, time.monotonic))
+                    delivery = _ledger.start_async_delivery(self, async_events, _pr, time.monotonic)
                     # Not a supervised watcher: a batch in delivery is live work, so it keeps a scale-to-zero
                     # gateway awake until the result is delivered.
                     self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin

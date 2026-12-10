@@ -18,6 +18,7 @@ import pytest
 
 from gateway import run_notifications
 from gateway.config import Platform
+from gateway.restart_when_idle import queued_notice_units
 from gateway.run import GatewayRunner
 from tests.module_clock import install_module_clock
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
@@ -110,6 +111,29 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
             runner._running = False
 
     monkeypatch.setattr(asyncio, "sleep", _bounded_sleep)
+
+
+def test_restart_counts_completion_during_watcher_handoff(monkeypatch, isolated_registry):
+    event = _distinct_async_event("deleg_restart_handoff")
+    _persist_pending_completion(event)
+    isolated_registry.completion_queue.put(dict(event))
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    _stop_after_sleeps(monkeypatch, runner, count=2)
+    snapshots = []
+    drain = runner._drain_watch_notifications
+
+    async def drain_and_schedule_idle_check(pending):
+        await drain(pending)
+        # A ready restart poll runs at the watcher's next yield, before the new delivery task.
+        asyncio.get_running_loop().call_soon(lambda: snapshots.append(queued_notice_units(runner)))
+
+    monkeypatch.setattr(runner, "_drain_watch_notifications", drain_and_schedule_idle_check)
+    asyncio.run(runner._async_delegation_watcher(interval=0))
+
+    assert [[unit["id"] for unit in units] for units in snapshots] == [[event["delegation_id"]]]
+    adapter.handle_message.assert_awaited_once()
+    assert queued_notice_units(runner) == []
 
 
 def test_duplicate_async_queue_replay_injects_once(monkeypatch, isolated_registry):

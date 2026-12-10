@@ -180,20 +180,24 @@ async def run_orphan_sweep(runner, monotonic: Callable[[], float]) -> None:
         runner._orphan_sweep_finished_at = monotonic()  # Leave time to drain before the next sweep.
 
 
+def start_async_delivery(runner, async_events: list[dict], _pr, monotonic: Callable[[], float]) -> asyncio.Task:
+    # Publish before yielding: a ready restart poll must see this batch even before its task starts.
+    runner._async_notices_in_delivery = async_events
+    task = asyncio.create_task(deliver_async_events(runner, async_events, _pr, monotonic))
+    task.add_done_callback(lambda _: async_events.clear())  # also clears a batch cancelled before entry
+    return task
+
+
 async def deliver_async_events(runner, async_events: list[dict], _pr, monotonic: Callable[[], float]) -> None:
     """Group one drained batch of async completions by route and deliver each group; ``monotonic``
     is the watcher's clock, the one the retry backoff was stamped with."""
     groups: dict[tuple[str, ...], list[dict]] = {}
-    # Dequeued but not yet admitted: a restart waiting for idle still counts these.
-    runner._async_notices_in_delivery = list(async_events)
-    try:
-        with _log_suppressed(logging.DEBUG, "Async delegation delivery error: %s"):
-            for evt in async_events:
-                runner._enrich_async_delegation_routing(evt)
-                groups.setdefault(runner._event_route_key(evt, runner._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
-            await deliver_async_delegation_groups(runner, groups, _pr, monotonic)
-    finally:
-        runner._async_notices_in_delivery = []
+    with _log_suppressed(logging.DEBUG, "Async delegation delivery error: %s"):
+        for evt in async_events:
+            runner._enrich_async_delegation_routing(evt)
+            groups.setdefault(runner._event_route_key(evt, runner._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
+        await deliver_async_delegation_groups(runner, groups, _pr, monotonic)
+
 
 async def deliver_async_delegation_groups(runner, groups: dict, _pr, monotonic: Callable[[], float]) -> None:
     """Deliver each route group as one turn; a refused or failed group goes back on the queue."""

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- existing init orchestrator; the dispatch isolation gate is kept at this chokepoint.
 """Implementation of :meth:`AIAgent.__init__` as ``init_agent(agent, ...)``.
 
 ``init_agent`` is a thin, ordered orchestrator over ``_init_*`` / ``_build_*`` phase
@@ -968,6 +969,17 @@ def _client_kwargs_from_routed(client, timeout) -> dict[str, Any]:
 
 
 def _load_tools(agent, enabled_toolsets, disabled_toolsets):
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import coordinator_dispatch_identity_error
+    from tools.toolsets import coordinator_profile_denials, enforce_coordinator_isolation
+
+    if identity_error := coordinator_dispatch_identity_error(): raise RuntimeError(f"invalid coordinator dispatch identity: {identity_error}")
+    coordinator_config = load_config_readonly()
+    enabled_toolsets, disabled_toolsets = enforce_coordinator_isolation(
+        coordinator_config, enabled_toolsets, disabled_toolsets)
+    coordinator_isolated = bool(coordinator_profile_denials(coordinator_config))
+    agent.enabled_toolsets = enabled_toolsets
+
     # A feature that left core (Home Assistant) is installed once per process before discovery, so its tools
     # are in this snapshot; outcomes wait for a turn someone sees (deliver_kept_startup_notices), maybe not ours.
     from hermes_cli.left_core_migration import recover_at_startup
@@ -993,7 +1005,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     agent.disabled_toolsets = disabled_toolsets  # so the tool_search bridge and delegate children drop them too
     agent._tool_snapshot_selection = tool_selection_key(enabled_toolsets, disabled_toolsets)  # tools[] freeze gate
     agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
-        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
+        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+        quiet_mode=agent.quiet_mode, skip_tool_search_assembly=coordinator_isolated) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
     # expose kanban_show interactively, and children/cron runs inherit the env var, without

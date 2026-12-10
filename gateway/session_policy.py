@@ -731,13 +731,16 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
     """Validate explicit toolsets and return the session's enabled toolset set. Without a pick, a
     *coding_posture* session runs ``focus_toolsets`` instead of the profile default while the profile
     stays on ``focus``; the gateway decides it, never the client."""
-    from tools.toolsets import _get_platform_tools, enabled_mcp_server_names
+    from tools.toolsets import _get_platform_tools, coordinator_profile_denials, enabled_mcp_server_names
     from hermes_cli.toolset_validation import saved_toolset_resolver
     from tools.toolsets import validate_toolset
     explicit = params.get('toolsets')
+    coordinator_locked = bool(coordinator_profile_denials(config))
     if 'toolsets' in params:
         if not isinstance(explicit, list):
             _refuse('toolsets', f'must be a list of toolset names, got {type(explicit).__name__}')
+        if coordinator_locked and explicit != ['coordinator_dispatch']:
+            _refuse('toolsets', 'the coordinator-only profile toolset allowlist cannot be overridden')
         # The CLI validator's rule: a configured MCP server's toolset registers only after its first
         # connect, so an offline server is inactive, not a typo (#138748, #139154). A bypass launch never
         # reads the profile, so it takes the in-process registry alone.

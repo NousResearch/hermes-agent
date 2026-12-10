@@ -470,6 +470,49 @@ def _profile_migrate_identity(args):
     print(f"✓ Session/routing identity migrated: {args.old_name} → {args.new_name}")
 
 
+def _profile_enable_coordinator_dispatch(args):
+    from hermes_cli.profiles import get_profile_dir, normalize_profile_name
+    from hermes_constants import enable_coordinator_dispatch_profile
+
+    try:
+        name = normalize_profile_name(args.profile_name)
+        if name == "default":
+            raise ValueError("the default profile cannot be marked dispatch-only")
+        created = enable_coordinator_dispatch_profile(get_profile_dir(name))
+    except (ValueError, FileNotFoundError) as exc:
+        _die(f"Error: {exc}")
+    if created:
+        print(f"✓ Coordinator dispatch identity enabled: {name}")
+    else:
+        print(f"Coordinator dispatch identity already enabled: {name}")
+
+
+def _profile_disable_coordinator_dispatch(args):
+    """Explicitly roll back a valid dispatch-only marker, preserving profile data."""
+    from hermes_cli.profiles import get_active_profile_name, get_profile_dir, normalize_profile_name
+    from hermes_constants import disable_coordinator_dispatch_profile
+
+    try:
+        name = normalize_profile_name(args.profile_name)
+        if name == "default":
+            raise ValueError("the default profile cannot carry a dispatch-only marker")
+        if name == get_active_profile_name() and not getattr(args, "force_active", False):
+            raise ValueError(
+                "refusing to disable the active profile without --force-active; "
+                "restart or reset it after the explicit rollback"
+            )
+        removed = disable_coordinator_dispatch_profile(get_profile_dir(name))
+    except (ValueError, FileNotFoundError) as exc:
+        _die(f"Error: {exc}")
+    if removed:
+        print(
+            f"✓ Coordinator dispatch identity disabled: {name} "
+            "(config, state, and OAuth credentials preserved; applies after restart/reset)"
+        )
+    else:
+        print(f"Coordinator dispatch identity already disabled: {name}")
+
+
 def _profile_purge_identity(args):
     """Retry the identity purge of a delete that already completed. Exits non-zero when a live
     gateway would not purge (it still owns the routing index in memory), or when a database rejected
@@ -626,6 +669,8 @@ PROFILE_ACTIONS = {
     'rename': _profile_rename,
     'purge-identity': _profile_purge_identity,
     'migrate-identity': _profile_migrate_identity,
+    'enable-coordinator-dispatch': _profile_enable_coordinator_dispatch,
+    'disable-coordinator-dispatch': _profile_disable_coordinator_dispatch,
     'export': _profile_export,
     'import': _profile_import,
     'install': _profile_install,

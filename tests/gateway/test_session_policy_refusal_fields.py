@@ -24,6 +24,16 @@ def _refusal(params, cfg=None, **kwargs):
     return caught.value
 
 
+def test_coordinator_profile_refuses_explicit_toolset_bypass():
+    config = {
+        "platform_toolsets": {"cli": ["coordinator_dispatch"]},
+        "mcp_servers": {"generic_shell": {"command": "/bin/false"}},
+    }
+    refusal = _refusal({"source": "cli", "toolsets": ["generic_shell"]}, config)
+    assert refusal.field == "toolsets"
+    assert "cannot be overridden" in refusal.detail
+
+
 @pytest.mark.parametrize('extra, field', [
     ({'bogus': 1}, 'params.bogus'),                    # an unknown create field
     ({'source': 'nope'}, 'source'),                     # not a known surface

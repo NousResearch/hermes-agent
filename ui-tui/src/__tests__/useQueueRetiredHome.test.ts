@@ -389,9 +389,9 @@ it('forgets an unsaved id once /queue rm removes the item', async () => {
 })
 
 it('keeps an input in the queue, saved once, when the journal lock cannot be released after its save', () => {
-  const home = join(root, 'live')
-  const journal = join(home, 'tui-pending-inputs')
-  vi.stubEnv('HERMES_HOME', home)
+  vi.stubEnv('HERMES_HOME', join(root, 'live'))
+  // The home as the client resolves it (realpath): a symlinked TMPDIR spells it otherwise.
+  const journal = join(captureDestination().profileHome, 'tui-pending-inputs')
   patchUiState({ info: null, sid: 'live' })
   const queue = useQueue()
   const real = vi.mocked(rmSync).getMockImplementation()!

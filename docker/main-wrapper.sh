@@ -43,11 +43,14 @@ hermes_path="${hermes_path%:}"
 PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
+# After the drop, /bin/sh runs the CMD argv as given (env alone would read a
+# leading word containing "=" as one more variable).
 drop() {
     if [ "$(/usr/bin/id -u)" = 0 ]; then
-        exec /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" "$@"
+        exec /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" /bin/sh -c 'exec "$@"' sh "$@"
     fi
-    exec /usr/bin/env PATH="$hermes_path" "$@"
+    PATH="$hermes_path"
+    exec "$@"
 }
 
 # --- Reject the unsupported `docker run --user <uid>:<gid>` start ---

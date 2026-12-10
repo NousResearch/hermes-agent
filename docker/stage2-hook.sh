@@ -36,10 +36,11 @@ export PATH
 HERMES_HOME="${HERMES_HOME:-/opt/data}"
 INSTALL_DIR="/opt/hermes"
 
-# Run "$@" as hermes: the drop tool by absolute path, the command looked up after the drop.
-drop_to_hermes() { /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" "$@"; }
+# Run "$@" as hermes: the drop tool by absolute path, the command looked up after the drop
+# and run by /bin/sh as given (env alone would read a leading word containing "=" as a variable).
+drop_to_hermes() { /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" /bin/sh -c 'exec "$@"' sh "$@"; }
 # drop_to_hermes, but skip the drop when already non-root.
-as_hermes() { [ "$(/usr/bin/id -u)" = 0 ] || { /usr/bin/env PATH="$hermes_path" "$@"; return; }; drop_to_hermes "$@"; }
+as_hermes() { [ "$(/usr/bin/id -u)" = 0 ] || { (PATH="$hermes_path"; exec "$@"); return; }; drop_to_hermes "$@"; }
 
 # --- Reject the unsupported `docker run --user <uid>:<gid>` start ---
 # Detect the case where the container was launched with `--user` pinned to an

@@ -14,6 +14,8 @@ from pathlib import Path
 SYSTEM_PATH = "/command:/usr/sbin:/usr/bin:/sbin:/bin"
 ABSOLUTE_TOOLS = ("/usr/bin/id", "/command/s6-setuidgid", "/command/s6-svscan", "/bin/sleep")
 HERMES_LOCAL_BIN = "/opt/data/.local/bin"
+# The post-drop launcher that runs its argv as given.
+ARGV_LAUNCHER = ("/bin/sh", "-c", 'exec "$@"', "sh")
 
 
 def redirect_root_tools(text: str, bindir: Path) -> str:
@@ -80,7 +82,8 @@ def calls(log: Path, name: str) -> list[list[str]]:
 def dropped_command(args: list[str]) -> tuple[str | None, list[str]]:
     """Split ``s6-setuidgid`` argv after the user into (PATH handed to the child, child argv).
 
-    ``/usr/bin/env PATH=<p> cmd ...`` hands ``<p>``; a bare ``cmd ...`` hands nothing."""
+    ``/usr/bin/env PATH=<p> cmd ...`` hands ``<p>``; a bare ``cmd ...`` hands nothing. The
+    :data:`ARGV_LAUNCHER` in front of ``cmd`` is not part of the child argv."""
     rest = args[1:]
     child_path = None
     if rest[:1] == ["/usr/bin/env"]:
@@ -90,4 +93,6 @@ def dropped_command(args: list[str]) -> tuple[str | None, list[str]]:
             if key == "PATH":
                 child_path = value
             rest = rest[1:]
+    if rest[:len(ARGV_LAUNCHER)] == list(ARGV_LAUNCHER):
+        rest = rest[len(ARGV_LAUNCHER):]
     return child_path, rest

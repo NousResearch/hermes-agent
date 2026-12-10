@@ -357,3 +357,50 @@ def test_main_wrapper_puts_the_hermes_local_bin_first_without_a_venv_bin(tmp_pat
     assert proc.returncode == 0, proc.stderr
     (child_path, _child), = h.drops()
     assert child_path == f"{HERMES_LOCAL_BIN}:{inherited}", child_path
+
+
+def _forwarding_drop(bindir: Path) -> None:
+    """``s6-setuidgid`` that checks the user and runs the rest of its argv, as the real one does
+    after the drop."""
+    drop = bindir / "s6-setuidgid"
+    drop.write_text('#!/bin/sh\n[ "$1" = hermes ] || exit 99\nshift\nexec "$@"\n', encoding="utf-8")
+    drop.chmod(0o755)
+
+
+# A command path with "=" in it; the child's environment must not reach stdout in its place.
+EQUALS_CMD = "cmd=marker"
+ENV_SENTINEL = ("ROOT_PATH_ORDER_SENTINEL", "inert-value")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("uid", ["0", "10000"])
+def test_main_wrapper_runs_a_command_whose_path_contains_an_equals_sign(tmp_path: Path, uid: str) -> None:
+    h = _Harness(tmp_path)
+    _forwarding_drop(h.fake)
+    cmd = write_recorders(tmp_path / "cmds", h.log, {EQUALS_CMD: "CMD_RAN"}) / EQUALS_CMD
+
+    proc = h.run(DOCKER / "main-wrapper.sh", str(cmd), "a b", rewrite={"\ncd /opt/data\n": f"\ncd {h.home}\n"},
+                 env={"FAKE_UID": uid, ENV_SENTINEL[0]: ENV_SENTINEL[1]})
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "CMD_RAN\n", proc.stdout
+    assert calls(h.log, EQUALS_CMD) == [["a b"]]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("uid", ["0", "10000"])
+def test_stage2_drop_helpers_run_a_command_whose_path_contains_an_equals_sign(tmp_path: Path, uid: str) -> None:
+    h = _Harness(tmp_path)
+    _forwarding_drop(h.fake)
+    cmd = write_recorders(tmp_path / "cmds", h.log, {EQUALS_CMD: "CMD_RAN"}) / EQUALS_CMD
+    text = redirect_root_tools((DOCKER / "stage2-hook.sh").read_text(encoding="utf-8"), h.fake)
+    helpers_end = text.index("\n", text.index("\nas_hermes() ") + 1)
+    script = tmp_path / "helpers.sh"
+    script.write_text(f'{text[:helpers_end]}\nas_hermes "$1" one\ndrop_to_hermes "$1" two\n', encoding="utf-8")
+
+    proc = subprocess.run([_sh(), str(script), str(cmd)], capture_output=True, text=True, timeout=30, check=False,
+                          env={"PATH": h.inherited, "FAKE_UID": uid, ENV_SENTINEL[0]: ENV_SENTINEL[1]})
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "CMD_RAN\nCMD_RAN\n", proc.stdout
+    assert calls(h.log, EQUALS_CMD) == [["one"], ["two"]]

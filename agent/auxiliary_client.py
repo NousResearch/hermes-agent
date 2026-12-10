@@ -3346,7 +3346,7 @@ def _pool_credential_digest(pool: Any, entry: Any = None) -> str:
     return digest.hexdigest()
 
 
-def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None) -> str:
+def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None, model: Optional[str] = None) -> str:
     """Return a cache discriminator that follows the pooled credential, not just its entry id.
 
     ``<provider>:<entry id>:<digest of that entry's key>`` when ``peek()`` names an entry,
@@ -3364,7 +3364,8 @@ def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = 
     pool = _load_pool_with_credentials(normalized, " (cache hint)")
     if pool is None:
         return ""
-    entry = main_pool_row(normalized, _normalize_main_runtime(main_runtime), pool) or _peek_pool_entry(normalized, pool)
+    norm_model = _normalize_resolved_model(model, normalized) if model else None
+    entry = main_pool_row(normalized, _normalize_main_runtime(main_runtime), pool, model=norm_model) or _peek_pool_entry(normalized, pool, model=norm_model)
     digest = _pool_credential_digest(pool, entry)
     entry_id = str(getattr(entry, "id", "") or "").strip() if entry is not None else ""
     if not entry_id and not digest:
@@ -5067,13 +5068,12 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     return _route_client(req, client, final_model)
 
 
-def _resolve_external_process_branch(req: _ResolveRequest, creds: dict[str, Any]) -> _ResolveResult:
+def _resolve_external_process_branch(req: _ResolveRequest) -> _ResolveResult:
     """PROVIDER_REGISTRY ``external_process`` providers, served via their registered profile."""
     provider = req.provider
-    final_model = _normalize_resolved_model(
-        req.model or (req.main_runtime.get("model") if req.main_runtime else None) or _read_main_model_for_aux(),
-        provider,
-    )
+    final_model = _normalize_resolved_model(req.model or (req.main_runtime.get("model") if req.main_runtime else None) or _read_main_model_for_aux(), provider)
+    if (creds := external_process_client_credentials(provider, _normalize_main_runtime(req.main_runtime), model=final_model or None)) is None:
+        return None, None
     # Keyed on the registered profile, not a provider name, so an out-of-tree ACP provider reaches
     # the auxiliary path (compression, vision, background review) exactly like the in-tree one.
     try:
@@ -5124,8 +5124,7 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
     if auth_type == "api_key":
         return _resolve_api_key_branch(req, pconfig, resolve_api_key_provider_credentials)
     if auth_type == "external_process":
-        creds = external_process_client_credentials(provider, _normalize_main_runtime(req.main_runtime))  # None: fallbacks
-        return _resolve_external_process_branch(req, creds) if creds is not None else (None, None)
+        return _resolve_external_process_branch(req)
     from agent.auxiliary_client_registry import REGISTRY_AUTHTYPE_ARMS
     arm = REGISTRY_AUTHTYPE_ARMS.get(auth_type)
     if arm is not None:
@@ -5522,10 +5521,10 @@ def _client_cache_key(
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
-    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
     model_key = model or runtime.get("model", "")
+    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime, model=model_key or None)
     api_key_key = _runtime_cache_discriminator("api_key", api_key or "")
     # Profile home leads the key: callers that omit api_key (pool / Nous auth.json paths) would
     # otherwise share one client across multiplex profiles holding different credentials.
@@ -5787,9 +5786,10 @@ def _get_cached_client(
         from hermes_cli.runtime_provider import choose_pool_key
         _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
         with contextlib.suppress(Exception):  # an unreadable pool leaves the resolver's own key, as before
-            if (_row := main_pool_row(provider, runtime, _pool)) is not None:  # the main turn's row, as the cache key
+            _norm_model = _normalize_resolved_model(model, provider) if model else None
+            if (_row := main_pool_row(provider, runtime, _pool, model=_norm_model)) is not None:  # the main turn's row, as the cache key
                 effective_api_key = _pool_runtime_api_key(_row) or api_key
-            elif (_pk := choose_pool_key(_pool, provider, model=_normalize_resolved_model(model, provider) if model else None, mode="peek")):
+            elif (_pk := choose_pool_key(_pool, provider, model=_norm_model, mode="peek")):
                 effective_api_key = _pk.api_key.strip() or api_key
     client, default_model = resolve_provider_client(
         provider, model, async_mode, explicit_base_url=base_url, explicit_api_key=effective_api_key,

@@ -1406,7 +1406,7 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     if provider == "minimax-oauth":
         yield _minimax_oauth_runtime(provider, requested_provider)
     if _is_external_process_provider(provider):
-        yield _resolve_external_process_runtime(provider, requested_provider)
+        yield _resolve_external_process_runtime(provider, requested_provider, target_model=target_model)
     if provider == "anthropic":
         yield _anthropic_env_runtime(requested_provider, model_cfg, target_model)
     if provider == "bedrock":

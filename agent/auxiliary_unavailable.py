@@ -73,7 +73,10 @@ def format_local_reset(epoch: float) -> str:
     return safe_strftime(datetime.fromtimestamp(epoch).astimezone(), "%Y-%m-%d %H:%M %Z")
 
 
-def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) -> Optional[str]:
+def pool_cooldown_message(
+    provider_id: str, *, rate_limited_only: bool = False, model: Optional[str] = None,
+    include_model_cooldowns: bool = False,
+) -> Optional[str]:
     """The "all N credentials … are cooling down" error when the provider's pool is fully benched.
 
     ``resolve_provider_client()`` returns ``None`` both when no credential exists and when every
@@ -83,8 +86,11 @@ def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) 
     the cooldown and its reset time instead; ``None`` when the pool is empty or a credential is
     usable (the caller keeps the missing-credential diagnostic). *rate_limited_only*: also ``None``
     unless every live bench is a 429, so an auth or billing bench keeps its own remedy.
+    When *model* is given (or *include_model_cooldowns* is set), per-model rate-limit cooldowns
+    count alongside credential-wide benches; model-agnostic callers keep credential-wide checks only.
     """
     from agent.credential_pool import STATUS_DEAD, PooledCredential, _exhausted_until
+    from agent.credential_pool_model_cooldowns import is_entitlement_bench, model_cooldown_until
     from hermes_cli.auth import read_credential_pool
 
     entries = []
@@ -92,18 +98,30 @@ def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) 
         entries = [PooledCredential.from_dict(provider_id, e)
                    for e in read_credential_pool(provider_id) if isinstance(e, dict)]
     live = [e for e in entries if e.last_status != STATUS_DEAD]
-    if not live or (rate_limited_only and any(e.last_error_code != 429 for e in live)):
+    if not live:
         return None
     now = time.time()
-    resets = [until for e in live
-              for until in (_exhausted_until(e, sole_credential=len(live) == 1),)
-              if until is not None and until > now]
-    if len(resets) != len(live):
+    sole = len(live) == 1
+    resets: list[float] = []
+    model_scoped = False
+    for e in live:
+        until = _exhausted_until(e, sole_credential=sole)
+        if until is not None and until > now:
+            if rate_limited_only and e.last_error_code != 429:
+                return None
+            resets.append(until)
+            continue
+        if model or include_model_cooldowns:
+            model_until = model_cooldown_until(e, model)
+            if model_until is not None and model_until > now and not (model and is_entitlement_bench(e, model, model_until, now)):
+                resets.append(model_until)
+                model_scoped = True
+                continue
         return None
     when = format_local_reset(min(resets))
-    which = ("its only credential is" if len(live) == 1
-             else f"all {len(live)} credentials are")
-    return (f"Provider '{provider_id}' is set in config.yaml but {which} cooling down after a "
+    which = ("its only credential is" if sole else f"all {len(live)} credentials are")
+    scope = f" for model '{model}'" if model_scoped and model else ""
+    return (f"Provider '{provider_id}' is set in config.yaml but {which} cooling down{scope} after a "
             f"rate limit / quota error (429); the next one resets at {when}. Wait for the reset, "
             f"add another credential with `hermes auth add {provider_id}`, or switch to a "
             "different provider with `hermes model`.")

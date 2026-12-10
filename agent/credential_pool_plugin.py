@@ -51,7 +51,8 @@ def external_process_pool_key(provider: str) -> Optional[str]:
     return picked.api_key.strip() if picked is not None else None
 
 
-def external_process_login(provider: str, *, mode: Literal["select", "choose", "peek"], refuse: bool = True) -> Optional[PoolKey]:
+def external_process_login(provider: str, *, mode: Literal["select", "choose", "peek"], refuse: bool = True,
+                           model: Optional[str] = None) -> Optional[PoolKey]:
     """The pooled login a client of an ``external_process`` provider is built with, refusing a pool whose every row is out.
 
     ``mode="select"`` is the runtime's pick: it goes through the pool's selection, so ``credential_pool_strategies``
@@ -69,10 +70,10 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     from hermes_cli.runtime_provider import choose_pool_key
 
     pool = load_pool(provider)
-    picked = choose_pool_key(pool, provider, mode=mode)
+    picked = choose_pool_key(pool, provider, mode=mode, model=model)
     if picked is not None or not refuse or not pool.entries():
         return picked
-    cooldown = pool_cooldown_message(provider)
+    cooldown = pool_cooldown_message(provider, model=model, include_model_cooldowns=True)
     if cooldown:
         raise AuthError(cooldown, provider=provider, code=MODEL_RATE_LIMITED_CODE)
     raise AuthError(f"Every login in this profile's '{provider}' credential pool is signed out or out of rotation. "
@@ -80,8 +81,8 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
                     provider=provider, code="pool_signed_out", relogin_required=True)
 
 
-def external_process_client_credentials(provider: str, main_runtime: Optional[Mapping[str, Any]] = None
-                                        ) -> Optional[dict[str, Any]]:
+def external_process_client_credentials(provider: str, main_runtime: Optional[Mapping[str, Any]] = None, *,
+                                        model: Optional[str] = None) -> Optional[dict[str, Any]]:
     """``resolve_external_process_provider_credentials`` for an auxiliary client, or None when the provider is unavailable.
 
     Every pooled login benched or signed out raises there, so the CLI never runs on its default login; for a side
@@ -93,17 +94,17 @@ def external_process_client_credentials(provider: str, main_runtime: Optional[Ma
     from hermes_cli.auth import resolve_external_process_provider_credentials
 
     try:
-        creds = resolve_external_process_provider_credentials(provider)
+        creds = resolve_external_process_provider_credentials(provider, model=model)
     except AuthError as exc:
         logger.info("Auxiliary client: %s unavailable: %s", provider, exc)
         return None
-    if creds["source"] == "pool" and (entry := main_login_entry(provider, main_runtime)) is not None:
+    if creds["source"] == "pool" and (entry := main_login_entry(provider, main_runtime, model=model)) is not None:
         return {**creds, "api_key": entry.runtime_api_key}
     return creds
 
 
-def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool] = None
-                     ) -> Optional[PooledCredential]:
+def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool] = None, *,
+                     model: Optional[str] = None) -> Optional[PooledCredential]:
     """The pooled agent-CLI row *main_runtime* runs on, while a request may still use it; None for any other provider.
 
     A side task follows it (see ``external_process_client_credentials``), so a cached auxiliary client is keyed on it
@@ -115,25 +116,26 @@ def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], p
     login = (main_runtime or {}).get("api_key") if (main_runtime or {}).get("provider") == provider else None
     if not isinstance(login, str) or not login.strip() or not pool_is_per_profile(provider):
         return None
-    return runtime_row(pool or load_pool(provider), login)
+    return runtime_row(pool or load_pool(provider), login, model=model)
 
 
-def main_pool_row(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool]
-                  ) -> Optional[PooledCredential]:
+def main_pool_row(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool], *,
+                  model: Optional[str] = None) -> Optional[PooledCredential]:
     """The row of *pool* a side task sends: the main runtime's pooled login (main_login_entry), else the row whose
     key the main runtime sends. A fresh read of the pool names another row under ``round_robin`` (main's pick moved
     the saved order) or ``random``, so the side task would bill another key than its conversation."""
     if pool is None:
         return None
-    return main_login_entry(provider, main_runtime, pool) or runtime_row(pool, (main_runtime or {}).get("api_key"))
+    return (main_login_entry(provider, main_runtime, pool, model=model)
+            or runtime_row(pool, (main_runtime or {}).get("api_key"), model=model))
 
 
-def runtime_row(pool: CredentialPool, api_key: Any) -> Optional[PooledCredential]:
+def runtime_row(pool: CredentialPool, api_key: Any, *, model: Optional[str] = None) -> Optional[PooledCredential]:
     """The row of *pool* still in rotation that sends *api_key* (the main runtime's key), else None."""
     if not isinstance(api_key, str) or not api_key.strip():
         return None
     with pool._lock:
-        available, _pending = pool._available_entries()
+        available, _pending = pool._available_entries(model=model)
     return next((entry for entry in available if entry.runtime_api_key == api_key), None)
 
 

@@ -196,6 +196,9 @@ def merge_row_model_cooldowns(
 
 
 class CredentialPoolModelCooldownMixin:
+    if TYPE_CHECKING:
+        provider: str
+
     def token_is_blocked(self, token: str, *, model: Optional[str] = None) -> bool:
         """Whether a pool cooldown blocks *token* for *model*: a cooldown on that model, or a
         credential-wide 429 bench (a spent plan window refuses every model).
@@ -244,8 +247,9 @@ class CredentialPoolModelCooldownMixin:
         if failure_reason in ("model_entitlement", FAILURE_REASON_USAGE_WINDOW):
             return True
         return (
-            self.provider == "anthropic" and status_code == 429
+            status_code == 429
             and failure_reason not in (FAILURE_REASON_BILLING, FAILURE_REASON_BILLING_UNVERIFIED)
+            and (self.provider == "anthropic" or bool((error_context or {}).get("subscription_window")))
         )
 
     def _cool_down_model(

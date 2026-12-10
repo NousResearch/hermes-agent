@@ -387,3 +387,78 @@ def test_least_used_spreads_fresh_runtimes_and_overlapping_picks_both_count(fake
     after = {row["id"]: row.get("request_count", 0) for row in read_credential_pool("acme-acp")}
     assert len(set(keys)) == 2
     assert sum(after.values()) - sum(before.values()) == 2
+
+
+def test_a_model_scoped_plan_window_blocks_only_that_model_on_external_process_logins(fake_cli):
+    """A model-family 429 (``subscription_window=seven_day_opus``) on an external-process login cools only
+    that model: other models keep using the primary login, requests for the cooled model move to a sibling,
+    and when every login is cooled on that model the refusal reports a cooldown (not signed-out)."""
+    import time
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE, AuthError
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    _two_logins()
+    reset = time.time() + 3600
+    pool = load_pool("acme-acp")
+    rotated = pool.mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert rotated is not None and rotated.id == "home01"
+
+    assert resolve_runtime_provider(requested="acme", target_model="model-b")["api_key"] == "acme-login:/logins/work"
+    assert resolve_runtime_provider(requested="acme", target_model="model-a")["api_key"] == "acme-login:/logins/home"
+
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="home01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert resolve_runtime_provider(requested="acme", target_model="model-b")["api_key"] == "acme-login:/logins/work"
+    with pytest.raises(AuthError) as limited:
+        resolve_runtime_provider(requested="acme", target_model="model-a")
+    assert limited.value.code == MODEL_RATE_LIMITED_CODE and not limited.value.relogin_required
+    assert "cooling down" in str(limited.value) and "model-a" in str(limited.value)
+
+    # Control: an account-wide plan window (five_hour / seven_day) still benches the whole login across models.
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="model-b", failure_reason="rate_limit",
+        error_context={"subscription_window": "five_hour", "reset_at": reset},
+    )
+    assert resolve_runtime_provider(requested="acme", target_model="model-c")["api_key"] == "acme-login:/logins/home"
+
+
+def test_auxiliary_clients_honor_per_model_cooldowns_on_external_process_logins(fake_cli):
+    """When the main login is cooled on one model only, a side task for a healthy sibling model stays on
+    the main login, while a side task for the cooled model moves to an uncooled login (or returns None
+    for fallback once every login is cooled on that model)."""
+    import time
+
+    from agent.auxiliary_client import _get_cached_client, resolve_provider_client
+    from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    _two_logins("round_robin")
+    runtime = resolve_runtime_provider(requested="acme", target_model="model-b")
+    assert runtime["api_key"] == "acme-login:/logins/work"
+    main = {key: runtime[key] for key in ("provider", "base_url", "api_key", "api_mode")} | {"model": "model-b"}
+
+    reset = time.time() + 3600
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+
+    healthy_client, _ = _get_cached_client("acme-acp", model="model-b", main_runtime=main, task="title_generation")
+    cooled_client, _ = _get_cached_client("acme-acp", model="model-a", main_runtime=main, task="title_generation")
+    assert healthy_client is not None and healthy_client[1]["api_key"] == "acme-login:/logins/work"
+    assert cooled_client is not None and cooled_client[1]["api_key"] == "acme-login:/logins/home"
+
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="home01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert resolve_provider_client("acme-acp", model="model-a", main_runtime=main) == (None, None)
+    still_ok, _ = resolve_provider_client("acme-acp", model="model-b", main_runtime=main)
+    assert still_ok is not None and still_ok[1]["api_key"] == "acme-login:/logins/work"

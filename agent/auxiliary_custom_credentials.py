@@ -94,7 +94,7 @@ def entry_pool_key(entry: dict[str, Any], provider: str, base_url: str, model: O
         for pool_key in custom_provider_pool_key_candidates(base_url, entry.get("provider_key") or entry.get("name") or provider):
             try:
                 pool = entry_scoped_pool(load_pool(pool_key), pool_key, entry, base_url)
-                row = (runtime_row(pool, main_key) or pool.select(model=model)) if pool is not None and pool.has_credentials() else None
+                row = (runtime_row(pool, main_key, model=model) or pool.select(model=model)) if pool is not None and pool.has_credentials() else None
             except Exception:  # one unreadable pool must not hide the next candidate's
                 logger.debug("Custom pool %s unreadable", pool_key, exc_info=True)
                 continue

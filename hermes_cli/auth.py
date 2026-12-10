@@ -2213,7 +2213,7 @@ def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
         "source": key_source or "default"}
 
 
-def resolve_external_process_provider_credentials(provider_id: str, *, login: Literal["peek", "select"] = "peek") -> dict[str, Any]:
+def resolve_external_process_provider_credentials(provider_id: str, *, login: Literal["peek", "select"] = "peek", model: Optional[str] = None) -> dict[str, Any]:
     """Runtime details for subprocess providers; ``login``: see ``external_process_login`` (``select`` adds its pool)."""
     pconfig = _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "external_process":
@@ -2229,7 +2229,7 @@ def resolve_external_process_provider_credentials(provider_id: str, *, login: Li
             f"'{command or '(none configured)'}'. Install it{_hint}.", provider=provider_id, code="missing_external_process_cli")
     # api_key names the pooled login (`hermes auth add <provider>`), else it is a placeholder keyed on the provider id.
     from agent.credential_pool_plugin import external_process_login
-    pooled = external_process_login(provider_id, mode=login)  # raises when every pooled login is out
+    pooled = external_process_login(provider_id, mode=login, model=model)  # raises when every pooled login is out
     return {
         "provider": provider_id, "api_key": pooled.api_key.strip() if pooled else pconfig.id or provider_id,
         "base_url": base_url.rstrip("/"), "command": resolved_command or command, "args": args,

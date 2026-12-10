@@ -113,7 +113,9 @@ def _reset_web_server() -> None:
         state_dict = getattr(getattr(app, "state", None), "_state", None)
         if isinstance(state_dict, dict):
             state_dict.clear()
-        for attr in ("_SSH_OWNER_NONCE", "_SSH_RUNTIME_PURELIB", "_SSH_RUNTIME_MARKER"):
+        # ``_LAST_GATEWAY_RESTART``: a file's fake restart child (no ``poll()``) would answer the next
+        # file's restart-failure reads and coalesce its restarts.
+        for attr in ("_SSH_OWNER_NONCE", "_SSH_RUNTIME_PURELIB", "_SSH_RUNTIME_MARKER", "_LAST_GATEWAY_RESTART"):
             if hasattr(ws, attr):
                 setattr(ws, attr, None)
     da = sys.modules.get("hermes_cli.dashboard_auth")
@@ -334,6 +336,14 @@ def _reset_relay_and_pools() -> None:
             rpc_disp = sys.modules.get("tui_gateway.rpc_dispatch")
             if rpc_disp is not None and hasattr(rpc_disp, "_pool"):
                 rpc_disp._pool = new_pool
+    bg = sys.modules.get("agent.subagents.background")
+    if bg is not None and getattr(getattr(bg, "_executor", None), "_shutdown", False):
+        # A test that joined its worker with ``_executor.shutdown()`` and kept the global would get
+        # every later background dispatch (delegate_task, cronjob run) rejected; the next dispatch
+        # builds a fresh executor, as in a solo process.
+        with bg._executor_lock:
+            bg._executor = None
+            bg._executor_max_workers = 0
     reg_mod = sys.modules.get("tools.registry")
     if reg_mod is not None and callable(getattr(reg_mod, "invalidate_check_fn_cache", None)):
         # Module-level verdicts, incl. the 60 s last-good grace: a True one file's real plugin
@@ -345,6 +355,13 @@ def _reset_relay_and_pools() -> None:
         cwds = getattr(tt, "_session_cwd", None)
         if isinstance(cwds, dict):
             cwds.clear()
+        # A live env a real agent turn left under the shared "default" container key names the
+        # backend for every later task (over TERMINAL_ENV and the task's own env). Cleared in place:
+        # test modules hold the dicts by from-import.
+        for name in ("_active_environments", "_last_activity"):
+            envs = getattr(tt, name, None)
+            if isinstance(envs, dict):
+                envs.clear()
 
 
 def _reset_approval_state() -> None:
@@ -481,6 +498,19 @@ def _reset_contextvars() -> None:
         session_context._session_context_engaged = False
 
 
+def _reset_speech_interrupt_latch() -> None:
+    """Drop a barge-in latch a test set but no turn consumed.
+
+    ``speech.synthesis.streaming`` keeps one process-wide "the user interrupted the spoken reply"
+    latch (120 s TTL) that the next submitted turn takes and prepends as a model note. A test that
+    latches it (``prompt.submit`` with ``interrupted``, a TTS cut, a listener trip) without running
+    a turn leaves it set, and the next file's first turn sees ``[Note: ...]`` before its prompt.
+    """
+    streaming = sys.modules.get("speech.synthesis.streaming")
+    if streaming is not None:
+        streaming._interrupted_at = None
+
+
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
     """Reset leaked process singletons after *item*'s fixtures have torn down."""
     is_e2e = "e2e" in item.path.parts
@@ -491,6 +521,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     _reset_version_info(is_e2e)
     _reset_i18n()
     _reset_update_attempt()
+    _reset_speech_interrupt_latch()
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)

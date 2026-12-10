@@ -4,12 +4,14 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import { resetLastScreengrabs } from '@/app/chat/sidebar/portal/portal-agent-screen'
+import { refreshCronJobs } from '@/app/cron/cron-actions'
 import { $routineSelection, $routineSheet, closeRoutineSheet } from '@/app/routines/routines-store'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup, setTreePaneHidden } from '@/components/pane-shell/tree/store'
 import type * as HermesApi from '@/hermes'
-import type { CronJob } from '@/hermes'
+import type { CronJob, ProfileInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
 import * as CanonicalGroupDetailsModule from '@/plugins/hermes-bots/canonical-group-details'
 import {
@@ -24,10 +26,13 @@ import { $artifactRegistry, upsertArtifact } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests } from '@/store/item-index'
 import { $overviewContributions } from '@/store/overview-contributions'
 import { closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $portalAgentAvatars } from '@/store/portal-agent-avatar'
+import { $profiles } from '@/store/profile'
 import {
   clearApprovalRequest,
   clearSecretRequest,
@@ -138,6 +143,9 @@ afterEach(() => {
   clearSudoRequest()
   clearSecretRequest()
   $fleetRoster.set(null)
+  $apiRequestScope.set({ connectionId: null, profile: null })
+  $portalAgentAvatars.set({})
+  $profiles.set([])
   $gatewayState.set('idle')
   $routineSelection.set(null)
   commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [])
@@ -409,6 +417,60 @@ describe('OverviewPane', () => {
     expect(view.container.querySelector('[data-section="screen"] img')).toBeNull()
   })
 
+  it('names the default agent and draws its orb as the sidebar does, not as a built-in Hermes', async () => {
+    $profiles.set([{ display_name: 'Atlas', is_default: true, name: 'default' } as ProfileInfo])
+    setSessions([row('quiet', 'Small talk')])
+    setSelectedStoredSessionId('quiet')
+
+    renderPane()
+
+    expect(await screen.findByRole('heading', { name: 'Atlas' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Hermes' })).toBeNull()
+  })
+
+  it('reads a remote default agent’s Bot Mode title and stored artwork from its own machine', async () => {
+    // A new chat: no session is focused, so the pane reads the agent in front.
+    setSessions([])
+    setSelectedStoredSessionId(null)
+    $apiRequestScope.set({ connectionId: 'remote', profile: 'default' })
+    $fleetRoster.set({
+      agents: [
+        {
+          connectionId: 'remote',
+          connectionKind: 'remote',
+          connectionLabel: 'Studio',
+          handle: 'default',
+          profile: 'default',
+          profileMetadata: { title: 'Atlas' }
+        }
+      ],
+      primaryConnectionId: 'remote',
+      sources: [{ connectionId: 'remote', kind: 'remote', label: 'Studio', reachable: true }]
+    })
+    $portalAgentAvatars.set({ 'remote:default': { color: '#a33f00', index: 42, inverted: false } })
+
+    const { container } = renderPane()
+
+    // The artwork first: it is keyed by the agent's machine, not by its name.
+    await waitFor(() =>
+      expect(container.querySelector('.portal-overview-orb .portal-agent-orb')?.getAttribute('data-avatar-index')).toBe(
+        '42'
+      )
+    )
+    expect(screen.getByRole('heading', { name: 'Atlas' })).toBeTruthy()
+  })
+
+  it('names a remote chat’s agent neutrally while its roster loads, never with a same-named local profile', async () => {
+    $profiles.set([{ display_name: 'Local Atlas', is_default: true, name: 'default' } as ProfileInfo])
+    setSessions([{ ...row('far', 'Remote plan'), connection_id: 'remote' }])
+    setSelectedStoredSessionId('far')
+
+    renderPane()
+
+    expect(await screen.findByRole('heading', { name: 'Hermes' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Local Atlas' })).toBeNull()
+  })
+
   it('offers no routine creation when this bot belongs to another machine', async () => {
     setSessions([{ ...row('remote-chat', 'Remote plan', 'ops'), connection_id: 'remote' }])
     setSelectedStoredSessionId('remote-chat')
@@ -456,6 +518,101 @@ describe('OverviewPane', () => {
     fireEvent.click(actions[0])
 
     expect($routineSheet.get()).toEqual({ mode: 'create', profile: 'ops' })
+  })
+
+  it('surfaces a 401 on /api/cron/jobs with Reconnect instead of "No routines yet", then reloads routines', async () => {
+    setSessions([row('active', 'Morning plan', 'default')])
+    setSelectedStoredSessionId('active')
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: {"detail":"Unauthorized"}'))
+    await refreshCronJobs('all')
+
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      const { container } = renderPane()
+      const routines = container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      expect(within(routines).queryByText('No routines yet')).toBeNull()
+      expect(within(routines).getByText('Remote machine sign-in required')).toBeTruthy()
+      expect(within(routines).queryByRole('button', { name: 'New routine' })).toBeNull()
+
+      api.getCronJobs.mockResolvedValueOnce([routine('brief', 'Morning brief', 'default')])
+      fireEvent.click(within(routines).getByRole('button', { name: 'Reconnect' }))
+
+      await waitFor(() => expect(reconnect).toHaveBeenCalledWith({ forceRevalidate: true }))
+      expect(await within(routines).findByText('Morning brief')).toBeTruthy()
+      expect(within(routines).queryByText('Remote machine sign-in required')).toBeNull()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('scopes pending reconnect state to its owner so switching cards does not leak the first machine alert', async () => {
+    setSessions([row('a', 'A', 'default'), { ...row('b', 'B', 'ops'), connection_id: 'other-host' }])
+    setSelectedStoredSessionId('a')
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await refreshCronJobs('all')
+    api.getCronJobs.mockClear()
+
+    let release!: () => void
+    const offReconnect = registerGatewayReconnect(() => new Promise<void>(resolve => { release = resolve }))
+
+    try {
+      const view = renderPane()
+      const card = () => view.container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      fireEvent.click(within(card()).getByRole('button', { name: 'Reconnect' }))
+      await waitFor(() => expect(release).toBeTruthy())
+
+      setSelectedStoredSessionId('b')
+      view.rerender(paneTree())
+      expect(within(card()).queryByRole('alert')).toBeNull()
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
+
+      release()
+      await waitFor(() => expect(api.getCronJobs).not.toHaveBeenCalled())
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('surfaces a non-auth cron load failure with Retry and keeps active-machine failures off other machines', async () => {
+    setSessions([row('active', 'Morning plan', 'default')])
+    setSelectedStoredSessionId('active')
+    api.getCronJobs.mockRejectedValueOnce(new Error('backend unavailable'))
+    await refreshCronJobs('all')
+
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      const view = renderPane()
+      const routines = view.container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      expect(within(routines).queryByText('No routines yet')).toBeNull()
+      expect(within(routines).getByText('Failed to load routines')).toBeTruthy()
+
+      // Another machine's chat must not inherit the active machine's failure.
+      setSessions([{ ...row('far', 'Remote plan', 'ops'), connection_id: 'other-host' }])
+      setSelectedStoredSessionId('far')
+      view.rerender(paneTree())
+      expect(within(routines).queryByText('Failed to load routines')).toBeNull()
+      expect(within(routines).getByText('No routines yet')).toBeTruthy()
+
+      // Returning to the active machine keeps Retry, which reloads without reconnecting.
+      setSessions([row('active', 'Morning plan', 'default')])
+      setSelectedStoredSessionId('active')
+      view.rerender(paneTree())
+      api.getCronJobs.mockResolvedValueOnce([routine('brief', 'Morning brief', 'default')])
+      fireEvent.click(within(routines).getByRole('button', { name: 'Retry' }))
+
+      expect(await within(routines).findByText('Morning brief')).toBeTruthy()
+      expect(reconnect).not.toHaveBeenCalled()
+    } finally {
+      offReconnect()
+    }
   })
 
   it('marks the headerless side panel top edge as a drag strip in Simple mode only', () => {

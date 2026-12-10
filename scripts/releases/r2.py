@@ -538,6 +538,10 @@ class _TransferMismatch(ValueError):
     """A completed download whose size or SHA256 disagrees with its receipt."""
 
 
+class _RangedPartTruncated(_TransferMismatch):
+    """A ranged 206 part ended before delivering its full byte range."""
+
+
 def download_public_object(
     base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str,
     part_size: int | None = None, ranged: bool = False,
@@ -573,13 +577,14 @@ def _download_url(
                 expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
             ):
                 return
-        except TimeoutError as error:
+        except (TimeoutError, _RangedPartTruncated) as error:
             if _is_cancelled():
                 raise _DownloadCancelled() from error
             if _budget_exhausted():
                 raise
+            reason = "timed out" if isinstance(error, TimeoutError) else "truncated"
             log(
-                f"  ! {urlparse(url).path} parallel ranged download timed out "
+                f"  ! {urlparse(url).path} parallel ranged download {reason} "
                 f"({type(error).__name__}: {error}); falling back to single-stream GET"
             )
         fallback_fresh_timestamp = True
@@ -889,7 +894,10 @@ def put_object(
     if is_path:
         payload = os.fspath(payload)
         size = os.path.getsize(payload)
-        body_hash = file_sha256(payload)
+        is_multipart = size > multipart_part_size
+        # Multipart uploads hash each part inside r2_multipart.upload_file; only
+        # single-part PUTs (and 412 conflict verification) need a whole-file digest.
+        body_hash: str | None = None if is_multipart else file_sha256(payload)
 
         def body_iter_factory() -> Iterable[bytes]:
             return stream_file(payload)
@@ -897,6 +905,7 @@ def put_object(
         body: bytes | None = None
     else:
         size = len(payload)
+        is_multipart = False
         body_hash = hashlib.sha256(payload).hexdigest()
         body_iter_factory = None
         body = payload
@@ -911,11 +920,12 @@ def put_object(
     response: Response | None = None
     for _ in range(3):
         try:
-            if is_path and size > multipart_part_size:
+            if is_multipart:
                 from .r2_multipart import upload_file
 
                 upload_file(url, cast(str, payload), size, creds, content_type, extra, multipart_part_size)
                 break
+            assert body_hash is not None
             response = (
                 fetcher(method="PUT", url=url, body_hash=body_hash, body=body,
                         content_length=size, extra_headers=extra)
@@ -931,6 +941,8 @@ def put_object(
             last_error = err
             if err.status == 412 and is_path and conditions.get("If-None-Match") == "*":
                 # Immutable conflict: verify the remote bytes ARE ours.
+                if body_hash is None:
+                    body_hash = file_sha256(cast(str, payload))
                 verify_remote_artifact(
                     url, creds, now, size, body_hash, algorithm="sha256", encoding="hex",
                     fetcher=fetcher,

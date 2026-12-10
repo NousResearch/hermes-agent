@@ -115,18 +115,23 @@ def _stream_range_into(
 
     write_pos = start
     received = 0
-    while chunk := response.read(1024 * 1024):
-        if r2._is_cancelled(cancel):
-            raise _DownloadCancelled()
-        received += len(chunk)
-        if received > expected_len:
-            raise r2._TransferMismatch(f"Ranged part exceeded expected length: {path}")
-        with write_lock:
-            output.seek(write_pos)
-            output.write(chunk)
-        write_pos += len(chunk)
+    try:
+        while chunk := response.read(min(1024 * 1024, expected_len - received + 1)):
+            if r2._is_cancelled(cancel):
+                raise _DownloadCancelled()
+            received += len(chunk)
+            if received > expected_len:
+                raise r2._TransferMismatch(f"Ranged part exceeded expected length: {path}")
+            with write_lock:
+                output.seek(write_pos)
+                output.write(chunk)
+            write_pos += len(chunk)
+    except http.client.IncompleteRead as error:
+        if received + len(error.partial) > expected_len:
+            raise r2._TransferMismatch(f"Ranged part exceeded expected length: {path}") from error
+        raise r2._RangedPartTruncated(f"Ranged part truncated: {path}") from error
     if received != expected_len:
-        raise r2._TransferMismatch(f"Ranged part truncated: {path}")
+        raise r2._RangedPartTruncated(f"Ranged part truncated: {path}")
 
 
 def _fetch_chunk_zero(

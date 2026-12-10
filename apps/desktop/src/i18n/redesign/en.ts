@@ -297,6 +297,7 @@ export const enRedesign: RedesignOverlay = {
       launchModeDesc: 'When off, Chats opens on the primary machine.',
       searchPlaceholder: 'Search machines…',
       noSearchResults: 'No machines match your search.',
+      addConnection: 'Add machine',
       kindRemote: 'Remote machine',
       kindRemoteDesc: 'A machine running Hermes reachable over HTTP(S) — LAN, Tailscale, or the internet.',
       urlTitle: 'Machine URL',

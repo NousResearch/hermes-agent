@@ -453,3 +453,17 @@ def test_preflight_refuses_a_retained_document_corrupted_or_missing_at_the_desti
                 rpc.callbacks.clear()
             for server in servers:
                 asyncio.run_coroutine_threadsafe(server.stop(), loop).result()
+
+
+def test_room_approval_skips_ref_less_owner_transport(tmp_path):
+    """A cross-profile owner transport gets its ref only after create/resume; approval routing must skip it."""
+    from gateway.session_hosted_service import CanonicalHostedRoomService
+    from gateway.session_hosted_transport import HostedRoomOwnerRPC
+    from persistence.core.errors import AuthorityRefusal
+    ref_less = HostedRoomOwnerRPC(home=tmp_path, source_home=tmp_path, room_id='room', member_id='a', profile='other')
+    target = SimpleNamespace(ref=SimpleNamespace(session_id='sid'), approve=lambda **kw: {'status': 'resolved', **kw})
+    service = SimpleNamespace(member_rpcs={'a': ref_less, 'b': target})
+    approve = CanonicalHostedRoomService.approve
+    assert approve(service, session_id='sid', request_id='r', choice='once')['status'] == 'resolved'
+    with pytest.raises(AuthorityRefusal, match='permission_denied'):
+        approve(service, session_id='unknown', request_id='r', choice='once')

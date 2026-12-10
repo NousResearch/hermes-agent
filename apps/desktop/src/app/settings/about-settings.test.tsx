@@ -204,13 +204,104 @@ describe('AboutSettings', (): void => {
     })
     expect($confirmRequest.get()).toBeNull()
 
-    // An older runtime cannot save a channel, and a packaged install owns its own.
+    // An older source runtime cannot save a channel.
     $updateStatus.set({ ...source, channel: 'stable', channelSelectable: undefined })
     await waitFor((): void => {
       expect(screen.queryByText(about.title)).toBeNull()
     })
+
+    // A packaged build renders its baked channel read-only with a side-by-side download link.
     $updateStatus.set({ ...source, mechanism: 'electron-updater', channel: 'stable' })
-    expect(screen.queryByText(about.title)).toBeNull()
+    await waitFor((): void => {
+      expect(screen.getByText(about.title)).toBeTruthy()
+    })
+    expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: about.stable })).toBeNull()
+    expect(screen.queryByRole('button', { name: about.main })).toBeNull()
+    expect(screen.getByRole('link', { name: about.downloadCanary }).getAttribute('href')).toBe(
+      'https://hermes-assets.nousresearch.com/releases/canary/index.html'
+    )
+  })
+
+  it('shows read-only packaged channel and side-by-side links across standalone Stable, Store, Canary, and custom builds', (): void => {
+    const about = en.settings.about.channel
+    const openExternal = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
+    vi.stubGlobal('hermesDesktop', { openExternal })
+
+    try {
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'app-installer',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'app-installer', updateAvailable: false })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(about.title)).toBeTruthy()
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStableDescription)).toBeTruthy()
+      const canaryLink = screen.getByRole('link', { name: about.downloadCanary })
+      expect(canaryLink.getAttribute('href')).toBe('https://hermes-assets.nousresearch.com/releases/canary/index.html')
+      fireEvent.click(canaryLink)
+      expect(openExternal).toHaveBeenCalledWith('https://hermes-assets.nousresearch.com/releases/canary/index.html')
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'microsoft-store',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'microsoft-store', updateAvailable: false })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStoreDescription)).toBeTruthy()
+      expect(screen.queryByRole('link', { name: about.downloadCanary })).toBeNull()
+      const storeCanaryLink = screen.getByRole('link', { name: about.aboutCanary })
+      expect(storeCanaryLink.getAttribute('href')).toBe(
+        'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
+      )
+      fireEvent.click(storeCanaryLink)
+      expect(openExternal).toHaveBeenCalledWith(
+        'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'app-installer',
+        channel: 'canary'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'app-installer', updateAvailable: false })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(en.updates.channels.canary)).toBeTruthy()
+      expect(screen.getByText(about.packagedCanaryDescription)).toBeTruthy()
+      const stableLink = screen.getByRole('link', { name: about.downloadStable })
+      expect(stableLink.getAttribute('href')).toBe('https://hermesagent.com/')
+      fireEvent.click(stableLink)
+      expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/')
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'beta'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'beta' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText('beta')).toBeTruthy()
+      expect(screen.getByText(about.packagedChannelDescription('beta'))).toBeTruthy()
+      const customStableLink = screen.getByRole('link', { name: about.downloadStable })
+      expect(customStableLink.getAttribute('href')).toBe('https://hermesagent.com/')
+      fireEvent.click(customStableLink)
+      expect(openExternal).toHaveBeenLastCalledWith('https://hermesagent.com/')
+      expect(setUpdateChannel).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('a commit client refuses updates without hiding an unrelated backend update', (): void => {
@@ -503,6 +594,82 @@ describe('AboutSettings', (): void => {
         expect(notifyError).toHaveBeenCalledWith(diskError, en.settings.about.prestageFailed)
         expect(refreshPrestagePreference).toHaveBeenCalledTimes(1)
       })
+    })
+
+    it('renders the read-only packaged channel row with side-by-side links in the Version card', (): void => {
+      const about = en.settings.about.channel
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'stable' })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(about.title)).toBeTruthy()
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStableDescription)).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadCanary }).getAttribute('href')).toBe(
+        'https://hermes-assets.nousresearch.com/releases/canary/index.html'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'microsoft-store',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'microsoft-store' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(about.packagedStoreDescription)).toBeTruthy()
+      expect(screen.queryByRole('link', { name: about.downloadCanary })).toBeNull()
+      expect(screen.getByRole('link', { name: about.aboutCanary }).getAttribute('href')).toBe(
+        'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'canary'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'canary' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(en.updates.channels.canary)).toBeTruthy()
+      expect(screen.getByText(about.packagedCanaryDescription)).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadStable }).getAttribute('href')).toBe(
+        'https://hermesagent.com/'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'beta'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'beta' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText('beta')).toBeTruthy()
+      expect(screen.getByText(about.packagedChannelDescription('beta'))).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadStable }).getAttribute('href')).toBe(
+        'https://hermesagent.com/'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        source: 'commit-build',
+        updateMechanism: 'external',
+        channel: null
+      })
+      $updateStatus.set({ supported: false, mechanism: 'external', reason: 'commit-build' })
+      rerender(<AboutSettings />)
+
+      expect(screen.queryByText(about.title)).toBeNull()
     })
   })
 })

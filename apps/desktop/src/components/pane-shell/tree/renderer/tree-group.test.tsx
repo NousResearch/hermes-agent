@@ -5,11 +5,13 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
-import type { GroupNode } from '../model'
+import { group, type GroupNode } from '../model'
 import {
   $hiddenStripTabs,
   $hiddenTreePanes,
@@ -724,5 +726,78 @@ describe('TreeGroup', () => {
 
     hold(screen.getByText('Pane chrome'))
     expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
+  })
+})
+
+// Windows/Linux draw their own - □ × cluster; the cluster's fixed stage is a real DOM hit
+// target. A `-webkit-app-region: drag` spacer painted over its rect makes the OS swallow every
+// hover and press before the page sees them (the Chats dead-caption bug). macOS traffic lights
+// are native, so the drag spacer stays for them.
+describe('window-controls overlap drag spacer', () => {
+  const VIEWPORT = { bottom: 768, height: 768, left: 0, right: 1024, top: 0, width: 1024, x: 0, y: 0 } as DOMRect
+
+  function mountZone() {
+    disposePane = registry.register({
+      area: 'panes',
+      data: { uncloseable: true },
+      id: 'workspace',
+      render: () => <div>Chats</div>,
+      title: 'Chats'
+    })
+    $shellChoice.set(true)
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        disconnect() {}
+        observe() {}
+        unobserve() {}
+      }
+    )
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => VIEWPORT)
+    render(<TreeGroup node={group(['workspace'], { id: 'chats-zone' })} />)
+
+    return container!.querySelector<HTMLElement>('[data-tree-group="chats-zone"]')!
+  }
+
+  afterEach(() => {
+    $connection.set(null)
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+  })
+
+  it('paints no drag spacer over the renderer-drawn cluster, keeping only the layout padding', () => {
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      windowControls: { custom: true }
+    }
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 144,
+      windowButtonPosition: null
+    } as unknown as HermesConnection)
+
+    const zone = mountZone()
+    expect(zone.querySelector('[data-window-controls-drag]')).toBeNull()
+    // The reservation still shifts layout out of the cluster's band (unchanged behavior).
+    expect(zone.style.paddingTop).toBe('34px')
+  })
+
+  it('keeps the drag spacer under native macOS traffic lights', () => {
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {}
+    $connection.set({
+      customWindowControls: false,
+      isFullscreen: false,
+      nativeChrome: null,
+      nativeOverlayWidth: 0,
+      windowButtonPosition: { x: 11, y: 23 }
+    } as unknown as HermesConnection)
+
+    const zone = mountZone()
+    const spacer = zone.querySelector<HTMLElement>('[data-window-controls-drag]')
+
+    expect(spacer).not.toBeNull()
+    expect(spacer!.className).toContain('[-webkit-app-region:drag]')
+    expect(spacer!.style.width).toBe('69px')
   })
 })

@@ -130,7 +130,6 @@ import { PortalStatusBar } from '../redesign/portal-status-bar'
 import { FileActionDialogs } from '../right-sidebar/file-actions'
 import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
-import { PersistentTerminal } from '../right-sidebar/terminal/persistent'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
   CRON_ROUTE,
@@ -153,6 +152,7 @@ import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
 import { retryManualRouteResume, useRouteResume } from '../session/hooks/use-route-resume'
 import { useSessionActions } from '../session/hooks/use-session-actions'
+import type { BranchTarget } from '../session/hooks/use-session-actions/options'
 import { transcriptRestScope } from '../session/hooks/use-session-actions/provisional-transcript'
 import { ambientResumeConnectionId } from '../session/hooks/use-session-actions/resume-owner'
 import { useSessionListActions } from '../session/hooks/use-session-list-actions'
@@ -175,7 +175,7 @@ import {
 } from '../shell/titlebar'
 import { TitlebarControls, TitlebarSessionTab } from '../shell/titlebar-controls'
 import { useTouchTitlebar } from '../shell/use-touch-titlebar'
-import { WslgWindowControls } from '../shell/wslg-window-controls'
+import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
 import { UpdatesOverlay } from '../updates-overlay'
 
@@ -201,6 +201,7 @@ import { useTitlebarToolContributions } from './panes'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
 import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
+import { TerminalHostSurface } from './terminal-host'
 import type { WiringActions, WiringApi } from './types'
 import {
   useCreditsNoticeDemo,
@@ -794,8 +795,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
 
   const branchInNewChat = useCallback(
-    async (messageId?: string) => {
-      const branched = await branchCurrentSession(messageId)
+    async (messageId?: string, target?: BranchTarget) => {
+      const branched = await branchCurrentSession(messageId, target)
 
       if (branched) {
         await refreshSessions().catch(() => undefined)
@@ -822,7 +823,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   } = usePromptActions({
     activeSessionId,
     activeSessionIdRef,
-    branchCurrentSession: branchInNewChat,
+    branchCurrentSession: target => branchInNewChat(undefined, target),
     busyRef,
     createBackendSessionForSend,
     getRoutedStoredSessionId,
@@ -1275,9 +1276,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       chatRoutes: chatRoutesNode,
       sidebar: sidebarNode,
       statusbar: statusbarNode,
-      terminal: terminalNode
+      terminal: terminalNode,
+      terminalHost: <TerminalHostSurface onAddSelectionToChat={composer.addTerminalSelectionAttachment} />
     }),
-    [globalNavNode, chatRoutesNode, sidebarNode, statusbarNode, terminalNode]
+    [composer.addTerminalSelectionAttachment, globalNavNode, chatRoutesNode, sidebarNode, statusbarNode, terminalNode]
   )
 
   // The REAL titlebar tool clusters (sidebar/flip toggles, haptics, keybinds,
@@ -1300,10 +1302,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     windowButtonPosition: connection?.windowButtonPosition
   }
 
-  const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome)
-  // WSLg: Electron's native overlay drifts its hit-region under RAIL, so the
-  // renderer paints its own min/max/close (main decides via customWindowControls).
   const customWindowControls = connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
+  // Windows/Linux/WSLg: the window has no native caption buttons, so the
+  // renderer paints its own min/max/close (main decides via customWindowControls).
+  const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome, customWindowControls)
   const interfaceMode = useStore($interfaceMode)
   const shownTool = shownInMode(interfaceMode)
   const paneToolCount = rightTitlebarTools.filter(tool => !tool.hidden && shownTool(tool)).length
@@ -1349,14 +1351,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
               tools={rightTitlebarTools}
             />
           )}
+          {children}
+          {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
           {!isHudWindow() && customWindowControls && (
-            <WslgWindowControls
+            <WindowControls
               isFullscreen={Boolean(connection?.isFullscreen)}
               isMaximized={Boolean(connection?.isMaximized)}
             />
           )}
-          {children}
-          {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
         </div>
 
         {/* The full real overlay set (mirrors DesktopController's `overlays`). */}
@@ -1495,12 +1497,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           to point at, and nothing at all once they're off or all retired. The
           HUD and browser windows have none of the surfaces a tip talks about. */}
         {!isHudWindow() && !isBrowserWindow() && <TipHost />}
-
-        {/* Single persistent xterm host chasing the terminal pane's slot rect.
-          The HUD has no terminal pane, so it has nothing to chase. */}
-        {!isHudWindow() && !isBrowserWindow() && (
-          <PersistentTerminal onAddSelectionToChat={composer.addTerminalSelectionAttachment} />
-        )}
       </ContribWiringContext.Provider>
     </StableNavigateContext>
   )

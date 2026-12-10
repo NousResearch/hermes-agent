@@ -857,11 +857,22 @@ def _invalidate_tokens_on_client_change(
 
 
 def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_metadata: OAuthClientMetadata) -> None:
-    """If cfg has a pre-registered client_id, persist it to storage."""
+    """If cfg has a pre-registered client_id, persist it to storage, stamped with the issuer it is
+    bound to. The SDK presents stored client credentials only to their recorded issuer (SEP-2352); when
+    the server now names another authorization server it registers a new client there instead, and
+    that registration is kept rather than overwritten with the configured secret again."""
     client_id = cfg.get("client_id")
     if not client_id:
         return
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     info_cls = _sdk_class("OAuthClientInformationFull")
+    bound = storage.configured_client_issuer(client_id)
+    existing = _cached_client_info(storage)
+    other_issuer = existing.get("issuer") if existing and existing.get("client_id") != client_id else None
+    if other_issuer and configured_client_owner_elsewhere(storage, client_id, other_issuer):
+        return
+    if not bound:  # signed in before bindings existed: keep its tokens' issuer before the rewrite below
+        storage.record_configured_client_evidence()
     _invalidate_tokens_on_client_change(storage, client_id, cfg.get("client_secret"))
     info_dict: dict[str, Any] = {
         "client_id": client_id,
@@ -869,8 +880,9 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
         "grant_types": client_metadata.grant_types,
         "response_types": client_metadata.response_types,
         "token_endpoint_auth_method": client_metadata.token_endpoint_auth_method,
-        **{key: cfg[key] for key in ("client_secret", "client_name", "scope") if cfg.get(key)}}
-    _write_json(storage._client_info_path(), _model_json(info_cls.model_validate(info_dict)))
+        **{key: cfg[key] for key in ("client_secret", "client_name", "scope") if cfg.get(key)},
+        **({"issuer": bound} if bound else {})}
+    storage.write_configured_client_info(info_cls.model_validate(info_dict))
     logger.debug("Pre-registered client_id=%s for '%s'", client_id, storage._server_name)
 
 
@@ -977,6 +989,7 @@ async def _discover(client, provider):
             continue
         context.auth_server_url = auth_server_url
         context.oauth_metadata = metadata
+        provider._hermes_metadata_label()
         return
     if len(failures) == 1:
         raise failures[0][1]
@@ -1028,18 +1041,26 @@ def _payload(response, label):
 async def _register(client, provider, cfg):
     from mcp.client.auth.oauth2 import OAuthRegistrationError, check_registration_usable  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
     metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
-    if cfg.get("client_id"):
+    # A configured client bound to another authorization server keeps its secret: register here instead.
+    client_id, storage, advertised = cfg.get("client_id"), context.storage, provider._hermes_discovered_issuer()
+    if client_id:
+        storage.record_configured_client_evidence()
+    bound = configured_client_owner_elsewhere(storage, client_id, advertised) if client_id else None
+    if client_id and not bound:
         data = {**metadata, "client_id": cfg["client_id"]}
         if cfg.get("client_secret"):
             data["client_secret"] = cfg["client_secret"]
     else:
+        provider._hermes_configured_client_refused = True
         endpoint = context.oauth_metadata.registration_endpoint
         if not endpoint:
             raise RuntimeError(
                 "Server has no registration endpoint; configure oauth.client_id (and client_secret if required)"
+                + (f" -- the configured client is bound to {bound}" if bound else "")
             )
         response = await client.post(str(endpoint), json=metadata)
         data = _payload(response, "Client registration")
@@ -1130,7 +1151,7 @@ async def _authorize(client, provider, cfg):
 
 
 async def login_device(name, server_url, oauth_config):
-    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1156,8 +1177,13 @@ async def login_device(name, server_url, oauth_config):
         if provider.context.client_info is not None:
             await storage.set_client_info(provider.context.client_info)
         if provider.context.oauth_metadata is not None:
-            storage.save_oauth_metadata(provider.context.oauth_metadata)
+            known, server = provider._hermes_metadata_label()
+            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known)
+        bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
         await storage.set_tokens(tokens)
+        if not provider._hermes_configured_client_refused:
+            bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
+                                   secret=cfg.get("client_secret"))
     except OSError:
         storage.restore(previous)
         raise

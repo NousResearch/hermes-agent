@@ -360,6 +360,11 @@ export class JsonRpcGatewayClient {
     return this.channel.clientActivity
   }
 
+  /** The connected backend keeps a connection-level presence record (`client_activity_connection`). */
+  get clientActivityConnection(): boolean {
+    return this.channel.clientActivityConnection
+  }
+
   /** The connected backend supports cursor-paged `projects.tree` / `projects.project_sessions` (`client.capabilities`). */
   get projectSessionsPaging(): boolean {
     return this.channel.projectSessionsPaging

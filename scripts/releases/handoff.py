@@ -16,6 +16,8 @@ from scripts.releases import r2
 from scripts.releases.semver import is_release_version
 
 FETCH_MAX_WORKERS = 4
+STAGE_HASH_WORKERS = 4
+STAGE_UPLOAD_WORKERS = 2
 
 
 class MissingReceipt(ValueError):
@@ -102,8 +104,16 @@ def _select_files(root: Path, includes: list[str]) -> dict[str, Path]:
 
 
 def _receipt_file_rows(selected: dict[str, Path]) -> list[dict]:
-    return [{"path": r2.relative_artifact_path(path), "size": file.stat().st_size, "sha256": r2.file_sha256(file)}
-            for path, file in sorted(selected.items())]
+    items = sorted(selected.items())
+
+    def _row(item: tuple[str, Path]) -> dict:
+        path, file = item
+        return {"path": r2.relative_artifact_path(path), "size": file.stat().st_size, "sha256": r2.file_sha256(file)}
+
+    if len(items) <= 1:
+        return [_row(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(STAGE_HASH_WORKERS, len(items))) as pool:
+        return list(pool.map(_row, items))
 
 
 def channel_prefix(request: dict) -> str:
@@ -168,9 +178,20 @@ def fetch_channel_build(request: dict, names: list[str], root: Path,
 def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
     """Publish completion only after every immutable artifact upload succeeds."""
     prefix = _prefix(receipt)
-    for row in receipt["files"]:
+    rows = receipt["files"]
+
+    def _put_row(row: dict) -> None:
         r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"],
                file=str(selected[row["path"]]), key_is_full=True, immutable=True)
+
+    if len(rows) <= 1:
+        for row in rows:
+            _put_row(row)
+    else:
+        with ThreadPoolExecutor(max_workers=min(STAGE_UPLOAD_WORKERS, len(rows))) as pool:
+            futures = [pool.submit(_put_row, row) for row in rows]
+            for future in futures:
+                future.result()
     with tempfile.TemporaryDirectory() as directory:
         file = Path(directory) / receipt_name(receipt["name"])
         file.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")

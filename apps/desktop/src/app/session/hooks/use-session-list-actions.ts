@@ -5,9 +5,9 @@ import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, t
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
+  allMessagingSessionSourceIds,
   isMessagingSource,
   LOCAL_SESSION_SOURCE_IDS,
-  MESSAGING_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
@@ -53,6 +53,7 @@ import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
+import { recordSessionWindows } from '@/store/session-windows'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
@@ -90,15 +91,9 @@ import {
 // conversations: every editor wake mints an auto-titled row, so they would
 // bury local chats — and they were never ended before #118216, which also
 // kept prune/archive away from them.
-const SIDEBAR_EXCLUDED_SOURCES = [
-  'acp',
-  'cron',
-  'kanban',
-  'oneshot',
-  'subagent',
-  'tool',
-  ...MESSAGING_SESSION_SOURCE_IDS
-]
+function sidebarExcludedSources(): string[] {
+  return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
+}
 
 // The messaging slice is the inverse: drop cron + every local source so only
 // external-platform conversations remain, then split per platform in the UI.
@@ -651,7 +646,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           return listSidebarSessions({
             recentsProfile: sessionProfile,
             recentsLimit: limit,
-            recentsExclude: SIDEBAR_EXCLUDED_SOURCES,
+            recentsExclude: sidebarExcludedSources(),
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES
@@ -721,7 +716,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
               reconcileCoveredSlicePage({
                 defaultOwner: fetchConn,
                 errors: recents.errors ?? result.errors,
-                incoming: recents.sessions ?? [],
+                incoming: (recents.sessions ?? []).filter(row => !isMessagingSource(row.source)),
                 previous,
                 previousOnScreen: prev,
                 slice: 'recents',
@@ -743,6 +738,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
             return sameCronSignature(prev, next) ? prev : next
           })
+          recordSessionWindows(recents.sessions, limit, recentsErrors ?? [], fetchConn)
           recordListSliceRefreshCommit('recents', {
             carriedRows: carriedRecents,
             connectionId: fetchConn,

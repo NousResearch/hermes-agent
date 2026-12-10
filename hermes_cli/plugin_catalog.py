@@ -702,7 +702,14 @@ def load_catalog_live() -> list[PluginCatalogEntry]:
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
     merged = entries_from_live_payload(fetch_live_catalog())
-    return merged if merged is not None else load_catalog()
+    if merged is None:
+        return load_catalog()
+    # Fork/community additions that exist only in the in-tree catalog stay
+    # installable while the live catalog is reachable; name collisions keep
+    # the live/newer pin (see _prefer_in_tree_entry).
+    live_names = {e.name for e in merged}
+    merged.extend(e for e in load_catalog() if e.name not in live_names)
+    return merged
 
 
 # Curated display fields a published doc older than the field does not carry. ``generated_at`` is the

@@ -11,15 +11,46 @@ interface DeepLinkHighlightOptions {
 
 // react-router's useSearchParams throws with no router context. Inside Settings
 // (every original caller) there always is one, so behavior is unchanged; when a
-// consumer is embedded OUTSIDE the router (e.g. McpTab in a plugin dialog) there
+// consumer is embedded OUTSIDE the router (a plugin dialog) there
 // is none, and this degrades to an inert [empty params, no-op setter] instead of
 // crashing. Router presence is stable for a mounted instance's lifetime, so the
 // try/catch never changes the hook count between renders (rules-of-hooks safe).
 function useOptionalSearchParams(): ReturnType<typeof useSearchParams> {
   try {
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useSearchParams()
   } catch {
     return [new URLSearchParams(), () => undefined]
+  }
+}
+
+/** Native disclosures keep their children mounted while closed: reveal every
+ *  `<details>` enclosing a deep-link target before focusing it.
+ *
+ *  Writing `open` alone is enough for an uncontrolled `<details>`, but a
+ *  React-controlled `<SettingsDisclosure open={…}>` re-applies its own prop on
+ *  the next render and folds the row away again. Clicking its summary runs the
+ *  exact toggle a reader performs, so the owner's state follows; the property
+ *  write stays as the fallback for a summary that is missing or refuses. */
+export function openEnclosingDisclosures(element: HTMLElement): void {
+  const disclosures: HTMLDetailsElement[] = []
+  let disclosure = element.parentElement?.closest('details')
+
+  while (disclosure) {
+    disclosures.unshift(disclosure)
+    disclosure = disclosure.parentElement?.closest('details')
+  }
+
+  for (const item of disclosures) {
+    if (item.open) {
+      continue
+    }
+
+    item.querySelector<HTMLElement>(':scope > summary')?.click()
+
+    if (!item.open) {
+      item.open = true
+    }
   }
 }
 
@@ -60,6 +91,7 @@ export function useDeepLinkHighlight({
       const element = document.getElementById(elementId(target))
 
       if (element) {
+        openEnclosingDisclosures(element)
         element.scrollIntoView({ behavior: 'smooth', block })
 
         if (!element.hasAttribute('tabindex')) {

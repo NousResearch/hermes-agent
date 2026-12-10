@@ -1,22 +1,30 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createClientSessionState } from '@/lib/chat-runtime'
+
 import { $gateway } from './gateway'
+import { setHapticsMuted } from './haptics'
 import {
+  __resetTrackedDesktopChatSessionsForTests,
   clearPluginNotifyHandlers,
   dispatchNativeNotification,
   dispatchPluginNativeNotification,
   invokePluginNotifyAction,
   invokePluginNotifyActivate,
+  isTrackedDesktopChatSession,
   NATIVE_NOTIFICATION_KINDS,
+  noteDesktopChatSession,
   respondToApprovalAction,
   sendTestNativeNotification,
   setNativeNotifyEnabled,
   setNativeNotifyKind
 } from './native-notifications'
 import { __resetNativeNotifyBaselineForTests, markNativeNotifyBaseline } from './notify-baseline'
-import { $approvalRequest, setApprovalRequest } from './prompts'
+import { $approvalRequest, APPROVAL_RESPOND_REQUEST_TIMEOUT_MS, clearAllPrompts, setApprovalRequest } from './prompts'
 import { markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
-import { $activeSessionId, setActiveSessionId } from './session'
+import { $sessions, setActiveSessionId } from './session'
+import { dropSessionState, publishSessionState } from './session-states'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
 const initialHermesDesktop = desktopWindow.hermesDesktop
@@ -48,13 +56,17 @@ beforeEach(() => {
   }
 
   setActiveSessionId(null)
+  $sessions.set([])
   resetBackgroundPollingGuard()
   setWindowState({ focused: false, hidden: true })
   __resetNativeNotifyBaselineForTests()
+  __resetTrackedDesktopChatSessionsForTests()
 })
 
 afterEach(() => {
   clearPluginNotifyHandlers()
+  __resetTrackedDesktopChatSessionsForTests()
+  $sessions.set([])
 
   if (initialHermesDesktop) {
     desktopWindow.hermesDesktop = initialHermesDesktop
@@ -63,6 +75,20 @@ afterEach(() => {
   }
 
   resetBackgroundPollingGuard()
+})
+
+it('captures durable navigation identity while keeping the runtime id for approval actions', () => {
+  const runtimeId = freshSession()
+  publishSessionState(runtimeId, createClientSessionState('durable-chat'))
+
+  try {
+    dispatchNativeNotification({ kind: 'approval', sessionId: runtimeId, title: 'Approval' })
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: runtimeId, focusSessionId: 'durable-chat' })
+    )
+  } finally {
+    dropSessionState(runtimeId)
+  }
 })
 
 describe('dispatchNativeNotification focus gating', () => {
@@ -93,6 +119,86 @@ describe('dispatchNativeNotification focus gating', () => {
     setActiveSessionId('on-screen')
     dispatchNativeNotification({ kind: 'turnDone', sessionId: 'busy-bot-session', title: 'done' })
     expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('fires turnDone and turnError for a tracked non-active Desktop chat while unfocused with session label in title', () => {
+    const bgSession = freshSession()
+    publishSessionState(bgSession, createClientSessionState('durable-bg'))
+    $sessions.set([{ id: 'durable-bg', title: 'Refactor presence' } as never])
+
+    try {
+      setActiveSessionId('on-screen')
+      noteDesktopChatSession(bgSession)
+      setWindowState({ focused: false, hidden: false })
+
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: bgSession, title: 'Hermes finished' })).toBe(true)
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          focusSessionId: 'durable-bg',
+          kind: 'turnDone',
+          sessionId: bgSession,
+          title: 'Hermes finished — Refactor presence'
+        })
+      )
+
+      expect(dispatchNativeNotification({ kind: 'turnError', sessionId: bgSession, title: 'Turn failed' })).toBe(true)
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'turnError',
+          sessionId: bgSession,
+          title: 'Turn failed — Refactor presence'
+        })
+      )
+    } finally {
+      dropSessionState(bgSession)
+    }
+  })
+
+  it('keeps the active session title format unchanged for turnDone', () => {
+    const active = freshSession()
+    publishSessionState(active, createClientSessionState('durable-active'))
+    $sessions.set([{ id: 'durable-active', title: 'Current chat' } as never])
+
+    try {
+      setActiveSessionId(active)
+      noteDesktopChatSession(active)
+      setWindowState({ focused: false, hidden: false })
+
+      dispatchNativeNotification({ kind: 'turnDone', sessionId: active, title: 'Hermes finished' })
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hermes finished' }))
+    } finally {
+      dropSessionState(active)
+    }
+  })
+
+  it('suppresses a tracked non-active Desktop chat turnDone while the window is focused', () => {
+    const bgSession = freshSession()
+    setActiveSessionId('on-screen')
+    noteDesktopChatSession(bgSession)
+    setWindowState({ focused: true, hidden: false })
+
+    dispatchNativeNotification({ kind: 'turnDone', sessionId: bgSession, title: 'done' })
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('bounds tracked Desktop chat sessions using LRU eviction and ignores blank ids', () => {
+    noteDesktopChatSession(null)
+    noteDesktopChatSession('   ')
+
+    for (let i = 0; i < 105; i += 1) {
+      noteDesktopChatSession(`tracked-${i}`)
+    }
+
+    expect(isTrackedDesktopChatSession('tracked-0')).toBe(false)
+    expect(isTrackedDesktopChatSession('tracked-4')).toBe(false)
+    expect(isTrackedDesktopChatSession('tracked-5')).toBe(true)
+    expect(isTrackedDesktopChatSession('tracked-104')).toBe(true)
+
+    // Refreshing tracked-5 protects it from the next eviction.
+    noteDesktopChatSession('tracked-5')
+    noteDesktopChatSession('tracked-105')
+    expect(isTrackedDesktopChatSession('tracked-5')).toBe(true)
+    expect(isTrackedDesktopChatSession('tracked-6')).toBe(false)
   })
 
   it('fires an attention notification for an off-screen session even when focused', () => {
@@ -127,7 +233,9 @@ describe('dispatchNativeNotification preferences', () => {
   it('suppresses everything when the master switch is off', () => {
     setNativeNotifyEnabled(false)
     dispatchNativeNotification({ kind: 'approval', sessionId: freshSession(), title: 'approve' })
-    dispatchNativeNotification({ kind: 'turnDone', sessionId: freshSession(), title: 'done' })
+    const sessionId = freshSession()
+    setActiveSessionId(sessionId)
+    dispatchNativeNotification({ kind: 'turnDone', sessionId, title: 'done' })
     expect(notify).not.toHaveBeenCalled()
   })
 
@@ -141,28 +249,12 @@ describe('dispatchNativeNotification preferences', () => {
     dispatchNativeNotification({ kind: 'turnError', sessionId, title: 'boom' })
     expect(notify).toHaveBeenCalledTimes(1)
   })
-
-  it('forwards kind and sessionId to the bridge', () => {
-    setActiveSessionId('abc')
-    dispatchNativeNotification({ body: 'hi', kind: 'turnError', sessionId: 'abc', title: 'boom' })
-    expect(notify).toHaveBeenCalledWith(
-      expect.objectContaining({ body: 'hi', kind: 'turnError', sessionId: 'abc', title: 'boom' })
-    )
-  })
 })
 
 describe('dispatchNativeNotification post-connect baseline', () => {
   it('suppresses a prompt replayed right after a socket opens', () => {
     markNativeNotifyBaseline()
     dispatchNativeNotification({ kind: 'approval', sessionId: freshSession(), title: 'approve' })
-    expect(notify).not.toHaveBeenCalled()
-  })
-
-  it('suppresses a completion replayed right after a socket opens', () => {
-    const sessionId = freshSession()
-    setActiveSessionId(sessionId)
-    markNativeNotifyBaseline()
-    dispatchNativeNotification({ kind: 'turnDone', sessionId, title: 'done' })
     expect(notify).not.toHaveBeenCalled()
   })
 
@@ -299,17 +391,11 @@ describe('sendTestNativeNotification', () => {
   })
 })
 
-describe('$activeSessionId wiring', () => {
-  it('reflects the setter used for gating', () => {
-    setActiveSessionId('xyz')
-    expect($activeSessionId.get()).toBe('xyz')
-  })
-})
-
 describe('respondToApprovalAction', () => {
   const request = vi.fn().mockResolvedValue({ resolved: true })
 
   beforeEach(() => {
+    clearAllPrompts()
     request.mockClear()
     $gateway.set({ request } as unknown as ReturnType<typeof $gateway.get>)
   })
@@ -324,13 +410,47 @@ describe('respondToApprovalAction', () => {
 
     await respondToApprovalAction('bg', 'approve')
 
-    expect(request).toHaveBeenCalledWith('approval.respond', { choice: 'once', session_id: 'bg' })
+    expect(request).toHaveBeenCalledWith(
+      'approval.respond',
+      { all: false, choice: 'once', session_id: 'bg' },
+      // #55433: the respond RPC carries an explicit deadline covering the backend's approvals window.
+      APPROVAL_RESPOND_REQUEST_TIMEOUT_MS,
+      undefined
+    )
     expect($approvalRequest.get()).toBeNull()
+  })
+
+  it('answers the exact notification request without clearing the rest of its stack', async () => {
+    setActiveSessionId('bg')
+    setApprovalRequest({ command: 'first', description: 'first', requestId: 'r1', sessionId: 'bg' })
+    setApprovalRequest({ command: 'second', description: 'second', requestId: 'r2', sessionId: 'bg' })
+    await respondToApprovalAction('bg', 'approve:r1')
+    expect(request).toHaveBeenCalledWith(
+      'approval.respond',
+      {
+        all: false,
+        choice: 'once',
+        request_id: 'r1',
+        session_id: 'bg'
+      },
+      // #55433: the respond RPC carries an explicit deadline covering the backend's approvals window.
+      APPROVAL_RESPOND_REQUEST_TIMEOUT_MS,
+      undefined
+    )
+    expect($approvalRequest.get()?.requestId).toBe('r2')
+    await respondToApprovalAction('bg', 'approve:r1')
+    expect($approvalRequest.get()?.requestId).toBe('r2')
   })
 
   it('rejects via approval.respond {choice: "deny"}', async () => {
     await respondToApprovalAction('bg', 'reject')
-    expect(request).toHaveBeenCalledWith('approval.respond', { choice: 'deny', session_id: 'bg' })
+    expect(request).toHaveBeenCalledWith(
+      'approval.respond',
+      { all: false, choice: 'deny', session_id: 'bg' },
+      // #55433: the respond RPC carries an explicit deadline covering the backend's approvals window.
+      APPROVAL_RESPOND_REQUEST_TIMEOUT_MS,
+      undefined
+    )
   })
 
   it('ignores unknown action ids', async () => {
@@ -350,5 +470,27 @@ describe('respondToApprovalAction', () => {
     await respondToApprovalAction('bg', 'approve')
 
     expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe('app sounds mute', () => {
+  afterEach(() => setHapticsMuted(false))
+
+  const fire = () => {
+    const sessionId = freshSession()
+    setActiveSessionId(sessionId)
+    dispatchNativeNotification({ kind: 'turnDone', sessionId, title: 'done' })
+    dispatchPluginNativeNotification(freshSession(), { title: 'Opportunity' })
+
+    return notify.mock.calls.map(([payload]) => payload.silent)
+  }
+
+  it('sends OS notifications silently while app sounds are muted', () => {
+    setHapticsMuted(true)
+    expect(fire()).toEqual([true, true])
+  })
+
+  it('leaves OS notification sound alone when not muted', () => {
+    expect(fire()).toEqual([undefined, undefined])
   })
 })

@@ -75,7 +75,8 @@ def test_explicit_base_anthropic_messages_keeps_anthropic_path():
     )
     # The wrapper — and the Anthropic SDK client it was built from — must keep
     # the /anthropic path, NOT the /v1-rewritten one.
-    mock_build.assert_called_once_with("k", _ANTHROPIC_BASE)
+    mock_build.assert_called_once()  # plus its header identity (requested_provider), which changes no auth
+    assert mock_build.call_args.args == ("k", _ANTHROPIC_BASE)
     assert client.base_url == _ANTHROPIC_BASE
     assert model == "claude-opus-4-8"
 
@@ -91,7 +92,7 @@ def test_explicit_base_anthropic_messages_openai_fallback_uses_v1():
         "agent.anthropic_adapter.build_anthropic_client",
         side_effect=ImportError("anthropic package not installed"),
     ):
-        client, model = resolve_provider_client(
+        client, _model = resolve_provider_client(
             "custom",
             model="claude-opus-4-8",
             explicit_base_url=_DUAL_SURFACE_BASE,
@@ -110,7 +111,7 @@ def test_explicit_base_without_anthropic_mode_preserves_v1_rewrite():
     OpenAI-wire rewrite is preserved for known dual-surface hosts."""
     from agent.auxiliary_client import resolve_provider_client, AnthropicAuxiliaryClient
 
-    client, model = resolve_provider_client(
+    client, _model = resolve_provider_client(
         "custom",
         model="my-model",
         explicit_base_url=_DUAL_SURFACE_BASE,
@@ -129,7 +130,7 @@ def test_explicit_base_unknown_host_keeps_anthropic_path():
     path even on the OpenAI wire — rewriting to /v1 404s (#83642)."""
     from agent.auxiliary_client import resolve_provider_client, AnthropicAuxiliaryClient
 
-    client, model = resolve_provider_client(
+    client, _model = resolve_provider_client(
         "custom",
         model="my-model",
         explicit_base_url=_ANTHROPIC_BASE,

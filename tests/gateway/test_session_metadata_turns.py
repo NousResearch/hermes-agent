@@ -11,8 +11,8 @@ from gateway.run import GatewayRunner
 from gateway.run_session_metadata import bind_session_context_for_turn
 from gateway.session import SessionContext, SessionSource
 from gateway.session_context import reset_session_vars
-from tools import mcp_tool as core
-from tools.mcp_tool_session_metadata import build_session_context_meta
+from tools.mcp.models import _server_key, get_runtime_store
+from tools.mcp.session_metadata import build_session_context_meta
 
 PREFIX = "com.nousresearch.hermes/"
 
@@ -23,7 +23,7 @@ def runner(monkeypatch):
     from hermes_constants import get_hermes_home
 
     monkeypatch.setattr(gateway_run, "_hermes_home", get_hermes_home())
-    monkeypatch.setattr(core, "_session_context_forwarding_servers", {"edge"})
+    monkeypatch.setattr(get_runtime_store(), "session_context_forwarding", {_server_key("edge")})
     runner = object.__new__(GatewayRunner)
     runner.config = GatewayConfig()
     runner.adapters = {}
@@ -50,6 +50,8 @@ def test_routed_policy_is_snapshotted_and_fails_closed(runner, tmp_path, monkeyp
         (managed / "config.yaml").write_text("privacy:\n  redact_pii: true\n", encoding="utf-8")
         monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: managed)
     runner.config.multiplex_profiles = True
+    import gateway.run as gateway_run
+    monkeypatch.setattr(gateway_run, "_multiplex_profile_homes", lambda config: [("secondary", routed)])
     source = SessionSource(platform=Platform.TELEGRAM, user_id="alice", chat_id="chat", profile="secondary", message_id="msg")
     context = SessionContext(source=source, connected_platforms=[], home_channels={}, session_id="sid", session_key="key")
     _, snapshot = bind_session_context_for_turn(runner, context)
@@ -67,13 +69,13 @@ def test_routed_policy_is_snapshotted_and_fails_closed(runner, tmp_path, monkeyp
 async def test_recursive_queued_turn_rebinds_sender_and_trigger(runner, synthetic):
     first = SessionSource(platform=Platform.TELEGRAM, user_id="alice", chat_id="shared", message_id="stale")
     initial_event = MessageEvent(source=first, text="start", message_type=MessageType.TEXT, message_id="first")
-    entry = SimpleNamespace(session_id="sid", session_key="key", created_at=None, updated_at=None)
+    entry = SimpleNamespace(session_id="sid", session_key="key", created_at=None, updated_at=None, yolo=None)
     runner._hmwa_open_session = AsyncMock(return_value=(False, False))
 
     class Prepared(Exception):
         pass
 
-    def capture_initial(*args):
+    def capture_initial(*args, **kwargs):
         meta = build_session_context_meta("edge")
         assert meta[PREFIX + "message_id"] == "first"
         assert meta[PREFIX + "session_id"] == "sid"
@@ -87,8 +89,9 @@ async def test_recursive_queued_turn_rebinds_sender_and_trigger(runner, syntheti
                                 message_id="origin" if synthetic else None)
     event = MessageEvent(source=next_source, text="continue", message_type=MessageType.TEXT,
                          message_id=None if synthetic else "second", internal=synthetic)
-    turn = SimpleNamespace(source=first, session_id="sid", session_key="key", run_generation=1,
-                           _interrupt_depth=0, history=[], _status_thread_metadata={}, context_prompt="pinned")
+    from gateway.turn_context import TurnContext
+    turn = TurnContext(source=first, session_id="sid", session_key="key", run_generation=1,
+                       history=[], context_prompt="pinned")
     runner._adapter_for_source = lambda source: None
     runner._session_key_for_source = lambda source: "key"
     runner._prepare_profile_scoped_inbound_message_text = AsyncMock(return_value="continue")

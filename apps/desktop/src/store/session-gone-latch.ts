@@ -22,15 +22,45 @@ const GATEWAY_SESSION_NOT_FOUND_CODE = 4001
  *  without importing the heal module. */
 export const healsByStoredId = new Map<string, number>()
 
+const rebindListeners = new Set<(ids: readonly string[]) => void>()
+
+/** Successful rebinds per session id. A poll issued before the latest one was
+ *  answered for the binding it replaced, so its "gone" verdict is stale. */
+const rebindsBySession = new Map<string, number>()
+
+export function sessionRebindCount(sid: string): number {
+  return rebindsBySession.get(sid) ?? 0
+}
+
+/** Subscribe to successful `session.resume` / `session.activate` rebinds.
+ *  Canonical gateways keep the same session id across reconnects and resumes,
+ *  so hooks keyed only on `sessionId` never re-run unless notified here. */
+export function onSessionRebound(listener: (ids: readonly string[]) => void): () => void {
+  rebindListeners.add(listener)
+
+  return () => {
+    rebindListeners.delete(listener)
+  }
+}
+
 /** A gone session is unrecoverable for THIS runtime id; a timeout or transport
  *  blip is not. Only the former may stop a poll — misclassifying a transient
  *  failure would silently freeze a healthy session.
  *
- *  Match the gateway's 4001 code when the error carries one. Codeless errors
+ *  Canonical authority errors share code 4001; their reason is authoritative.
+ *  Only reason `not_found` means the binding is gone. Legacy errors without a
+ *  reason retain the gateway's 4001 contract. Codeless errors
  *  (the frame's structure was lost across the IPC bridge or a wrapped rethrow)
  *  are accepted only with a bare "session not found" body — a tool or report
  *  string that merely mentions the phrase must not latch a live runtime. */
 export function isSessionGoneForBackgroundPolling(error: unknown): boolean {
+  const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
+  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
+
+  if (typeof reason === 'string') {
+    return reason === 'not_found'
+  }
+
   if (error instanceof JsonRpcGatewayError && typeof error.code === 'number') {
     return error.code === GATEWAY_SESSION_NOT_FOUND_CODE
   }
@@ -113,18 +143,38 @@ export function resetBackgroundPollingGuardAfterRebind(
   params: Record<string, unknown>,
   result: unknown
 ): void {
-  for (const id of reboundSessionIds(method, params, result)) {
+  const ids = reboundSessionIds(method, params, result)
+
+  if (ids.length === 0) {
+    return
+  }
+
+  for (const id of ids) {
     goneSessions.delete(id)
     healsByStoredId.delete(id)
+    rebindsBySession.set(id, sessionRebindCount(id) + 1)
+  }
+
+  for (const listener of rebindListeners) {
+    listener(ids)
   }
 }
 
 /** Adapt a store-level gateway handle (`$gateway.get()` or the narrower
- *  `ApprovalGateway` shape) to the ambient-request callback
- *  `requestForOwnedSession` expects. The pollers never pass a deadline, so the
- *  2-arg call shape is kept exactly (gateway.request callers assert on it). */
+ * `ApprovalGateway` shape) to the ambient-request callback
+ * `requestForOwnedSession` expects. Callers that never pass a deadline keep the
+ * 2-arg call shape exactly (gateway.request callers assert on it); one that
+ * does (approval.respond, #55433) has the deadline forwarded. */
 export function ambientRequestFor(gateway: {
-  request: (method: string, params: Record<string, unknown>) => Promise<unknown>
-}): <R>(method: string, params?: Record<string, unknown>) => Promise<R> {
-  return <R>(method: string, params?: Record<string, unknown>) => gateway.request(method, params ?? {}) as Promise<R>
+  request: (
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+    signal?: AbortSignal
+  ) => Promise<unknown>
+}): <R>(method: string, params?: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal) => Promise<R> {
+  return <R>(method: string, params?: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal) =>
+    (timeoutMs === undefined && signal === undefined
+      ? gateway.request(method, params ?? {})
+      : gateway.request(method, params ?? {}, timeoutMs, signal)) as Promise<R>
 }

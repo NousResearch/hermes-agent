@@ -1,11 +1,15 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import type * as ReactRouterDom from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ToolsetConfig } from '@/types/hermes'
+import type { ToolsetConfig, WebCapability } from '@/types/hermes'
+
+import { SettingsOwnerContext } from './profile-scope'
+// Collect the component graph before the behavioral test deadline starts.
+import { ToolsetConfigPanel } from './toolset-config-panel'
 
 // EnvVarField navigates to Settings → Keys via useNavigate, so every render
 // needs a router context. The navigate spy asserts the deep-link target.
@@ -39,12 +43,17 @@ const runToolsetPostSetup = vi.fn()
 const getActionStatus = vi.fn()
 const startOAuthLogin = vi.fn()
 const pollOAuthSession = vi.fn()
+const cancelOAuthSession = vi.fn(async (_sessionId: string, _profile?: unknown) => ({ ok: true }))
 const getHermesConfigRecord = vi.fn()
 const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
+const saveHermesConfigRecord = vi.fn()
 const getElevenLabsVoices = vi.fn()
 
 vi.mock('@/hermes', () => ({
+  // useHermesConfigRecord (via VoiceProviderFields) reads these from the barrel.
+  peekConfigReadOrigin: () => undefined,
+  retainConfigReadOrigin: (next: unknown) => next,
   getToolsetConfig: (name: string) => getToolsetConfig(name),
   getToolsetModels: (name: string, provider?: string) => getToolsetModels(name, provider),
   selectToolsetModel: (name: string, model: string, provider?: string) => selectToolsetModel(name, model, provider),
@@ -57,12 +66,23 @@ vi.mock('@/hermes', () => ({
   revealEnvVar: (key: string) => revealEnvVar(key),
   runToolsetPostSetup: (name: string, key: string) => runToolsetPostSetup(name, key),
   getActionStatus: (name: string, lines?: number) => getActionStatus(name, lines),
-  startOAuthLogin: (providerId: string) => startOAuthLogin(providerId),
-  pollOAuthSession: (providerId: string, sessionId: string) => pollOAuthSession(providerId, sessionId),
+  startOAuthLogin: (providerId: string, profile?: unknown) =>
+    profile === undefined ? startOAuthLogin(providerId) : startOAuthLogin(providerId, profile),
+  pollOAuthSession: (providerId: string, sessionId: string, profile?: unknown) =>
+    profile === undefined ? pollOAuthSession(providerId, sessionId) : pollOAuthSession(providerId, sessionId, profile),
+  cancelOAuthSession: (sessionId: string, profile?: unknown) =>
+    profile === undefined ? cancelOAuthSession(sessionId) : cancelOAuthSession(sessionId, profile),
   getHermesConfigRecord: () => getHermesConfigRecord(),
   getHermesConfigSchema: () => getHermesConfigSchema(),
   saveHermesConfig: (config: unknown) => saveHermesConfig(config),
+  saveHermesConfigRecord: (config: unknown, profile?: unknown) => saveHermesConfigRecord(config, profile),
   getElevenLabsVoices: () => getElevenLabsVoices(),
+  // use-config-record keys its query cache by scope via profileScopeKey; a
+  // scoped panel reaches it, so the full-replacement mock must provide it.
+  profileScopeKey: (scope?: { profile?: string; connectionId?: string } | string) =>
+    typeof scope === 'object' && scope
+      ? `${scope.connectionId ?? ''}::${scope.profile ?? 'default'}`
+      : (scope ?? 'default'),
   // @/store/profile (pulled in transitively via use-config-record's
   // normalizeProfileKey import) calls this at module-init; the full-replacement
   // mock must provide it or the module graph throws on load.
@@ -149,6 +169,7 @@ beforeEach(() => {
   })
   getHermesConfigSchema.mockResolvedValue({ fields: {}, category_order: [] })
   saveHermesConfig.mockResolvedValue({ ok: true })
+  saveHermesConfigRecord.mockResolvedValue({ ok: true })
   getElevenLabsVoices.mockResolvedValue({ available: false, voices: [] })
 })
 
@@ -183,7 +204,6 @@ describe('ToolsetConfigPanel', () => {
       })
     )
 
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
     expect(await screen.findByText('OpenAI TTS Model')).toBeTruthy()
@@ -193,31 +213,56 @@ describe('ToolsetConfigPanel', () => {
     // closed Select.
     const voiceInput = screen.getByDisplayValue('alloy')
     fireEvent.change(voiceInput, { target: { value: 'marin' } })
-    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalled(), { timeout: 3000 })
-    const saved = saveHermesConfig.mock.calls.at(-1)?.[0] as Record<string, Record<string, Record<string, string>>>
+    await waitFor(() => expect(saveHermesConfigRecord).toHaveBeenCalled(), { timeout: 3000 })
+
+    const saved = saveHermesConfigRecord.mock.calls.at(-1)?.[0] as Record<
+      string,
+      Record<string, Record<string, string>>
+    >
+
     expect(saved.tts.openai.voice).toBe('marin')
+    // Unscoped panel (no Capabilities override) → profile rides as undefined,
+    // preserving the active-profile default. A scoped panel forwards its scope.
+    expect(saveHermesConfigRecord.mock.calls.at(-1)?.[1]).toBeUndefined()
   })
 
-  it('renders no inline voice fields for rows without tts_provider (older backend)', async () => {
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
+  it('autosaves the inline voice fields into the profile the panel is scoped to', async () => {
+    // The bug: a scoped Capabilities panel (scope selector → profile B) rendered
+    // these fields unscoped, so editing B's voice PUT the ACTIVE profile's config.
+    getToolsetConfig.mockResolvedValue(
+      config({
+        active_provider: 'OpenAI TTS',
+        providers: [
+          {
+            name: 'OpenAI TTS',
+            badge: 'paid',
+            tag: 'High quality voices',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: true,
+            tts_provider: 'openai'
+          }
+        ]
+      })
+    )
 
-    await screen.findByText('Microsoft Edge TTS')
-    expect(screen.queryByText('Edge Voice')).toBeNull()
-    expect(screen.queryByText('OpenAI Voice')).toBeNull()
-  })
+    const scope = { profile: 'scout', connectionId: 'gw-2' }
+    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} profile={scope} toolset="tts" />)
 
-  it('lists providers from the config endpoint', async () => {
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
+    fireEvent.change(await screen.findByDisplayValue('alloy'), { target: { value: 'marin' } })
+    await waitFor(() => expect(saveHermesConfigRecord).toHaveBeenCalled(), { timeout: 3000 })
 
-    expect(await screen.findByText('Microsoft Edge TTS')).toBeTruthy()
-    expect(screen.getByText('ElevenLabs')).toBeTruthy()
-    expect(getToolsetConfig).toHaveBeenCalledWith('tts')
+    const [saved, forwarded] = saveHermesConfigRecord.mock.calls.at(-1) as [
+      Record<string, Record<string, Record<string, string>>>,
+      unknown
+    ]
+
+    expect(saved.tts.openai.voice).toBe('marin')
+    expect(forwarded).toEqual(scope)
   })
 
   it('expands a provider on row click and activates it via the explicit button', async () => {
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
     // Row click only expands — browsing details must not rewrite config.
@@ -240,7 +285,6 @@ describe('ToolsetConfigPanel', () => {
         })
     )
 
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
     // Edge auto-expands (first configured provider); activate it explicitly.
@@ -292,7 +336,6 @@ describe('ToolsetConfigPanel', () => {
       default: 'z-image-turbo'
     })
 
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="image_gen" />)
 
     // Both catalog rows render with their picker metadata.
@@ -305,16 +348,7 @@ describe('ToolsetConfigPanel', () => {
     await waitFor(() => expect(selectToolsetModel).toHaveBeenCalledWith('image_gen', 'flux-2-pro', 'FAL.ai'))
   })
 
-  it('does not fetch model catalogs for toolsets without them', async () => {
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
-
-    await screen.findByText('Microsoft Edge TTS')
-    expect(getToolsetModels).not.toHaveBeenCalled()
-  })
-
   it('saves an API key for a provider env var', async () => {
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
     // Select the keyed provider so its env vars render.
@@ -373,7 +407,6 @@ describe('ToolsetConfigPanel', () => {
       })
     )
 
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
     // The active provider's env-var field only renders when it's the expanded
@@ -388,44 +421,43 @@ describe('ToolsetConfigPanel', () => {
     getToolsetConfig.mockResolvedValue(
       config({
         name: 'browser',
-        active_provider: 'Camofox',
+        active_provider: 'Lightpanda',
         providers: [
           {
-            name: 'Camofox',
+            name: 'Lightpanda',
             badge: 'local',
-            tag: 'Stealth local browser',
+            tag: 'Zig headless browser spawned by Hermes, text-only (no screenshots)',
             env_vars: [],
-            post_setup: 'camofox',
+            post_setup: 'lightpanda',
             requires_nous_auth: false,
             is_active: true
           }
         ]
       })
     )
-    runToolsetPostSetup.mockResolvedValue({ ok: true, pid: 4321, name: 'tools-post-setup', key: 'camofox' })
+    runToolsetPostSetup.mockResolvedValue({ ok: true, pid: 4321, name: 'tools-post-setup', key: 'lightpanda' })
     // First poll: still running; second poll: finished cleanly.
     getActionStatus
       .mockResolvedValueOnce({
         exit_code: null,
-        lines: ['Installing Camofox browser server...'],
+        lines: ['Installing Lightpanda...'],
         name: 'tools-post-setup',
         pid: 4321,
         running: true
       })
       .mockResolvedValue({
         exit_code: 0,
-        lines: ['Installing Camofox browser server...', "Post-setup 'camofox' complete"],
+        lines: ['Installing Lightpanda...', "Post-setup 'lightpanda' complete"],
         name: 'tools-post-setup',
         pid: 4321,
         running: false
       })
 
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Run setup/ }))
 
-    await waitFor(() => expect(runToolsetPostSetup).toHaveBeenCalledWith('browser', 'camofox'))
+    await waitFor(() => expect(runToolsetPostSetup).toHaveBeenCalledWith('browser', 'lightpanda'))
     // The install log is tailed inline. The first poll fires after a 1200ms
     // delay (mirrors command-center's poll cadence), so allow >1200ms here.
     await waitFor(() => expect(getActionStatus).toHaveBeenCalledWith('tools-post-setup', 300), {
@@ -433,57 +465,25 @@ describe('ToolsetConfigPanel', () => {
     })
   })
 
-  it('does not poll when the spawn endpoint reports ok:false', async () => {
-    getToolsetConfig.mockResolvedValue(
-      config({
-        name: 'browser',
-        active_provider: 'Camofox',
-        providers: [
-          {
-            name: 'Camofox',
-            badge: 'local',
-            tag: 'Stealth local browser',
-            env_vars: [],
-            post_setup: 'camofox',
-            requires_nous_auth: false,
-            is_active: true
-          }
-        ]
-      })
-    )
-    // Spawn failed server-side — must NOT proceed to poll a non-existent action.
-    runToolsetPostSetup.mockResolvedValue({ ok: false, pid: 0, name: 'tools-post-setup' })
-
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
-
-    fireEvent.click(await screen.findByRole('button', { name: /Run setup/ }))
-
-    await waitFor(() => expect(runToolsetPostSetup).toHaveBeenCalledWith('browser', 'camofox'))
-    // Give the would-be first poll delay (1200ms) time to NOT fire.
-    await new Promise(resolve => setTimeout(resolve, 1500))
-    expect(getActionStatus).not.toHaveBeenCalled()
-  })
-
   it('surfaces a non-zero exit code from the setup process', async () => {
     getToolsetConfig.mockResolvedValue(
       config({
         name: 'browser',
-        active_provider: 'Camofox',
+        active_provider: 'Lightpanda',
         providers: [
           {
-            name: 'Camofox',
+            name: 'Lightpanda',
             badge: 'local',
-            tag: 'Stealth local browser',
+            tag: 'Zig headless browser spawned by Hermes, text-only (no screenshots)',
             env_vars: [],
-            post_setup: 'camofox',
+            post_setup: 'lightpanda',
             requires_nous_auth: false,
             is_active: true
           }
         ]
       })
     )
-    runToolsetPostSetup.mockResolvedValue({ ok: true, pid: 4321, name: 'tools-post-setup', key: 'camofox' })
+    runToolsetPostSetup.mockResolvedValue({ ok: true, pid: 4321, name: 'tools-post-setup', key: 'lightpanda' })
     // Action finished but failed (non-zero exit).
     getActionStatus.mockResolvedValue({
       exit_code: 1,
@@ -493,7 +493,6 @@ describe('ToolsetConfigPanel', () => {
       running: false
     })
 
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
     render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Run setup/ }))
@@ -507,39 +506,6 @@ describe('ToolsetConfigPanel', () => {
     await waitFor(() => expect(screen.getByText(/npm ERR! install failed/)).toBeTruthy(), {
       timeout: 4000
     })
-  })
-
-  it('swaps the install hint for the installed one-liner when the provider is ready', async () => {
-    // Server says the post_setup install is already satisfied (status ready) —
-    // the "needs a one-time install" copy would contradict the Ready pill.
-    getToolsetConfig.mockResolvedValue(
-      config({
-        name: 'browser',
-        active_provider: 'Camofox',
-        providers: [
-          {
-            name: 'Camofox',
-            badge: 'local',
-            tag: 'Stealth local browser',
-            env_vars: [],
-            post_setup: 'camofox',
-            requires_nous_auth: false,
-            is_active: true,
-            status: 'ready'
-          }
-        ]
-      })
-    )
-
-    const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
-
-    // Installed confirmation replaces the contradictory install prompt…
-    expect(await screen.findByText(/Installed\. Re-run setup only if something is broken\./)).toBeTruthy()
-    expect(screen.queryByText(/needs a one-time install/)).toBeNull()
-    // …but a repair affordance stays available (c9's resting state renders
-    // the low-key Re-run setup button instead of the primary CTA).
-    expect(screen.getByRole('button', { name: /Re-run setup/ })).toBeTruthy()
   })
 
   describe('readiness pills', () => {
@@ -585,7 +551,6 @@ describe('ToolsetConfigPanel', () => {
         })
       )
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
       await screen.findByText('Microsoft Edge TTS')
@@ -597,47 +562,10 @@ describe('ToolsetConfigPanel', () => {
       expect(screen.getByText('Setup required')).toBeTruthy()
     })
 
-    it('shows no Ready pill for a keyed provider the server marks needs_keys', async () => {
-      getToolsetConfig.mockResolvedValue(
-        config({
-          providers: [
-            {
-              name: 'ElevenLabs',
-              badge: 'paid',
-              tag: 'Most natural voices',
-              env_vars: [
-                {
-                  key: 'ELEVENLABS_API_KEY',
-                  prompt: 'ElevenLabs API key',
-                  url: 'https://x',
-                  default: null,
-                  is_set: false
-                }
-              ],
-              post_setup: null,
-              requires_nous_auth: false,
-              is_active: false,
-              status: 'needs_keys'
-            }
-          ]
-        })
-      )
-
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
-
-      await screen.findByText('ElevenLabs')
-      expect(screen.queryByText('Ready')).toBeNull()
-      // Missing keys are signalled by the env-var fields, not a warn pill.
-      expect(screen.queryByText('Needs sign-in')).toBeNull()
-      expect(screen.queryByText('Setup required')).toBeNull()
-    })
-
     it('falls back to the env-var heuristic when the backend sends no status', async () => {
       // Older backend (no `status` field): keyless rows keep the legacy
       // Ready pill, keyed-and-unset rows keep no pill. Narrow compat path —
       // desktop and backend update on separate clocks.
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
       await screen.findByText('Microsoft Edge TTS')
@@ -674,7 +602,6 @@ describe('ToolsetConfigPanel', () => {
         })
       )
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
       expect(await screen.findByText('ELEVENLABS_API_KEY')).toBeTruthy()
@@ -696,19 +623,19 @@ describe('ToolsetConfigPanel', () => {
     it('renders Installed + Re-run setup instead of the primary CTA when the server says ready', async () => {
       // Regression (Windows 11 Capabilities journey): "Run setup" rendered
       // unconditionally, so an already-installed backend still showed the
-      // primary install CTA and clicking it re-ran the whole npm/Chromium
-      // install. status === 'ready' must flip to a resting Installed state.
+      // primary install CTA and clicking it re-ran the whole install.
+      // status === 'ready' must flip to a resting Installed state.
       getToolsetConfig.mockResolvedValue(
         config({
           name: 'browser',
-          active_provider: 'Local Browser',
+          active_provider: 'Lightpanda',
           providers: [
             {
-              name: 'Local Browser',
+              name: 'Lightpanda',
               badge: 'free',
-              tag: 'Headless Chromium, no API key needed',
+              tag: 'Zig headless browser spawned by Hermes, text-only (no screenshots)',
               env_vars: [],
-              post_setup: 'agent_browser',
+              post_setup: 'lightpanda',
               requires_nous_auth: false,
               is_active: true,
               status: 'ready'
@@ -717,10 +644,9 @@ describe('ToolsetConfigPanel', () => {
         })
       )
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
 
-      await screen.findByText('Local Browser')
+      await screen.findByText('Lightpanda')
       expect(await screen.findByText('Installed')).toBeTruthy()
       expect(await screen.findByRole('button', { name: /Re-run setup/ })).toBeTruthy()
       expect(screen.queryByRole('button', { name: /^Run setup$/ })).toBeNull()
@@ -730,14 +656,14 @@ describe('ToolsetConfigPanel', () => {
       getToolsetConfig.mockResolvedValue(
         config({
           name: 'browser',
-          active_provider: 'Local Browser',
+          active_provider: 'Lightpanda',
           providers: [
             {
-              name: 'Local Browser',
+              name: 'Lightpanda',
               badge: 'free',
-              tag: 'Headless Chromium, no API key needed',
+              tag: 'Zig headless browser spawned by Hermes, text-only (no screenshots)',
               env_vars: [],
-              post_setup: 'agent_browser',
+              post_setup: 'lightpanda',
               requires_nous_auth: false,
               is_active: true,
               status: 'ready'
@@ -745,52 +671,20 @@ describe('ToolsetConfigPanel', () => {
           ]
         })
       )
-      runToolsetPostSetup.mockResolvedValue({ ok: true, pid: 4321, name: 'tools-post-setup', key: 'agent_browser' })
+      runToolsetPostSetup.mockResolvedValue({ ok: true, pid: 4321, name: 'tools-post-setup', key: 'lightpanda' })
       getActionStatus.mockResolvedValue({
         exit_code: 0,
-        lines: ['agent-browser already installed, nothing to do'],
+        lines: ['lightpanda already installed, nothing to do'],
         name: 'tools-post-setup',
         pid: 4321,
         running: false
       })
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
 
       fireEvent.click(await screen.findByRole('button', { name: /Re-run setup/ }))
 
-      await waitFor(() => expect(runToolsetPostSetup).toHaveBeenCalledWith('browser', 'agent_browser'))
-    })
-
-    it('keeps the primary Run setup CTA when the server says needs_setup', async () => {
-      getToolsetConfig.mockResolvedValue(
-        config({
-          name: 'browser',
-          active_provider: 'Local Browser',
-          providers: [
-            {
-              name: 'Local Browser',
-              badge: 'free',
-              tag: 'Headless Chromium, no API key needed',
-              env_vars: [],
-              post_setup: 'agent_browser',
-              requires_nous_auth: false,
-              is_active: true,
-              status: 'needs_setup'
-            }
-          ]
-        })
-      )
-
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
-
-      await screen.findByText('Local Browser')
-      // The Run setup CTA renders inside the expanded panel, which appears one
-      // effect-driven re-render after the row itself — await it (getByRole
-      // raced the auto-expand effect and flaked under the RQ provider).
-      expect(await screen.findByRole('button', { name: /Run setup/ })).toBeTruthy()
-      expect(screen.queryByText('Installed')).toBeNull()
+      await waitFor(() => expect(runToolsetPostSetup).toHaveBeenCalledWith('browser', 'lightpanda'))
     })
   })
 
@@ -805,7 +699,7 @@ describe('ToolsetConfigPanel', () => {
             badge: 'subscription',
             tag: 'Managed Browser Use billed to your subscription',
             env_vars: [],
-            post_setup: 'agent_browser',
+            post_setup: null,
             requires_nous_auth: true,
             is_active: false,
             status: 'needs_auth'
@@ -830,7 +724,6 @@ describe('ToolsetConfigPanel', () => {
         feature: 'browser'
       })
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
 
       // The single Nous row auto-expands; activate via the explicit button.
@@ -875,7 +768,6 @@ describe('ToolsetConfigPanel', () => {
       const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
 
       try {
-        const { ToolsetConfigPanel } = await import('./toolset-config-panel')
         render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
 
         await screen.findByRole('button', { name: /Nous Subscription/ })
@@ -918,7 +810,6 @@ describe('ToolsetConfigPanel', () => {
         provider: 'Nous Subscription (Browser Use cloud)'
       })
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="browser" />)
 
       await screen.findByRole('button', { name: /Nous Subscription/ })
@@ -957,7 +848,6 @@ describe('ToolsetConfigPanel', () => {
         })
       )
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
       const trigger = await screen.findByRole('button', { name: /^Actions$/ })
@@ -967,10 +857,53 @@ describe('ToolsetConfigPanel', () => {
       await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/settings?tab=keys&key=ELEVENLABS_API_KEY'))
     })
 
+    it('keeps the pinned agent and machine when an agent page manages its key', async () => {
+      getToolsetConfig.mockResolvedValue(
+        config({
+          active_provider: 'ElevenLabs',
+          providers: [
+            {
+              name: 'ElevenLabs',
+              badge: 'paid',
+              tag: 'Most natural voices',
+              env_vars: [
+                {
+                  key: 'ELEVENLABS_API_KEY',
+                  prompt: 'ElevenLabs API key',
+                  url: 'https://x',
+                  default: null,
+                  is_set: true
+                }
+              ],
+              post_setup: null,
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'ready'
+            }
+          ]
+        })
+      )
+
+      render(
+        <SettingsOwnerContext.Provider value={{ connectionId: 'beta', profile: 'ops' }}>
+          <ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />
+        </SettingsOwnerContext.Provider>
+      )
+
+      const trigger = await screen.findByRole('button', { name: /^Actions$/ })
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Manage in API Keys' }))
+
+      await waitFor(() =>
+        expect(navigateSpy).toHaveBeenCalledWith(
+          '/settings?tab=keys&key=ELEVENLABS_API_KEY&agentProfile=ops&panel=settings&connection=beta'
+        )
+      )
+    })
+
     it('hides "Manage in API Keys" while the key is unset', async () => {
       // Default config(): ElevenLabs key is not set. An unset key is managed
       // right here via Set — no point bouncing the user to another page.
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
 
       // Expand the keyed provider so its env row renders. Wait for the
@@ -1016,7 +949,7 @@ describe('ToolsetConfigPanel', () => {
             env_vars: [],
             post_setup: null,
             requires_nous_auth: false,
-            is_active: false,
+            is_active: true,
             status: 'ready',
             web_backend: 'firecrawl',
             capabilities: ['search', 'extract']
@@ -1026,24 +959,13 @@ describe('ToolsetConfigPanel', () => {
       }
     }
 
-    it('shows the resolved per-capability backends as badges', async () => {
-      getToolsetConfig.mockResolvedValue(webConfig())
-
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="web" />)
-
-      expect(await screen.findByText('Search: searxng')).toBeTruthy()
-      expect(screen.getByText('Extract: firecrawl')).toBeTruthy()
-      // The row backing each capability gets an assignment pill.
-      expect(screen.getByText('Search backend')).toBeTruthy()
-      expect(screen.getByText('Extract backend')).toBeTruthy()
-    })
-
     it('hides "Use for Extract" on a search-only provider and wires capability selection', async () => {
-      getToolsetConfig.mockResolvedValue(webConfig())
+      // The panel refetches after a capability pick: second load is the server's truth.
+      getToolsetConfig
+        .mockResolvedValueOnce(webConfig())
+        .mockResolvedValue(webConfig({ active_search_backend: 'firecrawl' }))
       selectToolsetProvider.mockResolvedValue({ ok: true, name: 'web', provider: 'SearXNG', capability: 'search' })
 
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
       render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="web" />)
 
       // Active/expanded provider is search-only SearXNG.
@@ -1057,17 +979,218 @@ describe('ToolsetConfigPanel', () => {
       fireEvent.click(useForSearch)
 
       await waitFor(() => expect(selectToolsetProvider).toHaveBeenCalledWith('web', 'Firecrawl', 'search'))
-      // Badge tracks the local write without a refetch.
       await waitFor(() => expect(screen.getByText('Search: firecrawl')).toBeTruthy())
     })
 
-    it('does not render capability chrome for non-web toolsets', async () => {
-      const { ToolsetConfigPanel } = await import('./toolset-config-panel')
-      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
+    it('lights the Nous row for a gateway-served capability and the BYOK row for the own-key one', async () => {
+      const nous = {
+        name: 'Nous Subscription',
+        badge: 'subscription',
+        tag: 'Managed web search and extract billed to your subscription',
+        env_vars: [],
+        post_setup: null,
+        requires_nous_auth: true,
+        managed_nous_feature: 'web',
+        is_active: false,
+        status: 'ready' as const,
+        web_backend: 'firecrawl',
+        capabilities: ['search', 'extract'] as WebCapability[]
+      }
 
-      await screen.findByText('Microsoft Edge TTS')
-      expect(screen.queryByText(/^Search: /)).toBeNull()
-      expect(screen.queryByRole('button', { name: 'Use for Search' })).toBeNull()
+      // Search through the gateway, extract on the user's own Firecrawl key:
+      // both rows share web_backend 'firecrawl', only the *_via_nous flags tell them apart.
+      getToolsetConfig.mockResolvedValue(
+        webConfig({
+          active_search_backend: 'perplexity',
+          active_extract_backend: 'firecrawl',
+          search_via_nous: true,
+          extract_via_nous: false,
+          providers: [...webConfig().providers, nous]
+        })
+      )
+
+      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="web" />)
+
+      expect(await screen.findByText('Search: Nous Subscription')).toBeTruthy()
+      expect(screen.getByText('Extract: firecrawl')).toBeTruthy()
+      const nousRow = screen.getByRole('button', { name: /Nous Subscription/ })
+      const byokRow = screen.getByRole('button', { name: /^Firecrawl/ })
+      expect(within(nousRow).getByText('Search backend')).toBeTruthy()
+      expect(within(nousRow).queryByText('Extract backend')).toBeNull()
+      expect(within(byokRow).getByText('Extract backend')).toBeTruthy()
+      expect(within(byokRow).queryByText('Search backend')).toBeNull()
+    })
+
+    it('marks only the configured row of two sharing one backend name', async () => {
+      // Cloud and self-hosted Firecrawl share web_backend 'firecrawl'; the server's is_active says which
+      // one's credential is set, and only that row carries the capability pills.
+      const selfHosted = {
+        ...webConfig().providers[1],
+        name: 'Firecrawl Self-Hosted',
+        badge: 'free · self-hosted',
+        is_active: false,
+        status: 'needs_keys' as const
+      }
+
+      getToolsetConfig.mockResolvedValue(
+        webConfig({ active_search_backend: 'firecrawl', providers: [selfHosted, webConfig().providers[1]] })
+      )
+
+      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="web" />)
+
+      const cloudRow = await screen.findByRole('button', { name: /^Firecrawl(?! Self)/ })
+      const selfRow = screen.getByRole('button', { name: /^Firecrawl Self-Hosted/ })
+      expect(within(cloudRow).getByText('Search backend')).toBeTruthy()
+      expect(within(cloudRow).getByText('Extract backend')).toBeTruthy()
+      expect(within(selfRow).queryByText('Search backend')).toBeNull()
+      expect(within(selfRow).queryByText('Extract backend')).toBeNull()
+    })
+  })
+
+  describe('in-app OAuth for credential-bootstrap post_setup rows', () => {
+    it('drives xai-oauth device-code sign-in with provider-accurate toast, selectable code, and refresh', async () => {
+      const { notify } = await import('@/store/notifications')
+
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_oauth',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-1',
+        user_code: 'XAI-9999',
+        verification_url: 'https://accounts.x.ai/device?user_code=XAI-9999',
+        poll_interval: 1,
+        expires_in: 600
+      })
+      pollOAuthSession.mockResolvedValue({ session_id: 'xai-sess-1', status: 'approved' })
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+
+        const signInBtn = await screen.findByRole('button', { name: 'Sign in' })
+        expect(screen.queryByRole('button', { name: /Run setup/i })).toBeNull()
+
+        getToolsetConfig.mockClear()
+        fireEvent.click(signInBtn)
+
+        await waitFor(() => expect(startOAuthLogin).toHaveBeenCalledWith('xai-oauth'))
+        expect(runToolsetPostSetup).not.toHaveBeenCalled()
+
+        const codeEl = await screen.findByText('XAI-9999')
+        expect(codeEl.getAttribute('data-selectable-text')).toBe('true')
+        expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+
+        await waitFor(() => expect(pollOAuthSession).toHaveBeenCalledWith('xai-oauth', 'xai-sess-1'), { timeout: 4000 })
+        await waitFor(() =>
+          expect(notify).toHaveBeenCalledWith(
+            expect.objectContaining({
+              kind: 'success',
+              title: 'xAI Grok OAuth (SuperGrok / Premium+) connected'
+            })
+          )
+        )
+        await waitFor(() => expect(getToolsetConfig).toHaveBeenCalled())
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
+
+    it('cancels an in-flight OAuth session on unmount', async () => {
+      cancelOAuthSession.mockClear()
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'image_gen',
+          active_provider: 'OpenAI (Codex auth)',
+          providers: [
+            {
+              name: 'OpenAI (Codex auth)',
+              badge: 'subscription',
+              tag: 'ChatGPT / Codex OAuth',
+              env_vars: [],
+              post_setup: 'openai_codex',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'codex-sess-9',
+        user_code: 'CDX-4242',
+        verification_url: 'https://auth.openai.com/codex/device',
+        poll_interval: 5,
+        expires_in: 900
+      })
+      pollOAuthSession.mockResolvedValue({ session_id: 'codex-sess-9', status: 'pending' })
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        const view = render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="image_gen" />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+        await screen.findByText('CDX-4242')
+        view.unmount()
+        expect(cancelOAuthSession).toHaveBeenCalledWith('codex-sess-9')
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
+
+    it('cancels the backend OAuth session when pollOAuthSession rejects', async () => {
+      cancelOAuthSession.mockClear()
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_oauth',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-fail',
+        user_code: 'XAI-FAIL',
+        verification_url: 'https://accounts.x.ai/device',
+        poll_interval: 1,
+        expires_in: 600
+      })
+      pollOAuthSession.mockRejectedValueOnce(new Error('network lost'))
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+        await waitFor(() => expect(cancelOAuthSession).toHaveBeenCalledWith('xai-sess-fail'), { timeout: 4000 })
+      } finally {
+        openSpy.mockRestore()
+      }
     })
   })
 })

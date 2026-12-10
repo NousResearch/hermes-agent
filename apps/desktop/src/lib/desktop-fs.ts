@@ -1,11 +1,22 @@
-import { hermesApi } from '@/api/client'
+import { getApiRequestConnection, hermesApi, sessionFileOwnerScope } from '@/api/client'
 import type {
   HermesConnection,
   HermesReadDirResult,
+  HermesReadFileErrorResult,
   HermesReadFileTextResult,
   HermesSelectPathsOptions
 } from '@/global'
+import { translateNow } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
+import {
+  $remoteFsRenameByKey,
+  isRemoteFsRenameSupported,
+  isUnsupportedRenameRouteError,
+  markRemoteFsRenameSupport,
+  watchRemoteFsRenameSupport
+} from '@/lib/remote-fs-rename'
 import { $connection } from '@/store/session'
+import { $workspaceChangeTick } from '@/store/workspace-events'
 
 export interface DesktopFsRemotePicker {
   selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
@@ -42,7 +53,7 @@ export function desktopFsCacheKey(connection: HermesConnection | null = $connect
 }
 
 export function isDesktopFsRemoteMode() {
-  return $connection.get()?.mode === 'remote'
+  return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
 }
 
 // Active profile for FS/git REST calls. Without it the Electron api bridge
@@ -51,8 +62,67 @@ export function desktopFsProfile(): string | undefined {
   return $connection.get()?.profile || undefined
 }
 
-function fsPath(endpoint: string, filePath: string) {
-  return `/api/fs/${endpoint}?path=${encodeURIComponent(filePath)}`
+/** The chat a gateway file belongs to. A Docker agent's `/workspace` is that session's own
+ *  sandbox, so a gateway read names it; a local (native) read has no use for it. */
+export interface DesktopFsSessionScope {
+  owner?: { connectionId?: string; profile?: string }
+  sessionId?: null | string
+}
+
+interface FsRoute {
+  owner: { connectionId?: string; profile?: string }
+  sessionId?: string
+}
+
+/** Where a gateway file request goes. A session id travels only with the profile (and
+ *  connection) that owns it: a Bot or pooled chat's owner can differ from the window's. With
+ *  no known owner the request names no session and goes to the window's profile. */
+function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
+  const sessionId = scope?.sessionId || undefined
+  const explicitOwner = scope?.owner?.connectionId || scope?.owner?.profile ? scope.owner : null
+  const owner = explicitOwner ?? (sessionId ? sessionFileOwnerScope(sessionId) : null)
+
+  return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
+}
+
+/** Canonical key for the exact filesystem backend + profile that a read, write,
+ *  or rename request actually targets. Used to coordinate concurrent spot-editor
+ *  saves and renames on the same host/profile while keeping genuinely distinct
+ *  request routes independent. */
+export function desktopFsRequestRouteKey(options?: {
+  operationScope?: DesktopFsOperationScope
+  sessionScope?: DesktopFsSessionScope
+}): string {
+  const connection = $connection.get()
+  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode() ? 'remote' : 'local')
+
+  if (mode === 'local') {
+    return 'local'
+  }
+
+  const routeOwner = options?.operationScope
+    ? { connectionId: options.operationScope.connectionId, profile: options.operationScope.profile }
+    : fsRoute(options?.sessionScope).owner
+  const effectiveProfile = (routeOwner.profile ?? '').trim() || 'default'
+  const effectiveConnectionId =
+    routeOwner.connectionId?.trim() || getApiRequestConnection()?.trim() || connection?.connectionId?.trim() || ''
+
+  if (effectiveConnectionId) {
+    return `connection:${effectiveConnectionId}:${effectiveProfile}`
+  }
+
+  const target =
+    connection?.remoteKind === 'ssh'
+      ? connection.remoteIdentity || connection.remoteHost || ''
+      : connection?.baseUrl || ''
+
+  return `remote:${connection?.remoteKind || ''}:${effectiveProfile}:${target}`
+}
+
+function fsPath(endpoint: string, filePath: string, sessionId?: string) {
+  const session = sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''
+
+  return `/api/fs/${endpoint}?path=${encodeURIComponent(filePath)}${session}`
 }
 
 function bridge() {
@@ -65,10 +135,36 @@ function bridge() {
   return desktop
 }
 
-function remoteFsApi<T>(path: string, body?: Record<string, unknown>): Promise<T> {
-  return hermesApi<T>(
-    body ? { body, method: 'POST', path, profile: desktopFsProfile() } : { path, profile: desktopFsProfile() }
-  )
+function remoteFsApi<T>(path: string, body?: Record<string, unknown>, owner = fsRoute().owner): Promise<T> {
+  return hermesApi<T>(body ? { ...owner, body, method: 'POST', path } : { ...owner, path })
+}
+
+/** True when a bridge read returned the main process's structured "file is not
+ *  on disk" answer (the main process returns this instead of rejecting, so a
+ *  restored preview tab or transcript reference to a deleted/moved file does
+ *  not spam Electron's console with a stack trace per probe). Callers that
+ *  already try/catch their read get the same behavior as a rejection: throw
+ *  with the original message. */
+export function isReadFileErrorResult(value: unknown): value is HermesReadFileErrorResult {
+  return !!value && typeof value === 'object' && (value as { ok?: unknown }).ok === false
+}
+
+function throwForReadErrorResult(result: HermesReadFileErrorResult): never {
+  throw new DesktopFileMissingError(result)
+}
+
+/** Thrown by the facade when the main process answered that the file is simply
+ *  not on disk (the structured `{ ok:false }` result). Callers that need to
+ *  tell expected absence apart from real failures check `instanceof`; everyone
+ *  else sees an ordinary error whose message matches the old rejection. */
+export class DesktopFileMissingError extends Error {
+  readonly code: string
+
+  constructor(result: HermesReadFileErrorResult) {
+    super(result.message || `File read failed: ${result.error}`)
+    this.name = 'DesktopFileMissingError'
+    this.code = result.error
+  }
 }
 
 export async function readDesktopDir(path: string): Promise<HermesReadDirResult> {
@@ -79,19 +175,37 @@ export async function readDesktopDir(path: string): Promise<HermesReadDirResult>
   return remoteFsApi<HermesReadDirResult>(fsPath('list', path))
 }
 
-export async function readDesktopFileText(path: string): Promise<HermesReadFileTextResult> {
-  if (!isDesktopFsRemoteMode()) {
-    return bridge().readFileText(path)
+export async function readDesktopFileText(
+  path: string,
+  scope?: DesktopFsSessionScope
+): Promise<HermesReadFileTextResult> {
+  const remoteOwner = Boolean(scope?.owner?.connectionId && scope.owner.connectionId !== 'local')
+
+  if (!isDesktopFsRemoteMode() && !remoteOwner) {
+    const result = await bridge().readFileText(path)
+
+    if (isReadFileErrorResult(result)) {
+      throwForReadErrorResult(result)
+    }
+
+    return result
   }
 
-  return remoteFsApi<HermesReadFileTextResult>(fsPath('read-text', path))
+  const route = fsRoute(scope)
+
+  return remoteFsApi<HermesReadFileTextResult>(fsPath('read-text', path, route.sessionId), undefined, route.owner)
 }
 
 // Save UTF-8 text back to a file. Local writes go through the hardened Electron
 // IPC; remote writes hit the dashboard's POST /api/fs/write-text (same path
 // hardening, parent-must-exist, size cap) so the editor behaves identically in
 // both modes. Stale-on-disk detection is the caller's job (re-read before save).
-export async function writeDesktopFileText(path: string, content: string): Promise<{ path: string }> {
+// A gateway save names the session the file was read for, so it lands where that read did.
+export async function writeDesktopFileText(
+  path: string,
+  content: string,
+  scope?: DesktopFsSessionScope
+): Promise<{ path: string }> {
   const desktop = bridge()
 
   if (!isDesktopFsRemoteMode()) {
@@ -102,17 +216,43 @@ export async function writeDesktopFileText(path: string, content: string): Promi
     return desktop.writeTextFile(path, content)
   }
 
-  const result = await remoteFsApi<{ ok?: boolean; path?: string }>('/api/fs/write-text', { content, path })
+  const route = fsRoute(scope)
+
+  const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
+    '/api/fs/write-text',
+    { content, path, ...(route.sessionId ? { session_id: route.sessionId } : {}) },
+    route.owner
+  )
 
   return { path: result.path || path }
 }
 
-export async function readDesktopFileDataUrl(path: string): Promise<string> {
+// Create a folder on the connected backend (POST /api/files/mkdir). Remote-only:
+// in local mode the picker is the native dialog, which creates folders itself.
+export async function createRemoteDir(path: string): Promise<string> {
+  const result = await remoteFsApi<{ path?: string }>('/api/files/mkdir', { path })
+
+  return result.path || path
+}
+
+export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
   if (!isDesktopFsRemoteMode()) {
-    return bridge().readFileDataUrl(path)
+    const result = await bridge().readFileDataUrl(path)
+
+    if (isReadFileErrorResult(result)) {
+      throwForReadErrorResult(result)
+    }
+
+    return result
   }
 
-  const result = await remoteFsApi<string | { dataUrl?: string }>(fsPath('read-data-url', path))
+  const route = fsRoute(scope)
+
+  const result = await remoteFsApi<string | { dataUrl?: string }>(
+    fsPath('read-data-url', path, route.sessionId),
+    undefined,
+    route.owner
+  )
 
   return typeof result === 'string' ? result : result.dataUrl || ''
 }
@@ -126,9 +266,13 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
   try {
     const local = await window.hermesDesktop?.readFileDataUrl?.(path)
 
-    if (local) {
+    if (local && !isReadFileErrorResult(local)) {
       return local
     }
+
+    // A structured missing-file result from local is the same outcome as a
+    // rejection: fall through to the remote fallback below (or throw in local
+    // mode via readDesktopFileDataUrl's own guard).
   } catch (error) {
     if (!isDesktopFsRemoteMode()) {
       throw error
@@ -159,19 +303,114 @@ export async function desktopDefaultCwd(): Promise<{ branch: string; cwd: string
 }
 
 // Reveal a path in the OS file manager (Finder / Explorer / Files). Local only.
+// The bridge answers `false` when the path is not on this computer (a remote
+// backend's workspace) — surface it instead of a silent no-op.
 export async function revealDesktopPath(path: string): Promise<void> {
-  await bridge().revealPath?.(path)
+  const revealed = await bridge().revealPath?.(path)
+
+  if (revealed === false) {
+    throw new Error(translateNow('fileMenu.revealMissing'))
+  }
 }
 
-// Rename a file/folder in place; returns the new absolute path. Local only.
-export async function renameDesktopPath(path: string, newName: string): Promise<string> {
+export interface DesktopFsOperationScope {
+  cacheKey: string
+  connectionId?: string
+  mode: 'local' | 'remote'
+  profile?: string
+}
+
+export function assertSafeEntryName(rawName: string): string {
+  if (rawName.includes('\0')) {
+    throw new Error('Invalid name')
+  }
+
+  const name = rawName.trim()
+
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    throw new Error('Invalid name')
+  }
+
+  return name
+}
+
+export function captureDesktopFsOperationScope(): DesktopFsOperationScope {
+  const connection = $connection.get()
+
+  return {
+    cacheKey: desktopFsCacheKey(connection),
+    connectionId: connection?.connectionId || undefined,
+    mode: isDesktopFsRemoteMode() ? 'remote' : 'local',
+    profile: connection?.profile || undefined
+  }
+}
+
+export function canRenameDesktopFiles(remoteMap = $remoteFsRenameByKey.get()): boolean {
+  if (!isDesktopFsRemoteMode()) {
+    return true
+  }
+
+  return isRemoteFsRenameSupported(desktopFsCacheKey(), remoteMap)
+}
+
+export function watchCurrentRemoteFsRenameSupport(): () => void {
+  if (!isDesktopFsRemoteMode()) {
+    return () => undefined
+  }
+
+  const connection = $connection.get()
+
+  return watchRemoteFsRenameSupport(
+    {
+      cacheKey: desktopFsCacheKey(connection),
+      connectionId: connection?.connectionId || undefined,
+      profile: connection?.profile || undefined
+    },
+    onRefresh => $workspaceChangeTick.listen(onRefresh)
+  )
+}
+
+// Rename a file/folder in place; returns the new absolute path.
+export async function renameDesktopPath(
+  path: string,
+  newName: string,
+  scope?: DesktopFsOperationScope
+): Promise<string> {
+  const name = assertSafeEntryName(newName)
+  const operation = scope ?? captureDesktopFsOperationScope()
+
+  if (scope && scope.cacheKey !== desktopFsCacheKey()) {
+    throw new Error('Workspace connection changed while renaming')
+  }
+
+  if (operation.mode === 'remote') {
+    try {
+      const result = await hermesApi<{ ok?: boolean; path?: string }>({
+        body: { name, path },
+        connectionId: operation.connectionId,
+        method: 'POST',
+        path: '/api/fs/rename',
+        profile: operation.profile
+      })
+
+      return result?.path || path
+    } catch (error) {
+      if (isUnsupportedRenameRouteError(error)) {
+        markRemoteFsRenameSupport(operation.cacheKey, false)
+        throw new Error('Rename is not supported by this gateway')
+      }
+
+      throw error
+    }
+  }
+
   const desktop = bridge()
 
   if (!desktop.renamePath) {
     throw new Error('Rename is not available')
   }
 
-  const result = await desktop.renamePath(path, newName)
+  const result = await desktop.renamePath(path, name)
 
   return result.path
 }

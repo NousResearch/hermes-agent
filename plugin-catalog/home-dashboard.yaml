@@ -1,0 +1,46 @@
+name: home-dashboard
+repo: https://github.com/albertocvrrbs/hermes-home-dashboard
+sha: 993ac13c11541ae6e99ca816206746a1e727f503
+description: >-
+  Personalizable rice-style Home page for Hermes Web and Desktop: draggable, resizable widgets
+  (tokens, spend, sessions, cron, logs, projects, system and more) plus Boards, an infinite canvas
+  Hermes reads and draws on with you through four agent tools (board_read, board_apply,
+  board_render, board_component), with link and video cards, imported project files, sandboxed
+  HTML and custom components, presentation tours and live cards bound to your running jobs.
+  Disclosure — the board backend fetches link previews server-side (page HTML, oEmbed, image,
+  favicon) and downloads a pasted video link once to take its poster, SSRF-guarded to public
+  addresses; YouTube/Vimeo/Loom/X players load from the provider only when you press play; Hermes
+  can copy files you point it at into a board and read component files from a local folder you
+  name (inside your home folder, no hidden or secret-looking names, Hermes' read block list
+  applied, size checked first); runs
+  ffmpeg/ffprobe and PDF rasterisers if installed, plus only the live-card actions (argv commands
+  or HTTP requests that follow redirects only to the same host) the owner writes into an
+  allowlist, which the agent can list but not run;
+  a pre_llm_call hook adds board changes to board-linked sessions only; reads state.db, Hermes
+  analytics and logs read-only (another profile's state.db only if the owner turns on the
+  spend_other_profiles setting), and the credential pool's auth types (never a secret) for Spend.
+  No telemetry, no self-update, no stored credentials.
+maintainer: albertocvrrbs
+tier: community
+category: desktop
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/albertocvrrbs/hermes-home-dashboard#readme
+version: "1.10.4"
+image: https://raw.githubusercontent.com/albertocvrrbs/hermes-home-dashboard/993ac13c11541ae6e99ca816206746a1e727f503/assets/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/albertocvrrbs/hermes-home-dashboard/993ac13c11541ae6e99ca816206746a1e727f503/assets/screenshot-home.png
+  - https://raw.githubusercontent.com/albertocvrrbs/hermes-home-dashboard/993ac13c11541ae6e99ca816206746a1e727f503/assets/screenshot-board.png
+  - https://raw.githubusercontent.com/albertocvrrbs/hermes-home-dashboard/993ac13c11541ae6e99ca816206746a1e727f503/assets/screenshot-board-flow.png
+  - https://raw.githubusercontent.com/albertocvrrbs/hermes-home-dashboard/993ac13c11541ae6e99ca816206746a1e727f503/assets/screenshot-live-cards.png
+  - https://raw.githubusercontent.com/albertocvrrbs/hermes-home-dashboard/993ac13c11541ae6e99ca816206746a1e727f503/assets/screenshot-board-model-picker.png
+  - https://raw.githubusercontent.com/albertocvrrbs/hermes-home-dashboard/993ac13c11541ae6e99ca816206746a1e727f503/assets/screenshot-spend.png
+capabilities:
+  provides_tools:
+    - board_read
+    - board_apply
+    - board_render
+    - board_component
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

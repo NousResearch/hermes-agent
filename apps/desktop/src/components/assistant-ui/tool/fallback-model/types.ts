@@ -1,11 +1,20 @@
+import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+
 export type ToolTone = 'agent' | 'browser' | 'default' | 'file' | 'image' | 'terminal' | 'web'
-export type ToolStatus = 'error' | 'running' | 'success' | 'warning'
+export type ToolStatus = 'error' | 'notice' | 'running' | 'success' | 'warning'
 
 export interface ToolPart {
+  toolResultMetadata?: ToolResultMetadata
   args?: unknown
   completedAt?: number
+  innerToolName?: string
+  interrupted?: boolean
   isError?: boolean
   result?: unknown
+  resultBytes?: number
+  resultChars?: number
+  resultRowId?: number
+  resultTruncated?: boolean
   timestamp?: number
   toolCallId?: string
   toolName: string

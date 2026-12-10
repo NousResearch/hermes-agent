@@ -1,29 +1,41 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { atom } from 'nanostores'
+import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
+import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
-import { Tip } from '@/components/ui/tooltip'
+import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { contextBudgetLabel, contextPickBase } from '@/lib/context-variant'
 import { ChevronDown } from '@/lib/icons'
-import { formatModelStatusLabel } from '@/lib/model-status-label'
+import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
-import { $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
+import { $currentModelSource, setModelPickerOpen } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 
+import { useComposerModelPillLabel } from './contrib'
 import { onComposerModelMenuRequest } from './focus'
+import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
 import type { ChatBarState } from './types'
 
 // `shrink` (not `shrink-0`) with a truncating label: the pill is the one
 // control in the row that can give width back continuously, so it absorbs the
 // squeeze between collapse stages instead of pushing Send past the edge.
+// No `max-w-*` cap: the pill sizes to its label, so a long model name only
+// truncates when the row is genuinely out of room (#49340) — not at an
+// arbitrary 160px.
+const UNKNOWN_TIER = atom('')
+
 const PILL = cn(
-  'h-(--composer-control-size) min-w-0 max-w-40 shrink gap-1 rounded-md px-2 text-xs font-normal',
+  'h-(--composer-control-size) min-w-0 shrink gap-1 rounded-md px-2 text-xs font-normal',
   'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
 )
 
@@ -45,6 +57,7 @@ export function ModelPill({
   model: ChatBarState['model']
 }) {
   const copy = useI18n().t.shell.statusbar
+  const portal = usePortalShell()
   // Two return branches below, one handle: only ever one of them mounts.
   const tourMarker = useTourMarker('model-pill')
   const view = useSessionView()
@@ -55,11 +68,12 @@ export function ModelPill({
   const currentModel = model.model || viewModel
   const currentProvider = model.provider || viewProvider
   const fastMode = useStore(view.$fast)
+  const serviceTier = useStore(view.$serviceTier ?? UNKNOWN_TIER)
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
-  const defaultEffort = useStore($defaultReasoningEffort)
   const runtimeId = useStore(view.$runtimeId)
   const [open, setOpen] = useState(false)
+  const restoreSelection = useRef<(() => void) | null>(null)
   const scope = useComposerScope()
   const hasLiveMenu = Boolean(model.modelMenuContent)
 
@@ -75,6 +89,34 @@ export function ModelPill({
         }
 
         if (hasLiveMenu) {
+          const editor = document.activeElement
+          const selection = window.getSelection()
+
+          if (
+            editor instanceof HTMLElement &&
+            editor.dataset.slot === RICH_INPUT_SLOT &&
+            selection?.anchorNode &&
+            selection.focusNode &&
+            editor.contains(selection.anchorNode) &&
+            editor.contains(selection.focusNode)
+          ) {
+            const { anchorNode, anchorOffset, focusNode, focusOffset } = selection
+
+            restoreSelection.current = () => {
+              if (
+                !editor.isConnected ||
+                isElementInHiddenPane(editor) ||
+                !editor.contains(anchorNode) ||
+                !editor.contains(focusNode)
+              ) {
+                return
+              }
+
+              editor.focus({ preventScroll: true })
+              window.getSelection()?.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+            }
+          }
+
           setOpen(prev => !prev)
         } else {
           setModelPickerOpen(true)
@@ -95,27 +137,28 @@ export function ModelPill({
   // The model resolves a beat after the gateway/session comes up. Rather than
   // flash a literal "No model", show a quiet loader (inherits the pill text
   // color at half opacity) until a model lands.
-  const label = compact ? (
-    <ChevronDown className="size-3.5 shrink-0 opacity-70" />
-  ) : (
-    <>
-      {currentModel.trim() ? (
-        <span className="truncate">
-          {formatModelStatusLabel(currentModel, { defaultEffort, fastMode, reasoningEffort })}
-        </span>
-      ) : (
-        <GlyphSpinner className="opacity-50" spinner="braille" />
-      )}
-      {pinnedOverride && (
-        <span
-          aria-label={copy.modelPinned}
-          className="size-1 shrink-0 rounded-full bg-(--ui-accent)"
-          data-testid="model-pinned-dot"
-          role="img"
-        />
-      )}
-      <ChevronDown className="size-2.5 shrink-0 opacity-50" />
-    </>
+  //
+  // A `composer.modelPill` provider may override the LABEL (compact reasoning
+  // label, custom naming) — the pill keeps its chrome, pin dot, and menu; only
+  // the text changes, and a provider that declines leaves the core label.
+  const pillLabel = useComposerModelPillLabel({ compact, model: currentModel, reasoningEffort: reasoningEffort || '' })
+
+  // Portal keeps one caret per lane: beside the Effort pill the model caret is hidden by CSS
+  // (`data-caret-hidden`), never dropped from the DOM, so a narrow lane that folds Effort into
+  // `…` can show it again.
+  const hideCaret = portal && !compact && Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
+  const label = (
+    <ModelPillLabel
+      compact={compact}
+      currentModel={currentModel}
+      fastMode={fastMode}
+      model={model}
+      pillLabel={pillLabel}
+      pinnedLabel={copy.modelPinned}
+      pinnedOverride={pinnedOverride}
+      runtimeId={runtimeId}
+      serviceTier={serviceTier}
+    />
   )
 
   // Compact (floating composer): a snug square holding just the chevron — no pill
@@ -128,17 +171,19 @@ export function ModelPill({
     : PILL
 
   const baseTitle = currentProvider
-    ? copy.modelTitle(currentProvider, currentModel || copy.modelNone)
+    ? copy.modelTitle(providerDisplayName(currentProvider), currentModel || copy.modelNone)
     : copy.switchModel
 
   const title = pinnedOverride ? `${baseTitle} — ${copy.modelPinned}` : baseTitle
 
   if (!model.modelMenuContent) {
     return (
-      <Tip label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker} side="top">
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}
+          data-caret-hidden={hideCaret ? 'true' : undefined}
+          data-testid="model-pill"
           data-tour={tourMarker}
           disabled={disabled}
           onClick={() => setModelPickerOpen(true)}
@@ -163,12 +208,14 @@ export function ModelPill({
   }
 
   return (
-    <DropdownMenu onOpenChange={setMenuOpen} open={open}>
-      <Tip label={title} side="top">
+    <DropdownMenu modal={!portal} onOpenChange={setMenuOpen} open={open}>
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={title}
             className={pillClass}
+            data-caret-hidden={hideCaret ? 'true' : undefined}
+            data-testid="model-pill"
             data-tour={tourMarker}
             disabled={disabled}
             type="button"
@@ -178,11 +225,94 @@ export function ModelPill({
           </Button>
         </DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="end" className="w-64 p-0" side="top" sideOffset={8}>
+      <DropdownMenuContent
+        align="end"
+        className="w-72 p-0"
+        data-model-picker-surface="true"
+        onCloseAutoFocus={event => {
+          if (restoreSelection.current) {
+            event.preventDefault()
+            restoreSelection.current()
+            restoreSelection.current = null
+          }
+        }}
+        onInteractOutside={() => {
+          restoreSelection.current = null
+        }}
+        side="top"
+        sideOffset={8}
+      >
         <ModelMenuCloseContext.Provider value={() => setMenuOpen(false)}>
           {model.modelMenuContent}
         </ModelMenuCloseContext.Provider>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+function ModelPillLabel({
+  compact,
+  currentModel,
+  fastMode,
+  model,
+  pillLabel,
+  pinnedLabel,
+  pinnedOverride,
+  runtimeId,
+  serviceTier
+}: {
+  compact: boolean
+  currentModel: string
+  fastMode: boolean
+  model: ChatBarState['model']
+  pillLabel: null | string | undefined
+  pinnedLabel: string
+  pinnedOverride: boolean
+  runtimeId: null | string
+  serviceTier: string
+}) {
+  if (compact) {
+    return <ChevronDown className="portal-composer-pill-caret size-3.5 shrink-0 opacity-70" />
+  }
+
+  // A `…-900k` pick is the base model with the larger window: name the base, chip the window (the picker's chip).
+  const shownModel = contextPickBase(currentModel) ?? currentModel
+
+  return (
+    <>
+      {currentModel.trim() ? (
+        <span className="portal-composer-model-name truncate">
+          {pillLabel ??
+            formatModelPillLabel(shownModel, {
+              fastMode,
+              requireCapabilities: !runtimeId,
+              serviceTier,
+              supportsFast: model.supportsFast,
+              supportsUltrafast: model.supportsUltrafast
+            })}
+        </span>
+      ) : (
+        <GlyphSpinner className="opacity-50" spinner="braille" />
+      )}
+      {pillLabel ? null : <ContextChip model={currentModel} tokens={model.contextWindow} />}
+      {pinnedOverride && (
+        <span
+          aria-label={pinnedLabel}
+          className="size-1 shrink-0 rounded-full bg-(--ui-accent)"
+          data-testid="model-pinned-dot"
+          role="img"
+        />
+      )}
+      <ChevronDown className="portal-composer-pill-caret size-2.5 shrink-0 opacity-50" />
+    </>
+  )
+}
+
+/** The picker's budget chip beside a `…-900k` pick's base name; nothing for any other model. */
+function ContextChip({ model, tokens }: { model: string; tokens?: null | number }) {
+  return contextPickBase(model) === null ? null : (
+    <Badge className="shrink-0 uppercase tracking-wide" data-testid="model-pill-context" size="xs" variant="outline">
+      {contextBudgetLabel(tokens)}
+    </Badge>
   )
 }

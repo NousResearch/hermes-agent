@@ -20,6 +20,7 @@ import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from './control-classes'
 import type { ChatBarState, VoiceStatus } from './types'
+import { VoiceEngineRows } from './voice-engine-rows'
 
 export interface VoiceMenuProps {
   autoSpeak: boolean
@@ -46,6 +47,50 @@ export interface VoiceMenuProps {
  * A collapsed menu that looked idle while the mic was hot would be a worse
  * trade than the space it saves.
  */
+function WakeWordMenuItem({
+  disabled,
+  loadingLabel,
+  notice,
+  pending,
+  wakeLabel,
+  wakeListening
+}: {
+  disabled: boolean
+  loadingLabel: string
+  notice: null | string
+  pending: boolean
+  wakeLabel: string
+  wakeListening: boolean
+}) {
+  const detail = pending ? loadingLabel : notice
+  const icon = pending ? (
+    <Loader2 className={cn(iconSize.sm, 'animate-spin')} />
+  ) : wakeListening ? (
+    <Ear className={iconSize.sm} />
+  ) : (
+    <EarOff className={iconSize.sm} />
+  )
+
+  return (
+    <DropdownMenuCheckboxItem
+      checked={wakeListening}
+      className={dropdownMenuRow}
+      disabled={disabled || pending}
+      onSelect={event => {
+        event.preventDefault()
+        triggerHaptic(wakeListening ? 'close' : 'open')
+        void toggleWakeWord()
+      }}
+    >
+      {icon}
+      <span className="flex min-w-0 flex-col">
+        <span>{wakeLabel}</span>
+        {detail ? <span className="text-muted-foreground truncate text-xs">{detail}</span> : null}
+      </span>
+    </DropdownMenuCheckboxItem>
+  )
+}
+
 export function VoiceMenu({
   autoSpeak,
   disabled,
@@ -78,7 +123,7 @@ export function VoiceMenu({
 
   return (
     <DropdownMenu>
-      <Tip label={wake.notice && !dictating ? `${triggerLabel} — ${wake.notice}` : triggerLabel}>
+      <Tip label={wake.notice && !dictating ? `${triggerLabel} — ${wake.notice}` : triggerLabel} placement="control">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={triggerLabel}
@@ -113,6 +158,8 @@ export function VoiceMenu({
           {c.startVoice}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        <VoiceEngineRows disabled={disabled} />
+        <DropdownMenuSeparator />
         {/* Checkbox items, because all three are toggles the user is reading
             the CURRENT state of — the reason they were pressed-state buttons
             before. A plain row would fold that state away with the menu. */}
@@ -143,19 +190,14 @@ export function VoiceMenu({
           {autoSpeak ? <Volume2 className={iconSize.sm} /> : <VolumeX className={iconSize.sm} />}
           {autoSpeak ? c.stopSpeakingReplies : c.speakReplies}
         </DropdownMenuCheckboxItem>
-        <DropdownMenuCheckboxItem
-          checked={wakeListening}
-          className={dropdownMenuRow}
-          disabled={disabled || wake.pending}
-          onSelect={event => {
-            event.preventDefault()
-            triggerHaptic(wakeListening ? 'close' : 'open')
-            void toggleWakeWord()
-          }}
-        >
-          {wakeListening ? <Ear className={iconSize.sm} /> : <EarOff className={iconSize.sm} />}
-          {wakeLabel}
-        </DropdownMenuCheckboxItem>
+        <WakeWordMenuItem
+          disabled={disabled}
+          loadingLabel={t.common.loading}
+          notice={wake.notice}
+          pending={wake.pending}
+          wakeLabel={wakeLabel}
+          wakeListening={wakeListening}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   )

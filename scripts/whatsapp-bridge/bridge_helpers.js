@@ -1,6 +1,7 @@
 import path from 'path';
 import { mkdirSync, writeFileSync } from 'fs';
 import { randomBytes } from 'crypto';
+import { format } from 'util';
 
 export const MIME_MAP = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
@@ -15,15 +16,35 @@ export const MIME_MAP = {
 
 export function normalizeWhatsAppId(value) {
   if (!value) return '';
-  return String(value).replace(':', '@');
+  // Baileys reports the bot's own ids device-qualified (`<user>:<device>@lid`), while
+  // inbound mentionedJid / contextInfo.participant are not. Drop the suffix so both
+  // forms compare equal; the old `':' -> '@'` swap produced `<user>@<device>@lid`,
+  // which never matched and silently broke @mention / reply-to-bot gating in groups.
+  return String(value).replace(/:\d+(?=@)/, '').replace(/:\d+$/, '');
+}
+
+function unwrapMessageEnvelopes(content) {
+  let cur = content;
+  // Envelopes nest (ephemeral wrapping viewOnce wrapping the payload); peel
+  // until an inner message is reached so nested quotes resolve too.
+  for (let i = 0; i < 8 && cur; i++) {
+    const next =
+      cur.ephemeralMessage?.message ??
+      cur.viewOnceMessage?.message ??
+      cur.viewOnceMessageV2?.message ??
+      cur.documentWithCaptionMessage?.message;
+    if (next === undefined) break;
+    cur = next;
+  }
+  return cur;
 }
 
 export function getMessageContent(msg) {
-  const content = msg?.message || {};
-  if (content.ephemeralMessage?.message) return content.ephemeralMessage.message;
-  if (content.viewOnceMessage?.message) return content.viewOnceMessage.message;
-  if (content.viewOnceMessageV2?.message) return content.viewOnceMessageV2.message;
-  if (content.documentWithCaptionMessage?.message) return content.documentWithCaptionMessage.message;
+  const raw = msg?.message || {};
+  const content = unwrapMessageEnvelopes(raw);
+  // A peeled envelope returns its inner message immediately: the payload
+  // shape (template/buttons/list/etc.) applies to unenveloped messages.
+  if (content !== raw) return content;
   if (content.templateMessage?.hydratedTemplate) return content.templateMessage.hydratedTemplate;
   if (content.buttonsMessage) return content.buttonsMessage;
   if (content.listMessage) return content.listMessage;
@@ -60,6 +81,45 @@ export function createBoundedMessageStore(limit = 512) {
     byId.delete(id);
     byId.set(id, msg);
     return msg;
+  }
+
+  return { remember, get };
+}
+
+/**
+ * Bounded cache of the already-downloaded media (and plain text) for
+ * recently seen inbound messages, keyed by "chatId:messageId".
+ *
+ * When a user replies to an earlier message, Baileys' contextInfo.quotedMessage
+ * only carries a thumbnail-sized stub for media (or nothing at all for an
+ * uncaptioned attachment) — never a way to re-fetch the full original file.
+ * Without this cache, replying to a photo/video/document/voice note with no
+ * caption gives the agent no text and no media reference: it looks like the
+ * message never had an attachment. Since extractBridgeEvent already downloads
+ * and caches the media for every inbound message as it arrives, remembering
+ * that outcome here lets a later reply resolve the original file path.
+ */
+export function createQuotedMediaCache(limit = 512) {
+  const byKey = new Map();
+
+  function key(chatId, messageId) {
+    return `${chatId || ''}:${messageId || ''}`;
+  }
+
+  function remember(chatId, messageId, payload) {
+    if (!messageId) return;
+    const k = key(chatId, messageId);
+    byKey.delete(k);
+    byKey.set(k, payload);
+    while (byKey.size > limit) {
+      const oldest = byKey.keys().next().value;
+      byKey.delete(oldest);
+    }
+  }
+
+  function get(chatId, messageId) {
+    if (!messageId) return null;
+    return byKey.get(key(chatId, messageId)) || null;
   }
 
   return { remember, get };
@@ -157,8 +217,15 @@ export function pollUpdateForAggregation({
   return null;
 }
 
-export function buildTextSendPayload(text, { replyTo, messageStore } = {}) {
-  const content = { text };
+export function addMentions(payload, mentions) {
+  if (payload && Array.isArray(mentions) && mentions.length > 0) {
+    payload.mentions = mentions;
+  }
+  return payload;
+}
+
+export function buildTextSendPayload(text, { replyTo, messageStore, mentions } = {}) {
+  const content = addMentions({ text }, mentions);
   const options = {};
   const quoted = messageStore?.get(replyTo);
   if (quoted?.key && quoted?.message) {
@@ -190,16 +257,17 @@ export function buildLocationPayload({ latitude, longitude, name, address } = {}
 }
 
 function textFromQuotedMessage(quotedMessage) {
-  if (!quotedMessage) return '';
-  if (quotedMessage.conversation) return quotedMessage.conversation;
-  if (quotedMessage.extendedTextMessage?.text) return quotedMessage.extendedTextMessage.text;
-  if (quotedMessage.imageMessage?.caption) return quotedMessage.imageMessage.caption;
-  if (quotedMessage.videoMessage?.caption) return quotedMessage.videoMessage.caption;
-  if (quotedMessage.documentMessage?.caption) return quotedMessage.documentMessage.caption;
-  if (quotedMessage.documentMessage?.fileName) return `[Document: ${quotedMessage.documentMessage.fileName}]`;
-  if (quotedMessage.locationMessage) return formatLocationText(quotedMessage.locationMessage, false);
-  if (quotedMessage.contactMessage) return formatContactText(quotedMessage.contactMessage);
-  if (quotedMessage.pollCreationMessage) return formatPollText(quotedMessage.pollCreationMessage);
+  const content = unwrapMessageEnvelopes(quotedMessage);
+  if (!content) return '';
+  if (content.conversation) return content.conversation;
+  if (content.extendedTextMessage?.text) return content.extendedTextMessage.text;
+  if (content.imageMessage?.caption) return content.imageMessage.caption;
+  if (content.videoMessage?.caption) return content.videoMessage.caption;
+  if (content.documentMessage?.caption) return content.documentMessage.caption;
+  if (content.documentMessage?.fileName) return `[Document: ${content.documentMessage.fileName}]`;
+  if (content.locationMessage) return formatLocationText(content.locationMessage, false);
+  if (content.contactMessage) return formatContactText(content.contactMessage);
+  if (content.pollCreationMessage) return formatPollText(content.pollCreationMessage);
   return '';
 }
 
@@ -306,6 +374,7 @@ export async function extractBridgeEvent({
   downloadMedia,
   writeMediaFile,
   cacheDirs = {},
+  lookupQuotedMedia,
 }) {
   const messageContent = getMessageContent(msg);
   const contextInfo = getContextInfo(messageContent);
@@ -314,7 +383,38 @@ export async function extractBridgeEvent({
   const quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
   const quotedRemoteJid = normalizeWhatsAppId(contextInfo?.remoteJid || '') || null;
   const hasQuotedMessage = !!contextInfo?.quotedMessage;
-  const quotedText = textFromQuotedMessage(contextInfo?.quotedMessage);
+  let quotedText = textFromQuotedMessage(contextInfo?.quotedMessage);
+  let quotedMediaUrls = [];
+  let quotedMediaType = '';
+
+  // contextInfo.quotedMessage only ever carries a thumbnail-sized stub for
+  // media (or nothing for an uncaptioned attachment) — never a way to
+  // re-fetch the original file. Resolve the quoted message's already-cached
+  // media (downloaded when it first arrived) via lookupQuotedMedia so a
+  // reply to an uncaptioned photo/video/document/voice note still gives the
+  // agent the original file, not just silence.
+  if (quotedMessageId && typeof lookupQuotedMedia === 'function') {
+    const original = lookupQuotedMedia(quotedRemoteJid || chatId, quotedMessageId);
+    if (original) {
+      if (original.hasMedia && original.mediaUrls?.length) {
+        quotedMediaUrls = original.mediaUrls;
+        quotedMediaType = original.mediaType || '';
+        if (!quotedText) {
+          quotedText = {
+            image: 'sent an image',
+            video: 'sent a video',
+            gif: 'sent a GIF',
+            audio: 'sent an audio message',
+            ptt: 'sent a voice message',
+            document: 'sent a document',
+            sticker: 'sent a sticker',
+          }[original.mediaType] || 'sent media';
+        }
+      } else if (original.body && !quotedText) {
+        quotedText = original.body;
+      }
+    }
+  }
 
   let body = '';
   let hasMedia = false;
@@ -481,6 +581,8 @@ export async function extractBridgeEvent({
     quotedParticipant,
     quotedRemoteJid,
     quotedText,
+    quotedMediaUrls,
+    quotedMediaType,
     hasQuotedMessage,
     botIds,
     readReceiptKey: {
@@ -504,6 +606,47 @@ export function inboundReadReceiptKeys({ key, enabled }) {
   if (!enabled || !key || key.fromMe || !key.id || !key.remoteJid) return [];
   // Preserve participant for group messages: Baileys needs the original key.
   return [key];
+}
+
+// proto.WebMessageInfo.Status values (Baileys). PENDING is our own local state, never a receipt.
+const DELIVERY_STATUS_NAMES = { 0: 'error', 2: 'server_ack', 3: 'delivered', 4: 'read', 5: 'played' };
+const RECEIPT_TIMESTAMP_STATUS = [
+  ['playedTimestamp', 'played'], ['readTimestamp', 'read'], ['receiptTimestamp', 'delivered'],
+];
+
+/**
+ * Delivery/read status of a message Hermes sent, as a queue event for the adapter to log.
+ * `messages.update` carries `update.status` for 1:1 chats; `message-receipt.update` carries a
+ * per-recipient `receipt` for groups. Returns null for anything that is not a status change of
+ * one of our own sends (`isOwnSend(id)`), so human messages on the linked phone are never logged.
+ */
+export function deliveryStatusEvent({ key, update, receipt, isOwnSend }) {
+  if (!key?.fromMe || !key.id || !isOwnSend(key.id)) return null;
+  let status;
+  let at;
+  let recipientId = '';
+  if (receipt) {
+    const hit = RECEIPT_TIMESTAMP_STATUS.find(([field]) => receipt[field]);
+    if (!hit) return null;
+    [, status] = hit;
+    at = Number(receipt[hit[0]]) || 0;
+    recipientId = normalizeWhatsAppId(receipt.userJid || '');
+  } else {
+    status = DELIVERY_STATUS_NAMES[update?.status];
+    if (!status) return null;
+    at = Number(update.messageTimestamp) || 0;
+  }
+  const event = {
+    event: 'delivery_status',
+    messageId: key.id,
+    chatId: normalizeWhatsAppId(key.remoteJid || ''),
+    status,
+    timestamp: at || Math.floor(Date.now() / 1000),
+  };
+  if (recipientId) event.recipientId = recipientId;
+  const error = status === 'error' ? update?.messageStubParameters?.[0] : undefined;
+  if (error) event.error = String(error);
+  return event;
 }
 
 export function mediaPayloadForFile({ buffer, filePath, mediaType, caption, fileName }) {
@@ -594,33 +737,193 @@ export function createReconnectScheduler(startFn, {
   return scheduleReconnect;
 }
 
+/** Compare two `[major, minor, patch]` WhatsApp Web versions numerically. */
+export function compareWaVersions(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+// Pair-only closes a reconnect can fix: QR expired (408), network drop (428),
+// restart after the scan (515), upstream briefly down (502, 503, 504). Any other
+// close (405 refused build, 403, 411, 500 ...) repeats on every retry, so pairing
+// must stop with the code instead of looping with no QR.
+const PAIR_RETRYABLE_CLOSES = new Set([408, 428, 502, 503, 504, 515]);
+
+/** Error text for a pair-only close no reconnect can fix, or null when a reconnect may. */
+export function pairCloseFailure(reason, message = '') {
+  if (PAIR_RETRYABLE_CLOSES.has(reason)) return null;
+  const detail = `${reason ?? 'no status'} ${message || ''}`.replace(/\s+/g, ' ').trim();
+  return `WhatsApp closed the connection before linking (${detail}). `
+    + 'Run pairing again; if it repeats, run `hermes update` (WhatsApp may have refused this WhatsApp Web version).';
+}
+
+const WA_VERSION_KEY = 'whatsapp.web_version';
+// The login encoder writes each part as uint32: a larger number wraps on the wire.
+const WA_VERSION_PART_MAX = 2 ** 32 - 1;
+
 /**
- * Version resolution guard. fetchLatestBaileysVersion() is a plain fetch to
- * raw.githubusercontent.com with no AbortSignal; a stalled connection can
- * pend forever and wedge the reconnect path (the scheduler above cannot
- * retry past an await that never settles). Bound the fetch and fall back to
- * the last known-good version, or the Baileys default before first success.
+ * The operator's WhatsApp Web version pin (config.yaml `whatsapp.web_version`, handed over as
+ * WHATSAPP_WEB_VERSION): `[major, minor, revision]`, or null when unset. A malformed value throws
+ * with the fix in its text: connecting with a guessed version would only loop on 405.
  */
-export function createVersionResolver(fetchVersionFn, {
+export function parseWaVersionOverride(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(text) || text.split('.').some(part => Number(part) > WA_VERSION_PART_MAX)) {
+    throw new Error(`${WA_VERSION_KEY} must be three dot-separated numbers such as 2.3000.1023456789; `
+      + `got "${text}". Fix it, or remove it to use automatic version resolution.`);
+  }
+  return text.split('.').map(Number);
+}
+
+/**
+ * `{ version, source }` for the next connect: the pin when one is set (it skips the lookups, so it
+ * keeps working while every version host is down), else the lookup's answer, else `fallback` (the
+ * build bundled with Baileys, the one WhatsApp is most likely to refuse). `source` says which, and
+ * whether a lookup answer is fresh or the last one seen while every source is failing.
+ */
+export function createVersionSelector({ override = null, fetchers = [], fallback = null, ...resolverOptions }) {
+  let lookup = 'none';
+  const resolve = createVersionResolver(fetchers, { ...resolverOptions, onResult: kind => { lookup = kind; } });
+  return async function selectVersion() {
+    if (override) return { version: override, source: `${WA_VERSION_KEY} in config.yaml` };
+    const version = await resolve();
+    if (version) {
+      return { version, source: lookup === 'cached' ? 'last automatic lookup; version sources unreachable' : 'automatic lookup' };
+    }
+    return { version: fallback, source: 'Baileys built-in default; version sources unreachable' };
+  };
+}
+
+/**
+ * Reconnect delay after a close, plus whether to name the remedy. A 405 (WhatsApp refused the
+ * WhatsApp Web build) repeats on every immediate retry, so consecutive 405s back off exponentially
+ * up to `maxMs` instead of reconnecting every 3s forever; any other close or an open connection
+ * resets the streak. A 405 is never a logout: the session stays on disk.
+ */
+export function createCloseBackoff({ baseMs = 3000, maxMs = 300000, hintAfter = 3 } = {}) {
+  let refused = 0;
+  return {
+    onOpen() { refused = 0; },
+    onClose(reason) {
+      if (reason !== 405) {
+        refused = 0;
+        return { delayMs: reason === 515 ? 1000 : baseMs, refused, hint: false };
+      }
+      refused += 1;
+      return { delayMs: Math.min(baseMs * 2 ** (refused - 1), maxMs), refused, hint: refused >= hintAfter };
+    },
+  };
+}
+
+/**
+ * Version resolution guard. Asks every source at once and connects with the
+ * newest build any of them reports.
+ *
+ * One source is not enough: fetchLatestBaileysVersion() reads a JSON file in
+ * the Baileys GitHub repo that is only bumped when someone commits it, and it
+ * answers `isLatest: true` whether or not WhatsApp still accepts that build.
+ * When WhatsApp raises its minimum, every connect closes with 405 while that
+ * fetch keeps "succeeding". fetchLatestWaWebVersion() reads web.whatsapp.com
+ * itself, so taking the highest answer follows WhatsApp without a pin.
+ *
+ * Each fetch is bounded: they are plain fetches with no AbortSignal, and a
+ * stalled one used to wedge the reconnect path (the scheduler above cannot
+ * retry past an await that never settles). An answer with `isLatest: false`
+ * is the build bundled in the library, which is what the fetchers return on
+ * failure, so it is ignored. The newest version seen so far is cached and
+ * reused when no source answers; before any success the resolver returns
+ * null and callers fall back to the Baileys default.
+ */
+export function createVersionResolver(fetchVersionFns, {
   timeoutMs = 15000,
   log = console.log,
+  onResult = () => {}, // 'fresh' | 'cached' | 'none': where this call's answer came from
 } = {}) {
+  const fetchers = Array.isArray(fetchVersionFns) ? fetchVersionFns : [fetchVersionFns];
   let cachedVersion = null;
-  return async function resolveVersion() {
+
+  const bounded = async (fetchVersionFn) => {
     let timer = null;
     try {
-      const { version } = await Promise.race([
+      return await Promise.race([
         fetchVersionFn(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('version fetch timed out')), timeoutMs);
         }),
       ]);
-      cachedVersion = version;
-    } catch (err) {
-      log(`⚠️  Baileys version fetch failed (${err?.message || err}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
     } finally {
       if (timer) clearTimeout(timer);
     }
+  };
+
+  return async function resolveVersion() {
+    const results = await Promise.allSettled(fetchers.map(bounded));
+    const answers = [];
+    const failures = [];
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        failures.push(result.reason?.message || String(result.reason));
+      } else if (!Array.isArray(result.value?.version) || result.value.isLatest === false) {
+        failures.push(result.value?.error?.message || 'stale or missing version');
+      } else {
+        answers.push(result.value.version);
+      }
+    }
+
+    if (answers.length === 0) {
+      log(`⚠️  WhatsApp Web version fetch failed (${failures.join('; ')}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
+      onResult(cachedVersion ? 'cached' : 'none');
+      return cachedVersion;
+    }
+
+    const newest = answers.reduce((best, v) => (compareWaVersions(v, best) > 0 ? v : best));
+    if (!cachedVersion || compareWaVersions(newest, cachedVersion) > 0) {
+      if (answers.length > 1 && answers.some(v => compareWaVersions(v, newest) !== 0)) {
+        log(`ℹ️  WhatsApp Web version sources disagree (${answers.map(v => v.join('.')).join(', ')}); using ${newest.join('.')}.`);
+      }
+      cachedVersion = newest;
+    }
+    onResult('fresh');
     return cachedVersion;
   };
+}
+
+const pad = (value, width = 2) => String(value).padStart(width, '0');
+
+/** `2026-09-28 13:18:46,062` in local time: the asctime shape every file in logs/ uses. */
+export function formatLogStamp(date) {
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `${day} ${time},${pad(date.getMilliseconds(), 3)}`;
+}
+
+/**
+ * libsignal (inside Baileys) logs whole session objects on open/close/remove, and
+ * util.format prints their private, root and base keys. Keep the label only (#149860).
+ */
+function withoutSignalSessions(args) {
+  return args.map(arg => (arg?.constructor?.name === 'SessionEntry' ? '<SessionEntry>' : arg));
+}
+
+/**
+ * Stamp every console.log/info/warn/error line. The adapter captures stdout/stderr
+ * verbatim into bridge.log, which otherwise cannot be sequenced (#97021).
+ */
+export function installConsoleStamps(target = console) {
+  for (const method of ['log', 'info', 'warn', 'error']) {
+    const original = target[method].bind(target);
+    target[method] = (...args) => {
+      const text = format(...withoutSignalSessions(args));
+      original('%s', text ? `${formatLogStamp(new Date())} ${text}` : text);
+    };
+  }
+}
+
+/** Machine-read JSON event lines bypass the console stamp so line parsers see bare JSON. */
+export function writeJsonLine(payload, stream = process.stdout) {
+  stream.write(`${JSON.stringify(payload)}\n`);
 }

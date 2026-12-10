@@ -12,6 +12,7 @@ authenticated only at the global root.
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -149,8 +150,101 @@ def test_provider_auth_state_returns_none_when_neither_has_it(profile_env):
 # ---------------------------------------------------------------------------
 
 
+def test_codex_runtime_uses_global_pool_when_profile_singleton_is_empty(profile_env):
+    """Stale empty profile Codex state must not block the global credential pool."""
+    from hermes_cli.auth import resolve_codex_runtime_credentials
+
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={
+        "openai-codex": [{
+            "id": "glob-codex",
+            "label": "global-codex",
+            "auth_type": "oauth",
+            "priority": 0,
+            "source": "manual:device_code",
+            "access_token": "global-codex-access-token",
+            "refresh_token": "global-codex-refresh-token",
+        }],
+    }))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(
+        providers={
+            "openai-codex": {
+                "auth_mode": "chatgpt",
+                "tokens": {"access_token": "", "refresh_token": ""},
+            },
+        },
+        pool={"openai-codex": []},
+    ))
+
+    creds = resolve_codex_runtime_credentials(refresh_if_expiring=False)
+
+    assert creds["source"] == "credential_pool"
+    assert creds["api_key"] == "global-codex-access-token"
+
+    # Profile rows shadow the root the moment they exist (read_credential_pool precedence).
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(pool={
+        "openai-codex": [{"id": "prof", "auth_type": "oauth", "priority": 0,
+                          "access_token": "profile-codex-access-token", "refresh_token": "r"}],
+    }))
+    assert resolve_codex_runtime_credentials(refresh_if_expiring=False)["api_key"] == "profile-codex-access-token"
 
 
+def test_codex_cooldown_clear_writes_to_the_store_that_owns_the_borrowed_pool(profile_env):
+    """A restored quota must unfreeze the ROOT row a profile borrows; clearing the (empty)
+    profile store would leave every later resolve stuck on the stale cooldown."""
+    from hermes_cli.auth_codex import clear_codex_pool_quota_cooldowns
+
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={
+        "openai-codex": [{"id": "glob", "auth_type": "oauth", "priority": 0,
+                          "access_token": "global-codex-access-token", "refresh_token": "r",
+                          "last_status": "exhausted", "last_error_reason": "rate_limit",
+                          "last_error_reset_at": 4_102_444_800}],
+    }))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(pool={"openai-codex": []}))
+
+    assert clear_codex_pool_quota_cooldowns() == 1
+    root_rows = json.loads((profile_env["global"] / "auth.json").read_text())["credential_pool"]["openai-codex"]
+    assert root_rows[0].get("last_error_reset_at") is None
+
+
+def test_codex_cooldown_clear_never_touches_root_when_profile_owns_rows(profile_env):
+    """A profile with its own Codex rows is the owner: the root's cooldown state is not ours to
+    clear, even when none of the profile's rows are exhausted (0 cleared, root byte-identical)."""
+    from hermes_cli.auth_codex import clear_codex_pool_quota_cooldowns
+
+    root_file = profile_env["global"] / "auth.json"
+    _write(root_file, _make_auth_store(pool={
+        "openai-codex": [{"id": "glob", "auth_type": "oauth", "priority": 0,
+                          "access_token": "global-codex-access-token", "refresh_token": "r",
+                          "last_status": "exhausted", "last_error_reason": "rate_limit",
+                          "last_error_reset_at": 4_102_444_800}],
+    }))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(pool={
+        "openai-codex": [{"id": "prof", "auth_type": "oauth", "priority": 0,
+                          "access_token": "profile-codex-access-token", "refresh_token": "r"}],
+    }))
+    before = root_file.read_bytes()
+
+    assert clear_codex_pool_quota_cooldowns() == 0
+    assert root_file.read_bytes() == before
+
+
+def test_root_write_through_is_visible_to_the_next_fallback_read(profile_env):
+    """``_save_auth_store(target_path=root)`` must invalidate the mtime memo: a same-tick
+    read-after-write (coarse-mtime filesystems) would otherwise keep serving the stale root."""
+    import os
+    from hermes_cli.auth import _save_auth_store, read_credential_pool
+
+    root_file = profile_env["global"] / "auth.json"
+    _write(root_file, _make_auth_store(pool={"openai-codex": [{"id": "glob", "access_token": "old"}]}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(pool={"openai-codex": []}))
+    assert read_credential_pool("openai-codex")[0]["access_token"] == "old"  # primes the memo
+    stat = root_file.stat()
+
+    _save_auth_store(_make_auth_store(pool={"openai-codex": [{"id": "glob", "access_token": "new"}]}),
+                     target_path=root_file)
+    os.utime(root_file, ns=(stat.st_atime_ns, stat.st_mtime_ns))  # simulate a same-tick write
+
+    assert read_credential_pool("openai-codex")[0]["access_token"] == "new"
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +298,7 @@ def test_write_credential_pool_targets_profile_not_global(profile_env):
 
 def test_auth_lock_reentrancy_is_scoped_after_profile_context_switch(profile_env):
     """Changing profile context cannot inherit another store's lock depth."""
-    import hermes_cli.auth as auth
+    from hermes_cli import auth
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     profile_b = profile_env["global"] / "profiles" / "reviewer"
@@ -229,6 +323,83 @@ def test_auth_lock_reentrancy_is_scoped_after_profile_context_switch(profile_env
             reset_hermes_home_override(token)
 
     assert getattr(holder_a, "depth", 0) == 0
+
+
+@pytest.mark.platforms("posix")  # creating the symlink needs privileges on Windows
+def test_auth_lock_is_shared_by_homes_whose_auth_json_symlinks_one_store(tmp_path, monkeypatch):
+    """Homes whose auth.json symlinks one store (a supported way to share one grant; atomic_replace
+    writes through the link) must serialize: separate locks let a load-modify-save from one home
+    erase what the other just wrote."""
+    import threading
+
+    from hermes_cli import auth
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    shared = tmp_path / "shared" / "auth.json"
+    shared.parent.mkdir()
+    _write(shared, _make_auth_store(providers={}))
+    home_a, home_b = tmp_path / "agent-a", tmp_path / "agent-b"
+    for home in (home_a, home_b):
+        home.mkdir()
+        (home / "auth.json").symlink_to(shared)
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+
+    outcome: list = []
+
+    def home_b_takes_the_lock():
+        token = set_hermes_home_override(home_b)
+        try:
+            with auth._auth_store_lock(timeout_seconds=1.0):
+                outcome.append("acquired")
+        except TimeoutError:
+            outcome.append("waited")
+        finally:
+            reset_hermes_home_override(token)
+
+    with auth._auth_store_lock():  # home A holds the shared store
+        peer = threading.Thread(target=home_b_takes_the_lock)
+        peer.start()
+        peer.join(timeout=10)
+
+    assert outcome == ["waited"]
+
+
+@pytest.mark.platforms("posix")  # directory write bits; root bypasses them
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes any directory")
+def test_auth_lock_stays_beside_the_link_when_the_shared_directory_is_read_only(tmp_path, monkeypatch):
+    """A shared store whose directory we cannot write keeps working (atomic_replace's copy fallback
+    writes through the file): the lock must then stay beside the link, not fail to create."""
+    from hermes_cli import auth
+
+    shared = tmp_path / "shared" / "auth.json"
+    shared.parent.mkdir()
+    _write(shared, _make_auth_store(providers={}))
+    home = tmp_path / "agent-a"
+    home.mkdir()
+    (home / "auth.json").symlink_to(shared)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    shared.parent.chmod(0o555)
+    try:
+        with auth._auth_store_lock(timeout_seconds=1.0):
+            pass
+    finally:
+        shared.parent.chmod(0o755)
+
+    assert (home / "auth.lock").exists()
+    assert not (shared.parent / "auth.lock").exists()
+
+    # A lock that already exists in the shared directory is always the agreed one, even read-only:
+    # falling back beside each link would let two homes replace the store at once.
+    from hermes_cli.auth_store_paths import store_lock_path
+
+    shared_lock = shared.parent / "auth.lock"
+    shared_lock.write_text(" ", encoding="utf-8")
+    shared_lock.chmod(0o444)
+    assert store_lock_path(home / "auth.json") == shared_lock
+    # ...and actually taking it works: opening it for writing would fail with EACCES.
+    with auth._auth_store_lock(timeout_seconds=1.0):
+        auth._save_auth_store(_make_auth_store(providers={"p": {"api_key": "k"}}))
+    assert json.loads(shared.read_text())["providers"]["p"] == {"api_key": "k"}
 
 
 # ---------------------------------------------------------------------------

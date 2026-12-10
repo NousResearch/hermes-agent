@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import functools
 import threading
-from typing import Callable, Generic, Optional, TypeVar
+from typing import Callable, Generic, Optional, TypeVar, cast
 
-__all__ = ["lazy_singleton", "SingletonSlot"]
+__all__ = ["SingletonSlot", "lazy_singleton"]
 
 T = TypeVar("T")
 
@@ -21,7 +21,7 @@ class SingletonSlot(Generic[T]):
     The factory runs at most once under concurrent first calls; if it raises, nothing is cached
     and the next call retries. ``_slot.get(lambda: Honcho(**resolve(config)))``."""
 
-    __slots__ = ("_lock", "_value", "_set")
+    __slots__ = ("_lock", "_set", "_value")
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -31,10 +31,10 @@ class SingletonSlot(Generic[T]):
     def get(self, factory: Callable[[], T]) -> T:
         # Fast path without the lock: a bool + ref read is atomic under the GIL.
         if self._set:
-            return self._value  # type: ignore[return-value]
+            return cast(T, self._value)
         with self._lock:
             if self._set:
-                return self._value  # type: ignore[return-value]
+                return cast(T, self._value)
             value = factory()
             self._value = value
             self._set = True

@@ -2,39 +2,20 @@
 
 import dataclasses
 import logging
-from pathlib import Path
+from contextvars import ContextVar
 
 from gateway.session import SessionContext
 
 logger = logging.getLogger(__name__)
 
 
-def _read_yaml_mapping_strict(path: Path) -> dict:
-    import yaml
-
-    try:
-        with path.open(encoding="utf-8") as handle:
-            value = yaml.safe_load(handle)
-    except FileNotFoundError:
-        return {}
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ValueError("Expected a YAML mapping")
-    return value
-
-
 def _load_redact_pii_policy() -> bool:
-    # The normal config loader intentionally swallows policy I/O/parse errors.
+    # Strict read: no last-good fallback and no fail-open {} (the normal gateway loader swallows
+    # policy I/O/parse errors). Same pipeline as the gateway: ${VAR} expansion, managed overlay.
     from gateway.run import _gateway_config_home
-    from hermes_cli.config import _deep_merge, _expand_env_vars
-    from hermes_cli import managed_scope
+    from hermes_cli.config_effective import load_user_config_effective
 
-    raw = _expand_env_vars(_read_yaml_mapping_strict(_gateway_config_home() / "config.yaml"))
-    managed_dir = managed_scope.get_managed_dir()
-    if managed_dir is not None:
-        managed = _expand_env_vars(_read_yaml_mapping_strict(Path(managed_dir) / "config.yaml"))
-        raw = _deep_merge(raw, managed)
+    raw = load_user_config_effective(_gateway_config_home() / "config.yaml", fail_closed=True, backup=False)
     privacy = raw.get("privacy")
     if privacy is None:
         privacy = {}
@@ -75,7 +56,7 @@ def bind_session_context_for_turn(runner, context: SessionContext) -> tuple[list
 def source_with_trigger_message_id(event, source=None):
     source = source if source is not None else event.source
     message_id = str(getattr(event, "message_id", None) or "").strip()
-    if message_id and message_id != source.message_id:
+    if message_id and dataclasses.is_dataclass(source) and message_id != getattr(source, "message_id", None):
         source = dataclasses.replace(source, message_id=message_id)
         event.source = source
     return source
@@ -86,6 +67,30 @@ def bind_followup_event_context(runner, event, *, session_key: str, session_id: 
     # its identity before starting any work for the next authenticated event.
     source = source_with_trigger_message_id(event)
     context = SessionContext(source=source, connected_platforms=[], home_channels={},
-                             session_key=session_key, session_id=session_id)
-    bind_session_context_for_turn(runner, context)
+                             session_key=session_key, session_id=session_id, turn_event=event)
+    try:
+        bind_session_context_for_turn(runner, context)
+    except Exception:
+        # The opener's identity must not ride into this turn: withhold external metadata instead.
+        from gateway.session_context import _SESSION_REDACT_PII
+        logger.warning("Queued follow-up identity could not be bound; omitting external MCP session metadata")
+        _SESSION_REDACT_PII.set(None)
     return source
+
+
+def _session_context_vars() -> list[ContextVar]:
+    from gateway import session_context
+
+    found = {id(v): v for v in vars(session_context).values() if isinstance(v, ContextVar)}
+    found.update({id(v): v for v in session_context._VAR_MAP.values()})
+    return list(found.values())
+
+
+def snapshot_session_binding() -> list[tuple[ContextVar, object]]:
+    """Every gateway session context variable with its current value (identity, actor, privacy)."""
+    return [(var, var.get()) for var in _session_context_vars()]
+
+
+def restore_session_binding(snapshot: list[tuple[ContextVar, object]]) -> None:
+    for var, value in snapshot:
+        var.set(value)

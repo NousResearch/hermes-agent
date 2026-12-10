@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, write_txn
+from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
 
 
@@ -118,26 +118,19 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     idempotent (``CREATE TABLE IF NOT EXISTS`` + additive migrations) and cached per-path per-process.
     """
     path = db_path if db_path is not None else projects_db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     resolved = str(path.resolve())
-    conn = sqlite3.connect(str(path))
-    try:
-        conn.row_factory = sqlite3.Row
-        from hermes_state_wal import apply_wal_with_fallback
 
-        apply_wal_with_fallback(conn, db_label="projects.db")
-        conn.execute("PRAGMA foreign_keys=ON")
-        if resolved not in _INITIALIZED_PATHS:
-            conn.executescript(SCHEMA_SQL)
-            cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
-            for col in _OPTIONAL_PROJECT_COLUMNS:
-                if col not in cols:
-                    _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
-            _INITIALIZED_PATHS.add(resolved)
-    except Exception:
-        conn.close()
-        raise
-    return conn
+    def _initialize(conn: sqlite3.Connection) -> None:
+        if resolved in _INITIALIZED_PATHS:
+            return
+        conn.executescript(SCHEMA_SQL)
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
+        for col in _OPTIONAL_PROJECT_COLUMNS:
+            if col not in cols:
+                _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+        _INITIALIZED_PATHS.add(resolved)
+
+    return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
 
 
 @contextlib.contextmanager
@@ -175,7 +168,7 @@ class Project:
     board_slug: Optional[str] = None
     primary_path: Optional[str] = None
     archived: bool = False
-    folders: List[ProjectFolder] = field(default_factory=list)
+    folders: list[ProjectFolder] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
@@ -263,9 +256,33 @@ def create_project(
     return pid
 
 
-def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> List[Project]:
+def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> list[Project]:
     sql = "SELECT * FROM projects" + ("" if include_archived else " WHERE archived = 0") + " ORDER BY created_at ASC"
     return [_load_project(conn, r) for r in conn.execute(sql).fetchall()]
+
+
+def is_active_project_id(home: Path | str, project_id: str) -> bool:
+    """Return True iff *project_id* names an unarchived project in ``<home>/projects.db``.
+
+    Read-only: never creates ``projects.db`` when absent, and returns False if missing or unreadable.
+    """
+    if not isinstance(project_id, str) or not project_id.strip():
+        return False
+    db_path = Path(home) / "projects.db"
+    if not db_path.is_file():
+        return False
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return False
+    try:
+        row = conn.execute("SELECT archived FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return row is not None and not bool(row[0])
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
 
 
 def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
@@ -436,19 +453,27 @@ def clear_discovered_repos(conn: sqlite3.Connection, *, policy_key: Optional[str
         _clear_repos_locked(conn, True, policy_key)
 
 
+class DiscoveryPolicyChanged(RuntimeError):
+    """The discovery cache was reconciled to another policy while a scan for this one ran."""
+
+
 def record_discovered_repos(
     conn: sqlite3.Connection, repos: Iterable[tuple[str, Optional[str]]], *, replace: bool = False,
-    policy_key: Optional[str] = None,
+    policy_key: Optional[str] = None, only_if_current_policy: bool = False,
 ) -> int:
     """Persist scanned ``(root, label)`` repo roots (normalized; label falls back to basename) and
     return the row count. ``replace`` = authoritative fresh scan: stale rows are deleted first so old
-    eval/worktree noise doesn't live forever."""
+    eval/worktree noise doesn't live forever. ``only_if_current_policy``: the rows come from a scan
+    of ``policy_key``, so raise :class:`DiscoveryPolicyChanged` and write nothing when the cache was
+    reconciled to another policy meanwhile (checked inside the write transaction)."""
     now = _now()
     rows = [
         (norm, label or os.path.basename(norm) or norm, now)
         for norm, label in ((_normalize_path(root), label) for root, label in repos) if norm
     ]
     with write_txn(conn):
+        if only_if_current_policy and get_discovery_policy_key(conn) not in (None, policy_key):
+            raise DiscoveryPolicyChanged(policy_key)
         if replace:
             conn.execute("DELETE FROM discovered_repos")
         if rows:
@@ -461,7 +486,7 @@ def record_discovered_repos(
     return len(rows)
 
 
-def list_discovered_repos(conn: sqlite3.Connection) -> List[dict]:
+def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     """All cached discovered repo roots, most-recently-seen first."""
     return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
 

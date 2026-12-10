@@ -9,19 +9,24 @@ failures are fail-OPEN (``continue``); the turn budget is the backstop.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_time import safe_strftime
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +54,18 @@ DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
 # on concrete evidence instead of a vibe check.
 DEFAULT_GATE_TIMEOUT_SECONDS = 300
 DEFAULT_GATE_MAX_RETRIES = 3
+# Longest a pid/session wait barrier may hold the loop before judging resumes. Timed barriers
+# (``waiting_until``) carry their own deadline and are exempt.
+_MAX_BARRIER_WAIT_S = 30 * 60
 # Bounded tail of a failed gate's combined stdout/stderr fed back to the agent.
 _GATE_OUTPUT_TAIL_CHARS = 3000
+# ``/goal gate add --freeze <path>``: the cache directories a check regenerates on every run are the
+# only entries left out of the digest (their contents are never read by a frozen gate, which gets a
+# private bytecode prefix); everything else, stray ``.pyc`` files included, is hashed. A tree holding
+# a repository (``.git``) is refused at add time: its hooks and config run code yet change on every
+# commit. The entry cap keeps one hash pass bounded at every turn boundary.
+_FREEZE_SKIP_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+_FREEZE_MAX_FILES = 10_000
 
 
 CONTINUATION_PROMPT_TEMPLATE = (
@@ -76,7 +91,7 @@ CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
     "user input, say so clearly and stop."
 )
 
-# With /subgoal criteria: surfaced verbatim to the agent and to the judge.
+# With /goal add criteria: surfaced verbatim to the agent and to the judge.
 CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
@@ -125,7 +140,13 @@ JUDGE_SYSTEM_PROMPT = (
     "user input to proceed.\n"
     "Return BLOCKED with the reason describing what is blocking. BLOCKED is "
     "a refusal, not a completion — never return BLOCKED for a goal that "
-    "was achieved.\n\n"
+    "was achieved.\n"
+    "When the block is an error the agent hit (an HTTP status, an API, "
+    "sign-in or token failure), quote the error text verbatim in the reason "
+    "and attribute it only to a provider, service or credential the response "
+    "itself names. Never infer one the response does not name — an unnamed "
+    "401 belongs to the model provider the agent was calling, not to some "
+    "other service's token.\n\n"
     "WAIT — the goal is NOT done, but the next step is to wait for async "
     "work to finish rather than act again. Choose this ONLY when the agent's "
     "progress is genuinely gated on something running on its own:\n"
@@ -138,6 +159,11 @@ JUDGE_SYSTEM_PROMPT = (
     "``wait_on_pid`` (releases on exit only).\n"
     "- The agent says it is rate-limited / backing off / must wait a fixed "
     "period — return seconds in ``wait_for_seconds``.\n"
+    "- The agent has delegated subagents still running (stated below as "
+    "active delegations) and the response says it is waiting on them with "
+    "nothing else dispatchable — return ``wait_for_seconds`` between 600 and "
+    "1800. Their results wake the agent on their own; re-poking it now only "
+    "produces a status recap.\n"
     "Picking WAIT parks the loop without burning a turn; it resumes "
     "automatically when the pid exits or the time elapses. Do NOT pick WAIT "
     "just because work remains — only when re-poking now would be pure "
@@ -156,6 +182,12 @@ JUDGE_SYSTEM_PROMPT = (
     "accepted (true=done, false=continue)."
 )
 
+# Judge prompt line for live delegated subagents (WAIT-for-seconds vs CONTINUE).
+JUDGE_DELEGATIONS_BLOCK_TEMPLATE = (
+    "Active delegations: the agent has {count} delegated subagent batch(es) still running; "
+    "their results are delivered to it automatically when they finish.\n\n"
+)
+
 # Judge prompt block listing running background processes (WAIT vs CONTINUE, which pid).
 JUDGE_BACKGROUND_BLOCK_TEMPLATE = (
     "Background processes the agent currently has running (it may be waiting "
@@ -170,7 +202,7 @@ JUDGE_USER_PROMPT_TEMPLATE = (
     "Is the goal satisfied — done, blocked, continue, or wait?"
 )
 
-# With /subgoal criteria: the judge must see ALL of them met, not just the original goal.
+# With /goal add criteria: the judge must see ALL of them met, not just the original goal.
 JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "Goal:\n{goal}\n\n"
     "Additional criteria the user added mid-loop (all must also be "
@@ -274,11 +306,11 @@ class GoalContract:
     def is_empty(self) -> bool:
         return not any(getattr(self, f).strip() for f in _CONTRACT_FIELDS)
 
-    def to_dict(self) -> Dict[str, str]:
+    def to_dict(self) -> dict[str, str]:
         return {f: getattr(self, f) for f in _CONTRACT_FIELDS}
 
     @classmethod
-    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "GoalContract":
+    def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalContract:
         if not isinstance(data, dict):
             return cls()
         return cls(**{f: str(data.get(f) or "").strip() for f in _CONTRACT_FIELDS})
@@ -288,7 +320,7 @@ class GoalContract:
         return "\n".join(f"- {_CONTRACT_LABELS[f]}: {getattr(self, f).strip()}" for f in _CONTRACT_FIELDS if getattr(self, f).strip())
 
 
-def parse_contract(text: str) -> Tuple[str, GoalContract]:
+def parse_contract(text: str) -> tuple[str, GoalContract]:
     """Split user-typed goal text into a headline + contract from inline ``field: value`` lines.
 
     A headline without an explicit ``outcome:`` IS the outcome — it is not duplicated into the
@@ -296,8 +328,8 @@ def parse_contract(text: str) -> Tuple[str, GoalContract]:
     """
     if not text:
         return "", GoalContract()
-    headline_parts: List[str] = []
-    fields: Dict[str, List[str]] = {f: [] for f in _CONTRACT_FIELDS}
+    headline_parts: list[str] = []
+    fields: dict[str, list[str]] = {f: [] for f in _CONTRACT_FIELDS}
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
@@ -313,7 +345,7 @@ def parse_contract(text: str) -> Tuple[str, GoalContract]:
     return " ".join(headline_parts).strip(), contract
 
 
-def _render_extra_criteria(subgoals: List[str]) -> str:
+def _render_extra_criteria(subgoals: list[str]) -> str:
     return "\n".join(f"- Extra criterion {i}: {text}" for i, text in enumerate(subgoals, start=1))
 
 
@@ -332,16 +364,18 @@ class GoalGate:
     attempts: int = 0
     last_exit_code: Optional[int] = None
     last_output_tail: str = ""
-    # Workspace fingerprint at the last FAILED run — skips re-running an identical gate unchanged.
-    last_failed_fingerprint: str = ""
+    # Path (relative to the gate workspace) -> digest taken when the gate was added. The agent can
+    # make any test pass by editing the test; a frozen path that no longer matches fails the gate.
+    frozen: dict[str, str] = field(default_factory=dict)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "GoalGate":
+    def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
         if not isinstance(data, dict):
             return cls(command="")
+        frozen = data.get("frozen")
         return cls(
             command=str(data.get("command") or ""),
             timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
@@ -349,44 +383,138 @@ class GoalGate:
             attempts=int(data.get("attempts") or 0),
             last_exit_code=(int(data["last_exit_code"]) if data.get("last_exit_code") is not None else None),
             last_output_tail=str(data.get("last_output_tail") or ""),
-            last_failed_fingerprint=str(data.get("last_failed_fingerprint") or ""),
+            frozen={str(k): str(v) for k, v in frozen.items()} if isinstance(frozen, dict) else {},
         )
 
+    def changed_frozen_paths(self, cwd: Optional[str]) -> list[str]:
+        """Frozen paths whose content differs from the add-time digest (a vanished one included)."""
+        changed = []
+        for path, digest in self.frozen.items():
+            try:
+                now = freeze_digest(path, cwd)
+            except (OSError, ValueError):
+                now = None
+            if now != digest:
+                changed.append(path)
+        return changed
 
-def workspace_fingerprint(cwd: Optional[str] = None) -> str:
-    """sha256 of ``git rev-parse HEAD`` + ``git status --porcelain``; "" outside git (never matches,
-    so gates always re-run — a safe fallback)."""
-    workdir = cwd or os.getcwd()
+
+def _file_sha256(path: Path) -> str:
+    # Non-blocking open + fstat: an entry swapped for a FIFO after the type scan must not hang the
+    # hash pass; anything but a regular file reads as changed.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError(f"{path} is no longer a regular file")
+    h = hashlib.sha256()
+    with os.fdopen(fd, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _freeze_entries(root: Path, path: str, adding: bool):
+    """``(kind, relative path, value)`` for every entry under ``root``, read with ``lstat`` so
+    nothing is followed and only regular files are opened (a FIFO would block the hash pass).
+    A symlink records its target text; at add time one is refused, because what it points to
+    lies outside the snapshot and could be rewritten without changing it."""
+    stack, count = [root], 0
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            rel = Path(entry.path).relative_to(root).as_posix()
+            count += 1
+            if count > _FREEZE_MAX_FILES:
+                raise ValueError(f"{path} holds more than {_FREEZE_MAX_FILES} entries; freeze a narrower path")
+            if adding and entry.name == ".git":
+                raise ValueError(f"{path} contains a repository ({rel}); freeze the test files, not the repo")
+            if entry.is_symlink():
+                if adding:
+                    raise ValueError(f"{path} contains a symlink ({rel}); freeze the path it points to instead")
+                yield "link", rel, os.readlink(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                if entry.name not in _FREEZE_SKIP_DIRS:
+                    yield "dir", rel, ""
+                    stack.append(Path(entry.path))
+            elif entry.is_file(follow_symlinks=False):
+                yield "file", rel, _file_sha256(Path(entry.path))
+            else:
+                yield "special", rel, ""
+
+
+def freeze_digest(path: str, cwd: Optional[str], *, adding: bool = False) -> str:
+    """SHA-256 of a file, or of every entry under a directory (names, types, file contents,
+    symlink targets), so an added, removed, retyped or edited entry anywhere changes the digest.
+    Raises ``FileNotFoundError`` for a missing path, ``ValueError`` past ``_FREEZE_MAX_FILES``
+    entries or, when ``adding``, for a symlink or repository inside the tree."""
+    root = (Path(cwd or ".") / Path(path).expanduser()).resolve()
+    if root.is_file():
+        return _file_sha256(root)
+    if not root.is_dir():
+        raise FileNotFoundError(f"no such file or directory: {path}")
+    h = hashlib.sha256()
+    for kind, rel, value in _freeze_entries(root, path, adding):
+        h.update(f"{kind}\0{rel}\0{value}\n".encode())
+    return h.hexdigest()
+
+
+def _gate_workspace() -> tuple[Optional[str], Optional[str]]:
+    """``(cwd, refusal)`` for this check's gates. A multi-session backend's process directory is not
+    the session's project, so gates run in the scoped session workspace (#125369). A declared
+    workspace that is not a directory on this host (deleted, remote, container) is a refusal: a
+    relative gate run anywhere else would check a different project and could pass a failing goal,
+    and no agent turn can fix it, so the caller pauses instead of retrying.
+    No declared workspace keeps the classic resolution (TERMINAL_CWD, else the launch directory)."""
+    from agent.runtime_cwd import resolve_agent_cwd, scoped_session_cwd
+
+    declared = scoped_session_cwd()
+    if declared:
+        path = Path(declared).expanduser()
+        if path.is_dir():
+            return str(path), None
+        return None, (f"the session workspace {declared} is not a directory on this host, "
+                      "and running gates anywhere else would check a different project")
     try:
-        outputs = []
-        for argv, timeout in (
-            (["git", "rev-parse", "HEAD"], 10),
-            (["git", "status", "--porcelain"], 30),
-        ):
-            proc = subprocess.run(
-                argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=timeout, cwd=workdir, stdin=subprocess.DEVNULL, env=noninteractive_git_env(),
-            )
-            if proc.returncode != 0:
-                return ""
-            outputs.append(proc.stdout)
-        blob = outputs[0].strip() + "\n" + outputs[1]
-        return hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest()
-    except Exception:
-        return ""
+        return str(resolve_agent_cwd()), None
+    except OSError:
+        return None, None  # deleted launch directory: subprocess reports it per gate
 
 
-def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> Tuple[bool, int, str]:
+@contextlib.contextmanager
+def _gate_env(gate: GoalGate):
+    """``None`` (inherit) for a plain gate. A frozen gate gets a fresh private
+    ``PYTHONPYCACHEPREFIX``: bytecode caches are outside the digest (the check writes them itself),
+    so without it Python and pytest would load a ``__pycache__`` entry the agent planted beside the
+    unchanged source instead of the source."""
+    if not gate.frozen:
+        yield None
+        return
+    from hermes_constants import get_scratch_dir
+    from terminal_backends.local import build_subprocess_env
+
+    with tempfile.TemporaryDirectory(prefix="goal-gate-pycache-", dir=get_scratch_dir(prune=False)) as cache:
+        # Same env a plain gate inherits (secrets kept, home untouched), plus the private prefix.
+        yield build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
+                                   extra={"PYTHONPYCACHEPREFIX": cache})
+
+
+def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:
     """Run one gate through the shell. Returns ``(passed, exit_code, output_tail)``; a timeout kills
     the process and counts as exit code -1."""
     try:
-        # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding of
-        # one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader thread and
-        # the tail the agent needs arrives empty.
-        proc = subprocess.run(
-            gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None,
-        )
+        # Inside the try: a cache dir that cannot be made or removed (full disk, unwritable scratch)
+        # is a failed gate the loop reports, not an exception that ends the goal check.
+        with _gate_env(gate) as env:
+            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding
+            # of one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader
+            # thread and the tail the agent needs arrives empty.
+            proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
+                gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
+                check=False,
+            )
         combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
         return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
     except subprocess.TimeoutExpired as exc:
@@ -414,8 +542,8 @@ class GoalState:
     # Tracked separately from parse failures: a broken API key returns 401 every call and must
     # auto-pause instead of burning the budget on an unreachable judge.
     consecutive_transport_failures: int = 0   # judge API/transport errors in a row
-    # User-added criteria (/subgoal). Both the judge and continuation prompts include them.
-    subgoals: List[str] = field(default_factory=list)
+    # User-added criteria (/goal add). Both the judge and continuation prompts include them.
+    subgoals: list[str] = field(default_factory=list)
     # Wait barrier (judge ``wait`` verdict or ``/goal wait``): parks the loop instead of re-poking the
     # agent into busy-work. pid → until exit; session → until that process_registry session's OWN
     # trigger fires (exit OR watch_patterns match — preferred for watchers that signal mid-run);
@@ -425,20 +553,23 @@ class GoalState:
     waiting_on_pid: Optional[int] = None
     waiting_on_session: Optional[str] = None
     waiting_until: float = 0.0
+    # Live delegation batches when a timed WAIT was set because of them; the barrier lifts as soon
+    # as that count drops (a batch returned), not only when the timer runs out.
+    waiting_on_delegations: int = 0
     waiting_reason: Optional[str] = None
     waiting_since: float = 0.0
     contract: GoalContract = field(default_factory=GoalContract)
     # /goal gate add <cmd>: ALL must pass before the judge may declare done.
-    gates: List[GoalGate] = field(default_factory=list)
+    gates: list[GoalGate] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, raw: str) -> "GoalState":
+    def from_json(cls, raw: str) -> GoalState:
         data = json.loads(raw)
         raw_subgoals = data.get("subgoals") or []
-        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures")}
+        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since")}
         return cls(
             goal=data.get("goal", ""),
@@ -470,22 +601,23 @@ class GoalState:
         self.waiting_on_pid = None
         self.waiting_on_session = None
         self.waiting_until = 0.0
+        self.waiting_on_delegations = 0
         self.waiting_reason = None
         self.waiting_since = 0.0
 
 
-# ── Persistence (SessionDB state_meta) ────────────────────────────────
+# ── Persistence (state_meta) ──────────────────────────────────────────
 
 def _meta_key(session_id: str) -> str:
     return f"goal:{session_id}"
 
 
-_DB_CACHE: Dict[str, Any] = {}
+_DB_CACHE: dict[str, Any] = {}
 _DB_BOOTSTRAP_LOCK = threading.Lock()
-_DB_BOOTSTRAP_INFLIGHT: Dict[str, threading.Event] = {}
+_DB_BOOTSTRAP_INFLIGHT: dict[str, threading.Event] = {}
 
 # How long a loop-thread caller waits for an ALREADY-RUNNING bootstrap before degrading to None.
-# Normal SessionDB init is ~10-100ms so a mid-bootstrap call usually picks the cached instance up;
+# A normal store open is ~10-100ms so a mid-bootstrap call usually picks the cached handle up;
 # a contended init (locked state.db mid-migration) exceeds it and degrades. Far under the
 # watchdog's probe window.
 _DB_BOOTSTRAP_LOOP_WAIT_S = 0.25
@@ -498,45 +630,39 @@ _DB_BOOTSTRAP_INIT_WAIT_S = 1.5
 
 
 def _bootstrap_session_db(home: str, done: threading.Event) -> None:
-    """Construct SessionDB off-loop and populate the cache (worker thread)."""
+    """Open the store handle off-loop and populate the cache (worker thread)."""
     try:
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-        from hermes_state import SessionDB
-
-        # Bind the caller's home for this thread: the cache key is the caller's scoped home, and
-        # without the override a multiplexed worker thread would resolve the process env (default
-        # profile) and cache the wrong profile's DB under this profile's key.
-        token = set_hermes_home_override(home)
-        try:
-            db = SessionDB()
-        finally:
-            reset_hermes_home_override(token)
+        db = _acquire_session_db(home)
     except Exception as exc:  # pragma: no cover
-        logger.debug("GoalManager: background SessionDB() raised (%s)", exc)
+        logger.debug("GoalManager: background store open raised (%s)", exc)
         db = None
     with _DB_BOOTSTRAP_LOCK:
         if db is not None and home not in _DB_CACHE:
             _DB_CACHE[home] = db
+            db = None
         _DB_BOOTSTRAP_INFLIGHT.pop(home, None)
+    if db is not None:  # lost the race; drop our reference
+        _release_session_db(db)
     done.set()
 
 
 def _get_session_db() -> Optional[Any]:
-    """Cached SessionDB per HERMES_HOME (profile switches pick the right DB); None on any failure.
+    """Cached store handle per HERMES_HOME (profile switches pick the right store); None on any failure.
 
-    Never constructs SessionDB on an event-loop thread: a cache miss there kicks a one-shot background
+    Never opens the store on an event-loop thread: a cache miss there kicks a one-shot background
     bootstrap and waits a bounded grace window (the kick call waits ``_DB_BOOTSTRAP_INIT_WAIT_S`` so a
     healthy cold init completes and the first write isn't dropped).
     """
     try:
         from hermes_constants import get_hermes_home
-        from hermes_state import SessionDB
 
         home = str(get_hermes_home())
     except Exception as exc:  # pragma: no cover
-        logger.debug("GoalManager: SessionDB bootstrap failed (%s)", exc)
+        logger.debug("GoalManager: store bootstrap failed (%s)", exc)
         return None
 
+    # ``hermes profile delete`` force-closes every store under the profile home before rmtree; a
+    # cached handle opens the store again on its next touch, so a same-name recreate writes a live store.
     cached = _DB_CACHE.get(home)
     if cached is not None:
         return cached
@@ -564,21 +690,33 @@ def _get_session_db() -> Optional[Any]:
         return _DB_CACHE.get(home)
 
     try:
-        db = SessionDB()
+        db = _acquire_session_db(home)
     except Exception as exc:  # pragma: no cover
-        logger.debug("GoalManager: SessionDB() raised (%s)", exc)
+        logger.debug("GoalManager: store open raised (%s)", exc)
         return None
     with _DB_BOOTSTRAP_LOCK:
         existing = _DB_CACHE.get(home)
         if existing is not None:
-            # A concurrent bootstrap won the race; close ours so connections don't leak.
-            try:
-                db.close()
-            except Exception:
-                pass
+            # A concurrent bootstrap won the race; drop our reference so connections don't leak.
+            _release_session_db(db)
             return existing
         _DB_CACHE[home] = db
     return db
+
+
+def _acquire_session_db(home: str):
+    """A handle on ``home``'s process-shared store, the one writer per profile every handle shares (a
+    second writer beside the gateway's carries its own close-time checkpoint, the #90837 corruption
+    shape). The store opens here, on the calling thread, so an unopenable store raises here."""
+    from persistence_assembly import open_persistence, profile_scope
+    return open_persistence(profile_scope(home=Path(home)), eager=True)
+
+
+def _release_session_db(db) -> None:
+    try:
+        db.close()
+    except Exception:
+        pass
 
 
 def _warn_dropped_write(manager: str, kind: str, session_id: str) -> None:
@@ -599,7 +737,7 @@ def load_goal(session_id: str) -> Optional[GoalState]:
     if db is None:
         return None
     try:
-        raw = db.get_meta(_meta_key(session_id))
+        raw = db.state_meta.get(_meta_key(session_id))
     except Exception as exc:
         logger.debug("GoalManager: get_meta failed: %s", exc)
         return None
@@ -613,7 +751,7 @@ def load_goal(session_id: str) -> Optional[GoalState]:
 
 
 def save_goal(session_id: str, state: GoalState) -> None:
-    """Persist a goal to SessionDB. No-op if DB unavailable."""
+    """Persist a goal to the session store. No-op if the store is unavailable."""
     if not session_id:
         return
     db = _get_session_db()
@@ -621,7 +759,7 @@ def save_goal(session_id: str, state: GoalState) -> None:
         _warn_dropped_write("GoalManager", "goal", session_id)
         return
     try:
-        db.set_meta(_meta_key(session_id), state.to_json())
+        db.state_meta.set(_meta_key(session_id), state.to_json())
     except Exception as exc:
         logger.debug("GoalManager: set_meta failed: %s", exc)
 
@@ -698,7 +836,7 @@ def _session_waiting(session_id: str) -> bool:
     if not session_id:
         return False
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         return bool(process_registry.is_session_waiting(session_id))
     except Exception:
@@ -730,7 +868,7 @@ def _goal_judge_timeout() -> float:
     return _goal_judge_setting("timeout", DEFAULT_JUDGE_TIMEOUT, float)
 
 
-def _extract_json_object(raw: str) -> Optional[Dict[str, Any]]:
+def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
     """Best-effort: strip code fences, parse the blob, else pull the first ``{...}`` out."""
     if not raw:
         return None
@@ -753,7 +891,7 @@ def _extract_json_object(raw: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _parse_judge_response(raw: str) -> Tuple[str, str, bool, Optional[Dict[str, Any]]]:
+def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
     """Parse the judge's reply, fail-open. Returns ``(verdict, reason, parse_failed, wait_directive)``.
 
     ``parse_failed`` flags non-JSON output so callers can auto-pause after N in a row.
@@ -803,10 +941,10 @@ def _parse_judge_response(raw: str) -> Tuple[str, str, bool, Optional[Dict[str, 
     return "continue", f"{reason} (wait verdict had no target — continuing)", False, None
 
 
-def _render_background_block(background_processes: Optional[List[Dict[str, Any]]]) -> str:
+def _render_background_block(background_processes: Optional[list[dict[str, Any]]]) -> str:
     """Render RUNNING ``process_registry.list_sessions()`` entries for the judge prompt. Empty string
     when nothing is running, so the prompt stays byte-identical to the no-background case."""
-    lines: List[str] = []
+    lines: list[str] = []
     for p in background_processes or []:
         if not isinstance(p, dict) or p.get("status") == "exited" or not p.get("pid"):
             continue
@@ -854,10 +992,11 @@ def judge_goal(
     last_response: str,
     *,
     timeout: Optional[float] = None,
-    subgoals: Optional[List[str]] = None,
-    background_processes: Optional[List[Dict[str, Any]]] = None,
+    subgoals: Optional[list[str]] = None,
+    background_processes: Optional[list[dict[str, Any]]] = None,
     contract: Optional[GoalContract] = None,
-) -> Tuple[str, str, bool, Optional[Dict[str, Any]], bool]:
+    active_delegations: int = 0,
+) -> tuple[str, str, bool, Optional[dict[str, Any]], bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
     Returns ``(verdict, reason, parse_failed, wait_directive, transport_failed)``; verdict is done /
@@ -873,6 +1012,7 @@ def judge_goal(
 
     try:
         from agent.auxiliary_client import call_llm
+        from agent.auxiliary_unavailable import AuxiliaryClientUnavailable
     except Exception as exc:
         logger.debug("goal judge: auxiliary client import failed: %s", exc)
         return "continue", "auxiliary client unavailable", False, None, False
@@ -883,8 +1023,9 @@ def judge_goal(
     common = dict(
         goal=_truncate(goal, 2000),
         response=_truncate(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
-        background_block=_render_background_block(background_processes),
-        current_time=datetime.now(tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
+        background_block=_render_background_block(background_processes)
+        + (JUDGE_DELEGATIONS_BLOCK_TEMPLATE.format(count=active_delegations) if active_delegations > 0 else ""),
+        current_time=safe_strftime(datetime.now(tz=UTC).astimezone(), "%Y-%m-%d %H:%M:%S %Z"),
     )
     if contract is not None and not contract.is_empty():
         contract_block = contract.render_block()
@@ -899,6 +1040,11 @@ def judge_goal(
 
     try:
         raw = _call_goal_judge_llm(call_llm, JUDGE_SYSTEM_PROMPT, prompt, timeout)
+    except AuxiliaryClientUnavailable as exc:
+        # No client at all (e.g. a dead Nous refresh token): name the cause so the user is sent to
+        # re-authenticate, not to context-length / model debugging (#42177). Still fails open.
+        logger.info("goal judge: auxiliary client unavailable (%s) — falling through to continue", exc)
+        return "continue", f"goal_judge auxiliary client unavailable: {exc}", False, None, True
     except Exception as exc:
         logger.info("goal judge: API call failed (%s) — falling through to continue", exc)
         return "continue", f"judge error: {type(exc).__name__}", False, None, True
@@ -909,17 +1055,88 @@ def judge_goal(
     return verdict, reason, parse_failed, wait_directive, False
 
 
-def gather_background_processes(task_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Fail-safe snapshot of RUNNING ``process_registry`` sessions for the judge; ``[]`` on any error
-    so the loop degrades to its pre-wait-barrier behavior."""
+def count_active_delegations(session_id: Optional[str]) -> int:
+    """Live async delegation batches spawned by this session (fail-safe 0)."""
+    if not session_id:
+        return 0
     try:
-        from tools.process_registry import process_registry
+        from agent.subagents.background import _LIVE_STATES, _session_records
+        return len(_session_records(_LIVE_STATES, "", "", str(session_id)))
+    except Exception:
+        return 0
+
+
+# `/goal <text>` kicks the loop by sending the goal as the next user turn. When that text IS what
+# the user just said (a pasted handoff note, a plan the agent already has), re-sending it makes the
+# agent spend a turn deciding it is a replay (11 API calls, 6 min, in one run) and duplicates ~2k
+# tokens of context. The pointer is used only when the goal is substantially the WHOLE last
+# message: a short goal that merely appears inside a longer one ("ship the API" after a message
+# offering API or UI work) selects one option, and two different goals must not kick identically.
+GOAL_ALREADY_SEEN_KICK = "[Goal set] Continue with the goal you were just given; there is no need to re-read it."
+_GOAL_REPASTE_MIN_CHARS = 400
+_GOAL_REPASTE_MIN_SHARE = 0.8
+
+
+def goal_kick_prompt(goal: str, last_user_message: Any) -> str:
+    """The goal text, or ``GOAL_ALREADY_SEEN_KICK`` when ``last_user_message`` is essentially that text."""
+    content = last_user_message
+    if isinstance(content, list):
+        content = " ".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    goal_norm, last_norm = " ".join(str(goal or "").split()), " ".join(str(content or "").split())
+    if (
+        len(goal_norm) >= _GOAL_REPASTE_MIN_CHARS
+        and goal_norm in last_norm
+        and len(goal_norm) >= _GOAL_REPASTE_MIN_SHARE * len(last_norm)
+    ):
+        return GOAL_ALREADY_SEEN_KICK
+    return goal
+
+
+def last_user_message_content(history: Any) -> Any:
+    """Content of the newest ``role == "user"`` message in an OpenAI-shaped history, else ``""``."""
+    for msg in reversed(history or []):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            return msg.get("content")
+    return ""
+
+
+def last_user_message_from_db(session_id: Optional[str]) -> Any:
+    """Newest user message of ``session_id`` from the session store (gateway/TUI surfaces have no live
+    history object at slash-command time); ``""`` on any error."""
+    if not session_id:
+        return ""
+    try:
+        from persistence.conversation.messages import TranscriptRead
+
+        db = _get_session_db()
+        if db is None:
+            return ""
+        rows = db.messages.read_transcript(str(session_id), TranscriptRead(limit=20, latest=True))
+        return last_user_message_content([row.as_wire_row() for row in rows])
+    except Exception:
+        return ""
+
+
+def gather_background_processes(task_id: Optional[str] = None, *, owner_task_id: Optional[str] = None) -> list[dict[str, Any]]:
+    """Fail-safe snapshot of RUNNING ``process_registry`` sessions for the judge; ``[]`` on any error
+    so the loop degrades to its pre-wait-barrier behavior.
+
+    ``owner_task_id`` restricts the snapshot to processes the goal's OWN session spawned. The registry's
+    ``task_id`` is the container key, which collapses to one value for every agent in the process, so
+    without this filter a fan-out parent's judge saw every subagent's pollers and parked the goal on a
+    grandchild's ``proc_*`` session (one run: 7 of 7 root verdicts were WAIT on child-owned processes;
+    parked 3 h 22 min at the end while nothing of its own was running)."""
+    try:
+        from terminal_backends.process_registry import process_registry
 
         sessions = process_registry.list_sessions(task_id=task_id) or []
     except Exception as exc:
         logger.debug("gather_background_processes failed: %s", exc)
         return []
-    return [s for s in sessions if isinstance(s, dict) and s.get("status") != "exited"]
+    running = [s for s in sessions if isinstance(s, dict) and s.get("status") != "exited"]
+    if owner_task_id:
+        running = [s for s in running if str(s.get("owner_task_id") or s.get("task_id") or "") == str(owner_task_id)]
+    return running
 
 
 def draft_contract(objective: str, *, timeout: Optional[float] = None) -> Optional[GoalContract]:
@@ -956,7 +1173,7 @@ def draft_contract(objective: str, *, timeout: Optional[float] = None) -> Option
 
 # ── GoalManager — the orchestration surface CLI + gateway talk to ──────
 
-def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str, reason: str, message: str) -> Dict[str, Any]:
+def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str, reason: str, message: str) -> dict[str, Any]:
     return {"status": status, "should_continue": should_continue, "continuation_prompt": prompt,
             "verdict": verdict, "reason": reason, "message": message}
 
@@ -979,6 +1196,22 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
+        self._judged: Optional[tuple[float, str]] = None
+        self.superseded = False
+
+    @contextlib.contextmanager
+    def unless_replaced(self):
+        """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
+        local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
+        self._judged = (self._state.created_at, self._state.goal) if self._state is not None else None
+        try:
+            yield
+        finally:
+            self._judged = None
+
+    def refresh(self) -> None:
+        """Re-read state from the DB (another writer, e.g. a tool, moved it)."""
+        self._state = load_goal(self.session_id)
 
     # --- introspection ------------------------------------------------
 
@@ -1023,9 +1256,21 @@ class GoalManager:
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self) -> Optional[GoalState]:
-        save_goal(self.session_id, self._state)
-        return self._state
+    def _save(self) -> GoalState:
+        state = self._state
+        assert state is not None
+        if self._judged is not None:
+            # One compare-and-set over the row as read: a replacement committed after this read wins.
+            db, key = _get_session_db(), _meta_key(self.session_id)
+            raw = db.state_meta.get(key) if db is not None else None
+            current = GoalState.from_json(raw) if raw else None
+            if db is None or current is None or (current.created_at, current.goal) != self._judged:
+                self.superseded = True
+                return state
+            self.superseded = not db.state_meta.replace(key, raw, state.to_json())
+            return state
+        save_goal(self.session_id, state)
+        return state
 
     def _require_goal(self) -> GoalState:
         if self._state is None or not self.has_goal():
@@ -1038,11 +1283,13 @@ class GoalManager:
         return self._state
 
     def _pause_state(self, reason: str) -> None:
+        if self._state is None:
+            return
         self._state.status = "paused"
         self._state.paused_reason = reason
         self._save()
 
-    def _pause_decision(self, paused_reason: str, verdict: str, reason: str, message: str) -> Dict[str, Any]:
+    def _pause_decision(self, paused_reason: str, verdict: str, reason: str, message: str) -> dict[str, Any]:
         self._pause_state(paused_reason)
         return _decision("paused", False, None, verdict, reason, message)
 
@@ -1097,7 +1344,7 @@ class GoalManager:
         self._state.last_reason = reason
         self._save()
 
-    # --- /subgoal user controls ---------------------------------------
+    # --- /goal add|remove|subgoals user controls ---------------------------------------
 
     def add_subgoal(self, text: str) -> str:
         """Append a user-added criterion; raises ``RuntimeError`` without ``has_goal()``."""
@@ -1134,23 +1381,36 @@ class GoalManager:
         return self._clear_items("subgoals")
 
     def render_subgoals(self) -> str:
-        """Public helper for the /subgoal slash command."""
+        """Public helper for the /goal add|remove|subgoals forms."""
         if self._state is None:
             return "(no active goal)"
-        return self._state.render_subgoals_block() or "(no subgoals — use /subgoal <text> to add criteria)"
+        return self._state.render_subgoals_block() or "(no subgoals — use /goal add <criterion> to add criteria)"
 
     # --- /goal gate quality gates ---------------------------------------
 
-    def add_gate(self, command: str, *, timeout_seconds: Optional[int] = None, max_retries: Optional[int] = None) -> GoalGate:
-        """Append a quality-gate command; raises ``RuntimeError`` without ``has_goal()``."""
+    def add_gate(self, command: str, *, timeout_seconds: Optional[int] = None, max_retries: Optional[int] = None,
+                 freeze: Optional[list[str]] = None) -> GoalGate:
+        """Append a quality-gate command; raises ``RuntimeError`` without ``has_goal()``. ``freeze``
+        paths are hashed now, in the workspace the gate runs in; a later change fails the gate."""
         state = self._require_goal()
         command = (command or "").strip()
         if not command:
             raise ValueError("gate command is empty")
+        frozen: dict[str, str] = {}
+        if freeze:
+            cwd, refusal = _gate_workspace()
+            if refusal:
+                raise ValueError(f"cannot freeze: {refusal}")
+            for path in freeze:
+                try:
+                    frozen[path] = freeze_digest(path, cwd, adding=True)
+                except OSError as exc:
+                    raise ValueError(f"cannot freeze {path}: {exc}") from exc
         gate = GoalGate(
             command=command,
             timeout_seconds=int(timeout_seconds) if timeout_seconds else DEFAULT_GATE_TIMEOUT_SECONDS,
             max_retries=int(max_retries) if max_retries else DEFAULT_GATE_MAX_RETRIES,
+            frozen=frozen,
         )
         state.gates.append(gate)
         self._save()
@@ -1177,45 +1437,62 @@ class GoalManager:
                 status = " ✓ passing"
             elif g.last_exit_code is not None:
                 status = f" ✗ failing (exit {g.last_exit_code}, attempt {g.attempts}/{g.max_retries})"
-            lines.append(f"- {i}. $ {g.command}{status}")
+            lock = f" (frozen: {', '.join(g.frozen)})" if g.frozen else ""
+            lines.append(f"- {i}. $ {g.command}{lock}{status}")
         return "\n".join(lines)
 
-    def _check_gates(self) -> Optional[Dict[str, Any]]:
+    def _check_gates(self) -> Optional[dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
 
-        An unchanged workspace since the last failure of the same gate is NOT re-run — the recorded
-        failure is replayed and the attempt count advances, so a stalled agent can't spin re-running
-        an identical red suite.
+        Every eligible boundary re-executes a failed gate. A git HEAD+porcelain fingerprint used to
+        replay the recorded failure when "nothing changed", but porcelain sees neither the contents
+        of an untracked or already-modified file nor inputs outside the repo, so a repaired input
+        was replayed as still-failing until retry exhaustion paused the goal (#110649). The
+        retry cap below still bounds a genuinely stuck red suite.
         """
         state = self._state
         if state is None or not state.gates:
             return None
 
-        fingerprint = workspace_fingerprint()
+        gate_cwd, refusal = _gate_workspace()
+        if refusal:
+            return self._pause_decision(
+                f"quality gates not run: {refusal}", "gate_failed", f"gates not run: {refusal}",
+                f"⏸ Goal paused — quality gates not run: {refusal}. Fix the workspace or "
+                f"/goal gate remove the gates, then /goal resume.",
+            )
         for gate in state.gates:
-            unchanged = bool(fingerprint) and gate.last_exit_code not in (None, 0) and gate.last_failed_fingerprint == fingerprint
-            if unchanged:
-                passed, exit_code, tail = False, int(gate.last_exit_code or -1), gate.last_output_tail
+            changed = gate.changed_frozen_paths(gate_cwd)
+            if changed:
+                # Not run: whatever it printed would be judging a test the agent rewrote.
+                passed, exit_code, tail = False, -1, (
+                    f"[gate not run: frozen path(s) changed since the gate was added: {', '.join(changed)}. "
+                    "Restore them exactly (for example `git checkout -- <path>`); this gate cannot pass "
+                    "while a file it freezes differs. Fix the code under test, not the check.]")
             else:
-                passed, exit_code, tail = run_gate(gate)
+                passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
+                # Re-check after the run: catches a frozen file left changed by the time the
+                # command exits. A swap restored before exit is not caught (that needs a snapshot).
+                changed = gate.changed_frozen_paths(gate_cwd) if passed else []
+                if changed:
+                    passed, exit_code, tail = False, -1, (
+                        f"[gate result discarded: frozen path(s) changed while it ran: {', '.join(changed)}. "
+                        "Restore them exactly and stop anything that rewrites them.]")
             gate.last_exit_code = exit_code
             gate.last_output_tail = tail
             if passed:
                 gate.attempts = 0
-                gate.last_failed_fingerprint = ""
                 continue
 
             gate.attempts += 1
-            gate.last_failed_fingerprint = fingerprint
-            skipped_note = " (workspace unchanged since last failure — not re-run)" if unchanged else ""
-
+            failure = f"frozen path(s) changed: {', '.join(changed)}" if changed else f"exit {exit_code}"
             if gate.attempts > gate.max_retries:
                 return self._pause_decision(
                     f"quality gate exhausted {gate.attempts - 1} retries: $ {gate.command}",
                     "gate_failed", f"gate exhausted retries: $ {gate.command}",
                     f"⏸ Goal paused — quality gate still failing after "
                     f"{gate.max_retries} retries: $ {gate.command} "
-                    f"(exit {exit_code}). Fix it manually or /goal gate remove it, "
+                    f"({failure}). Fix it manually or /goal gate remove it, "
                     f"then /goal resume.",
                 )
 
@@ -1226,9 +1503,9 @@ class GoalManager:
             )
             return _decision(
                 "active", True, prompt, "gate_failed",
-                f"gate failed (exit {exit_code}): $ {gate.command}",
-                f"✗ Quality gate failed ({state.turns_used}/{state.max_turns} turns, "
-                f"attempt {gate.attempts}/{gate.max_retries}){skipped_note}: $ {gate.command}",
+                f"gate failed ({failure}): $ {gate.command}",
+                f"✗ Quality gate failed ({failure}; {state.turns_used}/{state.max_turns} turns, "
+                f"attempt {gate.attempts}/{gate.max_retries}): $ {gate.command}",
             )
 
         self._save()
@@ -1252,6 +1529,8 @@ class GoalManager:
         pid = int(pid)
         if pid <= 0:
             raise ValueError("pid must be a positive integer")
+        if not _pid_alive(pid):
+            raise ValueError("pid is not alive on this host")
         return self._park(reason, waiting_on_pid=pid)
 
     def wait_on_session(self, session_id: str, reason: str = "") -> GoalState:
@@ -1263,13 +1542,17 @@ class GoalManager:
             raise ValueError("session_id must be a non-empty string")
         return self._park(reason, waiting_on_session=session_id)
 
-    def wait_for_seconds(self, seconds: int, reason: str = "") -> GoalState:
-        """Park until ``seconds`` from now (backoff/cooldown waits with no process to track)."""
+    def wait_for_seconds(self, seconds: int, reason: str = "", *, on_delegations: int = 0) -> GoalState:
+        """Park until ``seconds`` from now (backoff/cooldown waits with no process to track). With
+        ``on_delegations`` the wait is FOR those live delegation batches: it also lifts as soon as
+        fewer are live (a batch result came back), so the loop re-judges with the result in hand
+        instead of sleeping out a 20-minute timer (independent review: results arrived with 1,199 s
+        left on the timer and nothing re-judged)."""
         self._require_active()
         seconds = int(seconds)
         if seconds <= 0:
             raise ValueError("seconds must be a positive integer")
-        return self._park(reason, waiting_until=time.time() + seconds)
+        return self._park(reason, waiting_until=time.time() + seconds, waiting_on_delegations=max(0, int(on_delegations)))
 
     def stop_waiting(self) -> bool:
         """Clear any active wait barrier (pid / session / time). Returns True if one was cleared."""
@@ -1282,7 +1565,10 @@ class GoalManager:
 
     def is_waiting(self) -> bool:
         """True iff a barrier is set AND not yet satisfied. A satisfied barrier is cleared here
-        (lazy auto-clear) so the next evaluation resumes normal judging."""
+        (lazy auto-clear) so the next evaluation resumes normal judging. A pid/session barrier
+        also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never exits would
+        otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
+        the work it was polling)."""
         s = self._state
         if s is None:
             return False
@@ -1292,15 +1578,24 @@ class GoalManager:
             still = _pid_alive(s.waiting_on_pid)
         elif s.waiting_until:
             still = time.time() < s.waiting_until
+            if still and s.waiting_on_delegations > 0:
+                # Set because of live delegations: lift the moment one of them returned.
+                live = count_active_delegations(self.session_id)
+                if live < s.waiting_on_delegations:
+                    still = False
         else:
             return False
+        if still and s.waiting_since and s.waiting_until == 0.0 and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
+            logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
+                        self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
+            still = False
         if not still:
             self.stop_waiting()
         return still
 
     # --- the main entry point called after every turn -----------------
 
-    def _waiting_decision(self, state: GoalState) -> Dict[str, Any]:
+    def _waiting_decision(self, state: GoalState) -> dict[str, Any]:
         if state.waiting_on_session is not None:
             tgt = f"session {state.waiting_on_session}"
         elif state.waiting_on_pid is not None:
@@ -1310,19 +1605,29 @@ class GoalManager:
         reason = state.waiting_reason or tgt
         return _decision("active", False, None, "waiting", reason, f"⏳ Goal parked — waiting on {tgt}: {reason}")
 
-    def _apply_wait_directive(self, wait_directive: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    def _apply_wait_directive(self, wait_directive: dict[str, Any], reason: str, *, active_delegations: int = 0) -> Optional[dict[str, Any]]:
         """Judge said WAIT: set the barrier and park. The counted turn stands (the judge ran) but no
-        continuation fires; the loop resumes once the barrier clears."""
+        continuation fires; the loop resumes once the barrier clears. ``None`` = the barrier is
+        unobservable here, so the caller continues instead."""
         if wait_directive.get("session_id"):
             tgt = f"session {self.wait_on_session(str(wait_directive['session_id']), reason=reason).waiting_on_session}"
         elif wait_directive.get("pid"):
-            tgt = f"pid {self.wait_on(int(wait_directive['pid']), reason=reason).waiting_on_pid}"
+            pid = int(wait_directive["pid"])
+            try:
+                tgt = f"pid {self.wait_on(pid, reason=reason).waiting_on_pid}"
+            except ValueError:
+                # A remote or already-exited pid is a barrier this host can never observe lifting
+                # (#110826): the judge sees the same pid next turn and would re-park forever.
+                # Catching wait_on's own liveness check (rather than probing first) closes the
+                # window where the pid exits between a pre-check and the park.
+                logger.info("goal judge: wait_on_pid %s is not alive on this host; continuing", pid)
+                return None
         else:
-            self.wait_for_seconds(int(wait_directive["seconds"]), reason=reason)
+            self.wait_for_seconds(int(wait_directive["seconds"]), reason=reason, on_delegations=active_delegations)
             tgt = f"{wait_directive['seconds']}s"
         return _decision("active", False, None, "wait", reason, f"⏳ Goal parked (judge) — waiting on {tgt}: {reason}")
 
-    def _budget_pause(self, state: GoalState, verdict: str, reason: str, note: str = "") -> Dict[str, Any]:
+    def _budget_pause(self, state: GoalState, verdict: str, reason: str, note: str = "") -> dict[str, Any]:
         return self._pause_decision(
             f"turn budget exhausted ({state.turns_used}/{state.max_turns})", verdict, reason,
             f"⏸ Goal paused — {state.turns_used}/{state.max_turns} turns used{note}. "
@@ -1331,8 +1636,9 @@ class GoalManager:
 
     def evaluate_after_turn(
         self, last_response: str, *, user_initiated: bool = True,
-        background_processes: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
+        background_processes: Optional[list[dict[str, Any]]] = None,
+        active_delegations: int = 0,
+    ) -> dict[str, Any]:
         """Run gates + judge and update state. Return a decision dict (``status``, ``should_continue``,
         ``continuation_prompt``, ``verdict``, ``reason``, ``message``). Both real user prompts and our
         own continuations increment ``turns_used`` — both consume model budget."""
@@ -1357,7 +1663,7 @@ class GoalManager:
 
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
             state.goal, last_response, subgoals=state.subgoals or None, background_processes=background_processes,
-            contract=state.contract if state.has_contract() else None,
+            contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
         )
         state.last_verdict = verdict
         state.last_reason = reason
@@ -1368,7 +1674,9 @@ class GoalManager:
         state.consecutive_transport_failures = state.consecutive_transport_failures + 1 if transport_failed else 0
 
         if verdict == "wait" and wait_directive:
-            return self._apply_wait_directive(wait_directive, reason)
+            parked = self._apply_wait_directive(wait_directive, reason, active_delegations=active_delegations)
+            if parked is not None:
+                return parked
 
         # BLOCKED is NOT done: pause so the user sees the judge's reason and can re-scope or override,
         # instead of burning turns on an unachievable goal or waving it through as complete.
@@ -1393,7 +1701,7 @@ class GoalManager:
                 f"judge API unreachable {n_tx} turns in a row (check auxiliary.goal_judge provider/key in config.yaml)",
                 "continue", reason,
                 f"⏸ Goal paused — judge API returned errors ({n_tx} turns). Check the goal_judge provider/key in "
-                + _JUDGE_CONFIG_HINT.format(provider="deepseek", model="deepseek-v4-flash"),
+                + _JUDGE_CONFIG_HINT.format(provider="deepseek", model="deepseek-flash"),
             )
         if n_parse >= DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES:
             return self._pause_decision(
@@ -1449,7 +1757,8 @@ KANBAN_GOAL_CONTINUATION_TEMPLATE = (
     "calling one of them."
 )
 
-# Judge says done but the worker never called kanban_complete/kanban_block: one explicit nudge.
+# Judge says done but the worker never made a terminal board call
+# (kanban_complete/kanban_request_review/kanban_block): one explicit nudge.
 KANBAN_GOAL_FINALIZE_TEMPLATE = (
     "[The work looks complete, but the task is still open]\n"
     "Reason: {reason}\n\n"
@@ -1481,7 +1790,7 @@ def run_kanban_goal_loop(
     max_turns: int = DEFAULT_MAX_TURNS,
     first_response: str = "",
     log=None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Drive a kanban worker through a Ralph-style goal loop.
 
     Each iteration: stop if the worker already terminated the task (``kanban_complete`` /
@@ -1503,7 +1812,7 @@ def run_kanban_goal_loop(
         except Exception as exc:
             _log(f"kanban goal loop: block_fn failed ({exc})")
 
-    def _result(outcome: str, reason: str) -> Dict[str, Any]:
+    def _result(outcome: str, reason: str) -> dict[str, Any]:
         return {"outcome": outcome, "turns_used": turns_used, "reason": reason}
 
     max_turns = int(max_turns or DEFAULT_MAX_TURNS)
@@ -1531,7 +1840,16 @@ def run_kanban_goal_loop(
             _log(f"kanban goal loop: task {task_id} status={status!r}; stopping")
             return _result("stopped", f"status={status}")
 
-        verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
+        from agent.portal_tags import get_affinity_scope, reset_affinity_scope, set_affinity_scope
+        affinity_token = None if get_affinity_scope() else set_affinity_scope(f"kanban:{task_id}")
+        try:
+            verdict, reason, _parse_failed, _wait, _transport_failed = judge_goal(goal_text, last_response)
+        finally:
+            if affinity_token is not None:
+                reset_affinity_scope(affinity_token)
+        if _transport_failed:
+            _log(f"kanban goal loop: judge transport failed on turn {turns_used}; stopping")
+            return _result("stopped", "judge transport failure")
         if verdict == "wait":
             verdict = "continue"
         _log(f"kanban goal loop: turn {turns_used}/{max_turns} verdict={verdict} reason={_truncate(reason, 120)}")
@@ -1569,19 +1887,47 @@ def run_kanban_goal_loop(
             return _result("blocked_budget", "turn budget exhausted")
 
         try:
-            last_response = run_turn(prompt) or ""
+            result = run_turn(prompt)
+            if isinstance(result, dict):
+                last_response = result.get("response", "") or ""
+                failed = bool(result.get("failed", False))
+                failure_reason = result.get("failure_reason") or "unknown"
+            else:
+                # backward compatibility: assume it's a string
+                last_response = result or ""
+                failed = False
+                failure_reason = None
         except Exception as exc:
             _log(f"kanban goal loop: run_turn failed ({exc}); stopping")
             return _result("stopped", f"run_turn error: {type(exc).__name__}")
+        if failed:
+            _log(f"kanban goal loop: worker failed on turn {turns_used} (reason={failure_reason}); stopping")
+            return _result("stopped", f"worker failed: {failure_reason}")
         turns_used += 1
 
 
 __all__ = [
-    "GoalState", "GoalContract", "GoalGate", "GoalManager", "parse_contract", "draft_contract", "run_gate",
-    "workspace_fingerprint", "CONTINUATION_PROMPT_TEMPLATE", "CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE",
-    "CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE", "JUDGE_USER_PROMPT_TEMPLATE",
-    "JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE", "JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE",
-    "DRAFT_CONTRACT_SYSTEM_PROMPT", "KANBAN_GOAL_CONTINUATION_TEMPLATE", "KANBAN_GOAL_FINALIZE_TEMPLATE",
-    "DEFAULT_MAX_TURNS", "load_goal", "save_goal", "clear_goal", "migrate_goal_to_session", "judge_goal",
+    "CONTINUATION_PROMPT_TEMPLATE",
+    "CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE",
+    "CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE",
+    "DEFAULT_MAX_TURNS",
+    "DRAFT_CONTRACT_SYSTEM_PROMPT",
+    "JUDGE_USER_PROMPT_TEMPLATE",
+    "JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE",
+    "JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE",
+    "KANBAN_GOAL_CONTINUATION_TEMPLATE",
+    "KANBAN_GOAL_FINALIZE_TEMPLATE",
+    "GoalContract",
+    "GoalGate",
+    "GoalManager",
+    "GoalState",
+    "clear_goal",
+    "draft_contract",
+    "judge_goal",
+    "load_goal",
+    "migrate_goal_to_session",
+    "parse_contract",
+    "run_gate",
     "run_kanban_goal_loop",
+    "save_goal",
 ]

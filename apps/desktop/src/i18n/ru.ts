@@ -1474,6 +1474,9 @@ export const ruOverrides = {
       nousAuthDoneTitle: 'Nous Portal подключён',
       nousAuthDoneMessage: 'Ваши бэкенды по подписке теперь активны.',
       nousAuthFailed: 'Вход в Nous Portal не завершён',
+      oauthAuthDoneTitle: provider => `${provider} подключён`,
+      oauthAuthDoneMessage: 'Вход выполнен. Этот бэкенд готов к работе.',
+      oauthAuthFailed: provider => `Вход в ${provider} не завершён`,
       noApiKeyRequired: 'API-ключ не требуется.',
       postSetupHint: step =>
         `Этому бэкенду нужна однократная установка (${step}). Выполняется на этой машине — может занять несколько минут.`,

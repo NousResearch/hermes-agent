@@ -2020,6 +2020,9 @@ export const en: Translations = {
       nousAuthFailed: 'Nous sign-in did not complete',
       nousAuthFailedMessage: 'Try again.',
       nousAuthTryAgain: 'Try again',
+      oauthAuthDoneTitle: provider => `${provider} connected`,
+      oauthAuthDoneMessage: 'Sign-in complete. This backend is ready to use.',
+      oauthAuthFailed: provider => `${provider} sign-in did not complete`,
       noApiKeyRequired: 'No API key required.',
       postSetupHint: step =>
         `This backend needs a one-time install (${step}). Runs on this machine — may take a few minutes.`,

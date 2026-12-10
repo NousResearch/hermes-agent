@@ -53,13 +53,13 @@ async def running_broker(tmp_path: Path, *, idle_timeout: float = 600.0):
 
 
 def make_client(sock: Path | str, root: Path | str, *, script: str = "clean", server_id: str = "mock-server",
-                log: Path | None = None) -> LSPClient:
+                log: Path | None = None, trusted: bool = True) -> LSPClient:
     env = {"MOCK_LSP_SCRIPT": script}
     if log is not None:
         env["MOCK_LSP_EVENT_LOG"] = str(log)
     return LSPClient(
         server_id=server_id, workspace_root=str(root), command=[sys.executable, MOCK_SERVER], env=env,
-        cwd=str(root), shared=True, shared_socket=str(sock), trusted=True,
+        cwd=str(root), shared=True, shared_socket=str(sock), trusted=trusted,
     )
 
 
@@ -519,6 +519,37 @@ async def test_attach_refuses_untrusted_non_safe_server(tmp_path: Path) -> None:
             writer.close()
         assert reply is not None and reply["error"]["code"] == -32001
         assert h.broker.servers == {}
+
+
+@pytest.mark.asyncio
+async def test_untrusted_roots_never_share_a_process_spawned_for_a_trusted_root(tmp_path: Path, monkeypatch) -> None:
+    """A process keeps the trust it was spawned with (ty: ``untrustedWorkspace``), so the broker
+    keys processes by trust: untrusted attaches get their own process and share only with each other."""
+    import agent.lsp.broker as broker_mod
+
+    monkeypatch.setattr(broker_mod, "UNTRUSTED_SAFE_SERVERS", frozenset({"mock-safe"}))
+    trusted_ws, untrusted1, untrusted2 = tmp_path / "trusted", tmp_path / "u1", tmp_path / "u2"
+    for ws in (trusted_ws, untrusted1, untrusted2):
+        ws.mkdir()
+    async with running_broker(tmp_path) as h:
+        sock = h.broker.socket_path
+        ct = make_client(sock, trusted_ws, server_id="mock-safe")
+        cu1 = make_client(sock, untrusted1, server_id="mock-safe", trusted=False)
+        cu2 = make_client(sock, untrusted2, server_id="mock-safe", trusted=False)
+        await ct.start()
+        try:
+            await asyncio.gather(cu1.start(), cu2.start())
+            assert ct.is_running and cu1.is_running and cu2.is_running
+            assert set(h.broker.servers) == {"mock-safe", "mock-safe#untrusted"}
+            trusted_srv = h.broker.servers["mock-safe"]
+            untrusted_srv = h.broker.servers["mock-safe#untrusted"]
+            assert trusted_srv.proc.pid != untrusted_srv.proc.pid
+            assert sorted(trusted_srv.folders) == [str(trusted_ws)]
+            assert sorted(untrusted_srv.folders) == sorted([str(untrusted1), str(untrusted2)])
+            server_ids = {c["server_id"] for c in h.broker.snapshot()["clients"]}
+            assert server_ids == {"mock-safe", "mock-safe#untrusted"}
+        finally:
+            await asyncio.gather(ct.shutdown(), cu1.shutdown(), cu2.shutdown())
 
 
 @pytest.mark.asyncio

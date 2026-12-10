@@ -62,6 +62,9 @@ refused — but it cannot re-derive trust for a root it never saw: the
 a process started for one client's root serves every later client of the same
 ``server_id``.  That is acceptable because only ``UNTRUSTED_SAFE_SERVERS`` may
 be started without trust in the first place; the broker never widens that set.
+Processes are keyed by trust as well: an untrusted attach uses the internal key
+``<server_id>#untrusted``, so an untrusted root never becomes a workspace folder
+of a process a trusted client spawned without the untrusted init options.
 The socket lives in ``$XDG_RUNTIME_DIR/hermes-lsp/broker.sock`` (fallback
 ``~/.hermes/run/hermes-lsp/``) with mode ``0600`` inside a ``0700`` directory,
 so only the owning uid can connect.
@@ -99,6 +102,8 @@ from agent.lsp.servers import UNTRUSTED_SAFE_SERVERS
 logger = logging.getLogger("agent.lsp.broker")
 
 DEFAULT_IDLE_TIMEOUT = 600.0
+# Suffix of the internal server key for processes spawned for an untrusted root.
+UNTRUSTED_KEY_SUFFIX = "#untrusted"
 BROKER_DIR_NAME = "hermes-lsp"
 BROKER_SOCKET_NAME = "broker.sock"
 BROKER_STATE_NAME = "broker-state.json"
@@ -464,25 +469,29 @@ class LSPBroker:
                 f"{server_id}: refused — it may run project code and the workspace is not trusted",
             )
             return
-        if conn.server_id and conn.server_id != server_id:
+        # A process keeps the trust its first root spawned it with (e.g. ty drops its uv
+        # integration only when initialized with ``untrustedWorkspace``), so untrusted roots
+        # get their own process under a separate key and never join a trusted one.
+        key = server_id if trusted else f"{server_id}{UNTRUSTED_KEY_SUFFIX}"
+        if conn.server_id and conn.server_id != key:
             # Before the lookup: from here to binding ``conn.server_id`` below there must be no await
             # outside the spawn lock, or the idle reaper could claim the server we just picked.
             await self._release_client_from_server(conn)
-        srv = self.servers.get(server_id)
+        srv = self.servers.get(key)
         reused = srv is not None and not srv.dead
         if srv is None or srv.dead:
             async with self._spawn_lock:
-                srv = self.servers.get(server_id)  # another attach may have won the race
+                srv = self.servers.get(key)  # another attach may have won the race
                 reused = srv is not None and not srv.dead
                 if not reused:
-                    srv = await self._spawn_server(server_id, params)
+                    srv = await self._spawn_server(key, params)
                     if srv is None:
                         await self._reply_error(
                             conn, req_id, SERVER_FAILED, f"{server_id}: could not start the server"
                         )
                         return
         assert srv is not None and not srv.dead  # set either from the dict or by the spawn above
-        conn.server_id = server_id  # from now on the idle reaper sees a client on this server
+        conn.server_id = key  # from now on the idle reaper sees a client on this server
         srv.idle_since = None
         conn.label = str(params.get("label") or conn.label or f"client-{conn.cid}")
         self._mark_dirty()

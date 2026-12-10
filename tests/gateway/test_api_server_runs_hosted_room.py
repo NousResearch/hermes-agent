@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.waiting import async_wait_until
 from hermes_constants import get_hermes_home
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
@@ -841,10 +842,7 @@ class TestRunSessionKeyOutsideRooms:
                     headers={"Authorization": "Bearer sk-secret", "X-Hermes-Session-Key": "webui:chan-1"})
                 assert started.status == 202
                 assert started.headers["X-Hermes-Session-Key"] == "webui:chan-1"
-                for _ in range(40):
-                    if create.called:
-                        break
-                    await asyncio.sleep(0.05)
+                await async_wait_until(lambda: create.called, what="agent created")
             assert create.call_args.kwargs["gateway_session_key"] == "webui:chan-1"
 
     @pytest.mark.asyncio

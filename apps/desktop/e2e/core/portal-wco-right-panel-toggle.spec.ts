@@ -291,7 +291,7 @@ test('Simple mode clears the cluster when the panel is closed and keeps the floa
 
     for (const rootFontSize of [16, 20]) {
       await setState(page, { mode: 'simple', panelOpen: false, rootFontSize, showWcoGuide: true, wcoWidth: 144 })
-      await expect(page.locator('.portal-simple-panel-toggle')).toBeVisible()
+      await expect(page.locator('.portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left)')).toBeVisible()
       const closedWin = await measure(page, 'simple')
 
       expectClearOfCluster(closedWin, `simple root=${rootFontSize}px`, closedWin.toolsRight)

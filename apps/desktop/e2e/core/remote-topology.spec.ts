@@ -206,7 +206,16 @@ test('remote backend: first chat, image bytes not client paths, rename across a 
       ).toBe(true)
 
       const everySent = JSON.stringify(provider.completions.map(c => c.body))
-      expect(everySent.includes(clientBox.root), 'no client-side path ever reached the backend').toBe(false)
+      expect(everySent.includes(picturesDir), 'no client-only picture path ever reached the backend').toBe(false)
+      // Execution on this computer (default Ask every time) intentionally describes the desktop's own
+      // home/cwd in the system prompt; non-system messages must still never carry any client-side path.
+      const nonSystemMessages = provider.completions.flatMap(c =>
+        Array.isArray(c.body?.messages) ? c.body.messages.filter((m: any) => m?.role !== 'system') : []
+      )
+      expect(
+        JSON.stringify(nonSystemMessages).includes(clientBox.root),
+        'no client-side path ever reached a non-system message'
+      ).toBe(false)
       const sentOnWire = JSON.stringify(ws.sent)
       expect(sentOnWire.includes(`"path":"${clientPath}"`), 'the client path was never sent as an attach path').toBe(
         false

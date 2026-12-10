@@ -4397,11 +4397,18 @@ def _respawn_storm_backoff() -> None:
 
 
 def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, force: bool = False,
-                idle_exit: bool = False, sessions_only: bool = False):
+                idle_exit: bool = False, sessions_only: bool = False, listen: str | None = None):
     """Run the gateway in foreground. verbose 1=INFO/2+=DEBUG on stderr; quiet: no stderr logs; replace:
     kill an existing instance first (avoids systemd restart loops); force: skip the supervised guard;
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
     (``gateway.unmanaged_idle_exit_seconds``); sessions_only: no bots, no cron ticker (gateway.run_sessions_only)."""
+    from gateway.webapp_listener import ListenAddressError, resolve_listen_override, scoped_listen_override
+    try:
+        resolve_listen_override(listen)
+    except ListenAddressError as exc:
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(2 if listen is not None else GATEWAY_FATAL_CONFIG_EXIT_CODE)
     from hermes_cli.gateway_windows_unelevated import exit_if_handed_to_shell  # elevated logon task/UAC start
     exit_if_handed_to_shell(_make_exit_diag())
     from hermes_cli.gateway_runtime_replace import sessions_only_owner_replaceable  # a full run replaces an idle one
@@ -4472,8 +4479,9 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
 
     success = False
     try:
-        success = asyncio.run(exit_after_teardown(start_gateway, replace=replace, force=force, verbosity=verbosity,
-                                                  idle_exit=idle_exit, sessions_only=sessions_only))
+        with scoped_listen_override(listen):
+            success = asyncio.run(exit_after_teardown(start_gateway, replace=replace, force=force, verbosity=verbosity,
+                                                      idle_exit=idle_exit, sessions_only=sessions_only))
         _exit_diag("asyncio.run.returned", success=success)
     except KeyboardInterrupt:
         # Detached Windows runs absorb SIGINT above; keep the handler for console runs.
@@ -4790,29 +4798,13 @@ def _maybe_redirect_run_to_s6_supervision(args) -> bool:
         file=sys.stderr,
         flush=True,
     )
-    # Keep the CMD process alive as a heartbeat so the container survives gateway flaps (`docker stop`
-    # SIGTERMs it). Prefer `sleep infinity` (frees the interpreter); execvp only returns by raising
-    # (ENOENT with a clobbered PATH / no `sleep`), which used to crash containers.
+    # Keep the CMD process alive so the container survives gateway flaps (`docker stop` SIGTERMs it);
+    # prefer `sleep infinity` (frees the interpreter), falling back in-process when `sleep` is absent (#36208).
     try:
-        # The supervised gateway's lifetime is independent of this process — s6-supervise restarts it on
-        # crash, and we don't want the container to exit when the gateway flaps. The CMD process keeps /init
-        # alive until `docker stop` sends SIGTERM, at which point /init runs stage 3 shutdown (which tears
-        # down the supervised gateway cleanly). Prefer `sleep infinity` (matches the static main-hermes
-        # service's pattern in docker/s6-rc.d/main-hermes/run, and frees the Python interpreter — the
-        # heartbeat is a tiny `sleep` process, not a resident interpreter). But `os.execvp` does a PATH
-        # lookup for the `sleep` binary and historically crashed the whole container with FileNotFoundError
-        # when PATH was empty/truncated/clobbered at this point — e.g. after user customizations rewrote
-        # PATH, or on minimal images without `sleep` on PATH (issue #36208). Fall back to an in-process
-        # block (no external binary, can't fail on PATH) so the container keeps running instead of dying
-        # during boot.
         os.execvp("sleep", ["sleep", "infinity"])
     except OSError:
-        print(
-            "→ `sleep` is unavailable; keeping the s6 CMD process alive "
-            "in-process until the container is stopped.",
-            file=sys.stderr,
-            flush=True,
-        )
+        print("→ `sleep` is unavailable; keeping the s6 CMD process alive in-process until the container is stopped.",
+              file=sys.stderr, flush=True)
         _block_until_terminated()
     return True  # unreachable on the execvp success path
 
@@ -4892,15 +4884,22 @@ def _print_runtime_health() -> None:
 
 
 def _cmd_run(args):
+    listen = getattr(args, "listen", None)
+    if listen is not None:
+        from gateway.webapp_listener import ListenAddressError, parse_listen_address
+        try:
+            parse_listen_address(listen)
+        except ListenAddressError as exc:
+            print(f"Error: {exc}", file=sys.stderr, flush=True)
+            sys.exit(2)
     if _maybe_redirect_run_to_s6_supervision(args):
         return  # unreachable; execvp doesn't return
     if getattr(args, "external_supervisor", False):
         os.environ[EXTERNAL_GATEWAY_SUPERVISOR_ENV] = "1"
-    run_gateway(
-        getattr(args, "verbose", 0), quiet=getattr(args, "quiet", False),
-        replace=getattr(args, "replace", False), force=getattr(args, "force", False),
-        idle_exit=getattr(args, "idle_exit", False), sessions_only=getattr(args, "sessions_only", False),
-    )
+    run_gateway(getattr(args, "verbose", 0), quiet=getattr(args, "quiet", False),
+                replace=getattr(args, "replace", False), force=getattr(args, "force", False),
+                idle_exit=getattr(args, "idle_exit", False), sessions_only=getattr(args, "sessions_only", False),
+                **({"listen": listen} if listen is not None else {}))
 
 
 def _cmd_setup(args):

@@ -7,6 +7,7 @@ DNS-rebinding Host check and gate decision. ``hermes_cli.web_server`` and
 ``hermes_cli.web_server_chat`` re-export these names, so ``web_server.<name>`` keeps working.
 """
 
+import hmac
 import os
 import re
 import urllib.parse
@@ -48,6 +49,17 @@ class DashboardAuthRefusal(SystemExit):
         from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 
         return 1 if self.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+
+def matches_loopback_session_token(candidate: str, session_token: str, state=None) -> bool:
+    """True when *candidate* matches *session_token* or a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN``
+    preserved on *state* alongside the Webapp's rotatable browser credential."""
+    if not candidate:
+        return False
+    if session_token and hmac.compare_digest(candidate.encode(), session_token.encode()):
+        return True
+    provisioned = getattr(state, "provisioned_session_token", None) if state is not None else None
+    return bool(provisioned) and hmac.compare_digest(candidate.encode(), provisioned.encode())
 
 
 def _dashboard_public_hosts() -> frozenset[str]:

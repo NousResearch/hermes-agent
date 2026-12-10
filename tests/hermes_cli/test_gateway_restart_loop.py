@@ -169,6 +169,139 @@ class TestGatewayLifecyclePattern:
         assert contains_gateway_lifecycle_command_or_referenced_script(command)
 
     @pytest.mark.parametrize("text", [
+        "systemctl kill hermes-gateway",
+        "systemctl try-restart hermes-gateway",
+        "systemctl reload-or-restart hermes-gateway",
+        "systemctl reload-or-try-restart hermes-gateway",
+        "systemctl condrestart hermes-gateway",
+        "systemctl --now disable hermes-gateway",
+        "systemctl --now mask hermes-gateway",
+        "systemctl --user --no-block try-restart hermes-gateway.service",
+        "systemctl reload-or-restart --user hermes-gateway.service",
+        "systemctl reload-or-try-restart hermes-gateway.service --no-block",
+        "systemctl disable --user --now hermes-gateway.service",
+        "systemctl mask hermes-gateway.service --now",
+        "systemctl --signal SIGTERM kill hermes-gateway.service",
+        "systemctl --host example.invalid condrestart hermes-gateway.service",
+        "/usr/bin/systemctl --user try-restart hermes-gateway.service",
+        "sudo /bin/systemctl mask --now hermes-gateway.service",
+        '"systemctl" "try-restart" "hermes-gateway.service"',
+        'system"ctl" re"load"-or-restart hermes-"gateway".service',
+        "systemctl cond\\restart hermes-gateway.service",
+        "systemctl try-restart hermes.gateway.service",
+        "systemctl try-restart ai.hermes.gateway.service",
+        "systemctl try-restart hermes-gateway-work.service",
+        "systemctl try-restart hermes-gateway@work.service",
+        "systemctl disable --now /etc/systemd/system/hermes-gateway.service",
+        "systemctl try-restart nginx.service hermes-gateway.service",
+        "systemctl --user \\\n  reload-or-restart \\\n  hermes-gateway.service",
+        "true && (systemctl --now mask hermes-gateway.service)",
+        "sh -c 'systemctl re\"load\"-or-restart hermes-gateway.service'",
+        "sh -c 'systemctl \\\ntry-restart \\\nhermes-gateway.service'",
+        'subprocess.run(["systemctl", "--user", "try-restart", "hermes-gateway.service"])',
+        'subprocess.run(["systemctl", "--host", "[::1]", "try-restart", "hermes-gateway.service"])',
+        'subprocess.run(["systemctl","try-restart","hermes-gateway.service"])',
+        'subprocess.run(["systemctl","disable","--now","hermes-gateway.service"])',
+        "sh -c 'system\"ctl\" try-restart hermes-gateway.service'",
+        "eval \"system'ctl' --now mask hermes-gateway.service\"",
+        "eval 'system\\ctl reload-or-restart hermes-gateway.service'",
+        "ssh systemctl systemctl try-restart hermes-gateway.service",
+        "if true; then sudo systemctl try-restart hermes-gateway.service; fi",
+        "{ systemctl try-restart hermes-gateway.service; }",
+        "systemd-run sh -c 'systemctl try-restart hermes-gateway.service'",
+        'sqlite3 db ".shell systemctl try-restart hermes-gateway.service"',
+        r'psql -c "\! systemctl try-restart hermes-gateway.service"',
+        "grep 'systemctl try-restart hermes-gateway.service' commands.log | sh",
+        "echo systemctl try-restart hermes-gateway.service | bash",
+        "echo 'systemctl --user try-restart hermes-gateway.service' | /bin/sh",
+        "xargs systemctl try-restart hermes-gateway.service",
+        'git commit -m "$(systemctl try-restart hermes-gateway.service)"',
+        'os.system("systemctl try-restart hermes-gateway.service")',
+    ])
+    def test_systemctl_disruptive_variants_target_gateway(self, text):
+        from cron.lifecycle_guard import contains_gateway_lifecycle_command_or_referenced_script
+
+        assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"
+        assert contains_gateway_lifecycle_command_or_referenced_script(text)
+
+    @pytest.mark.parametrize("text", [
+        "systemctl kill nginx.service",
+        "systemctl try-restart hermes-meta.service",
+        "systemctl reload-or-restart hermes-cron-helper.service",
+        "systemctl reload-or-try-restart payment-gateway.service",
+        "systemctl condrestart other.service",
+        "systemctl disable --now nginx.service",
+        "systemctl mask nginx.service --now",
+        "systemctl status hermes-gateway.service",
+        "systemctl --now status hermes-gateway.service",
+        "systemctl status hermes-gateway.service restart",
+        "systemctl --host hermes-gateway try-restart nginx.service",
+        "systemctl try-restart --host hermes-gateway nginx.service",
+        "systemctl status hermes-gateway.service disable --now",
+        "systemctl --user disable hermes-gateway.service",
+        "systemctl mask hermes-gateway.service --user",
+        "systemctl disable hermes-gateway.service; echo --now",
+        "systemctl --now disable nginx.service; echo hermes-gateway.service",
+        "systemctl try-restart nginx.service\necho hermes-gateway.service",
+        "systemctl try-restart not-hermes-gateway.service",
+        "systemctl try-restart hermes-gatewayish.service",
+        "systemctl-notes try-restart hermes-gateway.service",
+        "grep 'systemctl try-restart hermes-gateway.service' commands.log; echo true | /bin/sh",
+        "grep 'systemctl restart hermes-gateway.service' commands.log; echo true | /bin/sh",
+        "rg 'systemctl try-restart hermes-gateway.service' /tmp/service.log",
+        "journalctl --grep='systemctl mask --now hermes-gateway.service'",
+        "cat > /tmp/runbook.md <<'EOF'\nsystemctl mask --now hermes-gateway.service\nEOF",
+        "sh -c 'systemctl disable hermes-gateway.service'",
+        "eval 'system\"ctl\" disable hermes-gateway.service; echo --now'",
+        "systemctl status --host systemctl try-restart hermes-gateway.service",
+        "systemctl status --property 'systemctl try-restart hermes-gateway.service'",
+        "systemctl status systemctl try-restart hermes-gateway.service",
+        'subprocess.run(["systemctl", "status", "-p", "systemctl", "try-restart", "hermes-gateway.service"])',
+        '[["systemctl", "try-restart", "nginx.service"], ["echo", "hermes-gateway.service"]]',
+        '[["systemctl", "disable", "hermes-gateway.service"], ["echo", "--now"]]',
+    ])
+    def test_systemctl_non_disruptive_or_inert_variants_allowed(self, text):
+        from cron.lifecycle_guard import contains_gateway_lifecycle_command_or_referenced_script
+
+        assert not contains_gateway_lifecycle_command_or_referenced_script(text), text
+
+    @pytest.mark.parametrize("text", [
+        "rg 'systemctl try-restart hermes-gateway.service' service.log",
+        "rg run 'systemctl try-restart hermes-gateway.service'",
+        "git commit -m 'systemctl try-restart hermes-gateway.service'",
+        "printf '%s' 'systemctl reload-or-restart hermes-gateway.service'",
+    ])
+    def test_command_mentions_do_not_trigger_lifecycle_approval(self, text):
+        from approval.detection.patterns import detect_dangerous_command
+
+        assert not _contains_gateway_lifecycle_command(text)
+        assert not detect_dangerous_command(text)[0]
+
+    @pytest.mark.parametrize("text", [
+        'systemctl status "$(systemctl try-restart hermes-gateway.service)"',
+        'systemctl status "`systemctl try-restart hermes-gateway.service`"',
+        'systemctl status "$(systemctl status "$(systemctl try-restart hermes-gateway.service)")"',
+    ])
+    def test_systemctl_status_executable_substitution_is_blocked(self, text):
+        from cron.lifecycle_guard import contains_gateway_lifecycle_command_or_referenced_script
+
+        assert _contains_gateway_lifecycle_command(text)
+        assert contains_gateway_lifecycle_command_or_referenced_script(text)
+
+    @pytest.mark.parametrize("text", [
+        'subprocess.run(["systemctl", "status", "--property", "systemctl try-restart hermes-gateway.service", "nginx.service"] )',
+        'subprocess.run(["systemctl", "status", "systemctl try-restart hermes-gateway.service"] )',
+        'subprocess.run(["systemctl", "status", "$(systemctl try-restart hermes-gateway.service)"])',
+        "systemctl status '$(systemctl try-restart hermes-gateway.service)'",
+        r'systemctl status "\$(systemctl try-restart hermes-gateway.service)"',
+    ])
+    def test_systemctl_status_literal_command_argument_is_allowed(self, text):
+        from cron.lifecycle_guard import contains_gateway_lifecycle_command_or_referenced_script
+
+        assert not _contains_gateway_lifecycle_command(text)
+        assert not contains_gateway_lifecycle_command_or_referenced_script(text)
+
+    @pytest.mark.parametrize("text", [
         # The tokenizing pass must not widen the blast radius: prose and
         # non-gateway services stay allowed even though tokenization now
         # strips their quotes too.
@@ -850,8 +983,12 @@ class TestTerminalToolGatewayLifecycleGuard:
         assert result["exit_code"] == 0
         assert calls == [command]
 
-    def test_safe_systemctl_commands_pass_through(self, monkeypatch):
-        """Non-hermes systemctl commands must not be blocked by this guard."""
+    @pytest.mark.parametrize("command", [
+        "systemctl status nginx",
+        "git commit -m 'Document systemctl try-restart hermes-gateway.service'",
+    ])
+    def test_safe_systemctl_commands_pass_through(self, monkeypatch, command):
+        """A status query or a literal message must reach the terminal backend."""
         import tools.terminal_tool as tt
 
         calls = []
@@ -865,10 +1002,10 @@ class TestTerminalToolGatewayLifecycleGuard:
         self._patch_env(monkeypatch, _FakeEnv(), inside_gateway=True)
         monkeypatch.setattr(tt, "_check_all_guards", lambda cmd, env, **kwargs: {"approved": True})
 
-        result = json.loads(tt.terminal_tool(command="systemctl status nginx"))
+        result = json.loads(tt.terminal_tool(command=command))
 
         assert result["exit_code"] == 0
-        assert calls == ["systemctl status nginx"]
+        assert calls == [command]
 
 
 # ---------------------------------------------------------------------------
@@ -1515,16 +1652,23 @@ class TestCreateJobBlocksLifecycleCommands:
         monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
         monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
 
-    def test_create_job_blocks_prompt_command(self):
+    @pytest.mark.parametrize("prompt", [
+        "then run hermes gateway restart",
+        "then run systemctl try-restart hermes-gateway.service",
+    ])
+    def test_create_job_blocks_prompt_command(self, prompt):
         from cron.jobs import create_job
         from cron.lifecycle_guard import GatewayLifecycleBlocked
         with pytest.raises(GatewayLifecycleBlocked):
-            create_job(prompt="then run hermes gateway restart", schedule="30m")
+            create_job(prompt=prompt, schedule="30m")
 
-    def test_create_job_allows_benign_prompt(self):
+    @pytest.mark.parametrize("prompt", [
+        "summarize the API gateway logs and note restart events",
+        "Check whether systemctl try-restart hermes-gateway.service appears in the incident report and summarize the entries.",
+    ])
+    def test_create_job_allows_benign_prompt(self, prompt):
         from cron.jobs import create_job
-        job = create_job(prompt="summarize the API gateway logs and note restart events",
-                         schedule="30m")
+        job = create_job(prompt=prompt, schedule="30m")
         assert job["id"]
 
     def test_cronjob_tool_surfaces_block_as_error(self, tmp_path, monkeypatch):

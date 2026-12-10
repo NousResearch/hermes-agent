@@ -1339,7 +1339,13 @@ def _configure_hypothesis(config) -> None:
     if not os.environ.get("HYPOTHESIS_STORAGE_DIRECTORY"):
         storage = config._tmp_path_factory.getbasetemp() / "hypothesis"
         set_hypothesis_home_dir(str(storage))
-    settings.register_profile("hermes", database=None, deadline=None)
+    settings.register_profile(
+        "hermes",
+        database=None,
+        deadline=None,
+        derandomize=True,
+        print_blob=True,
+    )
     if not os.environ.get("HYPOTHESIS_PROFILE"):
         settings.load_profile("hermes")
 

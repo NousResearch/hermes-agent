@@ -356,13 +356,31 @@ describe('failureText', () => {
       '  If this is a fresh install, run: hermes update',
       'Import incomplete: 1 file(s) were not restored (see Warnings above). 1 file(s) wait for memory providers this import installed.',
       'Run the same import again to restore them:',
-      '  hermes import /cloud/backups/transfer-upload.zip --force --keep-host'
+      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip'
     ]
 
     expect(failureText(lines).split('\n')).toEqual([
       'Warnings (1 files skipped):',
       "_external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started",
       'Retry finishes the transfer: this run installed the memory providers these files wait for, and the next run restores them.'
+    ])
+  })
+
+  it('promises nothing when other files failed too', () => {
+    const lines = [
+      '  Warnings (2 files skipped):',
+      '  memories/MEMORY.md: [Errno 13] Permission denied',
+      "  _external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started",
+      '',
+      'Import incomplete: 2 file(s) were not restored (see Warnings above). 1 file(s) wait for memory providers this import installed.',
+      'Fix the cause for the other 1, then run the same import again to restore them:',
+      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip'
+    ]
+
+    expect(failureText(lines).split('\n')).toEqual([
+      'Warnings (2 files skipped):',
+      'memories/MEMORY.md: [Errno 13] Permission denied',
+      "_external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started"
     ])
   })
 })

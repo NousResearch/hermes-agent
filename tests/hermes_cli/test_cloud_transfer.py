@@ -204,3 +204,25 @@ def test_a_restore_that_must_run_again_lists_only_its_skipped_files_and_says_a_r
 
 _RETRY_FINISHES = ("Run the transfer again to finish it: this run installed the memory providers these files "
                    "wait for, and the next run restores them.")
+
+
+@pytest.mark.parametrize("closing, retry_finishes", [
+    (["Run the same import again to restore them:", "  hermes -p default import --force -- /b.zip"], True),
+    (["Fix the cause for the other 1, then run the same import again to restore them:",
+      "  hermes -p default import --force -- /b.zip"], False),
+    (["Import incomplete: 2 file(s) were not restored (see Warnings above). Fix the cause and re-run the import."],
+     False),
+], ids=["only-files-a-second-run-restores", "other-problems-too", "no-second-run"])
+def test_a_failed_transfer_says_a_retry_finishes_it_only_when_nothing_else_went_wrong(closing, retry_finishes):
+    """Running the transfer again finishes it only when the import's closing line says every file it
+    left out waits for that second run; otherwise the failure text is the import's own list, unchanged."""
+    from hermes_cli.cloud_agents.transfer import failure_text
+
+    warnings = ["  Warnings (2 files skipped):", "  a: [Errno 13] Permission denied",
+                "  _external/.m/b: left out because memory provider 'm' was not installed when this import started; "
+                "this import installed it, so run the same import again to restore this file", ""]
+
+    text = failure_text([*warnings, *closing]).splitlines()
+
+    assert text[:3] == [line.strip() for line in warnings[:3]]
+    assert text[3:] == ([_RETRY_FINISHES] if retry_finishes else [])

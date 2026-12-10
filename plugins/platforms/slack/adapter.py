@@ -64,7 +64,8 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
-        attach_reply_owner, bind_reply_owner, reply_owner_bound, slash_reply_owner)
+        attach_reply_owner, bind_reply_owner, claim_pending_turn, reply_owner_bound,
+        slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
@@ -85,7 +86,8 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
-        attach_reply_owner, bind_reply_owner, reply_owner_bound, slash_reply_owner)
+        attach_reply_owner, bind_reply_owner, claim_pending_turn, reply_owner_bound,
+        slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
@@ -6225,7 +6227,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # This invocation's replies go ephemeral. COMMAND events only: free-form
         # "/hermes <question>" replies must stay public.
         if command.get("response_url") and user_id and channel_id and text.startswith("/"):
-            attach_reply_owner(command, user_id, channel_id, team_id)
+            attach_reply_owner(event, command, user_id, channel_id, team_id)
         try:
             if lane is not None:
                 source.chat_name = await self._resolve_channel_name(channel_id, team_id=team_id)
@@ -6241,6 +6243,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Covers live ingress, the runner's startup replay and inline (busy-bypass) dispatch.
         with reply_owner_bound(event):
             await super().handle_message(event)
+
+    def get_pending_message(self, session_key: str) -> Optional[MessageEvent]:
+        # A turn drained in-band answers its own invocation's owner, or none: never the drainer's.
+        return claim_pending_turn(super().get_pending_message(session_key))
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,

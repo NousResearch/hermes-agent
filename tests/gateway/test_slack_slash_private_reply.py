@@ -219,10 +219,13 @@ class TestSlashInvocationPrivateReply:
 
 class TestSlashOwnerScope:
     @pytest.mark.asyncio
-    async def test_in_band_follow_up_reply_goes_to_its_own_sender(self, adapter, monkeypatch):
+    @pytest.mark.parametrize("row", ["message", "derived-turn"])
+    async def test_in_band_follow_up_reply_goes_to_its_own_sender(self, adapter, monkeypatch, row):
         """A follow-up the runner drains in-band answers its own sender: its terminal reply, which
         the adapter sends after the opening slash's handler returns, is not posted to the opening
-        slash's private lane once that slash's own answer was delivered."""
+        slash's private lane once that slash's own answer was delivered. Also for a turn with no
+        message id and no slash invocation of its own: it is answered as a normal message."""
+        from gateway.run import _dequeue_pending_event
         from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
 
         wire = _SlashWire(adapter, monkeypatch)
@@ -234,8 +237,13 @@ class TestSlashOwnerScope:
 
         async def dispatch(opening):
             turn_ctx.source = opening.source
-            pending = wire.message("U2", "follow-up")
-            pending.message_id = "200.002"
+            parked = wire.message("U2", "follow-up")
+            if row == "message":
+                parked.message_id = "200.002"
+            else:
+                parked.raw_message = None
+            adapter._pending_messages[turn_ctx.session_key] = parked
+            pending = _dequeue_pending_event(adapter, turn_ctx.session_key)  # the runner's drain
 
             async def first_reply(*_args):
                 await adapter.send("C1", "reply to U1", metadata={"slack_team_id": "T1"})
@@ -248,6 +256,54 @@ class TestSlashOwnerScope:
         await wire.slash("/plan")
         await wire.settle()
         assert wire.out == [("url", "plan", "reply to U1"), ("public", "reply to U2")]
+
+    @pytest.mark.asyncio
+    async def test_in_band_command_turn_keeps_its_own_reply_owner(self, adapter, monkeypatch):
+        """A /steer that becomes its own turn (no agent to steer yet) and is drained in-band by
+        the opening slash's task answers in its own private lane, not the opener's: the turn the
+        command produced carries neither the slash command dict nor a message id."""
+        from gateway.config import Platform
+        from gateway.run import _dequeue_pending_event
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(
+            {"final_response": "reply to U2", "messages": []})
+        runner.adapters = {Platform.SLACK: adapter}
+        runner._intake_adapter_for = lambda source: adapter  # standalone: one adapter per platform
+        runner._delivery_adapter_for.return_value = adapter
+        runner._peek_session_state = lambda _key: None  # between turns: the steer is queued
+        adapter.config.extra["group_sessions_per_user"] = False
+        turn_ctx._cleanup_adapter, turn_ctx._cleanup_msg_ids, turn_ctx._cleanup_progress = None, [], False
+        opened, steered = asyncio.Event(), asyncio.Event()
+
+        async def dispatch(event):
+            if event.get_command() == "steer":
+                try:
+                    return await runner._busy_steer_command(event, turn_ctx.session_key, event.source)
+                finally:
+                    steered.set()
+            turn_ctx.source = event.source
+            opened.set()
+            await steered.wait()
+            pending = _dequeue_pending_event(adapter, turn_ctx.session_key)  # the runner's drain
+
+            async def first_reply(*_args):
+                await adapter.send("C1", "reply to U1", metadata={"slack_team_id": "T1"})
+            runner._run_agent_deliver_first_response = first_reply
+            merged = await runner_type._run_agent_queued_followup(
+                runner, turn_ctx, adapter, pending.text, pending, "reply to U1", {"messages": []}, None)
+            return merged["final_response"]
+
+        adapter._message_handler = dispatch
+        await wire.slash("/plan")
+        await opened.wait()
+        await adapter._handle_slash_command({
+            "command": "/steer", "text": "note", "user_id": "U2", "channel_id": "C1",
+            "team_id": "T1", "response_url": "https://hooks.slack.test/steer"})
+        await wire.settle()
+        assert [lane[:2] for lane in wire.out] == [("url", "steer"), ("url", "plan"), ("url", "steer")]
+        assert wire.out[1:] == [("url", "plan", "reply to U1"), ("url", "steer", "reply to U2")]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["delayed", "retry"])

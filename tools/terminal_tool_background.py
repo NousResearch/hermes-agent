@@ -119,17 +119,16 @@ def _apply_async_support(proc_session, result_data, notify_on_complete, watch_pa
     if not (notify_on_complete or watch_patterns):
         return notify_on_complete, watch_patterns
     from gateway.session_context import async_delivery_supported, get_session_env
-    from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- lazy like the gateway import above (spawn path stays import-light)
     from terminal_backends.hosted_scope import hosted_scope
+    from tools.process_registry_wait_policy import finite_turn_delivers_completions  # health: allow PLC0415 -- lazy like the gateway import above (spawn path stays import-light)
 
+    # The finite stop gate is this completion's only consumer: no gateway routing, so no watcher
+    # delivers the same exit a second time.
+    if notify_on_complete and finite_turn_delivers_completions():
+        result_data["completion_delivery"] = _FINITE_DELIVERY_NOTE
+        return notify_on_complete, watch_patterns
     # A hosted agent's process is invisible outside its scope, and no notification consumer binds
     # that scope (the gateway watcher and every drain pass over it), so its notice could never land.
-    from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- the spawn path imports agent state lazily (see spawn_background_process)
-    if hosted_scope() is None and is_finite_turn() and notify_on_complete and not is_delegated_child_context():
-        result_data["completion_delivery"] = _FINITE_DELIVERY_NOTE
-        if async_delivery_supported():
-            _stamp_gateway_routing(proc_session, get_session_env)
-        return notify_on_complete, watch_patterns
     if async_delivery_supported() and hosted_scope() is None:
         _stamp_gateway_routing(proc_session, get_session_env)
         return notify_on_complete, watch_patterns
@@ -244,6 +243,9 @@ def spawn_background_process(
             if is_delegated_child_context():
                 result_data["notify_on_complete"] = False
                 result_data["subagent_note"] = _SUBAGENT_NOTIFY_NOTE
+            elif heartbeat_seconds and "completion_delivery" in result_data:
+                # A finite turn's stop gate delivers the completion only; nothing routes a heartbeat.
+                result_data["heartbeat_ignored"] = "heartbeats are not delivered in a one-shot run"
             elif heartbeat_seconds:
                 # Heartbeats ride the same delivery path as the completion notice, so they are
                 # only armed where that notice can actually reach the agent.
@@ -305,6 +307,9 @@ def yield_to_background_handler(
 def _stamp_routing_if_gateway(process_registry, session, session_key) -> None:
     """Route the adopted session's completion like a normal notify_on_complete spawn."""
     from gateway.session_context import async_delivery_supported, get_session_env
+    from tools.process_registry_wait_policy import finite_turn_delivers_completions  # health: allow PLC0415 -- lazy like the gateway import above
+    if finite_turn_delivers_completions():
+        return  # the finite stop gate delivers it (see _apply_async_support)
     if not async_delivery_supported():
         session.notify_on_complete = False
         return

@@ -78,27 +78,46 @@ def _count_unchanged(session) -> int:
     return count
 
 
-def _can_deliver_completion() -> bool:
-    """Whether a completion notice for this session can reach the agent that is waiting.
-
-    A finite turn (``hermes chat -q`` / ``-z``) delivers its owned completions itself before it ends
-    (``agent.turn_finite_completions``), whatever the channel's async support."""
-    from agent.delegation_context import is_delegated_child_context
-    from gateway.session_context import async_delivery_supported  # health: allow PLC0415 -- this module's lazy gateway imports keep process_manage import-light
-    from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- same lazy gateway import as the line above
-    if is_delegated_child_context() or not (is_finite_turn() or async_delivery_supported()):
-        return False
-    # ``off`` drains the completion but never starts the agent turn (CLI, TUI and gateway alike). The
-    # gateway also honours the HERMES_BACKGROUND_NOTIFICATIONS override; either one saying off is off.
-    from hermes_cli.config import cfg_get
+def _notifications_on() -> bool:
+    """``display.background_process_notifications`` (or the gateway's HERMES_BACKGROUND_NOTIFICATIONS
+    override) is not ``off``. ``off`` drains a completion but never starts an agent turn for it (CLI,
+    TUI and gateway alike); either one saying off is off."""
+    from hermes_cli.config import cfg_get  # health: allow PLC0415 -- lazy: process_manage stays import-light
     try:
-        from gateway.platforms._shared import platform_gate_env
+        from gateway.platforms._shared import platform_gate_env  # health: allow PLC0415 -- lazy gateway import
         modes = (platform_gate_env("HERMES_BACKGROUND_NOTIFICATIONS"),
                  cfg_get(_effective_config(), "display", "background_process_notifications"))
     except Exception:
         logger.debug("background_process_notifications unreadable; assuming on", exc_info=True)
         return True
     return not any(m is False or str(m or "").strip().lower() == "off" for m in modes)
+
+
+def finite_turn_delivers_completions() -> bool:
+    """Whether the running turn is a finite one (``hermes chat -q`` / ``-z``) that delivers its owned
+    ``notify_on_complete`` completions itself before it ends (``agent.turn_finite_completions``).
+
+    The one rule for every path that arranges delivery: the spawn, a poll promoted to a notify, a
+    foreground command moved to the background, and the finite stop gate. When it holds, the stop
+    gate is the completion's only consumer: no gateway watcher is armed, so the same exit is never
+    delivered twice. A hosted scope (no consumer binds it), a delegated child (its completion goes to
+    the parent only on handoff) and ``off`` notifications are excluded."""
+    from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- lazy: process_manage stays import-light
+    from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- this module's lazy gateway imports keep process_manage import-light
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like the imports above
+    return (is_finite_turn() and hosted_scope() is None and not is_delegated_child_context()
+            and _notifications_on())
+
+
+def _can_deliver_completion() -> bool:
+    """Whether a completion notice for this session can reach the agent that is waiting: a finite
+    turn that delivers its own (:func:`finite_turn_delivers_completions`), or a session that routes
+    one into a later turn."""
+    from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- lazy: process_manage stays import-light
+    from gateway.session_context import async_delivery_supported  # health: allow PLC0415 -- same lazy gateway import as finite_turn_delivers_completions
+    if finite_turn_delivers_completions():
+        return True
+    return not is_delegated_child_context() and async_delivery_supported() and _notifications_on()
 
 
 def _caller_receives_completion(session) -> bool:
@@ -138,14 +157,16 @@ def _promote(registry, session) -> None:
 
     CLI, TUI/Desktop and ``hermes chat -q`` drain ``completion_queue``, which the exit path fills
     whenever the flag is set. The messaging gateway delivers only through a per-process watcher, so a
-    process started silently also needs the chat routing stamped and a watcher armed."""
+    process started silently also needs the chat routing stamped and a watcher armed. A finite turn
+    that delivers its own completions arms neither: its stop gate drains the queue."""
     from tools.terminal_tool_background import _register_completion_watcher, _stamp_gateway_routing
     from gateway.session_context import get_session_env
-    if not session.watcher_platform:
-        _stamp_gateway_routing(session, get_session_env)
-    # watcher_interval is set only by _register_completion_watcher: 0 means no watcher yet.
-    if session.watcher_platform and not session.watcher_interval:
-        _register_completion_watcher(registry, session, session.session_key)
+    if not finite_turn_delivers_completions():
+        if not session.watcher_platform:
+            _stamp_gateway_routing(session, get_session_env)
+        # watcher_interval is set only by _register_completion_watcher: 0 means no watcher yet.
+        if session.watcher_platform and not session.watcher_interval:
+            _register_completion_watcher(registry, session, session.session_key)
     try:
         registry._write_checkpoint()
     except Exception:

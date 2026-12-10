@@ -276,7 +276,9 @@ This applies where a completion can reach the agent: the interactive CLI (includ
 `hermes chat -q`, `hermes -z`). A one-shot run delivers the completion itself: when the model gives its
 final answer while a `notify_on_complete` process it started is still running, the turn waits for that
 process (bounded by `terminal.oneshot_completion_wait_seconds` and `--run-budget`), hands the model the
-exit code and output, and continues, so the result is never lost when the run exits. Cron jobs, Kanban
+exit code and output, and continues, so the result is never lost when the run exits. That allowance is
+one deadline for the turn, not a fresh wait each time the model ends its answer again, and a one-shot
+run sends no `heartbeat_seconds` updates. Cron jobs, Kanban
 workers, stateless API requests and delegated subagents keep the previous behaviour because they cannot
 receive a later completion, as does any agent with
 `display.background_process_notifications: off` (completions never start an agent turn there); there a

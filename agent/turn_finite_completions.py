@@ -29,14 +29,19 @@ _STILL_RUNNING_NOTE = (
 
 
 def _wait_seconds(agent: Any) -> float:
-    """The one-shot linger setting, capped at the remaining ``--run-budget`` (no budget: uncapped)."""
+    """What is left of this turn's one completion allowance. The first wait fixes one deadline,
+    ``terminal.oneshot_completion_wait_seconds`` from now (capped at the remaining ``--run-budget``);
+    every later round waits only for the rest of it, so retries never restart the allowance."""
     from terminal_backends.process_registry import ProcessRegistry
 
-    seconds = ProcessRegistry._oneshot_completion_wait_seconds()
-    budget, started = getattr(agent, "run_budget_seconds", None), getattr(agent, "_run_budget_started_at", None)
-    if budget and started:
-        seconds = min(seconds, max(float(budget) - (time.time() - float(started)), 0.0))
-    return max(seconds, 0.0)
+    deadline = getattr(agent, "_finite_completion_deadline", None)
+    if deadline is None:
+        seconds = ProcessRegistry._oneshot_completion_wait_seconds()
+        budget, started = getattr(agent, "run_budget_seconds", None), getattr(agent, "_run_budget_started_at", None)
+        if budget and started:
+            seconds = min(seconds, max(float(budget) - (time.time() - float(started)), 0.0))
+        deadline = agent._finite_completion_deadline = time.monotonic() + max(seconds, 0.0)
+    return max(deadline - time.monotonic(), 0.0)
 
 
 def _owned_completion_texts(registry, owner: str) -> list[str]:
@@ -63,23 +68,23 @@ def _owned_completion_texts(registry, owner: str) -> list[str]:
 
 def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
     """The completion text to resume a finite turn with, or None to let it end."""
-    from gateway.session_finite import is_finite_turn
-
-    if not owner or not is_finite_turn():
-        return None
-    from agent.delegation_context import is_delegated_child_context
-    from agent.completion_notices.awaiting import awaits_notification
-    from terminal_backends.process_registry import process_registry
+    from tools.process_registry_wait_policy import finite_turn_delivers_completions
 
     rounds = getattr(agent, "_finite_completion_rounds", 0)
-    if is_delegated_child_context() or rounds >= _MAX_ROUNDS:
+    if not owner or rounds >= _MAX_ROUNDS or not finite_turn_delivers_completions():
         return None
+    from agent.completion_notices.awaiting import awaits_notification
+    from agent.tool_executor import _run_with_activity_heartbeat
+    from terminal_backends.process_registry import process_registry
+
     if not awaits_notification(process_registry, [owner]):
         return None
     agent._finite_completion_rounds = rounds + 1
     seconds = _wait_seconds(agent)
     agent._emit_diagnostic_status("⏳ Waiting for background process completion before ending this one-shot run")
-    waited = process_registry.wait_for_pending_completions(owner, timeout=seconds)
+    # Under the tool heartbeat: a silent build outlasting agent.turn_liveness.timeout_s is still progress.
+    waited = _run_with_activity_heartbeat(
+        agent, "background completion", lambda: process_registry.wait_for_pending_completions(owner, timeout=seconds))
     texts = _owned_completion_texts(process_registry, owner)
     if texts:
         logger.info("finite turn resumed with %d background completion(s) (round %d)", len(texts), rounds + 1)
@@ -87,5 +92,5 @@ def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
     if waited.get("timed_out") and not getattr(agent, "_finite_completion_timed_out", False):
         # Said once: a second timeout ends the turn rather than looping on a process that never exits.
         agent._finite_completion_timed_out = True
-        return _STILL_RUNNING_NOTE.format(waited=int(seconds), ids=", ".join(waited["timed_out"]))
+        return _STILL_RUNNING_NOTE.format(waited=round(seconds), ids=", ".join(waited["timed_out"]))
     return None

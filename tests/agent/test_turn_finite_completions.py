@@ -78,7 +78,56 @@ def test_a_process_that_outlives_the_wait_is_reported_once(home, monkeypatch):
     with finite_turn_scope(True):
         note = finite_completion_note(agent, "owner-slow")
         assert note and session.id in note and 'action="wait"' in note
+        start = time.monotonic()
         assert finite_completion_note(agent, "owner-slow") is None, "a second timeout ends the turn"
+    assert time.monotonic() - start < 0.5, "the allowance is one deadline per turn, not one per round"
+
+
+def test_the_wait_runs_under_the_activity_heartbeat(home, monkeypatch):
+    import agent.tool_executor as executor
+
+    beats = []
+    real = executor._run_with_activity_heartbeat
+    monkeypatch.setattr(executor, "_run_with_activity_heartbeat",
+                        lambda agent, name, fn: beats.append(name) or real(agent, name, fn))
+    monkeypatch.setattr(executor, "_run_tool_activity_heartbeat", lambda *a, **k: None)
+    _spawn(home, "echo BEAT", "owner-beat")
+    with finite_turn_scope(True):
+        assert "BEAT" in finite_completion_note(_agent(), "owner-beat")
+    assert beats == ["background completion"]
+
+
+def test_off_notifications_never_hold_a_finite_turn(home):
+    from tools.terminal_tool import terminal_tool
+
+    (home.path / ".hermes" / "config.yaml").write_text(
+        "display:\n  background_process_notifications: \"off\"\n", encoding="utf-8")
+    _spawn(home, "sleep 30", "owner-off")
+    start = time.monotonic()
+    with finite_turn_scope(True):
+        assert finite_completion_note(_agent(), "owner-off") is None
+        result = json.loads(terminal_tool(command="sleep 30", background=True, notify_on_complete=True))
+    home.spawned.append(pr.process_registry.get(result["session_id"]))
+    assert time.monotonic() - start < 2
+    assert "completion_delivery" not in result
+
+
+def test_a_gateway_hosted_finite_turn_arms_no_watcher(home):
+    """The stop gate is the only consumer: a gateway watcher on the same process would deliver the
+    exit a second time, as a follow-up turn."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from tools.terminal_tool import terminal_tool
+
+    tokens = set_session_vars(platform="local", chat_id="c1", session_key="agent:main:local:dm:c1")
+    try:
+        with finite_turn_scope(True):
+            result = json.loads(terminal_tool(command="sleep 30", background=True, notify_on_complete=True))
+    finally:
+        clear_session_vars(tokens)
+    session = pr.process_registry.get(result["session_id"])
+    home.spawned.append(session)
+    assert result["notify_on_complete"] is True and "completion_delivery" in result
+    assert not session.watcher_platform and not session.watcher_interval
 
 
 def test_terminal_background_spawn_in_a_finite_turn_promises_delivery_not_polling(home):

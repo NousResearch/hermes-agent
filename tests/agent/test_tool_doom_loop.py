@@ -92,6 +92,23 @@ def test_a_different_call_after_the_refusal_clears_it():
     assert _run(c, "terminal", _LS, _LS_RESULT).action == "steer"
 
 
+def test_a_different_call_inside_a_parallel_batch_breaks_the_run():
+    """A batch is checked call by call before any of its results is recorded: after two identical
+    reads, a batch of [A, B, A] refuses the first A (the 3rd in a row) and runs B and the second A,
+    which B made non-consecutive. It never halts on a refusal the model has not seen. (The agent loop
+    drops a repeated call inside one response, so this order reaches the controller only from other
+    callers; the rule is the issue order either way.)"""
+    c = ToolCallGuardrailController()
+    a, b = {"path": "a.py"}, {"path": "b.py"}
+    for _ in range(2):
+        _run(c, "read_file", a, "same")
+    decisions = [c.before_call("read_file", args) for args in (a, b, a)]
+    assert [d.action for d in decisions] == ["steer", "allow", "allow"]
+    for args in (b, a):  # results land after every check, in any order
+        c.after_call("read_file", args, "same")
+    assert c.halt_decision is None
+
+
 def test_threshold_zero_disables_and_config_parsing():
     off = ToolCallGuardrailController(ToolCallGuardrailConfig(doom_loop_threshold=0))
     for _ in range(4):
@@ -126,3 +143,17 @@ def test_run_conversation_refuses_then_halts_a_repeating_model_without_hanging()
     assert agent.client.chat.completions.create.call_count == 4
     tool_rows = [m["content"] for m in result["messages"] if m.get("role") == "tool"]
     assert "tool_doom_loop_steer" in tool_rows[2]
+
+
+@pytest.mark.parametrize("saved, expected", [("0", 0), ("5", 5), ("1", 2)])
+def test_saved_threshold_reaches_the_running_breaker(tmp_path, monkeypatch, saved, expected):
+    """Through the real config loader: ``agent.tool_doom_loop_threshold`` in config.yaml."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(f"agent:\n  tool_doom_loop_threshold: {saved}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with patch("agent.process_bootstrap.OpenAI"):
+        from run_agent import AIAgent
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
+                        skip_context_files=True, skip_memory=True)
+    assert agent._tool_guardrails.config.doom_loop_threshold == expected

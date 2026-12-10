@@ -460,7 +460,15 @@ class ToolCallGuardrailController:
     def _doom_loop_decision(self, tool_name: str, signature: ToolCallSignature) -> ToolGuardrailDecision | None:
         """Refuse the threshold-th consecutive identical call; halt when the refused call is repeated."""
         threshold = self.config.doom_loop_threshold
-        if not threshold or signature != self._doom_sig or self._doom_count < threshold - 1:
+        if not threshold:
+            return None
+        if signature != self._doom_sig:
+            # Consecutive in the order the model issued the calls: a parallel batch checks every
+            # call before any result is recorded, so a different call between two identical ones
+            # ends the run here rather than when its result lands.
+            self._doom_sig, self._doom_key, self._doom_count, self._doom_refused = None, "", 0, False
+            return None
+        if self._doom_count < threshold - 1:
             return None
         if self._doom_refused:
             return self._decide("halt", "tool_doom_loop_halt", tool_name, self._doom_count + 2, signature)

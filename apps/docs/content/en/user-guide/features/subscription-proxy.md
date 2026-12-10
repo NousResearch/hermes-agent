@@ -64,7 +64,7 @@ Any OpenAI-compatible app config takes the same triple:
 
 ```
 Base URL:   http://127.0.0.1:8645/v1
-API key:    the token printed by `hermes proxy start`
+API key:    the token in ~/.hermes/proxy_token (hermes proxy start also shows it on a terminal)
 Model:      Hermes-4-70B    # or Hermes-4.3-36B, Hermes-4-405B
 ```
 

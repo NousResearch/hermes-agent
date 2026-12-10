@@ -53,7 +53,7 @@ Hermes proxy for Nous Portal
 
 ```
 Base URL:   http://127.0.0.1:8645/v1
-API key:    `hermes proxy start` 打印的令牌
+API key:    ~/.hermes/proxy_token 中的令牌（在终端运行时 hermes proxy start 也会显示它）
 Model:      Hermes-4-70B    # 或 Hermes-4.3-36B、Hermes-4-405B
 ```
 

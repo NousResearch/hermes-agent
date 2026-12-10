@@ -5,6 +5,7 @@ Endpoint predicates, payload conversion and credentials live in ``agent/anthropi
 message_convert,credentials}.py``; import them from there."""
 
 from pm import install_hint
+import functools
 import logging
 import math
 import os
@@ -27,7 +28,7 @@ from agent.anthropic_endpoints import (
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
 )
-from agent.errors import EmptyStreamError
+from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
@@ -425,6 +426,13 @@ def _request_origin(url) -> tuple[str, str, int | None]:
     return url.scheme, url.host, url.port if url.port is not None else {"http": 80, "https": 443}.get(url.scheme)
 
 
+@functools.cache
+def _redirect_refused_type(sdk) -> type:
+    """``sdk.APIError`` that is also :class:`RedirectRefusedError`: the SDK re-raises its own error types unwrapped,
+    stream retries reconnect only on ``APIConnectionError``, and the classifier fails it fast instead of retrying."""
+    return type("RedirectRefused", (RedirectRefusedError, sdk.APIError), {"__module__": __name__})
+
+
 def _refuse_cross_origin_redirects(client):
     """Let *client* follow a redirect only within the origin of the request that started it.
 
@@ -440,9 +448,9 @@ def _refuse_cross_origin_redirects(client):
         first = request.extensions.setdefault("hermes_redirect_start", request)
         start, origin = _request_origin(first.url), _request_origin(request.url)
         if start != origin:
-            raise _get_anthropic_sdk().APIConnectionError(
-                message="Refused a redirect from {}://{}:{} to a different origin ({}://{}:{})".format(*start, *origin),
-                request=first)
+            raise _redirect_refused_type(_get_anthropic_sdk())(
+                "Refused a redirect from {}://{}:{} to a different origin ({}://{}:{})".format(*start, *origin),
+                first, body=None)
 
     hooks = client._client.event_hooks
     client._client.event_hooks = {**hooks, "request": [*hooks["request"], same_origin_only]}

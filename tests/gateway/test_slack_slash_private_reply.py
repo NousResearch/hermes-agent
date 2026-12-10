@@ -981,3 +981,47 @@ class TestSlashOwnerScope:
         primary.chat_postEphemeral.assert_not_awaited()
         if row == "owner-workspace":
             owner.chat_postEphemeral.assert_awaited_once_with(channel="C1", user="U1", text="private reply")
+
+
+class TestSlashRestartRecovery:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["channel-slash", "dm-slash", "channel-message"])
+    async def test_channel_slash_turn_is_not_recovered_after_a_restart(self, adapter, monkeypatch, row):
+        """Restart recovery delivers in the channel, so a turn answering a channel slash invocation
+        gets no durable active-turn marker, no shutdown resume mark and no ledgered final. A DM
+        slash turn and a normal channel message keep all three."""
+        import gateway.delivery_ledger as ledger
+        from gateway.config import Platform
+        from gateway.platforms.base_delivery_ledger import record_final_obligation
+        from tests.gateway.restart_test_helpers import make_restart_runner
+
+        wire, seen = _SlashWire(adapter, monkeypatch), []
+
+        async def runner(event):
+            seen.append(event)
+
+        adapter._message_handler = runner
+        if row == "channel-message":
+            await adapter.handle_message(wire.message("U1", "hello"))
+        else:
+            await wire.slash("/plan", channel="D1" if row == "dm-slash" else "C1")
+        await wire.settle()
+        event = seen[0]
+        event.text = "a rewritten agent prompt"  # /plan, /learn no longer start with "/" here
+        marks = []
+        gateway, _ = make_restart_runner(adapter)
+        gateway.adapters = {Platform.SLACK: adapter}
+        gateway.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
+        gateway.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
+        monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
+        monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
+        monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
+
+        sk = adapter._event_session_key(event)
+        gateway._running_agents[sk] = MagicMock()
+        gateway._session_state(sk).turn.event = event
+        await gateway._mark_durable_active_turn(event, sk)
+        await gateway._mark_running_sessions_resume_pending("restart")
+        await record_final_obligation(adapter, event, sk, "final", adapter, False)
+
+        assert marks == ([] if row == "channel-slash" else ["active", "shutdown", "ledger"])

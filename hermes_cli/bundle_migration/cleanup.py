@@ -403,6 +403,7 @@ def _cleanup_dangling_artifacts_only(
     reregistered, clear_failures = _reregister_bundled_services(
         services_to_reregister,
         home=home,
+        platform=platform,
         re_register_service=re_register_service,
         reregister_service_fn=reregister_service_fn,
         warnings=warnings,
@@ -564,6 +565,7 @@ def migrate_from_source(
     reregistered, clear_failures = _reregister_bundled_services(
         services_to_reregister,
         home=home,
+        platform=plat,
         re_register_service=re_register_service,
         reregister_service_fn=reregister_service_fn,
         warnings=warnings,

@@ -143,8 +143,7 @@ def _mirror_config_to_env(config, user, file_has_terminal_config):
         default_terminal=bridged_defaults,
         should_override=file_has_terminal_config,
     )
-    if file_has_terminal_config:
-        apply_legacy_sudo_password(user_terminal, os.environ)
+    apply_legacy_sudo_password(user_terminal, os.environ)
 
     resolved_backend = resolved.backend or "local"
     terminal["env_type"] = terminal["backend"] = resolved_backend
@@ -198,16 +197,16 @@ def load_cli_config() -> dict[str, Any]:
     """``load_config()`` (defaults, ~/.hermes/config.yaml, managed scope; ``--ignore-user-config``
     skips the file) with the CLI's own defaults, mirrored into env vars.
     """
-    from hermes_cli.config import load_config, read_raw_config_readonly
-    from hermes_cli.config_backend import user_config_ignored
+    from collections.abc import Mapping
+    from hermes_cli.config import load_config
     from hermes_cli.config_effective import load_user_config_effective
 
     config = load_config()
     user = load_user_config_effective()
     _apply_cli_defaults(config, user)
-    # Only a terminal section in a file this run reads may overwrite TERMINAL_* values already set
-    # (TERMINAL_CWD follows its own rule in _mirror_config_to_env).
-    _mirror_config_to_env(config, user, not user_config_ignored() and "terminal" in read_raw_config_readonly())
+    # Only a terminal section in a user/managed file this run reads may overwrite TERMINAL_*
+    # values already set (TERMINAL_CWD follows its own rule in _mirror_config_to_env).
+    _mirror_config_to_env(config, user, isinstance(user.get("terminal"), Mapping))
     return config
 
 

@@ -1850,7 +1850,6 @@ def write_platform_config_field(
 from hermes_cli.terminal_env import (
     TERMINAL_CONFIG_ENV_MAP,
     apply_terminal_env as _apply_terminal_env,
-    explicit_terminal_values as _explicit_terminal_values,
     is_ssh_remote_tilde_cwd as _is_ssh_remote_tilde_cwd,
     terminal_config_env_var_for_key,
     terminal_config_owned_env_vars,
@@ -1866,29 +1865,26 @@ def apply_terminal_config_to_env(
 ) -> MutableMapping[str, str]:
     """Bridge ``terminal.*`` config into ``TERMINAL_*`` env vars (explicit user/managed keys
     override env; defaults backfill missing vars)."""
-    target = os.environ if env is None else env
-    raw_cfg = None if user_config_ignored() else read_raw_config().get("terminal")
-    managed_cfg = managed_scope.apply_managed_overlay({}).get("terminal")
-    should_override = (isinstance(raw_cfg, Mapping) or isinstance(managed_cfg, Mapping)) if override is None else override
+    from hermes_cli.config_effective import load_user_config_effective
 
+    target = os.environ if env is None else env
     if config is not None:
         cfg_t = config.get("terminal") if isinstance(config, Mapping) else None
         if not isinstance(cfg_t, Mapping):
             return target
-        raw_t: Mapping[str, Any] = cfg_t
-        def_t: Mapping[str, Any] = {}
+        should_override = (
+            isinstance(load_user_config_effective(backup=False).get("terminal"), Mapping)
+            if override is None else override
+        )
+        raw_t, def_t = cfg_t, {}
     else:
+        eff_t = load_user_config_effective(backup=False).get("terminal")
         loaded = load_config_readonly()
         loaded_t = loaded.get("terminal") if isinstance(loaded, Mapping) else None
         if not isinstance(loaded_t, Mapping):
             return target
-        raw_t = _explicit_terminal_values(
-            raw_cfg if isinstance(raw_cfg, Mapping) else None,
-            managed_cfg if isinstance(managed_cfg, Mapping) else None,
-            loaded_t,
-        )
-        def_t = loaded_t
-
+        should_override = isinstance(eff_t, Mapping) if override is None else override
+        raw_t, def_t = (eff_t if isinstance(eff_t, Mapping) else {}), loaded_t
     _apply_terminal_env(target=target, raw_terminal=raw_t, default_terminal=def_t, should_override=should_override)
     return target
 

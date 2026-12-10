@@ -137,7 +137,7 @@ def terminal_env(name: str, default: str = "") -> str:
 
 def _apply_terminal_mapping(scope: dict[str, str], mapping: dict[str, Any]) -> None:
     # Keep cwd unexpanded here: hosted scopes resolve `~` inside the agent's sandbox,
-    # never against this host's HOME (see tools/terminal_tool.py:893-895).
+    # never against this host's HOME (see tools/terminal_tool.py:928-933).
     normalized = normalize_terminal_mapping(mapping)
     for cfg_key, value in normalized.items():
         if not terminal_config_value_is_bridgeable(cfg_key, value):

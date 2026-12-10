@@ -130,6 +130,59 @@ def test_apply_terminal_config_to_env_yaml_null_does_not_clear_env_docker_env(tm
     assert env["TERMINAL_DOCKER_ENV"] == '{"KEEP": "1"}'
 
 
+def test_apply_terminal_config_to_env_managed_env_type_overrides_ambient_env(tmp_path, monkeypatch):
+    """Managed legacy ``terminal.env_type`` must resolve to that backend, not DEFAULT_CONFIG's local."""
+    from hermes_cli import config_effective
+
+    home = tmp_path / "home"
+    managed = tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
+    monkeypatch.setattr(hc_config, "_LOAD_CONFIG_CACHE", {})
+    monkeypatch.setattr(hc_config, "_RAW_CONFIG_CACHE", {})
+    monkeypatch.setattr(config_effective, "_EFFECTIVE_CACHE", {})
+
+    (home / "config.yaml").write_text("terminal:\n  timeout: 5\n", encoding="utf-8")
+    (managed / "config.yaml").write_text("terminal:\n  env_type: docker\n", encoding="utf-8")
+
+    env: dict[str, str] = {"TERMINAL_ENV": "ssh"}
+    apply_terminal_config_to_env(env=env)
+    assert env["TERMINAL_ENV"] == "docker"
+    assert env["TERMINAL_TIMEOUT"] == "5"
+
+
+def test_classic_cli_managed_only_terminal_sudo_password_and_backend(tmp_path, monkeypatch):
+    """Managed-only terminal keys still bridge sudo_password and override ambient TERMINAL_ENV in CLI."""
+    from hermes_cli import config_effective
+    from hermes_cli.cli_config_load import load_cli_config
+
+    home = tmp_path / "home"
+    managed = tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.delitem(sys.modules, "gateway.run", raising=False)
+    monkeypatch.setattr(hc_config, "_LOAD_CONFIG_CACHE", {})
+    monkeypatch.setattr(hc_config, "_RAW_CONFIG_CACHE", {})
+    monkeypatch.setattr(config_effective, "_EFFECTIVE_CACHE", {})
+
+    (home / "config.yaml").write_text("model:\n  default: test-model\n", encoding="utf-8")
+    (managed / "config.yaml").write_text(
+        "terminal:\n  backend: docker\n  sudo_password: managed-secret\n", encoding="utf-8",
+    )
+
+    load_cli_config()
+    assert os.environ["TERMINAL_ENV"] == "docker"
+    assert os.environ["SUDO_PASSWORD"] == "managed-secret"
+
+
 def test_classic_cli_partial_terminal_config_preserves_exported_terminal_env(monkeypatch):
     """Regression for #100949: a partial terminal: section must not synthesize local over TERMINAL_ENV."""
     from hermes_cli.cli_config_load import _mirror_config_to_env

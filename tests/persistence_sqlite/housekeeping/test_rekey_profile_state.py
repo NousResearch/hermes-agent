@@ -378,7 +378,15 @@ class TestRekeyProfileState:
             loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
             loop_thread.start()
             try:
-                lock = asyncio.run_coroutine_threadsafe(asyncio.sleep(0, result=asyncio.Lock()), loop).result(timeout=2)
+                waiting = threading.Event()
+
+                class _SignalingLock(asyncio.Lock):
+                    async def acquire(self):
+                        if self.locked():
+                            waiting.set()
+                        return await super().acquire()
+
+                lock = asyncio.run_coroutine_threadsafe(asyncio.sleep(0, result=_SignalingLock()), loop).result(timeout=2)
                 asyncio.run_coroutine_threadsafe(lock.acquire(), loop).result(timeout=2)
                 authority.sessions = {"local-a": SimpleNamespace(mutation_lock=lock)}
                 runner._loop = loop
@@ -389,8 +397,11 @@ class TestRekeyProfileState:
                     daemon=True,
                 )
                 worker.start()
-                assert not done.wait(0.05)  # blocked behind live.mutation_lock
-                edited = json.loads(pstore.holder().get_meta(POLICY_PREFIX + "local-a"))
+                assert waiting.wait(5.0)  # worker deterministically reached live.mutation_lock
+                assert not done.is_set()
+                raw_meta = pstore.holder().get_meta(POLICY_PREFIX + "local-a")
+                assert raw_meta is not None
+                edited = json.loads(raw_meta)
                 edited["policy"]["model"] = "newer-model"
                 pstore.holder().set_meta(POLICY_PREFIX + "local-a", json.dumps(edited))
                 adapter.policies["local-a"] = restore_policy(edited["policy"])

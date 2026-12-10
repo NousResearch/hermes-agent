@@ -76,6 +76,7 @@ beforeAll(() => {
     write('C/index.html')
     write('C/config/local-secrets')
     fs.symlinkSync(path.join('config', 'local-secrets'), at('C', '.env'))
+    fs.symlinkSync('.env', at('A', 'settings.txt'))
     linked = true
   } catch (error) {
     // Windows without Developer Mode or elevation cannot create symlinks; only that row skips.
@@ -124,6 +125,7 @@ describe('preview file:// gate', () => {
     const { guest, load } = await openedAt(at('A', 'index.html'))
 
     expect(await load(at('A', 'link.txt'), 'xhr', guest)).toBe(false)
+    expect(await load(at('A', 'settings.txt'), 'xhr', guest)).toBe(false)
   })
 
   it.each(['xhr', 'mainFrame'])('refuses a credential name linked to an innocuous one (%s)', async (resourceType, context) => {

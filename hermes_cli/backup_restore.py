@@ -10,12 +10,14 @@ which composes these helpers.
 import json
 import logging
 import os
+import shlex
 import shutil
 import sqlite3
 import stat
 import sys
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -466,6 +468,55 @@ def _detect_prefix(zf: zipfile.ZipFile) -> str:
     return ""
 
 
+class _Undeclared(ValueError):
+    """No installed memory provider declares the path."""
+
+
+def _skip_reason(rel: str, arriving: tuple[str, ...]) -> Optional[str]:
+    """Why an undeclared ``_external/<rel>`` is left out when the archive brings memory provider
+    plugins this machine lacked: the provider named like its top folder, else every one of them."""
+    if not arriving:
+        return None
+    top = normalize_archive_parts(rel)[0].lstrip(".").lower()
+    owner = next((name for name in arriving if name.lower() == top), None)
+    if owner:
+        return (f"left out because memory provider '{owner}' was not installed when this import started; "
+                "this import installed it, so run the same import again to restore this file")
+    names = ", ".join(f"'{name}'" for name in arriving)
+    return ("left out because no memory provider installed when this import started declares this path; "
+            f"this import installed memory provider{'s' if len(arriving) > 1 else ''} {names}, "
+            "so run the same import again to restore this file")
+
+
+def arriving_memory_providers(zf: zipfile.ZipFile, members: list[str], prefix: str,
+                              installed: frozenset[str]) -> tuple[str, ...]:
+    """Memory provider plugins (``plugins/<name>/``) the archive brings that were not installed when
+    the import started; told from the text of their ``__init__.py``, never by importing it."""
+    names = set()
+    for member in members:
+        parts = (member[len(prefix):] if prefix and member.startswith(prefix) else member).split("/")
+        if len(parts) != 3 or parts[0] != "plugins" or parts[2] != "__init__.py" or parts[1] in installed:
+            continue
+        try:
+            with zf.open(member) as handle:
+                head = handle.read(8192).decode("utf-8", "replace")
+        except (OSError, EOFError, NotImplementedError, zipfile.BadZipFile, zlib.error):
+            continue  # the integrity check reports a damaged member
+        if "register_memory_provider" in head or "MemoryProvider" in head:
+            names.add(parts[1])
+    return tuple(sorted(names))
+
+
+def rerun_command(args: Any) -> str:
+    """The ``hermes import`` command line that repeats this import without asking."""
+    from hermes_cli.profiles import get_active_profile_name
+    profile = get_active_profile_name()
+    flags = [flag for attr, flag in (("keep_host", "--keep-host"), ("messaging_off", "--messaging-off"),
+                                     ("routines_paused", "--routines-paused")) if getattr(args, attr, False)]
+    return shlex.join(["hermes", *(["-p", profile] if profile not in {"default", "custom"} else []),
+                       "import", args.zipfile, "--force", *flags])
+
+
 @dataclass(frozen=True)
 class ExternalRestoreRoots:
     """Where ``_external/`` members may restore: the paths, relative to the user's home, that the
@@ -474,6 +525,7 @@ class ExternalRestoreRoots:
 
     home: Path
     roots: frozenset[Path]  # resolved, under ``home``
+    installed: frozenset[str] = frozenset()  # the memory providers installed when the import started
 
     def target(self, rel: str) -> Path:
         """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
@@ -487,20 +539,32 @@ class ExternalRestoreRoots:
         if not inside:
             raise ValueError("path traversal blocked")
         if not any(target.is_relative_to(root) for root in self.roots):
-            raise ValueError("no installed memory provider declares this path; "
-                             "install the provider, then re-run the import")
+            raise _Undeclared("no installed memory provider declares this path; "
+                              "install the provider, then re-run the import")
         return target
 
-    def plan(self, members: list[str], prefix: str) -> "ExternalPlan":
-        """Judge every ``prefix`` (``_external/``) member once, before the restore writes anything."""
+    def plan(self, members: list[str], prefix: str, zf: Optional[zipfile.ZipFile] = None,
+             archive_prefix: str = "") -> "ExternalPlan":
+        """Judge every ``prefix`` (``_external/``) member once, before the restore writes anything.
+        An undeclared member is marked for a second run of the same import when the archive (``zf``)
+        brings a memory provider plugin this machine lacked."""
         targets: dict[str, Path] = {}
         refused: dict[str, str] = {}
+        rerun: set[str] = set()
+        arriving: Optional[tuple[str, ...]] = None
         for member in (m for m in members if m.startswith(prefix)):
             try:
                 targets[member] = self.target(member[len(prefix):])
+            except _Undeclared as exc:
+                if arriving is None:
+                    arriving = arriving_memory_providers(zf, members, archive_prefix, self.installed) if zf else ()
+                reason = _skip_reason(member[len(prefix):], arriving)
+                refused[member] = reason or str(exc)
+                if reason:
+                    rerun.add(member)
             except ValueError as exc:
                 refused[member] = str(exc)
-        return ExternalPlan(self, prefix, targets, refused)
+        return ExternalPlan(self, prefix, targets, refused, frozenset(rerun))
 
 
 @dataclass(frozen=True)
@@ -512,6 +576,18 @@ class ExternalPlan:
     prefix: str
     targets: Mapping[str, Path]  # member -> the path it is written to
     refused: Mapping[str, str]  # member -> why it is not restored
+    rerun: frozenset[str] = frozenset()  # refused members the same import run again restores
+
+    def incomplete(self, skipped: int, args: Any) -> str:
+        """The closing line of an import that did not restore ``skipped`` members: the command that
+        finishes it when some of them wait for a provider this import installed."""
+        head = f"Import incomplete: {skipped} file(s) were not restored (see Warnings above)."
+        if not self.rerun:
+            return f"{head} Fix the cause and re-run the import."
+        others = skipped - len(self.rerun)
+        return (f"{head} {len(self.rerun)} of them belong to memory providers this import installed.\n"
+                f"{f'Fix the cause for the other {others}, then run' if others else 'Run'} the same import "
+                f"again to restore them:\n  {rerun_command(args)}")
 
     def restorable(self, members: list[str]) -> list[str]:
         """``members`` without the ``_external/`` ones the restore skips."""
@@ -561,13 +637,14 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     from plugins.memory import list_memory_provider_names, load_memory_provider
     home = Path.home().resolve()
     roots: set[Path] = set()
-    for name in list_memory_provider_names() if has_external else ():
+    names = list_memory_provider_names() if has_external else []
+    for name in names:
         try:
             provider = load_memory_provider(name, register_skills=False)
             roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
         except Exception as exc:  # one broken plugin must not block the rest of the restore
             logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
-    return ExternalRestoreRoots(home, frozenset(roots))
+    return ExternalRestoreRoots(home, frozenset(roots), frozenset(names))
 
 
 def _default_new_file_mode() -> Optional[int]:

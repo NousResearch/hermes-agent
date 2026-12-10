@@ -708,7 +708,7 @@ def run_import(args) -> Optional[int]:
                 print("Aborted.")
                 return
 
-        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX)
+        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX, zf, prefix)
         listed, members = members, external.restorable(members)  # judged before any member lands; the writer reports the rest
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
@@ -817,8 +817,7 @@ def run_import(args) -> Optional[int]:
         _revive_gateway_after_import(hermes_root)
 
         if errors:
-            print(f"Import incomplete: {len(errors)} file(s) were not restored (see Warnings above). "
-                  "Fix the cause and re-run the import.")
+            print(external.incomplete(len(errors), args))
             return 1
         print("Done. Your Hermes configuration has been restored.")
 

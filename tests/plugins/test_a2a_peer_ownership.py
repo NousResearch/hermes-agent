@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import urllib.request
 
 import pytest
 
 from hermes_constants import get_hermes_home
 from plugins.platforms.a2a import protocol
 from tests.plugins.test_a2a_plugin import _make_live_adapter, _post_json, _send_body
+from tests.waiting import wait_until
 
 _ALICE, _BOB = ({"Authorization": f"Bearer {t}"} for t in ("tok-alice", "tok-bob"))
 
@@ -99,6 +101,33 @@ def test_push_configs_and_subscriptions_follow_task_ownership(monkeypatch):
     assert bob == dict.fromkeys(bob, protocol.ERR_TASK_NOT_FOUND)
     assert bob_list["configs"] == []  # same answer as for a task id that does not exist
     assert alice_get["result"]["pushNotificationConfig"] == hook  # bob's set and delete changed nothing
+
+
+def test_push_config_sent_with_the_message_belongs_to_the_sender(monkeypatch):
+    """A push config carried in the message itself is stored for the sender's task: while the task
+    is in flight the sender reads it back and another peer gets task-not-found."""
+    _named_peers(monkeypatch)
+    release = threading.Event()
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: release.wait(timeout=10) and "ok")
+    hook = {"url": "https://receiver.example/inline"}
+    params = {**_send_body("hi")["params"], "configuration": {"taskPushNotificationConfig": hook}}
+
+    def scenario():
+        sent: dict = {}
+        sender = threading.Thread(target=lambda: sent.update(_rpc(base, _ALICE, "SendMessage", params)))
+        sender.start()
+        try:
+            tasks = wait_until(lambda: _rpc(base, _ALICE, "ListTasks", {})["result"]["tasks"], timeout=10)
+            tid = tasks[0]["id"]
+            return (_rpc(base, _ALICE, "GetTaskPushNotificationConfig", {"taskId": tid}),
+                    _rpc(base, _BOB, "GetTaskPushNotificationConfig", {"taskId": tid}))
+        finally:
+            release.set()
+            sender.join(30)
+
+    alice_get, bob_get = _serve(adapter, scenario)
+    assert alice_get["result"]["pushNotificationConfig"]["url"] == hook["url"]
+    assert bob_get["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
 
 
 def test_two_peers_naming_one_new_context_at_once_get_one_owner(monkeypatch):
@@ -398,11 +427,19 @@ def test_secondary_listener_keeps_conversations_in_its_own_home(monkeypatch, tmp
         tokens.reset()
 
     def scenario():
-        return _rpc(base, {}, "SendMessage", _send_body("hi", ctx="sec-ctx")["params"])["result"]["task"]["status"]["state"]
+        sent = _rpc(base, {}, "SendMessage", _send_body("hi", ctx="sec-ctx")["params"])["result"]["task"]["status"]["state"]
+        stream = {**_send_body("hi", ctx="sec-stream-ctx"), "method": "SendStreamingMessage"}
+        req = urllib.request.Request(base + "/", data=json.dumps(stream).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            streamed = r.read().decode("utf-8")
+        return sent, streamed
 
-    assert _serve(adapter, scenario) == protocol.STATE_COMPLETED
-    assert (secondary / "a2a_conversations" / "sec-ctx.jsonl").is_file()
-    assert not (launch_logs / "sec-ctx.jsonl").exists()
+    sent, streamed = _serve(adapter, scenario)
+    assert sent == protocol.STATE_COMPLETED and protocol.STATE_COMPLETED in streamed
+    for ctx in ("sec-ctx", "sec-stream-ctx"):
+        assert (secondary / "a2a_conversations" / f"{ctx}.jsonl").is_file()
+        assert not (launch_logs / f"{ctx}.jsonl").exists()
 
 
 def test_owner_is_readable_after_a_log_that_ends_mid_line(monkeypatch):

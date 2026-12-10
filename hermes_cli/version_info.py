@@ -12,7 +12,9 @@ Resolution order:
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
+import threading
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -278,7 +280,9 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
 
 # --- Cache + public API -----------------------------------------------------
 
+logger = logging.getLogger(__name__)
 _cached_version_info: VersionInfo | None = None
+_RESOLVE_LOCK = threading.Lock()
 
 
 def _reset_version_info_cache() -> None:
@@ -303,26 +307,45 @@ def _stamp_or_none() -> VersionInfo | None:
 
 
 def get_version_info() -> VersionInfo:
-    """Return cached provenance from install stamp, git, or unknown."""
+    """Return cached provenance from install stamp, git, or unknown. Resolved once per process: a caller
+    arriving while another thread resolves it (:func:`prefetch_version_info`) waits for that answer."""
     global _cached_version_info
+    if (info := _cached_version_info) is not None:
+        return info
+    with _RESOLVE_LOCK:
+        if (info := _cached_version_info) is not None:
+            return info
+
+        # 1. Install stamp (packaged builds: Docker, Nix)
+        info = _stamp_or_none()
+
+        # 2. Live git (source/dev installs)
+        if info is None:
+            repo_dir = _resolve_repo_dir()
+            if repo_dir is not None:
+                info = _git_version_info(repo_dir)
+
+        # 3. Unknown — no stamp, no git
+        if info is None:
+            info = VersionInfo("unknown", "unknown", None, None, None, "unknown")
+
+        _cached_version_info = info
+        return info
+
+
+def prefetch_version_info() -> None:
+    """Resolve :func:`get_version_info` on a daemon thread now, so its git calls (the tag scan alone takes
+    ~0.5-1 s on a source install) overlap the caller's imports instead of blocking its first reader: a
+    gateway's runtime-status write, which every client start waits behind. Never raises."""
     if _cached_version_info is not None:
-        return _cached_version_info
+        return
+    def _resolve() -> None:
+        try:
+            get_version_info()
+        except Exception:  # health: allow BLE001 -- best effort; the first reader resolves it again
+            logger.debug("version info prefetch failed", exc_info=True)
 
-    # 1. Install stamp (packaged builds: Docker, Nix)
-    info = _stamp_or_none()
-
-    # 2. Live git (source/dev installs)
-    if info is None:
-        repo_dir = _resolve_repo_dir()
-        if repo_dir is not None:
-            info = _git_version_info(repo_dir)
-
-    # 3. Unknown — no stamp, no git
-    if info is None:
-        info = VersionInfo("unknown", "unknown", None, None, None, "unknown")
-
-    _cached_version_info = info
-    return info
+    threading.Thread(target=_resolve, name="version-info-prefetch", daemon=True).start()  # health: allow HX012 -- process-wide identity, no profile scope to carry
 
 
 def hermes_user_agent(product: str = "hermes-cli") -> str:

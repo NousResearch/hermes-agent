@@ -872,7 +872,7 @@ def test_a_backend_relaunched_outside_its_task_still_names_the_task(monkeypatch,
     monkeypatch.setattr(gw, "_schedule_service_pid", lambda: 700)
     monkeypatch.setattr(gw, "_ancestors", lambda pid: [(10, "python.exe")])
     monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
-    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: list(tasks))
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv, **kw: list(tasks))
     monkeypatch.setattr(gw, "startup_entries_running", lambda argv, **kw: [])
     assert gw.supervisor(42, list(_BACKEND)) == expected
 

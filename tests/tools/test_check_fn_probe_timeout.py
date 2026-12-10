@@ -159,3 +159,59 @@ def test_a_bounded_probe_keeps_scope_errors_and_contextvar_publication():
         reset_secret_scope(token)
     assert names == ["scoped"]
     assert _published.get() == "s3cret"
+
+
+def test_config_or_env_edit_invalidates_check_fn_cache_immediately(tmp_path, monkeypatch):
+    """Cached verdicts stay warm across turns (300s TTL) while config.yaml/.env are
+    unchanged, and invalidate immediately when either file's mtime moves."""
+    import os
+    import time
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cfg = tmp_path / "config.yaml"
+    env_file = tmp_path / ".env"
+    cfg.write_text("display: {}\n")
+    env_file.write_text("A=1\n")
+
+    calls = 0
+    verdict = False
+
+    def dynamic_probe():
+        nonlocal calls
+        calls += 1
+        return verdict
+
+    reg = ToolRegistry()
+    _register(reg, "dyn", dynamic_probe)
+    invalidate_check_fn_cache()
+
+    assert reg.get_definitions({"dyn"}, quiet=True) == []
+    assert calls == 1
+
+    # Unchanged files -> cache hit, no re-probe
+    verdict = True
+    assert reg.get_definitions({"dyn"}, quiet=True) == []
+    assert calls == 1
+
+    # Editing .env moves mtime -> cache invalidates on next call without manual clear
+    env_file.write_text("A=2\n")
+    os.utime(env_file, (time.time() + 5, time.time() + 5))
+    assert [d["function"]["name"] for d in reg.get_definitions({"dyn"}, quiet=True)] == ["dyn"]
+    assert calls == 2
+
+
+def test_cold_check_fns_fan_out_in_parallel():
+    """Multiple slow cold probes run concurrently (all 4 reach a Barrier together)."""
+    import threading
+
+    barrier = threading.Barrier(4, timeout=2.0)
+    reg = ToolRegistry()
+    for i in range(4):
+        def _concurrent():
+            barrier.wait()
+            return True
+        _register(reg, f"slow_{i}", _concurrent)
+
+    invalidate_check_fn_cache()
+    defs = reg.get_definitions({f"slow_{i}" for i in range(4)}, quiet=True)
+    assert len(defs) == 4

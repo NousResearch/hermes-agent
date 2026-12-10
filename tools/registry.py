@@ -205,7 +205,7 @@ _OVERRIDE_DENIED_MSG = (
 # short grace window of the last success serves the last-good True WITHOUT caching it; a
 # failure persisting past the window is honored so a dead backend stops advertising tools.
 
-_CHECK_FN_TTL_SECONDS = 30.0
+_CHECK_FN_TTL_SECONDS = 300.0
 # Grace window after a success in which a failure counts as a flake; kept short
 # so a genuinely-down backend is reflected within a couple of turns.
 _CHECK_FN_FAILURE_GRACE_SECONDS = 60.0
@@ -215,10 +215,11 @@ _CHECK_FN_FAILURE_GRACE_SECONDS = 60.0
 # catalog read or tool_call, which a probe that fails by timing out would block for its full duration.
 _CHECK_FN_GRACE_REUSE_SECONDS = 5.0
 _CHECK_FN_CACHE_MAX = 512
-_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool]] = {}
+_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool, tuple[int | None, int | None]]] = {}
 _check_fn_last_good: dict[tuple[Callable, Optional[str]], float] = {}
 _check_fn_ever_good: set[tuple[Callable, Optional[str]]] = set()  # probes that admitted tools this process
 _check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = set()  # once-per-process WARNING gate
+_check_fn_logged_false: set[tuple[Callable, Optional[str]]] = set()  # quiet steady-state repeat INFO logs
 _check_fn_cache_lock = threading.Lock()
 CHECK_FN_CACHE_BYPASS = ""
 _NO_CACHE_CHECK_FNS: set[Callable] = set()
@@ -226,6 +227,20 @@ _NO_CACHE_CHECK_FNS: set[Callable] = set()
 _check_fn_epoch = 0
 # Earliest expiry of the verdicts consulted inside check_fn_verdict_window() (None outside one).
 _verdict_expiry: ContextVar[Optional[list]] = ContextVar("check_fn_verdict_expiry", default=None)
+
+
+def _config_env_stamp() -> tuple[int | None, int | None]:
+    """Cheap ``(config.yaml mtime_ns, .env mtime_ns)`` for the active profile home.
+    Binds cached ``check_fn`` verdicts to on-disk config/credential edits so a longer TTL
+    still invalidates immediately when ``config.yaml`` or ``.env`` is modified."""
+    home = Path(hermes_home_key())
+    out: list[int | None] = []
+    for name in ("config.yaml", ".env"):
+        try:
+            out.append((home / name).stat().st_mtime_ns)
+        except OSError:
+            out.append(None)
+    return (out[0], out[1])
 
 
 def no_cache_check_fn(fn: Callable) -> Callable:
@@ -418,7 +433,7 @@ def _run_check_fn_uncached(fn: Callable) -> bool:
 
 
 def _check_fn_cached(fn: Callable) -> bool:
-    """Return bool(fn()), TTL-cached across calls."""
+    """Return bool(fn()), TTL-cached across calls and invalidated on config.yaml/.env edits."""
     now = time.monotonic()
     if fn in _NO_CACHE_CHECK_FNS:
         return _run_check_fn_uncached(fn)
@@ -426,10 +441,11 @@ def _check_fn_cached(fn: Callable) -> bool:
     if scope == CHECK_FN_CACHE_BYPASS:
         return _run_check_fn_uncached(fn)
     cache_key = (fn, scope)
+    stamp = _config_env_stamp()
     with _check_fn_cache_lock:
         _prune_check_fn_caches(now)  # leaves only entries within TTL
         cached = _check_fn_cache.get(cache_key)
-        if cached is not None:
+        if cached is not None and cached[2] == stamp:
             _note_verdict_expiry(cached[0] + _CHECK_FN_TTL_SECONDS)
             return cached[1]
     exc_info = None
@@ -453,7 +469,8 @@ def _check_fn_cached(fn: Callable) -> bool:
         if value:
             _check_fn_last_good[cache_key] = now
             _check_fn_ever_good.add(cache_key)
-            _check_fn_cache[cache_key] = (now, True)
+            _check_fn_logged_false.discard(cache_key)
+            _check_fn_cache[cache_key] = (now, True, stamp)
             _note_verdict_expiry(now + _CHECK_FN_TTL_SECONDS)
             return True
         last_good = _check_fn_last_good.get(cache_key)
@@ -482,11 +499,18 @@ def _check_fn_cached(fn: Callable) -> bool:
                 _fn_label(fn), outcome, ", ".join(core_dropped), exc_info=exc_info)
         else:
             # A probe that never answers is a bug in the probe, not a missing backend: WARNING.
-            log = logger.warning if exc_info or timed_out else logger.info
+            # Steady-state False verdicts log INFO on first sight and DEBUG on subsequent TTL refreshes.
+            if exc_info or timed_out:
+                log = logger.warning
+            elif cache_key not in _check_fn_logged_false:
+                _check_fn_logged_false.add(cache_key)
+                log = logger.info
+            else:
+                log = logger.debug
             log(
                 "check_fn %s %s; dependent tools will be unavailable this turn", _fn_label(fn), outcome,
                 exc_info=exc_info)
-        _check_fn_cache[cache_key] = (now, False)
+        _check_fn_cache[cache_key] = (now, False, stamp)
         _note_verdict_expiry(now + _CHECK_FN_TTL_SECONDS)
         return False
 
@@ -513,6 +537,7 @@ def invalidate_check_fn_cache() -> None:
         _check_fn_last_good.clear()
         _check_fn_ever_good.clear()
         _check_fn_core_drop_warned.clear()
+        _check_fn_logged_false.clear()
 
 
 def get_cached_check_fn_result(fn: Callable) -> Optional[bool]:
@@ -523,9 +548,10 @@ def get_cached_check_fn_result(fn: Callable) -> Optional[bool]:
     if scope == CHECK_FN_CACHE_BYPASS:
         # Unresolved profile identity bypasses the cache; nothing trustworthy to report.
         return None
+    stamp = _config_env_stamp()
     with _check_fn_cache_lock:
         cached = _check_fn_cache.get((fn, scope))
-    return cached[1] if cached is not None and now - cached[0] < _CHECK_FN_TTL_SECONDS else None
+    return cached[1] if cached is not None and cached[2] == stamp and now - cached[0] < _CHECK_FN_TTL_SECONDS else None
 
 
 class ToolRegistry:
@@ -953,17 +979,60 @@ class ToolRegistry:
 
     def get_definitions(self, tool_names: set[str], quiet: bool = False) -> list[dict]:
         """OpenAI-format schemas for the requested tools whose ``check_fn`` passes (or is
-        absent). Probes use the ~30 s TTL cache so ``hermes tools enable`` lands quickly."""
+        absent). Cold/expired ``check_fn`` probes fan out in parallel so worst-case sweep
+        latency is ``max(probe)`` instead of ``sum(probes)``."""
         result = []
         check_results: dict[Callable, bool] = {}
         entries_by_name = {entry.name: entry for entry in self._snapshot_entries()}
-        for name in sorted(tool_names):
-            entry = entries_by_name.get(name)
-            if not entry:
-                continue
+        selected = [entries_by_name[n] for n in sorted(tool_names) if n in entries_by_name]
+
+        # Pre-warm multiple uncached/expired probes in parallel (bounded) while preserving
+        # exact ContextVar publication order back on the calling thread via `_memo_check`.
+        distinct_checks = list(dict.fromkeys(e.check_fn for e in selected if e.check_fn is not None))
+        scope = check_fn_cache_scope()
+        if len(distinct_checks) > 1 and scope != CHECK_FN_CACHE_BYPASS:
+            now = time.monotonic()
+            stamp = _config_env_stamp()
+            with _check_fn_cache_lock:
+                cold_checks = [
+                    fn for fn in distinct_checks
+                    if fn not in _NO_CACHE_CHECK_FNS and (
+                        (hit := _check_fn_cache.get((fn, scope))) is None
+                        or hit[2] != stamp
+                        or now - hit[0] >= _CHECK_FN_TTL_SECONDS
+                    )
+                ]
+            if len(cold_checks) > 1:
+                # Fan out cold probes concurrently under copied caller context; each populates
+                # `_check_fn_cache` (or parks on timeout), and any ContextVar writes made by
+                # a probe are captured and replayed back onto the caller's context in order.
+                caller_before = dict(copy_context().items())
+                worker_ctxs: list = []
+                for fn in cold_checks:
+                    ctx = copy_context()
+                    t = _ProbeThread(
+                        target=ctx.run, args=(_check_fn_cached, fn),
+                        name="check-fn-warm", daemon=True,
+                    )
+                    try:
+                        t.start()
+                        worker_ctxs.append((t, ctx))
+                    except (RuntimeError, OSError):
+                        # Thread exhaustion: stop fanning out and let the serial path handle it.
+                        break
+                for t, ctx in worker_ctxs:
+                    t.join(timeout=_CHECK_FN_PROBE_TIMEOUT_SECONDS + 0.5)
+                    if not t.is_alive():
+                        for var, value in ctx.items():
+                            if var is _verdict_expiry:
+                                continue
+                            if caller_before.get(var, _UNSET) is not value:
+                                var.set(value)
+
+        for entry in selected:
             if entry.check_fn and not _memo_check(entry.check_fn, check_results):
                 if not quiet:
-                    logger.debug("Tool %s unavailable (check failed)", name)
+                    logger.debug("Tool %s unavailable (check failed)", entry.name)
                 continue
             result.append(self._definition(entry))
         return result

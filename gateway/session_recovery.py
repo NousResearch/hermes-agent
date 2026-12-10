@@ -11,6 +11,8 @@ import threading
 from dataclasses import replace
 from datetime import datetime
 from gateway.config import Platform
+from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
+from gateway.session_persistence import OWNER_HAND_BACK_RESET
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
@@ -49,7 +51,6 @@ class SessionRecoveryMixin:
         forking the chat. The adopting caller reopens the owner; the child's row is never touched.
         """
         from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS
-        from gateway.session_lifecycle import is_delegate_child_row
         from persistence.conversation.sessions import SessionQuery, SessionWindow
         store = self._persistence_for_key(session_key)
         if store is None:
@@ -88,9 +89,7 @@ class SessionRecoveryMixin:
         route's own settings (model override, /yolo, name, origin) and none of the child's turn state.
         The child's crash-left active-turn marker would resume the chat at startup, and a /stop
         suspension taken while the route named the child would end the chat's reopened row."""
-        from dataclasses import replace
-        return replace(entry, session_id=owner, active_turn_token=None, active_turn_started_at=None,
-                       resume_pending=False, resume_reason=None, last_resume_marked_at=None, suspended=False)
+        return replace(entry, session_id=owner, **OWNER_HAND_BACK_RESET)
 
     def _resolve_profile_for_key(self, source: Optional[SessionSource] = None) -> Optional[str]:
         """Profile namespace for session keys: None when multiplexing is off (legacy
@@ -387,7 +386,6 @@ class SessionRecoveryMixin:
         chat's conversation: mark it adopted so the route guard (``is_delegate_child_row``, #138210) does
         not read the session the user chose as a stale capture and move the chat off it. ``_delegate_from``
         is kept: compression lineage and the still-running worker's publish check both read it."""
-        from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
         store = self._persistence_for_key(session_key)
         record = store.sessions.get(session_id)
         if not (record and is_delegate_child_row(record.as_session_row())):

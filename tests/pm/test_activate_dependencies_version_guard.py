@@ -57,6 +57,33 @@ def test_boot_keeps_its_own_packages_and_drops_an_inherited_foreign_tree(tmp_pat
     assert result.stderr.count("keeping this interpreter's own packages") == 1
 
 
+def test_an_older_foreign_generation_a_parent_exported_is_dropped_too(tmp_path, monkeypatch):
+    """A parent on the other Python exported generation A; PM has since committed B. Skipping B
+    must not leave A on the child's path."""
+    root, state, _committed_site = _foreign_generation(tmp_path, monkeypatch)
+    older = state / "environments" / "older" / "venv"
+    major, minor = sys.version_info[0], sys.version_info[1] + 1
+    older_site = older / ("Lib/site-packages" if os.name == "nt" else f"lib/python{major}.{minor}/site-packages")
+    older_site.mkdir(parents=True)
+    (older / "pyvenv.cfg").write_text(f"home = test\nversion_info = {major}.{minor}.0\n", encoding="utf-8")
+    (older_site / "older_only.py").write_text("", encoding="utf-8")
+    code = (
+        "import importlib.util, json, os, sys; from pathlib import Path\n"
+        "from pm.environments import activate_dependencies\n"
+        "activate_dependencies(Path(sys.argv[1]))\n"
+        "print(json.dumps([importlib.util.find_spec('older_only') is None,\n"
+        "                  os.environ.get('PYTHONPATH', '').split(os.pathsep)]))\n"
+    )
+    repo = str(Path(__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([repo, str(older_site), ""])}
+    result = subprocess.run([sys.executable, "-c", code, str(root)], env=env, cwd=repo,
+                            text=True, capture_output=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    unloadable, pythonpath = json.loads(result.stdout)
+    assert unloadable, "the older generation built for another Python is still importable"
+    assert pythonpath == [repo, ""]
+
+
 def test_store_python_refuses_a_generation_built_for_another_python(tmp_path, monkeypatch):
     from pm import environments
 

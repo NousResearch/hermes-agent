@@ -21,6 +21,21 @@ def default_api_key_base_url(api_key: str, default: str, env_url: str) -> str:
     return env_url.rstrip("/") if env_url else default
 
 
+def resolve_provider_base_url(provider_id: str, api_key: str, default: str, env_url: str, *, bundled_only: bool = False) -> str:
+    from hermes_cli.auth import _credential_profile
+    from providers import bundled_profile
+
+    profile = _credential_profile(provider_id) if not bundled_only else None
+    bundled = bundled_profile(provider_id)
+    for candidate in (profile, bundled if bundled is not profile else None):
+        if candidate is None:
+            continue
+        result = candidate.runtime_base_url(api_key=api_key, default=default, env_url=env_url)
+        if result is not None:
+            return result
+    return default_api_key_base_url(api_key, default, env_url)
+
+
 def provider_env_base_url(pconfig: Any) -> str:
     if pconfig.id == "actual":
         from hermes_cli.config import read_raw_config

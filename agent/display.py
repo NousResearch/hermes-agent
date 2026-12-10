@@ -938,7 +938,7 @@ class KawaiiSpinner:
                 time.sleep(0.1)
                 continue
             frame = self.spinner_frames[self.frame_idx % len(self.spinner_frames)]
-            elapsed = f"({time.time() - self.start_time:.1f}s)"
+            elapsed = f"({time.time() - self.start_time:.1f}s)" if self.start_time is not None else "(0.0s)"
             left, right = wings[self.frame_idx % len(wings)] if wings else ("", "")
             line = f"  {left} {frame} {self.message} {right} {elapsed}" if wings else f"  {frame} {self.message} {elapsed}"
             self._write(f"\r{line}{' ' * max(self.last_line_len - len(line), 0)}", end='', flush=True)
@@ -1037,7 +1037,7 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     data = result if isinstance(result, dict) else safe_json_loads(result)
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
-    # counting it would escalate refusals into ``repeated_exact_failure_block``.
+    # counting it would escalate refusals into ``repeated_exact_failure_steer``.
     if is_guardrail_refusal(data):
         return False, ""
 

@@ -3,6 +3,8 @@ import * as path from 'node:path'
 
 import { expect, test } from '@playwright/test'
 
+import { DISCOVERY_SPLASHES_SEEN } from '../ui-preferences-seed'
+
 import { composer, DESKTOP_ROOT, webappLaunchLink, withWebapp } from './harness'
 
 const SKIN_KEY = 'hermes-desktop-theme-v2'
@@ -35,6 +37,7 @@ test('Webapp preloads main bundle during ui-preferences boot, downloads assets o
         generation: 'e2e-preload-gen',
         revision: 3,
         values: {
+          ...DISCOVERY_SPLASHES_SEEN,
           [FAVORITES_KEY]: '["host::sentinel-model"]',
           [SKIN_KEY]: 'everforest'
         },

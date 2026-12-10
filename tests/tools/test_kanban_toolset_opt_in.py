@@ -9,7 +9,7 @@ import pytest
 
 
 def _names(selection, disabled=None):
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
 
     return {
         row["function"]["name"]

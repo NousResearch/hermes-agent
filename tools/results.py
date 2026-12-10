@@ -42,9 +42,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
-from tools.registry import registry
+from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +232,10 @@ def head_tail_split(budget: int) -> tuple[int, int]:
 def truncate_head_tail(text: str, max_chars: int, *, label: str = "OUTPUT") -> str:
     """``text`` unchanged when it fits ``max_chars``; otherwise head + notice + tail (the kept
     text is exactly ``max_chars`` long, the notice rides on top)."""
+    if len(text) <= max_chars:
+        return text
+    # A cut through a registered secret leaves a fragment no later exact-value scrub matches.
+    text = redact_exact_values(text)
     if len(text) <= max_chars:
         return text
     head, tail = head_tail_split(max_chars)
@@ -1133,7 +1138,7 @@ def tool_may_have_side_effect(tool_name: str) -> bool:
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical
 # read/search). The body still carries ``"error"`` so the model reads it as a stop
 # signal, but nothing failed: failure classifiers must not count it, or the cheap
-# refusal feeds the streak that fires ``repeated_exact_failure_block``.
+# refusal feeds the streak that fires ``repeated_exact_failure_steer``.
 GUARDRAIL_REFUSAL_KEY = "guardrail_refusal"
 
 
@@ -1222,3 +1227,29 @@ def file_mutation_result_landed(tool_name: str, result: Any) -> bool:
     if tool_name == "patch":
         return data.get("success") is True
     return False
+
+
+# --- Tool error text ----------------------------------------------------------------------------
+
+# --- Tool error sanitization --------------------------------------------------
+# Defense-in-depth: strip role tags / CDATA / code fences from exception text the
+# model will read, and cap length (cap shared with tools/registry.py so text never
+# passes two different caps with two different markers).
+_TOOL_ERROR_STRIP_RES = (
+    re.compile(r'</?(?:tool_call|function_call|result|response|output|input|system|assistant|user)>', re.IGNORECASE),
+    re.compile(r'^\s*```(?:json|xml|html|markdown)?\s*', re.MULTILINE),
+    re.compile(r'\s*```\s*$', re.MULTILINE),
+    re.compile(r'<!\[CDATA\[.*?\]\]>', re.DOTALL),
+)
+
+
+def _sanitize_tool_error(error_msg: str) -> str:
+    """Strip structural framing tokens from a tool error before the model sees it."""
+    if not error_msg:
+        return "[TOOL_ERROR] "
+    sanitized = error_msg
+    for pattern in _TOOL_ERROR_STRIP_RES:
+        sanitized = pattern.sub("", sanitized)
+    if len(sanitized) > _TOOL_ERROR_MAX_LEN:
+        sanitized = sanitized[:_TOOL_ERROR_MAX_LEN - 3] + "..."
+    return f"[TOOL_ERROR] {sanitized}"

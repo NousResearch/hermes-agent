@@ -24,10 +24,25 @@ from pathlib import Path
 from pm.filesystem import is_junction, long_root
 from scripts.bundles.bytecode import verify_hpkg_archive_bytecode
 
-HPKG_PILOT_PACKAGES: tuple[str, ...] = ("lark_oapi",)
+HPKG_PILOT_PACKAGES: tuple[str, ...] = (
+    "lark_oapi",
+    "openai",
+    "anthropic",
+    "mistralai",
+    "elevenlabs",
+    "cdp_use",
+)
 HPKG_PTH_NAME = "_hermes_hpkg.pth"
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 _PEP552_UNCHECKED_HASH_FLAGS = 1
+# Non-executable typing/doc placeholders that pure-Python SDKs ship alongside .py sources
+# without reading from the OS filesystem at runtime. Any binary or data extension still fails closed.
+_PASSIVE_PACKAGE_FILENAMES = frozenset({"py.typed", ".keep"})
+_PASSIVE_PACKAGE_SUFFIXES = frozenset({".md"})
+
+
+def _is_passive_package_file(candidate: Path) -> bool:
+    return candidate.name in _PASSIVE_PACKAGE_FILENAMES or candidate.suffix.lower() in _PASSIVE_PACKAGE_SUFFIXES
 
 
 def _normalize_dist_name(name: str) -> str:
@@ -95,6 +110,9 @@ def _collect_package_members(
             if candidate.is_symlink() or is_junction(candidate):
                 raise ValueError(f"ineligible symlink/junction inside {pkg_dir.name}: {candidate}")
             if candidate.suffix != ".py":
+                if _is_passive_package_file(candidate):
+                    members.append((candidate.relative_to(site_packages).as_posix(), candidate))
+                    continue
                 raise ValueError(f"ineligible non-Python file inside {pkg_dir.name}: {candidate.relative_to(site_packages)}")
             rel_py = candidate.relative_to(site_packages).as_posix()
             pyc_src = _cached_pyc_for_source(candidate)
@@ -150,13 +168,56 @@ def _update_hpkg_pth(site_packages: Path, archive_name: str) -> Path:
     return pth
 
 
-def _verify_staged_import(python: Path, site_packages: Path, package_name: str, archive_name: str, dist_name: str) -> None:
+def _pick_import_probe_module(package_name: str, py_members: list[tuple[str, Path]]) -> str:
+    """Return the shallowest concrete module to verify via zipimport (supports PEP 420 namespaces).
+
+    The archive holds file entries only. CPython 3.14's zipimport infers the namespace root's
+    directory from them (gh-59110); older interpreters do not, and the staged probe then fails
+    the build rather than shipping an archive they cannot import.
+    """
+    root_init = f"{package_name}/__init__.py"
+    if any(rel == root_init for rel, _ in py_members):
+        return package_name
+
+    candidates: list[tuple[int, int, str, str]] = []
+    prefix = f"{package_name}/"
+    for rel, _ in py_members:
+        if not rel.startswith(prefix) or not rel.endswith(".py"):
+            continue
+        parts = rel[:-3].split("/")
+        if parts[-1] == "__init__":
+            mod_name = ".".join(parts[:-1])
+            rank = 0
+        else:
+            mod_name = ".".join(parts)
+            rank = 1
+        if mod_name and mod_name != package_name:
+            candidates.append((len(parts), rank, mod_name, rel))
+    if not candidates:
+        return package_name
+    candidates.sort()
+    return candidates[0][2]
+
+
+def _verify_staged_import(
+    python: Path,
+    site_packages: Path,
+    package_name: str,
+    archive_name: str,
+    dist_name: str,
+    probe_module: str | None = None,
+) -> None:
     """Verify under the staged interpreter that zipimport, metadata and inspect work."""
+    target_module = probe_module or package_name
     probe = (
-        "import importlib.metadata, inspect, site, sys\n"
-        "site_dir, pkg_name, archive_name, dist_name = sys.argv[1:5]\n"
+        "import importlib, importlib.metadata, inspect, site, sys\n"
+        "site_dir, pkg_name, target_mod, archive_name, dist_name = sys.argv[1:6]\n"
         "site.addsitedir(site_dir)\n"
-        "mod = __import__(pkg_name)\n"
+        "root = importlib.import_module(pkg_name)\n"
+        "if target_mod != pkg_name:\n"
+        "    assert type(root.__loader__).__name__ == 'NamespaceLoader', f'expected NamespaceLoader, got {root.__loader__!r}'\n"
+        "    assert any(archive_name in str(p) for p in getattr(root, '__path__', ())), f'unexpected __path__: {list(getattr(root, \"__path__\", ()))}'\n"
+        "mod = importlib.import_module(target_mod)\n"
         "assert type(mod.__loader__).__name__ == 'zipimporter', f'expected zipimporter, got {mod.__loader__!r}'\n"
         "assert archive_name in str(getattr(mod, '__file__', '')), f'unexpected __file__: {mod.__file__!r}'\n"
         "ver = importlib.metadata.version(dist_name)\n"
@@ -164,7 +225,7 @@ def _verify_staged_import(python: Path, site_packages: Path, package_name: str, 
         "inspect.getsource(mod)\n"
     )
     proc = subprocess.run(
-        [str(python), "-I", "-S", "-c", probe, str(site_packages), package_name, archive_name, dist_name],
+        [str(python), "-I", "-S", "-c", probe, str(site_packages), package_name, target_module, archive_name, dist_name],
         capture_output=True, text=True, check=False, timeout=180,
     )
     if proc.returncode != 0:
@@ -236,10 +297,11 @@ def pack_site_package_hpkg(site_packages: Path, package_name: str, python: Path)
         raise ValueError(f"{archive_name} has uncovered bytecode members: {missing[:5]}")
 
     dist_name = dist_info.name[:-len(".dist-info")].rsplit("-", 1)[0]
+    probe_module = _pick_import_probe_module(package_name, py_members)
     _update_hpkg_pth(site, archive_name)
     shutil.rmtree(pkg_dir)
     shutil.rmtree(dist_info)
-    _verify_staged_import(python, site_packages, package_name, archive_name, dist_name)
+    _verify_staged_import(python, site_packages, package_name, archive_name, dist_name, probe_module=probe_module)
     return {"package": package_name, "archive": archive_name, "members": len(members), "pyc_checked": checked}
 
 

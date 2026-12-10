@@ -23,6 +23,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
@@ -32,16 +33,6 @@ from agent.retry_utils import jittered_backoff
 from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy as _should_bypass_proxy
 
 logger = logging.getLogger(__name__)
-
-
-def _consume_detached_handler_exception(task: asyncio.Task) -> None:
-    """Done-callback for a detached fatal-error handler task (carrier cancelled in
-    ``_notify_fatal_error``): retrieve its exception so asyncio never logs "never retrieved"."""
-    if task.cancelled():
-        return
-    exc = task.exception()
-    if exc is not None:
-        logger.error("Detached fatal-error handler task failed: %s", exc, exc_info=exc)
 
 
 # Audio exts for native audio delivery; Telegram's narrower sets stay separate (.m2a is audio to
@@ -436,7 +427,10 @@ if (_checkout_root := str(Path(__file__).resolve().parents[2])) not in sys.path:
     sys.path.append(_checkout_root)  # append, never prepend: never shadow same-named installed packages
 from gateway.config import Platform, PlatformConfig
 from gateway.platform_registry import registered_trait as _registered_trait
-from gateway.platforms.helpers import fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key, typing_refresh_wanted
+from gateway.platforms.helpers import (
+    append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
+    fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
+    typing_refresh_wanted)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
@@ -1396,8 +1390,8 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     """Save raw document bytes to the cache as ``doc_{uuid12}_{original_name}`` and return
     the absolute path; raises ValueError if the sanitized path escapes the cache directory."""
     cache_dir = get_document_cache_dir()
-    # Sanitize: strip directory components, null bytes, and control characters
-    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").strip()
+    # Sanitize: no directory parts, NULs or "@" (the path is echoed into text read for @ references)
+    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
     filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
@@ -1506,11 +1500,6 @@ class TextDebounceState:
         """Cancel the pending flush timer (if live and not ``unless``)."""
         if self.task is not None and self.task is not unless and not self.task.done():
             self.task.cancel()
-
-
-def _append_text(existing: Optional[str], new: Optional[str]) -> str:
-    """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
-    return f"{existing}\n{new}" if existing else new
 
 
 @dataclass
@@ -1780,6 +1769,7 @@ def _lazy_attr(obj: Any, name: str, factory: Callable[[], Any]) -> Any:
 _strip_media_directives = _strip_media_tag_directives
 
 
+
 class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
@@ -2024,6 +2014,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     #: getUpdates round-trip). Same ``retrying`` platform_state the runner
     #: uses for queued reconnects, so readers see "not delivering" (#101391).
     DEGRADED_STATUS_MESSAGE = "connected but not yet confirmed active; recovering in background"
+    #: ``error_code`` published with it; an adapter whose degraded state has a named cause sets one.
+    DEGRADED_STATUS_CODE: Optional[str] = None
 
     @property
     def send_path_degraded(self) -> bool:
@@ -2050,12 +2042,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _mark_degraded(self) -> None:
         """Publish ``retrying`` for a running adapter whose delivery path is unproven."""
-        self._write_runtime_status_safe(
-            "connected_degraded",
-            platform_state="retrying",
-            error_code=None,
-            error_message=self.DEGRADED_STATUS_MESSAGE,
-        )
+        self._write_runtime_status_safe("connected_degraded", platform_state="retrying",
+                                        error_code=self.DEGRADED_STATUS_CODE, error_message=self.DEGRADED_STATUS_MESSAGE)
 
     def _mark_disconnected(self) -> None:
         self._running = False
@@ -2168,43 +2156,27 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         release_scoped_lock(self._platform_lock_scope, identity)
         self._platform_lock_identity = None
 
-    # Plugin handler factories wired on the live native client: ``(plugin, qualname)`` keys, reset when
-    # the native client is rebuilt. ``None`` = ``connect()`` has not wired yet (class defaults so
-    # subclasses that skip ``super().__init__`` still re-wire safely).
+    # Plugin handler factories wired on the live native client: ``(plugin, qualname) -> (weakref(module), cleanup)``,
+    # reset on native rebuild; a re-imported directory plugin retires its prior native handlers and re-wires (#166360).
+    # ``None`` = ``connect()`` has not wired yet.
     _plugin_handler_native: Any = None
-    _plugin_handlers_wired: Optional[set] = None
+    _plugin_handlers_wired: Optional[dict] = None
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """Invoke plugin-registered native handler factories (``ctx.register_platform_handler``)
-        with ``(native, adapter)``; adapters call this from ``connect()`` once the native
-        client exists and :meth:`rewire_plugin_handlers` re-runs it for plugins loaded later.
-        Idempotent per native client: a factory is keyed by ``(plugin, qualname)`` and skipped once
-        wired on this ``native`` (a force re-discovery hands back NEW function objects for the same
-        plugin, so identity alone would double-register). Each factory is isolated so a bad plugin
-        can't block connecting."""
+        with ``(native, adapter)`` at ``connect()`` and on :meth:`rewire_plugin_handlers`.
+        Keyed by ``(plugin, qualname)`` plus owning module so repeated re-wires stay idempotent
+        while a re-imported directory plugin retires prior native handlers and re-wires (#166360)."""
         try:
             from hermes_cli.plugins import get_plugin_manager
-            factories = get_plugin_manager().get_platform_handler_factories(
-                getattr(self.platform, "value", str(self.platform)))
+            manager = get_plugin_manager()
+            factories = snapshot_platform_factories(manager, getattr(self.platform, "value", str(self.platform)))
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[%s] Could not load plugin handler factories: %s", self.name, e)
             return
         if self._plugin_handler_native is not native or self._plugin_handlers_wired is None:
-            # A rebuilt native client (transient-init rebuild, reconnect) starts with nothing wired.
-            self._plugin_handler_native = native
-            self._plugin_handlers_wired = set()
-        for factory, plugin_name in factories:
-            key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-            if key in self._plugin_handlers_wired:
-                continue
-            try:
-                factory(native, self)
-                logger.info("[%s] Wired native handlers from plugin '%s'", self.name, plugin_name)
-            except Exception as exc:
-                logger.error("[%s] Plugin '%s' handler factory raised: %s", self.name, plugin_name,
-                             exc, exc_info=True)
-            # A raising factory is recorded too: re-wire must not re-raise it on every plugin load.
-            self._plugin_handlers_wired.add(key)
+            self._plugin_handler_native, self._plugin_handlers_wired = native, {}
+        wire_platform_handlers(self, native, factories)
 
     def rewire_plugin_handlers(self) -> None:
         """Register handlers of plugins loaded AFTER ``connect()`` wired the first batch (#87770);
@@ -3449,17 +3421,17 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _dispatch_inline_reply(self, event: MessageEvent, *, log_cmd: Optional[str] = None) -> None:
         """Call the handler and send its reply inline, with retry, threading and
         ephemeral deletion — no session lifecycle (active-session bypass paths)."""
+        handler = self._message_handler
+        if handler is None:
+            raise RuntimeError("Message handler unavailable")
         thread_meta = _thread_metadata_for_event(event)
-        response = await self._message_handler(event)
+        response = await handler(event)
         text, eph_ttl = self._unwrap_ephemeral(response)
         if not text:
             return
         if log_cmd is not None:
-            logger.info("[%s] Sending command '/%s' response (%d chars) to %s", self.name, log_cmd,
-                        len(text), event.source.chat_id)
-        result = await self._send_with_retry(
-            chat_id=event.source.chat_id, content=text, reply_to=_reply_anchor_for_event(event),
-            metadata=_mark_notify_metadata(thread_meta))
+            logger.info("[%s] Sending command '/%s' response (%d chars) to %s", self.name, log_cmd, len(text), event.source.chat_id)
+        result = await self._send_with_retry(chat_id=event.source.chat_id, content=text, reply_to=_reply_anchor_for_event(event), metadata=_mark_notify_metadata(thread_meta))
         if eph_ttl > 0 and result.success and result.message_id:
             self._schedule_ephemeral_delete(event.source.chat_id, result.message_id, eph_ttl)
 
@@ -4317,15 +4289,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 # in-band/finally boundary).
                 self._pending_messages[session_key] = late_pending
             else:
-                logger.debug(
-                    "[%s] Late-arrival pending message during cleanup — spawning drain task",
-                    self.name)
+                logger.debug("[%s] Late-arrival pending message during cleanup — spawning drain task", self.name)
                 self._spawn_drain_task(late_pending, session_key)
         elif current_task is not None and self._session_tasks.get(session_key) is current_task:
             self._cleanup_finished_session_task(session_key, interrupt_event)
 
     async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
-        """Background task that actually processes the message."""
+        """Background task that actually processes the message. The profile scopes it binds on the
+        event loop (authorization, media delivery) are prepared off the loop first (#153063)."""
+        from gateway.profile_scope_prefetch import prefetched_delivery_scopes
+        async with prefetched_delivery_scopes(self, event):
+            await self._process_message_in_task(event, session_key)
+
+    async def _process_message_in_task(self, event: MessageEvent, session_key: str) -> None:
+        """Body of ``_process_message_background``."""
         delivery_attempted = delivery_succeeded = False  # feeds the processing-complete hook
 
         def _record_delivery(result):
@@ -4337,14 +4314,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         interrupt_event = guard_under_commands(self._active_sessions.get(session_key)) or asyncio.Event()
         self._active_sessions.setdefault(session_key, interrupt_event)  # an in-flight command keeps its own
         _thread_metadata = _thread_metadata_for_event(event)
-        _typing_metadata = typing_metadata_for_turn(  # fixed now: a later inbound must not move it
-            self, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata)
+        _typing_metadata = typing_metadata_for_turn(self, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata)
         typing_task = self._start_typing_refresh(event, interrupt_event, _typing_metadata)
         generation = None
         try:
+            handler = self._message_handler
+            if handler is None:
+                raise RuntimeError("Message handler unavailable")
             await self._run_processing_hook("on_processing_start", event)
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
-            response = await self._message_handler(event)
+            response = await handler(event)
             generation = getattr(interrupt_event, "_hermes_run_generation", None)
             # A muted diagnostic wake ran for the session; its reply is not presented. The
             # policy read binds the routed profile; delivery itself stays in the launch scope.
@@ -4508,10 +4487,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if delay > 0:
             await asyncio.sleep(delay)
             await self._flush_text_debounce_now(session_key)  # as every other task exit does
-            pending_event = self._pending_messages.pop(session_key, None)
-            if pending_event is None:  # consumed elsewhere during the back-off
+            if (popped := self._pending_messages.pop(session_key, None)) is None:  # consumed elsewhere during the back-off
                 self._cleanup_finished_session_task(session_key, guard)
                 return
+            pending_event = popped
         await self._process_message_background(pending_event, session_key)
 
     def _clear_session_guard(self, session_key: str) -> None:

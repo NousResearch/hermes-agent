@@ -208,10 +208,14 @@ def _dist_name(req: str) -> str:
     return re.split(r"[<>=!~\[;\s]", req, maxsplit=1)[0].strip()
 
 
-def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool]:
+def _dist_installed(req: str, path: Optional[list[str]] = None,
+                    walked: Optional[set[tuple[str, str]]] = None) -> Optional[bool]:
     """Best-effort probe: a distribution the requirement accepts is installed (on ``path`` when given,
     else this process's ``sys.path``); ``None`` when unprobeable. The version counts: a running
-    process holding ``x 1.2`` cannot serve a plugin that now requires ``x>=1.3``."""
+    process holding ``x 1.2`` cannot serve a plugin that now requires ``x>=1.3``. So do its extras:
+    ``httpcore[http2]`` with ``h2`` absent fails the plugin's imports just the same. ``walked`` is
+    the (distribution, extra) pairs already followed in this check."""
+    walked = set() if walked is None else walked
     dist = _dist_name(req)
     if not dist:
         return None
@@ -224,9 +228,40 @@ def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool
         return False
     try:
         from packaging.requirements import Requirement
-        return Requirement(req).specifier.contains(found.version, prereleases=True)
+        from packaging.utils import canonicalize_name
+        parsed = Requirement(req)
+        if not parsed.specifier.contains(found.version, prereleases=True):
+            return False
     except (ImportError, ValueError):  # no packaging, or an unparseable requirement/version: presence decides
         return True
+    for extra in sorted(parsed.extras):
+        # *walked* ends cycles between extras, within one distribution or across several
+        # (``alpha[x]`` -> ``beta[y]`` -> ``alpha[x]``), as ``pm.nix_admission._unmet`` does.
+        edge = (canonicalize_name(parsed.name), canonicalize_name(extra))
+        if edge in walked:
+            continue
+        walked.add(edge)
+        if any(_dist_installed(dep, path, walked) is False for dep in _extra_requirements(found, extra)):
+            return False
+    return True
+
+
+def _extra_requirements(found: importlib.metadata.Distribution, extra: str) -> list[str]:
+    """What ``found`` requires only for ``extra`` (the marker holds with it, not without it), as
+    requirement strings without their marker; its base requirements were the installer's job."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    wanted = []
+    for line in found.requires or ():
+        try:
+            dep = Requirement(line)
+            if dep.marker is not None and dep.marker.evaluate({"extra": extra}) \
+                    and not dep.marker.evaluate({"extra": ""}):
+                dep.marker = None
+                wanted.append(str(dep))
+        except (InvalidRequirement, ValueError, KeyError):
+            continue
+    return wanted
 
 
 def missing_python_dependencies(manifest: Any) -> list[str]:
@@ -235,16 +270,16 @@ def missing_python_dependencies(manifest: Any) -> list[str]:
 
     A requirement whose environment marker excludes this interpreter is never missing: PM does not
     install it here, so reporting it would ask for a restart or repair that can never help."""
-    return _missing(_declared_requirements(manifest))
+    return unsatisfied_python_requirements(_declared_requirements(manifest))
 
 
 def missing_dependencies_in(plugin_dir: Path) -> list[str]:
     """:func:`missing_python_dependencies` for a plugin directory, read without a manifest (a memory
     provider resolved by name)."""
-    return _missing(_directory_requirements(Path(plugin_dir)))
+    return unsatisfied_python_requirements(_directory_requirements(Path(plugin_dir)))
 
 
-def _missing(requirements: tuple[str, ...]) -> list[str]:
+def unsatisfied_python_requirements(requirements: tuple[str, ...]) -> list[str]:
     return [req for req in requirements if _applies_here(req) and _dist_installed(req) is False]
 
 
@@ -330,6 +365,8 @@ def adopt_published_dependencies() -> bool:
 
 
 class PluginLoaderMixin:
+    _plugins_reloaded_listeners: list[Callable]
+
     def on_plugin_loaded(self, callback: Callable[[list[dict[str, Any]]], Any]) -> Callable[[], None]:
         """Subscribe to "a discovery sweep loaded plugins this process did not have": fires from INSIDE
         :meth:`discover_and_load` (never emitted by an install RPC) with one
@@ -371,6 +408,35 @@ class PluginLoaderMixin:
             except Exception:
                 logger.warning("plugin-loaded listener %r raised", callback, exc_info=True)
 
+    def on_plugins_reloaded(self, callback: Callable[[list[str]], Any]) -> Callable[[], None]:
+        """Subscribe to "a forced discovery sweep replaced or unloaded previously-loaded plugins":
+        fires from INSIDE :meth:`discover_and_load` with the affected plugin keys even when no
+        newcomer plugin appeared (keeping :meth:`on_plugin_loaded` strictly newcomer-only).
+        Listeners belong to the process, so ``unload()`` never clears them. Returns an unsubscribe
+        callable. Fires on the discovering thread with the discovery lock released."""
+        if not callable(callback):
+            raise ValueError("on_plugins_reloaded requires a callable")
+        listeners = self._plugins_reloaded_listeners
+        listeners.append(callback)
+
+        def _unsubscribe() -> None:
+            try:
+                listeners.remove(callback)
+            except ValueError:
+                pass
+        return _unsubscribe
+
+    def _notify_plugins_reloaded(self, reloaded_keys: list[str]) -> None:
+        """Fire every :meth:`on_plugins_reloaded` listener for previously-loaded plugins whose
+        module was replaced or removed; one raising listener never starves the rest."""
+        if not self._plugins_reloaded_listeners or not reloaded_keys:
+            return
+        for callback in list(self._plugins_reloaded_listeners):
+            try:
+                callback(list(reloaded_keys))
+            except Exception:
+                logger.warning("plugins-reloaded listener %r raised", callback, exc_info=True)
+
     @staticmethod
     def _platform_name_from_manifest(manifest: PluginManifest) -> str:
         """Derive the platform name without importing the adapter: strip a trailing ``-platform`` from the
@@ -409,7 +475,8 @@ class PluginLoaderMixin:
             # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
             # carries the same error-set shape as a failed load but must never be imported.
             if failed is None or hermes_fit_error(failed) or gate_manifest(
-                    failed, _get_disabled_plugins(), _get_enabled_plugins()).action not in ("defer", "load"):
+                    failed, _get_disabled_plugins(), _get_enabled_plugins(),
+                    frozenset(self._plugins)).action not in ("defer", "load"):  # ty: ignore[missing-attribute] -- the PluginManager host owns _plugins
                 return False
             with _ABANDONED_LOADERS_LOCK:  # its hung import is still running: another retry only leaks a thread
                 if any(t.is_alive() and t.name == f"{_LOADER_THREAD_PREFIX}{manifest_key(failed)}" for t in _ABANDONED_LOADERS):
@@ -421,6 +488,10 @@ class PluginLoaderMixin:
     def failed_loads(self) -> list[LoadedPlugin]:
         """The plugins whose import or ``register()`` raised or overran its deadline in the last sweep."""
         return [p for p in list(self._plugins.values()) if p.load_failed]
+
+    def ran(self) -> list[LoadedPlugin]:
+        """The plugins whose import ran in the last sweep: loaded, or failed (see ``failed_loads``)."""
+        return [p for p in list(self._plugins.values()) if p.load_failed or (p.enabled and not p.deferred)]
 
     @_serialized_replacement
     def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
@@ -502,7 +573,7 @@ class PluginLoaderMixin:
 
         def _credit() -> list[str]:
             """Attribute every tool registered since ``before`` to this plugin."""
-            registered = [t for t in self._plugin_tool_names if t not in before]
+            registered = [t for t in list(self._plugin_tool_names) if t not in before]
             if registered:
                 loaded.tools_registered = registered
                 self._predeclared_tools[lookup_key] = registered
@@ -780,7 +851,7 @@ class PluginLoaderMixin:
             "  registered: %d tool(s), %d hook(s), %d middleware, %d slash command(s), %d CLI command(s)",
             len(loaded.tools_registered), len(loaded.hooks_registered),
             len(loaded.middleware_registered), len(loaded.commands_registered),
-            sum(1 for c in self._cli_commands if c in _keys("cli_command")),
+            sum(1 for c in list(self._cli_commands) if c in _keys("cli_command")),
         )
 
     def _load_portable_plugin(self, manifest: PluginManifest, loaded: LoadedPlugin) -> None:

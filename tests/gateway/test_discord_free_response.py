@@ -286,6 +286,8 @@ async def test_short_tagged_bot_chunk_waits_for_followup_window(adapter, monkeyp
         mentions=[bot_user],
     )
     tagged.author.bot = True
+    clock = [1000.0]
+    monkeypatch.setattr(discord_platform, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
     adapter._record_bot_tag_debounce(tagged)
 
     # Assert the selected quiet period without a wall-clock race on busy CI.
@@ -354,7 +356,7 @@ async def test_discord_free_response_channel_skips_auto_thread(adapter, monkeypa
     a fresh thread (since the channel bypasses the @mention gate, every
     message looks like a fresh trigger).  That turns a "lightweight chat"
     channel into a thread-spawning machine — see the docs at
-    website/docs/user-guide/messaging/discord.md which already describe
+    apps/docs/content/en/user-guide/messaging/discord.md which already describe
     this as the intended behavior.
     """
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")

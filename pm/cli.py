@@ -493,19 +493,27 @@ def cmd_doctor(args) -> int:
         if fact is None and nix and not soft:
             print(f"- {name}: provided by the Nix package")
             continue
-        if not facts.installed(name, lockfile.version(name), store.root, identity):
+        if fact is None or not facts.installed(name, lockfile.version(name), store.root, identity):
             state = "not installed" if fact is None else "outdated"
             print(f"{'?' if soft else '✗'} {name}: {state}")
             bad += 0 if soft else 1
             continue
         entry = store.entry(fact["entry"])
-        reason = package.verify(entry, target)
+        recorded = fact.get("digest")
+        try:
+            reason = package.verify(entry, target)
+            tampered = not reason and recorded is not None and not digest_matches(entry, recorded)
+        except OSError as exc:
+            # One unreadable entry must not abort the walk: the packages
+            # after it would go unreported, which is what doctor is for.
+            print(f"✗ {name}: could not be verified: {exc}")
+            bad += 1
+            continue
         if reason:
             print(f"✗ {name}: installed but failed verification: {reason}")
             bad += 1
             continue
-        recorded = fact.get("digest")
-        if recorded is not None and not digest_matches(entry, recorded):
+        if tampered:
             # Doctor is the expensive-path tool: re-hash the realized
             # bytes. Boot checks stay O(1) json compares.
             print(f"✗ {name}: realized bytes do not match recorded digest")
@@ -632,10 +640,17 @@ def cmd_gc(args) -> int:
     from pm.environments import install_state_dir
     from pm.paths import repo_root
     from pm.runtime import collect_runtime_generations
-    generations = collect_generations(repo_root())
+    leased: list[Path] = []
+    generations = collect_generations(repo_root(), leased_generations=leased)
     runtimes = collect_runtime_generations(install_state_dir(repo_root()) / "pm-runtime")
     print(f"gc: removed {removed}, kept {kept}; removed {len(generations)} dependency generations, "
           f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted checkouts")
+    if leased:
+        # A live lease means a process still boots from that generation (a dashboard service
+        # started before the last rebuild, a TUI gateway it spawned, ...). Name the culprits:
+        # "removed 0" alone reads as "nothing to reclaim" while the volume fills (#137116).
+        pinned = ", ".join(sorted(f"{g.name[:8]}..." for g in leased))
+        print(f"gc: kept {len(leased)} leased generation(s) a running process still pins: {pinned}")
     return 0
 
 
@@ -1013,14 +1028,19 @@ def cmd_bundle(args) -> int:
 
 
 def main(argv=None) -> int:
-    # Windows consoles default to cp1252; pm prints ✓/✗. Never let the
-    # status glyphs crash the command reporting them. line_buffering:
-    # pm output must stream live in a piped (CI) log, not sit in a block
-    # buffer and flush only at exit.
+    # Isolated (-I) PM runtime children ignore PYTHONUTF8/PYTHONIOENCODING, so
+    # redirected Windows pipes default to cp1252 (and bare C locales to ASCII).
+    # pm prints ✓/✗/⚠/→; pinning utf-8 keeps status glyphs intact instead of
+    # turning ✓ and ✗ into `?` (pm doctor's soft-warning marker).
+    # line_buffering: pm output must stream live in a piped (CI) log, not sit
+    # in a block buffer and flush only at exit.
     for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
         try:
-            stream.reconfigure(errors="replace", line_buffering=True)
-        except (AttributeError, OSError):
+            reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except (OSError, ValueError):
             pass
     parser = argparse.ArgumentParser(prog="hermes pm")
     sub = parser.add_subparsers(dest="cmd", required=True)

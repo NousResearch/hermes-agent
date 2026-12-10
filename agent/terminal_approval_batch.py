@@ -86,6 +86,7 @@ class _TerminalSlot:
                     batch.agent, **ref.middleware_kwargs(), execute=dispatch.execute,
                     scope_block=pc.scope_block, display_index=self.index + 1,
                     authorization_gate=batch.authorization_gate,
+                    emit_tool_start=dispatch.emit_tool_start,
                 )
         finally:
             self.ready.set()
@@ -95,7 +96,7 @@ class _TerminalSlot:
 class _TerminalBatch:
     def __init__(self, agent, messages, task_id, parsed):
         from agent.tool_executor import _ConcurrentToolAuthorizationGate
-        from tools.daemon_pool import DaemonThreadPoolExecutor
+        from agent.daemon_pool import DaemonThreadPoolExecutor
         self.agent, self.messages, self.task_id = agent, messages, task_id
         self.cancelled = threading.Event()
         self.pending_approvals = []  # guarded by approval.gate._lock

@@ -179,8 +179,8 @@ class TestSurfaceSwitch:
         from unittest.mock import patch
 
         with (
-            patch("tools.mcp_tool_agent.restore_agent_tool_prefix") as pin,
-            patch("tools.mcp_tool_agent.persist_agent_tool_names") as persist,
+            patch("agent.tool_snapshot.restore_agent_tool_prefix") as pin,
+            patch("agent.tool_snapshot.persist_agent_tool_names") as persist,
         ):
             self._restore(stored="desktop", current="tui", tool_names='["desktop_ui_tool"]')
         pin.assert_called_once()
@@ -198,7 +198,7 @@ class TestSurfaceSwitch:
             agent.tools = [self._tool("read_file"), self._tool("focus_pane")]
             return True
 
-        with patch("tools.mcp_tool_agent.restore_agent_tool_prefix", _carry_desktop_tool):
+        with patch("agent.tool_snapshot.restore_agent_tool_prefix", _carry_desktop_tool):
             agent = self._restore(stored="desktop", current="tui", tool_names='["focus_pane"]',
                                   tools=[self._tool("read_file")])
         assert "focus_pane" in agent._surface_switch_note
@@ -287,7 +287,7 @@ class TestStoredPromptReuse:
         rebuild keeps the pinned array and never persists its own surface's build over the pin."""
         from unittest.mock import patch as _patch
 
-        from tools.mcp_tool_agent import tool_pin_version
+        from agent.tool_snapshot import tool_pin_version
 
         def _tool(name):
             return {"type": "function", "function": {"name": name, "description": f"{name} v1", "parameters": {}}}
@@ -677,7 +677,7 @@ class TestRestoreThroughTheWriterHandle:
 
     def test_rebuild_keeps_the_pinned_tools_and_persists_through_the_handle(self, handle):
         from persistence.conversation.sessions import NewSession
-        from tools.mcp_tool_agent import tool_pin_version
+        from agent.tool_snapshot import tool_pin_version
 
         def _tool(name):
             return {"type": "function", "function": {"name": name, "description": f"{name} v1", "parameters": {}}}

@@ -20,6 +20,12 @@ def clone_staging_dir(profile_dir: Path) -> Path:
     return staging
 
 
+def is_profile_staging(parts: tuple[str, ...]) -> bool:
+    """True for a root-relative path in ``profiles/.<name>.staging-*``: a create's (:func:`clone_staging_dir`)
+    or an import's unpublished tree, which a backup must neither archive nor restore."""
+    return len(parts) >= 2 and parts[0] == "profiles" and parts[1].startswith(".") and ".staging-" in parts[1]
+
+
 def publish_staging(staging: Path, profile_dir: Path, exists_error: Callable[[], Exception]) -> None:
     """Rename ``staging`` onto ``profile_dir`` (create, import and rename publish a name this way). A
     create, import or rename that also passed the exists check and published first leaves a non-empty
@@ -98,7 +104,9 @@ def finish_profile_layout(profile_dir: Path, *, no_skills: bool, clone_all: bool
     _seed_file_if_missing(profile_dir / ".env", _PLACEHOLDER_ENV, 0o600)
     # A clone's copy2/copytree carries the source config.yaml's mode, world bits included.
     from hermes_cli.config_backend import drop_other_access
+    from hermes_cli.profiles_config import _strip_update_installs
     drop_other_access(profile_dir / "config.yaml")
+    _strip_update_installs(profile_dir / "config.yaml")
 
     # Default SOUL.md to customize immediately (skipped when a clone already provided one).
     with contextlib.suppress(Exception):  # best-effort — don't fail profile creation over this

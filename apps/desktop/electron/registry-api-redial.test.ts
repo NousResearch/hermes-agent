@@ -44,3 +44,21 @@ test('a remote registry request is sent once and never forgets a local descripto
   expect(ensure).toHaveBeenCalledTimes(1)
   expect(fetch).toHaveBeenCalledTimes(1)
 })
+
+test('the redial forgets exactly the descriptor that failed', async () => {
+  const stale = { gatewayEndpoint: { instance_id: 'gone', transport: 'ssh' } }
+  const fresh = { gatewayEndpoint: { instance_id: 'new', transport: 'ssh' } }
+  let cached: typeof stale = stale
+  const ensure = vi.fn(async () => cached)
+  const forget = vi.fn((failed: unknown) => { expect(failed).toBe(stale); cached = fresh })
+
+  const fetch = vi.fn(async (connection: typeof stale) => {
+    if (connection === stale) {throw new Error('Gateway ticket channel is closed')}
+
+    return 'ok'
+  })
+
+  const sent = await sendRegistryApiRequest({ ensure, fetch, forget, pathFor: () => '/api/config' })
+  expect(sent.response).toBe('ok')
+  expect(forget).toHaveBeenCalledWith(stale)
+})

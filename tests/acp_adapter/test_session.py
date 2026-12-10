@@ -150,7 +150,7 @@ class TestCreateSession:
     def test_fresh_agent_tool_surface_honours_toolset_config(self, monkeypatch, config, offered, withheld):
         """A fresh ACP agent resolves its tools like the gateway/cron: the real tool surface built from its
         kwargs carries the offered toolset and none of the withheld one."""
-        from model_tools import get_tool_definitions
+        from tools.schemas import get_tool_definitions
         from tools.toolsets import resolve_toolset
 
         seen: list[dict] = []

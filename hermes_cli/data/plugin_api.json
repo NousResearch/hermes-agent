@@ -2,7 +2,7 @@
   "_comment": [
     "The modules and names a plugin may import from Hermes core. `hermes plugins validate` warns on any other",
     "Hermes import (hermes_cli/plugin_validate_private_imports.py), and scripts/gen_plugin_api_docs.py renders",
-    "website/docs/developer-guide/plugins/public-api.md from this file.",
+    "apps/docs/content/en/developer-guide/plugins/public-api.md from this file.",
     "A `module` entry allows the module and its non-underscore names; `module:Name` allows that one name.",
     "Harvested from the Hermes-module imports in the developer-guide and plugin docs, what PluginContext hands",
     "out, and the names those pages tell authors to call, raise, return or subclass. Re-harvest when they change."
@@ -22,6 +22,7 @@
         "agent.delegation_provider",
         "hermes_cli.auth_model_picker:prompt_model_selection",
         "hermes_cli.auth:resolve_external_process_provider_credentials",
+        "hermes_cli.auth_zai_kimi:detect_cached_zai_base_url",
         "hermes_cli.model_setup",
         "agent.image_gen_provider",
         "agent.memory_manager",
@@ -144,6 +145,7 @@
         "agent.runtime_cwd:resolve_agent_cwd",
         "agent.usage_pricing:CostResult",
         "hermes_cli.auth_constants:AuthError",
+        "plugins.memory.config_schema",
         "tools.environments.base:BaseEnvironment",
         "tools.environments:BaseEnvironment",
         "utils:atomic_json_write",
@@ -160,6 +162,7 @@
         "gateway.approval_actor:approval_is_list_only",
         "gateway.approval_actor:refusal_text",
         "gateway.approval_actor:slash_confirm_refusal",
+        "approval.slash_confirm:resolve",
         "gateway.approval_actor:clarify_refusal",
         "gateway.approval_actor:picker_refusal",
         "gateway.approval_actor:update_prompt_refusal",
@@ -227,7 +230,9 @@
       "entries": [
         "hermes_cli.plugin_session:turn_client",
         "hermes_cli.plugin_session:turn_origin",
-        "hermes_cli.plugin_session:session_viewers"
+        "hermes_cli.plugin_session:session_viewers",
+        "hermes_cli.plugin_session:active_clients",
+        "hermes_cli.plugin_session:webhook_delivery_platforms"
       ]
     },
     {
@@ -306,6 +311,12 @@
       ]
     },
     {
+      "source": "plugins/index.md § Reconcile a profile's platforms in a running gateway",
+      "entries": [
+        "hermes_cli.gateway_platform_live:reconcile_running_gateway_platforms"
+      ]
+    },
+    {
       "source": "model-provider-plugin.md § Public helpers for native Gemini reasoning",
       "entries": [
         "agent.bounded_response:read_streaming_error_body",
@@ -324,6 +335,13 @@
         "hermes_cli.auth:resolve_nous_access_token",
         "hermes_cli.config_providers:get_custom_provider_tls_settings",
         "tools.schema_sanitizer:normalize_type_array"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Read the root Hermes home's config",
+      "entries": [
+        "hermes_cli.config_effective:load_root_config",
+        "hermes_cli.config_effective:RootConfigUnavailable"
       ]
     }
   ]

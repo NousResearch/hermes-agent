@@ -15,15 +15,14 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:build:debug": "tauri build --debug",
-    "typecheck": "tsc -p . --noEmit",
+    "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit",
     "check": "pnpm run typecheck && pnpm run lint",
-    "lint": "eslint src/",
-    "lint:fix": "eslint src/ --fix",
+    "lint": "oxlint --deny-warnings src/",
+    "lint:fix": "oxlint --fix src/",
     "fix": "pnpm run lint:fix"
   },
   "dependencies": {
     "@nanostores/react": "1.1.0",
-    "@nous-research/ui": "0.19.1",
     "@tailwindcss/typography": "0.5.20",
     "@tailwindcss/vite": "4.3.3",
     "@tauri-apps/api": "2.12.2",

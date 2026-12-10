@@ -176,7 +176,7 @@ def test_a_command_yielded_to_background_keeps_its_group_until_the_job_ends(monk
     gate, started = tmp_path / "gate", tmp_path / "started"
     adopted = []
 
-    def handler(proc, output_so_far):
+    def handler(proc, output_so_far, held_back):
         adopted.append(registry.adopt_local(proc, command="wait for gate", cwd=str(tmp_path)))
         return {"output": output_so_far, "returncode": None}
 

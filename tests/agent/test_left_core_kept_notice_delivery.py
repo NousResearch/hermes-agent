@@ -34,12 +34,12 @@ class Agent(StatusOutputMixin):
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    import model_tools
+    from tools import schemas as tool_schemas
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(lcm_migrate, "_attempted", set())
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
-    monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kw: [])
-    monkeypatch.setattr(model_tools, "check_toolset_requirements", dict)
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda **kw: [])
+    monkeypatch.setattr(tool_schemas, "check_toolset_requirements", dict)
     lcm_notices._queue_notice(tmp_path, KEPT)  # kept by the gateway's start
     return tmp_path
 

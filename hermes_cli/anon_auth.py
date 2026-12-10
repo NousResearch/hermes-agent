@@ -40,6 +40,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
     _decode_jwt_claims, httpx)
+from hermes_constants import profile_cli_selector
 
 logger = logging.getLogger("hermes_cli.auth")
 
@@ -634,7 +635,9 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
 
     1. The shared store is the identity of record for this Hermes root. If it holds an identity
        that differs from the profile's, the profile adopts it (a stale guest never outlives a
-       sibling profile's sign-in, and never overwrites it).
+       sibling profile's sign-in, and never overwrites it). A shared guest never replaces a
+       profile's account, signed in or awaiting re-login: the store keeps a guest beside an
+       account's renewals, and adopting it would drop the user to the free tier unannounced.
     2. Otherwise the profile's own identity stands.
     3. Nothing anywhere: mint, persisting the credential before exchanging it.
     """
@@ -650,7 +653,8 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
         profile_state = _load_provider_state(auth_store, "nous")
         with _nous_shared_store_lock(timeout_seconds=max(timeout_seconds, 5.0)):
             shared = _read_shared_nous_state()
-            if shared and _shared_identity_key(shared) != _shared_identity_key(profile_state):
+            account_kept = profile_state and not is_guest_state(profile_state) and is_guest_state(shared)
+            if shared and not account_kept and _shared_identity_key(shared) != _shared_identity_key(profile_state):
                 state = {k: v for k, v in shared.items() if k != _SHARED_RENEWAL_KEY}  # another account's tokens
                 _store_provider_state(auth_store, "nous", state, set_active=not is_guest_state(state))
                 _save_auth_store(auth_store)
@@ -821,7 +825,10 @@ _WELCOME_ROUTE_COPY = {
 }
 # The sign-in door, phrased for a chat surface (slash command) and for a terminal.
 _SIGNIN_CHAT = "To sign in: /login."
-_SIGNIN_TERMINAL = "To sign in: `hermes auth upgrade`."
+# Terminal commands name the failing profile: another terminal's bare `hermes` follows the sticky
+# profile, so setup there would leave this chat blocked.
+def _signin_terminal() -> str:
+    return f"To sign in: `hermes {profile_cli_selector()}auth upgrade`."
 _MODEL_HINT_CHAT = "Run /model and pick the Nous row again."
 _MODEL_HINT_TERMINAL = "Run `hermes model` and pick the Nous row again."
 # Terminal copy for a free-model outage once the retries are spent (5xx, transport failure).
@@ -858,7 +865,7 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     Never guest / anonymous / claim; ``in_chat`` picks ``/login`` over the terminal verb.
     ``door=False`` leaves the "To sign in: …" tail off, for a surface that renders the sign-in as
     a button beside the sentence (the desktop's error card)."""
-    signin = (_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else ""
+    signin = (_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else ""
     reason = str(refusal.get("reason") or "")
     alternates = refusal.get("alternates") or []
     serves = alternates[0] if alternates else GUEST_MODEL
@@ -877,8 +884,8 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
         return ("Chatting without signing in is full right now. Sign in to keep going, "
                 f"it's free, or try again in {wait}. {signin}").rstrip()
     if reason == "rate_limited":
-        return (f"You've used up the allowance for chatting without signing in. It refreshes in {wait}. "
-                f"Sign in for a bigger allowance, it's free. {signin}").rstrip()
+        provider = free_tier_provider_door() if door else ""
+        return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, provider, signin) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
 
 
@@ -906,7 +913,7 @@ def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Op
 def welcome_route_refusal_copy(kind: str, *, in_chat: bool = True, door: bool = True) -> str:
     template = _WELCOME_ROUTE_COPY.get(kind) or "Hermes couldn't reach the free model on this route."
     return template.format(
-        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else "",
+        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else "",
         model_hint=_MODEL_HINT_CHAT if in_chat else _MODEL_HINT_TERMINAL).rstrip()
 
 
@@ -1044,7 +1051,7 @@ def _account_state_from_token(
     from hermes_cli.auth import PROVIDER_REGISTRY, _coerce_ttl_seconds, _optional_base_url, _tls_state_from_verify
     from hermes_cli.auth_nous import (
         _NOUS_EMPTY_AGENT_KEY_FIELDS, _iso_after, _validate_nous_inference_url_from_network,
-        refresh_nous_oauth_from_state)
+        nous_refresh_expires_at, refresh_nous_oauth_from_state)
     now = datetime.now(UTC)
     ttl = _coerce_ttl_seconds(token_data.get("expires_in", 0))
     # The token response is network input and this URL receives the account bearer: same allowlist
@@ -1060,6 +1067,7 @@ def _account_state_from_token(
         "obtained_at": now.isoformat(), "expires_at": _iso_after(now, ttl), "expires_in": ttl,
         # A device-code approval starts a new grant: its own clock, never moved by a refresh (#135518).
         "grant_obtained_at": now.isoformat(),
+        "refresh_expires_at": nous_refresh_expires_at(token_data, now),
         "tls": _tls_state_from_verify(verify), **_NOUS_EMPTY_AGENT_KEY_FIELDS}
     state = refresh_nous_oauth_from_state(state, timeout_seconds=timeout_seconds, force_refresh=False)
     state["auth_method"] = UPGRADED_AUTH_METHOD
@@ -1139,7 +1147,8 @@ from hermes_cli.anon_sign_in import (
     Code,
     Completed,
     FREE_TIER_RATE_LIMIT_CARD,
-    FREE_TIER_RATE_LIMIT_CHAT,
+    free_tier_provider_door,
+    free_tier_rate_limit_chat,
     Failed,
     LOGIN_BUSY_ELSEWHERE,
     LOGIN_COMMAND,

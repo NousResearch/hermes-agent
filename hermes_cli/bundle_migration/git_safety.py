@@ -1,0 +1,457 @@
+"""Git cleanliness, remote identity, SemVer comparison, and downgrade-risk checks."""
+
+from __future__ import annotations
+
+from contextlib import closing, suppress
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import tomllib
+from urllib.parse import urlsplit
+
+from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
+from hermes_cli.bundle_migration.models import DowngradeRisk, SourceGitState
+from hermes_platform.resolver.git import resolve_usable_git
+
+_OFFICIAL_ORIGIN_SLUGS = frozenset({"nousresearch/hermes-agent"})
+_SEMVER_RE = re.compile(
+    r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
+)
+_GIT_TIMEOUT_S = 10.0
+
+_DISPOSABLE_IGNORED_NAMES = frozenset(
+    {
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".venv",
+        "venv",
+        "node_modules",
+        "dist",
+        "build",
+        ".hermes-bootstrap-complete",
+        ".ds_store",
+        "thumbs.db",
+        ".cache",
+        "coverage",
+        "htmlcov",
+        ".tsbuildinfo",
+    }
+)
+_DISPOSABLE_IGNORED_SUFFIXES = (".egg-info", ".pyc", ".pyo")
+
+
+def _unquote_git_path(raw: str) -> str:
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1]
+    return text.replace("\\", "/")
+
+
+def _is_disposable_ignored_path(rel_path: str) -> bool:
+    """True only for known disposable build/cache/venv outputs safe to discard with a clean checkout."""
+    cleaned = _unquote_git_path(rel_path).strip("/")
+    if not cleaned:
+        return True
+    parts = [part.lower() for part in cleaned.split("/") if part]
+    if not parts:
+        return True
+    for part in parts:
+        if part in _DISPOSABLE_IGNORED_NAMES or part.endswith(_DISPOSABLE_IGNORED_SUFFIXES):
+            return True
+    return False
+
+
+def _parse_porcelain_status(status_out: str) -> tuple[bool, bool]:
+    """Return ``(has_uncommitted_changes, has_non_disposable_ignored_files)``."""
+    has_uncommitted = False
+    has_local_ignored = False
+    for line in status_out.splitlines():
+        if not line:
+            continue
+        if line.startswith("!! "):
+            if not _is_disposable_ignored_path(line[3:]):
+                has_local_ignored = True
+        else:
+            has_uncommitted = True
+    return has_uncommitted, has_local_ignored
+
+
+def is_official_origin_url(url: str | None) -> bool:
+    """True only when *url* points at ``NousResearch/hermes-agent`` on github.com."""
+    if not url or not isinstance(url, str):
+        return False
+    raw = url.strip()
+    if not raw:
+        return False
+    scp_match = re.match(r"^(?:[^@\s]+@)?github\.com:([^/\s]+/[^/\s]+?)(?:\.git)?/?$", raw, re.IGNORECASE)
+    if scp_match:
+        return scp_match.group(1).lower() in _OFFICIAL_ORIGIN_SLUGS
+    parsed = urlsplit(raw)
+    if parsed.scheme.lower() not in {"https", "http", "ssh", "git"}:
+        return False
+    if (parsed.hostname or "").lower() != "github.com":
+        return False
+    slug = parsed.path.strip("/")
+    if slug.lower().endswith(".git"):
+        slug = slug[:-4]
+    return slug.lower() in _OFFICIAL_ORIGIN_SLUGS
+
+
+def parse_semver(raw: str | None) -> tuple[int, int, int, tuple[tuple[int, int | str], ...]] | None:
+    """Parse a SemVer string into a comparable tuple, or ``None`` if unorderable."""
+    if not raw or not isinstance(raw, str):
+        return None
+    match = _SEMVER_RE.fullmatch(raw.strip())
+    if not match:
+        return None
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    pre_raw = match.group(4)
+    if not pre_raw:
+        # Empty prerelease sorts AFTER any prerelease; represent as sentinel (2, 0).
+        return (major, minor, patch, ((2, 0),))
+    parts: list[tuple[int, int | str]] = []
+    for ident in pre_raw.split("."):
+        if not ident:
+            return None
+        if ident.isdigit():
+            parts.append((0, int(ident)))
+        else:
+            parts.append((1, ident))
+    return (major, minor, patch, tuple(parts))
+
+
+def _compare_prerelease(
+    left: tuple[tuple[int, int | str], ...],
+    right: tuple[tuple[int, int | str], ...],
+) -> int:
+    for (lk, lv), (rk, rv) in zip(left, right):
+        if lk != rk:
+            return -1 if lk < rk else 1
+        if lv != rv:
+            if isinstance(lv, int) and isinstance(rv, int):
+                return -1 if lv < rv else 1
+            return -1 if str(lv) < str(rv) else 1
+    if len(left) == len(right):
+        return 0
+    return -1 if len(left) < len(right) else 1
+
+
+def compare_versions(left: str | None, right: str | None) -> int | None:
+    """Return -1, 0, or 1 comparing *left* vs *right*, or None if either is unparseable."""
+    a, b = parse_semver(left), parse_semver(right)
+    if a is None or b is None:
+        return None
+    if a[:3] != b[:3]:
+        return -1 if a[:3] < b[:3] else 1
+    return _compare_prerelease(a[3], b[3])
+
+
+def _run_git(source_root: Path, *args: str, git_cmd: str | None = None) -> tuple[int, str]:
+    exe = git_cmd if git_cmd is not None else resolve_usable_git()
+    if not exe:
+        return (-1, "")
+    try:
+        proc = subprocess.run(
+            [exe, "-C", str(source_root), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_GIT_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return (-1, "")
+    return (proc.returncode, (proc.stdout or "").strip())
+
+
+def read_checkout_version(source_root: Path) -> str | None:
+    """Read the version declared by *source_root* from ``pyproject.toml`` or ``hermes_cli/__init__.py``."""
+    pyproject = source_root / "pyproject.toml"
+    if pyproject.is_file():
+        with suppress(OSError, ValueError):
+            with pyproject.open("rb") as fh:
+                version = tomllib.load(fh).get("project", {}).get("version")
+            if isinstance(version, str) and version.strip():
+                return version.strip()
+    init_file = source_root / "hermes_cli" / "__init__.py"
+    if init_file.is_file():
+        try:
+            match = re.search(r"""__version__\s*=\s*['"]([^'"]+)['"]""", init_file.read_text(encoding="utf-8-sig"))
+            if match:
+                return match.group(1).strip()
+        except (OSError, UnicodeError):
+            return None
+    return None
+
+
+def _has_unpushed_commits(source_root: Path, *, git_cmd: str | None = None) -> tuple[bool, str | None]:
+    """Fail-closed check for commits not present on ``origin`` or any branch upstream."""
+    rc_refs, out_refs = _run_git(
+        source_root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin", git_cmd=git_cmd
+    )
+    if rc_refs != 0 or not out_refs.strip():
+        return True, "unverified_remote_refs"
+
+    rc_up, out_up = _run_git(source_root, "rev-list", "--count", "@{u}..HEAD", git_cmd=git_cmd)
+    if rc_up == 0 and out_up.isdigit() and int(out_up) > 0:
+        return True, "unpushed_commits"
+
+    rc_rem, out_rem = _run_git(
+        source_root, "rev-list", "--count", "HEAD", "--branches", "--tags", "--not", "--remotes=origin", git_cmd=git_cmd
+    )
+    if rc_rem != 0 or not out_rem.isdigit():
+        return True, "git_inspection_failed"
+    if int(out_rem) > 0:
+        return True, "unpushed_commits"
+    return False, None
+
+
+def _has_linked_worktrees(source_root: Path, *, git_cmd: str | None = None) -> tuple[bool, str | None]:
+    rc_wt, out_wt = _run_git(source_root, "worktree", "list", "--porcelain", git_cmd=git_cmd)
+    if rc_wt != 0:
+        return True, "git_inspection_failed"
+    worktree_entries = [line for line in out_wt.splitlines() if line.startswith("worktree ")]
+    if len(worktree_entries) > 1:
+        return True, "has_linked_worktrees"
+    return False, None
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _default_path_redirects_outside_home(default_candidate: Path, hermes_home: Path) -> bool:
+    """True when ``HERMES_HOME/hermes-agent`` is a symlink, Windows junction, or reparse point."""
+    if _is_link_or_junction(default_candidate):
+        return True
+    if not default_candidate.exists():
+        return False
+    expected = hermes_home.resolve() / "hermes-agent"
+    return _norm_path_key(default_candidate) != os.path.normcase(str(expected))
+
+
+def inspect_git_state(
+    source_root: Path,
+    *,
+    hermes_home: Path,
+    git_cmd: str | None = None,
+) -> SourceGitState:
+    """Inspect git cleanliness, unpushed commits, and origin URL for *source_root* (fail-closed)."""
+    git_entry = source_root / ".git"
+    is_git_repo = git_entry.exists()
+    is_worktree = git_entry.is_file()
+    default_candidate = hermes_home / "hermes-agent"
+    matches_default_target = _norm_path_key(source_root) == _norm_path_key(default_candidate)
+    default_redirected = _default_path_redirects_outside_home(default_candidate, hermes_home)
+    is_symlinked = _is_link_or_junction(source_root) or (default_redirected and matches_default_target)
+    default_managed = not is_symlinked and matches_default_target
+    version = read_checkout_version(source_root)
+
+    if not is_git_repo:
+        return SourceGitState(
+            is_git_repo=False,
+            is_worktree=False,
+            is_clean=False,
+            has_unpushed_commits=True,
+            origin_url=None,
+            is_official_origin=False,
+            branch=None,
+            commit=None,
+            commit_date=None,
+            version=version,
+            is_default_managed_path=default_managed,
+            safe_to_delete=False,
+            keep_reasons=("not_a_git_repo",),
+        )
+
+    keep_reasons: list[str] = []
+    if is_symlinked:
+        keep_reasons.append("symlinked_checkout")
+    elif not default_managed:
+        keep_reasons.append("custom_checkout_path")
+    if is_worktree:
+        keep_reasons.append("worktree_checkout")
+    else:
+        _, wt_reason = _has_linked_worktrees(source_root, git_cmd=git_cmd)
+        if wt_reason:
+            keep_reasons.append(wt_reason)
+
+    rc_status, status_out = _run_git(
+        source_root, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal", git_cmd=git_cmd
+    )
+    if rc_status != 0:
+        is_clean = False
+        keep_reasons.append("git_inspection_failed")
+    else:
+        has_uncommitted, has_local_ignored = _parse_porcelain_status(status_out)
+        is_clean = not has_uncommitted and not has_local_ignored
+        if has_uncommitted:
+            keep_reasons.append("uncommitted_changes")
+        if has_local_ignored:
+            keep_reasons.append("ignored_local_files")
+
+    rc_stash, stash_out = _run_git(source_root, "stash", "list", git_cmd=git_cmd)
+    if rc_stash == 0 and stash_out:
+        is_clean = False
+        keep_reasons.append("stashed_changes")
+
+    rc_origin, origin_out = _run_git(source_root, "remote", "get-url", "origin", git_cmd=git_cmd)
+    origin_url = origin_out if rc_origin == 0 and origin_out else None
+    official_origin = is_official_origin_url(origin_url)
+    if not official_origin:
+        keep_reasons.append("non_official_remote")
+
+    has_unpushed, unpushed_reason = _has_unpushed_commits(source_root, git_cmd=git_cmd)
+    if unpushed_reason:
+        keep_reasons.append(unpushed_reason)
+
+    rc_branch, branch_out = _run_git(source_root, "rev-parse", "--abbrev-ref", "HEAD", git_cmd=git_cmd)
+    branch = branch_out if rc_branch == 0 and branch_out and branch_out != "HEAD" else None
+
+    rc_head, head_out = _run_git(source_root, "rev-parse", "HEAD", git_cmd=git_cmd)
+    commit = head_out if rc_head == 0 and re.fullmatch(r"[0-9a-f]{40}", head_out) else None
+
+    rc_ct, ct_out = _run_git(source_root, "log", "-1", "--format=%ct", "HEAD", git_cmd=git_cmd)
+    commit_date = int(ct_out) if rc_ct == 0 and ct_out.isdigit() else None
+
+    deduped_reasons = tuple(dict.fromkeys(keep_reasons))
+    safe_to_delete = (
+        is_git_repo
+        and not is_worktree
+        and is_clean
+        and not has_unpushed
+        and official_origin
+        and default_managed
+        and not deduped_reasons
+    )
+    return SourceGitState(
+        is_git_repo=is_git_repo,
+        is_worktree=is_worktree,
+        is_clean=is_clean,
+        has_unpushed_commits=has_unpushed,
+        origin_url=origin_url,
+        is_official_origin=official_origin,
+        branch=branch,
+        commit=commit,
+        commit_date=commit_date,
+        version=version,
+        is_default_managed_path=default_managed,
+        safe_to_delete=safe_to_delete,
+        keep_reasons=deduped_reasons,
+    )
+
+
+def _read_state_db_schema_version(db_path: Path) -> int | None:
+    if not db_path.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
+            row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+            return int(row[0]) if row and row[0] is not None else None
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return None
+
+
+def _bundle_schema_version() -> int | None:
+    try:
+        from persistence_assembly import store_schema_version
+
+        return store_schema_version()
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def assess_downgrade_risk(
+    source_root: Path | None,
+    hermes_home: Path,
+    *,
+    source_git: SourceGitState | None,
+    bundle_version: str | None = None,
+    bundle_commit: str | None = None,
+    bundle_commit_date: int | None = None,
+    git_cmd: str | None = None,
+) -> DowngradeRisk:
+    """Detect whether the existing source install or its SQLite stores are newer than the bundle."""
+    reasons: list[str] = []
+    source_version = source_git.version if source_git else None
+    newer_than_bundle = False
+
+    ver_cmp = compare_versions(source_version, bundle_version)
+    if ver_cmp is not None and ver_cmp > 0:
+        newer_than_bundle = True
+        reasons.append("source_version_newer")
+
+    if (
+        source_root is not None
+        and source_git is not None
+        and source_git.is_git_repo
+        and source_git.commit
+        and bundle_commit
+        and re.fullmatch(r"[0-9a-f]{40}", bundle_commit, re.IGNORECASE)
+        and source_git.commit.lower() != bundle_commit.lower()
+    ):
+        rc_ahead, _ = _run_git(source_root, "merge-base", "--is-ancestor", bundle_commit, "HEAD", git_cmd=git_cmd)
+        if rc_ahead == 0:
+            newer_than_bundle = True
+            reasons.append("source_commit_ahead")
+        elif (
+            source_git.commit_date is not None
+            and bundle_commit_date is not None
+            and source_git.commit_date > bundle_commit_date
+        ):
+            rc_behind, _ = _run_git(source_root, "merge-base", "--is-ancestor", "HEAD", bundle_commit, git_cmd=git_cmd)
+            if rc_behind != 0:
+                newer_than_bundle = True
+                reasons.append("source_commit_newer")
+
+    bundle_schema = _bundle_schema_version()
+    max_db_schema: int | None = None
+    for _, home in _profile_homes(hermes_home):
+        ver = _read_state_db_schema_version(home / "state.db")
+        if ver is not None and (max_db_schema is None or ver > max_db_schema):
+            max_db_schema = ver
+
+    schema_newer = bundle_schema is not None and max_db_schema is not None and max_db_schema > bundle_schema
+    if schema_newer:
+        reasons.append("state_db_schema_newer")
+
+    warning: str | None = None
+    if schema_newer:
+        warning = (
+            f"Your existing Hermes data uses database schema v{max_db_schema}, which is newer than "
+            f"this bundled release (schema v{bundle_schema}). Switching may cause data or session incompatibility."
+        )
+    elif newer_than_bundle:
+        src_label = source_version or (source_git.commit[:8] if source_git and source_git.commit else "source")
+        bnd_label = bundle_version or (bundle_commit[:8] if bundle_commit else "this bundle")
+        warning = (
+            f"Your existing source checkout ({src_label}) appears newer than this bundled release "
+            f"({bnd_label}). Switching may cause data or schema incompatibility."
+        )
+
+    return DowngradeRisk(
+        newer_than_bundle=newer_than_bundle,
+        schema_newer=schema_newer,
+        source_version=source_version,
+        bundle_version=bundle_version,
+        source_schema_version=max_db_schema,
+        bundle_schema_version=bundle_schema,
+        reasons=tuple(dict.fromkeys(reasons)),
+        warning=warning,
+    )

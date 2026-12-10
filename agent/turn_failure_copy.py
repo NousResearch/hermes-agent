@@ -226,6 +226,10 @@ _EXHAUSTED_FIRST_ATTEMPT_LEADS: dict[str, str] = {
 
 # Terminal copy for a non-retryable provider rejection, keyed by classifier reason.
 _NONRETRYABLE_COPY: dict[str, str] = {
+    FailoverReason.reasoning_configuration.value: (
+        "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort "
+        "in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+    ),
     FailoverReason.model_not_found.value: (
         "Model '{model}' isn't available on {label}. Pick a different model with /model "
         "(or `hermes model` in a terminal).{prefix_hint}"
@@ -251,15 +255,20 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "models with /model."
     ),
     FailoverReason.data_policy_denied.value: (
-        "This conversation holds a result from a connected app that may only go to a model that "
-        "does not train on your data, and '{model}' on {label} can't promise that. Switch models "
-        "with /model, run /compress to summarize the result away, or start fresh with /new. If you "
-        "are on the free tier, no free model can take this content: upgrade, or use /compress or /new."
+        "This chat holds a result from a connected app, and Hermes only sends that to models that "
+        "do not train on your data. '{model}' on {label} may train on it, so nothing was sent. Switch "
+        "to a no-training model with /model, or start a new chat with /new; retrying here is refused "
+        "the same way."
     ),
     FailoverReason.upstream_blocked.value: (
         "A firewall/CDN in front of {label} blocked the request before it reached the model, so "
         "your key is probably fine. Set a custom User-Agent via the provider's extra_headers, check "
         "the proxy/WAF rules, or switch providers with /model."
+    ),
+    FailoverReason.region_blocked.value: (
+        "{label} doesn't serve requests from the region this one came from, so '{model}' can't "
+        "be reached from here; your key is fine. Switch to a provider that serves your region "
+        "with /model (or route through one that does)."
     ),
     FailoverReason.guardrail_blocked.value: (
         "{label}'s prompt-injection guardrail rejected this request before it reached any model, so "
@@ -269,6 +278,18 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "Privacy; the matched pattern names are in the error details."
     ),
 }
+DATA_POLICY_FREE_MODEL_COPY = (
+    "This chat holds a result from a connected app, and Hermes only sends that to models that do not "
+    "train on your data. Free models like '{model}' may train on what they receive, so no free model "
+    "can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat "
+    "with /new."
+)
+
+
+def is_free_model(model: Any) -> bool:
+    return str(model or "").strip().endswith(":free")
+
+
 _NONRETRYABLE_DEFAULT_COPY = (
     "{label} rejected the request and retrying won't help. Pick another model with /model, "
     "or check the details in `{home}/logs/agent.log`."
@@ -305,6 +326,10 @@ FAILURE_CAUSE_GLOSS: dict[str, str] = {
     FailoverReason.auth.value: "the AI model service rejected the sign-in",
     FailoverReason.auth_permanent.value: "the AI model service rejected the sign-in",
     FailoverReason.upstream_blocked.value: "a firewall/CDN in front of the AI model service blocked the request",
+    FailoverReason.region_blocked.value: "the AI model service does not serve requests from this region",
+    FailoverReason.reasoning_configuration.value: (
+        "the AI model service does not allow the configured reasoning level for this model"
+    ),
     FailoverReason.guardrail_blocked.value: "the AI model service's prompt-injection guardrail rejected the request",
     FailoverReason.model_not_found.value: "the model {subject} uses was not found at the AI model service",
     FailoverReason.content_policy_blocked.value: "the AI model service's safety filter rejected the request",
@@ -468,13 +493,31 @@ def oauth_relogin_command(provider: Any) -> str:
     slug = str(provider or "").strip().lower()
     if slug == "nous":
         return f"hermes {profile_cli_selector()}portal"
-    if _login_owned_by_external_cli(slug):
-        # `auth add` refuses a plugin with no auth_handler. The plugin's own CLI login comes first:
-        # `hermes model` runs it too, but then saves the provider as the default.
-        from hermes_cli.auth_plugin_providers import plugin_profile
+    if slug == QWEN_OAUTH_PROVIDER:
+        # `auth add` only re-reads the discontinued login's token file; `hermes model` picks a replacement.
+        return f"hermes {profile_cli_selector()}model"
+    return external_cli_relogin_command(slug) or f"hermes {profile_cli_selector()}auth add {slug} --type oauth"
 
-        return declared_login_command(plugin_profile(slug)) or f"hermes {profile_cli_selector()}model"
-    return f"hermes {profile_cli_selector()}auth add {slug} --type oauth"
+
+# Qwen OAuth was discontinued upstream (2026-04-15): no sign-in renews its token, so every
+# surface names one remedy, an API-key Qwen provider picked in `hermes model` (#161244).
+QWEN_OAUTH_PROVIDER = "qwen-oauth"
+_QWEN_API_KEY_PROVIDERS = ("alibaba-token-plan", "alibaba-coding-plan", "alibaba")
+_DISCONTINUED_LOGIN_COPY = "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
+
+
+def discontinued_login_remedy(provider: Any, *, command: str = "") -> str:
+    """The switch-provider sentence for a provider whose sign-in can no longer be renewed, else "".
+    ``command`` names the setting the failing run actually reads when it is not ``model.provider``
+    (``hermes model`` writes only that), e.g. ``cron.model_provider`` for an unpinned cron job."""
+    if str(provider or "").strip().lower() != QWEN_OAUTH_PROVIDER:
+        return ""
+    # A config key takes the slug, not the label: name both when the remedy is a `config set`.
+    *rest, last = (provider_label_for(slug) + (f" (`{slug}`)" if command else "") for slug in _QWEN_API_KEY_PROVIDERS)
+    return (
+        "Qwen OAuth sign-in was discontinued, so Hermes can't sign you in again: switch to an "
+        f"API-key Qwen provider with `{command or oauth_relogin_command(provider)}`: {', '.join(rest)} or {last}."
+    )
 
 
 def declared_login_command(profile: Any) -> str:
@@ -507,10 +550,24 @@ def render_login_command(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-def _login_owned_by_external_cli(slug: str) -> bool:
-    from hermes_cli.auth_plugin_providers import plugin_auth_handler, plugin_profile
+def external_cli_relogin_command(slug: str) -> str:
+    """The re-login for an ``external_process`` plugin whose vendor CLI owns the sign-in, else "".
 
-    return getattr(plugin_profile(slug), "auth_type", "") == "external_process" and plugin_auth_handler(slug) is None
+    A declared CLI login wins even when the plugin also ships an ``auth_handler``: the handler's
+    ``hermes auth add`` fills a credential pool, which does not renew the CLI's own expired login.
+    With no declaration, a handler-less plugin gets ``hermes model`` (``auth add`` refuses it, and
+    the picker runs the CLI login, though it also saves the provider as the default) while a
+    handler-shipping one keeps its ``hermes auth add`` command ("" here)."""
+    from hermes_cli.auth_plugin_providers import plugin_auth_handler, plugin_profile
+    from hermes_constants import profile_cli_selector
+
+    profile = plugin_profile(slug)
+    if getattr(profile, "auth_type", "") != "external_process":
+        return ""
+    declared = declared_login_command(profile)
+    if declared or plugin_auth_handler(slug) is not None:
+        return declared
+    return f"hermes {profile_cli_selector()}model"
 
 
 def auth_add_command(slug: str, *, auth_type: Optional[str] = None) -> str:
@@ -520,40 +577,50 @@ def auth_add_command(slug: str, *, auth_type: Optional[str] = None) -> str:
     return f"hermes {profile_cli_selector()}auth add {slug}" + (f" --type {auth_type}" if auth_type else "")
 
 
-def relogin_command_hint(provider: Any) -> str:
+def relogin_command_hint(provider: Any, agent: Any = None) -> str:
     """Re-sign-in command for a rejected credential on surfaces that may not know the provider:
-    the exact OAuth command for a known OAuth slug, ``hermes auth add <slug>`` for a known API-key
-    slug, and the ``<provider>`` placeholder when the slug is unknown — always carrying the
-    ``-p <profile>`` selector so a profile user never re-signs the ROOT store (#114012)."""
+    the exact OAuth command for a known OAuth slug (or when ``agent``'s live credential is a sign-in),
+    ``hermes auth add <slug>`` for a known API-key slug, and the ``<provider>`` placeholder when the
+    slug is unknown — always carrying the ``-p <profile>`` selector so a profile user never re-signs
+    the ROOT store (#114012)."""
     slug = str(provider or "").strip().lower()
     if not slug:
         return auth_add_command("<provider>")
     from agent.error_surface import auth_kind
 
-    if _login_owned_by_external_cli(slug) or auth_kind(slug) == "oauth":
+    if external_cli_relogin_command(slug) or auth_kind(slug, agent) == "oauth":
         return oauth_relogin_command(slug)
     return auth_add_command(slug)
 
 
 def nonretryable_copy(
     classified: Any, *, provider: Any, model: Any, summary: str, prefix_suggestion: Optional[str] = None,
+    agent: Any = None,
 ) -> str:
-    """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx)."""
+    """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx).
+
+    ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
+    re-login copy even when the provider sits on the API-keys tab (#158828)."""
     label = provider_label_for(provider)
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 
-        template = _AUTH_COPY[auth_kind(str(provider or ""))]
+        template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
+        if classified.reason is FailoverReason.data_policy_denied and is_free_model(model):
+            template = DATA_POLICY_FREE_MODEL_COPY
     prefix_hint = (
         f" If you typed the name yourself it may be missing its vendor prefix — did you mean "
         f"'{prefix_suggestion}'?"
         if prefix_suggestion else ""
     )
+    remedy = discontinued_login_remedy(provider) if getattr(classified, "is_auth", False) else ""
+    if remedy:
+        template = _DISCONTINUED_LOGIN_COPY
     relogin = oauth_relogin_command(provider) if "{relogin}" in template else ""
     body = template.format(label=label, model=model, home=display_hermes_home(), prefix_hint=prefix_hint,
-                           relogin=relogin)
+                           relogin=relogin, remedy=remedy)
     return f"{body}\n\nProvider said: {summary}"
 
 
@@ -574,3 +641,19 @@ def short_detail(exc: Any, limit: int = 200) -> str:
 class _Defaults(dict):
     def __missing__(self, key: str) -> str:
         return ""
+
+
+# Terminal status label per non-retryable reason (default names the HTTP status).
+_NONRETRYABLE_LABELS = {
+    FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
+    FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
+    FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
+    FailoverReason.region_blocked: "The provider does not serve requests from your region",
+    FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",
+    FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",
+    # Only reached after the one-shot image shrink ran (recover_after_classification sets the flag first).
+    FailoverReason.image_too_large: "Request still exceeded the provider's size limit after shrinking images",
+}
+_REASON_EXTRA_LINES = {FailoverReason.region_blocked: (  # Extra guidance without branching the ladder below.
+    "   💡 The provider doesn't serve this region for this model — the key itself was accepted.",
+    "      Switch providers (or egress from a supported region) with /model.")}

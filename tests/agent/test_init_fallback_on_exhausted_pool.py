@@ -31,8 +31,8 @@ def test_init_tries_fallback_when_primary_returns_none():
         return None, None  # primary exhausted
 
     with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
 
         agent = AIAgent(
@@ -53,8 +53,8 @@ def test_init_tries_fallback_when_primary_returns_none():
 def test_init_raises_when_no_fallback_configured():
     """When primary returns None and no fallback is set, should raise."""
     with patch("agent.auxiliary_client.resolve_provider_client", return_value=(None, None)), \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
 
         with pytest.raises(RuntimeError, match="no API key was found"):
@@ -89,8 +89,8 @@ def test_init_tries_fallback_when_openrouter_pool_exhausted():
         return None, None  # openrouter pool exhausted
 
     with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
 
         agent = AIAgent(
@@ -116,8 +116,8 @@ def test_init_openrouter_exhausted_without_chain_keeps_generic_error():
     """openrouter exhausted + no usable fallback keeps the generic
     'No LLM provider configured' error (not the named-provider one)."""
     with patch("agent.auxiliary_client.resolve_provider_client", return_value=(None, None)), \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
 
         with pytest.raises(RuntimeError, match="No LLM provider configured"):
@@ -170,8 +170,8 @@ def test_init_fallback_recomputes_api_mode_for_per_model_profile_exception():
     with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
          patch("providers.get_provider_profile",
                side_effect=lambda name: _RELAY if name == "acme-relay" else real_get_profile(name)), \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
 
         agent = AIAgent(
@@ -205,8 +205,8 @@ def test_init_fallback_keeps_codex_responses_for_openai_codex():
         return None, None
 
     with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
 
         agent = AIAgent(
@@ -227,6 +227,28 @@ def test_init_fallback_keeps_codex_responses_for_openai_codex():
         assert agent.api_mode == "codex_responses"
 
 
+@pytest.mark.parametrize(("entry_mode", "expected"), [(None, "codex_responses"), ("chat_completions", "chat_completions")])
+def test_init_fallback_xai_oauth_api_mode_matches_per_turn(entry_mode, expected):
+    """An init-time xai-oauth fallback lands on Responses like a Grok primary (#54671), while an
+    entry's explicit ``api_mode`` still wins, as it does on the per-turn path."""
+    fb_client = _mock_client(base_url="https://api.x.ai/v1")
+    entry = {"provider": "xai-oauth", "model": "grok-4.5", **({"api_mode": entry_mode} if entry_mode else {})}
+
+    def fake_resolve(provider, model=None, raw_codex=False,
+                     explicit_base_url=None, explicit_api_key=None):
+        return (fb_client, "grok-4.5") if provider == "xai-oauth" else (None, None)
+
+    with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
+         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
+        agent = AIAgent(provider="nous", model="gpt-5.4-mini", api_key=None, base_url=None, quiet_mode=True,
+                        skip_context_files=True, skip_memory=True, fallback_model=[entry])
+
+    assert (agent.provider, agent._fallback_activated) == ("xai-oauth", True)
+    assert agent.api_mode == expected
+
+
 def test_init_fallback_to_anthropic_builds_the_native_client():
     """#141486 / #150445: openai-codex primary (quota exhausted, no usable creds) -> an anthropic
     fallback recomputes api_mode to anthropic_messages, so init must build the native Anthropic
@@ -244,8 +266,8 @@ def test_init_fallback_to_anthropic_builds_the_native_client():
 
     with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
          patch("agent.anthropic_adapter.build_anthropic_client", return_value=anthropic_client) as build, \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
 
         agent = AIAgent(
@@ -287,8 +309,8 @@ def test_init_anthropic_fallback_snapshots_the_routed_base_url():
 
     with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
          patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()), \
-         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
         agent = AIAgent(
             provider="openai-codex",
@@ -324,8 +346,8 @@ def test_init_fallback_rung_owns_its_client_pool_and_prompt_caching(
         monkeypatch.delenv(var, raising=False)
     key = f"sk-{rung}-test-key-0123456789abcdef"
 
-    with patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}):
+    with patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}):
         agent = AIAgent(
             provider="openai-codex", model="gpt-5.4", api_key=None, base_url=None,
             credential_pool=CredentialPool("openai-codex", []),
@@ -365,8 +387,8 @@ def test_init_fallback_rung_keeps_its_explicit_key_and_own_timeout(tmp_path, mon
     monkeypatch.setenv(env_var, f"sk-{rung}-pool-key-" + "0" * 24)
     explicit = f"sk-{rung}-explicit-key-" + "1" * 24
 
-    with patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+    with patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch.object(anthropic_adapter, "build_anthropic_client",
                       wraps=anthropic_adapter.build_anthropic_client) as build:
         agent = AIAgent(

@@ -31,6 +31,8 @@ RESUME_GONE = RESUME_REFUSALS | {"profile_mismatch"}
 # (``rebind_launch_key``: keyless or non-local, another key held, another fingerprint), or the viewer
 # lacks the ``session:control`` a rebind needs but may still read. Any other refusal is the resume's.
 _KEY_NOT_TAKEN = frozenset({"admission_conflict", "permission_denied"})
+# Pending rows a session's state keeps after the owner stops listing them (a turn's frames are read later).
+_REMEMBERED_ROWS = 256
 
 
 class CallStopped(GatewayClientError):
@@ -143,6 +145,12 @@ class SessionState:
         self.queued_at: dict = {}
         self.recovered_seq = 0
         self.missed: set = set()
+        # Turns another surface sent into this session (Desktop, the TUI, another terminal), painted in
+        # this scrollback as they run (``gateway_tools_notify.viewer_turn_event``): the submission ids this
+        # viewer sent, each published pending row by admission id, and the foreign turns now running.
+        self.own_inputs: dict = {}  # an ordered set, bounded like ``admission_rows`` (``mark_own``)
+        self.admission_rows: dict = {}
+        self.viewer_turns: dict = {}
         # ``session.replay_gap``s seen, and how many a re-attach covered: the owner retired this viewer's
         # subscription on overflow, so its frames stop until ``GatewayConnection.reattach``.
         self.gaps = self.attached_gaps = 0
@@ -162,8 +170,24 @@ class SessionState:
         if isinstance(snapshot.get("pending"), list):
             self.pending = list(snapshot["pending"])
             self.pending_seq += 1  # a (re)attach replays no frames: the idle tick checks this viewer's /queue rows
+            self._remember_rows(self.pending)
         if self.info.get("title"):
             self.title = self.info["title"]
+
+    def mark_own(self, submission_id):
+        """Record a submission this viewer sends, before it is sent: its turn is never another surface's."""
+        self.own_inputs[submission_id] = None
+        while len(self.own_inputs) > _REMEMBERED_ROWS:
+            self.own_inputs.pop(next(iter(self.own_inputs)))
+
+    def _remember_rows(self, rows):
+        """Keep each pending row past its publication: the owner drops a row from the list once it
+        settles, often before this viewer's consumer reads the turn's frames (bounded, oldest first)."""
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get("admission_id"), str):
+                self.admission_rows[row["admission_id"]] = row  # the latest: a queued row's text can be replaced
+        while len(self.admission_rows) > _REMEMBERED_ROWS:
+            self.admission_rows.pop(next(iter(self.admission_rows)))
 
     def runs_route(self, model, provider=""):
         """Whether the session runs ``model`` (and ``provider``, when both sides name one)."""
@@ -177,6 +201,7 @@ class SessionState:
             if isinstance(payload.get("pending"), list):
                 self.pending = list(payload["pending"])
                 self.pending_seq += 1
+                self._remember_rows(self.pending)
             if payload.get("title"):
                 self.title = payload["title"]
         elif kind == "todo.updated" and isinstance(payload, dict):
@@ -454,14 +479,16 @@ class GatewayConnection:
         self.closed = True
 
     # -- requests ----------------------------------------------------------------------------
-    def reply(self, request_id, result):
+    def reply(self, request_id, result=None, *, error=None):
         """Answer one of the gateway's server→client requests (the ``sudo`` prompt): a JSON-RPC
-        response frame with the request's own id. Never raises; a lost reply times out gateway-side."""
+        response frame with the request's own id, carrying ``error`` (the request went unanswered)
+        instead of ``result`` when given. Never raises; a lost reply times out gateway-side."""
         import json
         client, loop = self.client, self.loop
         if client is None or loop is None:
             return False
-        frame = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result})
+        frame = json.dumps({"jsonrpc": "2.0", "id": request_id,
+                            **({"error": error} if error is not None else {"result": result})})
         try:
             asyncio.run_coroutine_threadsafe(client.websocket.send(frame), loop).result(10)
         except Exception as exc:  # health: allow BLE001 -- the gateway's own wait bounds a lost answer

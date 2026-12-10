@@ -1,7 +1,7 @@
 name: talvan-linked-seat
 repo: https://github.com/Talvan-App/talvan-connect-hermes
-sha: f9c16ba8777a883ef81f4904eeac4e9cc2fe35db
-version: "0.3.0"
+sha: 54e201c61b1ea6d808e324b9f8f8ef43c77ca7b7
+version: "0.3.1"
 title: "Talvan Connect"
 description: >-
   Run a Talvan agent seat on this machine: up to four concurrent runs, each with

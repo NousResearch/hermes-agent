@@ -654,7 +654,7 @@ class GatewayBusySessionMixin:
             try:
                 accepted += bool(steer(text))
             except Exception as exc:
-                logger.warning("Steer into subagent %r failed: %s", getattr(child, "_delegate_id", child), exc)
+                logger.warning("Steer into subagent %r failed: %s", getattr(child, "_delegation_id", child), exc)
         return accepted
 
     def _steer_running_agent(self, running_agent: Any, text: str) -> bool:

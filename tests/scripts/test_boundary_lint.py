@@ -1,9 +1,11 @@
-"""scripts/boundary_lint.py: CI fails when a core/module boundary crossing occurs more often than the
-committed baseline records (One Core P2); a reduction sticks once the baseline is rewritten with
-``--update``."""
+"""scripts/boundary_lint.py: CI fails when a core/module boundary crossing or a Blindfold Wiring site
+(scripts/blindfold_lint.py) occurs more often than the committed baseline records (One Core P2); a
+reduction sticks once the baseline is rewritten with ``--update``."""
 
 import importlib.util
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "boundary_lint.py"
 
@@ -23,7 +25,7 @@ def _write(path: Path, text: str = "") -> None:
 def test_boundary_violations_do_not_rise_above_the_baseline():
     lint = _load()
     assert not (rises := lint.regressions(lint.tally(lint.collect()), lint.read_baseline())), (
-        "New core/module boundary imports:\n  " + "\n  ".join(rises) + "\n" + lint.FIX_HINT
+        "New boundary sites:\n  " + "\n  ".join(rises) + "\n" + lint.FIX_HINT + "\n" + lint.blindfold_lint.FIX_HINT
     )
 
 
@@ -110,3 +112,112 @@ def test_two_branches_adding_one_target_from_different_files_merge_green():
     later = "tools/x.py:30 plugins.a"
     assert lint.regressions(tally(x, later), _merge(tally(x), tally(later))) == [
         "core_to_module: tools/x.py plugins.a (2, baseline 1)"]
+
+
+_CATALOG = ("CANONICAL_PROVIDERS = [ProviderEntry(*row) for row in (\n"
+            "    (\"nous\", \"Nous Portal\", \"d\"),\n    (\"anthropic\", \"Anthropic\", \"d\"),\n)]\n")
+_HELPERS = """\
+import inspect
+from gateway.session import SessionSource
+
+
+class Box:
+    filled = True
+
+
+def accepts(fn, name):
+    return name in inspect.signature(fn).parameters
+
+
+def probe(source: SessionSource, box: "Box"):
+    accepts(source.handler, "x")
+    getattr(source, "platform", None)
+    hasattr(box, "filled")
+    getattr(box, "never_defined_anywhere", None)
+    try:
+        box.call(1, flag=True)
+    except TypeError:
+        box.call(1)
+
+
+def guard(client):
+    import os
+    import sys
+    from unittest.mock import Mock
+    if isinstance(client, Mock):
+        return True
+    return os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules
+
+
+def edges(exc):
+    import os
+    return getattr(os, "O_BINARY", 0), getattr(exc, "status_code", None)
+
+
+def spawn(box, board):
+    try:
+        if board:
+            return box.spawn(1, board=board)
+        return box.spawn(1)
+    except (TypeError, ValueError):
+        return box.spawn(1)
+"""
+_TURN_PHASE = """\
+\"\"\"A phase; the word nous in a docstring is not a provider literal.\"\"\"
+
+
+def phase(agent):
+    agent.model = "m"
+    if getattr(agent, "model", None) == "anthropic":
+        setattr(agent, "seen", True)
+"""
+
+
+def _blindfold_tree(root: Path) -> None:
+    _write(root / "plugins" / "plugin_utils.py")
+    _write(root / "hermes_cli" / "models_catalog_static.py", _CATALOG)
+    _write(root / "gateway" / "session.py", "class SessionSource:\n    platform = 'cli'\n")
+    _write(root / "agent" / "helpers.py", _HELPERS)
+    _write(root / "agent" / "turn_phase.py", _TURN_PHASE)
+
+
+def test_blindfold_rules_find_each_kind_of_contract_guess(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    assert lint.blindfold(tmp_path) == {
+        "BW001_signature_probe": ["agent/helpers.py:10 fn", "agent/helpers.py:14 source.handler"],
+        "BW004_typed_receiver_probe": ["agent/helpers.py:15 SessionSource.platform", "agent/helpers.py:16 Box.filled",
+                                       "agent/helpers.py:17 Box.never_defined_anywhere"],
+        "BW006_test_double_guard": ["agent/helpers.py:27 unittest.mock import", "agent/helpers.py:28 isinstance Mock",
+                                    "agent/helpers.py:30 PYTEST_CURRENT_TEST", "agent/helpers.py:30 pytest in sys.modules"],
+        "BW007_typeerror_retry": ["agent/helpers.py:20 box.call", "agent/helpers.py:43 box.spawn"],
+        # Imported third-party modules and exceptions are edges; a name the tree defines is not dead.
+        "dead_probe": ["agent/helpers.py:17 never_defined_anywhere"],
+        "turn_reflection": ["agent/turn_phase.py:5 agent.model=", "agent/turn_phase.py:6 getattr",
+                            "agent/turn_phase.py:7 setattr"],
+        "turn_provider_literal": ["agent/turn_phase.py:6 anthropic"],
+    }
+
+
+def test_a_new_signature_probe_or_dead_probe_fails_the_ratchet(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    baseline = lint.tally(lint.blindfold(tmp_path))
+    assert lint.regressions(baseline, baseline) == []
+    _write(tmp_path / "gateway" / "runner.py",
+           "import inspect as _inspect\n\n\ndef run(agent):\n"
+           "    if 'prelude' in _inspect.signature(agent.run_conversation).parameters:\n"
+           "        return getattr(agent, '_lifecycle_gen', None)\n")
+    assert lint.regressions(lint.tally(lint.blindfold(tmp_path)), baseline) == [
+        "BW001_signature_probe: gateway/runner.py agent.run_conversation (1, baseline 0)",
+        "dead_probe: gateway/runner.py _lifecycle_gen (1, baseline 0)",
+    ]
+
+
+def test_blindfold_fails_closed_without_the_provider_catalog(tmp_path, capsys):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    (tmp_path / "hermes_cli" / "models_catalog_static.py").unlink()
+    with pytest.raises(SystemExit) as missing:
+        lint.blindfold(tmp_path)
+    assert missing.value.code == 2 and "CANONICAL_PROVIDERS" in capsys.readouterr().err

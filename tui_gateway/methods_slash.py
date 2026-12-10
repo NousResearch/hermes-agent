@@ -484,8 +484,9 @@ def _mirror_fast(sid, session, agent, arg) -> None:
 
 
 def _mirror_reload_mcp(sid, session, agent, arg) -> None:
-    if arg.split()[:1] == ["mcp"] and agent and hasattr(agent, "reload_mcp_tools"):
-        agent.reload_mcp_tools()
+    if arg.split()[:1] == ["mcp"] and agent:
+        from agent.tool_snapshot import refresh_agent_mcp_tools
+        refresh_agent_mcp_tools(agent, quiet_mode=True)
 
 
 def _mirror_stop(sid, session, agent, arg) -> None:

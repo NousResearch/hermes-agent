@@ -308,15 +308,9 @@ def _committed_lease_expiry(db, store, session_id: str, holder: str, floor: floa
     """The admitted row's committed ``expires_at``; when unreadable, ``floor + TTL`` (taken before
     acquisition, so never later than the real expiry). Overstating it lets a successor reclaim the
     row while this turn still believes it holds the lease."""
-    reader = None if store is not None else getattr(db, "session_turn_lease_expires_at", None)
-    if store is not None or callable(reader):
+    if store is not None:
         try:
-            if store is not None:
-                committed = store.coordination.turn_lease_expires_at(session_id=session_id, holder=holder)
-            elif callable(reader):
-                committed = reader(session_id, holder)
-            else:
-                committed = None
+            committed = store.coordination.turn_lease_expires_at(session_id=session_id, holder=holder)
             if isinstance(committed, (int, float)):
                 return float(committed)
         except Exception:

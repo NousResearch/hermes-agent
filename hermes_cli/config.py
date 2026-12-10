@@ -1689,7 +1689,7 @@ def read_raw_config() -> dict[str, Any]:
 
 
 def read_user_config_raw(config_path: Optional[Path] = None) -> dict[str, Any]:
-    """Read a user ``config.yaml`` EXACTLY as written (no defaults/overlay/expansion, no cache).
+    """Read a user ``config.yaml`` EXACTLY as written (no defaults/overlay/expansion), as a private copy.
     ONLY legal for write-back round-trips and raw-file diagnostics — behavioral reads must use
     load_config()/load_config_readonly()."""
     if config_path is None:

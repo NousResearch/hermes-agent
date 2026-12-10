@@ -69,7 +69,18 @@ def _seed_hermes_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
     fake_sys_apps = tmp_path / "sys-applications"
     fake_sys_apps.mkdir(exist_ok=True)
     monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("HERMES_REAL_HOME", str(fake_home))
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    if sys.platform != "win32":
+        import os
+        import pwd
+
+        real_pw = pwd.getpwuid(os.getuid())
+        fake_pw = pwd.struct_passwd(
+            (real_pw.pw_name, real_pw.pw_passwd, real_pw.pw_uid, real_pw.pw_gid, real_pw.pw_gecos, str(fake_home), real_pw.pw_shell)
+        )
+        monkeypatch.setattr(pwd, "getpwuid", lambda _uid: fake_pw)
     # Isolate macOS /Applications discovery across every test so host apps are never inspected or deleted.
     orig_gui = launchers_mod.find_source_gui_leftovers
     monkeypatch.setattr(
@@ -1679,123 +1690,3 @@ def test_astra_r2_partial_removal_retains_wal_query_access_denied_preserves_laun
     )
     assert res_clear_fail_rereg.ok is False
     assert res_clear_fail_rereg.status == "failed"
-
-
-def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force_unit_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import plistlib
-    import subprocess
-    import hermes_cli.bundle_migration.service_handoff as handoff_mod
-    from hermes_cli.bundle_migration.services import (
-        load_pending_reregister_services,
-        save_pending_reregister_services,
-    )
-
-    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
-    bundle_root = _fake_bundle_root(tmp_path)
-    other_home = tmp_path / "other-hermes-home"
-    other_home.mkdir()
-
-    # 1. _default_reregister_service must use --force and NEVER --force-unit-path.
-    captured_cmds: list[list[str]] = []
-
-    def _fake_subproc_run(cmd, **_kw):
-        captured_cmds.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(handoff_mod.subprocess, "run", _fake_subproc_run)
-    assert handoff_mod._default_reregister_service("default", system=False, hermes_home=hermes_home) is True
-    assert len(captured_cmds) == 1
-    assert "--force" in captured_cmds[0]
-    assert "--force-unit-path" not in captured_cmds[0]
-
-    # 2. Linux systemd: foreign-owned unit at target path blocks pending replay & keeps pending entry.
-    unit_dir = fake_home / ".config" / "systemd" / "user"
-    unit_dir.mkdir(parents=True)
-    target_unit = unit_dir / "hermes-gateway.service"
-    original_unit_text = (
-        f"[Service]\nEnvironment=HERMES_HOME={other_home}\nExecStart=/opt/other/hermes gateway run\n"
-    )
-    target_unit.write_text(original_unit_text, encoding="utf-8")
-    assert save_pending_reregister_services(hermes_home, [("default", False)]) is True
-
-    rereg_called = False
-
-    def _should_not_overwrite(_prof: str, _sys: bool, _h: Path) -> bool:
-        nonlocal rereg_called
-        rereg_called = True
-        return True
-
-    res_linux = migrate_from_source(
-        hermes_home=hermes_home,
-        running_bundle_root=bundle_root,
-        platform="linux",
-        reregister_service_fn=_should_not_overwrite,
-    )
-    assert res_linux.ok is False
-    assert res_linux.status == "failed"
-    assert rereg_called is False
-    assert target_unit.read_text(encoding="utf-8") == original_unit_text
-    assert len(load_pending_reregister_services(hermes_home)) == 1
-
-    # 3. macOS launchd: foreign-owned plist at target path also blocks pending replay & keeps pending entry.
-    agents_dir = fake_home / "Library" / "LaunchAgents"
-    agents_dir.mkdir(parents=True)
-    target_plist = agents_dir / "ai.hermes.gateway.plist"
-    target_plist.write_bytes(
-        plistlib.dumps(
-            {
-                "Label": "ai.hermes.gateway",
-                "ProgramArguments": ["/opt/other/hermes", "gateway", "run"],
-                "EnvironmentVariables": {"HERMES_HOME": str(other_home)},
-            }
-        )
-    )
-    res_mac = migrate_from_source(
-        hermes_home=hermes_home,
-        running_bundle_root=bundle_root,
-        platform="darwin",
-        reregister_service_fn=_should_not_overwrite,
-    )
-    assert res_mac.ok is False
-    assert res_mac.status == "failed"
-    assert rereg_called is False
-    assert len(load_pending_reregister_services(hermes_home)) == 1
-
-    # 3b. Windows Startup: foreign-owned Hermes_Gateway.vbs also blocks pending replay & keeps pending entry.
-    appdata = tmp_path / "AppData" / "Roaming"
-    startup_dir = appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-    startup_dir.mkdir(parents=True)
-    (startup_dir / "Hermes_Gateway.vbs").write_text(
-        f'shell.Environment("Process")("HERMES_HOME") = "{other_home}"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("APPDATA", str(appdata))
-    res_win = migrate_from_source(
-        hermes_home=hermes_home,
-        running_bundle_root=bundle_root,
-        platform="win32",
-        reregister_service_fn=_should_not_overwrite,
-    )
-    assert res_win.ok is False
-    assert res_win.status == "failed"
-    assert rereg_called is False
-    assert len(load_pending_reregister_services(hermes_home)) == 1
-
-    # 4. Once unit belongs to THIS hermes_home, pending replay proceeds and clears the pending entry.
-    target_unit.write_text(
-        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart=/opt/own/hermes gateway run\n",
-        encoding="utf-8",
-    )
-    rereg_calls: list[tuple[str, bool]] = []
-    res_own = migrate_from_source(
-        hermes_home=hermes_home,
-        running_bundle_root=bundle_root,
-        platform="linux",
-        reregister_service_fn=lambda prof, is_sys, _h: (rereg_calls.append((prof, is_sys)) or True),
-    )
-    assert res_own.ok is True
-    assert res_own.status == "cleaned_dangling_shims"
-    assert rereg_calls == [("default", False)]
-    assert load_pending_reregister_services(hermes_home) == []

@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import plistlib
 import re
 import shlex
+import subprocess
 import sys
 from xml.parsers.expat import ExpatError
 
@@ -27,9 +28,14 @@ _WIN_SET_ENV_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _WIN_VBS_ENV_RE = re.compile(
-    r"""HERMES_HOME["']?\s*\)\s*=\s*["']([^"'\r\n]+)["']""",
-    re.IGNORECASE,
+    r"""HERMES_HOME["']?\s*\)\s*=\s*"((?:""|[^"\r\n])+)" """,
+    re.IGNORECASE | re.VERBOSE,
 )
+_WIN_VBS_TARGET_RE = re.compile(
+    r"""^\s*target\s*=\s*"((?:""|[^"\r\n])+)"\s*$""",
+    re.IGNORECASE | re.MULTILINE,
+)
+_WIN_LAUNCHER_PATH_RE = re.compile(r'"([^"]+\.(?:vbs|cmd))"|(\S+\.(?:vbs|cmd))', re.IGNORECASE)
 
 
 def _profile_from_service_name(name: str, prefixes: tuple[str, ...]) -> str:
@@ -70,23 +76,75 @@ def _allowed_home_keys(hermes_home: Path) -> set[str]:
     return keys
 
 
-def _native_default_home() -> Path:
-    return Path.home() / ".hermes"  # health: allow HX001 -- default home fallback for service unit without HERMES_HOME
+def _service_account_home(platform: str) -> Path:
+    """Resolve the OS account home matching ``user_systemd_unit_dir`` / ``get_launchd_plist_path``."""
+    from hermes_constants import get_real_home
+
+    if platform == "darwin":
+        try:
+            import pwd
+
+            return Path(pwd.getpwuid(os.getuid()).pw_dir)  # windows-footgun: ok — macOS-only launchd path
+        except (ImportError, KeyError, OSError, AttributeError):
+            pass
+    return Path(get_real_home())
 
 
-def _service_belongs_to_home(service_home: Path | None, hermes_home: Path) -> bool:
+def _native_default_home(platform: str | None = None) -> Path:
+    """Platform-native default Hermes home matching ``hermes_constants.account_default_hermes_home``."""
+    plat = platform or sys.platform
+    suffix = os.environ.get("HERMES_DATA_DIR_SUFFIX", "")
+    if plat == "win32":
+        local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_appdata:
+            return Path(local_appdata) / ("hermes" + suffix)
+        userprofile = os.environ.get("USERPROFILE", "").strip()
+        base = Path(userprofile) if userprofile else _service_account_home("win32")
+        return base / "AppData" / "Local" / ("hermes" + suffix)
+    return _service_account_home(plat) / (".hermes" + suffix)
+
+
+def _windows_startup_dir() -> Path | None:
+    """Resolve the Windows Startup folder matching ``gateway_windows._startup_dir``."""
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    userprofile = os.environ.get("USERPROFILE", "").strip() or os.environ.get("HOME", "").strip()
+    if userprofile:
+        return (
+            Path(userprofile)
+            / "AppData"
+            / "Roaming"
+            / "Microsoft"
+            / "Windows"
+            / "Start Menu"
+            / "Programs"
+            / "Startup"
+        )
+    return None
+
+
+def _read_windows_script_text(path: Path) -> str:
+    """Read a Windows ``.vbs`` or ``.cmd`` launcher, handling UTF-16 BOM as well as UTF-8."""
+    raw = path.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
+    return raw.decode("utf-8-sig")
+
+
+def _service_belongs_to_home(service_home: Path | None, hermes_home: Path, *, platform: str | None = None) -> bool:
     """True only when a service targets *hermes_home* (or one of its live profiles)."""
     allowed = _allowed_home_keys(hermes_home)
     if service_home is not None:
         return _norm_path_key(service_home) in allowed
-    # When a service omits HERMES_HOME, the OS launches it against the user's default ~/.hermes root.
-    return _norm_path_key(_native_default_home()) in allowed
+    # When a service omits HERMES_HOME, the OS launches it against the account's native default root.
+    return _norm_path_key(_native_default_home(platform)) in allowed
 
 
-def _target_service_suffix(expected_home: Path, profile: str) -> str:
+def _target_service_suffix(expected_home: Path, profile: str, *, platform: str) -> str:
     if profile and profile != "default":
         return profile
-    if _norm_path_key(expected_home) == _norm_path_key(_native_default_home()):
+    if _norm_path_key(expected_home) == _norm_path_key(_native_default_home(platform)):
         return ""
     try:
         resolved = expected_home.resolve()
@@ -95,11 +153,248 @@ def _target_service_suffix(expected_home: Path, profile: str) -> str:
     return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
 
 
-def _check_pinned_owner(service_path: Path, pinned: Path | None, expected_key: str) -> tuple[Path, Path] | None:
+def _check_pinned_owner(
+    service_path: Path,
+    pinned: Path | None,
+    expected_key: str,
+    *,
+    platform: str,
+) -> tuple[Path, Path] | None:
     if pinned is not None:
         return (service_path, pinned) if _norm_path_key(pinned) != expected_key else None
-    native_default = _native_default_home()
+    native_default = _native_default_home(platform)
     return (service_path, native_default) if _norm_path_key(native_default) != expected_key else None
+
+
+def _parse_windows_startup_target(text: str) -> str | None:
+    match = _WIN_VBS_TARGET_RE.search(text)
+    if match:
+        return match.group(1).replace('""', '"').strip() or None
+    return None
+
+
+def _home_from_gateway_service_path(raw_launcher: str) -> Path | None:
+    """Infer the owning ``HERMES_HOME`` from ``<home>/gateway-service/<launcher>.{vbs,cmd}``."""
+    if "\\" in raw_launcher or re.match(r"^[A-Za-z]:[/\\]", raw_launcher):
+        win_p = PureWindowsPath(raw_launcher)
+        if win_p.parent.name.lower() == "gateway-service" and str(win_p.parent.parent):
+            return Path(str(win_p.parent.parent))
+        return None
+    p = Path(raw_launcher)
+    if p.parent.name.lower() == "gateway-service":
+        return p.parent.parent
+    return None
+
+
+def _owner_from_windows_launcher_ref(raw_launcher: str) -> Path | None:
+    candidate = Path(raw_launcher)
+    if candidate.is_file():
+        try:
+            text = _read_windows_script_text(candidate)
+            pinned = _parse_windows_script_hermes_home(text)
+            if pinned is not None:
+                return pinned
+        except (OSError, UnicodeError):
+            pass
+    return _home_from_gateway_service_path(raw_launcher)
+
+
+def _owner_from_windows_script(text: str) -> Path | None:
+    pinned = _parse_windows_script_hermes_home(text)
+    if pinned is not None:
+        return pinned
+    chained = _parse_windows_startup_target(text)
+    if chained:
+        return _owner_from_windows_launcher_ref(chained)
+    return None
+
+
+_WIN_TASK_ABSENT_HINTS = (
+    "cannot find the file",
+    "cannot find the path",
+    "does not exist",
+)
+
+
+def _windows_task_absent_via_csv(task_name: str) -> bool | None:
+    """Locale-independently check whether *task_name* is absent from ``schtasks /Query /FO CSV /NH``."""
+    from hermes_cli.gateway_windows import _decode_schtasks_output
+
+    try:
+        proc = subprocess.run(
+            ["schtasks.exe", "/Query", "/FO", "CSV", "/NH"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    listing = _decode_schtasks_output(proc.stdout or b"")
+    needle = f'"\\{task_name}"'.casefold()
+    for line in listing.splitlines():
+        if line.lstrip().casefold().startswith(needle):
+            return False
+    return True
+
+
+def _query_windows_task_xml(task_name: str) -> tuple[str | None, bool]:
+    """Return ``(xml_text, unreadable)`` for *task_name* from ``schtasks.exe /Query /XML``."""
+    from hermes_cli.gateway_windows import _decode_schtasks_output
+
+    try:
+        proc = subprocess.run(
+            ["schtasks.exe", "/Query", "/TN", task_name, "/XML"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10.0,
+            check=False,
+        )
+    except FileNotFoundError:
+        return None, False
+    except (OSError, subprocess.SubprocessError):
+        return None, True
+    text = _decode_schtasks_output(proc.stdout or b"")
+    if proc.returncode == 0 and text.strip():
+        return text, False
+    absent = _windows_task_absent_via_csv(task_name)
+    if absent is True:
+        return None, False
+    if absent is False:
+        return None, True
+    err_text = _decode_schtasks_output(proc.stderr or b"")
+    combined = f"{err_text}\n{text}".lower()
+    if any(hint in combined for hint in _WIN_TASK_ABSENT_HINTS):
+        return None, False
+    return None, True
+
+
+def _launcher_ref_from_task_xml(xml_text: str) -> str | None:
+    """Extract the target ``.vbs`` or ``.cmd`` launcher path from a Scheduled Task XML export."""
+    try:
+        from defusedxml import ElementTree as SafeET
+        from defusedxml.common import DefusedXmlException
+    except ImportError:
+        return None
+    try:
+        root = SafeET.fromstring(xml_text)
+    except (SafeET.ParseError, DefusedXmlException, ValueError):
+        return None
+    commands: list[str] = []
+    arguments: list[str] = []
+    for elem in root.iter():
+        tag = elem.tag.rsplit("}", 1)[-1]
+        val = (elem.text or "").strip()
+        if not val:
+            continue
+        if tag == "Command":
+            commands.append(val)
+        elif tag == "Arguments":
+            arguments.append(val)
+    # Direct `.cmd`/`.vbs` Exec/Command is a single path (may contain unquoted spaces like `Jane Doe`).
+    for cmd in commands:
+        cleaned = cmd.strip().strip('"')
+        if cleaned.lower().endswith((".cmd", ".vbs")):
+            return cleaned
+    for arg in arguments:
+        cleaned = arg.strip().strip('"')
+        if cleaned.lower().endswith((".cmd", ".vbs")) and (
+            re.match(r"^[A-Za-z]:[/\\]", cleaned) or cleaned.startswith("/")
+        ):
+            return cleaned
+        match = _WIN_LAUNCHER_PATH_RE.search(arg)
+        if match:
+            return (match.group(1) or match.group(2) or "").strip() or None
+    return None
+
+
+def check_windows_task_ownership(task_name: str, expected_home: Path) -> tuple[Path, Path] | None:
+    """Return ``(task_ref, foreign_home)`` if Scheduled Task *task_name* exists and does not belong to *expected_home*."""
+    xml_text, unreadable = _query_windows_task_xml(task_name)
+    if unreadable:
+        return (Path(f"schtasks:{task_name}"), Path("<unreadable>"))
+    if not xml_text:
+        return None
+    launcher_ref = _launcher_ref_from_task_xml(xml_text)
+    task_owner = _owner_from_windows_launcher_ref(launcher_ref) if launcher_ref else None
+    if task_owner is None:
+        return (Path(f"schtasks:{task_name}"), Path("<unknown-owner>"))
+    if _norm_path_key(task_owner) != _norm_path_key(expected_home):
+        return (Path(f"schtasks:{task_name}"), task_owner)
+    return None
+
+
+def _find_foreign_systemd_service(
+    suffix: str,
+    *,
+    system: bool,
+    expected_key: str,
+) -> tuple[Path, Path] | None:
+    if system:
+        unit_dir = Path("/etc/systemd/system")
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        unit_dir = (Path(xdg) if xdg else _service_account_home("linux") / ".config") / "systemd" / "user"
+    unit_path = unit_dir / (f"hermes-gateway-{suffix}.service" if suffix else "hermes-gateway.service")
+    if not (unit_path.exists() or unit_path.is_symlink()):
+        return None
+    try:
+        pinned = _parse_systemd_hermes_home(unit_path.read_text(encoding="utf-8-sig"))
+    except OSError:
+        return (unit_path, Path("<unreadable>"))
+    return _check_pinned_owner(unit_path, pinned, expected_key, platform="linux")
+
+
+def _find_foreign_launchd_service(suffix: str, *, expected_key: str) -> tuple[Path, Path] | None:
+    plist_path = (
+        _service_account_home("darwin")
+        / "Library"
+        / "LaunchAgents"
+        / (f"ai.hermes.gateway-{suffix}.plist" if suffix else "ai.hermes.gateway.plist")
+    )
+    if not (plist_path.exists() or plist_path.is_symlink()):
+        return None
+    try:
+        with plist_path.open("rb") as fh:
+            data = plistlib.load(fh)
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+        return (plist_path, Path("<unreadable>"))
+    pinned = _parse_launchd_hermes_home(data) if isinstance(data, dict) else None
+    return _check_pinned_owner(plist_path, pinned, expected_key, platform="darwin")
+
+
+def _find_foreign_windows_service(
+    suffix: str,
+    *,
+    expected_home: Path,
+    expected_key: str,
+) -> tuple[Path, Path] | None:
+    task_name = f"Hermes_Gateway_{suffix}" if suffix else "Hermes_Gateway"
+    task_conflict = check_windows_task_ownership(task_name, expected_home)
+    if task_conflict is not None:
+        return task_conflict
+
+    candidates: list[Path] = [
+        expected_home / "gateway-service" / f"{task_name}.vbs",
+        expected_home / "gateway-service" / f"{task_name}.cmd",
+    ]
+    startup = _windows_startup_dir()
+    if startup is not None:
+        candidates.extend((startup / f"{task_name}.vbs", startup / f"{task_name}.cmd"))
+    for script_path in candidates:
+        if not (script_path.exists() or script_path.is_symlink()):
+            continue
+        try:
+            text = _read_windows_script_text(script_path)
+        except (OSError, UnicodeError):
+            return (script_path, Path("<unreadable>"))
+        pinned = _owner_from_windows_script(text)
+        owner_conflict = _check_pinned_owner(script_path, pinned, expected_key, platform="win32")
+        if owner_conflict is not None:
+            return owner_conflict
+    return None
 
 
 def find_foreign_target_service(
@@ -109,63 +404,17 @@ def find_foreign_target_service(
     home: Path,
     platform: str,
 ) -> tuple[Path, Path] | None:
-    """Return ``(service_path, foreign_home)`` if the target gateway unit/plist belongs to another home."""
+    """Return ``(service_path, foreign_home)`` if the target gateway unit/plist/task belongs to another home."""
     expected_home = home if (not profile or profile == "default") else (home / "profiles" / profile)
     expected_key = _norm_path_key(expected_home)
-    suffix = _target_service_suffix(expected_home, profile)
+    suffix = _target_service_suffix(expected_home, profile, platform=platform)
 
     if platform == "linux":
-        if system:
-            unit_dir = Path("/etc/systemd/system")
-        else:
-            xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-            unit_dir = (Path(xdg) if xdg else Path.home() / ".config") / "systemd" / "user"
-        unit_path = unit_dir / (f"hermes-gateway-{suffix}.service" if suffix else "hermes-gateway.service")
-        if not (unit_path.exists() or unit_path.is_symlink()):
-            return None
-        try:
-            pinned = _parse_systemd_hermes_home(unit_path.read_text(encoding="utf-8-sig"))
-        except OSError:
-            return (unit_path, Path("<unreadable>"))
-        return _check_pinned_owner(unit_path, pinned, expected_key)
-
+        return _find_foreign_systemd_service(suffix, system=system, expected_key=expected_key)
     if platform == "darwin":
-        plist_path = (
-            Path.home()
-            / "Library"
-            / "LaunchAgents"
-            / (f"ai.hermes.gateway-{suffix}.plist" if suffix else "ai.hermes.gateway.plist")
-        )
-        if not (plist_path.exists() or plist_path.is_symlink()):
-            return None
-        try:
-            with plist_path.open("rb") as fh:
-                data = plistlib.load(fh)
-        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
-            return (plist_path, Path("<unreadable>"))
-        pinned = _parse_launchd_hermes_home(data) if isinstance(data, dict) else None
-        return _check_pinned_owner(plist_path, pinned, expected_key)
-
+        return _find_foreign_launchd_service(suffix, expected_key=expected_key)
     if platform == "win32":
-        task_name = f"Hermes_Gateway_{suffix}" if suffix else "Hermes_Gateway"
-        appdata = os.environ.get("APPDATA", "").strip()
-        candidates: list[Path] = [
-            expected_home / "gateway-service" / f"{task_name}.vbs",
-            expected_home / "gateway-service" / f"{task_name}.cmd",
-        ]
-        if appdata:
-            startup = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-            candidates.extend((startup / f"{task_name}.vbs", startup / f"{task_name}.cmd"))
-        for script_path in candidates:
-            if not (script_path.exists() or script_path.is_symlink()):
-                continue
-            try:
-                pinned = _parse_windows_script_hermes_home(script_path.read_text(encoding="utf-8-sig"))
-            except OSError:
-                return (script_path, Path("<unreadable>"))
-            owner_conflict = _check_pinned_owner(script_path, pinned, expected_key)
-            if owner_conflict is not None:
-                return owner_conflict
+        return _find_foreign_windows_service(suffix, expected_home=expected_home, expected_key=expected_key)
     return None
 
 
@@ -214,7 +463,8 @@ def _parse_windows_script_hermes_home(text: str, default_home: Path | None = Non
     for pattern in (_WIN_SET_ENV_RE, _WIN_VBS_ENV_RE):
         match = pattern.search(text)
         if match and match.group(1).strip():
-            return Path(os.path.expandvars(match.group(1).strip()))
+            raw = match.group(1).replace('""', '"').strip()
+            return Path(os.path.expandvars(raw))
     return default_home
 
 
@@ -641,8 +891,8 @@ def _discover_windows_services(
             if script.suffix.lower() not in {".vbs", ".cmd"}:
                 continue
             try:
-                text = script.read_text(encoding="utf-8-sig", errors="replace")
-            except OSError:
+                text = _read_windows_script_text(script)
+            except (OSError, UnicodeError):
                 continue
             matches = (
                 _text_references_source(text, source_root, hermes_home, platform="win32")
@@ -652,7 +902,7 @@ def _discover_windows_services(
             if not matches:
                 continue
             service_home = _parse_windows_script_hermes_home(text, default_home=home)
-            if not _service_belongs_to_home(service_home, hermes_home):
+            if not _service_belongs_to_home(service_home, hermes_home, platform="win32"):
                 has_foreign = True
                 continue
             task_name = script.stem
@@ -668,34 +918,32 @@ def _discover_windows_services(
                         hermes_home=str(service_home) if service_home is not None else None,
                     )
                 )
-    appdata = os.environ.get("APPDATA", "").strip()
-    if appdata:
-        startup_dir = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-        if startup_dir.is_dir():
-            for entry in sorted(startup_dir.glob("Hermes_Gateway*")):
-                try:
-                    text = entry.read_text(encoding="utf-8-sig", errors="replace")
-                except OSError:
-                    continue
-                matches = (
-                    _text_references_source(text, source_root, hermes_home, platform="win32")
-                    if source_root is not None
-                    else _is_dangling_source_text(text, hermes_home)
+    startup_dir = _windows_startup_dir()
+    if startup_dir is not None and startup_dir.is_dir():
+        for entry in sorted(startup_dir.glob("Hermes_Gateway*")):
+            try:
+                text = _read_windows_script_text(entry)
+            except (OSError, UnicodeError):
+                continue
+            matches = (
+                _text_references_source(text, source_root, hermes_home, platform="win32")
+                if source_root is not None
+                else _is_dangling_source_text(text, hermes_home)
+            )
+            if not matches:
+                continue
+            service_home = _owner_from_windows_script(text)
+            if not _service_belongs_to_home(service_home, hermes_home, platform="win32"):
+                has_foreign = True
+                continue
+            profile = _resolve_service_profile(service_home, hermes_home, entry.name, ("Hermes_Gateway",))
+            found.append(
+                SourceServiceRef(
+                    kind="windows_startup",
+                    profile=profile,
+                    identifier=entry.stem,
+                    path=str(entry),
+                    hermes_home=str(service_home) if service_home is not None else None,
                 )
-                if not matches:
-                    continue
-                service_home = _parse_windows_script_hermes_home(text)
-                if not _service_belongs_to_home(service_home, hermes_home):
-                    has_foreign = True
-                    continue
-                profile = _resolve_service_profile(service_home, hermes_home, entry.name, ("Hermes_Gateway",))
-                found.append(
-                    SourceServiceRef(
-                        kind="windows_startup",
-                        profile=profile,
-                        identifier=entry.stem,
-                        path=str(entry),
-                        hermes_home=str(service_home) if service_home is not None else None,
-                    )
-                )
+            )
     return found, has_foreign

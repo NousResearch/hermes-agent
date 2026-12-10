@@ -14,6 +14,8 @@ from hermes_cli.bundle_migration._paths import _argv_references_source, _profile
 from hermes_cli.bundle_migration.launchers import _process_argv, _process_cmdline
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
 from hermes_cli.bundle_migration.services import (
+    _windows_task_absent_via_csv,
+    check_windows_task_ownership,
     clear_pending_reregister_service,
     find_foreign_target_service,
     record_pending_reregister_service,
@@ -124,6 +126,11 @@ def _windows_task_exists(task_name: str) -> bool | None:
         return None
     if proc.returncode == 0:
         return True
+    absent = _windows_task_absent_via_csv(task_name)
+    if absent is True:
+        return False
+    if absent is False:
+        return True
     output = f"{proc.stderr or ''}\n{proc.stdout or ''}".lower()
     if "access is denied" in output:
         return None
@@ -134,6 +141,15 @@ def _windows_task_exists(task_name: str) -> bool | None:
 
 def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
     if svc.kind == "windows_task":
+        if svc.hermes_home:
+            conflict = check_windows_task_ownership(svc.identifier, Path(svc.hermes_home))
+            if conflict is not None:
+                _, foreign_home = conflict
+                warnings.append(
+                    f"Refusing to remove Scheduled Task {svc.identifier}: live task belongs to another "
+                    f"Hermes home ({foreign_home})."
+                )
+                return False
         try:
             subprocess.run(
                 ["schtasks.exe", "/End", "/TN", svc.identifier],
@@ -287,13 +303,23 @@ def _stop_source_gateway_pids(
 def _default_reregister_service(profile: str, *, system: bool, hermes_home: Path) -> bool:
     """Re-register a gateway service using the currently running bundled runtime.
 
-    Uses ``--force`` (never ``--force-unit-path``) so gateway install still enforces
-    ``gateway_service_owner`` and refuses to overwrite a service pinned to another ``HERMES_HOME``.
+    Explicitly passes ``--profile <profile>`` (including ``default``) so a sticky
+    ``active_profile`` cannot redirect the install, and uses ``--force`` (never
+    ``--force-unit-path``) so ``gateway_service_owner`` still refuses foreign-owned services.
     """
-    cmd = [sys.executable, "-P", "-m", "hermes_cli.main"]
-    if profile and profile != "default":
-        cmd.extend(["--profile", profile])
-    cmd.extend(["gateway", "install", "--no-start-now", "--force"])
+    target_profile = (profile or "default").strip() or "default"
+    cmd = [
+        sys.executable,
+        "-P",
+        "-m",
+        "hermes_cli.main",
+        "--profile",
+        target_profile,
+        "gateway",
+        "install",
+        "--no-start-now",
+        "--force",
+    ]
     if system:
         cmd.append("--system")
     env = dict(os.environ, HERMES_HOME=str(hermes_home))

@@ -866,3 +866,83 @@ def test_bundle_migration_lock_serializes_concurrent_pending_writes_and_migratio
     assert res_busy.ok is False
     assert res_busy.status == "failed"
     assert "already in progress" in (res_busy.error or "")
+
+
+@pytest.mark.platforms("linux")
+def test_unremovable_systemd_system_service_refuses_before_stopping_live_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from tests.hermes_cli.bundle_migration_test_support import _init_source_repo
+
+    _fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    missing_checkout = hermes_home / "hermes-agent"
+    sys_unit_path = tmp_path / "etc-systemd-system" / "hermes-gateway.service"
+    sys_unit_path.parent.mkdir(parents=True)
+    sys_unit_path.write_text("[Service]\nExecStart=/tmp/missing\n", encoding="utf-8")
+
+    sys_service = SourceServiceRef(
+        kind="systemd_system",
+        profile="default",
+        identifier="hermes-gateway",
+        path=str(sys_unit_path),
+        hermes_home=str(hermes_home),
+        source_root=str(missing_checkout),
+    )
+
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.inspect.discover_dangling_source_services",
+        lambda _h, platform=None: [sys_service],
+    )
+    monkeypatch.setattr(
+        "hermes_cli.gateway_runtime_discovery.query_identify",
+        lambda _h, timeout=1.5: {"pid": 77555},
+    )
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.launchers._process_argv",
+        lambda _pid, _plat: [str(missing_checkout / "venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+    )
+    monkeypatch.setattr(
+        "hermes_cli.dashboard_procs._hermes_home_for_pid",
+        lambda _pid, require_launch_identity=False: str(hermes_home),
+    )
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [])
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards.live_work", lambda _h: {})
+
+    stop_called: list[tuple[int, ...]] = []
+
+    # 1. Dangling systemd_system service + live user-owned gateway: MUST refuse BEFORE calling stop_pids_fn.
+    res_dangling = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        force_stop=True,
+        platform="linux",
+        stop_pids_fn=lambda pids, _h, _w: (stop_called.append(pids) or list(pids)),
+    )
+    assert res_dangling.ok is False
+    assert res_dangling.status == "failed"
+    assert stop_called == []
+    assert sys_unit_path.exists()
+
+    # 2. Sibling full-checkout path: live checkout + systemd_system service + running gateway PID:
+    #    MUST refuse BEFORE stopping the gateway or deleting the checkout.
+    _init_source_repo(missing_checkout)
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.inspect.discover_source_services_with_foreign",
+        lambda _sr, _hh, platform=None: ([sys_service], False),
+    )
+    res_full = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=True,
+        force_stop=True,
+        platform="linux",
+        stop_pids_fn=lambda pids, _h, _w: (stop_called.append(pids) or list(pids)),
+    )
+    assert res_full.ok is False
+    assert res_full.status == "refused"
+    assert stop_called == []
+    assert sys_unit_path.exists()
+    assert missing_checkout.exists()

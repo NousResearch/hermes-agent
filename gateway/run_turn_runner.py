@@ -1485,11 +1485,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_authorities import active_authority
                 model = policy.current_model(active_authority(runner))
             # The classic CLI's `/model --once` / `/moa`: this admission only, nothing persisted.
-            from gateway.session_cli_turn import one_turn_route
+            from gateway.session_cli_turn import one_turn_route, turn_selects_route
             model, runtime_kwargs = one_turn_route(self, policy, model, runtime_kwargs)
             # Another route runs (an API caller's or a one-turn override): its refusals are its own.
             pending_primary_auth = failure_for_route(pending_primary_auth, resolved_route, runtime_kwargs)
-            pending_fallback_notice, primary_route = fallback_for_route(
+            pending_fallback_notice, primary_route = (None, None) if turn_selects_route(self) else fallback_for_route(
                 pending_fallback, (resolved_model, resolved_route), model, runtime_kwargs)
             logger.debug(
                 "run_agent resolved: model=%s provider=%s session=%s",

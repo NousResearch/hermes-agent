@@ -115,8 +115,8 @@ def take_pending_fallback() -> tuple:
 
 
 def fallback_for_route(pending: tuple, resolved: tuple, model: Any, runtime_kwargs: Any) -> tuple:
-    """``pending`` while the turn still runs the ``resolved`` (model, route snapshot); an explicit route that
-    replaced the fallback (a channel's provider, ``/model --once``, an API caller's) is not one."""
+    """``pending`` while the turn still runs the ``resolved`` (model, route snapshot); a later step that moved
+    the turn off it leaves no fallback to announce."""
     return pending if (model, route_snapshot(runtime_kwargs)) == resolved else (None, None)
 
 

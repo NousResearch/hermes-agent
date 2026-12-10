@@ -305,7 +305,7 @@ class GatewayTurnPrepareMixin:
         else:
             _log_missing_session_override(self, skey, model)
 
-        runtime_kwargs, unavailable_override, primary_route = None, None, None
+        runtime_kwargs, unavailable_override, primary_route, ch = None, None, None, None
         if override and override.get("provider"):
             try:
                 runtime_kwargs = _resolve_session_override_runtime(override, managed_oauth=managed_oauth)
@@ -341,7 +341,7 @@ class GatewayTurnPrepareMixin:
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
         fell_back = bool(notice)  # the default route fell back: the entry's model runs, not a provider-less override's
-        from agent.primary_auth_fallback import RUNTIME_KEY, failure_for_route, fallback_for_route, route_snapshot
+        from agent.primary_auth_fallback import RUNTIME_KEY, failure_for_route, route_snapshot
         primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
         runtime_model = runtime_kwargs.pop("model", None)
         if runtime_model:
@@ -351,14 +351,14 @@ class GatewayTurnPrepareMixin:
             from hermes_cli.fallback_config import pre_agent_fallback_notice
             notice = pre_agent_fallback_notice(
                 unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
-        resolved = (model, resolved_route)
+        replaced = bool(ch and ch.provider)  # the channel's own provider selected the route, whatever it resolved to
         model, runtime_kwargs = _resolve_channel_runtime(self, source, model, runtime_kwargs, keep_model=fell_back)
-        if override and skey and not (fell_back and route_snapshot(runtime_kwargs) == resolved_route):
+        if override and skey and not (fell_back and not replaced):
             model, runtime_kwargs = self._apply_session_model_override(skey, model, runtime_kwargs)
         # A channel's own provider or the session's /model replaced the route resolution fell back to.
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
         if record_notice:  # with the route the fallback stands in for, kept on the session (#167360)
-            set_pending_fallback(*fallback_for_route((notice, primary_route), resolved, model, runtime_kwargs))
+            set_pending_fallback(*(() if replaced else (notice, primary_route)))
 
         model = _default_model_if_unset(model, runtime_kwargs)
         return _recover_or_remember_model(self, skey, model), runtime_kwargs

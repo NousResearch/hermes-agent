@@ -239,3 +239,50 @@ def test_a_channel_override_to_another_provider_drops_the_primary_failure():
     assert agent._primary_auth_failure is None
     assert not agent._pre_agent_fallback and agent._pre_agent_primary_route is None
     assert not getattr(agent, "_pending_fallback_notice", None)
+
+
+@pytest.mark.parametrize("via", ["channel", "once", "api"])
+def test_an_explicit_route_that_matches_the_backup_exactly_is_not_a_fallback(via):
+    """A channel's own provider, ``/model --once`` or an API request that selects the backup's very route is the
+    user's selection: no fallback notice, and the session must not persist the global primary in its place."""
+    from contextlib import ExitStack
+
+    runner = _runner_with_real_runtime_resolution()
+    with ExitStack() as stack:
+        extra = []
+        if via == "channel":
+            runner._serving_channel_config = lambda _source: object()
+            extra = [patch("gateway.run._get_channel_override",
+                           return_value=SimpleNamespace(model=_FALLBACK["model"], provider="anthropic")),
+                     patch("gateway.run._resolve_runtime_agent_kwargs_for_provider", return_value=dict(_FALLBACK))]
+        elif via == "once":
+            extra = [patch("gateway.session_cli_turn.cli_turn", return_value={"model_override": {"model": "claude-sonnet-5"}}),
+                     patch("gateway.session_cli_turn.one_turn_runtime", side_effect=lambda _o, model, rt, _c: (model, rt))]
+        else:
+            from gateway.session_api_turn import api_execution
+            adapter = SimpleNamespace(_model_routes={}, _select_agent_runtime=lambda _rt, model, **_k: (model, None, None, None))
+            stack.callback(api_execution.reset, api_execution.set(
+                {"adapter": adapter, "history": None, "content": "hi", "relay_metadata": None,
+                 "settings": {"requested_model": "claude-sonnet-5", "requested_provider": "anthropic"}}))
+        agent = _run(runner, _ctx(_AgentWithRoute), *extra)
+    assert (agent.model, agent.provider, agent.base_url) == ("claude-sonnet-5", "anthropic", "u")
+    assert not agent._pre_agent_fallback and agent._pre_agent_primary_route is None
+    assert not getattr(agent, "_pending_fallback_notice", None)
+
+
+def test_a_session_model_outranks_a_channel_provider_that_resolves_to_the_backups_account():
+    """Resolution fell back for the provider-less ``/model``; the channel's own provider then selects a route on
+    the backup's very account. That is the channel's route, so the session's ``/model`` still names the model."""
+    from gateway.run_agent_cache import GatewayAgentCacheMixin
+
+    runner = _runner_with_real_runtime_resolution()
+    runner._serving_channel_config = lambda _source: object()
+    state = SimpleNamespace(conversation=SimpleNamespace(model_override={"model": "session-model"}))
+    runner._peek_session_state.return_value = runner._session_state.return_value = state
+    for name in ("_session_model_override", "_apply_session_model_override"):
+        setattr(runner, name, types.MethodType(getattr(GatewayAgentCacheMixin, name), runner))
+    agent = _run(runner, _ctx(_AgentWithRoute),
+                 patch("gateway.run._get_channel_override", return_value=SimpleNamespace(model="channel-model", provider="anthropic")),
+                 patch("gateway.run._resolve_runtime_agent_kwargs_for_provider", return_value=dict(_FALLBACK)))
+    assert (agent.model, agent.provider) == ("session-model", "anthropic")
+    assert not agent._pre_agent_fallback and agent._pre_agent_primary_route is None

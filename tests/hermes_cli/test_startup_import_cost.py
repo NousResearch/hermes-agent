@@ -1,18 +1,36 @@
-"""Every CLI start imports ``hermes_cli.update_cmd`` (the pending-update warning), reads installed state
-through ``pm.install`` (the boot's git lookup) and reads config through ``gateway.config`` (the
-default-plugin recheck). None of them needs an event loop, an HTTP stack or PM's downloader to load;
-those imports cost a start ~30 ms and stay with the code that runs them."""
+"""Every CLI start reads installed state through ``pm.install`` and PM's package registry (the boot's
+git lookup), reads config through ``gateway.config`` (the default-plugin recheck) and asks whether a
+previous update still owes a fleet restart. None of them needs an event loop, an HTTP stack or PM's
+downloader to load, and a home no update ever ran in owes nothing: those imports and the git HEAD
+read cost a start ~40 ms and stay with the code that needs them."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _run(code: str, **env: str) -> str:
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                            cwd=_ROOT, env={**os.environ, **env})
+    return result.stdout.strip()
+
 
 def test_startup_modules_load_no_event_loop_http_stack_or_downloader():
     code = (
-        "import sys, hermes_cli.main, hermes_cli.update_cmd, pm.install, gateway.config\n"
+        "import sys, hermes_cli.main, hermes_cli.update_cmd, pm.install, pm.packages, gateway.config\n"
         "print(sorted(m for m in ('asyncio', 'http.client', 'urllib.request', 'pm.downloader') if m in sys.modules))\n"
     )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
-                            cwd=Path(__file__).resolve().parents[2])
-    assert result.stdout.strip() == "[]", result.stdout
+    assert _run(code) == "[]"
+
+
+def test_pending_update_warning_in_a_home_without_receipts_loads_no_updater(tmp_path):
+    code = (
+        "import sys\n"
+        "from hermes_cli.update_cmd_fleet import _warn_pending_fleet_restart_on_startup\n"
+        "_warn_pending_fleet_restart_on_startup()\n"
+        "print(sorted(m for m in ('hermes_cli.update_cmd', 'hermes_cli.version_info') if m in sys.modules))\n"
+    )
+    assert _run(code, HERMES_HOME=str(tmp_path)) == "[]"

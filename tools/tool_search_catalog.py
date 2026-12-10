@@ -36,6 +36,12 @@ class CatalogEntry:
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+# CJK runs (Han, compatibility Han, kana, Hangul) become character bigrams: neither side
+# of the index uses whitespace, so a phrase arrives as ONE run in the query and in the
+# document, and ``_TOKEN_RE`` alone drops every CJK character - a Chinese query then
+# tokenized to nothing and ``search_catalog`` returned [] against a catalog full of the
+# Chinese-described tool it was asking for.
+_CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
 _thread_local = threading.local()
 
 
@@ -51,8 +57,14 @@ def _stem(token: str) -> str:
 
 def _tokenize(text: str) -> list[str]:
     """Lowercase alphanumeric tokens, Snowball-stemmed (English); shared by the index and
-    query paths so "issues" matches ``create_issue``."""
-    return [_stem(token.lower()) for token in _TOKEN_RE.findall(text)] if text else []
+    query paths so "issues" matches ``create_issue``. CJK runs become character bigrams so a
+    Chinese query matches a Chinese description; a lone CJK character stays a unigram."""
+    if not text:
+        return []
+    tokens = _TOKEN_RE.findall(text)
+    for run in _CJK_RUN_RE.findall(text):
+        tokens.extend(run if len(run) == 1 else (run[i:i + 2] for i in range(len(run) - 1)))
+    return [_stem(token.lower()) for token in tokens]
 
 
 def _fn(td: dict[str, Any]) -> dict[str, Any]:
@@ -182,6 +194,8 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     ``score > 0`` admits one-token matches and fills every slot with them (measured: "send
     gmail email" returned 5 incident tools that only shared ``email``). A token no document
     carries admits nothing; the caller's empty-group hint tells the model to retry without it.
+    CJK is the one exception, noted inline below: a segmented bigram no document carries is a
+    phrasing difference, not a different intent.
     Long queries additionally need :func:`_required_term_coverage` of their answerable terms."""
     query_tokens = _tokenize(query) if catalog and limit > 0 else []
     if not query_tokens:
@@ -189,6 +203,16 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     corpus_stats = corpus_stats or _corpus_stats(catalog)
     doc_freq = corpus_stats[2]
     gate = _gate_token(query_tokens, doc_freq, corpus_stats[3])
+    # CJK segmentation yields bigrams, not words: the query 期权链 splits into 期权/权链 and no
+    # document carries 权链, so gating on it rejects every Chinese query that does not quote a
+    # description verbatim (measured on the real catalog: 3 of 10 Chinese queries, 0 of 10
+    # English). A query containing CJK therefore gates on its rarest PRESENT bigram. Any other
+    # query keeps the strict gate, where a missing word IS the intent word - that contract is
+    # pinned by test_token_no_document_carries_admits_nothing.
+    if doc_freq.get(gate, 0) == 0 and _CJK_RUN_RE.search(query):
+        present = [t for t in query_tokens if doc_freq.get(t, 0) > 0]
+        if present:
+            gate = _gate_token(present, doc_freq, corpus_stats[3])
     answerable = {t for t in query_tokens if doc_freq.get(t, 0) > 0}
     required_terms = _required_term_coverage(len(answerable))
     exact_name = query.strip().lower()

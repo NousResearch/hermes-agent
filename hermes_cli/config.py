@@ -1726,6 +1726,121 @@ def require_writable_config(config_path: Path) -> dict[str, Any]:
     return require_readable_config_before_write(config_path)
 
 
+# ── Live-system test isolation guard (mirrors hermes_state._ensure_test_isolation)
+_CONFIG_GUARD_BYPASS: bool = False
+_CONFIG_GUARD_EXTRA_DENY_ROOTS: Tuple[Path, ...] = ()
+
+
+def _real_platform_config_root() -> Optional[Path]:
+    """Resolve the REAL platform-default Hermes root for the test guard.
+
+    Deliberately avoids ``Path.home()`` / ``hermes_constants``: tests
+    routinely monkeypatch ``Path.home`` to a tempdir, and ``hermes_cli.config``
+    is often imported lazily *while* such a patch is active — resolving
+    through the patched callable would misidentify the test's own hermetic
+    home as "production" (false positive) or, worse, miss the real one
+    (false negative). ``os.path.expanduser`` reads the HOME environment
+    variable / passwd entry, which the hermetic conftest never rewrites.
+    """
+    try:
+        if sys.platform == "win32":
+            base = os.environ.get("LOCALAPPDATA", "").strip()
+            root = (
+                Path(base) / "hermes"
+                if base
+                else Path(os.path.expanduser("~")) / "AppData" / "Local" / "hermes"
+            )
+        else:
+            root = Path(os.path.expanduser("~")) / ".hermes"
+        return root.resolve()
+    except Exception:
+        return None
+
+
+def _running_under_test() -> bool:
+    """True when this process (or a parent test process) is running tests."""
+    return bool(
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("PYTEST_VERSION")
+        or ("unittest" in sys.modules and any(
+            "unittest" in getattr(f.f_code, "co_filename", "")
+            for f in sys._current_frames().values() if f
+        ))
+    )
+
+
+# Pinned at import, before any test can patch HOME: a test that points HOME (and HERMES_HOME) at its
+# own tempdir is hermetic, and re-reading HOME on every write would mistake that tempdir for production.
+_REAL_CONFIG_ROOT_AT_IMPORT: Optional[Path] = _real_platform_config_root()
+
+
+def _production_config_roots() -> List[Path]:
+    roots: List[Path] = []
+    if _REAL_CONFIG_ROOT_AT_IMPORT is not None:
+        roots.append(_REAL_CONFIG_ROOT_AT_IMPORT)
+    for extra in _CONFIG_GUARD_EXTRA_DENY_ROOTS:
+        try:
+            roots.append(Path(extra).expanduser().resolve())
+        except Exception:
+            continue
+    return roots
+
+
+def _is_production_config_or_env(resolved: Path, root: Path) -> bool:
+    """True when *resolved* is a config.yaml or .env of the real Hermes home *root*.
+
+    Matches files directly in the root (``<root>/config.yaml``, ``<root>/.env``)
+    and profile homes (``<root>/profiles/<name>/config.yaml``, ``<root>/profiles/<name>/.env``).
+    Deliberately does NOT match deeper scratch paths (e.g. repo worktrees that happen
+    to live under ``~/.hermes/hermes-agent/...``) so hermetic tests using unusual
+    tempdirs cannot false-positive.
+    """
+    if resolved.parent == root and resolved.name in ("config.yaml", ".env"):
+        return True
+    try:
+        rel = resolved.relative_to(root)
+    except ValueError:
+        return False
+    parts = rel.parts
+    return len(parts) == 3 and parts[0] == "profiles" and parts[2] in ("config.yaml", ".env")
+
+
+def _ensure_config_test_isolation(target_path: Path) -> None:
+    """Fail hard when an active test runner attempts to write production config.yaml or .env.
+
+    Raises ``RuntimeError`` before any file mutation can touch the live user configuration
+    or secrets. No-op outside test runners and for hermetic (tempdir ``HERMES_HOME``) paths.
+
+    Root cause: External plugins, standalone plugin repos, and subagents
+    running unit tests do not inherit tests/conftest.py. If HERMES_HOME is
+    unset, leaked, or temporarily restored to live, any config or .env write
+    truncates or corrupts the user's live ~/.hermes/config.yaml or .env.
+
+    Escape hatch:
+        Set ``HERMES_ALLOW_TEST_WRITES_TO_REAL_HOME=1`` or mark the test with
+        ``@pytest.mark.live_system_guard_bypass``.
+    """
+    if _CONFIG_GUARD_BYPASS or os.environ.get("HERMES_ALLOW_TEST_WRITES_TO_REAL_HOME") == "1":
+        return
+    if not _running_under_test():
+        return
+    try:
+        resolved = Path(target_path).expanduser().resolve()
+    except Exception:
+        return
+    for root in _production_config_roots():
+        if _is_production_config_or_env(resolved, root):
+            raise RuntimeError(
+                "live-system guard: test attempted to write production "
+                f"configuration or environment file at {resolved} (under real Hermes root {root}). "
+                "Tests must run against an isolated temporary HERMES_HOME — set "
+                "os.environ['HERMES_HOME'] to a temp directory in your fixture. "
+                "If this test genuinely needs the live configuration, set "
+                "HERMES_ALLOW_TEST_WRITES_TO_REAL_HOME=1 or mark it with "
+                "@pytest.mark.live_system_guard_bypass."
+            )
+
+
 def require_readable_config_before_write(config_path: Optional[Path] = None) -> dict[str, Any]:
     """Refuse to replace an existing config.yaml that cannot be read or parsed; return the mapping.
     Guards two collapse-to-empty failure modes that would let a read-then-write caller silently
@@ -1738,6 +1853,7 @@ def require_readable_config_before_write(config_path: Optional[Path] = None) -> 
             # A bypass worker's config IS its frozen snapshot; it never reads the profile file.
             return copy.deepcopy(snapshot)
         config_path = get_config_path()
+    _ensure_config_test_isolation(config_path)
     try:
         config_version(config_path)
     except FileNotFoundError:
@@ -1794,6 +1910,7 @@ def _write_config_state(
     extra_content_on_create: Optional[str] = None, create_only: bool = False,
 ) -> None:
     """Shared comment-preserving config writer; omission policy is selected by the public wrapper."""
+    _ensure_config_test_isolation(config_path)
     _refuse_failed_read(config_path, data)
     from hermes_cli.config_backend import create_config_if_absent, keeping_read_base
     refuse_redacted_config_credentials(data, lambda: keeping_read_base(lambda: read_user_config_raw(config_path)))
@@ -2394,6 +2511,7 @@ def _env_write_lock(env_path: Path):
 def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newline: Optional[str] = None) -> None:
     """Atomically replace ``.env`` (tmp + fsync + rename); ``newline=""`` keeps the lines' own endings. ``preserve_mode``
     keeps the file's mode (0640 for Docker mounts) over ``_secure_file``'s 0600; a new file is always secured."""
+    _ensure_config_test_isolation(env_path)
     original_mode = None
     try:
         original_mode = stat.S_IMODE(env_path.stat().st_mode) if preserve_mode else None

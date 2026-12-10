@@ -282,10 +282,9 @@ export async function submitAndStaple(submitPath, staplePath, auth, {
 const deferredAppNotarizations = new Map()
 
 export function isSinglePassNotarize(env = process.env, targets = []) {
-  if (String(env.HERMES_MAC_NOTARIZE_MODE || '').trim() === 'two-pass') return false
   const tag = String(env.HERMES_PAYLOAD_TAG || '').trim()
   if (!CANARY_TAG_RE.test(tag)) return false
-  if (String(env.HERMES_CHANNEL_BUILD || '').trim() || String(env._HERMES_CHANNEL_REQUEST_JSON || '').trim()) {
+  if (String(env._HERMES_CHANNEL_REQUEST_JSON || '').trim()) {
     return false
   }
   return Array.isArray(targets) && targets.some(target => target?.name === 'dmg')
@@ -322,7 +321,9 @@ export function registerDeferredAppNotarization(outDir, appPath, { cancellationT
       try {
         const result = await originalBuild.apply(this, args)
         if (!gate.settled) {
-          failGate(new Error(`DMG target finished without stapling ${appPath}`))
+          const error = new Error(`DMG target finished without stapling ${appPath}`)
+          failGate(error)
+          throw error
         }
         return result
       } catch (error) {

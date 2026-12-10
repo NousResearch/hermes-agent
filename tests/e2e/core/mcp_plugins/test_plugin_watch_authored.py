@@ -89,7 +89,7 @@ import json
 from awareness.consent import WatchAccount
 from awareness import pull, queue
 tick = pull.run_watch_tick(WatchAccount.parse("mcp:issues"))
-print(json.dumps({"seen": tick.seen, "queue": [[c.kind, c.item_id.split(":")[0], c.title, c.summary.get("excerpt")]
+print(json.dumps({"seen": tick.seen, "queue": [[c.kind, c.item_id.split(":")[0], c.title, c.summary.get("body_excerpt")]
                                                 for c in queue.list_changes(None, limit=20)]}))
 """
 

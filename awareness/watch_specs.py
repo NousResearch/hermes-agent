@@ -35,6 +35,7 @@ __all__ = ["FIELDS", "PAUSE_AFTER_FAILURES", "SpecError", "SpecRefused", "WatchS
 # The fields a spec maps; ``id``, ``time`` and ``title`` are required.
 FIELDS = ("id", "time", "title", "from", "excerpt", "url", "status")
 _REQUIRED = ("id", "time", "title")
+_SUMMARY_KEY = {"excerpt": "body_excerpt"}
 # Placeholders a list call's arguments may use: the start of the last check (the cursor) and now.
 _PLACEHOLDERS = {"{since}": "{cursor}", "{now}": "{now}"}
 _SEGMENT = re.compile(r"^(\*|[A-Za-z0-9_$@-]{1,64})$")
@@ -157,7 +158,8 @@ class WatchSpec:
         """The watcher this spec describes. Each item is queued once per revision (its id and its time),
         like a Calendar event; the cursor is the start of the last tick, so ``{since}`` asks for what
         changed after it and the filter drops anything older."""
-        summary = {name: (path,) for name, path in self.fields.items() if name not in ("id",)}
+        # "excerpt" is the item's own text: the same bounded body excerpt a mail's summary keeps.
+        summary = {_SUMMARY_KEY.get(name, name): (path,) for name, path in self.fields.items() if name != "id"}
         return WatcherDefinition(
             app=self.app, feed=Call(self.tool, dict(self.args)), items=self.items,
             item_id=((self.fields["id"],), (self.fields["time"],)), cursor_from=CursorFrom.tick_start,

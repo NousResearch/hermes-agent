@@ -600,6 +600,8 @@ export const zhHantRedesign: RedesignOverlay = {
       grouping: '機器與智慧體',
       aliasHint: '僅變更顯示名稱；機器和智慧體名稱維持不變。'
     },
+    hidePinnedDetails: '隱藏智慧體與機器',
+    showPinnedDetails: '顯示智慧體與機器',
     profileRail: '智慧體列',
     nav: {
       cron: '例行任務',

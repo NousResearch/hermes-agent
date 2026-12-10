@@ -656,6 +656,8 @@ export const zhRedesign: RedesignOverlay = {
       grouping: '机器与智能体',
       aliasHint: '仅更改显示名称；机器和智能体名称保持不变。'
     },
+    hidePinnedDetails: '隐藏智能体和机器',
+    showPinnedDetails: '显示智能体和机器',
     profileRail: '智能体栏',
     nav: {
       cron: '例行任务',

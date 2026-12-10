@@ -189,8 +189,6 @@ describe('labelOf', () => {
     expect(naming().labelOf(el(`<button title="Fallback">Save${gap}changes</button>`))).toBe('Save changes')
   })
 
-  // A mirror of what the box holds, spread over many nodes, must not lend the
-  // box a name made of the part read before the walk stopped.
   it('takes no part of a copy that a very large tied element was cut short in', () => {
     document.body.innerHTML =
       '<div id="wrap"><span id="hint">Made-Up-' + '<i></i>'.repeat(2500) + 'Secret-123</span></div>' +
@@ -211,6 +209,8 @@ describe('labelOf', () => {
     expect(naming().labelOf(document.querySelector('button')!)).toBe('Check')
   })
 
+  // A mirror of what the box holds, spread over many nodes, must not lend the
+  // box a name made of the part read before the walk stopped.
   it('takes no part of a long mirrored label as a password box name', () => {
     for (const filler of ['<span> \n </span>'.repeat(395), '']) {
       const tail = filler ? '' : '<span></span>'.repeat(2000)
@@ -247,8 +247,6 @@ describe('valueOf', () => {
     expect(naming().valueOf(input)).toBe('shoes')
   })
 
-  // An unlabelled element is named after its value and its ref is coined from
-  // that name, so a password box must never answer with what it holds.
   it('reports no value that repeats the password field an output is for', () => {
     document.body.innerHTML = '<input id="pw" type="password" /><output for="pw">Made-Up-Secret-123</output><output>ok</output>'
     ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
@@ -258,6 +256,8 @@ describe('valueOf', () => {
     expect(naming().valueOf(free)).toBe('ok')
   })
 
+  // An unlabelled element is named after its value and its ref is coined from
+  // that name, so a password box must never answer with what it holds.
   it('reports a password box as filled, never as its contents', () => {
     const box = el('<input type="password" />') as HTMLInputElement
 

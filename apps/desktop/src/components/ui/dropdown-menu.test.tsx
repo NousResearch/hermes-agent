@@ -458,13 +458,15 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
 
   it.each([
     // Settled box [1068, 1358] sits inside [8, 1358]: no stale +8px shift from the x=0 start box.
-    { event: 'transitionend', expectedLeft: '', settledLeft: 1068 },
+    { expectedLeft: '', settle: 'transitionend', settledLeft: 1068 },
     // Settled box [1100, 1390] overflows maxRight 1366 - 8 = 1358: the shift resumes -> -32px.
-    { event: 'transitionend', expectedLeft: '-32px', settledLeft: 1100 },
-    { event: 'transitioncancel', expectedLeft: '-32px', settledLeft: 1100 }
+    { expectedLeft: '-32px', settle: 'transitionend', settledLeft: 1100 },
+    { expectedLeft: '-32px', settle: 'transitioncancel', settledLeft: 1100 },
+    // No transition event: the follow-up frame queued by the wrapper's style change re-clamps.
+    { expectedLeft: '-32px', settle: 'frame', settledLeft: 1100 }
   ])(
-    'waits for a running wrapper transform transition, then clamps on $event (settled left $settledLeft)',
-    async ({ event, expectedLeft, settledLeft }) => {
+    'waits for a running wrapper transform transition, then clamps on $settle (settled left $settledLeft)',
+    async ({ expectedLeft, settle, settledLeft }) => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 })
 
       render(
@@ -499,6 +501,7 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
         value: () =>
           transitioning ? [{ playState: 'running', transitionProperty: 'transform' } as unknown as CSSTransition] : []
       })
+      vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
 
       act(() => {
         wrapper.style.transform = `translate(${settledLeft}px, 371px)`
@@ -524,7 +527,11 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
       })
 
       act(() => {
-        wrapper.dispatchEvent(new Event(event))
+        if (settle === 'frame') {
+          vi.advanceTimersToNextFrame()
+        } else {
+          wrapper.dispatchEvent(new Event(settle))
+        }
       })
 
       expect(content.style.left).toBe(expectedLeft)

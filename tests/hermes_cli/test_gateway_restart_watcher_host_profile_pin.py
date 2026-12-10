@@ -34,7 +34,7 @@ def sticky_named_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(worker))
     for var in ("HERMES_SUPERVISED_CHILD", "HERMES_S6_SUPERVISED_CHILD", "INVOCATION_ID",
-                "HERMES_GATEWAY_EXTERNAL_SUPERVISOR"):
+                "HERMES_GATEWAY_EXTERNAL_SUPERVISOR", "HERMES_GATEWAY_PROFILE_PIN"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: False)
     return root

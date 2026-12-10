@@ -6,6 +6,7 @@ import { modelOptionsQueryKey } from '@/lib/model-options'
 import { reconcileApprovalModeForProfile } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
+import { noteQueuedLaunchPick, queuedLaunchPick } from '@/store/composer-queued-pick'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { followActiveSessionCwd } from '@/store/projects'
@@ -41,6 +42,7 @@ import {
   sessionInfoStatePatch
 } from '../utils'
 
+import { queuedPickScope } from './deferred-pick'
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
 
@@ -291,11 +293,31 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       reconcileSessionInfoPreferences(payload)
     }
 
+    // A pick queued for this session's next turn owns the label meanwhile. The backend stamps
+    // the model still RUNNING on every `session.info` / usage tick (see `modelChanged` above),
+    // and applying that stamp paints the old name back over the user's choice until the pick
+    // lands — the same heartbeat-vs-dropdown reason `setCurrentModel` is deliberately not
+    // called below. Only the stamp naming the queued target (the pick landing) moves the
+    // route, and it retires the marker so a later genuine change is never pinned to a spent
+    // pick.
+    const queuedPickScopeName = queuedPickScope(fromActiveSource(), event)
+    const queuedPick = sessionId ? queuedLaunchPick(sessionId, queuedPickScopeName) : null
+    const routeStamp = { ...statePatch }
+
+    if (queuedPick && sessionId) {
+      if (payload?.model === queuedPick.model) {
+        noteQueuedLaunchPick(sessionId, null, queuedPickScopeName)
+      } else {
+        delete routeStamp.model
+        delete routeStamp.provider
+      }
+    }
+
     if (sessionId && (hasStatePatch || payload?.usage)) {
       updateSessionState(
         sessionId,
         state => {
-          const nextState = hasStatePatch ? applySessionInfoStatePatch(state, statePatch) : state
+          const nextState = hasStatePatch ? applySessionInfoStatePatch(state, routeStamp) : state
 
           if (!payload?.usage) {
             return nextState

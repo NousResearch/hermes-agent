@@ -42,7 +42,7 @@ function repaintCommitted(
 }
 
 // The queued-pick record lives with the owner whose composer saved it: another owner's event names its own.
-function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']): null | string {
+export function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']): null | string {
   if (ownSource) {
     return getComposerSelectionScope()
   }

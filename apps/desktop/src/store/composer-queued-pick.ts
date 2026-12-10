@@ -60,6 +60,14 @@ export const noteQueuedLaunchPick = (
   }
 }
 
+/** The still-pending queued pick of `sessionId` for owner `scope`, if any. A heartbeat stamp that
+ *  disagrees with it describes the model still RUNNING, not the one the user asked for. */
+export const queuedLaunchPick = (sessionId: string, scope: null | string): null | QueuedLaunchPick => {
+  const queued = scope === null ? null : storedQueuedLaunchPick(scope)
+
+  return queued?.sessionId === sessionId ? queued : null
+}
+
 /** The session's queued pick of `model` was refused or declined: release the route it saved for owner `scope`. */
 export const releaseQueuedLaunchPick = (sessionId: string, model: unknown, scope: null | string): void => {
   const queued = scope === null ? null : storedQueuedLaunchPick(scope)

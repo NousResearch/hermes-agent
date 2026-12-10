@@ -287,9 +287,14 @@ export function useModelControls({
           setCurrentModel(selection.model)
           setCurrentProvider(selection.provider)
           markComposerSelectionManual()
-        } else if (liveSessionId) {
-          // Optimistic tile paint — session.info will confirm; rollback on error. The wire stamp
+        }
+
+        if (liveSessionId) {
+          // Optimistic paint — session.info will confirm; rollback on error. The wire stamp
           // belongs to the old route, so it is withdrawn until session.info re-stamps it.
+          // The PRIMARY reads its label from this slice too: `primaryField` makes the session
+          // state authoritative over the composer globals once a slice exists, so writing only
+          // `$currentModel` left the pill naming the model still running instead of the pick.
           sessionTileDelegate()?.updateSession(liveSessionId, state => ({
             ...state,
             model: selection.model,
@@ -312,7 +317,11 @@ export function useModelControls({
           setCurrentModelTransient(snapshot.model)
           setCurrentProviderTransient(snapshot.provider)
           setCurrentReasoningEffortWire(snapshot.reasoningEffortWire)
-        } else if (liveSessionId) {
+        }
+
+        if (liveSessionId) {
+          // Mirror of paintSelection: the slice is what the primary pill reads, so a rollback
+          // that repaints only the composer globals leaves the failed pick's label standing.
           sessionTileDelegate()?.updateSession(liveSessionId, state => ({
             ...state,
             model: snapshot.model,

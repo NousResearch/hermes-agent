@@ -1,0 +1,311 @@
+"""Service ownership and pending re-registration tests for bundle migration (HACORE-860)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+
+import pytest
+
+from hermes_cli.bundle_migration import migrate_from_source
+import hermes_cli.bundle_migration.service_handoff as handoff_mod
+import hermes_cli.bundle_migration.services as services_mod
+from hermes_cli.bundle_migration.models import SourceServiceRef
+from hermes_cli.bundle_migration.services import (
+    load_pending_reregister_services,
+    save_pending_reregister_services,
+)
+from hermes_cli.gateway_windows import _build_scheduled_task_xml, _build_startup_launcher
+
+from tests.hermes_cli.test_bundle_migration import _fake_bundle_root, _seed_hermes_home
+
+
+def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force_unit_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    other_home = tmp_path / "other-hermes-home"
+    other_home.mkdir()
+
+    # 1. _default_reregister_service must explicitly pass --profile default (even with sticky active_profile),
+    #    use --force, and NEVER pass --force-unit-path.
+    (hermes_home / "active_profile").write_text("sticky-other\n", encoding="utf-8")
+    captured_cmds: list[list[str]] = []
+
+    def _fake_subproc_run(cmd, **_kw):
+        captured_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    orig_subproc_run = handoff_mod.subprocess.run
+    monkeypatch.setattr(handoff_mod.subprocess, "run", _fake_subproc_run)
+    assert handoff_mod._default_reregister_service("default", system=False, hermes_home=hermes_home) is True
+    monkeypatch.setattr(handoff_mod.subprocess, "run", orig_subproc_run)
+    assert len(captured_cmds) == 1
+    assert "--profile" in captured_cmds[0]
+    assert captured_cmds[0][captured_cmds[0].index("--profile") + 1] == "default"
+    assert "--force" in captured_cmds[0]
+    assert "--force-unit-path" not in captured_cmds[0]
+
+    # 2. Linux systemd: foreign-owned unit at target path blocks pending replay & keeps pending entry.
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    target_unit = unit_dir / "hermes-gateway.service"
+    original_unit_text = (
+        f"[Service]\nEnvironment=HERMES_HOME={other_home}\nExecStart=/opt/other/hermes gateway run\n"
+    )
+    target_unit.write_text(original_unit_text, encoding="utf-8")
+    assert save_pending_reregister_services(hermes_home, [("default", False)]) is True
+
+    rereg_called = False
+
+    def _should_not_overwrite(_prof: str, _sys: bool, _h: Path) -> bool:
+        nonlocal rereg_called
+        rereg_called = True
+        return True
+
+    res_linux = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+        reregister_service_fn=_should_not_overwrite,
+    )
+    assert res_linux.ok is False
+    assert res_linux.status == "failed"
+    assert rereg_called is False
+    assert target_unit.read_text(encoding="utf-8") == original_unit_text
+    assert len(load_pending_reregister_services(hermes_home)) == 1
+
+    # 3. macOS launchd: foreign-owned plist at target path also blocks pending replay & keeps pending entry.
+    agents_dir = fake_home / "Library" / "LaunchAgents"
+    agents_dir.mkdir(parents=True)
+    target_plist = agents_dir / "ai.hermes.gateway.plist"
+    target_plist.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "ai.hermes.gateway",
+                "ProgramArguments": ["/opt/other/hermes", "gateway", "run"],
+                "EnvironmentVariables": {"HERMES_HOME": str(other_home)},
+            }
+        )
+    )
+    res_mac = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="darwin",
+        reregister_service_fn=_should_not_overwrite,
+    )
+    assert res_mac.ok is False
+    assert res_mac.status == "failed"
+    assert rereg_called is False
+    assert len(load_pending_reregister_services(hermes_home)) == 1
+
+    # 3b. Windows native %LOCALAPPDATA%\hermes root + UTF-16 BOM rendered Startup VBS +
+    #     USERPROFILE fallback when APPDATA is unset.
+    win_user = tmp_path / "win-user"
+    win_local = win_user / "AppData" / "Local"
+    win_native_home = win_local / "hermes"
+    win_native_home.mkdir(parents=True)
+    win_startup_fallback = (
+        win_user / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    )
+    win_startup_fallback.mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(win_local))
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.setenv("USERPROFILE", str(win_user))
+    assert save_pending_reregister_services(win_native_home, [("default", False)]) is True
+
+    foreign_chain = _build_startup_launcher(other_home / "gateway-service" / "Hermes_Gateway.cmd")
+    (win_startup_fallback / "Hermes_Gateway.vbs").write_bytes(foreign_chain.encode("utf-16"))
+    res_win = migrate_from_source(
+        hermes_home=win_native_home,
+        running_bundle_root=bundle_root,
+        platform="win32",
+        reregister_service_fn=_should_not_overwrite,
+    )
+    assert res_win.ok is False
+    assert res_win.status == "failed"
+    assert rereg_called is False
+    assert len(load_pending_reregister_services(win_native_home)) == 1
+
+    work_home = win_native_home / "profiles" / "work"
+    work_home.mkdir(parents=True)
+    (work_home / "profile.yaml").write_text("name: work\n", encoding="utf-8")
+    own_work_chain = _build_startup_launcher(work_home / "gateway-service" / "Hermes_Gateway_work.cmd")
+    (win_startup_fallback / "Hermes_Gateway_work.vbs").write_bytes(own_work_chain.encode("utf-16"))
+    assert save_pending_reregister_services(win_native_home, [("work", False)]) is True
+    win_rereg_calls: list[tuple[str, bool]] = []
+    res_win_own = migrate_from_source(
+        hermes_home=win_native_home,
+        running_bundle_root=bundle_root,
+        platform="win32",
+        reregister_service_fn=lambda prof, is_sys, _h: (win_rereg_calls.append((prof, is_sys)) or True),
+    )
+    assert res_win_own.ok is True
+    assert win_rereg_calls == [("work", False)]
+    assert load_pending_reregister_services(win_native_home) == []
+
+    # 3c. Existing Windows Scheduled Task XML pointing into another home's gateway-service blocks replay.
+    (win_startup_fallback / "Hermes_Gateway.vbs").unlink()
+    foreign_task_xml = _build_scheduled_task_xml(
+        "Hermes_Gateway",
+        other_home / "gateway-service" / "Hermes_Gateway.vbs",
+        None,
+    )
+    monkeypatch.setattr(
+        services_mod.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 0, stdout=foreign_task_xml.encode("utf-16"), stderr=b""
+        ),
+    )
+    assert save_pending_reregister_services(win_native_home, [("default", False)]) is True
+    res_task_foreign = migrate_from_source(
+        hermes_home=win_native_home,
+        running_bundle_root=bundle_root,
+        platform="win32",
+        reregister_service_fn=_should_not_overwrite,
+    )
+    assert res_task_foreign.ok is False
+    assert res_task_foreign.status == "failed"
+    assert rereg_called is False
+    assert len(load_pending_reregister_services(win_native_home)) == 1
+
+    # 3d. Isolated process HOME does not shadow real account service dirs.
+    isolated_home = tmp_path / "isolated-proc-home"
+    iso_unit_dir = isolated_home / ".config" / "systemd" / "user"
+    iso_unit_dir.mkdir(parents=True)
+    (iso_unit_dir / "hermes-gateway.service").write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={other_home}\nExecStart=/opt/other/hermes gateway run\n",
+        encoding="utf-8",
+    )
+    target_unit.unlink()
+    monkeypatch.setattr(Path, "home", lambda: isolated_home)
+    monkeypatch.setenv("HOME", str(isolated_home))
+    monkeypatch.setenv("HERMES_REAL_HOME", str(fake_home))
+    assert save_pending_reregister_services(hermes_home, [("default", False)]) is True
+    iso_calls: list[tuple[str, bool]] = []
+    res_iso_ok = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+        reregister_service_fn=lambda prof, is_sys, _h: (iso_calls.append((prof, is_sys)) or True),
+    )
+    assert res_iso_ok.ok is True
+    assert iso_calls == [("default", False)]
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    # 4. Once unit belongs to THIS hermes_home, pending replay proceeds and clears the pending entry.
+    assert save_pending_reregister_services(hermes_home, [("default", False)]) is True
+    target_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart=/opt/own/hermes gateway run\n",
+        encoding="utf-8",
+    )
+    rereg_calls: list[tuple[str, bool]] = []
+    res_own = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+        reregister_service_fn=lambda prof, is_sys, _h: (rereg_calls.append((prof, is_sys)) or True),
+    )
+    assert res_own.ok is True
+    assert res_own.status == "cleaned_dangling_shims"
+    assert rereg_calls == [("default", False)]
+    assert load_pending_reregister_services(hermes_home) == []
+
+
+def test_windows_task_removal_checks_live_owner_macos_pwd_order_non_english_absence_spaces_and_apostrophe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    _fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    other_home = tmp_path / "other-win-home"
+    other_home.mkdir()
+
+    # _remove_windows_service must not /End or /Delete a task whose live XML points to another home.
+    stale_vbs = hermes_home / "gateway-service" / "Hermes_Gateway.vbs"
+    stale_vbs.parent.mkdir(parents=True)
+    stale_vbs.write_bytes(f'env.Item("HERMES_HOME") = "{hermes_home}"\r\n'.encode("utf-16"))
+    foreign_xml = _build_scheduled_task_xml("Hermes_Gateway", other_home / "gateway-service" / "Hermes_Gateway.vbs", None)
+    schtasks_calls: list[list[str]] = []
+
+    def _fake_schtasks_foreign(cmd, **_kw):
+        schtasks_calls.append(list(cmd))
+        if "/XML" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=foreign_xml.encode("utf-16"), stderr=b"")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(services_mod.subprocess, "run", _fake_schtasks_foreign)
+    monkeypatch.setattr(handoff_mod.subprocess, "run", _fake_schtasks_foreign)
+    svc = SourceServiceRef(
+        kind="windows_task",
+        profile="default",
+        identifier="Hermes_Gateway",
+        path=str(stale_vbs),
+        hermes_home=str(hermes_home),
+    )
+    assert handoff_mod._remove_windows_service(svc, []) is False
+    assert not any("/End" in c or "/Delete" in c for c in schtasks_calls)
+    assert stale_vbs.exists()
+
+    # On macOS, _service_account_home must prefer pwd.getpwuid over HERMES_REAL_HOME (matching get_launchd_plist_path).
+    if sys.platform != "win32":
+        import pwd
+
+        pwd_home = tmp_path / "pwd-mac-home"
+        real_env_home = tmp_path / "env-real-home"
+        (pwd_home / "Library" / "LaunchAgents").mkdir(parents=True)
+        (real_env_home / "Library" / "LaunchAgents").mkdir(parents=True)
+        (pwd_home / "Library" / "LaunchAgents" / "ai.hermes.gateway.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "ai.hermes.gateway",
+                    "ProgramArguments": ["/opt/other/hermes", "gateway", "run"],
+                    "EnvironmentVariables": {"HERMES_HOME": str(other_home)},
+                }
+            )
+        )
+        monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_dir=str(pwd_home)))
+        monkeypatch.setenv("HERMES_REAL_HOME", str(real_env_home))
+        pwd_hermes = pwd_home / ".hermes"
+        pwd_hermes.mkdir()
+        conflict = services_mod.find_foreign_target_service("default", system=False, home=pwd_hermes, platform="darwin")
+        assert conflict is not None
+        assert conflict[0] == pwd_home / "Library" / "LaunchAgents" / "ai.hermes.gateway.plist"
+
+    # Non-English Windows schtasks /Query error must still recognize an absent task via /Query /FO CSV /NH.
+    def _fake_non_english_absent(cmd, **_kw):
+        if "/XML" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout=b"", stderr=b"FEHLER: Das System kann die angegebene Datei nicht finden."
+            )
+        if "/CSV" in cmd or "CSV" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=b'"\\OtherTask","N/A","Ready"\r\n', stderr=b"")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(services_mod.subprocess, "run", _fake_non_english_absent)
+    xml_out, unreadable = services_mod._query_windows_task_xml("Hermes_Gateway")
+    assert xml_out is None
+    assert unreadable is False
+
+    # Unquoted Exec/Command path with spaces (legacy .cmd task) must parse as one full path.
+    legacy_cmd_xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        "<Actions><Exec>"
+        "<Command>C:\\Users\\Jane Doe\\AppData\\Local\\hermes\\gateway-service\\Hermes_Gateway.cmd</Command>"
+        "</Exec></Actions></Task>"
+    )
+    ref = services_mod._launcher_ref_from_task_xml(legacy_cmd_xml)
+    assert ref == "C:\\Users\\Jane Doe\\AppData\\Local\\hermes\\gateway-service\\Hermes_Gateway.cmd"
+    assert services_mod._home_from_gateway_service_path(ref) == Path("C:\\Users\\Jane Doe\\AppData\\Local\\hermes")
+
+    # Apostrophe inside double-quoted VBS HERMES_HOME (e.g. C:\Users\O'Brien) must not truncate.
+    vbs_obrien = 'env.Item("HERMES_HOME") = "C:\\Users\\O\'Brien\\AppData\\Local\\hermes"\r\n'
+    assert services_mod._parse_windows_script_hermes_home(vbs_obrien) == Path(
+        "C:\\Users\\O'Brien\\AppData\\Local\\hermes"
+    )

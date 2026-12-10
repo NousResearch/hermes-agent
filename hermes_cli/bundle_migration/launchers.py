@@ -238,12 +238,23 @@ def _process_cmdline(pid: int, platform: str) -> str:
 
 
 def _process_matches_source(pid: int, source_root: Path, hermes_home: Path, platform: str) -> bool:
-    if platform == "linux":
-        argv = _process_argv(pid, platform)
-        if argv:
-            return _argv_references_source(argv, source_root, hermes_home, platform=platform)
+    argv = _process_argv(pid, platform)
+    if argv:
+        return _argv_references_source(argv, source_root, hermes_home, platform=platform)
     cmd = _process_cmdline(pid, platform)
     return _text_references_source(cmd, source_root, hermes_home, platform=platform)
+
+
+def _extract_source_root_from_argv(argv: list[str], hermes_home: Path) -> Path | None:
+    if not argv or any(_is_bundle_path_text(arg) for arg in argv):
+        return None
+    for arg in argv:
+        if not arg:
+            continue
+        root = _extract_source_root_from_text(f'"{arg}"' if any(ch.isspace() for ch in arg) else arg, hermes_home)
+        if root is not None:
+            return root
+    return None
 
 
 def _source_root_from_active_gateways(hermes_home: Path, platform: str) -> tuple[Path | None, list[int]]:
@@ -260,10 +271,15 @@ def _source_root_from_active_gateways(hermes_home: Path, platform: str) -> tuple
         pid = payload.get("pid")
         if type(pid) is not int or pid <= 1:
             continue
-        cmd = _process_cmdline(pid, platform)
-        if not cmd or _is_bundle_path_text(cmd):
-            continue
-        root = _extract_source_root_from_text(cmd, hermes_home)
+        argv = _process_argv(pid, platform)
+        root: Path | None
+        if argv:
+            root = _extract_source_root_from_argv(argv, hermes_home)
+        else:
+            cmd = _process_cmdline(pid, platform)
+            if not cmd or _is_bundle_path_text(cmd):
+                continue
+            root = _extract_source_root_from_text(cmd, hermes_home)
         if root is not None:
             pids.append(pid)
             if found_root is None:

@@ -72,7 +72,7 @@ def _probe_plugin(home, log):
 
 
 @contextmanager
-def _gateway(tmp_path, *, isolation=None, beta=False, project=False, model=Model):
+def _gateway(tmp_path, *, isolation=None, beta=False, project=False, model=None):
     """A real daemon whose profile loads the probe plugin: ``(proc, desc, home, work, env, log)``.
     ``isolation`` sets ``plugins.isolation``; ``beta`` also serves profile ``beta`` (multiplexed), whose
     own copy of the plugin logs to ``beta.jsonl``; ``project`` makes ``work`` a trusted repo with its own
@@ -84,7 +84,7 @@ def _gateway(tmp_path, *, isolation=None, beta=False, project=False, model=Model
     work.mkdir()
     log = tmp_path / 'pre_command.jsonl'
     _probe_plugin(home, log)
-    peer = ThreadingHTTPServer(('127.0.0.1', 0), model)
+    peer = ThreadingHTTPServer(('127.0.0.1', 0), model or Model)  # Model read at call time: callers patch it
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
     thread = threading.Thread(target=peer.serve_forever, daemon=True)

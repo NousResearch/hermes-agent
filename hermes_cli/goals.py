@@ -1260,10 +1260,15 @@ class GoalManager:
         state = self._state
         assert state is not None
         if self._judged is not None:
-            current = load_goal(self.session_id)
-            if current is None or (current.created_at, current.goal) != self._judged:
+            # One compare-and-set over the row as read: a replacement committed after this read wins.
+            db, key = _get_session_db(), _meta_key(self.session_id)
+            raw = db.state_meta.get(key) if db is not None else None
+            current = GoalState.from_json(raw) if raw else None
+            if db is None or current is None or (current.created_at, current.goal) != self._judged:
                 self.superseded = True
                 return state
+            self.superseded = not db.state_meta.replace(key, raw, state.to_json())
+            return state
         save_goal(self.session_id, state)
         return state
 

@@ -84,6 +84,7 @@ import {
   PortalNewGroupChatAction,
   useGroupChatMatches
 } from './portal-group-chats'
+import { PortalHermesEntry } from './portal-hermes-entry'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
@@ -692,6 +693,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
         >
+          {!searching && !statusOrArchivedFiltering && <PortalHermesEntry />}
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}

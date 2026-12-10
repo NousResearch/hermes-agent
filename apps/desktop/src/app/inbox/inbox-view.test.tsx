@@ -13,6 +13,10 @@ import { CRON_ROUTE } from '../routes'
 
 import { InboxView } from './index'
 
+const { openInboxMessage } = vi.hoisted(() => ({ openInboxMessage: vi.fn(async () => 'bot-chat-2') }))
+
+vi.mock('./open-message', () => ({ openInboxMessage }))
+
 // The gateway answers `inbox.list` with nothing filed by default; individual tests may override.
 vi.mock('@/store/gateway', async importActual => ({
   ...(await importActual<typeof Gateway>()),
@@ -54,7 +58,7 @@ it('says which routine results land here and where to check the rest', async () 
   expect(screen.getByText('No results yet')).toBeTruthy()
   expect(
     screen.getByText(
-      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines."
+      "Messages from Hermes and your agents, and results your routines send here. Check a routine's delivery settings and recent runs in Routines."
     )
   ).toBeTruthy()
 
@@ -68,7 +72,7 @@ it('gives the classic shell the same correction in its own words', async () => {
   expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
   expect(
     screen.getByText(
-      "This Inbox shows results that this profile's scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs."
+      "Messages from Hermes and your bots, and results your scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs."
     )
   ).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Scheduled jobs' })).toBeTruthy()
@@ -113,3 +117,47 @@ it('renders each inbox item on the shared card surface with unread status and pr
   expect(screen.getByText('Checked release assets and open PRs.')).toBeTruthy()
   expect(screen.getByText('Running')).toBeTruthy()
 })
+
+it('lists a message with its sender, headline and source, and opens that chat at it', async () => {
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_connection, _profile, method) =>
+    method === 'inbox.list'
+      ? {
+          items: [
+            {
+              chat_title: 'Bot Chat',
+              delivered_at: 1_800_000_000,
+              headline: 'Dana needs your signature by 5pm',
+              job_id: '',
+              job_name: 'Dana needs your signature by 5pm',
+              kind: 'message',
+              message_id: 42,
+              preview: 'Dana needs your signature by 5pm',
+              record_id: 'r1',
+              running: false,
+              session_id: 'bot-chat-2',
+              source: 'Watching gmail',
+              unread: true
+            }
+          ],
+          unread_count: 1
+        }
+      : { record_id: 'r1', session_id: 'bot-chat-2', unread: false }
+  )
+  await renderInbox(true)
+
+  expect(screen.getByText('Hermes')).toBeTruthy()
+  expect(screen.getByText('Dana needs your signature by 5pm')).toBeTruthy()
+  expect(screen.getByText('Watching gmail')).toBeTruthy()
+  expect(screen.getByRole('status', { name: 'Unread' })).toBeTruthy()
+
+  fireEvent.click(screen.getByText('Dana needs your signature by 5pm'))
+  await act(async () => {})
+
+  expect(openInboxMessage).toHaveBeenCalledWith(expect.objectContaining({ message_id: 42, record_id: 'r1' }), expect.anything())
+  const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
+  expect(reads.map(call => [call[1], call[3]])).toEqual([
+    ['default', { kind: 'message', read: true, record_id: 'r1', session_id: 'bot-chat-2' }]
+  ])
+  expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+})
+

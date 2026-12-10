@@ -220,9 +220,19 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
 // awareness/session.py::TURN_START_KEY: a hidden row that opens a delivery as its own turn.
 const TURN_START_METADATA_KEY = 'awareness_turn_start'
+// gateway/session_completion_notes.py: a message the profile posted between turns (an awareness wake
+// or digest in main Hermes's chat) is a note row carrying its admission identities under this key.
+const POSTED_NOTE_METADATA_KEY = 'completion_note'
 
 function opensTurn(message: SessionMessage): boolean {
-  return message.display_kind === 'hidden' && parseDisplayMetadata(message.display_metadata)?.[TURN_START_METADATA_KEY] === true
+  const metadata = parseDisplayMetadata(message.display_metadata)
+
+  if (message.display_kind === 'hidden') {
+    return metadata?.[TURN_START_METADATA_KEY] === true
+  }
+
+  // Posted as the profile's own message: its own turn, never folded into the reply before it.
+  return message.role === 'assistant' && Array.isArray(metadata?.[POSTED_NOTE_METADATA_KEY])
 }
 
 /** The first assistant bubble after each opener starts its own turn (no person's row in between). */

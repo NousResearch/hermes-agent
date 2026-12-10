@@ -1,5 +1,13 @@
 /** Inbox page: finished scheduled-job results, plus their new-result alerts. */
 export interface InboxCopy {
+  /** A message row's source line when the backend gave none. */
+  fromChat: string
+  /** The opened chat no longer holds the message the row pointed at. */
+  messageGone: string
+  openFailed: string
+  /** The sidebar's pinned door to main Hermes's ongoing chat (outside Bot Mode). */
+  hermesEntry: string
+  hermesEntryHint: string
   title: string
   /** Badge aria-label on the sidebar row. */
   unreadCount: (count: number) => string

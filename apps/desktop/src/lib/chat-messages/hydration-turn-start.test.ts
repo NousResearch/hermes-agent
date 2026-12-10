@@ -57,3 +57,30 @@ describe('a wake or digest Hermes opened as its own turn', () => {
     expect(sections.map(section => section.promptId)).toEqual([rows[0]!.id, undefined, undefined])
   })
 })
+
+// gateway/session_completion_notes.py: what Hermes posts into its ongoing chat (an awareness wake, the
+// digest) is one assistant note row, no opener, carrying its admission identities.
+const posted = (content: string, timestamp: number) => ({
+  role: 'assistant',
+  content,
+  timestamp,
+  display_metadata: { completion_note: [`["cron", "${timestamp}"]`], completion_admission: `adm-${timestamp}` }
+})
+
+describe('a message Hermes posted into its ongoing chat', () => {
+  it('is its own turn, never folded into the reply before it or the one after', () => {
+    const chat = toChatMessages([
+      { role: 'user', content: 'what is on today?', timestamp: 100 },
+      { role: 'assistant', content: 'Two meetings.', timestamp: 110 },
+      posted("Hey, Dana needs your signature by 5pm. Want me to reply?", 44_000),
+      posted('Hey, two quiet emails waited for you overnight.', 50_000)
+    ] as never as SessionMessage[]).filter(message => message.role === 'assistant')
+
+    expect(chat.map(message => [text(message.parts), Boolean(message.turnStart)])).toEqual([
+      ['Two meetings.', false],
+      ['Hey, Dana needs your signature by 5pm. Want me to reply?', true],
+      ['Hey, two quiet emails waited for you overnight.', true]
+    ])
+  })
+})
+

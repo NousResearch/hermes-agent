@@ -2852,3 +2852,8 @@ button.portal-section-title:hover {
 :root[data-renderer-animations-paused] .portal-session-row::after {
   transition: none;
 }
+
+/* Outside Bot Mode: the pinned door to main Hermes's ongoing chat (portal-hermes-entry). */
+.portal-hermes-entry {
+  padding: 0.125rem 0 0.375rem;
+}

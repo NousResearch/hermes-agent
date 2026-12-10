@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const enRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines.",
+      "Messages from Hermes and your agents, and results your routines send here. Check a routine's delivery settings and recent runs in Routines.",
     newResultsTitle: (count: number) => `${count} new routine results`
   },
   gatewayAutostart: {

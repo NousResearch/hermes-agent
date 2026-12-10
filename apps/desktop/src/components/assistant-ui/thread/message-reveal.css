@@ -1,0 +1,25 @@
+/* A message the Inbox opened: a brief wash, then back to normal (use-message-reveal). */
+@keyframes message-revealed {
+  0%,
+  60% {
+    background-color: color-mix(in srgb, var(--ui-accent, var(--primary)) 14%, transparent);
+    box-shadow: 0 0 0 0.375rem color-mix(in srgb, var(--ui-accent, var(--primary)) 14%, transparent);
+  }
+
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0.375rem transparent;
+  }
+}
+
+[data-revealed] {
+  border-radius: var(--radius-lg, 0.5rem);
+  animation: message-revealed 2.4s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-revealed] {
+    animation-duration: 0.01s;
+    background-color: color-mix(in srgb, var(--ui-accent, var(--primary)) 14%, transparent);
+  }
+}

@@ -1,13 +1,18 @@
 import type { InboxCopy } from './types_inbox'
 
 export const enInbox: InboxCopy = {
+  fromChat: 'In your chat',
+  messageGone: 'That message is no longer in the chat. It may have been deleted or summarized.',
+  openFailed: "Couldn't open that chat",
+  hermesEntry: 'Hermes',
+  hermesEntryHint: 'Your ongoing chat',
   title: 'Inbox',
   unreadCount: (count: number) => `${count} unread`,
   loading: 'Loading inbox…',
   loadFailed: "Couldn't load the inbox",
   emptyTitle: 'No results yet',
   emptyDesc:
-    "This Inbox shows results that this profile's scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs.",
+    "Messages from Hermes and your bots, and results your scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs.",
   running: 'Running',
   unread: 'Unread',
   noPreview: 'Finished without a response.',

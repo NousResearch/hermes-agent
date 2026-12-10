@@ -7,6 +7,7 @@ import { useNavigate } from 'react-router'
 
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { PageLoader } from '@/components/page-loader'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -21,11 +22,12 @@ import {
   $inboxLoaded,
   $inboxLoadError,
   type InboxItem,
+  inboxItemKey,
   markInboxItemRead,
   refreshInbox
 } from '@/store/inbox'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, defaultAgentDisplayName, profileLabel } from '@/store/profile'
 import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
@@ -36,6 +38,8 @@ import { openSession } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
+
+import { openInboxMessage } from './open-message'
 
 type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
 
@@ -76,7 +80,14 @@ export function InboxView(props: InboxViewProps) {
   const loaded = useStore($inboxLoaded)
   const loadError = useStore($inboxLoadError)
   const profile = useStore($activeGatewayProfile)
+  const profiles = useStore($profiles)
   const now = useMinuteClock()
+
+  const senderName = (name: string) => {
+    const info = profiles.find(candidate => candidate.name === name)
+
+    return info ? profileLabel(info) : defaultAgentDisplayName(name)
+  }
   const [refreshing, setRefreshing] = useState(false)
 
   const refresh = async () => {
@@ -98,6 +109,19 @@ export function InboxView(props: InboxViewProps) {
   // The sidebar's door for an untagged (active-profile) row: an explicit
   // resume, then focus it wherever it already is or load it into main.
   const open = (item: InboxItem) => {
+    if (item.kind === 'message') {
+      // A message in an ongoing chat: that chat, at that message. Read once it opened.
+      openInboxMessage(item, navigate)
+        .then(opened => {
+          if (opened && item.unread) {
+            return markInboxItemRead(item)
+          }
+        })
+        .catch(error => notifyError(error, copy.openFailed))
+
+      return
+    }
+
     openCronRun(inboxRun(item, profile), id => {
       forgetSessionOwnerHintsForSession(id)
       requestSessionResume(id)
@@ -154,7 +178,7 @@ export function InboxView(props: InboxViewProps) {
       <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
           {items.map(item => (
-            <li key={item.session_id}>
+            <li key={inboxItemKey(item)}>
               <RowButton
                 className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
                 onClick={() => open(item)}
@@ -167,7 +191,15 @@ export function InboxView(props: InboxViewProps) {
                   )}
                   role={item.unread ? 'status' : undefined}
                 />
+                {item.kind === 'message' && (
+                  <AgentOrb className="mt-0.5 size-7 shrink-0" profile={item.profile || profile} />
+                )}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  {item.kind === 'message' && (
+                    <span className="min-w-0 truncate text-[0.6875rem] font-medium text-(--ui-text-secondary)">
+                      {senderName(item.profile || profile)}
+                    </span>
+                  )}
                   <span className="flex min-w-0 items-center gap-2">
                     <span
                       className={cn(
@@ -175,7 +207,7 @@ export function InboxView(props: InboxViewProps) {
                         item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
                       )}
                     >
-                      {item.job_name}
+                      {item.headline || item.job_name}
                     </span>
                     {item.running && (
                       <Badge size="xs" variant="warn">
@@ -187,7 +219,7 @@ export function InboxView(props: InboxViewProps) {
                     </span>
                   </span>
                   <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
-                    {item.preview || copy.noPreview}
+                    {item.kind === 'message' ? item.source || copy.fromChat : item.preview || copy.noPreview}
                   </span>
                 </span>
               </RowButton>

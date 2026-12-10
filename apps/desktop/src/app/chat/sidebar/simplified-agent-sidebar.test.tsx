@@ -1842,7 +1842,10 @@ describe('Portal sidebar', () => {
     expect(window.document.activeElement).toBe(pinned)
     fireEvent.keyDown(pinned, { key: 'End' })
     expect(window.document.activeElement).not.toBe(pinned)
+    // Home lands on the first row: outside Bot Mode that is the pinned Hermes entry above Pinned.
     fireEvent.keyDown(window.document.activeElement!, { key: 'Home' })
+    expect(window.document.activeElement?.closest('[data-pinned-hermes]')).toBeTruthy()
+    fireEvent.keyDown(window.document.activeElement!, { key: 'ArrowDown' })
     expect(window.document.activeElement).toBe(pinned)
   })
 

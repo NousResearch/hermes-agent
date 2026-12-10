@@ -58,6 +58,7 @@ import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
+import { useMessageReveal } from './use-message-reveal'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { useScrollbackRelease } from './use-scrollback-release'
@@ -1782,6 +1783,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     requestToLatest,
     onNewerRequested: pinFirstMountedRow
   })
+
+  useMessageReveal(scrollRef, !sessionLoading && groups.length > 0)
 
   useTimelineReveal({
     viewport: scrollRef,

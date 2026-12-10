@@ -208,8 +208,9 @@ created. The note names
 the command that publishes it as that account,
 `sudo -u <user> -- <python> -I <checkout>/hermes_cli/_launchers.py <checkout>/.hermes/bin`, and the
 install stops when no launcher is there yet. A checkout only root controls is published into the
-real directories that were checked, and stays root's; directories it creates there are made
-`0755` whatever the umask, and an existing one the service account cannot enter stops the install. This is a check, not a confinement: it and the
+real directories that were checked, and stays root's. A directory it creates there is made
+`0700` and then opened to `0755` through its own descriptor, whatever the umask; an existing one the
+service account cannot enter stops the install with the `chmod` for the account's class. This is a check, not a confinement: it and the
 publication are separate steps, so a change made between them is not seen. If stopping such a unit fails or times out, `stop`,
 `stop --all` and `restart --all` exit with an error and leave the gateway to systemd; there is no
 safe manual stop from the command. Whose home it is comes from `systemctl show` (`User=`, with

@@ -323,21 +323,35 @@ def launcher_root(root: Path, owner: tuple[int, str] | None) -> tuple[Path, Path
 
 def open_launcher_dirs(real: Path, out: Path, owner: tuple[int, str]) -> None:
     """Make ``<real>/.hermes`` and *out* for *owner* ``(uid, name)``'s service to reach its launcher while
-    they stay this process's: a missing one is created 0755 explicitly (not through the umask); an
-    existing one the account cannot search raises RuntimeError with the fix, and is left as it is."""
+    they stay this process's. A missing one is created 0700 (a umask can only narrow that, so it is never
+    group- or other-writable), opened without following links, checked to be the directory just made and
+    this process's, and set to 0755 on that descriptor. An existing one is never changed: when the
+    account cannot search it, RuntimeError names the chmod for the class (owner, group, other) that
+    applies to the account."""
     import pwd  # windows-footgun: ok — system units are Linux systemd only
     groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
     for path in dict.fromkeys((real / ".hermes", out)):
-        if not path.exists():
-            path.mkdir()
-            os.chmod(path, 0o755)
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            info = path.stat()
+            search, who = ((0o100, "u") if info.st_uid == owner[0] else (0o010, "g") if info.st_gid in groups
+                           else (0o001, "o"))
+            if not info.st_mode & search:
+                raise RuntimeError(f"Not publishing the gateway launcher: {owner[1]} cannot enter {path} "
+                                   f"(mode {stat.S_IMODE(info.st_mode):o}). Allow it "
+                                   f"(`{shlex.join(('chmod', who + '+x', str(path)))}`), then retry.") from None
             continue
-        info = path.stat()
-        search = 0o100 if info.st_uid == owner[0] else 0o010 if info.st_gid in groups else 0o001
-        if not info.st_mode & search:
-            raise RuntimeError(f"Not publishing the gateway launcher: {owner[1]} cannot enter {path} "
-                               f"(mode {stat.S_IMODE(info.st_mode):o}). Allow it (for example "
-                               f"`{shlex.join(('chmod', 'o+x', str(path)))}`), then retry.")
+        made = os.lstat(path)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if ((info.st_dev, info.st_ino) != (made.st_dev, made.st_ino) or info.st_uid != os.geteuid()  # windows-footgun: ok
+                    or stat.S_IMODE(info.st_mode) & 0o077):
+                raise RuntimeError(f"Not publishing the gateway launcher: {path} changed while it was created.")
+            os.fchmod(fd, 0o755)
+        finally:
+            os.close(fd)
 
 
 def _checked_route(path: Path, groups: set[int], *, create: bool) -> Path | None:

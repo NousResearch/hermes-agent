@@ -144,8 +144,7 @@ class _ServiceOperation:
     adopted: bool = False  # True once any sync adopted a unit home during this operation
     # A noted unit home (``_home_key``, and its referent then) -> (its account or None, that referent)
     unit_homes: dict[str, tuple[str | None, str]] = field(default_factory=dict)
-    # The unit (service name) asked about and systemd's User/DynamicUser answer: one query per unit.
-    unit_reply: tuple[str, dict[str, str]] | None = None
+    unit_replies: dict[str, dict[str, str]] = field(default_factory=dict)  # service name -> User/DynamicUser
     noted: set[str] = field(default_factory=set)  # ``skips_write`` notes already printed
 
 
@@ -226,14 +225,18 @@ def note_system_unit_home(unit_home: str | Path) -> None:
     own = {account_default_hermes_home().resolve()}
     if prior_home:
         own.add(Path(prior_home).expanduser().resolve())
-    if operation.unit_reply is None or operation.unit_reply[0] != gw.get_service_name():
-        operation.unit_reply = (gw.get_service_name(), gw._systemctl_show(("User", "DynamicUser"), system=True))
-    account = _unit_account(operation.unit_reply[1], home in own)
-    # The spelling every consumer derives and the referent now. A home once found another account's
-    # stays so for the rest of the operation (``foreign_service_home_account``).
-    for key in (_home_key(unit_home), str(home)):
-        if not (operation.unit_homes.get(key) or (None,))[0]:
-            operation.unit_homes[key] = (account, str(home))
+    if (service := gw.get_service_name()) not in operation.unit_replies:  # one query per unit
+        operation.unit_replies[service] = gw._systemctl_show(("User", "DynamicUser"), system=True)
+    account = _unit_account(operation.unit_replies[service], home in own)
+    # The spelling every consumer derives and the referent now. Within an operation a record only moves
+    # toward refusal: a foreign one stays, and an own one seen again elsewhere is no longer confirmed.
+    keys = (_home_key(unit_home), str(home))
+    records = [operation.unit_homes.get(key) for key in keys]
+    moved = any(record and record[1] != str(home) for record in records)
+    account = (next((record[0] for record in records if record and record[0]), None) or account
+               or (UNKNOWN_ACCOUNT if moved else None))
+    for key, record in zip(keys, records):
+        operation.unit_homes[key] = (account, record[1] if record else str(home))
 
 
 def _home_key(home: str | Path) -> str:
@@ -301,15 +304,17 @@ def refuse_unconfirmed_stop(service: str) -> None:
         sys.exit(1)
 
 
-def launcher_root(root: Path, owner: tuple[int, str] | None) -> Path | None:
-    """The real path to publish *root*'s launchers through, or None when *owner* ``(uid, name)``, another
-    account, can change the route there (``_checked_route``) to the checkout or to its ``.hermes/bin``."""
+def launcher_root(root: Path, owner: tuple[int, str] | None) -> tuple[Path, Path] | None:
+    """The real checkout and real ``.hermes/bin`` to publish *root*'s launchers into, or None when
+    *owner* ``(uid, name)``, another account, can change the route to either (``_checked_route``)."""
     if owner is None or owner[0] == os.geteuid():  # windows-footgun: ok — owner is set for systemd units only
-        return root.resolve()
+        return root.resolve(), (root / ".hermes" / "bin").resolve()
     import pwd  # windows-footgun: ok — system units are Linux systemd only
     groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
-    real = _checked_route(root, groups, create=False)
-    return real if real is not None and _checked_route(real / ".hermes" / "bin", groups, create=True) else None
+    if (real := _checked_route(root, groups, create=False)) is None:
+        return None
+    out = _checked_route(real / ".hermes" / "bin", groups, create=True)
+    return (real, out) if out is not None else None
 
 
 def _checked_route(path: Path, groups: set[int], *, create: bool) -> Path | None:

@@ -206,14 +206,15 @@ is the account's, or is a directory it can write. A sticky directory counts only
 through, not when the launcher files or missing directories would be created in it. The note names
 the command that publishes it as that account,
 `sudo -u <user> -- <python> -I <checkout>/hermes_cli/_launchers.py <checkout>/.hermes/bin`, and the
-install stops when no launcher is there yet. A checkout only root controls is published, through
-the path that was checked, and stays root's; the check and the publication are separate steps, so a
-change made between them is not seen. If stopping such a unit fails or times out, `stop`,
+install stops when no launcher is there yet. A checkout only root controls is published into the
+real directories that were checked, and stays root's. This is a check, not a confinement: it and the
+publication are separate steps, so a change made between them is not seen. If stopping such a unit fails or times out, `stop`,
 `stop --all` and `restart --all` exit with an error and leave the gateway to systemd; there is no
-safe manual stop from the command. Whose home it is comes from one `systemctl show` per command
-(`User=`, with drop-ins; empty means root). When systemd gives no complete answer, or the unit uses
+safe manual stop from the command. Whose home it is comes from `systemctl show` (`User=`, with
+drop-ins; empty means root), asked once per unit per command. When systemd gives no complete answer, or the unit uses
 `DynamicUser=`, all of this, including the config checks above, applies to any service home other
-than your own, and to a home whose link points elsewhere than when it was checked.
+than your own. A home whose link points elsewhere than when it was first checked is no longer
+confirmed to be yours, and stays so for the rest of the command.
 
 ### Stack dump on demand (`SIGUSR2`)
 

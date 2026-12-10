@@ -3019,7 +3019,7 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
             return  # Externally owned Nix/developer runtime, or a macOS app's own signed launcher.
         if (checked := gateway_service_owner.launcher_root(root, owner)) is None:
             return gateway_service_owner.keep_account_launcher(root, owner[1])
-        root, local = checked, checked / ".hermes" / "bin"  # publish through the route just walked
+        root, local = checked  # publish into the real checkout and output directory just walked
         paths = ensure_install_launchers(root, local)
         if len(paths) != len(ENTRY_POINTS):
             raise RuntimeError("Could not publish the gateway installation launcher")

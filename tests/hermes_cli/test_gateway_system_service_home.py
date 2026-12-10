@@ -1078,7 +1078,7 @@ def test_launcher_route_check_follows_a_link_to_its_target_route(service_account
 
     assert gso.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER)) is None
     owned.chmod(0o755)
-    assert gso.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER)) == (owned / "repo").resolve()
+    assert gso.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER))[0] == (owned / "repo").resolve()
 
 
 @pytest.mark.parametrize("which", ["sticky-output-dir", "sticky-parent-missing-child", "sticky-parent-existing-child",
@@ -1219,7 +1219,7 @@ def test_launcher_route_is_walked_as_the_kernel_resolves_it(monkeypatch, tmp_pat
 
     assert (checked is None) is (which != "relative-safe")
     if checked is not None:
-        assert checked == (route / "safe").resolve()
+        assert checked == ((route / "safe").resolve(), (route / "safe").resolve() / ".hermes" / "bin")
 
 
 def test_launcher_route_publishes_where_the_kernel_resolves_a_parent_segment(service_account, monkeypatch,
@@ -1266,3 +1266,61 @@ def test_stale_pid_note_survives_braces_in_the_home_and_names_only_a_real_accoun
         assert shlex.split(out.split("To do it now, run `")[1].split("`")[0])[-1] == str(pid_file)
     else:
         assert "sudo -u" not in out
+
+
+@pytest.mark.parametrize("which", [".hermes", "bin"])
+def test_publication_through_a_linked_output_directory_keeps_the_exact_launcher(service_account, monkeypatch,
+                                                                                tmp_path, which):
+    """``.hermes`` or ``.hermes/bin`` is a link (in a tree only root controls): the launchers are
+    published once into the real directory, not overwritten by a forwarder pointing at themselves."""
+    shared = tmp_path / "shared-output"
+    shared.mkdir()
+    repo, _chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    real_output = repo / "actual-output"
+    real_output.mkdir()
+    if which == ".hermes":
+        (repo / ".hermes").symlink_to(real_output)
+        launcher = real_output / "bin" / "hermes"
+    else:
+        (repo / ".hermes").mkdir(exist_ok=True)
+        (repo / ".hermes" / "bin").symlink_to(real_output)
+        launcher = real_output / "hermes"
+
+    _install(False)
+
+    assert "sys.path.insert" in launcher.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("reported", ["unknown", "same-uid"])
+def test_a_second_look_at_a_moved_home_keeps_the_refusal(service_account, monkeypatch, reported):
+    """A home judged the caller's, then seen again after its link moved (preflight, then adoption): the
+    refusal the move earned stays, whatever systemd reports."""
+    alias = service_account.target_home.with_name("service-alias")
+    alias.symlink_to(service_account.caller_home)
+    shown = {} if reported == "unknown" else {"User": str(os.geteuid()), "DynamicUser": "no"}
+    monkeypatch.setattr(gw, "_systemctl_show", lambda *a, **k: shown)
+
+    with gso.service_operation():
+        gso.note_system_unit_home(alias)
+        assert gso.foreign_service_home_account(alias) is None
+        alias.unlink()
+        alias.symlink_to(service_account.target_home)
+        assert gso.foreign_service_home_account(alias) == gso.UNKNOWN_ACCOUNT
+        gso.note_adopted_system_home(str(alias))
+        assert gso.foreign_service_home_account(alias) == gso.UNKNOWN_ACCOUNT
+        assert gso.foreign_service_home_account(service_account.target_home) == gso.UNKNOWN_ACCOUNT
+
+
+def test_systemd_is_asked_once_per_unit_in_an_operation(service_account, monkeypatch):
+    """A verb that moves between units (host scope and back) asks about each unit once."""
+    asked = []
+    monkeypatch.setattr(gw, "_systemctl_show",
+                        lambda props, **k: asked.append(gw.get_service_name()) or {"User": SERVICE_USER,
+                                                                                  "DynamicUser": "no"})
+    names = iter(["hermes-gateway-a", "hermes-gateway-b", "hermes-gateway-a"])
+    with gso.service_operation():
+        for home in (service_account.target_home, service_account.caller_home, service_account.target_home):
+            monkeypatch.setattr(gw, "get_service_name", lambda _n=next(names): _n)
+            gso.note_system_unit_home(home)
+
+    assert asked == ["hermes-gateway-a", "hermes-gateway-b"]

@@ -962,6 +962,38 @@ _POOL_TOKEN_GENERATION_FIELDS = (
 )
 
 
+# What the pool rewrites on every selection: which credential serves next, and how each one fared.
+_POOL_BOOKKEEPING_FIELDS = frozenset(("priority", "request_count", *_POOL_STATUS_FIELDS))
+
+
+def auth_store_credential_view(path: Path) -> object:
+    """``auth.json`` without the pool's per-request bookkeeping or its write time, for cache keys that
+    must change with the credentials it holds but not with each request the pool serves. ``None`` when
+    the file is missing; the raw text when it is not a JSON object."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(data, dict):
+        return text
+    view = {key: value for key, value in data.items() if key != "updated_at"}
+    pools = data.get("credential_pool")
+    if isinstance(pools, dict):
+        view["credential_pool"] = {
+            provider: [
+                {key: value for key, value in row.items() if key not in _POOL_BOOKKEEPING_FIELDS}
+                if isinstance(row, dict) else row
+                for row in rows
+            ] if isinstance(rows, list) else rows
+            for provider, rows in pools.items()
+        }
+    return view
+
+
 def _credential_token_pair(row: Any) -> tuple[Any, Any]:
     if not isinstance(row, dict):
         return (None, None)

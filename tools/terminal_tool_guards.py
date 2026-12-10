@@ -400,23 +400,25 @@ def _starts_long_lived_server(unquoted: str) -> bool:
     return any(_names_a_server(text) and not command.excused(index) for index, text in enumerate(command.texts))
 
 
-# Ordered (predicate on the unquoted command, guidance) — first hit wins.
+# Ordered (predicate on (raw, unquoted) command, guidance) — first hit wins.
 _FOREGROUND_GUIDANCE = (
     (
-        _SHELL_LEVEL_BACKGROUND_RE.search,
+        lambda raw, s: _SHELL_LEVEL_BACKGROUND_RE.search(s),
         "Foreground command uses shell-level background wrappers (nohup/disown/setsid). "
         "Re-send WITHOUT the wrapper as terminal(command=\"<cmd>\", background=true, "
         "notify_on_complete=true) so Hermes tracks the process, then run readiness "
         "checks and tests in separate commands.",
     ),
     (
-        lambda s: _INLINE_BACKGROUND_AMP_RE.search(s) or _TRAILING_BACKGROUND_AMP_RE.search(s),
+        lambda raw, s: (_INLINE_BACKGROUND_AMP_RE.search(s) or _TRAILING_BACKGROUND_AMP_RE.search(s))
+        and not waits_for_every_job(raw, s),
         "Foreground command uses '&' backgrounding. Re-send WITHOUT the '&' as "
         "terminal(command=\"<cmd>\", background=true) — add notify_on_complete=true "
-        "for bounded jobs — then run health checks and tests in follow-up terminal calls.",
+        "for bounded jobs — then run health checks and tests in follow-up terminal calls. "
+        "Parallel bounded jobs may stay in one foreground command if it ends with a bare `wait`.",
     ),
     (
-        _starts_long_lived_server,
+        lambda raw, s: _starts_long_lived_server(s),
         "This foreground command appears to start a long-lived server/watch process. "
         "Run it with background=true, verify readiness (health endpoint/log signal), "
         "then execute tests in a separate command.",
@@ -441,7 +443,7 @@ def _foreground_background_guidance(command: str) -> str | None:
     if _looks_like_help_or_version_command(command):
         return None
     unquoted = _strip_quotes(command)
-    return next((msg for hit, msg in _FOREGROUND_GUIDANCE if hit(unquoted)), None)
+    return next((msg for hit, msg in _FOREGROUND_GUIDANCE if hit(command, unquoted)), None)
 
 
 # `&` spellings that are not backgrounding: and-lists, fd redirects (`2>&1`, `>&2`, `&>`, `&>>`,
@@ -452,6 +454,63 @@ _TRAILING_AMP_ONLY_RE = re.compile(r"\s&\s*$")
 # hides a second, untracked background job), so any spelling of one refuses the conversion. Raw
 # substring match on purpose: a false refusal is today's behaviour, a false conversion is not.
 _EXECUTABLE_SUBSTITUTION_MARKERS = ("$(", "`", "<(", ">(")
+
+
+# Words that end (or replace) the shell when they run in command position. One of them between the
+# first background job and the final `wait` would let the shell exit with a job still running.
+_SHELL_ENDING_WORD_RE = re.compile(
+    r"(?:^|[;&|\n\r{(!])\s*(?:(?:then|do|else|elif|time)\s+)*(?:exit|exec|return|eval|logout)(?![\w.-])")
+# `set -e` / `set -o errexit` (any spelling): a failing command would end the shell before `wait`.
+_ERREXIT_RE = re.compile(r"(?:^|[;&|\n\r{(!])\s*set\b[^;&|\n\r]*(?:\s-[A-Za-z]*e|errexit)")
+_FINAL_BARE_WAIT_RE = re.compile(r"(?:^|[;&\n\r])\s*wait\s*;?\s*$")
+
+
+def _scope_waits_for_its_jobs(scope: str) -> bool:
+    """One shell scope (top level or one subshell, nested subshells blanked): no `&` job, or its
+    last statement is a bare `wait` and nothing in command position after its first job can end
+    that shell first."""
+    first_job = scope.find("&")
+    if first_job < 0:
+        return True
+    return bool(_FINAL_BARE_WAIT_RE.search(scope)) and not _SHELL_ENDING_WORD_RE.search(scope[first_job:])
+
+
+def waits_for_every_job(command: str, unquoted: str) -> bool:
+    """True when every shell that starts an `&` job in *command* ends with a bare `wait`, so the
+    call returns only after all of them exit (`a & b & wait`, `(a & b & wait) 2>&1`).
+
+    Inspired by Muse Code 1.4.28 ("shell commands that start and wait for a job in the same
+    command now run instead of being refused"). Bash's bare `wait` blocks until every background
+    child of the CURRENT shell exits, so the rule is applied per scope: the top level and each
+    `( ... )` subshell are judged on their own text, nested subshells blanked out. A whole
+    `( ... ) &` subshell is a job of its parent scope, so the parent needs the `wait`. Only that
+    provable shape is excused; a false refusal is today's behaviour, a false excuse leaves an
+    untracked process. The refusal stands when:
+      * an executable substitution, heredoc or comment could hide a job or the real last line;
+      * parentheses do not balance (`case` patterns included);
+      * a scope with a job ends in anything but a bare `wait` (`wait $!` waits for one job,
+        `x && wait` may skip it, `wait &` backgrounds it);
+      * `exit`/`exec`/`return`/`eval`/`logout` in command position after a scope's first job, or
+        any errexit `set`, could end that shell before its `wait` runs.
+    *unquoted* is ``_strip_quotes(command)``.
+    """
+    if any(marker in command for marker in _EXECUTABLE_SUBSTITUTION_MARKERS):
+        return False
+    if "#" in unquoted or "<<" in unquoted or _ERREXIT_RE.search(unquoted):
+        return False
+    text = _NON_BACKGROUND_AMP_RE.sub(lambda m: " " * len(m.group()), unquoted)
+    scopes: list[list[str]] = [[]]
+    for char in text:
+        if char == "(":
+            scopes[-1].append(" ")
+            scopes.append([])
+        elif char == ")":
+            if len(scopes) == 1 or not _scope_waits_for_its_jobs("".join(scopes.pop())):
+                return False
+            scopes[-1].append(" ")
+        else:
+            scopes[-1].append(char)
+    return len(scopes) == 1 and _scope_waits_for_its_jobs("".join(scopes[0]))
 
 
 def _strip_trailing_amp(command: str) -> str:

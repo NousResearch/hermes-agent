@@ -38,91 +38,16 @@ export function MakeItYours() {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
-  const { defaultThemeName, mode, renderedMode, setMode, themeName } = useTheme()
+  const { defaultThemeName, mode, setMode, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
-  const accent = useStore($portalAccent)
   const density = useStore($portalDensity)
-  const choice = useStore($artworkChoice)
-  const painted = useStore($paintedArtwork)
   const group = useId()
-  const noArtworkSelected = choice === NO_ARTWORK
-  const trackRef = useRef<HTMLDivElement>(null)
-  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false })
 
-  const modeArtworks = useMemo(() => artworksFor(renderedMode), [renderedMode])
-  const activeArtwork = !noArtworkSelected && painted ? painted[renderedMode] : null
-  const selectedArtwork: Artwork | null =
-    activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
-
-  // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
-  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
-    () => [NO_ARTWORK, ...modeArtworks],
-    [modeArtworks]
-  )
-
-  const syncScrollEdges = useCallback(() => {
-    const el = trackRef.current
-
-    if (!el) {
-      return
-    }
-
-    const left = el.scrollLeft > 4
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
-
-    setScrollEdges(prev => (prev.left === left && prev.right === right ? prev : { left, right }))
-  }, [])
-
-  useEffect(() => {
-    const el = trackRef.current
-
-    if (!el) {
-      return
-    }
-
-    syncScrollEdges()
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncScrollEdges)
-    observer?.observe(el)
-
-    // No wheel handler: vertical wheel input belongs to the page. The strip
-    // scrolls natively on horizontal gestures (trackpad swipe, shift+wheel) and
-    // from the previous/next buttons; onScroll keeps those buttons current.
-    return () => observer?.disconnect()
-  }, [orderedItems, ownsArtwork, syncScrollEdges])
-
-  const scrollTrack = (direction: -1 | 1) => {
-    const el = trackRef.current
-
-    if (!el) {
-      return
-    }
-
-    el.scrollBy({ behavior: 'smooth', left: direction * 280 })
-  }
   return (
     <>
       <div className="discovery-welcome-card discovery-theme-controls">
         <div className="discovery-theme-controls-row">
-          <fieldset className="discovery-theme-colors">
-            <legend className="sr-only">{copy.color}</legend>
-            {PORTAL_ACCENTS.map(color => (
-              <label className="discovery-theme-color" data-accent={color} key={color} title={copy.colors[color]}>
-                <input
-                  aria-label={copy.colors[color]}
-                  checked={accent === color}
-                  className="sr-only"
-                  name={`${group}-color`}
-                  onChange={() => {
-                    triggerHaptic('crisp')
-                    pickPortalAccent(color)
-                  }}
-                  type="radio"
-                  value={color}
-                />
-                <span aria-hidden className="discovery-theme-swatch" />
-              </label>
-            ))}
-          </fieldset>
+          <AccentSwatches legend={copy.color} />
           <fieldset className="discovery-theme-modes">
             <legend className="sr-only">{t.settings.appearance.colorMode}</legend>
             {MODES.map(option => (
@@ -170,7 +95,103 @@ export function MakeItYours() {
           </fieldset>
         </div>
       </div>
-      {ownsArtwork && (
+      {ownsArtwork && <ArtworkPicker />}
+    </>
+  )
+}
+
+/** The eight accent swatches, shared by Make it yours and Settings › Appearance › Accent. */
+export function AccentSwatches({ legend }: { legend: string }) {
+  const copy = useFirstTimeCopy().splash.theme
+  const accent = useStore($portalAccent)
+  const group = useId()
+
+  return (
+    <fieldset className="discovery-theme-colors">
+      <legend className="sr-only">{legend}</legend>
+      {PORTAL_ACCENTS.map(color => (
+        <label className="discovery-theme-color" data-accent={color} key={color} title={copy.colors[color]}>
+          <input
+            aria-label={copy.colors[color]}
+            checked={accent === color}
+            className="sr-only"
+            name={`${group}-color`}
+            onChange={() => {
+              triggerHaptic('crisp')
+              pickPortalAccent(color)
+            }}
+            type="radio"
+            value={color}
+          />
+          <span aria-hidden className="discovery-theme-swatch" />
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
+/** The artwork strip (the default theme's backgrounds, plus none), shared by Make it yours and Appearance. */
+export function ArtworkPicker() {
+  const copy = useFirstTimeCopy().splash.theme
+  const { renderedMode } = useTheme()
+  const choice = useStore($artworkChoice)
+  const painted = useStore($paintedArtwork)
+  const group = useId()
+  const noArtworkSelected = choice === NO_ARTWORK
+  const trackRef = useRef<HTMLDivElement>(null)
+  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false })
+
+  const modeArtworks = useMemo(() => artworksFor(renderedMode), [renderedMode])
+  const activeArtwork = !noArtworkSelected && painted ? painted[renderedMode] : null
+  const selectedArtwork: Artwork | null =
+    activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
+
+  // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
+  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
+    () => [NO_ARTWORK, ...modeArtworks],
+    [modeArtworks]
+  )
+
+  const syncScrollEdges = useCallback(() => {
+    const el = trackRef.current
+
+    if (!el) {
+      return
+    }
+
+    const left = el.scrollLeft > 4
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+
+    setScrollEdges(prev => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }, [])
+
+  useEffect(() => {
+    const el = trackRef.current
+
+    if (!el) {
+      return
+    }
+
+    syncScrollEdges()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncScrollEdges)
+    observer?.observe(el)
+
+    // No wheel handler: vertical wheel input belongs to the page. The strip
+    // scrolls natively on horizontal gestures (trackpad swipe, shift+wheel) and
+    // from the previous/next buttons; onScroll keeps those buttons current.
+    return () => observer?.disconnect()
+  }, [orderedItems, syncScrollEdges])
+
+  const scrollTrack = (direction: -1 | 1) => {
+    const el = trackRef.current
+
+    if (!el) {
+      return
+    }
+
+    el.scrollBy({ behavior: 'smooth', left: direction * 280 })
+  }
+  return (
         <fieldset className="discovery-artworks">
           <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
           <div className="discovery-artworks-shell">
@@ -254,7 +275,5 @@ export function MakeItYours() {
             )}
           </div>
         </fieldset>
-      )}
-    </>
   )
 }

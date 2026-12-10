@@ -58,7 +58,11 @@ function groupMessage(id = 'assistant-drawer-group', status: 'complete' | 'runni
 }
 
 function singleRowMessage(id = 'assistant-drawer-row', status: 'complete' | 'running' = 'running'): ThreadMessage {
-  return runningMessage(id, [toolCall('term-row', 'terminal', { command: 'echo hi' }, { exit_code: 0, stdout: 'hi' })], status)
+  return runningMessage(
+    id,
+    [toolCall('term-row', 'terminal', { command: 'echo hi' }, { exit_code: 0, stdout: 'hi' })],
+    status
+  )
 }
 
 const Harness = ({ message }: { message: ThreadMessage }) => (

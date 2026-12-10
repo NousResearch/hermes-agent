@@ -124,8 +124,6 @@ import {
 } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
-
-
 /** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner), kept
  *  out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
 function composerSurfaceMode(
@@ -1746,7 +1744,10 @@ export function ChatBar({
                       draftRef={draftRef}
                       guidedChat={guidedChat}
                       input={input}
-                      inputRowClass={cn('composer-input-row grid w-full', controlRowGridClass(singleColumn, redesigned || stacked))}
+                      inputRowClass={cn(
+                        'composer-input-row grid w-full',
+                        controlRowGridClass(singleColumn, redesigned || stacked)
+                      )}
                       model={state.model}
                       onChangeCwd={onChangeCwd}
                       onRemoveAttachment={onRemoveAttachment}

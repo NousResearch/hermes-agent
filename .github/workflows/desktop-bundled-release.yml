@@ -501,7 +501,9 @@ jobs:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
-          fetch-depth: ${{ (inputs.build_commit != '' || needs.validate.outputs.channel-build != '') && 1 || 0 }}
+          # Only the admitted commit and (for tag builds) tag refs are needed;
+          # fetching depth 0 pulls thousands of unrelated remote branches.
+          fetch-depth: 1
           filter: blob:none
           fetch-tags: ${{ inputs.build_commit == '' && needs.validate.outputs.channel-build == '' }}
           persist-credentials: false
@@ -1095,9 +1097,9 @@ jobs:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
-          # Channel/commit builds derive versions from the request/env, not
-          # git tags; tag builds need tags for the canary MSIX number.
-          fetch-depth: ${{ (inputs.build_commit != '' || needs.validate.outputs.channel-build != '') && 1 || 0 }}
+          # Only the admitted commit and (for tag builds) tag refs are needed;
+          # fetching depth 0 pulls thousands of unrelated remote branches.
+          fetch-depth: 1
           filter: blob:none
           fetch-tags: ${{ inputs.build_commit == '' && needs.validate.outputs.channel-build == '' }}
           persist-credentials: false

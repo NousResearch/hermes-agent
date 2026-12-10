@@ -498,6 +498,19 @@ class TestEditSnapshotNeedsAKnownLocalBackend:
 
         assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn") is None
 
+    def test_env_cached_only_under_the_raw_task_id_does_not_block_the_snapshot(self, host_file):
+        from tools import terminal_tool
+
+        class SandboxEnv:
+            __slots__ = ("cwd",)
+
+        assert terminal_tool._resolve_container_task_id("turn") != "turn"
+        terminal_tool._active_environments["turn"] = SandboxEnv()  # not where the file tools look
+
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
+
+        assert list(snapshot.before.values()) == ["host copy\n"]
+
     def test_completion_does_not_reopen_a_file_whose_before_state_was_skipped(self, tmp_path, monkeypatch):
         target = tmp_path / "big.txt"
         target.write_text("x\n" * (1024 * 1024), encoding="utf-8")

@@ -146,6 +146,47 @@ def test_pasted_user_entry_admits_that_user_until_it_is_removed(env, entry):
     assert runner._is_user_authorized(source) is False
 
 
+@pytest.mark.parametrize("platform_list, global_list", [
+    ("user:*", None), ("<@*>", None), ("<@!*>", None), ("user:", None), ("<@>", None),
+    (f"<@!!{_LISTED}>>", None), (f"user:user:{_LISTED}", None),
+    ("777", "user:*"), ("777", f"<@{_LISTED}>"),
+])
+def test_only_a_listed_id_or_a_bare_wildcard_admits(env, platform_list, global_list):
+    """A wrapped ``*``, an empty wrapper, a malformed wrapper or a global-list entry is no grant."""
+    env.setenv("DISCORD_ALLOWED_USERS", platform_list)
+    if global_list is not None:
+        env.setenv("GATEWAY_ALLOWED_USERS", global_list)
+    _adapter, _guild, _members, runner = _setup()
+    assert runner._is_user_authorized(_source(_LISTED, False)) is False
+    assert runner._is_user_authorized(_source(_MEMBER, False)) is False
+
+
+@pytest.mark.parametrize("entry", ["user:*", "<@*>", f"<@{_LISTED}>"])
+def test_adapter_config_list_is_read_as_written(env, entry):
+    """With no env list, ``allow_from`` in the adapter's config is compared entry for entry."""
+    for var in ("DISCORD_ALLOWED_USERS", "DISCORD_ALLOWED_ROLES"):
+        env.delenv(var)
+    _adapter, _guild, _members, runner = _setup()
+    runner.adapters[Platform.DISCORD].config = PlatformConfig(enabled=True, token="fake",
+                                                              extra={"allow_from": [entry]})
+    assert runner._is_user_authorized(_source(_LISTED, False, chat_type="dm")) is False
+
+
+@pytest.mark.parametrize("platform_list", ["*", f"user:{_MEMBER}, *"])
+def test_bare_wildcard_in_the_discord_list_still_admits_everyone(env, platform_list):
+    env.setenv("DISCORD_ALLOWED_USERS", platform_list)
+    _adapter, _guild, _members, runner = _setup()
+    assert runner._is_user_authorized(_source(_LISTED, False)) is True
+
+
+@pytest.mark.parametrize("alias", ["*", ""])
+def test_gateway_never_takes_a_wildcard_or_blank_alias_from_the_adapter(env, alias):
+    env.setenv("DISCORD_ALLOWED_USERS", "<@x>")
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.adapters = {Platform.DISCORD: SimpleNamespace(allowlist_user_id_alias=lambda _entry: alias)}
+    assert runner._is_user_authorized(_source(_LISTED, False)) is False
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("roles_after, dispatched", [(["9"], 0), ([str(_ROLE), "9"], 1)])
 async def test_voice_turn_follows_a_role_edit_made_during_transcription(

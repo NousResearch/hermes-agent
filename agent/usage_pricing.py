@@ -878,16 +878,18 @@ def has_known_pricing(
 
 
 def format_duration_compact(seconds: float) -> str:
-    if seconds < 60:
-        return f"{int(seconds)}s"
-    minutes = seconds / 60
+    # Round to the displayed precision first, then pick the unit: rounding after the pick
+    # printed "60s" for 59.6 s and "60m" for 59.6 min.
+    total = round(seconds)
+    if total < 60:
+        return f"{total}s"
+    minutes = round(total / 60)
     if minutes < 60:
-        return f"{int(minutes)}m"
-    hours = minutes / 60
+        return f"{minutes}m"
+    hours, remaining_min = divmod(minutes, 60)
     if hours < 24:
-        remaining_min = int(minutes % 60)
-        return f"{int(hours)}h {remaining_min}m" if remaining_min else f"{int(hours)}h"
-    return f"{hours / 24:.1f}d"
+        return f"{hours}h {remaining_min}m" if remaining_min else f"{hours}h"
+    return f"{total / 86400:.1f}d"
 
 
 def format_token_count_compact(value: int) -> str:

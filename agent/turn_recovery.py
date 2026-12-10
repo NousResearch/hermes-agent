@@ -691,9 +691,14 @@ def recover_after_classification(
     # Shrink oversized native image parts in-place and retry once.
     if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
         _retry.image_shrink_retry_attempted = True
+        from agent.conversation_compression_image_shrink import (
+            collect_image_url_replacements, record_shrunk_image_replacements, snapshot_image_urls,
+        )
+        _before_urls = snapshot_image_urls(api_messages)
         if agent._try_shrink_image_parts_in_messages(
             api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000
         ):
+            record_shrunk_image_replacements(agent, collect_image_url_replacements(_before_urls, api_messages))
             _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
             return True, recovered_with_pool
         logger.info(

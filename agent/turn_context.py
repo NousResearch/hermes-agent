@@ -1614,6 +1614,11 @@ def build_api_messages(
     from agent.image_replay import replay_for_agent
     replay_for_agent(agent, api_messages)
 
+    # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
+    # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.
+    from agent.conversation_compression_image_shrink import apply_cached_image_shrinks
+    apply_cached_image_shrinks(agent, api_messages)
+
     # A provider-rejected Anthropic signature is suppressed outside canonical history and
     # survives fresh request construction / process resume via session model_config.
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression

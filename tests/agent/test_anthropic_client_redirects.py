@@ -7,6 +7,7 @@ import gc
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -14,6 +15,7 @@ import pytest
 anthropic = pytest.importorskip("anthropic")
 
 from agent import anthropic_adapter
+from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer, _Run
 
 _OK = json.dumps({
     "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
@@ -136,6 +138,24 @@ def test_abandoned_client_closes_its_connections(origins):
     del client
     gc.collect()
     assert pool.connections == []
+
+
+def test_bedrock_client_and_its_cache_warming_clone_refuse_cross_origin_redirects(origins, monkeypatch):
+    first, second = origins
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "sentinel-bedrock-bearer")
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", first.url)
+    client = anthropic_adapter.build_anthropic_bedrock_client("us-east-1")
+    first.redirects = [lambda: second.url, lambda: second.url]
+    with pytest.raises(anthropic.APIConnectionError, match="different origin"):
+        _ask(client)
+    run = _Run(api_kwargs={"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "sentinel-conversation"}]},
+               client=client, model="m", cached_tokens=0, uncached_tokens=0, ttl_s=300, deadline_at=0,
+               is_current=lambda: True, billing={"provider": "bedrock"})
+    with pytest.raises(anthropic.APIConnectionError, match="different origin"):
+        PromptCacheWarmer(SimpleNamespace(log_prefix=""))._send_with(run, client)
+
+    assert [h["authorization"] for h, _ in first.seen] == ["Bearer sentinel-bedrock-bearer"] * 2
+    assert second.seen == []
 
 
 def test_bedrock_cross_origin_redirect_is_refused_with_aws_credentials(origins, monkeypatch):

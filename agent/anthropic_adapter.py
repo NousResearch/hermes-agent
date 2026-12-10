@@ -633,7 +633,8 @@ def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
 
     The SDK's ``copy`` rebuilds from ``api_key or self.api_key`` (None re-reads the launch env's
     bearer, or raises beside IAM fields) and drops ``aws_profile``. The clone is therefore built from
-    a template with no auth to read, then given this client's auth (the warmer's clone, #146546)."""
+    a template with no auth to read, then given this client's auth (the warmer's clone, #146546).
+    Unlike ``Anthropic.copy`` it also builds a new httpx client, which gets the same redirect rule."""
     for name, value in auth.items():
         setattr(client, name, value)
 
@@ -642,7 +643,7 @@ def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
         for name in auth:
             setattr(template, name, None)
         template.api_key = "unused"  # any value: keeps the SDK off AWS_BEARER_TOKEN_BEDROCK
-        return _pin_bedrock_auth(sdk_copy(template, **overrides), auth, sdk_copy)
+        return _pin_bedrock_auth(_refuse_cross_origin_redirects(sdk_copy(template, **overrides)), auth, sdk_copy)
 
     client.copy = client.with_options = copy
     return client

@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
+from hermes_constants import profile_layout_root
+
 ServiceManagerKind = Literal["systemd", "launchd", "windows", "s6", "none"]
 
 # Profile names become s6 service directory names (``<scandir>/gateway-<profile>/``), so they
@@ -247,8 +249,6 @@ def _profile_dir_for_gateway_service(name: str) -> Path:
     """
     profile = _profile_from_service(name)
     validate_profile_name(profile)
-    from hermes_constants import profile_layout_root
-
     root = profile_layout_root(Path(os.environ.get("HERMES_HOME", "/opt/data")))
     return root if profile == "default" else root / "profiles" / profile
 

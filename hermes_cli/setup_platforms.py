@@ -7,6 +7,8 @@ import logging
 import re
 from pathlib import Path
 
+from hermes_constants import profile_layout_name
+
 logger = logging.getLogger("hermes_cli.setup")
 
 _TELEGRAM_BOT_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{30,}$")
@@ -19,8 +21,6 @@ def _is_valid_telegram_bot_token(token: str) -> bool:
 
 def _profile_name_from_hermes_home(hermes_home) -> str | None:
     """Return the active profile name when HERMES_HOME is a profile dir."""
-    from hermes_constants import profile_layout_name
-
     return profile_layout_name(hermes_home)
 
 

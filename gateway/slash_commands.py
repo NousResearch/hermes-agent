@@ -454,11 +454,34 @@ class GatewaySlashCommandsMixin(
                 conn.close()
         return await asyncio.to_thread(_sub)
 
-    def _revoke_slash_confirm_for_stop(self, event: MessageEvent, *keys: str) -> bool:
+    def _snapshot_slash_confirm_ids(self, event: MessageEvent, *keys: str) -> dict[str, str]:
+        """Capture live answerable confirmation IDs for *keys* before an await without clearing them."""
+        from approval import slash_confirm
+
+        seen = event._stop_revoked_confirm_keys
+        refused = getattr(self, "_refused_slash_confirm", None)
+        snap: dict[str, str] = {}
+        for key in dict.fromkeys(k for k in keys if k and k not in seen):
+            pending = slash_confirm.get_pending(key)
+            if not pending:
+                continue
+            confirm_id = pending.get("confirm_id") or ""
+            if not confirm_id or (callable(refused) and refused(event, key, confirm_id)):
+                continue
+            snap[key] = confirm_id
+        return snap
+
+    def _revoke_slash_confirm_for_stop(
+        self,
+        event: MessageEvent,
+        *keys: str,
+        expected_ids: dict[str, str] | None = None,
+    ) -> bool:
         """Drop live pending slash confirmations for *keys* that *event*'s sender may answer.
 
         Each ``(event, key)`` pair is checked at most once so a second pass during the
-        same ``/stop`` (after an await) cannot pop a replacement confirmation.
+        same ``/stop`` (after an await) cannot pop a replacement confirmation. When
+        *expected_ids* is given, only clear confirmations still matching that pre-await snapshot.
         """
         from approval import slash_confirm
 
@@ -467,12 +490,17 @@ class GatewaySlashCommandsMixin(
         refused = getattr(self, "_refused_slash_confirm", None)
         for key in dict.fromkeys(k for k in keys if k and k not in seen):
             seen.add(key)
-            pending = slash_confirm.get_pending(key)
-            if not pending:
-                continue
-            confirm_id = pending.get("confirm_id")
-            if callable(refused) and refused(event, key, confirm_id or ""):
-                continue
+            if expected_ids is not None:
+                confirm_id = expected_ids.get(key)
+                if not confirm_id:
+                    continue
+            else:
+                pending = slash_confirm.get_pending(key)
+                if not pending:
+                    continue
+                confirm_id = pending.get("confirm_id")
+                if callable(refused) and refused(event, key, confirm_id or ""):
+                    continue
             if slash_confirm.clear(key, confirm_id=confirm_id):
                 revoked = True
         return revoked
@@ -490,10 +518,15 @@ class GatewaySlashCommandsMixin(
         initial_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         initial_run_key = chat_running_key(self, initial_key)
         pre_keys = [initial_key, initial_run_key]
-        if not self._running_agents.get(initial_run_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            if pre_fallback and self._is_user_authorized_for_source(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        deferred_fallback_ids: dict[str, str] = {}
+        pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if pre_fallback and self._is_user_authorized_for_source(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if not self._running_agents.get(initial_run_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 pre_keys.extend(pre_fallback)
+            else:
+                deferred_fallback_ids = self._snapshot_slash_confirm_ids(
+                    event, *(k for k in pre_fallback if k not in pre_keys)
+                )
         revoked = self._revoke_slash_confirm_for_stop(event, *pre_keys)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
@@ -534,6 +567,8 @@ class GatewaySlashCommandsMixin(
             else "stop_command_chat_scope"
         )
         if fallback_keys and self._is_user_authorized_for_source(source):
+            if deferred_fallback_ids:
+                self._revoke_slash_confirm_for_stop(event, *fallback_keys, expected_ids=deferred_fallback_ids)
             processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them
             for fallback_key in fallback_keys:
                 await _stop(fallback_key, reason)

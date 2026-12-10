@@ -15,7 +15,7 @@ import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
 
 import { RICH_INPUT_SLOT } from './rich-editor'
-import type { ChatBarState } from './types'
+import type { ChatBarProps, ChatBarState } from './types'
 
 import { ChatBar } from './index'
 
@@ -30,7 +30,7 @@ const state: ChatBarState = {
   voice: { enabled: false, active: false }
 }
 
-function Harness() {
+function Harness({ onAttachDroppedItems }: Pick<ChatBarProps, 'onAttachDroppedItems'>) {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
@@ -46,6 +46,7 @@ function Harness() {
             busy={false}
             disabled={false}
             gateway={null}
+            onAttachDroppedItems={onAttachDroppedItems}
             onCancel={vi.fn()}
             onSubmit={vi.fn(async () => true)}
             state={state}
@@ -137,4 +138,23 @@ describe('main composer undo — cut and drag coverage', () => {
     await undo(editor)
     expect(editor.textContent).toBe('one two three four')
   })
+})
+
+it('claims a file dropped on the composer form before it reaches the conversation drop zone', () => {
+  const parentDrop = vi.fn()
+  const attach = vi.fn().mockResolvedValue(false)
+  const { container } = render(
+    <div onDrop={parentDrop}>
+      <Harness onAttachDroppedItems={attach} />
+    </div>
+  )
+  const file = new File(['image'], 'image.png', { type: 'image/png' })
+  const form = container.querySelector('form')!
+
+  fireEvent.drop(form, {
+    dataTransfer: { files: { length: 1, item: () => file }, getData: () => '', types: ['Files'] }
+  })
+
+  expect(attach).toHaveBeenCalledExactlyOnceWith([{ file, path: '' }])
+  expect(parentDrop).not.toHaveBeenCalled()
 })

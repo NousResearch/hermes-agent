@@ -104,6 +104,8 @@ export function useComposerDrop({
       return
     }
 
+    event.stopPropagation()
+
     // In-app drags (project tree / gutter) are workspace-relative paths the
     // gateway resolves directly, so they stay inline @file:/@line: refs. OS
     // drops are absolute local paths a remote gateway can't read (and images

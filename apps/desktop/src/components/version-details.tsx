@@ -6,7 +6,13 @@ import { useI18n } from '@/i18n'
 import { distributionLabelKey } from '@/lib/distribution-label'
 import { ExternalLink } from '@/lib/external-link'
 import { shortVersion } from '@/lib/version-label'
-import { $updateStatus, sourceUpdateTrack, type SourceUpdateTrack } from '@/store/updates'
+import {
+  $backendUpdateStatus,
+  $updateStatus,
+  sourceUpdateTrack,
+  type SourceUpdateTrack,
+  type UpdateTarget
+} from '@/store/updates'
 
 /**
  * Human label for an external build's runtime source: the resolution rung
@@ -18,7 +24,7 @@ function runtimeSourceLabel(source: RuntimeSource): string {
   return where ? `${source.type} (${where})` : source.type
 }
 
-/** What this source install follows (stable, main or a branch); packages render nothing. */
+/** What this source install follows (stable, canary, main or a branch); packages render nothing. */
 function ChannelRow({ action, track }: { action?: ReactNode; track: SourceUpdateTrack | null }) {
   const { t } = useI18n()
   const c = t.settings.about.channel
@@ -27,7 +33,14 @@ function ChannelRow({ action, track }: { action?: ReactNode; track: SourceUpdate
     return null
   }
 
-  const label = track.kind === 'stable' ? c.stable : track.kind === 'main' ? `${c.main} (main)` : c.branch(track.name)
+  const label =
+    track.kind === 'stable'
+      ? c.stable
+      : track.kind === 'canary'
+        ? t.updates.channels.canary
+        : track.kind === 'main'
+          ? `${c.main} (main)`
+          : c.branch(track.name)
 
   return (
     <div className="flex justify-between gap-4">
@@ -105,6 +118,8 @@ interface VersionDetailsProps {
   channelAction?: ReactNode
   /** False when the caller already names each participant (the redesign's Version card). */
   showVersions?: boolean
+  /** Whose source track drives the Channel row (defaults to the client). */
+  target?: UpdateTarget
 }
 
 /**
@@ -115,7 +130,9 @@ interface VersionDetailsProps {
  * from one source of truth. Renders nothing when it has no rows.
  */
 export function VersionDetails(props: VersionDetailsProps): ReactElement | null {
-  const track = sourceUpdateTrack(useStore($updateStatus))
+  const target = props.target ?? 'client'
+  const status = useStore(target === 'backend' ? $backendUpdateStatus : $updateStatus)
+  const track = sourceUpdateTrack(status, target)
 
   if (!hasVersionDetailRows(props.version, { channel: Boolean(track), showVersions: props.showVersions })) {
     return null

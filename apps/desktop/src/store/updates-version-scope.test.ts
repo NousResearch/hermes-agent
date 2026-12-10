@@ -56,10 +56,23 @@ vi.mock('@/store/connections', () => ({
   refreshConnectionsRegistry: () => Promise.resolve($mockConnectionsRegistry.get())
 }))
 
-vi.mock('@/hermes', () => ({ checkHermesUpdate: vi.fn(), updateHermes: vi.fn(), getActionStatus: vi.fn() }))
+const setHermesUpdateChannel = vi.fn()
+vi.mock('@/hermes', () => ({
+  checkHermesUpdate: vi.fn(),
+  setHermesUpdateChannel,
+  updateHermes: vi.fn(),
+  getActionStatus: vi.fn()
+}))
 vi.mock('@/store/gateway-reconnect', () => ({ reconnectGateway: vi.fn() }))
 
-const { refreshDesktopVersion, $desktopVersion, startUpdatePoller, stopUpdatePoller } = await import('./updates')
+const {
+  $backendUpdateStatus,
+  $desktopVersion,
+  refreshDesktopVersion,
+  setBackendUpdateChannel,
+  startUpdatePoller,
+  stopUpdatePoller
+} = await import('./updates')
 
 const { setConnection } = await import('./session')
 
@@ -187,5 +200,91 @@ describe('desktop version follows the request scope', () => {
     releaseOld(info('old-profile'))
     expect(await stale).toBeNull()
     expect($desktopVersion.get()?.appVersion).toBe('new-profile')
+  })
+})
+
+describe('setBackendUpdateChannel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setRemote(false)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+    $backendUpdateStatus.set(null)
+  })
+
+  it('persists the channel for the active remote target and drops stale replies after a connection switch', async () => {
+    setApiRequestConnection('box-a')
+    setRemote(true)
+
+    setHermesUpdateChannel.mockResolvedValueOnce({
+      install_method: 'git',
+      current_version: '0.24.0',
+      behind: 0,
+      update_available: false,
+      can_apply: true,
+      channel: 'canary',
+      branch: null,
+      channel_selectable: true,
+      update_command: 'hermes update',
+      message: "You're on the latest version."
+    })
+
+    const saved = await setBackendUpdateChannel('canary')
+    expect(setHermesUpdateChannel).toHaveBeenCalledWith('canary')
+    expect(saved.channel).toBe('canary')
+    expect(saved.channelSelectable).toBe(true)
+    expect($backendUpdateStatus.get()?.channel).toBe('canary')
+
+    // Switching remote targets mid-flight must prevent the older host's reply from overwriting the active host.
+    let releaseStale!: (value: unknown) => void
+    setHermesUpdateChannel.mockImplementationOnce(() => new Promise(resolve => (releaseStale = resolve)))
+    const inFlight = setBackendUpdateChannel('stable')
+    setConnection({
+      baseUrl: 'http://box-b:9119',
+      connectionId: 'box-b',
+      isFullscreen: false,
+      mode: 'remote',
+      nativeOverlayWidth: 0,
+      token: 't',
+      wsUrl: 'ws://box-b:9119',
+      logs: [],
+      windowButtonPosition: null
+    })
+    $backendUpdateStatus.set({ supported: true, branch: 'main', channelSelectable: true })
+
+    releaseStale({
+      install_method: 'git',
+      current_version: '0.23.6',
+      behind: 0,
+      update_available: false,
+      can_apply: true,
+      channel: 'stable',
+      branch: null,
+      channel_selectable: true,
+      update_command: 'hermes update',
+      message: "You're on the latest version."
+    })
+    await inFlight
+
+    expect($backendUpdateStatus.get()?.branch).toBe('main')
+    expect($backendUpdateStatus.get()?.channel).toBeUndefined()
+  })
+
+  it('refuses local mode and Hermes Cloud backends without calling the HTTP endpoint', async () => {
+    await expect(setBackendUpdateChannel('canary')).rejects.toThrow(/cannot change its update channel/i)
+
+    setConnection({
+      baseUrl: 'https://lab.agents.nousresearch.com',
+      isFullscreen: false,
+      mode: 'remote',
+      remoteKind: 'cloud',
+      nativeOverlayWidth: 0,
+      token: 't',
+      wsUrl: 'wss://lab.agents.nousresearch.com',
+      logs: [],
+      windowButtonPosition: null
+    })
+    await expect(setBackendUpdateChannel('canary')).rejects.toThrow(/cannot change its update channel/i)
+    expect(setHermesUpdateChannel).not.toHaveBeenCalled()
   })
 })

@@ -1,7 +1,8 @@
 export const deUpdateChannel = {
   title: 'Update-Kanal',
+  backendTitle: 'Backend-Update-Kanal',
   description:
-    'Stabil installiert nur veröffentlichte Releases. Jeder Commit folgt dem main-Branch, sobald Änderungen eintreffen.',
+    'Stabil installiert nur veröffentlichte Releases. Canary folgt Nightly-Vorabversionen. Jeder Commit folgt dem main-Branch, sobald Änderungen eintreffen.',
   stable: 'Stabile Releases',
   main: 'Jeder Commit',
   stableConfirmTitle: 'Zu stabilen Releases wechseln?',

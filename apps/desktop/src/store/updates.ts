@@ -19,7 +19,7 @@ import type {
   DesktopVersionInfo,
   HermesConnection
 } from '@/global'
-import { checkHermesUpdate, getActionStatus, updateHermes } from '@/hermes'
+import { checkHermesUpdate, getActionStatus, setHermesUpdateChannel, updateHermes } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { persistString, storedString } from '@/lib/storage'
 import {
@@ -52,6 +52,7 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
+import type { SourceUpdateChannel } from '@/store/updates-channel'
 import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
 
 /** Keyed per retired-channel revision: a new retirement (or a revision bump on
@@ -737,6 +738,7 @@ export function mapBackendCheck(res: BackendUpdateCheckResponse): DesktopUpdateS
     behind: behind === null || behind < 0 ? null : behind,
     currentVersion: res.current_version,
     channel: res.channel?.trim() || undefined,
+    channelSelectable: res.channel_selectable === true ? true : undefined,
     branch: res.branch?.trim() || undefined,
     latestTag: res.update_available && res.source_version && !res.rollback_to ? `v${res.source_version}` : undefined,
     targetSha: res.update_available ? `backend:${res.current_version}` : undefined,
@@ -754,6 +756,19 @@ export interface UpdateCheckOptions {
 // (if any) clears — set when a check is requested while another is already
 // running for a different target, so that target isn't silently dropped.
 let backendCheckPendingKey: string | undefined
+
+function drainPendingBackendCheck(requestKey: string): void {
+  const pendingKey = backendCheckPendingKey
+
+  backendCheckPendingKey = undefined
+
+  // Someone asked for a check for a different (still-active) target while
+  // this one was in flight — run it now instead of leaving that target
+  // showing whatever this request happened to return.
+  if (pendingKey && pendingKey !== requestKey && pendingKey === backendStatusScopeKey()) {
+    void checkBackendUpdates()
+  }
+}
 
 export async function checkBackendUpdates({
   force = false
@@ -804,17 +819,7 @@ export async function checkBackendUpdates({
     return fallback
   } finally {
     $backendUpdateChecking.set(false)
-
-    const pendingKey = backendCheckPendingKey
-
-    backendCheckPendingKey = undefined
-
-    // Someone asked for a check for a different (still-active) target while
-    // this one was in flight — run it now instead of leaving that target
-    // showing whatever this request happened to return.
-    if (pendingKey && pendingKey !== requestKey && pendingKey === backendStatusScopeKey()) {
-      void checkBackendUpdates()
-    }
+    drainPendingBackendCheck(requestKey)
   }
 }
 
@@ -858,45 +863,12 @@ export async function checkUpdates({ force = false }: UpdateCheckOptions = {}): 
   }
 }
 
-export type SourceUpdateChannel = 'main' | 'stable'
-
-/** What a source checkout follows, for display; null where a package owns the channel. */
-export type SourceUpdateTrack = { kind: 'stable' } | { kind: 'main' } | { kind: 'branch'; name: string }
-
-export function sourceUpdateTrack(status: DesktopUpdateStatus | null): SourceUpdateTrack | null {
-  if (!status?.supported || (status.mechanism !== 'posix-handoff' && status.mechanism !== 'windows-handoff')) {
-    return null
-  }
-
-  if (status.channel === 'stable') {
-    return { kind: 'stable' }
-  }
-
-  if (status.channel !== undefined || !status.branch) {
-    return null
-  }
-
-  return status.branch === 'main' ? { kind: 'main' } : { kind: 'branch', name: status.branch }
-}
-
-/**
- * The selectable channel of a source checkout, or null where the selector must not
- * appear: packages own their channel, runtimes older than the flag cannot save one,
- * and a custom branch is neither stable releases nor every commit on main.
- */
-export function sourceUpdateChannel(status: DesktopUpdateStatus | null): SourceUpdateChannel | null {
-  const source = status?.mechanism === 'posix-handoff' || status?.mechanism === 'windows-handoff'
-
-  if (!status?.supported || !source || !status.channelSelectable) {
-    return null
-  }
-
-  if (status.channel === 'stable') {
-    return 'stable'
-  }
-
-  return status.channel === undefined && status.branch === 'main' ? 'main' : null
-}
+export {
+  type SourceUpdateChannel,
+  sourceUpdateChannel,
+  type SourceUpdateTrack,
+  sourceUpdateTrack
+} from '@/store/updates-channel'
 
 /**
  * Persist the source checkout's channel; the reply is a fresh check against it.
@@ -919,6 +891,33 @@ export async function setUpdateChannel(channel: SourceUpdateChannel): Promise<De
     return status
   } finally {
     $updateChecking.set(false)
+  }
+}
+
+/**
+ * Persist the connected remote/Webapp source backend's channel via
+ * `POST /api/hermes/update/channel`; the reply is a fresh forced check against it.
+ */
+export async function setBackendUpdateChannel(channel: SourceUpdateChannel): Promise<DesktopUpdateStatus> {
+  if (cloudOwnsUpdates('backend') || !isRemoteMode()) {
+    throw new Error('This machine cannot change its update channel.')
+  }
+
+  const requestKey = backendStatusScopeKey()
+  $backendUpdateChecking.set(true)
+
+  try {
+    const status = mapBackendCheck(await setHermesUpdateChannel(channel))
+
+    if (backendStatusScopeKey() === requestKey) {
+      $backendUpdateStatus.set(status)
+      maybeNotifyUpdateAvailable(status, 'backend')
+    }
+
+    return status
+  } finally {
+    $backendUpdateChecking.set(false)
+    drainPendingBackendCheck(requestKey)
   }
 }
 

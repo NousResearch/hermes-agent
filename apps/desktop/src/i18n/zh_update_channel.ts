@@ -1,6 +1,7 @@
 export const zhUpdateChannel = {
   title: '更新渠道',
-  description: '稳定版只安装已发布的版本。每个提交会随 main 分支的变更持续更新。',
+  backendTitle: '后端更新渠道',
+  description: '稳定版只安装已发布的版本。预览版跟踪每夜预览版构建。每个提交会随 main 分支的变更持续更新。',
   stable: '稳定版发布',
   main: '每个提交',
   stableConfirmTitle: '切换到稳定版发布？',

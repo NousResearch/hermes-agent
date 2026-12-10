@@ -849,7 +849,7 @@ declare global {
         check: (opts?: { force?: boolean }) => Promise<DesktopUpdateStatus>
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>
         /** Persist this source install's update channel and return the fresh check. */
-        setChannel?: (name: 'main' | 'stable') => Promise<DesktopUpdateStatus>
+        setChannel?: (name: 'stable' | 'canary' | 'main') => Promise<DesktopUpdateStatus>
         getPrestage?: () => Promise<DesktopUpdatePrestagePreference>
         setPrestage?: (enabled: boolean) => Promise<DesktopUpdatePrestagePreference>
         onStatus?: (callback: (patch: DesktopUpdateStatusPatch) => void) => () => void

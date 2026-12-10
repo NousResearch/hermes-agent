@@ -220,6 +220,7 @@ export const deRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Rechner-Update-Kanal',
         heldBody: (v: string) =>
           `Dieser Build ist neuer als das stabile Release ${v}, und deine Chats nutzen bereits seine Hermes-Laufzeit, die ${v} nicht öffnen kann. Hermes bleibt bei diesem Build, bis ein neueres stabiles Release erscheint.`
       }

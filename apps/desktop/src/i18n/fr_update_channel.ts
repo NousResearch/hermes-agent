@@ -1,7 +1,8 @@
 export const frUpdateChannel = {
   title: 'Canal de mise à jour',
+  backendTitle: 'Canal de mise à jour du backend',
   description:
-    'Stable installe uniquement les versions publiées. Chaque commit suit la branche main au fil des changements.',
+    'Stable installe uniquement les versions publiées. Canary suit les builds préliminaires nocturnes. Chaque commit suit la branche main au fil des changements.',
   stable: 'Versions stables',
   main: 'Chaque commit',
   stableConfirmTitle: 'Passer aux versions stables ?',

@@ -45,6 +45,48 @@ _RESPAWN_GUARD_PR_URL_RE = re.compile(
 )
 
 
+def _is_completed_parent_pr_citation(
+    conn: sqlite3.Connection, task_id: str, body: str, url: str,
+) -> bool:
+    """Exclude only a linked, completed parent's corroborated PR URL."""
+    normalized_url = url.rstrip("/").lower()
+    pr_number = int(url.rsplit("/", 1)[-1])
+    for own in conn.execute("SELECT metadata FROM task_runs WHERE task_id = ?", (task_id,)):
+        metadata = _kb._json_dict(own["metadata"])
+        own_url = metadata.get("published_pr") or metadata.get("pr_url")
+        if isinstance(own_url, str) and own_url.rstrip("/").lower() == normalized_url:
+            return False
+        if str(metadata.get("pr", "")) == str(pr_number):
+            return False
+    for row in conn.execute(
+        "SELECT l.parent_id, r.metadata FROM task_links l "
+        "JOIN tasks p ON p.id = l.parent_id AND p.status = 'done' "
+        "JOIN task_runs r ON r.task_id = l.parent_id AND r.outcome = 'completed' "
+        "WHERE l.child_id = ?", (task_id,),
+    ):
+        parent_id = row["parent_id"]
+        if not re.search(r"(?<![\w])" + re.escape(parent_id) + r"(?![\w])", body):
+            continue
+        metadata = _kb._json_dict(row["metadata"])
+        recorded_url = metadata.get("published_pr") or metadata.get("pr_url")
+        if isinstance(recorded_url, str) and recorded_url.rstrip("/").lower() == normalized_url:
+            return True
+        merge_commit = metadata.get("main_commit")
+        if str(metadata.get("pr", "")) != str(pr_number) or not isinstance(merge_commit, str):
+            continue
+        if len(merge_commit) < 8 or not re.fullmatch(r"[0-9a-fA-F]+", merge_commit):
+            continue
+        for evidence in conn.execute("SELECT body FROM task_comments WHERE task_id = ?", (parent_id,)):
+            for match in re.finditer(
+                r"(?m)^PR provenance: (https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+) "
+                r"merge_commit=([0-9a-fA-F]{40})\s*$", _kb._lossy_text(evidence["body"]),
+            ):
+                if (match.group(1).rstrip("/").lower() == normalized_url
+                        and match.group(2).lower().startswith(merge_commit.lower())):
+                    return True
+    return False
+
+
 def check_respawn_guard(
     conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
 ) -> Optional[str]:
@@ -149,8 +191,10 @@ def check_respawn_guard(
     #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
     #    so the worker that opened the PR is still not re-spawned against it.
     pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                                          cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
+                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
+                if any(not _is_completed_parent_pr_citation(
+                    conn, task_id, _kb._lossy_text(c["body"]) or "", match.group(0),
+                ) for match in _RESPAWN_GUARD_PR_URL_RE.finditer(_kb._lossy_text(c["body"]) or ""))]
     if pr_times:
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(

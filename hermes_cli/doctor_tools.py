@@ -12,7 +12,7 @@ from pathlib import Path
 from hermes_cli.doctor_platform import _system_package_install_cmd
 from hermes_cli.doctor_report import Finding, _fail_and_issue, check_bool, check_info, check_ok, check_warn, doctor_check
 from hermes_cli.vercel_auth import describe_vercel_auth
-from hermes_constants import is_termux as _is_termux
+from hermes_constants import is_termux as _is_termux, node_tool_runnable
 from hermes_platform.resolver.git import inspect_git
 from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
 
@@ -396,8 +396,13 @@ def _check_lightpanda() -> None:
 @doctor_check()
 def _check_node_and_browser(should_fix: bool, f: Finding) -> None:
     """Node.js, the Chromium browser_exec launches, Lightpanda engine."""
-    # Only PM's Node counts; Termux's APT distribution is the one that relies on `pkg install nodejs`.
-    if _pm_tool_path("node") or (_is_termux() and _safe_which("node")):
+    # PM's Node, or the HERMES_NODE a bundled launcher (Nix, Termux) exports, which the TUI runs first;
+    # Termux's APT distribution is the one that relies on `pkg install nodejs`.
+    if (
+        _pm_tool_path("node")
+        or node_tool_runnable(os.environ.get("HERMES_NODE"))
+        or (_is_termux() and _safe_which("node"))
+    ):
         check_ok("Node.js")
     elif _is_termux():
         check_info("Node.js not found (optional; install on Termux with: pkg install nodejs)")

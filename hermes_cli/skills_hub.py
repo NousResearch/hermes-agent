@@ -848,10 +848,8 @@ def do_install(identifier: str, category: str = "", force: bool = False,
     A first install is recorded once as an extension install; updates and ``--force`` reinstalls
     of an installed skill run through here too and are not installs, nor is a cancelled prompt.
 
-    Returns True when the skill was installed or an existing hub skill was left alone, False
-    when the install failed (unresolved name, fetch, scan block, bad path), None when the user
-    declined or a built-in skill was already available. Snapshot imports count a decline as
-    unrestored without changing the ordinary install command's cancellation exit status.
+    Returns True when the skill was installed, False when the install failed (unresolved name,
+    fetch, scan block, bad path), None for a no-op the user owns (already installed, declined).
     The CLI router turns False into a non-zero exit — the Desktop Hub toasts failures off that
     exit code, so an exit-0 failure reads as "the button did nothing" (only the action log).
     """
@@ -949,7 +947,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         c.print(f"[yellow]Warning:[/] '{bundle.name}' is already installed at {existing['install_path']}")
         if not (force or reinstall_existing):
             c.print("Use --force to reinstall.\n")
-            return bundle, None, True
+            return bundle, None, None
     failed = None if existing else "failed"
 
     extra_metadata = {**(getattr(meta, "extra", {}) or {}), **bundle.metadata}
@@ -1558,7 +1556,7 @@ def do_snapshot_import(input_path: str, force: bool = False,
     """Re-install skills from a snapshot file. Returns whether every identified skill is
     installed afterwards; a cancelled prompt (unattended stdin answers "no"), a blocked scan or
     a fetch failure leaves the snapshot unrestored and must not read as success (#107640)."""
-    from tools.skills_hub import TapsManager
+    from tools.skills_hub import HubLockFile, TapsManager
     from tools.skills_sync_bundled_ops import bundled_skill_for_install
     c = console or _console
     inp = Path(input_path)
@@ -1594,12 +1592,15 @@ def do_snapshot_import(input_path: str, force: bool = False,
         identified += 1
         c.print(f"[bold]--- {entry.get('name', identifier)} ---[/]")
         restored = do_install(identifier, category=entry.get("category", ""), force=force, console=c)
-        # None is a declined prompt, except for a built-in: those never prompt and are already there.
-        if not restored and not (restored is None and bundled_skill_for_install(identifier)):
+        if restored is None:
+            # Already there, or declined. Built-ins never prompt; a hub skill must match by its exact
+            # identifier, because a skill from another source can own the name.
+            restored = bool(bundled_skill_for_install(identifier)) or identifier in HubLockFile().by_identifier()
+        if not restored:
             not_restored.append(identifier)
     if not_restored:
         c.print(f"[bold red]Snapshot import failed:[/] {identified - len(not_restored)} of {identified} "
-                f"skill(s) restored. Not installed (cancelled, blocked or unavailable): "
+                f"skill(s) restored. Not installed (cancelled, blocked, unavailable or name already taken): "
                 f"{', '.join(not_restored)}\n"
                 "[dim]An unattended import answers every install prompt with no; run it from an "
                 "interactive terminal to confirm each skill.[/]\n")

@@ -14,20 +14,30 @@ _SENTINEL = "[redaction-unverified]"
 __all__ = ["redact_structured"]
 
 
-def _redact(text: str) -> str:
+def _redact(text: str, *, registered_only: bool = False) -> str:
+    if registered_only:
+        from agent.redact import redact_registered_values
+
+        return redact_registered_values(text)
     from agent.redact import redact_sensitive_text
 
     return redact_sensitive_text(text, force=True)
 
 
-def redact_structured(payload: Any) -> Any:
-    """Redact string leaves while preserving JSON-shaped structure."""
-    walked = _walk(payload, key=None, hard=False)
-    if _settled(walked):
+def redact_structured(payload: Any, *, registered_only: bool = False) -> Any:
+    """Redact string leaves while preserving JSON-shaped structure.
+
+    ``registered_only=True``: scrub only exact values registered in the vault or
+    secret-source registries, never the credential-shape classifier. For
+    authored-artifact persist boundaries (#167124), where shape matching
+    corrupts content the operator wrote.
+    """
+    walked = _walk(payload, key=None, hard=False, registered_only=registered_only)
+    if _settled(walked, registered_only=registered_only):
         return walked
 
-    masked = _walk(payload, key=None, hard=True)
-    if _settled(masked):
+    masked = _walk(payload, key=None, hard=True, registered_only=registered_only)
+    if _settled(masked, registered_only=registered_only):
         return masked
 
     if isinstance(payload, dict):
@@ -37,7 +47,8 @@ def redact_structured(payload: Any) -> Any:
     return _SENTINEL
 
 
-def _walk(value: Any, key: Any, *, hard: bool, number_key: Any = None) -> Any:
+def _walk(value: Any, key: Any, *, hard: bool, number_key: Any = None,
+          registered_only: bool = False) -> Any:
     # number_key: the key a number is checked under. Items of a list/tuple (nested lists too) inherit
     # the key the list sits under, so {"api_keys": [918273645546372819]} is masked; strings stay keyless.
     if isinstance(value, dict):
@@ -46,21 +57,22 @@ def _walk(value: Any, key: Any, *, hard: bool, number_key: Any = None) -> Any:
         # value is masked, discarding otherwise safe siblings.
         result = {}
         for item_key, item in value.items():
-            safe_key = _redact_leaf(item_key, None) if isinstance(item_key, str) else item_key
+            safe_key = _redact_leaf(item_key, None, registered_only=registered_only) if isinstance(item_key, str) else item_key
             number_key = _list_item_key(safe_key) if isinstance(item, (list, tuple)) else safe_key
-            result[safe_key] = _walk(item, safe_key, hard=hard, number_key=number_key)
+            result[safe_key] = _walk(item, safe_key, hard=hard, number_key=number_key,
+                                     registered_only=registered_only)
         return result
     if isinstance(value, list):
-        return [_walk(item, None, hard=hard, number_key=number_key) for item in value]
+        return [_walk(item, None, hard=hard, number_key=number_key, registered_only=registered_only) for item in value]
     if isinstance(value, tuple):
-        return tuple(_walk(item, None, hard=hard, number_key=number_key) for item in value)
+        return tuple(_walk(item, None, hard=hard, number_key=number_key, registered_only=registered_only) for item in value)
     if isinstance(value, str):
-        return _MASK if hard else _redact_leaf(value, key)
+        return _MASK if hard else _redact_leaf(value, key, registered_only=registered_only)
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
-        return _redact_number(value, number_key)
-    return _MASK if hard else _redact_leaf(str(value), key)
+        return _redact_number(value, number_key, registered_only=registered_only)
+    return _MASK if hard else _redact_leaf(str(value), key, registered_only=registered_only)
 
 
 def _list_item_key(key: Any) -> Any:
@@ -76,7 +88,7 @@ def _list_item_key(key: Any) -> Any:
     return singular
 
 
-def _redact_number(value: float, key: Any) -> Any:
+def _redact_number(value: float, key: Any, *, registered_only: bool = False) -> Any:
     # YAML loads an all-digit credential (``api_key: 918273645546372819``) as an int. Mask it when the
     # text redactor masks its ``"key": n`` form, so numbers follow the string key policy; every other
     # number keeps its type. Both passes run this, because the hard pass keeps numbers too.
@@ -94,10 +106,10 @@ def _redact_number(value: float, key: Any) -> Any:
             redact_registered_vault_values(literal)) == literal:
         return value
     field = (json.dumps(key, ensure_ascii=False) + ": " if keyed else "") + literal
-    return value if _redact(field) == field else _MASK
+    return value if _redact(field, registered_only=registered_only) == field else _MASK
 
 
-def _redact_leaf(value: str, key: Any) -> str:
+def _redact_leaf(value: str, key: Any, *, registered_only: bool = False) -> str:
     # Keyless leaves (list/tuple items, a bare top-level string) are still
     # redacted as quoted JSON, the shape _settled sees: an unquoted
     # "DB_PASSWORD=..." leaf redacts to "DB_PASSWORD=***", whose closing
@@ -110,7 +122,7 @@ def _redact_leaf(value: str, key: Any) -> str:
     # One pass is not always a fixed point: a head/tail mask (sk-abc...wxyz) can be
     # masked again by another rule, and _settled checks with one more pass.
     for _ in range(4):
-        leaf, redacted = redacted, _redact(redacted)
+        leaf, redacted = redacted, _redact(redacted, registered_only=registered_only)
         if redacted == leaf:
             break
     if not redacted.startswith(prefix):
@@ -124,9 +136,9 @@ def _redact_leaf(value: str, key: Any) -> str:
     return lifted if isinstance(lifted, str) else _MASK
 
 
-def _settled(payload: Any) -> bool:
+def _settled(payload: Any, *, registered_only: bool = False) -> bool:
     try:
         serialized = json.dumps(payload, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         return False
-    return _redact(serialized) == serialized
+    return _redact(serialized, registered_only=registered_only) == serialized

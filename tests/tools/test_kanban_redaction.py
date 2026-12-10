@@ -1,9 +1,12 @@
-"""Tests: redact_sensitive_text is applied in kanban tool handlers.
+"""Tests: kanban persist boundaries redact only registered secrets.
 
-Verifies that secrets embedded in kanban_comment body, kanban_complete
-summary/result/metadata, and kanban_block reason are masked before the
-values reach the DB.  Uses the same worker_env fixture pattern as
-test_kanban_tools.py.
+Regression for #167124: comment bodies, completion summaries/results, block
+reasons, review payloads and metadata are authored artifacts. They are
+scrubbed against the vault and secret-source registries only — credential-
+shaped text (example tokens, test tallies, doc lines) survives byte-exact,
+even when security.redact_secrets is off. A value registered in either
+registry is still masked before the value reaches the DB. Uses the same
+worker_env fixture pattern as test_kanban_tools.py.
 """
 from __future__ import annotations
 
@@ -43,16 +46,29 @@ def worker_env(monkeypatch, tmp_path):
     return tid
 
 
+@pytest.fixture
+def register_vault_value():
+    """Register exact vault values for the test's home; clear afterwards."""
+    from agent.redact import clear_vault_redaction_values, register_vault_redaction_value
+
+    def _register(value):
+        register_vault_redaction_value(value)
+        return value
+
+    yield _register
+    clear_vault_redaction_values()
+
+
 # ---------------------------------------------------------------------------
-# Positive tests — secrets are masked
+# Positive tests — registered secrets are masked
 # ---------------------------------------------------------------------------
 
-def test_kanban_comment_body_scrubbed_github_pat(worker_env):
-    """ghp_ PAT in comment body must be masked before DB write."""
+def test_kanban_comment_body_scrubbed_github_pat(worker_env, register_vault_value):
+    """A registered ghp_ PAT in a comment body must be masked before DB write."""
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
-    secret = "ghp_" + "A" * 40
+    secret = register_vault_value("ghp_" + "A" * 40)
     kt._handle_comment({"task_id": worker_env, "body": f"token: {secret}"})
     conn = kbc.connect()
     try:
@@ -62,16 +78,16 @@ def test_kanban_comment_body_scrubbed_github_pat(worker_env):
     assert comments, "expected at least one comment"
     stored = comments[-1].body
     assert secret not in stored
-    assert stored  # something was stored
+    assert "«redacted-vault-secret»" in stored
 
 
-def test_kanban_block_reason_scrubbed_jwt(worker_env):
-    """JWT in block reason must be masked before DB write."""
+def test_kanban_block_reason_scrubbed_jwt(worker_env, register_vault_value):
+    """A registered JWT in a block reason must be masked before DB write."""
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     # Minimal valid-ish JWT (header.payload.sig)
-    jwt = (
+    jwt = register_vault_value(
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
         ".eyJzdWIiOiIxMjM0NTY3ODkwIn0"
         ".dozjgNryP4J3jVmNHl0w5N_5NjP1-iXkpHgcth826Iw"
@@ -110,16 +126,20 @@ def test_kanban_comment_no_secret_passthrough(worker_env):
 
 
 # ---------------------------------------------------------------------------
-# Negative test — force=True bypasses HERMES_REDACT_SECRETS=false
+# Registry redaction ignores the redact_secrets preference (#167124)
 # ---------------------------------------------------------------------------
 
-def test_scrub_respects_force_flag_regardless_of_config(worker_env, monkeypatch):
-    """force=True must fire even when HERMES_REDACT_SECRETS=false is set."""
+def test_registered_value_masked_when_redaction_opted_out(worker_env, monkeypatch, register_vault_value):
+    """A registered value is masked even when HERMES_REDACT_SECRETS=false.
+
+    The registries are a hard boundary; the preference only gates the
+    credential-shape classifier, which no longer runs at this boundary.
+    """
     monkeypatch.setenv("HERMES_REDACT_SECRETS", "false")
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
-    secret = "ghp_" + "C" * 40
+    secret = register_vault_value("ghp_" + "C" * 40)
     kt._handle_comment({"task_id": worker_env, "body": f"token: {secret}"})
     conn = kbc.connect()
     try:
@@ -128,18 +148,69 @@ def test_scrub_respects_force_flag_regardless_of_config(worker_env, monkeypatch)
         conn.close()
     stored = comments[-1].body
     assert secret not in stored
+    assert "«redacted-vault-secret»" in stored
+
+
+def test_kanban_comment_example_token_survives(worker_env, monkeypatch):
+    """Regression for #167124: credential-shaped example text survives persist.
+
+    A runbook usage line and a test tally are authored content, not secrets.
+    With security.redact_secrets off they must persist byte-exact — the old
+    force=True shape pass masked both.
+    """
+    monkeypatch.setenv("HERMES_REDACT_SECRETS", "false")
+    from tools import kanban_tools as kt
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    body = (
+        "Usage: marisa_release_smoke.py --tag v1.0 --pass example-token-123 [--config FILE]\n"
+        "bash scripts/approval/tests/run.sh -> PASS=667 FAIL=0"
+    )
+    kt._handle_comment({"task_id": worker_env, "body": body})
+    conn = kbc.connect()
+    try:
+        comments = kb.list_comments(conn, worker_env)
+    finally:
+        conn.close()
+    stored = comments[-1].body
+    assert stored == body
+
+
+def test_kanban_comment_secret_source_value_masked(worker_env, monkeypatch):
+    """A value applied from a secret source is masked at the persist boundary."""
+    import os
+
+    from agent.redact_secret_sources import publish_secret_source_values
+    from tools import kanban_tools as kt
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    home = os.environ["HERMES_HOME"]
+    secret = "pw1longer-value99"
+    publish_secret_source_values(home, {"DB_PASSWORD": secret})
+    try:
+        kt._handle_comment({"task_id": worker_env, "body": f"DB_PASSWORD={secret}"})
+    finally:
+        publish_secret_source_values(home, {})
+    conn = kbc.connect()
+    try:
+        comments = kb.list_comments(conn, worker_env)
+    finally:
+        conn.close()
+    stored = comments[-1].body
+    assert secret not in stored
+    assert "«redacted:secret-source»" in stored
 
 
 # ---------------------------------------------------------------------------
 # Negative test — legacy result field is also scrubbed
 # ---------------------------------------------------------------------------
 
-def test_kanban_complete_result_field_scrubbed(worker_env):
-    """Legacy result field must be scrubbed just like summary."""
+def test_kanban_complete_result_field_scrubbed(worker_env, register_vault_value):
+    """A registered sk- key in the legacy result field must be scrubbed."""
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
-    secret = "sk-" + "D" * 48
+    secret = register_vault_value("sk-" + "D" * 48)
     kt._handle_complete({"result": f"finished with key={secret}"})
     conn = kbc.connect()
     try:
@@ -152,16 +223,18 @@ def test_kanban_complete_result_field_scrubbed(worker_env):
     assert secret not in stored
 
 
-def test_kanban_create_body_scrubbed_api_key(worker_env):
-    """sk- key in a kanban_create body must be masked before the DB write.
+def test_kanban_create_body_scrubbed_api_key(worker_env, register_vault_value):
+    """A registered sk- key in a kanban_create body must be masked before the DB write.
 
     _handle_create was the only one of the five kanban write paths that
     persisted free text verbatim (#92354) — every other path already
-    called redact_sensitive_text(force=True)."""
+    called the persist redactor. The registered value is replaced by the
+    vault sentinel; titles are masked under the same contract.
+    """
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
-    secret = "sk-" + "a" * 30
+    secret = register_vault_value("sk-" + "a" * 30)
     out = json.loads(kt._handle_create({
         "title": f"rotate {secret} now",
         "assignee": "test-worker",
@@ -175,13 +248,12 @@ def test_kanban_create_body_scrubbed_api_key(worker_env):
         conn.close()
     assert task is not None
     assert secret not in (task.body or "")
-    # Head/tail mask survives for debuggability (same rule as other paths).
-    assert "sk-" in (task.body or "")
+    assert "«redacted-vault-secret»" in (task.body or "")
     # Titles are free text too and masked under the same contract —
     # a key pasted into a title would otherwise survive in board listings
     # and dispatcher logs (review follow-up on #92354).
     assert secret not in (task.title or "")
-    assert "sk-" in (task.title or "")
+    assert "«redacted-vault-secret»" in (task.title or "")
 
 
 def test_kanban_create_secret_free_body_passthrough(worker_env):
@@ -205,12 +277,12 @@ def test_kanban_create_secret_free_body_passthrough(worker_env):
     assert task.body == body
 
 
-def test_kanban_complete_corrupting_metadata_stays_structured(worker_env):
+def test_kanban_complete_corrupting_metadata_stays_structured(worker_env, register_vault_value):
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect
 
-    secret = "DB_PASSWORD=pw1longer" + "value99"
+    secret = register_vault_value("DB_PASSWORD=pw1longer" + "value99")
     response = json.loads(kt._handle_complete({
         "summary": "done",
         "metadata": {"headers": secret, "safe": "keep"},
@@ -225,12 +297,12 @@ def test_kanban_complete_corrupting_metadata_stays_structured(worker_env):
     assert secret not in json.dumps(metadata)
 
 
-def test_kanban_request_review_corrupting_metadata_stays_structured(worker_env, monkeypatch):
+def test_kanban_request_review_corrupting_metadata_stays_structured(worker_env, monkeypatch, register_vault_value):
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect
 
-    secret = "DB_PASSWORD=pw1longer" + "value99"
+    secret = register_vault_value("DB_PASSWORD=pw1longer" + "value99")
     conn = connect()
     try:
         run = kb.latest_run(conn, worker_env)
@@ -253,12 +325,12 @@ def test_kanban_request_review_corrupting_metadata_stays_structured(worker_env, 
     assert secret not in json.dumps(metadata)
 
 
-def test_kanban_complete_list_held_secret_keeps_sibling_fields(worker_env):
+def test_kanban_complete_list_held_secret_keeps_sibling_fields(worker_env, register_vault_value):
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect
 
-    secret = "DB_PASSWORD=pw1longer" + "value99"
+    secret = register_vault_value("DB_PASSWORD=pw1longer" + "value99")
     response = json.loads(kt._handle_complete({
         "summary": "done",
         "metadata": {"commands_run": [secret, "ls"], "safe": "keep"},

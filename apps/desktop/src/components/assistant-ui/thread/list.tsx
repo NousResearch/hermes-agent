@@ -562,6 +562,67 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     [scrollRef, scrollToBottom]
   )
 
+  // After a turn's generation completes, park the viewport at the first
+  // sentence of that turn's answer: a reader who scrolled up mid-stream to
+  // re-read the opening ends the turn looking at it, not wherever the stream
+  // left them. Skips the streaming activity row so a long thinking phase
+  // doesn't masquerade as the answer's first sentence.
+  //
+  // Fires once per turn — the running -> settled transition — never on
+  // ordinary scrolls: a scroll-triggered jump would fight the reader's wheel
+  // and pin them at the last answer's opening no matter where they scrolled.
+  const lastMessageRunning = useAuiState(s =>
+    s.thread.messages[s.thread.messages.length - 1]?.status?.type === 'running'
+  )
+
+  useEffect(() => {
+    if (lastMessageRunning || groups.length === 0) {
+      return
+    }
+
+    const scrollFrame = requestAnimationFrame(() => {
+      const container = scrollRef.current
+
+      if (!container || hasTranscriptTextSelection(container)) {
+        return
+      }
+
+      // The turn's FINAL answer: a tool-call turn splits into several assistant
+      // messages (tool call first, answer last), so the last assistant root
+      // in the transcript is the reply the user actually waits for — not the
+      // first root of the last group.
+      const roots = container.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]')
+      const answerRoot = roots[roots.length - 1]
+
+      if (!answerRoot) {
+        return
+      }
+
+      const content = answerRoot.querySelector<HTMLElement>(
+        '[data-slot="aui_assistant-message-content"]'
+      )
+
+      if (!content) {
+        return
+      }
+
+      // The activity indicator (thinking/working row) sits at the content top
+      // while streaming; after settle it can remain as the last child, so
+      // prefer the first element that is not it.
+      const firstBlock = [...content.children].find(
+        child => (child as HTMLElement).dataset.slot !== 'aui_turn-activity'
+      ) as HTMLElement | undefined
+
+      const target = firstBlock ?? content
+
+      const containerRect = container.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      container.scrollTop += targetRect.top - containerRect.top
+    })
+
+    return () => cancelAnimationFrame(scrollFrame)
+  }, [lastMessageRunning, groups.length, scrollRef])
+
   const { olderAvailable, expandWindow, isHistorical, returnToLatest } = useTranscriptWindow()
 
   useEffect(() => {

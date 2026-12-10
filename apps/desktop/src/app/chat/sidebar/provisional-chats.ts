@@ -7,6 +7,9 @@ import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { runtimeTranslations } from '@/i18n/runtime'
+import { sessionTitle } from '@/lib/chat-runtime'
+import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import {
   $activeGatewayProfile,
@@ -29,7 +32,7 @@ import {
 } from '@/store/session'
 import { TILE_PANE_PREFIX } from '@/store/session-focus'
 import { $removedSessionIds } from '@/store/session-removal'
-import { $sessionTiles, type SessionTile } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, type SessionTile } from '@/store/session-states'
 
 import { sessionRowKey } from './simplified-session-identity'
 
@@ -250,16 +253,29 @@ export function useProvisionalChats(): SessionInfo[] {
   ])
 }
 
+/** Whether a provisional row's draft tab has already sent: its live runtime
+ *  holds messages or a turn. Some first sends (attachment-only, Bot Mode) do
+ *  not list a real row, so the sidebar keeps painting "Untitled chat" until the
+ *  next refresh even though the chat now has history. */
+export function provisionalChatHasHistory(id: string): boolean {
+  const runtimeId = $sessionTiles.get().find(tile => tile.storedSessionId === id)?.runtimeId
+  const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
+
+  return Boolean(state && (state.messages.length > 0 || state.busy || state.awaitingResponse))
+}
+
 /** Delete a provisional chat from the sidebar.
  *
  *  - The main tab's sessionless draft has no session anywhere: its row is
  *    dismissed locally and nothing reaches a backend.
  *  - An unlisted draft tab already minted a 0-message session, so it goes
  *    through the ordinary delete (`removeSession`), which routes to its owner,
- *    tombstones the id, drops its stub and closes its tab. */
+ *    tombstones the id, drops its stub and closes its tab.
+ *  - A draft tab that has already sent is a real chat with history, so it asks
+ *    the same confirmation every other session delete does. */
 export function deleteProvisionalChat(
   row: SessionInfo,
-  removeSession: (id: string, row?: SessionInfo) => void
+  removeSession: (id: string, row?: SessionInfo) => unknown
 ): void {
   if (row.id === NEW_SESSION_DRAFT_ID) {
     $dismissedMainDraftKey.set($freshDraftKey.get())
@@ -267,7 +283,26 @@ export function deleteProvisionalChat(
     return
   }
 
-  removeSession(row.id, row)
+  if (!provisionalChatHasHistory(row.id)) {
+    removeSession(row.id, row)
+
+    return
+  }
+
+  const t = runtimeTranslations()
+  const r = t.sidebar.row
+
+  void confirm({
+    busyLabel: r.deleting,
+    confirmLabel: t.common.delete,
+    description: r.deleteDesc(sessionTitle(row)),
+    destructive: true,
+    doneLabel: r.deleted,
+    onConfirm: async () => {
+      await removeSession(row.id, row)
+    },
+    title: r.deleteTitle
+  })
 }
 
 /** Switch to a provisional chat's own surface: its draft tab, or the main

@@ -21,10 +21,10 @@ from hermes_cli.bundle_migration.launchers import (
     is_valid_source_checkout,
 )
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
+from hermes_cli.bundle_migration.pending_state import load_pending_reregister_services
 from hermes_cli.bundle_migration.services import (
     discover_dangling_source_services,
     discover_source_services_with_foreign,
-    load_pending_reregister_services,
 )
 
 

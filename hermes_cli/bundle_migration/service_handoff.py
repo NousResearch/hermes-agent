@@ -13,12 +13,14 @@ from collections.abc import Callable, Sequence
 from hermes_cli.bundle_migration._paths import _argv_references_source, _profile_homes, _text_references_source
 from hermes_cli.bundle_migration.launchers import _process_argv, _process_cmdline
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
+from hermes_cli.bundle_migration.pending_state import (
+    clear_pending_reregister_service,
+    record_pending_reregister_service,
+)
 from hermes_cli.bundle_migration.services import (
     _windows_task_absent_via_csv,
     check_windows_task_ownership,
-    clear_pending_reregister_service,
     find_foreign_target_service,
-    record_pending_reregister_service,
 )
 
 _SUBPROCESS_TIMEOUT_S = 30.0

@@ -6,6 +6,7 @@ Modules:
 - ``git_safety``: git cleanliness, official-origin, SemVer, and downgrade/schema risk checks.
 - ``launchers``: CLI shim, active-gateway, GUI-leftover, and stale-config discovery.
 - ``services``: systemd, launchd, and Windows Task Scheduler / Startup readers.
+- ``pending_state``: per-HERMES_HOME cross-process lock and durable pending-service retry state.
 - ``inspect``: read-only assembly of source-install inspection snapshots.
 - ``service_handoff``: OS service stop/remove, gateway PID stop, and bundled service re-registration.
 - ``cleanup``: scoped shim/PATH/leftover/checkout cleanup and migration orchestration.

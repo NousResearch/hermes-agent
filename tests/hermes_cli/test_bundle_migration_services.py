@@ -13,7 +13,7 @@ from hermes_cli.bundle_migration import migrate_from_source
 import hermes_cli.bundle_migration.service_handoff as handoff_mod
 import hermes_cli.bundle_migration.services as services_mod
 from hermes_cli.bundle_migration.models import SourceServiceRef
-from hermes_cli.bundle_migration.services import (
+from hermes_cli.bundle_migration.pending_state import (
     load_pending_reregister_services,
     save_pending_reregister_services,
 )
@@ -475,3 +475,100 @@ def test_dangling_source_service_blocks_on_live_work_until_force_stop(
     assert stopped_seen == [(77123,)]
     assert forced.stopped_pids == (77123,)
     assert not stale_unit.exists()
+
+
+def test_bundle_migration_lock_serializes_concurrent_pending_writes_and_migrations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from hermes_cli.bundle_migration.pending_state import (
+        bundle_migration_lock,
+        clear_pending_reregister_service,
+        record_pending_reregister_service,
+    )
+
+    _fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+
+    # 1. Concurrent record_pending_reregister_service calls from multiple threads must never drop entries.
+    profiles = [f"prof{i}" for i in range(8)]
+    start_barrier = threading.Barrier(len(profiles))
+    errors: list[Exception] = []
+
+    def _worker(prof: str) -> None:
+        try:
+            start_barrier.wait(timeout=5.0)
+            ok, _ = record_pending_reregister_service(hermes_home, (prof, False))
+            assert ok is True
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(p,)) for p in profiles]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+    assert errors == []
+    loaded = {ref.profile for ref in load_pending_reregister_services(hermes_home)}
+    assert loaded == set(profiles)
+    for p in profiles:
+        assert clear_pending_reregister_service(hermes_home, (p, False)) is True
+    assert load_pending_reregister_services(hermes_home) == []
+
+    # 2. Holding bundle_migration_lock serializes a second thread's migrate_from_source until released,
+    #    and same-thread nested acquisition is re-entrant.
+    held = threading.Event()
+    release = threading.Event()
+    second_done = threading.Event()
+    order: list[str] = []
+
+    def _holder() -> None:
+        with bundle_migration_lock(hermes_home):
+            # Re-entrant acquisition on same thread must not deadlock.
+            with bundle_migration_lock(hermes_home):
+                order.append("holder_acquired")
+                held.set()
+                assert release.wait(timeout=5.0)
+                order.append("holder_releasing")
+
+    def _second_migration() -> None:
+        assert held.wait(timeout=5.0)
+        res = migrate_from_source(
+            hermes_home=hermes_home,
+            running_bundle_root=bundle_root,
+            platform="linux",
+        )
+        assert res.ok is True
+        order.append("second_finished")
+        second_done.set()
+
+    t1 = threading.Thread(target=_holder)
+    t2 = threading.Thread(target=_second_migration)
+    t1.start()
+    t2.start()
+    assert held.wait(timeout=5.0)
+    # Wait briefly via Event (not sleep) to ensure t2 cannot complete while t1 holds the lock.
+    assert not second_done.wait(timeout=0.05)
+    release.set()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+    assert order == ["holder_acquired", "holder_releasing", "second_finished"]
+
+    # 3. Lock contention timeout surfaces cleanly as status="failed" rather than raising.
+    import hermes_cli.bundle_migration.cleanup as cleanup_mod
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _busy_lock(_home: Path, **_kw):
+        raise TimeoutError("busy")
+        yield
+
+    monkeypatch.setattr(cleanup_mod, "bundle_migration_lock", _busy_lock)
+    res_busy = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+    )
+    assert res_busy.ok is False
+    assert res_busy.status == "failed"
+    assert "already in progress" in (res_busy.error or "")

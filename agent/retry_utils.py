@@ -9,6 +9,7 @@ import random
 import re
 import threading
 import time
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone, UTC
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional
@@ -228,9 +229,27 @@ LIVE_RETRY_WAIT_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 600.0
 
 
+def _provider_retry_after_header_seconds(headers: Any) -> Optional[float]:
+    """Read Retry-After, falling back to a positive provider delay in milliseconds."""
+    value = parse_retry_after_seconds(headers)
+    if value is not None or not isinstance(headers, Mapping):
+        return value
+
+    raw_ms = headers.get("Retry-After-Ms")
+    if raw_ms is None:
+        raw_ms = headers.get("retry-after-ms")
+    if isinstance(raw_ms, bool) or not isinstance(raw_ms, (str, int, float)):
+        return None
+    try:
+        milliseconds = float(raw_ms)
+    except (ValueError, OverflowError):
+        return None
+    return milliseconds / 1000 if math.isfinite(milliseconds) and milliseconds > 0 else None
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Read a provider cooldown from response headers, body fields, or router headers."""
-    value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
+    value = _provider_retry_after_header_seconds(getattr(getattr(error, "response", None), "headers", None))
     body = getattr(error, "body", None)
     if value is None and isinstance(body, dict):
         nested = body.get("error")
@@ -244,7 +263,7 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
             fields = details.get("provider_specific_fields")
             headers = fields.get("headers") if isinstance(fields, dict) else None
             if isinstance(headers, dict):
-                value = parse_retry_after_seconds(headers)
+                value = _provider_retry_after_header_seconds(headers)
                 if value is not None and not math.isfinite(value):
                     value = None
     # Zero/expired values carry no usable cooldown and must not cause a hot loop.

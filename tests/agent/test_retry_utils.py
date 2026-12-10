@@ -181,7 +181,16 @@ class TestParseRetryAfterSeconds:
         ({}, {"provider_specific_fields": "malformed"}, None),
         ({}, {"provider_specific_fields": {"headers": {"retry-after": "0"}}}, None),
         ({}, {"provider_specific_fields": {"headers": {"retry-after": "inf"}}}, None),
-        ({}, {"provider_specific_fields": {"headers": {"retry-after-ms": "45000"}}}, None),
+        ({}, {"provider_specific_fields": {"headers": {"retry-after-ms": "45000"}}}, 45),
+        ({"Retry-After-Ms": "250"}, {}, 0.25),
+        ({"Retry-After": "4", "retry-after-ms": "250"}, {}, 4),
+        ({"retry-after": "invalid", "retry-after-ms": "250"}, {}, 0.25),
+        ({"retry-after-ms": "Infinity"}, {"retry_after": 7}, 7),
+        ({"retry-after-ms": "NaN"}, {"retry_after": 7}, 7),
+        ({"retry-after-ms": "-1"}, {"retry_after": 7}, 7),
+        ({"retry-after-ms": True}, {"retry_after": 7}, 7),
+        ({"retry-after-ms": "0"}, {"retry_after": 7}, 7),
+        ({}, {"retry_after": 7, "provider_specific_fields": {"headers": {"retry-after-ms": "45000"}}}, 7),
     ],
 )
 def test_provider_cooldown_from_router_headers(headers, body, expected):
@@ -189,8 +198,11 @@ def test_provider_cooldown_from_router_headers(headers, body, expected):
     assert retry_utils.provider_retry_after_seconds(error) == expected
 
 
-@pytest.mark.parametrize(("retry_after", "expected"), [("45", 45), ("6000", 600)])
-def test_turn_backoff_uses_router_cooldown_and_existing_cap(monkeypatch, retry_after, expected):
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [({"retry-after": "45"}, 45), ({"retry-after": "6000"}, 600), ({"retry-after-ms": "6000000"}, 600)],
+)
+def test_turn_backoff_uses_router_cooldown_and_existing_cap(monkeypatch, headers, expected):
     from unittest.mock import Mock
 
     from agent.turn_recovery import compute_error_backoff
@@ -198,7 +210,7 @@ def test_turn_backoff_uses_router_cooldown_and_existing_cap(monkeypatch, retry_a
     monkeypatch.setattr("hermes_cli.anon_auth.on_free_model", lambda *_: False)
     error = RuntimeError("synthetic router rate limit")
     error.status_code = 429
-    error.body = {"provider_specific_fields": {"headers": {"retry-after": retry_after}}}
+    error.body = {"provider_specific_fields": {"headers": headers}}
     assert compute_error_backoff(
         Mock(), error, retry_count=1, max_retries=3, is_rate_limited=True,
         is_zai_coding_overload=False, base_url="https://router.example", model="router/model",

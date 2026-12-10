@@ -497,3 +497,49 @@ def test_stage2_drop_helpers_run_a_command_whose_path_contains_an_equals_sign(tm
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == "CMD_RAN\nCMD_RAN\n", proc.stdout
     assert calls(h.log, EQUALS_CMD) == [["one"], ["two"]]
+
+
+@pytest.mark.platforms("posix")
+def test_main_wrapper_runs_a_cmd_only_the_hermes_path_lists_directly(tmp_path: Path) -> None:
+    """A CMD named only on the image or hermes dirs (``python3``, a profile alias) is looked up on
+    the PATH it runs with, not the pinned root PATH, so it is not re-routed as a hermes subcommand."""
+    h = _Harness(tmp_path)
+    image_bin = write_recorders(tmp_path / "image-bin", tmp_path / "image.log", {"x-image-tool": ""})
+    inherited = f"{image_bin}:{h.inherited}"
+
+    proc = h.run(DOCKER / "main-wrapper.sh", "x-image-tool", "a",
+                 rewrite={"\ncd /opt/data\n": f"\ncd {h.home}\n"}, env={"PATH": inherited})
+
+    assert proc.returncode == 0, proc.stderr
+    (child_path, child), = h.drops()
+    assert child == ["x-image-tool", "a"], child
+    _assert_hermes_path(child_path, inherited)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("case", ["main-wrapper", "dashboard-run", "exec-shim"])
+def test_non_root_start_hands_hermes_the_hermes_path(tmp_path: Path, case: str) -> None:
+    """Under the supported ``--user 10000`` start nothing drops, and the pinned root PATH lists no
+    hermes dir: the script itself must hand its command the hermes PATH."""
+    h = _Harness(tmp_path)
+    log = tmp_path / "hermes.log"
+    image_bin = tmp_path / "image-bin"
+    image_bin.mkdir()
+    real = image_bin / "hermes"
+    real.write_text(f'#!/bin/sh\nprintf "%s\\n" "$PATH" "$*" > "{log}"\n', encoding="utf-8")
+    real.chmod(0o755)
+    inherited = f"{image_bin}:{VENV_BIN}:{h.fake}:/usr/bin:/bin"
+    home = {"\ncd /opt/data\n": f"\ncd {h.home}\n"}
+    script, args, env, rewrite, argv = {
+        "main-wrapper": (DOCKER / "main-wrapper.sh", (), {}, home, ""),
+        "dashboard-run": (DOCKER / "s6-rc.d" / "dashboard" / "run", (), {"HERMES_DASHBOARD": "1"}, home,
+                          "dashboard --host 0.0.0.0 --port 9119 --no-open --external-supervisor"),
+        "exec-shim": (DOCKER / "hermes-exec-shim.sh", ("--version",), {},
+                      {"REAL=/opt/hermes/.venv/bin/hermes": f"REAL={real}"}, "--version"),
+    }[case]
+
+    proc = h.run(script, *args, rewrite=rewrite, env={**env, "PATH": inherited, "FAKE_UID": "10000"})
+
+    assert proc.returncode == 0, proc.stderr
+    assert h.drops() == []
+    assert log.read_text(encoding="utf-8") == f"{_hermes_path(inherited)}\n{argv}\n"

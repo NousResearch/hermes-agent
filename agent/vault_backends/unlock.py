@@ -106,6 +106,7 @@ class _Token:
 class _TokenOps(NamedTuple):
     live: Callable[[_Key, bool], Optional[str]]
     begin: Callable[[_Key], int]
+    current_generation: Callable[[_Key], int]
     commit: Callable[[_Key, str, Optional[int], Optional[str]], bool]
     lock_profile: Callable[[str, Optional[str]], None]
     release: Callable[[str], None]
@@ -178,6 +179,10 @@ def _token_store() -> _TokenOps:
         with guard:
             return generations.get(key, 0)
 
+    def current_generation(key: _Key) -> int:
+        with guard:
+            return generations.get(key, 0)
+
     def commit(key: _Key, value: str, generation: Optional[int], owner: Optional[str]) -> bool:
         with guard:
             if generation is not None and generation != generations.get(key, 0):
@@ -211,7 +216,7 @@ def _token_store() -> _TokenOps:
                 forget(key)
             settle()
 
-    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything)
+    return _TokenOps(live, begin, current_generation, commit, lock_profile, release, lock_everything)
 
 
 _tokens = _token_store()
@@ -227,14 +232,37 @@ def begin_unlock(backend: str) -> int:
     return _tokens.begin(_key(backend))
 
 
+def unlock_generation_is_current(backend: str, generation: int) -> bool:
+    """True only while no explicit Lock has fenced this backend's unlock attempt."""
+    return _tokens.current_generation(_key(backend)) == generation
+
+
 def store_session_token(backend: str, token: str, generation: Optional[int] = None) -> bool:
     """Commit an unlock. Returns False (and drops the token) when a Lock happened since ``begin_unlock``."""
     return _tokens.commit(_key(backend), token, generation, get_current_session_id())
 
 
+_persistent_session_revokers: dict[str, Callable[[], None]] = {}
+
+
+def register_persistent_session_revoker(backend: str, callback: Callable[[], None]) -> None:
+    """Let an opt-in backend delete its encrypted cross-process session on an explicit lock."""
+    _persistent_session_revokers[backend] = callback
+
+
 def lock(backend: Optional[str] = None) -> None:
     """Forget the current profile's session for one backend (or all of them when None)."""
     _tokens.lock_profile(_key("")[0], backend)
+    revokers = ([_persistent_session_revokers.get(backend)] if backend is not None
+                else list(_persistent_session_revokers.values()))
+    for revoke in revokers:
+        if revoke is None:
+            continue
+        try:
+            revoke()
+        except Exception:  # health: allow BLE001,S110 -- optional disk revocation must not defeat the memory lock
+            # Memory was already locked; a persistence failure must never leave this process usable.
+            pass
 
 
 def release_session(session_id: str) -> None:

@@ -14,17 +14,20 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from agent.secret_sources.base import run_cli, scrub_ansi
 from agent.vault_backends import unlock as _unlock
 from agent.vault_backends.base import LoginBackend, UnlockRequired, run_with_secret_env
-from agent.vault_store import VaultItemMeta, normalize_origin
+from agent.vault_store import VaultItemMeta, get_vault_store, normalize_origin
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 30.0
+_PERSISTED_SESSION_TTL_S_DEFAULT = 8 * 60 * 60
+_PERSISTED_SESSION_TTL_S_MAX = 24 * 60 * 60
 _ENV_KEEP = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
              "TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME", "BITWARDENCLI_APPDATA_DIR")
 
@@ -56,7 +59,52 @@ class BitwardenLoginBackend(LoginBackend):
         return env
 
     def is_unlocked(self) -> bool:
-        return _unlock.is_unlocked(self.name)
+        return _unlock.is_unlocked(self.name) or self._restore_persisted_session()
+
+    def _session_ttl_s(self) -> int:
+        try:
+            ttl = int(self.cfg.get("session_ttl_s", _PERSISTED_SESSION_TTL_S_DEFAULT))
+        except (TypeError, ValueError):
+            ttl = _PERSISTED_SESSION_TTL_S_DEFAULT
+        return max(60, min(ttl, _PERSISTED_SESSION_TTL_S_MAX))
+
+    def _restore_persisted_session(self) -> bool:
+        if _unlock.is_unlocked(self.name):
+            return True
+        try:
+            token = get_vault_store().load_external_session(self.name)
+        except Exception:  # health: allow BLE001 -- unreadable encrypted vault must fail closed without exposing a token
+            # Missing/unreadable local vault means no usable cross-process session.
+            return False
+        if not token:
+            return False
+        generation = _unlock.begin_unlock(self.name)
+        try:
+            return _unlock.store_session_token(self.name, token, generation)
+        finally:
+            del token
+
+    def _persist_session(self, token: str, generation: int) -> bool:
+        # A gateway-owned masked prompt remains deliberately process/session scoped: its owner teardown
+        # must continue to drop it. The explicit terminal bootstrap has no gateway session and is the
+        # only path that creates the cross-process bridge for Discord/API callers.
+        if not _unlock.store_session_token(self.name, token, generation):
+            return False
+        if _unlock.get_current_session_id() is not None:
+            return True
+        # The manager token is now written only into the local vault ciphertext. A Lock that races
+        # persistence fences the write with its generation and actively removes the record.
+        try:
+            get_vault_store().store_external_session(
+                self.name, token, expires_at=time.time() + self._session_ttl_s()
+            )
+        except Exception as exc:
+            _unlock.lock(self.name)
+            raise RuntimeError("Bitwarden session could not be stored in the encrypted local vault") from exc
+        if _unlock.unlock_generation_is_current(self.name, generation):
+            return True
+        _revoke_persisted_session()
+        return False
 
     def unlock(self, master_password: str) -> None:
         # bw refuses a piped password ("Master password is required"); its non-interactive contract is
@@ -71,11 +119,14 @@ class BitwardenLoginBackend(LoginBackend):
             if "not logged in" in err.lower():
                 err = "not logged in — run `bw login` once in a terminal first"
             raise RuntimeError(f"Bitwarden unlock failed: {err or 'no session key'}")
-        if not _unlock.store_session_token(self.name, token, generation):
+        if not self._persist_session(token, generation):
             raise RuntimeError("Bitwarden was locked while unlocking; try again")
 
     def _run(self, *args: str) -> str:
         token = _unlock.get_session_token(self.name)
+        if not token:
+            self._restore_persisted_session()
+            token = _unlock.get_session_token(self.name)
         if not token:
             raise UnlockRequired(self)
         proc = run_cli([str(self._bw()), *args, "--nointeraction"], env=self._env(token), timeout=_TIMEOUT,
@@ -105,19 +156,16 @@ class BitwardenLoginBackend(LoginBackend):
                     origin = normalize_origin(str(uri.get("uri") or ""))
                 except Exception:
                     continue
-                if origin and origin not in origins:
+                if origin.startswith("https://") and origin not in origins:
                     origins.append(origin)
             if not origins:
                 continue
             username = str(login.get("username") or "").strip() or None
-            # Fill targets are browser pages, so app URIs (androidapp:// etc.) never widen
-            # the fill set; an app-URI-only item keeps its single origin exactly as before.
-            web_origins = tuple(o for o in origins if o.startswith(("http://", "https://"))) or (origins[0],)
             out.append(VaultItemMeta(
                 id=f"{self.prefix}{item.get('id')}", kind="login", label=str(item.get("name") or origins[0]),
                 origin=origins[0], created_at=str(item.get("creationDate") or ""),
                 identifier_type="username" if username else None, identifier=username,
-                allowed_origins=web_origins))
+                allowed_origins=tuple(origins)))
         return out
 
     def get_meta(self, handle: str) -> Optional[VaultItemMeta]:
@@ -133,3 +181,14 @@ class BitwardenLoginBackend(LoginBackend):
         except Exception:
             return None
         return code if code.isdigit() else None
+
+
+def _revoke_persisted_session() -> None:
+    """Best-effort disk revocation; callers have already locked memory before this runs."""
+    try:
+        get_vault_store().revoke_external_session("bitwarden")
+    except Exception:
+        logger.warning("could not revoke persisted Bitwarden session", exc_info=True)
+
+
+_unlock.register_persistent_session_revoker("bitwarden", _revoke_persisted_session)

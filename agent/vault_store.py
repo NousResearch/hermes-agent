@@ -25,6 +25,7 @@ import os
 import ipaddress
 import re
 import threading
+import time
 import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -550,12 +551,12 @@ class VaultStore:
 
     # -- persistence -------------------------------------------------------
 
-    def _read_all(self) -> list[dict[str, Any]]:
+    def _read_document(self) -> dict[str, Any]:
         if not self._vault_path.exists():
-            return []
+            return {"version": 1, "items": []}
         blob = self._vault_path.read_bytes()
         if not blob:
-            return []
+            return {"version": 1, "items": []}
         from cryptography.fernet import InvalidToken
 
         try:
@@ -572,15 +573,26 @@ class VaultStore:
             ) from exc
         if not isinstance(data, dict):
             raise VaultError("vault file is corrupted (unexpected shape)")
-        items = data.get("items", [])
-        return items if isinstance(items, list) else []
+        return data
 
-    def _write_all(self, items: list[dict[str, Any]]) -> None:
+    def _write_document(self, document: dict[str, Any]) -> None:
         self._ensure_dir()
-        payload = json.dumps({"version": 1, "items": items}).encode("utf-8")
+        payload = json.dumps(document).encode("utf-8")
         blob = self._fernet().encrypt(payload)
         # fsync_dir: the directory entry must be durable too (power loss between rename and next sync).
         atomic_write_bytes(self._vault_path, blob, mode=0o600, fsync_dir=True)
+
+    def _read_all(self) -> list[dict[str, Any]]:
+        items = self._read_document().get("items", [])
+        return items if isinstance(items, list) else []
+
+    def _write_all(self, items: list[dict[str, Any]]) -> None:
+        # Preserve encrypted external-manager session envelopes while login/card/address operations update
+        # their own collection. Every caller holds ``_locked`` so this is one read-modify-write.
+        document = self._read_document()
+        document["version"] = max(int(document.get("version", 1) or 1), 1)
+        document["items"] = items
+        self._write_document(document)
 
     # -- public API ----------------------------------------------------------
 
@@ -710,6 +722,74 @@ class VaultStore:
                 if rec.get("id") == item_id:
                     return dict(rec.get("secret") or {})
         raise VaultError(f"no vault item with id {item_id!r}")
+
+    # -- external password-manager sessions ---------------------------------
+
+    @staticmethod
+    def _external_session_name(name: str) -> str:
+        value = str(name or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value):
+            raise VaultError("invalid external vault backend name")
+        return value
+
+    def store_external_session(self, backend: str, token: str, *, expires_at: float) -> None:
+        """Store a manager-issued token only inside the local vault ciphertext.
+
+        The caller supplies a bounded absolute expiry; no master password is accepted or persisted.
+        """
+        name = self._external_session_name(backend)
+        if not isinstance(token, str) or not token:
+            raise VaultError("external vault session token is empty")
+        try:
+            expiry = float(expires_at)
+        except (TypeError, ValueError) as exc:
+            raise VaultError("external vault session expiry is invalid") from exc
+        if expiry <= time.time():
+            raise VaultError("external vault session expiry must be in the future")
+        with self._locked():
+            document = self._read_document()
+            sessions = document.get("external_sessions")
+            if not isinstance(sessions, dict):
+                sessions = {}
+                document["external_sessions"] = sessions
+            sessions[name] = {"token": token, "expires_at": expiry}
+            document["version"] = max(int(document.get("version", 1) or 1), 2)
+            self._write_document(document)
+
+    def load_external_session(self, backend: str, *, now: Optional[float] = None) -> Optional[str]:
+        """Return an unexpired token; malformed or expired records are deleted and fail closed."""
+        name = self._external_session_name(backend)
+        current = time.time() if now is None else float(now)
+        with self._locked():
+            document = self._read_document()
+            sessions = document.get("external_sessions")
+            record = sessions.get(name) if isinstance(sessions, dict) else None
+            token = record.get("token") if isinstance(record, dict) else None
+            expiry = record.get("expires_at") if isinstance(record, dict) else None
+            try:
+                valid = (isinstance(token, str) and bool(token)
+                         and isinstance(expiry, (int, float, str)) and float(expiry) > current)
+            except (TypeError, ValueError):
+                valid = False
+            if valid:
+                return token
+            if isinstance(sessions, dict) and name in sessions:
+                sessions.pop(name, None)
+                document["version"] = max(int(document.get("version", 1) or 1), 2)
+                self._write_document(document)
+            return None
+
+    def revoke_external_session(self, backend: str) -> None:
+        """Delete a persisted manager token. Idempotent and intentionally value-blind."""
+        name = self._external_session_name(backend)
+        with self._locked():
+            document = self._read_document()
+            sessions = document.get("external_sessions")
+            if not isinstance(sessions, dict) or name not in sessions:
+                return
+            sessions.pop(name, None)
+            document["version"] = max(int(document.get("version", 1) or 1), 2)
+            self._write_document(document)
 
     @staticmethod
     def _validated(

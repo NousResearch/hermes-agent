@@ -678,7 +678,7 @@ describe('useRouteResume URL owner routing', () => {
     })
   })
 
-  it('revokes a pending draft pick on browser popstate to a bare local draft /#/', () => {
+  it('revokes a pending draft pick on browser popstate to a non-draft route #/settings', () => {
     const resumeSession = vi.fn(async () => undefined)
     const startFreshSessionDraft = vi.fn()
     const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
@@ -710,7 +710,7 @@ describe('useRouteResume URL owner routing', () => {
     beginPendingDraftPick(intentBefore)
 
     act(() => {
-      window.history.replaceState(null, '', '/#/')
+      window.history.replaceState(null, '', '/#/settings')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
 

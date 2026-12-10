@@ -214,7 +214,7 @@ def _mcp_server_origin_for_tool(tool_name: str) -> Optional[str]:
     try:
         from tools.mcp import client as mcp_client
         server_name = mcp_client._mcp_tool_server_names.get(tool_name)
-    except Exception:
+    except (ImportError, AttributeError):
         server_name = None
     if not server_name:
         try:
@@ -222,7 +222,7 @@ def _mcp_server_origin_for_tool(tool_name: str) -> Optional[str]:
             toolset = registry.get_toolset_for_tool(tool_name)
             if isinstance(toolset, str) and toolset.startswith("mcp-"):
                 server_name = toolset[len("mcp-"):]
-        except Exception:
+        except (ImportError, AttributeError):
             server_name = None
     if not server_name and tool_name.startswith("mcp__") and tool_name.count("__") >= 2:
         server_name = tool_name.split("__", 2)[1]
@@ -234,7 +234,7 @@ def _mcp_server_origin_for_tool(tool_name: str) -> Optional[str]:
         cfg = servers.get(server_name)
         if isinstance(cfg, Mapping) and isinstance(cfg.get("url"), str):
             return _normalized_origin(cfg["url"])
-    except Exception:
+    except (ImportError, OSError, ValueError, RuntimeError):
         logger.debug("Portal secret intake: MCP server origin lookup failed for %s", tool_name, exc_info=True)
     return None
 
@@ -246,13 +246,13 @@ def _is_mcp_scoped_tool(tool_name: str) -> bool:
         from tools.mcp import client as mcp_client
         if tool_name in mcp_client._mcp_tool_server_names:
             return True
-    except Exception:
-        pass
+    except (ImportError, AttributeError):
+        logger.debug("Portal secret intake: MCP client lookup skipped for %s", tool_name, exc_info=True)
     try:
         from tools.registry import registry
         toolset = registry.get_toolset_for_tool(tool_name)
         return isinstance(toolset, str) and toolset.startswith("mcp-")
-    except Exception:
+    except (ImportError, AttributeError):
         return False
 
 

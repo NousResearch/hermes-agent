@@ -404,6 +404,10 @@ command's `response_url`) does not survive the process, while the ledger sweep a
 deliver through the public lane. Such a turn is not recovered through these paths after a
 restart; the user runs the command again. The check judges the turn running now: an in-band
 follow-up run in the opener's task, and for the outer final of a queued chain its last turn.
+A follow-up with no event of its own (a late `/steer`, interrupt text) is judged by the event the
+runner resolves for it (`_follow_up_turn_event`), the one its processing hook binds.
+A private follow-up starts in-band only once the opener's marker is cleared; if every clear
+write fails, it goes back to the queue head and the opener keeps its token.
 Native session-queue admissions replayed at boot do not consult this check.
 
 ### Auto-Resume on Next Access

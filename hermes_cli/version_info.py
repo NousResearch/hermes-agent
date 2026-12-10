@@ -218,41 +218,42 @@ def _stamp_version_info() -> VersionInfo | None:
 
 
 def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> VersionInfo:
-    commit = _run_git(repo_dir, "rev-parse", "HEAD")
-    # A detached HEAD has no branch. Leave the field None: every formatter
-    # already prints the commit separately and handles a missing branch.
-    branch = _run_git(repo_dir, "branch", "--show-current")
-    commit_date_raw = _run_git(repo_dir, "log", "-1", "--format=%ct", "HEAD")
-    commit_date: int | None = None
-    if commit_date_raw and commit_date_raw.isdigit():
-        commit_date = int(commit_date_raw)
-    try:
-        # -uno: skip the untracked-file scan. This runs on the startup-banner
-        # path, and a full working-tree walk costs real time on large or cold
-        # checkouts. Same semantics as write_install_stamp.py.
-        # The 3 s timeout kills a slow status (a partial clone lazily fetching a tree, a cold or
-        # scanned disk), and a status killed while refreshing the index strands .git/index.lock:
-        # the update's own merge then dies on "File exists" (#132089). A read-only probe takes
-        # no optional lock.
-        status_command = ["git", "--no-optional-locks", "status", "--porcelain"]
-        if not include_untracked:
-            status_command.append("-uno")
-        dirty = False
-        if not _git_unusable(repo_dir):
-            dirty_result = subprocess.run(
-                status_command,
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-                text=True, encoding="utf-8", errors="replace",
-                timeout=3,
-                cwd=str(repo_dir),
-                check=False,
-            )
-            dirty = dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
-    except (OSError, subprocess.SubprocessError):
-        dirty = False
+    from concurrent.futures import ThreadPoolExecutor
 
-    tags = _run_git(repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+    if _git_unusable(repo_dir):
+        return VersionInfo("unknown", "unknown", None, None, None, "git", False, None)
+
+    def _dirty_probe() -> bool:
+        try:
+            # -uno: skip the untracked-file scan. Read-only probe takes no optional lock (#132089).
+            status_command = ["git", "--no-optional-locks", "status", "--porcelain"]
+            if not include_untracked:
+                status_command.append("-uno")
+            dirty_result = subprocess.run(
+                status_command, capture_output=True, stdin=subprocess.DEVNULL, text=True,
+                encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir), check=False,
+            )
+            return dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    # Run independent git probes concurrently: status (~0.3s) and merged-tag walk (~0.8s) overlap,
+    # and one log call supplies commit + short commit + commit timestamp instead of three spawns.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_head = pool.submit(_run_git, repo_dir, "log", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
+        f_branch = pool.submit(_run_git, repo_dir, "branch", "--show-current")
+        f_dirty = pool.submit(_dirty_probe)
+        f_tags = pool.submit(_run_git, repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+        head_lines = (f_head.result() or "").splitlines()
+        branch = f_branch.result()
+        dirty = f_dirty.result()
+        tags = f_tags.result()
+
+    commit = head_lines[0] if len(head_lines) >= 1 and head_lines[0] else None
+    short_commit = head_lines[1] if len(head_lines) >= 2 and head_lines[1] else None
+    commit_date_raw = head_lines[2] if len(head_lines) >= 3 else None
+    commit_date: int | None = int(commit_date_raw) if commit_date_raw and commit_date_raw.isdigit() else None
+
     releases = [
         tag[1:]
         for tag in (tags or "").splitlines()
@@ -267,7 +268,6 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
     ) if releases else None
     if not releases:
         base_version, distance = _calver_release_version(repo_dir) or ("unknown", None)
-    short_commit = _run_git(repo_dir, "rev-parse", "--short=7", "HEAD")
     if base_version == "unknown" and short_commit:
         display_version = f"git.{short_commit}{'.dirty' if dirty else ''}"
     else:
@@ -286,9 +286,10 @@ _RESOLVE_LOCK = threading.Lock()
 
 
 def _reset_version_info_cache() -> None:
-    """Test-only cache reset."""
+    """Test-only cache reset (synchronized with _RESOLVE_LOCK so a racing prefetch cannot repopulate stale state)."""
     global _cached_version_info
-    _cached_version_info = None
+    with _RESOLVE_LOCK:
+        _cached_version_info = None
 
 
 def _stamp_or_none() -> VersionInfo | None:
@@ -306,14 +307,18 @@ def _stamp_or_none() -> VersionInfo | None:
         return None
 
 
-def get_version_info() -> VersionInfo:
+def get_version_info(*, refresh: bool = False) -> VersionInfo:
     """Return cached provenance from install stamp, git, or unknown. Resolved once per process: a caller
-    arriving while another thread resolves it (:func:`prefetch_version_info`) waits for that answer."""
+    arriving while another thread resolves it (:func:`prefetch_version_info`) waits for that answer.
+    ``refresh=True`` clears the cache under ``_RESOLVE_LOCK`` so a concurrent prefetch that started
+    before the checkout moved can never satisfy the refresh with stale provenance."""
     global _cached_version_info
-    if (info := _cached_version_info) is not None:
+    if not refresh and (info := _cached_version_info) is not None:
         return info
     with _RESOLVE_LOCK:
-        if (info := _cached_version_info) is not None:
+        if refresh:
+            _cached_version_info = None
+        elif (info := _cached_version_info) is not None:
             return info
 
         # 1. Install stamp (packaged builds: Docker, Nix)
@@ -372,10 +377,7 @@ def get_code_identity(refresh: bool = False) -> dict:
     it to re-read identity after swapping the checkout out from under the
     running process.
     """
-    global _cached_version_info
-    if refresh:
-        _cached_version_info = None
-    info = get_version_info()
+    info = get_version_info(refresh=refresh)
     return {
         "sha": info.commit,
         "short_sha": info.commit[:8] if info.commit else None,

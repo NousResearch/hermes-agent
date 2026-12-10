@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 _ANSI_RESET = "\033[0m"
 _MAX_INLINE_DIFF_FILES = 6
 _MAX_INLINE_DIFF_LINES = 80
+_MAX_SNAPSHOT_BYTES = 1024 * 1024
 
 
 def _display_url(value: Any) -> str:
@@ -636,8 +637,11 @@ def _resolved_path(path: str) -> Path:
 
 
 def _snapshot_text(path: Path) -> str | None:
-    """Return UTF-8 file content, or None for missing/unreadable files."""
+    """Return UTF-8 file content, or None for missing/unreadable, non-regular or oversized files."""
     try:
+        # A FIFO or device read can block or never end, and a huge file stalls the diff renderer.
+        if not path.is_file() or path.stat().st_size > _MAX_SNAPSHOT_BYTES:
+            return None
         return path.read_text(encoding="utf-8-sig")
     except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError, OSError):
         return None
@@ -716,8 +720,8 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
     chunks: list[str] = []
     for path in snapshot.paths:
         before, after = snapshot.before.get(str(path)), _snapshot_text(path)
-        if before == after:
-            continue
+        if before == after or (after is None and path.exists()):
+            continue  # an existing file it cannot read (too big, not text) was not deleted
         display_path = _display_diff_path(path)
         diff = "".join(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),

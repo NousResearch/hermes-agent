@@ -390,3 +390,41 @@ class TestBuildStatusPhrase:
             assert build_status_phrase("terminal", {"command": "ls"}) is None
         finally:
             set_friendly_tool_labels(True)
+
+
+class TestEditSnapshotFileLimits:
+    """The preview snapshot reads only regular files of bounded size."""
+
+    @pytest.mark.platforms("posix")
+    def test_fifo_target_returns_promptly_without_content(self, tmp_path):
+        import os
+        import threading
+
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.update(snapshot=capture_local_edit_snapshot("write_file", {"path": str(fifo)})),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(5)
+        blocked = worker.is_alive()
+        if blocked:  # release the reader so the thread does not outlive the test
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(5)
+        assert not blocked
+        assert out["snapshot"].before == {str(fifo): None}
+
+    def test_oversized_file_is_not_read_and_not_shown_as_deleted(self, tmp_path):
+        big = tmp_path / "big.txt"
+        big.write_text("x" * (display_module._MAX_SNAPSHOT_BYTES + 1), encoding="utf-8")
+        assert capture_local_edit_snapshot("write_file", {"path": str(big)}).before == {str(big): None}
+
+        grown = tmp_path / "grown.txt"
+        grown.write_text("small\n", encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(grown)})
+        grown.write_text("y\n" * display_module._MAX_SNAPSHOT_BYTES, encoding="utf-8")
+
+        assert extract_edit_diff("write_file", '{"bytes_written": 1}',
+                                 function_args={"path": str(grown)}, snapshot=snapshot) is None

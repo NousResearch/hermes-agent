@@ -278,3 +278,15 @@ def test_a_desktop_spelled_project_bind_is_reused(docker, make_env, layout):
     docker.containers = [("old", "running", [(f"/host_mnt{layout['project']}", "/workspace")])]
 
     assert make_env()._container_id == "old"
+
+
+@pytest.mark.parametrize("source,reused", [
+    ("{home}/.hermes/profiles/other", False), ("{srv}/other-home", False), ("{srv}/next-to-it", True)])
+def test_a_bind_of_a_sibling_profile_linked_outside_the_root_is_not_reused(docker, make_env, layout, source, reused):
+    srv = Path(layout["home"]).parent / "srv"
+    for name in ("other-home", "next-to-it"):
+        (srv / name).mkdir(parents=True)
+    (Path(layout["home"]) / ".hermes" / "profiles" / "other").symlink_to(srv / "other-home", target_is_directory=True)
+    docker.containers = [("old", "running", [(source.format(home=layout["home"], srv=srv), "/workspace")])]
+
+    assert (make_env()._container_id == "old") is reused

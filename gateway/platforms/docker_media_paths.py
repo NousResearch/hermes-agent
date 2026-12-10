@@ -101,10 +101,12 @@ def _mounted_workspace_cwd(workspace_cwd: str = "") -> list[Path]:
     tenv, _persistent = _scope()
     cwd = workspace_cwd or tenv("TERMINAL_CWD") or os.getcwd()
     try:
-        host = Path(os.path.expanduser(cwd)).resolve(strict=False)
+        spelled = os.path.abspath(os.path.expanduser(cwd))
+        host = Path(spelled).resolve(strict=False)
     except (OSError, RuntimeError, ValueError):
         return []
-    if not host.is_dir() or host_cwd_mount_refusal(str(host)):
+    # The terminal judges the cwd as spelled, links kept; so must this.
+    if not host.is_dir() or host_cwd_mount_refusal(spelled):
         return []
     return [host]
 

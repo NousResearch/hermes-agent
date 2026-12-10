@@ -82,6 +82,23 @@ def test_a_refused_launch_dir_is_never_the_host_side_of_workspace(docker_media, 
     assert _deliver(named) is None
 
 
+@pytest.mark.parametrize("launch", ["profiles/work", "logs", "../../srv/work-home"])
+def test_a_launch_dir_linked_out_of_the_hermes_home_is_never_the_host_side_of_workspace(
+        docker_media, monkeypatch, launch):
+    """A sibling profile or a state dir linked outside the Hermes home is refused like the terminal
+    refuses it, by its link and by its real directory."""
+    srv = docker_media["home"].parent / "srv"
+    for name in ("work-home", "log-store"):
+        (srv / name).mkdir(parents=True)
+        (srv / name / "marker.txt").write_text("host-only marker\n")
+    (docker_media["hermes_home"] / "profiles").mkdir()
+    (docker_media["hermes_home"] / "profiles" / "work").symlink_to(srv / "work-home", target_is_directory=True)
+    (docker_media["hermes_home"] / "logs").symlink_to(srv / "log-store", target_is_directory=True)
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["hermes_home"] / launch))
+
+    assert _deliver("/workspace/marker.txt") is None
+
+
 def test_an_ordinary_project_launch_dir_is_still_the_workspace_root(docker_media, monkeypatch):
     monkeypatch.setenv("TERMINAL_CWD", str(docker_media["project"]))
 

@@ -11,6 +11,7 @@ container mounts its creator's sandbox at ``/workspace``). Those are trusted as 
 checked for content: a checkout-local ``.env`` or a file the user put there is still mounted.
 """
 
+import itertools
 import json
 import os
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ _WORK_TREES = (
 # path; a WSL distro bind (``/mnt/wsl/docker-desktop-bind-mounts/<distro>/<hash>``) cannot be.
 _DESKTOP_DRIVE_PREFIXES = ("/run/desktop/mnt/host/", "/host_mnt/")
 _UNMAPPABLE_PREFIXES = ("/mnt/wsl/docker-desktop-bind-mounts/", "/run/desktop/mnt/host/wsl/")
+_MAX_PROFILES = 1000  # profile entries read under one root
 
 
 def _distinct(paths) -> list[Path]:
@@ -41,12 +43,33 @@ def _distinct(paths) -> list[Path]:
     return list(seen)
 
 
+def _linked_profile_homes(roots: list[Path]) -> list[Path]:
+    """Where the profile entries under each root's ``profiles/`` really live: a profile linked outside
+    its root is still a profile home. At most ``_MAX_PROFILES`` entries per root; an entry that cannot
+    be read or resolved is skipped."""
+    found = []
+    for root in roots:
+        try:
+            with os.scandir(root / "profiles") as entries:
+                for entry in itertools.islice(entries, _MAX_PROFILES):
+                    try:
+                        if entry.is_dir():
+                            found.append(Path(entry.path).resolve())
+                    except (OSError, RuntimeError):
+                        continue
+        except OSError:
+            continue
+    return found
+
+
 def _hermes_homes() -> list[Path]:
-    """Active (possibly routed) profile home, the launch home (pinned or not), and the roots holding them."""
+    """Active (possibly routed) profile home, the launch home (pinned or not), the roots holding them,
+    and the real directories of the profiles under them."""
     active, launch = get_hermes_home(), get_routing_process_hermes_home()
-    return _distinct((
+    homes = _distinct((
         active, get_process_hermes_home(), launch, get_default_hermes_root(), get_default_hermes_root(home=active),
         get_default_hermes_root(home=launch), account_default_hermes_home()))
+    return _distinct((*homes, *_linked_profile_homes(homes)))
 
 
 def _is_work_tree(parts: tuple[str, ...]) -> bool:
@@ -60,11 +83,19 @@ def _is_work_tree(parts: tuple[str, ...]) -> bool:
 def host_cwd_mount_refusal(host_dir: str) -> str | None:
     """Why *host_dir* must not be bound as the container's host working directory, or None.
 
-    Symlinks are resolved on both sides, so a link to the home is judged as the home.
+    The path as spelled (normalized, links kept) and its resolved form are both judged, and either
+    refusal counts: a link to the home is judged as the home, and a link below a Hermes home (a
+    ``profiles/<name>`` or state dir pointing elsewhere) is still inside it.
     """
-    source = Path(host_dir).resolve()
     hermes_homes = _hermes_homes()
     user_homes = _distinct((Path.home(), get_real_home()))
+    for source in dict.fromkeys((Path(os.path.abspath(os.path.expanduser(host_dir))), Path(host_dir).resolve())):
+        if reason := _source_refusal(source, hermes_homes, user_homes):
+            return reason
+    return None
+
+
+def _source_refusal(source: Path, hermes_homes: list[Path], user_homes: list[Path]) -> str | None:
     for label, homes in (("a Hermes home", hermes_homes), ("the home directory", user_homes)):
         for home in homes:
             if home == source:

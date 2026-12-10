@@ -167,6 +167,38 @@ def test_a_sibling_of_a_pinned_launch_profile_is_refused(docker_run_argv, tmp_pa
     assert _workspace_sources(argv) == [] and env.host_cwd is None
 
 
+@pytest.fixture
+def linked_profile(tmp_path, monkeypatch):
+    """A default-profile session (HERMES_HOME is the root) whose sibling profile ``profiles/work`` and
+    whose ``memories`` are links to directories outside the root. Marker files only."""
+    home, root, srv = tmp_path / "home", tmp_path / "home" / ".hermes", tmp_path / "srv"
+    for path in (root / "profiles", srv / "work-home" / "workspace", srv / "memory-store", srv / "other"):
+        path.mkdir(parents=True)
+    (srv / "work-home" / "config.yaml").write_text("marker: true\n")
+    (root / "profiles" / "work").symlink_to(srv / "work-home", target_is_directory=True)
+    (root / "memories").symlink_to(srv / "memory-store", target_is_directory=True)
+    _point_home(monkeypatch, home)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    return {"root": root, "srv": srv}
+
+
+@pytest.mark.parametrize("spelled,bound", [
+    ("{root}/profiles/work", False),  # the sibling profile, through its link
+    ("{srv}/work-home", False),  # the same profile, by its real directory
+    ("{root}/memories", False),  # state below the root, linked out of it
+    ("{root}/profiles/work/workspace", True),  # the linked profile's work tree
+    ("{srv}/work-home/workspace", True),
+    ("{srv}/other", True),  # unrelated, next to the link target
+])
+def test_a_profile_linked_outside_the_root_is_still_a_profile_home(docker_run_argv, linked_profile, spelled, bound):
+    source = spelled.format(**linked_profile)
+
+    env, argv = docker_run_argv(source)
+
+    assert _workspace_sources(argv) == ([source] if bound else [])
+    assert (env.host_cwd == source) is bound
+
+
 def test_symlink_to_the_home_is_not_bound(docker_run_argv, layout):
     link = layout["tmp"] / "link-to-home"
     link.symlink_to(layout["home"], target_is_directory=True)

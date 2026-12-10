@@ -413,6 +413,128 @@ describe('projectNameForCwd', () => {
   })
 })
 
+// Filing a chat into a project is metadata-only: its cwd stays where it was, and
+// the tree still lists that cwd as one of the project's repo lanes. The matchers
+// must not turn such a lane into a folder the project owns (#164194). The tree
+// node's own `folders` is the only input: `$projects` stays empty here, as it does
+// in the default sidebar at startup.
+describe('project ownership of a cwd (#164194)', () => {
+  const lane = (path: string, groups: SidebarProjectTree['repos'][number]['groups'] = []) => ({
+    groups,
+    id: path,
+    label: path.split('/').pop() ?? path,
+    path,
+    sessionCount: 1
+  })
+
+  const treeNode = (
+    over: Partial<SidebarProjectTree> & Pick<SidebarProjectTree, 'id' | 'label'>
+  ): SidebarProjectTree => ({
+    path: null,
+    repos: [],
+    sessionCount: 0,
+    ...over
+  })
+
+  beforeEach(() => {
+    $projects.set([])
+    $projectTree.set([])
+  })
+
+  afterEach(() => {
+    $projectTree.set([])
+  })
+
+  it('does not claim the cwd of a chat filed into the project from outside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/shop'],
+        id: 'p_shop',
+        label: 'Shop',
+        path: '/repos/shop',
+        repos: [lane('/home/me'), lane('/repos/shop')]
+      })
+    ])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+    expect(projectNameForCwd('/home/me/notes')).toBeNull()
+    expect(projectIdForCwd('/home/me/notes')).toBeNull()
+    // The project's own folder still resolves.
+    expect(projectNameForCwd('/repos/shop/src')).toBe('Shop')
+    expect(projectIdForCwd('/repos/shop/src')).toBe('p_shop')
+  })
+
+  it('leaves a folder shared by filed chats of several projects unowned instead of naming the first one scanned', () => {
+    $projectTree.set(
+      ['Alpha', 'Beta', 'Gamma'].map(label =>
+        treeNode({
+          folders: [`/repos/${label.toLowerCase()}`],
+          id: `p_${label.toLowerCase()}`,
+          label,
+          path: `/repos/${label.toLowerCase()}`,
+          repos: [lane('/home/me/workspace')]
+        })
+      )
+    )
+
+    expect(projectNameForCwd('/home/me/workspace')).toBeNull()
+    expect(projectIdForCwd('/home/me/workspace')).toBeNull()
+  })
+
+  it('still owns secondary declared folders and the linked worktrees of repos inside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono', '/repos/mono-docs'],
+        id: 'p_mono',
+        label: 'Monorepo',
+        path: '/repos/mono',
+        repos: [
+          lane('/repos/mono', [
+            { id: 'main', isMain: true, label: 'main', path: '/repos/mono', sessions: [] },
+            { id: 'feature', label: 'feature', path: '/elsewhere/mono-feature', sessions: [] }
+          ]),
+          lane('/repos/mono-docs')
+        ]
+      })
+    ])
+
+    expect(projectNameForCwd('/repos/mono-docs/guide')).toBe('Monorepo')
+    expect(projectIdForCwd('/repos/mono-docs/guide')).toBe('p_mono')
+    expect(projectNameForCwd('/elsewhere/mono-feature/src')).toBe('Monorepo')
+    expect(projectIdForCwd('/elsewhere/mono-feature/src')).toBe('p_mono')
+  })
+
+  it('owns only the declared folder when it sits inside a larger repo, like the backend', () => {
+    // The tree seeds the repo root above a declared folder as a lane; its sibling
+    // folders belong to no project (projects_db.project_for_path agrees).
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono/packages/app'],
+        id: 'p_app',
+        label: 'App',
+        path: '/repos/mono/packages/app',
+        repos: [lane('/repos/mono')]
+      })
+    ])
+
+    expect(projectIdForCwd('/repos/mono/packages/app/src')).toBe('p_app')
+    expect(projectNameForCwd('/repos/mono/packages/tools')).toBeNull()
+    expect(projectIdForCwd('/repos/mono/packages/tools')).toBeNull()
+  })
+
+  it('keeps every tree path for a node that carries no folders (auto project or older backend)', () => {
+    $projectTree.set([
+      treeNode({ id: 'p_old', label: 'Older backend', path: '/repos/old', repos: [lane('/srv/shared')] }),
+      treeNode({ id: '/srv/auto', isAuto: true, label: 'auto', path: '/srv/auto', repos: [lane('/srv/auto')] })
+    ])
+
+    expect(projectNameForCwd('/srv/shared')).toBe('Older backend')
+    expect(projectIdForCwd('/srv/shared')).toBe('p_old')
+    expect(projectIdForCwd('/srv/auto/src')).toBe('/srv/auto')
+  })
+})
+
 describe('startWorkInRepo remote capability gate (#81724)', () => {
   it('names the stale-backend remedy when a remote gateway lacks the worktree route', async () => {
     isDesktopFsRemoteMode.mockReturnValue(true)

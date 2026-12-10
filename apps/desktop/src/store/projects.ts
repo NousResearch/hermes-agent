@@ -207,20 +207,31 @@ export function followEnteredProjectCwd(cwd: string): void {
   setCurrentCwd(target)
 }
 
-// The project (explicit or auto) that owns `cwd`, by longest path match across
-// the live tree. Null when no project covers it (it'll surface as a fresh
-// auto-project on the next tree refresh).
+// The paths a tree project owns when matching a cwd: its declared folders, the repos
+// inside them, and their worktree lanes (a linked worktree lives OUTSIDE the repo root).
+// A lane that is there only because a chat filed into the project runs elsewhere owns
+// nothing: filing never moves a chat's cwd (#164194). A node without `folders` (auto
+// project, Home, or an older backend that doesn't send them) keeps every lane.
+function projectOwnedPaths(project: SidebarProjectTree): (null | string)[] {
+  const { folders } = project
+  const declared = [project.path, ...(folders ?? [])].filter(path => Boolean(path?.trim()))
+
+  const repos = folders
+    ? project.repos.filter(repo => repo.path?.trim() && declared.some(dir => isUnderPath(dir ?? '', repo.path ?? '')))
+    : project.repos
+
+  return [...declared, ...repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
+}
+
+// The project (explicit or auto) that owns `cwd`, by longest match over the
+// paths each project owns (projectOwnedPaths). Null when no project covers it
+// (it'll surface as a fresh auto-project on the next tree refresh).
 export function projectIdForCwd(cwd: string): null | string {
   let best: null | string = null
   let bestLen = -1
 
   for (const project of $projectTree.get()) {
-    // Match project + repo roots AND each worktree-lane path: a linked worktree
-    // (e.g. a sibling `repo-retry`) lives OUTSIDE the repo root, so root-prefix
-    // matching alone would miss it — but it's still part of the project.
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
+    for (const path of projectOwnedPaths(project)) {
       const p = (path || '').trim()
 
       if (p && isUnderPath(p, cwd) && p.length > bestLen) {
@@ -256,9 +267,7 @@ export function projectNameForCwd(cwd: string): null | string {
       continue
     }
 
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
+    for (const path of projectOwnedPaths(project)) {
       const p = (path || '').trim()
 
       if (p && isUnderPath(p, target) && p.length > bestLen) {
@@ -1330,6 +1339,7 @@ function projectInfoToTreeNode(project: ProjectInfo): SidebarProjectTree {
     color: project.color ?? null,
     icon: project.icon ?? null,
     isAuto: false,
+    folders: project.folders.map(folder => folder.path),
     repos: [],
     sessionCount: 0,
     previewSessions: []

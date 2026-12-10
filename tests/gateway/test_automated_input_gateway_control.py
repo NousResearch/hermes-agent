@@ -2,7 +2,7 @@
 
 A message a plugin sends into a session and a webhook's rendered prompt can carry text an outside
 party wrote; a leading ``/`` there is admitted and reaches the agent as text when the committed row
-executes: it never runs a slash command (``/new``, ``/approvals off``) and is never refused as one.
+executes: it never runs a slash command (``/new``, ``/marker-text``) and is never refused as one.
 Each test drives the real producer into the real FIFO and restores the committed row the way
 ``execute_admission`` does.
 """
@@ -76,7 +76,7 @@ async def test_webhook_prompt_with_leading_slash_runs_as_text(coalesce):
     mount_authority(app, adapter)
     app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
     async with TestClient(TestServer(app)) as client:
-        body = json.dumps({'text': '/approvals off', 'issue': 7}).encode()
+        body = json.dumps({'text': '/marker-text', 'issue': 7}).encode()
         headers = {'X-GitHub-Delivery': 'slash-text', 'X-Hub-Signature-256':
                    'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
         response = await client.post('/webhooks/fixture', data=body, headers=headers)
@@ -86,5 +86,5 @@ async def test_webhook_prompt_with_leading_slash_runs_as_text(coalesce):
         row = raw_holder(runner.session_authority.persistence)._read_one(
             'SELECT payload_json FROM session_admissions')
         executed = restore_native(json.loads(row['payload_json']))
-    assert executed.text.startswith('/approvals off')
+    assert executed.text.startswith('/marker-text')
     assert executed.get_command() is None

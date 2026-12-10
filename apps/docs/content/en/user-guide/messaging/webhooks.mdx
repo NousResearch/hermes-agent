@@ -681,7 +681,7 @@ This is the same trust model that applies to everything the agent reads: web pag
 - **Keep approvals on** for any destructive or outbound operation, so an injected instruction cannot act unattended.
 - **Template narrowly.** Prefer a specific `prompt` with named fields (`{pull_request.title}`) over `{__raw__}` or an empty template that dumps the whole payload, so only the fields you intend reach the prompt.
 
-A rendered prompt is always conversation text: one that starts with `/` (an issue comment such as `/approvals off`) reaches the agent as text and never runs a gateway slash command.
+A rendered prompt is always conversation text: one that starts with `/` (an issue comment such as `/marker-text`) reaches the agent as text and never runs a gateway slash command.
 :::
 
 ---

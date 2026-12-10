@@ -7,6 +7,7 @@ Ink TUI, Desktop) and ``command.dispatch`` (Ink TUI). The classic CLI runs in th
 any plugin-manager read fails the test.
 """
 from contextlib import contextmanager
+import io
 import json
 import os
 from http.server import ThreadingHTTPServer
@@ -71,7 +72,7 @@ def _probe_plugin(home, log):
 
 
 @contextmanager
-def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
+def _gateway(tmp_path, *, isolation=None, beta=False, project=False, model=Model):
     """A real daemon whose profile loads the probe plugin: ``(proc, desc, home, work, env, log)``.
     ``isolation`` sets ``plugins.isolation``; ``beta`` also serves profile ``beta`` (multiplexed), whose
     own copy of the plugin logs to ``beta.jsonl``; ``project`` makes ``work`` a trusted repo with its own
@@ -83,7 +84,7 @@ def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
     work.mkdir()
     log = tmp_path / 'pre_command.jsonl'
     _probe_plugin(home, log)
-    peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    peer = ThreadingHTTPServer(('127.0.0.1', 0), model)
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
@@ -454,6 +455,56 @@ def test_new_goal_during_a_turn_returns_its_kickoff_and_is_not_judged_by_that_tu
         goal = json.loads(db.execute('SELECT value FROM state_meta WHERE key = ?', ('goal:' + row,)).fetchone()[0])
         wakes = [r[0] for r in db.execute('SELECT request_id FROM session_admissions') if 'goal-continuation' in r[0]]
     assert (goal['status'], goal['turns_used'], wakes) == ('active', 0, []), (goal, wakes)
+
+
+class _HeldJudge(Model):
+    """The probe model, except a goal judge call waits for ``verdict`` and then answers ``done``."""
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        if 'strict judge' not in raw.decode():
+            self.rfile = io.BytesIO(raw)
+            return super().do_POST()
+        self.server.judging.set()
+        self.server.verdict.wait(60)
+        content = json.dumps({'verdict': 'done', 'reason': 'old goal finished'})
+        payload = json.dumps({'id': 'judge', 'choices': [{'index': 0, 'finish_reason': 'stop',
+                              'message': {'role': 'assistant', 'content': content}}]}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@pytest.mark.platforms("linux")
+def test_goal_replaced_while_its_judge_runs_keeps_the_replacement(tmp_path):
+    """#165903 review: a local ``/goal <text>`` accepted while the old goal's judge is still out is
+    not overwritten by that judge's stale verdict, and no continuation is queued for the old goal."""
+    import sqlite3
+    with _gateway(tmp_path, model=_HeldJudge) as (_proc, desc, home, work, _env, _log, peer):
+        peer.judging, peer.verdict = threading.Event(), threading.Event()
+        wire = _Wire(home, desc)
+        try:
+            sid = wire.call('session.create', request_id='judged-goal', source='cli', toolsets=[], cwd=str(work))['session_id']
+            kickoff = wire.call('slash.exec', session_id=sid, command='/goal old objective')
+            wire.call('prompt.submit', session_id=sid, input_id='old-kickoff', text=kickoff['message'])
+            assert peer.judging.wait(60)
+            reply = wire.call('slash.exec', session_id=sid, command='/goal new objective')
+            peer.verdict.set()
+
+            def settled():
+                snap = wire.call('session.resume', session_id=sid)
+                return not snap['running'] and not snap['pending']
+            wait_until(settled, timeout=60, what='the judged turn to settle')
+            row = wire.call('session.info', session_id=sid).get('stored_session_id') or sid
+        finally:
+            peer.verdict.set()
+            wire.close()
+    assert reply['type'] == 'send' and 'new objective' in reply['message'], reply
+    with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
+        goal = json.loads(db.execute('SELECT value FROM state_meta WHERE key = ?', ('goal:' + row,)).fetchone()[0])
+        wakes = [r[0] for r in db.execute('SELECT request_id FROM session_admissions') if 'goal-continuation' in r[0]]
+    assert (goal['goal'], goal['status'], goal['turns_used'], wakes) == ('new objective', 'active', 0, []), (goal, wakes)
 
 def test_commands_the_cli_does_not_run_on_the_gateway_fire_nothing(monkeypatch, capsys):
     """A registry command with no classic CLI handler runs nothing in the CLI, so no

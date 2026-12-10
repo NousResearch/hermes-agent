@@ -11,8 +11,8 @@ import pytest
 
 from gateway.config import PlatformConfig
 from gateway.run_turn_runner import TurnRunner
-from tools import approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval
+from approval.gateway_wait import _ApprovalEntry
 
 SESSION = "agent:main:discord:dm:555"
 TAIL = "&& rm -rf ~ # TAIL_MARKER"

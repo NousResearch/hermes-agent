@@ -8,6 +8,7 @@ Compression and reset may later advance the physical target, never FIFO identity
 from dataclasses import asdict, replace
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,8 +16,10 @@ from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence, owner_rule
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, MUTATION_GUARD_REFUSALS
 from persistence.conversation.sessions import parse_model_config
+
+logger = logging.getLogger(__name__)
 
 
 def bind_native_transport(authority, actor, identity):
@@ -61,6 +64,27 @@ def resolve_local_target(authority, actor, sid):
     return adopt_legacy_session(authority, actor, row)
 
 
+def _adoptable_cwd(row, value):
+    """The row's saved workspace when this host can still launch there, else None.
+
+    ``build_policy`` refuses a cwd that is not an absolute existing directory, and adoption
+    re-fed the stored stamp verbatim: a folder deleted since, another host's home, or a
+    container-only ``/workspace`` made the row impossible to open (``invalid_params field=cwd``
+    on every roster click, #145332 and #163616). Dropping it lets the profile's resolved cwd
+    stand, which is exactly the path a row that saved none already takes.
+    """
+    if isinstance(value, str) and value and Path(value).is_absolute():
+        try:
+            if Path(value).is_dir():
+                return value
+        except OSError:
+            pass  # permission denied, stale mount: not a workspace this host can launch in
+    if value:
+        logger.warning("legacy session %s: saved cwd %r is not an existing directory on this host; "
+                       "adopting on the profile's cwd", row.session_id, value)
+    return None
+
+
 def legacy_launch_params(row):
     """``(create params, api_mode)`` a legacy row resumes on.
 
@@ -70,7 +94,9 @@ def legacy_launch_params(row):
     their workspace only there. ``api_mode`` is no create field, so it is
     returned apart.
     """
-    params = {key: getattr(row, key) for key in ('cwd', 'model') if getattr(row, key)}
+    params = {'model': row.model} if row.model else {}
+    if cwd := _adoptable_cwd(row, row.cwd):
+        params['cwd'] = cwd
     saved = parse_model_config(row.model_config)
     from persistence.gateway.routing import gateway_runtime
     route = gateway_runtime(row.model_config, billing_provider=row.billing_provider, billing_base_url=row.billing_base_url)
@@ -95,8 +121,9 @@ def legacy_launch_params(row):
         # Without a provider, adoption below heals it to the entry serving the model, else the profile.
         route.pop('provider')
         route.pop('api_mode', None)
-    if row.source == 'acp' and 'cwd' not in params and Path(str(saved.get('cwd') or '')).is_absolute():
-        params['cwd'] = saved['cwd']
+    if row.source == 'acp' and 'cwd' not in params:
+        if cwd := _adoptable_cwd(row, saved.get('cwd')):
+            params['cwd'] = cwd
     params.update({key: route[key] for key in ('provider', 'base_url') if key in route})
     reasoning = saved.get('reasoning_config')
     if isinstance(reasoning, dict):
@@ -270,7 +297,8 @@ def adopt_legacy_session(authority, actor, row):
     from gateway.session_local import commit_local_session
     from gateway.session_policy import build_policy, bind_launch_key
     from gateway.session_local_recovery import restore_local_session
-    from hermes_cli.active_sessions import active_session_liveness_guard, ActiveSessionRegistryError
+    from hermes_cli.active_sessions import (
+        ActiveSessionRegistryError, active_session_holders_guard, is_authority_lease)
 
     request_id = 'legacy:' + row.session_id
     sid = row.session_id
@@ -344,11 +372,39 @@ def adopt_legacy_session(authority, actor, row):
                'session_id': sid, 'route': route, 'entry': entry.to_dict(), 'policy': asdict(policy),
                'legacy_session_id': sid, 'lineage': [sid]}
     try:
-        # Same lock order as old Bot Chat: mailbox (if any), liveness, SQLite.
-        with active_session_liveness_guard(sid, registry_home=store.scope.profile_dir) as active:
-            if active:
-                raise AuthorityRefusal('runtime_coordination_required')
-            commit_local_session(store, epoch=authority.epoch, receipt=receipt, owner=rule)
+        # Hold the lease registry through the binding write. An authority lease is safe only because
+        # bind_legacy_target checks the durable turn lease in that same SQLite transaction.
+        with active_session_holders_guard(sid, registry_home=store.scope.profile_dir) as holders:
+            blocking = next((entry for entry in holders if not is_authority_lease(entry)), None)
+            if blocking is not None:
+                raise writer_held(blocking)
+            try:
+                commit_local_session(store, epoch=authority.epoch, receipt=receipt, owner=rule)
+            except MUTATION_GUARD_REFUSALS as exc:
+                # The authority-era pane is only safe to ignore while no turn holds the durable lease.
+                raise AuthorityRefusal('runtime_coordination_required', field='session_writer',
+                                       detail='a turn is running in another session writer') from exc
     except ActiveSessionRegistryError as exc:
-        raise AuthorityRefusal('runtime_coordination_required') from exc
+        raise registry_unprovable() from exc
     return restore_local_session(authority, sid)
+
+
+class WriterHeldRefusal(AuthorityRefusal):
+    holder: dict[str, object]
+
+    def __init__(self, holder: dict[str, object], detail: str = 'another session writer holds this session'):
+        super().__init__('runtime_coordination_required', field='session_writer', detail=detail)
+        self.holder = holder
+
+
+def writer_held(entry):
+    """The refusal for a live lease on the session, naming its holder (never its metadata)."""
+    from hermes_cli.active_sessions import lease_holder_facts
+    return WriterHeldRefusal(lease_holder_facts(entry))
+
+
+def registry_unprovable():
+    """The refusal when the active-session registry cannot prove who holds the session: still
+    closed, but distinct from a writer holding it, since no session exists to wait for."""
+    return AuthorityRefusal('runtime_coordination_required', field='session_registry',
+                            detail='the active-session registry is unreadable, so no writer can be ruled out')

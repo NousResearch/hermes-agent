@@ -9,12 +9,12 @@ choice.
 
 ## The three real caps in Hermes
 
-All resolved through `tools.delegate_tool._get_max_concurrent_children()`,
+All resolved through `agent.subagents.spawn._get_max_concurrent_children()`,
 which reads `delegation.max_concurrent_children` from `config.yaml`
-(env fallback `DELEGATION_MAX_CONCURRENT_CHILDREN`, default 3). Floor of 1.
+(default 10). Floor of 1.
 **No hard ceiling.**
 
-1. **Per-call hard reject** — `tools/delegate_tool.py` (~line 1953).
+1. **Per-call hard reject** — `agent/subagents/spawn.py` (~line 1953).
    If `len(tasks) > max_children`, the call returns a `tool_error` with the
    exact message: `"Too many tasks: {N} provided, but
    max_concurrent_children is {M}. ..."` The model sees this as a failed
@@ -44,10 +44,12 @@ hermes config get delegation.max_concurrent_children
 
 # 2. Did Hermes' truncator or rejector actually fire?
 #    search_files(pattern="Truncated.*delegate_task|Too many tasks", path="~/.hermes/logs/agent.log")
-#    Read the newest hits; if neither line appears, neither cap path executed.
+#    Matches come back oldest first, 50 at a time: for the newest, repeat with offset=50, 100, ...
+#    until a call returns fewer than 50 (or read_file the log's last page).
+#    If neither line appears, neither cap path executed.
 
 # 3. Confirm the resolver returns what config says (in venv with hermes on path)
-python -c "from tools.delegate_tool import _get_max_concurrent_children; \
+python -c "from agent.subagents.spawn import _get_max_concurrent_children; \
            print(_get_max_concurrent_children())"
 ```
 

@@ -619,6 +619,32 @@ def test_fd_soft_limit_fails_open_for_importable_resource_stub(monkeypatch):
     assert readpool_module._fd_headroom_ok() is True
 
 
+@pytest.mark.platforms("windows")
+def test_fd_soft_limit_remembers_a_missing_resource_module(monkeypatch):
+    """Where ``resource`` does not exist (Windows), the failed import is attempted once.
+
+    Python does not cache a failed import, so re-trying it on every read-connection
+    checkout walked sys.path under the import lock from every reader thread (#143256).
+    A finder at the END of sys.meta_path only sees lookups every real finder failed."""
+    import sys
+
+    from persistence.sqlite._state import readpool
+
+    attempts = []
+
+    class _RecordMisses:
+        @staticmethod
+        def find_spec(name, path=None, target=None):
+            if name == "resource":
+                attempts.append(name)
+
+    monkeypatch.setattr(readpool, "_resource_unavailable", False)
+    monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, _RecordMisses])
+    for _ in range(50):
+        assert readpool._fd_soft_limit() is None
+    assert attempts == ["resource"]
+
+
 @pytest.mark.requires_wal
 def test_duplicate_handles_on_one_path_are_reported(db, caplog):
     """The one-shot warning must identify earlier holders, not just the last opener."""

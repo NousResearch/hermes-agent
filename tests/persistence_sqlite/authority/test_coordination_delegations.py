@@ -1,4 +1,4 @@
-"""The SQLite delegation-ledger verbs against tools/async_delegation.py, and their transaction shape.
+"""The SQLite delegation-ledger verbs against agent/subagents/background.py, and their transaction shape.
 
 Each parity case writes the ledger rows into a schema-built ``state.db``, keeps a copy, runs the legacy function with
 ``HERMES_HOME`` at the profile home (the ledger resolves its file there), restores the copy and runs the backend verb
@@ -19,8 +19,8 @@ from typing import Any, Callable, Iterable
 
 import pytest
 
-import tools.async_delegation as ad
-import tools.async_delegation_recovery_hints as hints
+import agent.subagents.background as ad
+import agent.subagents.recovery_hints as hints
 from gateway.status import get_process_start_time
 from persistence import PersistenceError
 from persistence.authority.coordination import DELEGATION_CLAIM_STALE_SECONDS, DelegationRecovery, OwnerStamp, RecordedOwner
@@ -28,7 +28,7 @@ from persistence.sqlite._holder import StoreHolder
 from tests.contracts.authority.test_coordination import dead_pid
 from tests.persistence_sqlite.authority.conftest import NOW
 from tests.persistence_sqlite.conftest import store_for
-from tools.delegation_redaction import redact_child_result, redact_completion_event
+from agent.subagents.redaction import redact_child_result, redact_completion_event
 
 pytestmark = pytest.mark.usefixtures("clock")
 

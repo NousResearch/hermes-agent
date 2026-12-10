@@ -122,3 +122,20 @@ def warn_once_on_pin_disagreement(model: str, base_url: str, config_context_leng
         model, f"{config_context_length:,}", f"{advertised:,}",
     )
     return True
+
+
+def configured_context_length_for_runtime(agent, config: dict) -> Optional[int]:
+    """The configured context ceiling for ``agent``'s runtime (model, provider, base_url), or ``None``.
+
+    The durable ``model.context_length`` pin when it describes this runtime, else the route-matching
+    custom-provider override (per-model, then entry-level). The precedence construction and every live
+    switch apply; editors that show "the context this runtime uses" read it here (#116467).
+    """
+    from agent.agent_init import config_context_length_for_runtime
+    from hermes_cli.config import get_compatible_custom_providers, get_custom_provider_context_length
+    intent = config_context_length_for_runtime(agent, config)
+    if intent is not None:
+        return intent
+    return get_custom_provider_context_length(
+        model=agent.model, base_url=agent.base_url, custom_providers=get_compatible_custom_providers(config)
+    )

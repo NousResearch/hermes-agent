@@ -22,6 +22,56 @@ def test_auto_backend_uses_only_compatible_pins(target, vendor, expected):
         binaries.resolve_backend("cuda", target="darwin-arm64")
 
 
+@pytest.fixture
+def nvidia_driver(monkeypatch):
+    """Set what the NVIDIA driver reports, relative to the toolkit of the pinned CUDA build."""
+    from hermes_platform.host import cuda_driver
+
+    package = pm.get_package("llamacpp-cuda")
+    major, minor = package.toolkit(Lockfile(paths.lockfile_path()).version("llamacpp-cuda"))
+
+    def report(*, releases_behind: int, capabilities: list[tuple[int, int]]) -> None:
+        monkeypatch.setattr(cuda_driver, "cuda_driver_version", lambda: (major, minor - releases_behind))
+        monkeypatch.setattr(cuda_driver, "cuda_compute_capabilities", lambda: tuple(capabilities))
+
+    return report
+
+
+def test_auto_leaves_cuda_only_when_the_driver_cannot_load_the_pinned_build(nvidia_driver):
+    """A GPU the CUDA build has no device code for (7.5: RTX 20, GTX 16) compiles it at load, which
+    a driver older than the build's toolkit refuses. Every other NVIDIA machine keeps CUDA."""
+    target = pm.current_target()
+    nvidia_driver(releases_behind=0, capabilities=[(7, 5)])
+    with_current_driver = binaries.resolve_backend("auto", gpu_vendor="nvidia", target=target)
+
+    nvidia_driver(releases_behind=1, capabilities=[(7, 5)])
+    assert binaries.resolve_backend("auto", gpu_vendor="nvidia", target=target) != "cuda"
+    # An explicit backend is used as given.
+    assert binaries._candidates("cuda", "nvidia", target) == ("cuda",)
+
+    nvidia_driver(releases_behind=1, capabilities=[(12, 0)])
+    assert binaries.resolve_backend("auto", gpu_vendor="nvidia", target=target) == with_current_driver
+
+
+@pytest.mark.platforms("linux", "windows")
+def test_an_installed_cuda_engine_serves_until_a_build_the_driver_loads_is_installed(
+        nvidia_driver, monkeypatch, tmp_path):
+    """Moving the pin must not take a working engine away: the older CUDA engine keeps serving, and
+    the update installs a build that runs on this driver, which then serves."""
+    from pm.install import InstalledPackage
+
+    installed = {"llamacpp-cuda": InstalledPackage(tmp_path, "1", tmp_path / "llama-server")}
+    monkeypatch.setattr(pm, "installed_package", lambda name, **_: installed.get(name))
+    monkeypatch.setattr("hermes_cli.local_runtime.bootstrap._detect_gpu_vendor", lambda: "nvidia")
+    nvidia_driver(releases_behind=1, capabilities=[(7, 5)])
+
+    assert binaries.installed_engine("auto").backend == "cuda"
+
+    update = binaries.resolve_backend("auto")
+    installed[binaries.BACKEND_PACKAGES[update]] = InstalledPackage(tmp_path, "2", tmp_path / "llama-server")
+    assert binaries.installed_engine("auto").backend == update != "cuda"
+
+
 def test_linux_cuda_runtime_libraries_land_beside_the_server(tmp_path):
     """The engine's RUNPATH is $ORIGIN and its archive carries neither the CUDA
     runtime nor OpenMP, so the cudart tarball's top-level dir and the libgomp

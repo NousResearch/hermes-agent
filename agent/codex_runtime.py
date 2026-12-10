@@ -92,8 +92,8 @@ def _prune_zero_event_retry_payload(api_kwargs: dict, attempt: int, attempts: in
     policy -- bounded preview + recoverable ``<persisted-output>`` reference -- and ONE log line
     records the size delta. When nothing is prunable the resend is logged as unchanged. The
     caller's kwargs are never mutated; only the retried wire payload changes."""
-    from tools.budget_config import DEFAULT_BUDGET
-    from tools.tool_result_storage import maybe_persist_tool_result
+    from tools.results import DEFAULT_BUDGET
+    from tools.results import maybe_persist_tool_result
 
     items = api_kwargs.get("input")
     if not isinstance(items, list):
@@ -197,6 +197,9 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
             context_window = getattr(turn, "model_context_window", None)
             if isinstance(context_window, int) and context_window > 0:
                 compressor.context_length = context_window
+                from agent.context_default_record import confirm_context_length
+                # The app-server reported this window for the turn's route: an idle read may keep it.
+                confirm_context_length(context_window, getattr(compressor, "model", ""), getattr(compressor, "base_url", ""))
         except Exception:
             logger.debug("codex app-server usage update failed", exc_info=True)
     if isinstance(messages, list):
@@ -655,7 +658,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # unattended platforms can have one registered with nobody to answer it, so they get none and fail closed at once.
     approval_callback = None
     with suppress(Exception):
-        from tools.approval_context import _no_user_can_answer
+        from approval.context import _no_user_can_answer
         from tools.terminal_tool import _get_approval_callback
         if not _no_user_can_answer():
             approval_callback = _get_approval_callback()
@@ -663,7 +666,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # explicit approval bypass (approvals.mode: off, /yolo, --yolo, HERMES_YOLO_MODE) hands policy to codex's sandbox.
     auto_approve_requests = False
     try:
-        from tools.approval import is_approval_bypass_active
+        from approval.gate import is_approval_bypass_active
         auto_approve_requests = is_approval_bypass_active()
     except Exception:
         logger.debug("codex app-server: approval-bypass lookup failed; keeping fail-closed default", exc_info=True)
@@ -815,7 +818,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         _close_codex_session(agent)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
-            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/codex-runtime auto`.",
+            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
@@ -1257,7 +1260,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     # Delta-sink claim for the CURRENT physical attempt (None until the stream opens). A newer attempt that
     # claims the sink supersedes this token; that only silences OUR live callbacks — consumption continues,
     # because stopping here handed the gateway a "completed" response missing its tail (#69486).
-    writer_token = {"value": None, "raw_stream": None, "superseded_logged": False}
+    writer_token: dict[str, Any] = {"value": None, "raw_stream": None, "superseded_logged": False}
 
     def _request_is_current() -> bool:
         return request_token is None or getattr(agent, "_active_codex_stream_request_token", None) is request_token

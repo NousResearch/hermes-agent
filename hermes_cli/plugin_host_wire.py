@@ -56,11 +56,20 @@ class PluginHostUnsupported(RuntimeError):
     """A ctx method that cannot cross the plugin-host boundary."""
 
 
-_REMOTE_EXCEPTIONS = {
+_REMOTE_EXCEPTIONS: dict[str, type[BaseException]] = {
     cls.__name__: cls for cls in (ValueError, TypeError, KeyError, FileNotFoundError, PermissionError,
                                   NotImplementedError, TimeoutError, LookupError, RuntimeError)
 }
 _REMOTE_EXCEPTIONS["PluginHostUnsupported"] = PluginHostUnsupported
+
+
+class HostCallableReleased(LookupError):
+    """A hosted provider called a host-side callable whose receiver is gone (the per-turn agent was
+    collected, or the ref id is unknown). Registered below so it crosses as itself: the child side
+    no-ops exactly this and lets every other error through."""
+
+
+_REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 
 
 def error_payload(exc: BaseException) -> dict[str, Any]:
@@ -241,6 +250,24 @@ def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict
     try:
         hints = typing.get_type_hints(fn)
         params = list(inspect.signature(fn).parameters.values())[1:]  # drop ``self``
+    except (NameError, TypeError, ValueError, AttributeError):
+        return args, kwargs
+    by_position = [p.name for p in params
+                   if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    restored = [restore(value, hints.get(name)) for value, name in zip(args, by_position)]
+    restored += list(args[len(restored):])
+    by_name = {p.name for p in params
+               if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+    return restored, {k: restore(v, hints.get(k)) if k in by_name else v for k, v in kwargs.items()}
+
+
+def restore_callback_arguments(fn: Callable[..., Any], args: list, kwargs: dict) -> tuple[list, dict]:
+    """``args``/``kwargs`` for a call to the already-bound callback ``fn``, each rebuilt as its
+    declared parameter type (an ``AgentNotice`` crosses as a ``Record`` and comes back as the real
+    dataclass). Unlike :func:`restore_arguments` there is no ``self`` to drop."""
+    try:
+        hints = typing.get_type_hints(fn)
+        params = list(inspect.signature(fn).parameters.values())
     except (NameError, TypeError, ValueError, AttributeError):
         return args, kwargs
     by_position = [p.name for p in params

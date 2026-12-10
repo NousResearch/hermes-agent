@@ -1,4 +1,4 @@
-"""Tests for tools/tool_search.py — progressive tool disclosure.
+"""Tests for tools/deferral.py — progressive tool disclosure.
 
 Coverage targets — these mirror the issues called out in the OpenClaw tool
 search report. Every test that names an OpenClaw issue is the regression
@@ -46,7 +46,7 @@ class TestConfigParsing:
         recognizes the key); a user list replaces it wholesale, [] keeps every tool eager, and a
         scalar is warned about (naming the expected shape) before falling back to the default."""
         from hermes_cli.config_defaults import DEFAULT_CONFIG
-        from tools.tool_search import ToolSearchConfig, _DEFAULT_DEFERRED_TOOLS
+        from tools.deferral import ToolSearchConfig, _DEFAULT_DEFERRED_TOOLS
 
         configured = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
         assert isinstance(DEFAULT_CONFIG["tools"]["tool_search"]["defer"], list) and configured
@@ -55,18 +55,18 @@ class TestConfigParsing:
         assert ToolSearchConfig.from_raw({"defer": ["terminal"]}).effective_defer_tools == {"terminal"}
         assert ToolSearchConfig.from_raw({"defer": []}).effective_defer_tools == set()
 
-        with caplog.at_level("WARNING", logger="tools.tool_search"):
+        with caplog.at_level("WARNING", logger="tools.deferral"):
             assert ToolSearchConfig.from_raw({"defer": "todo_list"}).effective_defer_tools == configured
         assert any(r.levelname == "WARNING" for r in caplog.records)
 
     def test_bool_true_maps_to_auto(self):
-        from tools.tool_search import ToolSearchConfig
+        from tools.deferral import ToolSearchConfig
         cfg = ToolSearchConfig.from_raw(True)
         assert cfg.enabled == "auto"
 
 
     def test_search_limits_clamped(self):
-        from tools.tool_search import ToolSearchConfig
+        from tools.deferral import ToolSearchConfig
         cfg = ToolSearchConfig.from_raw({
             "search_default_limit": 999,
             "max_search_limit": 999,
@@ -83,8 +83,8 @@ class TestConfigParsing:
 class TestClassification:
     def test_core_tools_never_defer(self):
         """The critical invariant from the OpenClaw report."""
-        from tools.tool_search import is_deferrable_tool_name
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.deferral import is_deferrable_tool_name
+        from tools.toolsets import _HERMES_CORE_TOOLS
         assert _HERMES_CORE_TOOLS
         for core_name in _HERMES_CORE_TOOLS:
             assert not is_deferrable_tool_name(core_name), (
@@ -92,15 +92,15 @@ class TestClassification:
             )
 
     def test_bridge_tools_never_defer(self):
-        from tools.tool_search import is_deferrable_tool_name, BRIDGE_TOOL_NAMES
+        from tools.deferral import is_deferrable_tool_name, BRIDGE_TOOL_NAMES
         for name in BRIDGE_TOOL_NAMES:
             assert not is_deferrable_tool_name(name)
 
     def test_gui_surface_tools_never_defer(self):
         """Session-gated GUI tools stay direct and stay off the global core list."""
         from tools.registry import discover_builtin_tools, registry
-        from tools.tool_search import _DIRECT_SURFACE_TOOLSETS, is_deferrable_tool_name
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.deferral import _DIRECT_SURFACE_TOOLSETS, is_deferrable_tool_name
+        from tools.toolsets import _HERMES_CORE_TOOLS
 
         discover_builtin_tools()
         surface = [n for n, ts in registry.get_tool_to_toolset_map().items()
@@ -115,7 +115,7 @@ class TestClassification:
         """tools.tool_search.defer: [] restores the everything-eager legacy:
         GUI tools alone no longer activate the bridge."""
         from tools.registry import discover_builtin_tools
-        from tools.tool_search import ToolSearchConfig, assemble_tool_defs
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
 
         discover_builtin_tools()
         names = {"read_window_below", "set_theme", "project_list"}
@@ -132,7 +132,7 @@ class TestClassification:
         files, memory...) stay direct — the deferral set is the CURATED list,
         not all of core."""
         from tools.registry import discover_builtin_tools, registry
-        from tools.tool_search import (
+        from tools.deferral import (
             BRIDGE_TOOL_NAMES,
             ToolSearchConfig,
             assemble_tool_defs,
@@ -174,7 +174,7 @@ class TestClassification:
         This is the OpenClaw #84141 regression guard (cron lost ``exec``
         because it wasn't in the catalog).
         """
-        from tools.tool_search import classify_tools
+        from tools.deferral import classify_tools
         # Build a tool def for something we don't have a registry entry for.
         defs = [_td("xx_unknown_tool", "Unknown tool")]
         visible, deferrable = classify_tools(defs)
@@ -190,13 +190,13 @@ class TestClassification:
 
 class TestThresholdGate:
     def test_off_never_activates(self):
-        from tools.tool_search import ToolSearchConfig, should_activate
+        from tools.deferral import ToolSearchConfig, should_activate
         cfg = ToolSearchConfig.from_raw({"enabled": "off"})
         assert not should_activate(cfg, deferrable_tokens=1_000_000, context_length=200_000)
 
 
     def test_token_estimate_proportional_to_schema_size(self):
-        from tools.tool_search import estimate_tokens_from_schemas
+        from tools.deferral import estimate_tokens_from_schemas
         small = [_td("a", "x")]
         big = [_td(f"name_{i}", f"description for tool {i} " * 20,
                    {"q": {"type": "string", "description": "search query " * 10}})
@@ -214,7 +214,7 @@ class TestThresholdGate:
 class TestRetrieval:
     def _fake_catalog(self):
         """Build a catalog directly without touching the registry."""
-        from tools.tool_search import CatalogEntry
+        from tools.deferral import CatalogEntry
         from tools.tool_search_catalog import _tokenize, _entry_search_text
         defs = [
             _td("github_create_issue", "Open a new issue in a GitHub repository",
@@ -238,14 +238,14 @@ class TestRetrieval:
         return catalog
 
     def test_search_finds_relevant_tool(self):
-        from tools.tool_search import search_catalog
+        from tools.deferral import search_catalog
         hits = search_catalog(self._fake_catalog(), "create a github issue", limit=3)
         names = [h.name for h in hits]
         assert names[0] == "github_create_issue"
 
 
     def test_search_respects_limit(self):
-        from tools.tool_search import search_catalog
+        from tools.deferral import search_catalog
         hits = search_catalog(self._fake_catalog(), "github", limit=1)
         assert len(hits) <= 1
 
@@ -260,7 +260,7 @@ class TestRelevanceFloor:
     """
 
     def _catalog(self):
-        from tools.tool_search import build_catalog
+        from tools.deferral import build_catalog
         defs = [
             _td("github_rerun_failed_workflow_run_jobs",
                 "Re-run failed jobs in a workflow run",
@@ -283,27 +283,27 @@ class TestRelevanceFloor:
     def test_incidental_single_term_match_is_filtered(self):
         # Every term answerable (each in exactly one document), so the rarest-token
         # gate admits the tool sharing that one word; the floor must not.
-        from tools.tool_search import search_catalog
+        from tools.deferral import search_catalog
         hits = search_catalog(self._catalog(), "run shell command execute code", limit=5)
         assert hits == []
 
     def test_short_queries_are_untouched(self):
         # Below 4 answerable terms wording legitimately differs by a word.
-        from tools.tool_search import search_catalog
+        from tools.deferral import search_catalog
         hits = search_catalog(self._catalog(), "list issues", limit=5)
         assert any(h.name == "github_list_issues" for h in hits)
         hits = search_catalog(self._catalog(), "send message", limit=5)
         assert any(h.name == "slack_send_message" for h in hits)
 
     def test_long_query_with_real_coverage_still_matches(self):
-        from tools.tool_search import search_catalog
+        from tools.deferral import search_catalog
         hits = search_catalog(
             self._catalog(), "create issue github repository title", limit=5)
         assert hits and hits[0].name == "github_create_issue"
         assert all(h.name != "github_rerun_failed_workflow_run_jobs" for h in hits)
 
     def test_exact_name_match_bypasses_coverage(self):
-        from tools.tool_search import search_catalog
+        from tools.deferral import search_catalog
         hits = search_catalog(self._catalog(), "github_create_issue", limit=5)
         assert hits and hits[0].name == "github_create_issue"
 
@@ -316,7 +316,7 @@ class TestRelevanceFloor:
 class TestAssembly:
     def test_no_deferrable_returns_unchanged(self):
         """Pure-core toolset: pass-through, no bridge tools added."""
-        from tools.tool_search import assemble_tool_defs, ToolSearchConfig
+        from tools.deferral import assemble_tool_defs, ToolSearchConfig
         defs = [_td("terminal", "Run shell"), _td("read_file", "Read a file")]
         result = assemble_tool_defs(
             defs,
@@ -327,7 +327,7 @@ class TestAssembly:
         assert {t["function"]["name"] for t in result.tool_defs} == {"terminal", "read_file"}
 
     def test_idempotent_when_bridge_already_present(self):
-        from tools.tool_search import assemble_tool_defs, ToolSearchConfig
+        from tools.deferral import assemble_tool_defs, ToolSearchConfig
         defs = [_td("terminal", "Run shell"), _td("tool_search", "old")]
         result = assemble_tool_defs(
             defs,
@@ -347,12 +347,12 @@ class TestAssembly:
 
 class TestBridgeDispatch:
     def test_tool_search_requires_queries(self):
-        from tools.tool_search import dispatch_tool_search
+        from tools.deferral import dispatch_tool_search
         result = dispatch_tool_search({}, current_tool_defs=[])
         assert "error" in json.loads(result)
 
     def test_tool_search_rejects_empty_and_overcap_queries(self):
-        from tools import tool_search
+        from tools import deferral as tool_search
 
         cfg = tool_search.ToolSearchConfig.from_raw({})
         assert "error" in json.loads(tool_search.dispatch_tool_search(
@@ -366,7 +366,7 @@ class TestBridgeDispatch:
 
     def test_empty_search_keeps_connected_sources_discoverable(self):
         from tools.registry import registry
-        from tools.tool_search import dispatch_tool_search
+        from tools.deferral import dispatch_tool_search
 
         name = "recovery_catalog_create_record"
         tool_def = _td(name, "Create a record in the connected catalog service.")
@@ -395,7 +395,7 @@ class TestBridgeDispatch:
 
 
     def test_resolve_underlying_call_parses_object_args(self):
-        from tools.tool_search import resolve_underlying_call
+        from tools.deferral import resolve_underlying_call
         _name, _args, err = resolve_underlying_call({
             "name": "unknown_xxx",
             "arguments": {"foo": "bar"},
@@ -406,7 +406,7 @@ class TestBridgeDispatch:
 
     def test_resolve_underlying_call_rejects_recursion(self):
         """tool_call cannot invoke tool_call itself."""
-        from tools.tool_search import resolve_underlying_call, TOOL_CALL_NAME
+        from tools.deferral import resolve_underlying_call, TOOL_CALL_NAME
         _name, _args, err = resolve_underlying_call({
             "name": TOOL_CALL_NAME,
             "arguments": {},
@@ -418,7 +418,7 @@ class TestBridgeDispatch:
         """An OpenAI-compatible gateway emitting ``arguments: ""`` for a parameterless deferred tool
         must execute with {} instead of looping on a JSON parse error (#83937); malformed
         non-blank arguments still fail closed."""
-        from tools.tool_search import resolve_underlying_call
+        from tools.deferral import resolve_underlying_call
         name, args, err = resolve_underlying_call({"calls": [{"name": "todo_list", "arguments": raw_args}]})
         assert (name, args, err) == ("todo_list", {}, None)
         _, _, err = resolve_underlying_call({"calls": [{"name": "todo_list", "arguments": '{"todos": ['}]})
@@ -434,9 +434,9 @@ class TestHandleFunctionCallIntegration:
 
     def test_tool_search_emits_one_terminal_hook(self, monkeypatch):
         """Inline bridge results still complete the tool lifecycle."""
-        import model_tools
+        from tools import calls as call_path
         from hermes_cli import lifecycle
-        from tools import tool_search
+        from tools import deferral as tool_search
 
         events = []
         monkeypatch.setattr(
@@ -455,7 +455,7 @@ class TestHandleFunctionCallIntegration:
             lambda *args, **kwargs: json.dumps({"results": []}),
         )
 
-        result = model_tools.handle_function_call(
+        result = call_path.handle_function_call(
             function_name="tool_search",
             function_args={"queries": ["private-query"]},
             session_id="private-session",
@@ -491,7 +491,7 @@ class TestRegression_OpenClawCron84141:
     def test_unwrap_rejects_core_tool_attempt(self):
         """Even if the model tries to invoke a core tool through tool_call,
         we reject the call and tell the model to use it directly."""
-        from tools.tool_search import resolve_underlying_call
+        from tools.deferral import resolve_underlying_call
         _, _, err = resolve_underlying_call({
             "name": "terminal",
             "arguments": {"command": "echo hi"},
@@ -511,7 +511,7 @@ class TestRegression_ToolsetScoping:
     actually ran.
 
     The fix threads the session's enabled/disabled toolsets into the bridge
-    dispatch (model_tools.handle_function_call) and the executor unwrap
+    dispatch (tools.calls.handle_function_call) and the executor unwrap
     (agent.tool_executor), scoping both the searchable catalog and the
     invocable set to the session's own toolsets.
     """
@@ -531,7 +531,7 @@ class TestRegression_ToolsetScoping:
         )
 
     def test_search_catalog_is_scoped_to_session_toolsets(self):
-        import model_tools
+        from tools import calls as call_path
 
         for i in range(12):
             self._register(f"mcp_scoped_gh_{i}", "mcp-scoped-gh")
@@ -539,7 +539,7 @@ class TestRegression_ToolsetScoping:
 
         # tool_search scoped to the github toolset must not count the
         # out-of-scope plugin tool (or any of the host registry).
-        result = model_tools.handle_function_call(
+        result = call_path.handle_function_call(
             function_name="tool_search",
             function_args={"queries": ["mcp_scoped_gh"], "limit": 5},
             enabled_toolsets=["mcp-scoped-gh"],
@@ -555,11 +555,11 @@ class TestRegression_ToolsetScoping:
 
 
     def test_scoped_deferrable_names_helper(self):
-        from tools.tool_search import scoped_deferrable_names
+        from tools.deferral import scoped_deferrable_names
 
         self._register("mcp_helper_op", "mcp-helper")
-        import model_tools
-        defs = model_tools.get_tool_definitions(
+        from tools import schemas as tool_schemas
+        defs = tool_schemas.get_tool_definitions(
             enabled_toolsets=["mcp-helper"],
             quiet_mode=True,
             skip_tool_search_assembly=True,
@@ -581,7 +581,7 @@ class TestCatalogListing:
     def test_default_listing_cap_bounds_fixed_catalog_overhead(self):
         """The default manifest must not grow back to the old 20K-token cap."""
         from tools.registry import registry
-        from tools.tool_search import (
+        from tools.deferral import (
             ToolSearchConfig,
             assemble_tool_defs,
             estimate_tokens_from_schemas,
@@ -663,7 +663,7 @@ class TestCatalogListing:
 
 
     def test_assembly_listing_off_keeps_legacy_description(self):
-        from tools.tool_search import assemble_tool_defs, ToolSearchConfig
+        from tools.deferral import assemble_tool_defs, ToolSearchConfig
         for i in range(30):
             self._register(f"mcp_x_{i}")
         defs = [_td(f"mcp_x_{i}", "Deferred.") for i in range(30)]
@@ -729,7 +729,7 @@ class TestDeferredCallSchemaProbe:
         )
 
     def test_validator_returns_schema_for_missing_required(self):
-        from tools.tool_search import validate_deferred_call_args
+        from tools.deferral import validate_deferred_call_args
 
         self._register("mcp_probe_docs_get", "mcp-probe")
         err = validate_deferred_call_args("mcp_probe_docs_get", {})
@@ -741,17 +741,17 @@ class TestDeferredCallSchemaProbe:
 
 
     def test_validator_never_blocks_unvalidatable_tools(self):
-        from tools.tool_search import validate_deferred_call_args
+        from tools.deferral import validate_deferred_call_args
 
         # Unknown tool → no schema → dispatch (downstream scope gate handles it).
         assert validate_deferred_call_args("mcp_no_such_tool_xyz", {}) is None
 
 
     def test_valid_tool_call_still_dispatches(self):
-        import model_tools
+        from tools import calls as call_path
 
         self._register("mcp_probe_valid_op", "mcp-probe-valid")
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": "mcp_probe_valid_op",
                            "arguments": {"document_id": "abc"}},
@@ -761,7 +761,7 @@ class TestDeferredCallSchemaProbe:
         assert result.get("doc") == "abc"
 
     def test_invalid_enum_is_blocked_before_dispatch(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_enum_validation"
@@ -774,7 +774,7 @@ class TestDeferredCallSchemaProbe:
             "required": ["priority"],
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"priority": "urgent"}},
             enabled_toolsets=[toolset],
@@ -810,7 +810,7 @@ class TestDeferredCallSchemaProbe:
     def test_validator_reports_nested_constraint_path(
         self, suffix, arguments, expected_path, expected_constraint,
     ):
-        from tools.tool_search import validate_deferred_call_args
+        from tools.deferral import validate_deferred_call_args
 
         calls = []
         name = f"mcp_probe_{suffix}"
@@ -833,7 +833,7 @@ class TestDeferredCallSchemaProbe:
         assert result["constraint"] == expected_constraint
 
     def test_coercible_arguments_validate_then_dispatch_repaired(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_coercion_validation"
@@ -844,7 +844,7 @@ class TestDeferredCallSchemaProbe:
             "required": ["count"],
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"count": "42"}},
             enabled_toolsets=[toolset],
@@ -854,7 +854,7 @@ class TestDeferredCallSchemaProbe:
         assert calls == [{"count": 42}]
 
     def test_nullable_extension_remains_accepted(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_nullable_validation"
@@ -865,7 +865,7 @@ class TestDeferredCallSchemaProbe:
             "required": ["value"],
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"value": None}},
             enabled_toolsets=[toolset],
@@ -874,8 +874,64 @@ class TestDeferredCallSchemaProbe:
         assert result["ok"] is True
         assert calls == [{"value": None}]
 
+    @pytest.mark.parametrize(("name", "arguments"), [
+        ("clarify", {"questions": [{"question": f"q{n}"} for n in range(6)]}),
+        ("read_file", {"path": "notes.txt", "limit": 5000}),
+        ("web_extract", {"urls": [f"https://example.com/{n}" for n in range(6)]}),
+        ("web_search", {"query": "hermes", "limit": 500}),
+    ])
+    def test_built_in_tool_applies_its_own_maximums_and_list_size_limits(self, name, arguments):
+        """A built-in handler cuts or refuses a number or a list above its limit on a direct call,
+        so the same value sent through tool_call reaches that handler instead of being refused."""
+        import tools.schemas  # registers the built-in tools
+        from tools.deferral import validate_deferred_call_args
+
+        assert validate_deferred_call_args(name, arguments) is None
+
+    @pytest.mark.parametrize(("name", "arguments", "constraint"), [
+        ("vision_analyze", {"image_url": "chart.png", "question": "What is shown?", "region": [0, 0, 10, 10, 10]},
+         "maxItems"),
+        ("clarify", {"questions": []}, "minItems"),
+        ("process_manage", {"action": "log", "session_id": "proc_x", "limit": -1}, "minimum"),
+        ("web_search", {"query": "hermes", "limit": 0}, "minimum"),
+    ])
+    def test_built_in_shape_and_minimum_are_still_refused(self, name, arguments, constraint):
+        """A fixed-length list is a shape. 0 or -1 often means "all" to a model, and
+        process_manage's log handler would slice it (-1 drops the last line)."""
+        import tools.schemas  # registers the built-in tools
+        from tools.deferral import validate_deferred_call_args
+
+        assert json.loads(validate_deferred_call_args(name, arguments))["constraint"] == constraint
+
+    def test_limit_the_tool_does_not_own_is_still_refused(self, monkeypatch):
+        import tools.schemas  # registers the built-in tools
+        from tools.registry import registry
+        from tools.deferral import validate_deferred_call_args
+
+        self._register_schema("mcp_probe_bound_validation", "mcp-probe-bound", {
+            "type": "object",
+            "properties": {"count": {"type": "integer", "maximum": 5}},
+        }, [])
+        refusal = json.loads(validate_deferred_call_args("mcp_probe_bound_validation", {"count": 9}))
+        assert refusal["constraint"] == "maximum"
+
+        # video_generate's duration range comes from the active backend, and the
+        # OpenAI-compatible provider forwards the raw value (seconds=30 to a 1-10 model).
+        video = registry.get_entry("video_generate")
+        served = {"parameters": {"type": "object", "required": ["prompt"], "properties": {
+            "prompt": {"type": "string"}, "duration": {"type": "integer", "minimum": 1, "maximum": 10}}}}
+        monkeypatch.setattr(video, "check_fn", lambda: True)
+        monkeypatch.setattr(video, "dynamic_schema_overrides", lambda: served)
+        refusal = json.loads(validate_deferred_call_args("video_generate", {"prompt": "a lighthouse", "duration": 30}))
+        assert refusal["constraint"] == "maximum"
+
+        # A description built per session leaves the tool's own limit with its handler.
+        monkeypatch.setattr(registry.get_entry("read_file"), "dynamic_schema_overrides",
+                            lambda: {"description": "Read a file."})
+        assert validate_deferred_call_args("read_file", {"path": "notes.txt", "limit": 5000}) is None
+
     def test_schema_normalization_preserves_literal_enum_objects(self):
-        from tools.tool_search import validate_deferred_call_args
+        from tools.deferral import validate_deferred_call_args
 
         calls = []
         name = "mcp_probe_literal_enum_validation"
@@ -889,7 +945,7 @@ class TestDeferredCallSchemaProbe:
         assert validate_deferred_call_args(name, {"value": enum_value}) is None
 
     def test_malformed_schema_fails_open(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_malformed_validation"
@@ -899,7 +955,7 @@ class TestDeferredCallSchemaProbe:
             "properties": {"value": {"type": "not-a-json-schema-type"}},
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"value": "kept"}},
             enabled_toolsets=[toolset],
@@ -909,7 +965,7 @@ class TestDeferredCallSchemaProbe:
         assert calls == [{"value": "kept"}]
 
     def test_external_ref_fails_open_without_resolution(self):
-        from tools.tool_search import validate_deferred_call_args
+        from tools.deferral import validate_deferred_call_args
 
         calls = []
         name = "mcp_probe_external_ref_validation"

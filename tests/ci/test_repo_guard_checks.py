@@ -171,6 +171,21 @@ def test_only_unmapped_human_emails_fail_the_contributor_check(repo, step):
     assert status["results"][0]["detail"] == "zoe@example.net (Zoë New)"
 
 
+def test_contributor_check_matches_a_mapping_whatever_case_the_commit_uses(repo, step):
+    # The directory cannot hold two case variants of one email (case-collision guard),
+    # so a commit stamped `Mapped@` must pass through the `mapped@` file.
+    commit(repo, {"contributors/emails/mapped@x.org": "alice\n",
+                  "scripts/releases/authors_legacy.py": 'AUTHOR_MAP = {"legacy@y.org": "bob"}\n'})
+    for email in ("Mapped@X.org", "LEGACY@y.org"):
+        commit(repo, {email: "x"}, author=("Known", email))
+    assert step.run(repo, "check_contributor_emails.py").returncode == 0
+
+    # A folder named like the email is not a mapping: release notes read files only.
+    commit(repo, {"contributors/emails/jane@example.com/login.txt": "jane\n"})
+    commit(repo, {"j": "1"}, author=("Jane", "Jane@example.com"))
+    assert step.run(repo, "check_contributor_emails.py").returncode == 1
+
+
 def test_supply_chain_scan_flags_payload_lines_but_not_lockfiles(repo, step):
     base = git(repo, "rev-parse", "HEAD").strip()
     # Built from pieces: the scanner reads this PR's own added lines, so no line here may match it.
@@ -217,6 +232,12 @@ def test_supply_chain_scan_passes_a_moved_file_whose_old_path_keeps_a_forwarding
     assert _scan_pr(repo, step, base, {"new/pkg/mod.py": module, "pkg/mod.py": FORWARD}) == "false"
 
 
+def test_supply_chain_scan_passes_a_move_into_a_folder_git_quotes(repo, step):
+    module, _ = _module_with_payload()
+    base = commit(repo, {"pkg/mod.py": module})
+    assert _scan_pr(repo, step, base, {"n\u00e9w/pkg/mod.py": module, "pkg/mod.py": FORWARD}) == "false"
+
+
 def test_supply_chain_scan_flags_a_payload_line_added_to_a_moved_or_new_file(repo, step):
     module, new_payload = _module_with_payload()
     base = commit(repo, {"pkg/mod.py": module})
@@ -237,7 +258,7 @@ def test_supply_chain_scan_flags_a_payload_line_copied_from_a_file_that_keeps_it
 def test_supply_chain_scan_flags_the_second_copy_of_a_moved_file(repo, step):
     module, _ = _module_with_payload()
     base = commit(repo, {"pkg/mod.py": module})
-    twice = {"new/a.py": module, "new/b.py": module, "pkg/mod.py": FORWARD}
+    twice = {"new/a/mod.py": module, "new/b/mod.py": module, "pkg/mod.py": FORWARD}
     assert _scan_pr(repo, step, base, twice) == "true"
 
 

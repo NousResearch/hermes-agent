@@ -1,10 +1,12 @@
 // Fresh-install admission is separate from the stricter OLD -> NEW update contract.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { OUT_OF_STORE_PUBLISHER, channelBuildRequest } from '../../../scripts/msix-shared.mjs'
+import { payloadCopyKey } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
+import { COMMIT_TAG_RE, OUT_OF_STORE_PUBLISHER, channelBuildRequest, releaseVersion } from '../../../scripts/msix-shared.mjs'
 import { codesignTeam, channelStampAssertions } from './mac-bundled-manifest.cjs'
 
 const identityModule = fileURLToPath(new URL('../../../apps/desktop/product-identity.cjs', import.meta.url))
@@ -18,7 +20,7 @@ function admitChannelRequest(request, commit, tag) {
 
 export function bundleIdentity(commit, tag = '', channelRequest = null) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Expected exact full lowercase commit SHA')
-  if (tag && !/^v\d+\.\d+\.\d+(?:\+canary\.20\d{6}T\d{6}Z)?$/.test(tag)) throw new Error('Invalid release tag')
+  if (tag && !releaseVersion(tag)) throw new Error('Invalid release tag')
   if (channelRequest !== null) {
     const request = admitChannelRequest(channelRequest, commit, tag)
     return { appId: request.identity.appId, msixIdentity: request.identity.msixAppIdWithOrg,
@@ -30,7 +32,7 @@ export function bundleIdentity(commit, tag = '', channelRequest = null) {
   const identity = JSON.parse(execFileSync(process.execPath, ['-e',
     'console.log(JSON.stringify(require(process.argv[1])))', identityModule], {
     encoding: 'utf8', env: { ...process.env, HERMES_DESKTOP_VARIANT: 'bundled',
-      HERMES_PAYLOAD_TAG: tag, HERMES_BUILD_COMMIT: tag ? '' : commit, _HERMES_CHANNEL_REQUEST_JSON: '' },
+      HERMES_PAYLOAD_TAG: tag, HERMES_BUILD_COMMIT: !tag || COMMIT_TAG_RE.test(tag) ? commit : '', _HERMES_CHANNEL_REQUEST_JSON: '' },
   }))
   return { appId: identity.appId, msixIdentity: identity.msixAppIdWithOrg,
     applicationId: identity.appNamePascal, publisher: OUT_OF_STORE_PUBLISHER }
@@ -40,11 +42,14 @@ export function bundleIdentity(commit, tag = '', channelRequest = null) {
  * @param {{commit: string, tag?: string, platform: string,
  * channelRequest?: import('../../../apps/desktop/electron/install-stamp.js').ChannelBuildRequest | null}} options */
 export function verifyBundleStamp(stamp, { commit, tag = '', platform, channelRequest = null }) {
-  if (!['darwin', 'win32'].includes(platform)) throw new Error('Unsupported native platform')
+  if (!['darwin', 'win32', 'linux'].includes(platform)) throw new Error('Unsupported native platform')
+  if (tag && !releaseVersion(tag)) throw new Error('Invalid release tag')
   const request = channelRequest === null ? null : admitChannelRequest(channelRequest, commit, tag)
+  if (request && platform === 'linux') throw new Error('Channel builds are not supported on Linux')
+  const commitBuild = !request && (!tag || COMMIT_TAG_RE.test(tag))
   const expected = { commit, tag: request?.receiverCandidate ? request.releaseTag : tag || null, payload: 'bundled', distribution: 'desktop-app', dirty: false,
-    updateMechanism: tag || request ? { darwin: 'electron-updater', win32: 'app-installer' }[platform] : 'external' }
-  if (!tag && !request) Object.assign(expected, { source: 'commit-build', branch: null })
+    updateMechanism: commitBuild ? 'external' : { darwin: 'electron-updater', win32: 'app-installer', linux: 'electron-updater' }[platform] }
+  if (commitBuild) Object.assign(expected, { source: 'commit-build', branch: null })
   for (const [key, value] of Object.entries(expected)) {
     if (stamp?.[key] !== value) throw new Error(`stamp.${key}: ${JSON.stringify(stamp?.[key])} != ${JSON.stringify(value)}`)
   }
@@ -58,7 +63,7 @@ export function verifyBundleStamp(stamp, { commit, tag = '', platform, channelRe
 
 function legacyBundleVersion(stamp, tag) {
   if (stamp.channelBuild != null) throw new Error('Unexpected stamp.channelBuild without an admitted request')
-  const version = tag ? tag.slice(1) : stamp.displayVersion
+  const version = tag ? releaseVersion(tag) : stamp.displayVersion
   if (!tag && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('stamp.displayVersion must be a commit-build semver')
   return version
 }
@@ -77,6 +82,27 @@ export function verifyMacMetadata(plist, stamp, { commit, tag, channelRequest })
   if (channelRequest && plist.CFBundleVersion !== channelRequest.version) throw new Error('CFBundleVersion disagrees with channel request')
   if (!plist.CFBundleExecutable || /[/\\]/.test(plist.CFBundleExecutable)) throw new Error('Invalid CFBundleExecutable')
   return version
+}
+
+export function shouldVerifyMacDmg({ tag = '', channelRequest = null, stamp = null } = {}) {
+  const isCommitBuild = channelRequest === null && (!tag || COMMIT_TAG_RE.test(tag))
+  return isCommitBuild ? stamp?.signedDmg === true : true
+}
+
+export function verifyMacDmg(dmg, { exec = execFileSync, spawn = spawnSync } = {}) {
+  if (!dmg || !dmg.endsWith('.dmg') || !fs.existsSync(dmg)) {
+    throw new Error(`Expected an existing .dmg artifact: ${dmg || '(none)'}`)
+  }
+  exec('/usr/bin/codesign', ['--verify', '--verbose=2', dmg], { stdio: 'inherit' })
+  const display = spawn('/usr/bin/codesign', ['-dv', '--verbose=4', dmg], { encoding: 'utf8' })
+  if (display.error || display.status !== 0) {
+    throw new Error(`codesign display failed: ${display.error || display.stderr}`)
+  }
+  const signedTeam = codesignTeam(display.stderr)
+  if (!/^[A-Z0-9]{10}$/.test(signedTeam || '')) throw new Error('DMG has no valid signing team')
+  exec('/usr/bin/xcrun', ['stapler', 'validate', dmg], { stdio: 'inherit' })
+  exec('/usr/sbin/spctl', ['-a', '-vv', '-t', 'open', '--context', 'context:primary-signature', dmg], { stdio: 'inherit' })
+  return { dmg, teamIdentifier: signedTeam }
 }
 
 function verifyMac(app, commit, tag, arch, channelRequest) {
@@ -103,6 +129,87 @@ function verifyMac(app, commit, tag, arch, channelRequest) {
   execFileSync('/usr/sbin/spctl', ['-a', '-vv', '-t', 'exec', app], { stdio: 'inherit' })
   const root = childPath(app, 'Contents/Resources/agent-payload')
   return { app, exe, root, arch, version, bundleIdentifier: expected.appId, teamIdentifier: signedTeam, stamp }
+}
+
+const ELF_MACHINES = { x64: 0x3e, arm64: 0xb7 }
+
+export function verifyLinuxHeader(header, arch) {
+  const expected = ELF_MACHINES[arch]
+  if (expected === undefined) throw new Error(`Unsupported Linux architecture: ${arch}`)
+  if (!Buffer.isBuffer(header) || header.length < 64) throw new Error('AppImage header is truncated')
+  if (!header.subarray(0, 6).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]))
+      || !header.subarray(8, 11).equals(Buffer.from('AI\x02'))) {
+    throw new Error('Expected a type 2 64-bit ELF AppImage')
+  }
+  const actual = header.readUInt16LE(18)
+  if (actual !== expected) {
+    throw new Error(`Expected native ${arch} AppImage (0x${expected.toString(16)}), got 0x${actual.toString(16)}`)
+  }
+}
+
+function parseDesktopEntry(text) {
+  const entries = {}
+  let inMain = false
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inMain = line === '[Desktop Entry]'
+      continue
+    }
+    if (!inMain) continue
+    const eq = line.indexOf('=')
+    if (eq > 0) entries[line.slice(0, eq)] = line.slice(eq + 1)
+  }
+  return entries
+}
+
+export function verifyLinuxMetadata(desktopText, stamp, { commit, tag = '', channelRequest = null }) {
+  const expected = bundleIdentity(commit, tag, channelRequest)
+  const version = verifyBundleStamp(stamp, { commit, tag, platform: 'linux', channelRequest })
+  const entry = parseDesktopEntry(desktopText)
+  if (entry.StartupWMClass !== expected.appId) throw new Error('Desktop StartupWMClass disagrees with product identity')
+  if (entry['X-AppImage-Version'] !== version) throw new Error('X-AppImage-Version disagrees with stamp/tag')
+  if (!/^AppRun(?:\s|$)/.test(entry.Exec || '')) throw new Error('Desktop Exec does not invoke AppRun')
+  const hermesCommand = stamp?.runtime?.commands?.hermes
+  if (typeof hermesCommand !== 'string' || !hermesCommand || hermesCommand.startsWith('/')
+      || hermesCommand.split('/').includes('..')) {
+    throw new Error('Invalid stamp.runtime.commands.hermes')
+  }
+  const payloadKey = payloadCopyKey(stamp)
+  if (!payloadKey) throw new Error('Install stamp cannot produce a stable AppImage payload copy key')
+  return { version, bundleIdentifier: expected.appId, cliName: path.posix.basename(hermesCommand), payloadKey }
+}
+
+function verifyLinux(appimage, commit, tag, arch, channelRequest, stampOut) {
+  if (!appimage || !fs.existsSync(appimage)) throw new Error(`Expected an existing AppImage: ${appimage || '(none)'}`)
+  const stat = fs.lstatSync(appimage)
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Installed AppImage must be a regular file, not a link')
+  const fd = fs.openSync(appimage, 'r')
+  const header = Buffer.alloc(64)
+  try {
+    const bytes = fs.readSync(fd, header, 0, 64, 0)
+    verifyLinuxHeader(header.subarray(0, bytes), arch)
+  } finally {
+    fs.closeSync(fd)
+  }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'linux-smoke-verify-'))
+  try {
+    for (const pattern of ['*.desktop', 'resources/install-stamp.json']) {
+      execFileSync(appimage, ['--appimage-extract', pattern], { cwd: temp, stdio: ['ignore', 'ignore', 'pipe'] })
+    }
+    const root = childPath(temp, 'squashfs-root')
+    const desktops = fs.readdirSync(root).filter(name => name.endsWith('.desktop'))
+    if (desktops.length !== 1) throw new Error(`Expected exactly one top-level .desktop file, found ${desktops.length}`)
+    const desktopText = fs.readFileSync(childPath(root, desktops[0]), 'utf8')
+    const stampText = fs.readFileSync(childPath(root, 'resources/install-stamp.json'), 'utf8')
+    const stamp = JSON.parse(stampText)
+    const verified = verifyLinuxMetadata(desktopText, stamp, { commit, tag, channelRequest })
+    if (stampOut) fs.writeFileSync(stampOut, stampText)
+    return { appimage, exe: appimage, arch, ...verified, stamp }
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
 }
 
 function prepareDirectories(work, out) {
@@ -132,7 +239,7 @@ function prepareDirectories(work, out) {
 function main() {
   const [command, ...args] = process.argv.slice(2)
   const { values } = parseArgs({ args, options: Object.fromEntries(
-    ['commit', 'tag', 'platform', 'stamp', 'app', 'arch', 'out', 'work', 'channel-request'].map(key => [key, { type: 'string' }])) })
+    ['commit', 'tag', 'platform', 'stamp', 'stamp-out', 'app', 'appimage', 'dmg', 'identity', 'arch', 'out', 'work', 'channel-request'].map(key => [key, { type: 'string' }])) })
   if (values['channel-request'] !== undefined) {
     // Preserve the raw JSON for the protocol decoder's duplicate-key checks.
     const raw = fs.readFileSync(values['channel-request'], 'utf8')
@@ -144,6 +251,12 @@ function main() {
     identity: () => bundleIdentity(values.commit, values.tag, values.channelRequest),
     stamp: () => verifyBundleStamp(JSON.parse(fs.readFileSync(values.stamp, 'utf8')), values),
     'verify-mac': () => verifyMac(values.app, values.commit, values.tag, values.arch, values.channelRequest),
+    'verify-mac-dmg': () => verifyMacDmg(values.dmg),
+    'verify-linux': () => verifyLinux(values.appimage, values.commit, values.tag, values.arch, values.channelRequest, values['stamp-out']),
+    'should-verify-mac-dmg': () => {
+      const installed = values.identity ? JSON.parse(fs.readFileSync(values.identity, 'utf8')) : null
+      return { verifyMacDmg: shouldVerifyMacDmg({ tag: values.tag, channelRequest: values.channelRequest ?? null, stamp: installed?.stamp ?? null }) }
+    },
     prepare: () => prepareDirectories(values.work, values.out),
   }
   if (!commands[command]) throw new Error(`Unknown command: ${command}`)

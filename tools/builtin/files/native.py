@@ -7,8 +7,6 @@ under the same gate as the native read path (``_native_read_enabled``; ``HERMES_
 turns both off).  Semantics mirror the shell scripts they replace; anything they cannot answer
 (a FIFO, a device, an unexpected error) returns None and the caller takes the shell path.
 """
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import os

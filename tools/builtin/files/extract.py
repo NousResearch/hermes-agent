@@ -3,8 +3,6 @@ authoritative for those three), plus legacy Office/OpenDocument/RTF/EPUB/PDF whe
 optional ``firecrawl-anydoc`` package (imports as ``anydoc``) is installed. Malformed
 documents raise :class:`ExtractionError`; callers fall back to text/binary handling."""
 
-from __future__ import annotations
-
 import contextlib
 import functools
 import importlib

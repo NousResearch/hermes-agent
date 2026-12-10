@@ -14,7 +14,7 @@ import pytest
 
 from terminal_backends.environment_output import _pipe_stdin
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 def _cat_to_file_proc(out_path):

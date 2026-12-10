@@ -12,9 +12,9 @@ import os
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
-from tools.file_operations_common import ExecuteResult
-from tools.file_tools import _get_file_ops, search_tool
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.models import ExecuteResult
+from tools.builtin.files.tool import _get_file_ops, search_tool
 
 
 @pytest.fixture

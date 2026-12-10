@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import tools.file_tools as file_tools_mod
+import tools.builtin.files.tool as file_tools_mod
 from tools import terminal_tool
 from terminal_backends.local import LocalEnvironment, _bash_safe_path
 from tools.registry import registry

@@ -15,8 +15,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-import tools.file_tools as ft
-from tools.patch_parser import patch_shape
+import tools.builtin.files.tool as ft
+from tools.builtin.files.v4a import patch_shape
 
 
 def _family(prov, model):

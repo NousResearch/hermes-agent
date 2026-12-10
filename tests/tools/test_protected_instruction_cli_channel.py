@@ -13,7 +13,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _gate_on(monkeypatch):
-    import tools.file_tools_write_guards as guards
+    from tools.builtin.files import guards
     from tools.terminal_tool import set_approval_callback
     monkeypatch.setattr(guards, "_protected_instruction_config", lambda: (True, []))
     for name in ("HERMES_SINGLE_QUERY_SESSION", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM"):
@@ -30,7 +30,7 @@ def _gate_on(monkeypatch):
 ], ids=["single_query", "cron", "webhook"])
 def test_registered_callback_is_never_asked_without_a_user(tmp_path, monkeypatch, env):
     from tools.terminal_tool import set_approval_callback
-    from tools.file_tools import write_file_tool
+    from tools.builtin.files.tool import write_file_tool
 
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -50,7 +50,7 @@ def test_single_query_mode_never_auto_approves_this_gate(tmp_path, monkeypatch, 
     """``approvals.single_query_mode`` governs the dangerous-command gate only: a protected-instruction write
     always needs a live human."""
     from approval import context as approval_context
-    from tools.file_tools import write_file_tool
+    from tools.builtin.files.tool import write_file_tool
     from tools.terminal_tool import set_approval_callback
 
     monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")

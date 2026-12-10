@@ -23,7 +23,7 @@ def _file_search(pattern, root):
 
 
 def test_filename_search_lists_the_match_and_no_hidden_directory(tmp_path, monkeypatch):
-    from tools.file_tools import _get_file_ops
+    from tools.builtin.files.tool import _get_file_ops
 
     project = tmp_path / "project"
     if any(part.startswith(".") for part in (*project.parts, *project.resolve().parts)):

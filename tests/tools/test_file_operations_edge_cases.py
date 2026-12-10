@@ -1,4 +1,4 @@
-"""Tests for edge cases in tools/file_operations.py.
+"""Tests for edge cases in tools/builtin/files/operations.py.
 
 Covers:
 - ``_is_likely_binary()`` content-analysis branch (dead-code removal regression guard)
@@ -11,8 +11,8 @@ import sys
 import pytest
 from unittest.mock import MagicMock, patch
 
-from tools.file_operations import ShellFileOperations
-from tools.file_operations_search import _parse_search_context_line
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import _parse_search_context_line
 
 
 # =========================================================================

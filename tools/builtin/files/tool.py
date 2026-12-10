@@ -22,26 +22,26 @@ from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
-from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.binary_extensions import has_binary_extension, is_sqlite_database
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
-from tools.file_operations import (
+from tools.builtin.files.operations import (
     ShellFileOperations, normalize_read_pagination, normalize_search_pagination)
-from tools.file_operations_common import (
+from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing, settle_tail, tail_offset,
     tail_request, tail_start)
-from tools import file_state
+from tools.builtin.files import state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
-from tools.file_tools_write_guards import (
+from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
-from tools.file_tools_read_tracking import (
+from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data, _carry_full_write_baselines, _check_file_staleness,
     _check_not_found_cache, _dedup_lookup, _known_full_content_sha256,
     _file_metadata, _file_version, _on_host,
@@ -439,7 +439,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     read path. Runs BEFORE the binary-extension guard.
     """
     from terminal_backends.hosted_scope import hosted_scope
-    from tools.read_extract import (
+    from tools.builtin.files.extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
         extract_document_bytes, is_extractable_document)
     from tools.results import get_max_line_length

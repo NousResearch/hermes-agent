@@ -16,7 +16,7 @@ directories, matching ripgrep's default behavior.
 
 import pytest
 
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 from terminal_backends.local import LocalEnvironment
 
 

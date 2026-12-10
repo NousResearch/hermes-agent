@@ -482,7 +482,7 @@ def handle_function_call(
         # Any non-read/search tool resets the consecutive-read-loop counter.
         if function_name not in _READ_SEARCH_TOOLS:
             try:
-                from tools.file_tools_read_tracking import notify_other_tool_call
+                from tools.builtin.files.tracking import notify_other_tool_call
                 notify_other_tool_call(task_id or "default")
             except Exception:
                 pass  # file_tools may not be loaded yet

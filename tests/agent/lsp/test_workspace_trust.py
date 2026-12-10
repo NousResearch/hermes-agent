@@ -133,7 +133,7 @@ def test_only_operator_workspaces_and_listed_directories_are_trusted(tmp_path, m
     handed, _ = _record_spawns(tmp_path, monkeypatch, launcher, roots, trusted_workspaces=[tmp_path / "listed"])
 
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     fops = ShellFileOperations(LocalEnvironment(cwd=str(launch / "src")))
     ran = []
     monkeypatch.setattr(fops, "_exec", lambda cmd, **_: ran.append(cmd) or SimpleNamespace(exit_code=0, stdout=""))

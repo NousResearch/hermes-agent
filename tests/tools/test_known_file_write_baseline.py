@@ -13,9 +13,9 @@ import os
 
 import pytest
 
-from tools import file_operations
-from tools.file_tools import clear_file_ops_cache
-from tools.file_tools_read_tracking import reset_file_dedup
+from tools.builtin.files import operations as file_operations
+from tools.builtin.files.tool import clear_file_ops_cache
+from tools.builtin.files.tracking import reset_file_dedup
 from tools.registry import registry
 
 _BLIND = "Your patch changed this file"

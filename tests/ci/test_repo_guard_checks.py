@@ -270,6 +270,29 @@ def test_supply_chain_scan_flags_a_payload_line_taken_from_a_file_of_another_nam
     assert _scan_pr(repo, step, base, taken) == "true"
 
 
+def test_supply_chain_scan_passes_git_rename_with_new_basename(repo, step):
+    module, new_payload = _module_with_payload()
+    base = commit(repo, {"pkg/file_ops.py": module})
+    git(repo, "checkout", "-q", "--detach", base)
+    git(repo, "mv", "pkg/file_ops.py", "pkg/ops.py")
+    git(repo, "commit", "-q", "-m", "rename with new basename")
+    head = git(repo, "rev-parse", "HEAD").strip()
+    step.output.unlink(missing_ok=True)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", _HERMES_PR_BASE_SHA=base,
+                    _HERMES_PR_HEAD_SHA=head).returncode == 0
+    assert step.outputs()["found"] == "false"
+
+    # Adding a brand-new payload line inside the renamed file still triggers.
+    (repo / "pkg/ops.py").write_text(module + new_payload, encoding="utf-8")
+    git(repo, "add", "pkg/ops.py")
+    git(repo, "commit", "-q", "-m", "add payload to renamed file")
+    head2 = git(repo, "rev-parse", "HEAD").strip()
+    step.output.unlink(missing_ok=True)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", _HERMES_PR_BASE_SHA=base,
+                    _HERMES_PR_HEAD_SHA=head2).returncode == 0
+    assert step.outputs()["found"] == "true"
+
+
 def test_dependency_bounds_report_lists_only_floor_only_specs(repo, step):
     base = commit(repo, {"pyproject.toml": 'deps = [\n  "old>=1",\n]\n'})
     head = commit(repo, {"pyproject.toml": 'deps = [\n  "old>=1",\n  "bounded>=2,<3", "loose>=2.1",\n]\n'})

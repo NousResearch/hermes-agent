@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from terminal_backends.file_sync import FileSyncManager
+from terminal_backends.file_sync import FileSyncManager, SyncEntry
 
 
 @pytest.mark.parametrize("bulk", [False, True])
@@ -33,7 +33,7 @@ def test_host_save_during_upload_survives_unchanged_remote(
             archive.add(remote, arcname=remote_path.lstrip("/"))
 
     manager = FileSyncManager(
-        get_files_fn=lambda: [(str(host), remote_path)],
+        get_files_fn=lambda: [SyncEntry(str(host), remote_path)],
         upload_fn=upload,
         bulk_upload_fn=(lambda files: [upload(*pair) for pair in files]) if bulk else None,
         delete_fn=lambda paths: None,

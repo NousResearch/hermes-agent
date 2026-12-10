@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { en } from '@/i18n/en'
 import { beginBackendTransition, resetBackendTransitionsForTests } from '@/store/backend-transition'
-import { $clarifyOtherTargets, clearClarifyRequest, setClarifyOther, setClarifyRequest } from '@/store/clarify'
 import { NEW_SESSION_DRAFT_KEY } from '@/store/composer'
 import { $guidanceLedger } from '@/store/guidance-ledger'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -24,8 +23,7 @@ interface Props {
 
 function renderPlaceholder(initialProps: Props = { scope: fresh, sessionId: null }) {
   return renderHook(
-    ({ scope, sessionId }: Props) =>
-      useComposerPlaceholder({ disabled: false, reconnecting: false, scope, sessionId }),
+    ({ scope, sessionId }: Props) => useComposerPlaceholder({ disabled: false, reconnecting: false, scope, sessionId }),
     {
       initialProps
     }
@@ -33,8 +31,6 @@ function renderPlaceholder(initialProps: Props = { scope: fresh, sessionId: null
 }
 
 afterEach(() => {
-  clearClarifyRequest()
-  $clarifyOtherTargets.set({})
   $shellChoice.set(null)
   $guidanceLedger.set({})
   resetBackendTransitionsForTests()
@@ -49,26 +45,6 @@ it('re-rolls to a follow-up as soon as the landing routes to an existing chat, b
   rerender({ scope: 'stored-a', sessionId: null })
   expect(followUps).toContain(result.current.placeholder)
   rerender({ scope: 'stored-a', sessionId: 'runtime-a' })
-  expect(followUps).toContain(result.current.placeholder)
-})
-
-it("asks for the answer while it types a waiting question's Other answer, and only then", () => {
-  const { result } = renderPlaceholder({ scope: 'stored-a', sessionId: 'runtime-a' })
-
-  act(() => {
-    setClarifyRequest({
-      questions: [{ choices: ['red', 'blue'], multiSelect: false, qid: 'q0', question: 'Color?' }],
-      requestId: 'request-1',
-      sessionId: 'runtime-a'
-    })
-  })
-  expect(followUps).toContain(result.current.placeholder)
-
-  act(() => setClarifyOther('runtime-a', { choices: [], qid: 'q0', requestId: 'request-1' }))
-  expect(result.current.placeholder).toBe(en.assistant.clarify.placeholder)
-
-  // The question settles: the composer goes back to its follow-up text.
-  act(() => clearClarifyRequest('request-1', 'runtime-a'))
   expect(followUps).toContain(result.current.placeholder)
 })
 

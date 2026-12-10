@@ -334,7 +334,6 @@ def test_a_batch_mints_n_tickets_of_one_socket_with_count(webapp):
     ({"sockets": ["gateway"] * 65}, 429),
     ({"sockets": "gateway"}, 400),
     ({"sockets": ["gateway"], "count": 2}, 400),
-    ({}, 400),
     ([], 400),
 ])
 def test_a_batch_a_client_cannot_read_is_refused(webapp, body, status):
@@ -518,6 +517,10 @@ def test_a_batch_is_still_authenticated_before_anything_is_minted(webapp):
     assert webapp.client.post("/api/webapp/socket-ticket", json={"sockets": ["gateway"]}).status_code == 401
 
 
-def test_a_bodyless_post_keeps_the_single_ticket_answer(webapp):
-    body = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"}, headers=_SESSION).json()
-    assert set(body) == {"ticket", "ttl_seconds"}
+@pytest.mark.parametrize("content", [None, b"{}", b" { }\n"])
+def test_a_bodyless_post_keeps_the_single_ticket_answer(webapp, content):
+    """A pre-batch client may post ``{}`` where others post nothing; both get the single ticket."""
+    response = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                  headers=_SESSION, content=content)
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {"ticket", "ttl_seconds"}

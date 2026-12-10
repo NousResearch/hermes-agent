@@ -9,8 +9,8 @@ import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
 import { esConnectorCard } from './es_connector_card'
 import { esCronControl } from './es_cron_control'
+import { esErrorCard } from './es_error_card'
 import { esErrorCodes } from './es_error_codes'
-import { esErrorLayers } from './es_error_layers'
 import { esFirstRun } from './es_first_run'
 import { esGatewayHost } from './es_gateway_host'
 import { esInbox } from './es_inbox'
@@ -3545,6 +3545,7 @@ export const esOverrides = {
     failedDelete: 'No se pudo eliminar el perfil',
     failedCopy: 'No se pudo copiar el comando de configuración',
     failedLoadSoul: 'No se pudo cargar SOUL.md',
+    unfinishedDelete: 'Eliminación sin terminar',
     failedSaveSoul: 'No se pudo guardar SOUL.md',
     failedCreate: 'No se pudo crear el perfil',
     failedRename: 'No se pudo renombrar el perfil'
@@ -3768,6 +3769,9 @@ export const esOverrides = {
       profile: 'Perfil',
       project: 'Proyecto',
       archived: 'Archivados',
+      source: 'Origen',
+      hideMessagingChats: 'Ocultar chats de mensajería',
+      messagingChatsHidden: 'Chats de mensajería ocultos',
       resetToDefaults: 'Restablecer valores predeterminados',
       expandAll: 'Expandir todo',
       collapseAll: 'Contraer todo',
@@ -4177,6 +4181,7 @@ export const esOverrides = {
     todos: (done, total) => `Tareas ${done}/${total}`,
     previousTodos: (done, total) => `Tareas anteriores ${done}/${total}`,
     running: 'En ejecución',
+    tasksRunning: count => `${count} tarea${count === 1 ? '' : 's'} en curso`,
     stop: 'Detener',
     dismiss: 'Descartar',
     exit: code => `salida ${code}`,
@@ -5140,6 +5145,8 @@ export const esOverrides = {
       thought: 'Pensamiento',
       thoughtBriefly: 'Pensó brevemente',
       thoughtFor: duration => `Pensó durante ${duration}`,
+      worked: 'Trabajó',
+      workedFor: duration => `Trabajó durante ${duration}`,
       turnDuration: duration => `Este turno tomó ${duration}`,
       today: time => `Hoy, ${time}`,
       yesterday: time => `Ayer, ${time}`,
@@ -5151,7 +5158,7 @@ export const esOverrides = {
       dismissError: 'Descartar error',
       responseContinuing: 'Continuando…',
       responseStopped: 'Respuesta detenida',
-      ...esErrorLayers,
+      ...esErrorCard,
       errorCodes: {
         ...esErrorCodes,
         auth: {

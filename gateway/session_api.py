@@ -288,13 +288,36 @@ def restore_api_session(authority, session_id):
     store = authority.runner.session_store
     target = authority.physical_target(SessionRef(authority.profile_id, session_id))
     entry.session_id = target
-    with store._lock:
-        store._ensure_loaded_locked()
-        current = store._entries.get(entry.session_key)
-        if current is not None and current.session_id not in persistence.lineage.lineage(session_id):
-            if not _heal_replacement(persistence, session_id, current.session_id):
+    import json
+    store._ensure_loaded()
+    entry_json = json.dumps(entry.to_dict())
+    while True:
+        with store._lock:
+            current = store._entries.get(entry.session_key)
+            if current is None or current.session_id == target:
+                if current is None:
+                    store._publish_route_locked(entry, entry_json)
+                break
+            observed_sid = current.session_id
+        # Perform SQLite lineage and replacement checks outside SessionStore._lock, then
+        # revalidate under _lock before either accepting or refusing so concurrent route
+        # changes or removals are never overwritten or falsely rejected.
+        allowed = (
+            observed_sid in persistence.lineage.lineage(session_id)
+            or _heal_replacement(persistence, session_id, observed_sid)
+        )
+        with store._lock:
+            now_current = store._entries.get(entry.session_key)
+            if now_current is None:
+                continue  # route was concurrently removed; re-evaluate cleanly
+            if now_current.session_id == target:
+                break
+            if now_current.session_id != observed_sid:
+                continue  # route changed concurrently; re-verify against new holder
+            if not allowed:
                 raise AuthorityRefusal('admission_conflict')
-        store._entries[entry.session_key] = current if current is not None and current.session_id == target else entry
+            store._publish_route_locked(entry, entry_json)
+            break
     from gateway.session_history_mount import is_history_mount
     live = authority.sessions.get(session_id)
     if live is None:

@@ -10,11 +10,12 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
+import { Tip } from '@/components/ui/tooltip'
 import type { DesktopConnectionKind, DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { sameBackendPeerLabel } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
-import { Check, Cloud, Globe, Loader2, Monitor, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
+import { Check, Cloud, Globe, Loader2, Monitor, MoreHorizontal, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
@@ -125,17 +126,6 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
   )
 }
 
-/** The Hermes Cloud machine's own lifecycle (Running, Sleeping, …) beside the reachability badge. */
-function CloudMachinePill({ origin }: { origin: CloudConnectionOrigin }) {
-  const copy = useCloudMachinesCopy()
-
-  return origin.machine.missing ? (
-    <Pill tone="warn">{copy.missing}</Pill>
-  ) : (
-    <Pill tone={STATUS_TONE[machineStatusKind(origin.machine)]}>{machineStatusLabel(origin.machine, copy)}</Pill>
-  )
-}
-
 interface PortalConnectionRowProps extends ConnectionActions {
   cloudOrigin?: CloudConnectionOrigin
   isCurrent: boolean
@@ -143,8 +133,8 @@ interface PortalConnectionRowProps extends ConnectionActions {
   peerHint: null | string
 }
 
-/** The redesign's row (18563:12574): name, its live status badge and state pills, then where it lives
- *  and how many agents it serves; every action behind Manage. */
+/** The redesign's row (18563:12574): name and its one state tag, then where it lives, how many agents
+ *  it serves and its role (Primary); its one status and every action sit at the row's end. */
 function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...actions }: PortalConnectionRowProps) {
   const { t } = useI18n()
   const cloudCopy = useCloudMachinesCopy()
@@ -172,6 +162,7 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
       ? cloudCopy.rowTeam(accountTeamName(cloudOrigin.account))
       : connectionAddress(conn) || kindMeta[conn.kind].desc,
     agents === null ? null : pages.gateway.agents(agents),
+    isPrimary ? s.primaryPill : null,
     peerHint
   ]
     .filter((part): part is string => Boolean(part))
@@ -180,33 +171,86 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
 
   return (
     <ListRow
-      action={<ConnectionManageMenu {...actions} />}
+      action={
+        // The row's one status sits right-aligned before the row's own menu.
+        <>
+          <ConnectionStatusIndicator cloudOrigin={cloudOrigin} status={status} />
+          <ConnectionManageMenu {...actions} />
+        </>
+      }
       description={description}
       title={
-        // The pills wrap under a long name; the name keeps its icon and truncates.
-        <span className="flex min-w-0 flex-wrap items-center gap-2" data-slot="connection-title">
-          <span className="flex max-w-full min-w-0 items-center gap-2">
-            <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate">{conn.label}</span>
-          </span>
-          {status && <ConnectionStatusBadge status={status} />}
-          {cloudOrigin && <CloudMachinePill origin={cloudOrigin} />}
+        // The one state tag a row carries: the window it is on. Its role (Primary) reads in the
+        // metadata line, so a name never wears a row of pills.
+        <span className="flex min-w-0 items-center gap-2" data-slot="connection-title">
+          <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <span className="truncate">{conn.label}</span>
           {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
-          {isPrimary && <Pill>{s.primaryPill}</Pill>}
-          {conn.kind === 'local' && <Pill>{s.managedPill}</Pill>}
         </span>
       }
     />
   )
 }
 
-/** OFFLINE / CONNECTED (18563:12578): the status label on its fill, the sign-in screens' badge. */
-function ConnectionStatusBadge({ status }: { status: ConnectionStatus }) {
+function CloudMachinePill({ origin }: { origin: CloudConnectionOrigin }) {
+  const copy = useCloudMachinesCopy()
+
+  return origin.machine.missing ? (
+    <Pill tone="warn">{copy.missing}</Pill>
+  ) : (
+    <Pill tone={STATUS_TONE[machineStatusKind(origin.machine)]}>{machineStatusLabel(origin.machine, copy)}</Pill>
+  )
+}
+
+/** Reachability as the shared status grammar: online green, pending amber, unreachable the soft red
+ *  that makes a machine Hermes cannot reach stand out. */
+const REACHABILITY_TONE: Record<ConnectionStatus, ConnectionTone> = {
+  offline: 'destructive',
+  online: 'success',
+  pending: 'warn'
+}
+
+type ConnectionTone = 'destructive' | 'muted' | 'success' | 'warn'
+
+/** The one status a saved row shows (HADESK-627): a dot and its label, right-aligned before the
+ *  row menu. A Hermes Cloud row speaks its machine's lifecycle (Running, Sleeping, …), which is
+ *  what the sidebar and the machine's own page read; every other saved row speaks reachability. */
+function ConnectionStatusIndicator({
+  cloudOrigin,
+  status
+}: {
+  cloudOrigin?: CloudConnectionOrigin
+  status: ConnectionStatus | null
+}) {
   const copy = useI18n().t.shell.gatewayMenu
-  const label = { offline: copy.offline, online: copy.connected, pending: copy.connecting }[status]
+  const cloudCopy = useCloudMachinesCopy()
+
+  if (cloudOrigin) {
+    return (
+      <ConnectionStatusReadout
+        label={cloudOrigin.machine.missing ? cloudCopy.missing : machineStatusLabel(cloudOrigin.machine, cloudCopy)}
+        tone={cloudOrigin.machine.missing ? 'warn' : STATUS_TONE[machineStatusKind(cloudOrigin.machine)]}
+      />
+    )
+  }
+
+  if (!status) {
+    return null
+  }
 
   return (
-    <span className="gateway-status-badge" data-slot="connection-status" data-status={status}>
+    <ConnectionStatusReadout
+      label={{ offline: copy.offline, online: copy.connected, pending: copy.connecting }[status]}
+      tone={REACHABILITY_TONE[status]}
+    />
+  )
+}
+
+/** The dot wears the tone; a muted state (a sleeping Cloud machine) is a hollow ring, not a fill. */
+function ConnectionStatusReadout({ label, tone }: { label: string; tone: ConnectionTone }) {
+  return (
+    <span className="gateway-connection-status" data-slot="connection-status" data-tone={tone}>
+      <span aria-hidden className="gateway-connection-status-dot" />
       {label}
     </span>
   )
@@ -257,7 +301,7 @@ function ClassicConnectionActions({
   )
 }
 
-/** The redesign's single "Manage" control per saved connection (856:5142); it carries every action
+/** The redesign's one control per saved connection (856:5142): a quiet ··· that carries every action
  *  classic lays out as separate buttons. The app-managed local entry cannot be edited or removed. */
 function ConnectionManageMenu({
   busy,
@@ -276,12 +320,22 @@ function ConnectionManageMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button aria-label={`${pages.gateway.manage}: ${conn.label}`} disabled={busy} size="sm" variant="outline">
-          {busy || testing ? <Loader2 className="animate-spin" /> : null}
-          {pages.gateway.manage}
-        </Button>
-      </DropdownMenuTrigger>
+      {/* Radix marks the trigger `aria-expanded` through the tip's own trigger, so the open state
+          reads on both attributes (the CSS keys on either). */}
+      <Tip label={pages.gateway.manage}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={`${pages.gateway.manage}: ${conn.label}`}
+            className="gateway-connection-menu"
+            disabled={busy}
+            size="icon-sm"
+            type="button"
+            variant="ghost"
+          >
+            {busy || testing ? <Loader2 className="animate-spin" /> : <MoreHorizontal className="size-4" />}
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
       <DropdownMenuContent align="end">
         <DropdownMenuItem
           disabled={testing}

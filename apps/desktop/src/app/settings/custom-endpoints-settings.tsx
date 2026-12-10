@@ -45,6 +45,8 @@ interface EndpointForm {
   baseUrl: string
   contextLength: string
   discoverModels: boolean
+  // Context as loaded; an unedited field is not sent, so a save keeps the stored scope.
+  loadedContextLength: string
   id: string
   makeDefault: boolean
   model: string
@@ -65,6 +67,7 @@ const EMPTY_FORM: EndpointForm = {
   baseUrl: '',
   contextLength: '',
   discoverModels: true,
+  loadedContextLength: '',
   id: '',
   makeDefault: true,
   model: '',
@@ -72,25 +75,29 @@ const EMPTY_FORM: EndpointForm = {
 }
 
 function formFromEndpoint(endpoint: CustomEndpoint): EndpointForm {
+  const contextLength = endpoint.context_length ? String(endpoint.context_length) : ''
+
   return {
     apiKey: '',
     apiMode: endpoint.api_mode ?? '',
     baseUrl: endpoint.base_url,
-    contextLength: endpoint.context_length ? String(endpoint.context_length) : '',
+    contextLength,
     discoverModels: endpoint.discover_models,
     id: endpoint.id,
+    loadedContextLength: contextLength,
     makeDefault: Boolean(endpoint.is_current),
     model: endpoint.model,
     name: endpoint.name
   }
 }
 
-function toPayload(
+export function toPayload(
   form: EndpointForm,
   models?: string[],
   modelDetails?: CustomEndpointModelDetail[]
 ): CustomEndpointUpdate {
   const contextLength = Number.parseInt(form.contextLength, 10)
+  const contextEdited = form.contextLength.trim() !== form.loadedContextLength
 
   return {
     id: form.id.trim() || undefined,
@@ -99,7 +106,14 @@ function toPayload(
     model: form.model.trim(),
     api_key: form.apiKey.trim() || undefined,
     api_mode: form.apiMode,
-    context_length: Number.isFinite(contextLength) && contextLength > 0 ? contextLength : undefined,
+    // Omitted = unchanged on the wire, so an untouched field never rewrites the stored
+    // scope (a per-model pin must not become an endpoint-wide one on a rename). A field
+    // the user emptied means "Auto": send an explicit 0 so the writer drops the override.
+    context_length: !contextEdited
+      ? undefined
+      : Number.isFinite(contextLength) && contextLength > 0
+        ? contextLength
+        : 0,
     discover_models: form.discoverModels,
     make_default: form.makeDefault,
     models: models?.length ? models : undefined,

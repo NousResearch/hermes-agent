@@ -25,14 +25,14 @@ logger = logging.getLogger(__name__)
 _GIT_TIMEOUT = 30
 
 
-def _run_git(args, cwd: str, timeout: int = _GIT_TIMEOUT, env=None):
+def _run_git(args, cwd: str, timeout: int = _GIT_TIMEOUT, env=None, git: str = "git"):
     """Run git capturing output; never raises on non-zero exit.
 
     :func:`noninteractive_git_env` (GHSA-7x36-8jrh-v4pw): this runs unattended against whatever
     repo the parent sits in and ``worktree add`` runs hooks, so a malicious ``.git/config`` must
     not execute.
     """
-    return run_git(harden_git_argv(args), cwd=cwd, env=env or noninteractive_git_env(), timeout=timeout)
+    return run_git(harden_git_argv(args), cwd=cwd, env=env or noninteractive_git_env(), timeout=timeout, git=git)
 
 
 def local_backend_active() -> bool:
@@ -87,12 +87,13 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
         base = _run_git(["rev-parse", "HEAD"], cwd=repo_root)
         base_commit = base.stdout.strip() if base.returncode == 0 else ""
         # The checkout runs the repo-named smudge filter; skip isolation when it cannot be neutralized.
-        from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-        add_env = noninteractive_repo_git_env(repo_root)
-        if add_env is None:
+        from hermes_cli._subprocess_compat import workspace_git
+        add = workspace_git(repo_root, worktree_add=True)
+        if add is None:
             logger.warning("subagent worktree: filter discovery failed; not creating a worktree")
             return None
-        result = _run_git(["worktree", "add", str(wt_path), "-b", branch, "HEAD"], cwd=repo_root, env=add_env)
+        result = _run_git(["worktree", "add", str(wt_path), "-b", branch, "HEAD"], cwd=repo_root, env=add[1],
+                          git=add[0])
     except Exception as exc:
         logger.warning("subagent worktree: creation failed: %s", exc)
         return None
@@ -156,9 +157,9 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
         return mark_worktree_payload_unproven(
             payload, "no base_commit recorded — commit count unmeasurable", unmeasured="commits")
     # The status probe re-hashes files the child touched, which runs repo-named clean filters.
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-    probe_env = noninteractive_repo_git_env(path)
-    if probe_env is None:
+    from hermes_cli._subprocess_compat import workspace_git
+    probe = workspace_git(path)
+    if probe is None:
         return mark_worktree_payload_unproven(payload, "filter discovery failed", unmeasured="dirty")
     failed, unmeasured = [], []
     probes = (("commits", "rev-list", ["rev-list", "--count", f"{base_commit}..HEAD"],
@@ -166,7 +167,7 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
               ("dirty", "status", ["status", "--porcelain", "--untracked-files=normal"], bool))
     try:
         for field, label, args, parse in probes:
-            res = _run_git(args, cwd=path, env=probe_env)
+            res = _run_git(args, cwd=path, env=probe[1], git=probe[0])
             if res.returncode == 0:
                 payload[field] = parse(res.stdout.strip())
             else:
@@ -200,7 +201,9 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
             release_lsp_clients(path)  # the child ran in-process: its language servers are ours
             removed = _run_git(["worktree", "remove", "--force", path], cwd=cwd)
             if removed.returncode == 0:
-                _run_git(["branch", "-D", branch], cwd=cwd)
+                from hermes_cli._subprocess_compat import workspace_git
+                if (guarded := workspace_git(cwd)) is not None:  # `branch -D` runs configured hooks
+                    _run_git(["branch", "-D", branch], cwd=cwd, env=guarded[1], git=guarded[0])
                 payload["pruned"] = True
                 logger.info("subagent worktree pruned (no work): %s", path)
             else:

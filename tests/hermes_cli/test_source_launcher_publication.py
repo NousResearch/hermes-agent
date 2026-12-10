@@ -933,6 +933,32 @@ def test_compatible_locked_exe_accepts_same_python_and_rejects_repin_or_foreign_
     assert _launchers._has_deferred_windows_launcher(repo, user_bin) is False
 
 
+@pytest.mark.parametrize("owns_path", [True, False])
+def test_expose_windows_user_bin_marks_owed_when_deferred_exe_remains(tmp_path, monkeypatch, owns_path):
+    """_expose_windows_user_bin sets owed=True while a compatible locked .exe remains
+    deferred and omits it once refreshed, so boot_bootstrap retries expose_cli."""
+    repo, _home, interpreter = fixture_tree(tmp_path, monkeypatch)
+    local = repo / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    current_script = _launchers._launcher_script("hermes", repo, None)
+    older_script = current_script.replace("for name in list(sys.modules):", "for name in [n for n in sys.modules]:")
+    _write_fake_distlib_exe(local / "hermes.exe", interpreter, older_script)
+
+    monkeypatch.setattr(_launchers, "ensure_install_launchers",
+                        lambda root, out: [str(out / f"{name}.exe") for name in _launchers.WINDOWS_BIN_LAUNCHERS])
+    monkeypatch.setattr(_launchers, "owns_user_path", lambda _root: owns_path)
+    monkeypatch.setattr(_launchers, "_register_windows_user_path", lambda _entry: "present")
+
+    deferred = _launchers._expose_windows_user_bin(repo, create=True)
+    assert deferred["ok"] is True
+    assert deferred.get("owed") is True
+
+    _write_fake_distlib_exe(local / "hermes.exe", interpreter, current_script)
+    refreshed = _launchers._expose_windows_user_bin(repo, create=True)
+    assert refreshed["ok"] is True
+    assert "owed" not in refreshed
+
+
 @pytest.mark.platforms("windows")
 def test_running_native_launcher_republishes_after_importlib_metadata_scan(tmp_path, monkeypatch):
     """A running Windows native hermes.exe that scans importlib.metadata.distributions()

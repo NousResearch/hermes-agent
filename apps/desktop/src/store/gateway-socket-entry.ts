@@ -1,5 +1,6 @@
 import { isGatewayReauthRequired, resolveGatewayWsUrl } from '@hermes/shared'
 
+import type { GatewayDialTarget } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
@@ -249,3 +250,8 @@ export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>):
     dismissNotification(prompt)
   }
 }
+
+/** What a secondary declares for: its descriptor under the connection id its requests are tagged with (a legacy
+ *  profile route's descriptor may name a registry connection the app does not judge them as). */
+export const secondaryDialTarget = (entry: Pick<Secondary, 'connection' | 'connectionId'>): GatewayDialTarget | null =>
+  entry.connection && { ...entry.connection, connectionId: entry.connectionId ?? undefined }

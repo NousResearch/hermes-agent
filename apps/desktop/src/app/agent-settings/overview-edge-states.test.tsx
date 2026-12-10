@@ -394,3 +394,37 @@ describe('agent Overview · actions that need setup', () => {
     )
   })
 })
+
+describe('agent Overview · header agent switcher', () => {
+  it('lists agents from the viewed remote machine roster with their bot titles instead of local profiles', async () => {
+    $fleetRoster.set({
+      agents: [
+        {
+          connectionId: 'homelab',
+          connectionKind: 'remote' as never,
+          connectionLabel: 'Homelab',
+          handle: '@research-homelab',
+          profile: 'research',
+          profileMetadata: { title: 'Research Lead' }
+        },
+        {
+          connectionId: 'homelab',
+          connectionKind: 'remote' as never,
+          connectionLabel: 'Homelab',
+          handle: '@ops-homelab',
+          profile: 'ops',
+          profileMetadata: { display_name: 'Ops Bot' }
+        }
+      ],
+      sources: [{ connectionId: 'homelab', kind: 'remote' as never, label: 'Homelab', reachable: true }]
+    })
+    mount()
+
+    const trigger = screen.getByRole('button', { name: 'research' })
+    fireEvent.pointerDown(trigger)
+    fireEvent.click(trigger)
+
+    expect(await screen.findByRole('menuitem', { name: 'Research Lead' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Ops Bot' })).toBeTruthy()
+  })
+})

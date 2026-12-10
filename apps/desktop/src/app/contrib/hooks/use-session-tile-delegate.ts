@@ -23,6 +23,7 @@ import {
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { noteSentMessage } from '@/store/ia-first-result'
+import { noteDesktopChatSession } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import {
   isReadOnlyRuntimeId,
@@ -40,6 +41,7 @@ import {
 import {
   $sessionTiles,
   publishSessionState,
+  type SessionTileDelegate,
   sessionTileOwnerRoute,
   setSessionTileDelegate
 } from '@/store/session-states'
@@ -293,6 +295,31 @@ async function refreshedTileTranscript(
 }
 
 /**
+ * A chat a tile opened or a Quick Entry send reached is one the user works in from this window, like
+ * one shown on the main route: its completion may raise an OS notification while Desktop is
+ * unfocused. Sessions no tile or send of this window touched (messaging, cron) stay untracked.
+ */
+function trackDesktopChats(delegate: SessionTileDelegate): SessionTileDelegate {
+  return {
+    ...delegate,
+    resumeTile: async (storedSessionId, options) => {
+      const runtimeId = await delegate.resumeTile(storedSessionId, options)
+      noteDesktopChatSession(runtimeId)
+
+      return runtimeId
+    },
+    submitToSession: async (runtimeId, text) => {
+      noteDesktopChatSession(runtimeId)
+      const accepted = await delegate.submitToSession(runtimeId, text)
+      // A session-not-found recovery may have moved the send to a new runtime id.
+      noteDesktopChatSession(accepted.runtimeSessionId)
+
+      return accepted
+    }
+  }
+}
+
+/**
  * Publishes the session-tile delegate: resume / submit / interrupt / slash for
  * tiled sessions WITHOUT touching the primary view ($activeSessionId /
  * $messages stay the main thread's). Resume reuses a live runtime binding when
@@ -363,7 +390,7 @@ export function useSessionTileDelegate({
       return requestForSessionProfile<T>(owner, requestGateway, method, params, timeoutMs)
     }
 
-    setSessionTileDelegate({
+    setSessionTileDelegate(trackDesktopChats({
       archiveSession: async storedSessionId => {
         await archiveSession(storedSessionId)
       },
@@ -380,11 +407,13 @@ export function useSessionTileDelegate({
           return false
         }
 
+        // The tile's own machine: its stored id may also exist elsewhere.
         return await branchLoadedSession({
           busy: state.busy,
           cwd: state.cwd,
           messageId,
           messages: state.messages,
+          owner: sessionTileOwnerRoute(storedSessionId),
           runtimeId,
           storedSessionId
         })
@@ -767,7 +796,7 @@ export function useSessionTileDelegate({
         }
       },
       updateSession: (runtimeId, updater) => updateSessionState(runtimeId, updater)
-    })
+    }))
   }, [
     archiveSession,
     branchLoadedSession,

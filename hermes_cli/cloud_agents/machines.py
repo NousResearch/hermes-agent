@@ -80,7 +80,7 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: i
     # Signed out while this listing was in flight, or a newer listing landed first: its answer
     # saves no row and no listing.
     sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches,
-                   lambda: accounts.is_held(account) and state.store.claim_seq(account.id, seq))
+                   lambda: accounts.is_held(account) and state.store.claim_seq(account.id, seq), complete=True)
     if accounts.is_held(account):
         state.store.store_listing_if_newest(
             account.id,

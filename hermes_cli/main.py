@@ -1691,7 +1691,7 @@ def _resolve_active_provider(config, model_cfg, effective_provider, custom_provi
     """
     from hermes_cli.auth import AuthError, format_auth_error, resolve_provider
     from hermes_cli.config import get_compatible_custom_providers, get_env_value
-    from hermes_cli.providers import custom_provider_aliases, resolve_provider_full
+    from hermes_cli.providers import custom_provider_aliases, overlay_profile_id, resolve_provider_full
 
     active = ""
     if effective_provider == "custom" and isinstance(model_cfg, dict):
@@ -1709,7 +1709,7 @@ def _resolve_active_provider(config, model_cfg, effective_provider, custom_provi
             get_compatible_custom_providers(config),
         )
         if active_def is not None:
-            active = active_def.id
+            active = overlay_profile_id(active_def.id)  # an overlay's models.dev key -> its picker slug
             if active_def.source == "user-config":
                 requested = str(active or "").strip().lower()
                 active = next(

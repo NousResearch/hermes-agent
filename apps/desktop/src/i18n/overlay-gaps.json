@@ -1581,6 +1581,8 @@
   "settings.localModels.browseHint": ["ar","ru"],
   "settings.localModels.browseLikes": ["ar","ru"],
   "settings.localModels.browseListing": ["ar","ru"],
+  "settings.localModels.browseLowBit": ["ar","ru"],
+  "settings.localModels.browseLowBitTip": ["ar","ru"],
   "settings.localModels.browseNoGguf": ["ar","ru"],
   "settings.localModels.browsePlaceholder": ["ar","ru"],
   "settings.localModels.browseRefresh": ["ar","ru"],

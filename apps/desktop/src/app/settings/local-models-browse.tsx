@@ -298,16 +298,24 @@ export function LocalModelsBrowseSection(): ReactElement {
                           </>
                         ) : (
                           <span className="flex items-center justify-between gap-2">
-                            <Pill tone={fitTone(group.fit)}>
-                              <Cpu className="mr-1 size-3" />
-                              {group.fit === 'fits-gpu'
-                                ? copy.pillFitsGpu
-                                : group.fit === 'needs-ram'
-                                  ? copy.pillUsesRam
-                                  : group.fit === 'too-big'
-                                    ? copy.pillTooBig
-                                    : copy.browseFitUnknown}
-                            </Pill>
+                            <span className="flex flex-wrap items-center gap-1">
+                              <Pill tone={fitTone(group.fit)}>
+                                <Cpu className="mr-1 size-3" />
+                                {group.fit === 'fits-gpu'
+                                  ? copy.pillFitsGpu
+                                  : group.fit === 'needs-ram'
+                                    ? copy.pillUsesRam
+                                    : group.fit === 'too-big'
+                                      ? copy.pillTooBig
+                                      : copy.browseFitUnknown}
+                              </Pill>
+
+                              {group.low_bit && (
+                                <Pill title={copy.browseLowBitTip} tone="warn">
+                                  {copy.browseLowBit}
+                                </Pill>
+                              )}
+                            </span>
 
                             <span className="shrink-0 text-[0.7rem] text-muted-foreground">
                               {gbLabel(group.total_bytes)}

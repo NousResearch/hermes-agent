@@ -586,7 +586,14 @@ describe('BrowseSection', () => {
       vi.mocked(hermes.listHFRepoFiles).mockResolvedValue({
         files: [
           { fit: 'fits-gpu', label: 'Q4_K_M', paths: ['Qwen3.8-27B-Q4_K_M.gguf'], total_bytes: 17 * 2 ** 30 },
-          { fit: 'too-big', label: 'F16', paths: ['Qwen3.8-27B-F16.gguf'], total_bytes: 56 * 2 ** 30 }
+          { fit: 'too-big', label: 'F16', paths: ['Qwen3.8-27B-F16.gguf'], total_bytes: 56 * 2 ** 30 },
+          {
+            fit: 'fits-gpu',
+            label: 'IQ1_S',
+            low_bit: true,
+            paths: ['Qwen3.8-27B-UD-IQ1_S.gguf'],
+            total_bytes: 6 * 2 ** 30
+          }
         ]
       })
 
@@ -620,6 +627,9 @@ describe('BrowseSection', () => {
         await vi.runOnlyPendingTimersAsync()
       })
       expect(screen.getByText('Q4_K_M')).toBeTruthy()
+      // A sub-4-bit build that fits memory still carries the quality warning; 4-bit builds do not.
+      expect(screen.getAllByText('Below 4-bit')).toHaveLength(1)
+      expect(screen.getByText('Below 4-bit').closest('div')?.textContent).toContain('IQ1_S')
       // Each tile has an explicit download button; the too-big quant's is
       // disabled, the fitting one is live and starts the download.
       const q4Btn = screen.getByRole('button', { name: 'Download Q4_K_M' })

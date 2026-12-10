@@ -62,10 +62,15 @@ class HFFileGroup:
     paths: tuple[str, ...]      # repo-relative, split parts in order
     total_bytes: int
     fit: str = "unknown"        # fits-gpu | needs-ram | too-big | unknown
+    low_bit: bool = False       # quantized below 4 bits per weight (see _LOW_BIT_RE)
 
 
 _QUANT_RE = re.compile(r"(?:IQ|Q)\d[_A-Z0-9]*|F16|BF16|F32", re.IGNORECASE)
 _SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+# Quant labels under 4 bits per weight: IQ1-IQ3 and the Q2/Q3 K-quants (unsloth's UD- builds share
+# the labels). The catalog never offers these because the quality loss is too severe. A browsed one
+# can still fit in memory, so `fit` stays a memory verdict and this flags the quality cost apart.
+_LOW_BIT_RE = re.compile(r"^I?Q[123](?:_|$)")
 
 
 def search_models(query: str, limit: int = 20) -> list[HFModelHit]:
@@ -89,7 +94,7 @@ def _quant_label(filename: str) -> str:
 
 def repo_files(repo: str) -> list[HFFileGroup]:
     """The servable GGUFs in a repo, grouped: split parts collapse into one entry (first part is
-    what llama.cpp loads); mmproj/draft/MTP-head companions are excluded. Largest quant first."""
+    what llama.cpp loads); mmproj/draft/MTP-head/imatrix companions are excluded. Largest quant first."""
     url = f"{_HF}/api/models/{urllib.parse.quote(repo)}/tree/main?recursive=true"
     files = _get_json(url)
 
@@ -101,7 +106,8 @@ def repo_files(repo: str) -> list[HFFileGroup]:
             continue
         name = path.rsplit("/", 1)[-1].lower()
         # An MTP head (unsloth's mtp-<model>-<quant>.gguf) drafts for its model; it cannot serve.
-        if name.startswith(("mmproj", "dspark", "mtp-")) or "draft" in name:
+        # An importance matrix (imatrix_unsloth.gguf) is quantization calibration data, not weights.
+        if name.startswith(("mmproj", "dspark", "mtp-")) or "draft" in name or "imatrix" in name:
             continue
         size = int(f.get("size") or 0)
         m = _SPLIT_RE.search(path)
@@ -110,12 +116,15 @@ def repo_files(repo: str) -> list[HFFileGroup]:
         else:
             singles.append((path, size))
 
-    groups = [HFFileGroup(label=_quant_label(path), paths=(path,), total_bytes=size)
-              for path, size in singles]
+    def group(name: str, paths: tuple[str, ...], total_bytes: int) -> HFFileGroup:
+        label = _quant_label(name)
+        return HFFileGroup(label=label, paths=paths, total_bytes=total_bytes,
+                           low_bit=bool(_LOW_BIT_RE.match(label)))
+
+    groups = [group(path, (path,), size) for path, size in singles]
     for stem, parts in splits.items():
         parts.sort()
-        groups.append(HFFileGroup(label=_quant_label(stem), paths=tuple(p for _, p, _ in parts),
-                                  total_bytes=sum(s for _, _, s in parts)))
+        groups.append(group(stem, tuple(p for _, p, _ in parts), sum(s for _, _, s in parts)))
     groups.sort(key=lambda g: g.total_bytes, reverse=True)
     return groups
 

@@ -61,6 +61,7 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
         {"path": "UD-Q8/model-00002-of-00002.gguf", "size": 12 * GIB},
         {"path": "README.md", "size": 1000},
         {"path": "dspark-draft-Q8_0.gguf", "size": 9 * GIB},
+        {"path": "imatrix_unsloth.gguf", "size": 13 * (1 << 20)},
     ]
     monkeypatch.setattr("hermes_cli.local_runtime.hf_browse._get_json",
                         lambda url: canned)
@@ -71,11 +72,26 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
     split = next(g for g in groups if len(g.paths) == 2)
     assert split.total_bytes == 42 * GIB
     assert split.paths[0].endswith("00001-of-00002.gguf")
-    # Companions (mmproj, draft) are not standalone models.
-    assert not any("mmproj" in p or "dspark" in p
+    # Companions (mmproj, draft, imatrix calibration data) are not standalone models.
+    assert not any("mmproj" in p or "dspark" in p or "imatrix" in p
                    for g in groups for p in g.paths)
     # Largest first.
     assert groups[0].total_bytes >= groups[-1].total_bytes
+
+
+def test_repo_files_flags_builds_below_4_bit(monkeypatch):
+    """A sub-4-bit build can fit in memory and still answer poorly: the fit verdict stays a memory
+    verdict and the quality cost travels separately, matching the catalog's 4-bit floor."""
+    names = ["Qwen3.8-27B-UD-IQ1_S", "Qwen3.8-27B-UD-IQ2_XXS", "Qwen3.8-27B-UD-Q2_K_XL",
+             "Qwen3.8-27B-Q3_K_M", "Qwen3.8-27B-IQ3_XXS", "Qwen3.8-27B-IQ4_XS",
+             "Qwen3.8-27B-Q4_K_M", "Qwen3.8-27B-Q8_0", "Qwen3.8-27B-BF16"]
+    canned = [{"path": f"{n}.gguf", "size": 6 * GIB} for n in names]
+    monkeypatch.setattr("hermes_cli.local_runtime.hf_browse._get_json",
+                        lambda url: canned)
+    low_bit = {g.label: g.low_bit for g in repo_files("any/repo")}
+    assert low_bit == {"IQ1_S": True, "IQ2_XXS": True, "Q2_K_XL": True, "Q3_K_M": True,
+                       "IQ3_XXS": True, "IQ4_XS": False, "Q4_K_M": False, "Q8_0": False,
+                       "BF16": False}
 
 
 def test_rough_fit_bands():

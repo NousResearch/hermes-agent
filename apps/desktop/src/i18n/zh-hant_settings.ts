@@ -1347,6 +1347,8 @@ export const zhHantSettings = {
       browseGated: '需要登入 Hugging Face',
       browseNoGguf: '未找到相容的模型檔案。',
       browseFitUnknown: '適配情況未知',
+      browseLowBit: '低於 4-bit',
+      browseLowBitTip: '每個權重量化到 4 bit 以下。能放進記憶體，但回答和工具呼叫可能不可靠。Hermes 內建目錄從不提供這麼小的版本。',
       browseAlreadyDownloaded: '已下載。',
       addedByYou: '由你新增',
       browseDownloadStarted: '正在下載 {name}',

@@ -1471,6 +1471,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       browseGated: string
       browseNoGguf: string
       browseFitUnknown: string
+      browseLowBit: string
+      browseLowBitTip: string
       browseAlreadyDownloaded: string
       addedByYou: string
       browseDownloadStarted: string

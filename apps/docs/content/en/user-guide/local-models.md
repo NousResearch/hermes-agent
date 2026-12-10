@@ -124,6 +124,9 @@ models** section on the same page searches all of Hugging Face:
 - Results show download counts and a per-file fit check sized to your
   machine, so you know before downloading whether a build runs fully on
   your GPU.
+- Builds quantized below 4 bits per weight (IQ1–IQ3, Q2, Q3) carry a
+  **Below 4-bit** warning. They may fit in memory, but answers and tool
+  calls degrade badly; the catalog never offers them for that reason.
 - Anything you download behaves exactly like a catalog model — Hermes
   reads the model file itself to pick its context window and memory
   placement. The only difference: community models don't carry our

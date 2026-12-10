@@ -3991,6 +3991,8 @@
     "settings.localModels.browseHint",
     "settings.localModels.browseLikes",
     "settings.localModels.browseListing",
+    "settings.localModels.browseLowBit",
+    "settings.localModels.browseLowBitTip",
     "settings.localModels.browseNoGguf",
     "settings.localModels.browsePlaceholder",
     "settings.localModels.browseRefresh",

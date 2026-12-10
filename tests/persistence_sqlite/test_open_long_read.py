@@ -302,6 +302,18 @@ def test_a_store_file_replaced_while_the_side_reader_opens_yields_the_store(stor
 
     opens = count_reader_opens(monkeypatch)
     counting_open, side_readers = persistence_assembly.open_persistence_reader, []
+    holder_cls = type(holder)
+    real_record = holder_cls._record_db_file_identity
+    restored = False
+
+    def record_after_restore(self):
+        nonlocal restored
+        if self.read_only and not restored and (tmp_path / "original.db").exists():
+            os.replace(tmp_path / "original.db", path)
+            restored = True
+        return real_record(self)
+
+    monkeypatch.setattr(holder_cls, "_record_db_file_identity", record_after_restore)
 
     @contextlib.contextmanager
     def open_while_replaced(*args, **kwargs):
@@ -309,12 +321,12 @@ def test_a_store_file_replaced_while_the_side_reader_opens_yields_the_store(stor
         os.replace(other_home / "state.db", path)
         with counting_open(*args, **kwargs) as reader:
             reader.ready()
-            os.replace(tmp_path / "original.db", path)
             side_readers.append(reader)
             yield reader
 
     monkeypatch.setattr(persistence_assembly, "open_persistence_reader", open_while_replaced)
     with open_long_read(store) as reader:
+        assert restored
         assert _registry.wal_active(path)
         assert reader is store
         assert long_reads_held(store) == 0

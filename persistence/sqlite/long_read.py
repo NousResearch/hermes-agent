@@ -43,8 +43,10 @@ def side_reader(
                 reader = held.enter_context(open_reader())
                 reader.ready()
                 store = reader_store(reader)
-                identity = store.holder()._db_file_identity if hasattr(store, "holder") else None
-                if not _registry.wal_active_on(db_path, identity):
+                holder = store.holder() if hasattr(store, "holder") else None
+                identity = holder._db_file_identity if holder is not None else None
+                app_id = int(holder._db_file_application_id or 0) if holder is not None else 0
+                if not _registry.wal_active_on(db_path, identity, application_id=app_id):
                     logger.debug("long-read handle for %s opened a file its writer does not hold, reading the shared "
                                  "store", db_path)
                     reader = None

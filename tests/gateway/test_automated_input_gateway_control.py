@@ -110,10 +110,11 @@ def _rewriting_hook():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('rewritten', [False, True])
 async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_retry(rewritten):
-    """Upgrade: a delivery committed before webhook prompts were admitted as text stores the flag on.
-    The provider's unchanged retry after the upgrade gets the duplicate receipt; the same signed body
-    rendered differently (the route's prompt was edited) still conflicts; the committed row restores as
-    text. A GitHub delivery is identified by its signed body, so changed text is a new delivery.
+    """Upgrade: a delivery committed before webhook prompts were admitted as text stores the flag on,
+    keyed by its id header. The provider's unchanged retry after the upgrade gets the duplicate
+    receipt; the committed row restores as text. The same signed body rendered differently (the
+    route's prompt was edited) is not that delivery: a header-keyed row never blocks it, so it is
+    admitted under its signed identity, and a retry of that identity rendered otherwise conflicts.
     ``rewritten`` covers a row a ``pre_gateway_dispatch`` hook rewrote (compared by its ingress
     fingerprint)."""
     if rewritten:
@@ -136,10 +137,12 @@ async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_ret
         retry = await post('ordinary text')
         assert (retry.status, (await retry.json())['status']) == (200, 'duplicate')
         adapter._routes['fixture']['prompt'] = 'edited {text}'
+        assert (await post('ordinary text')).status == 202
+        adapter._routes['fixture']['prompt'] = '{text}'
         assert (await post('ordinary text')).status == 503
         runner = adapter._message_handler.__self__
-        [row] = raw_holder(runner.session_authority.persistence)._read_all(
-            'SELECT payload_json FROM session_admissions')
+        row, _edited = raw_holder(runner.session_authority.persistence)._read_all(
+            'SELECT payload_json FROM session_admissions ORDER BY seq')
     payload = json.loads(row['payload_json'])
     assert payload['native_text_v1']['event']['allow_gateway_control'] is True
     assert ('ingress_sha256' in payload['native_text_v1']) is rewritten

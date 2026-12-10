@@ -1,6 +1,5 @@
 """Receipt-only adapter ingress: the authority, not an HTTP/WS task, owns execution."""
 import asyncio
-import hashlib
 import json
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -155,7 +154,7 @@ async def admit_producer(adapter, event):
             # An identical delivery (provider retry, relay re-send) overlapping this one waits here, then
             # rechecks the ledger: the retry check, the hooks and the commit run once per delivery.
             async with _delivery_turn((authority.profile_id, principal, event.message_id)):
-                committed = payload, _committed(authority, principal, event.message_id)
+                committed = payload, _committed(authority, principal, event.message_id), principal
                 return await _admit_once(authority, event, webhook, hooks, live, committed)
         except (Exception, asyncio.CancelledError) as exc:
             # Refused after preparing (a command-shaped rewrite, a drain during the hooks, a conflict),
@@ -171,9 +170,9 @@ async def admit_producer(adapter, event):
 async def _admit_once(authority, event, webhook, hooks, live, committed):
     from gateway.run_inbound_consumer import POST_ADMISSION_HOOK
     if webhook:
-        prior = await _webhook_retry(authority, event, *committed)
+        prior = await _webhook_retry(authority, event, *committed[:2])
         if prior is None:
-            prior = _pre_upgrade_retry(authority, event, committed[0])
+            prior = _pre_upgrade_retry(authority, event, committed[0], committed[2])
         if prior is not None:
             return prior
     if not webhook and committed[1]:  # a relay re-send of a committed delivery: its row answers it
@@ -305,52 +304,37 @@ def _duplicate(authority, event, row):
     return receipt
 
 
-# state_meta key prefix: this delivery's identity -> the admission an earlier build committed it as.
-_PRE_UPGRADE_ALIAS = 'gateway.webhook.pre_upgrade_receipt.v1.'
-
-
-def _pre_upgrade_retry(authority, event, payload):
+def _pre_upgrade_retry(authority, event, payload, principal):
     """The receipt of a delivery an earlier build keyed by its unsigned id header, when this request is
     that delivery retried unchanged; else None (admitted as new). ``event._webhook_pre_upgrade_key`` is
-    that build's ``(chat id, request id)``. The lookup only reads: a row answers this request only when
-    it equals *payload* in everything but the chat id and request id it was keyed by, so the header
-    never answers or blocks a signed delivery by itself. A match records this delivery's own identity
-    as an alias of the row inside the delivery's turn lock, so a later retry resolves through the
-    alias like any committed delivery: a duplicate, or a conflict if its rendering changed."""
-    from gateway.session_envelope import restore_native
-    store = authority_store(authority)
-    source = restore_native(payload).source
-    alias = _PRE_UPGRADE_ALIAS + hashlib.sha256(
-        json.dumps([_principal(source), event.message_id]).encode()).hexdigest()
-    aliased = store.state_meta.get(alias)
-    pre_upgrade_key = event._webhook_pre_upgrade_key
-    if aliased:
-        rows = store.admissions.match(admission_id=aliased)
-    elif pre_upgrade_key:
-        source.chat_id, request_id = pre_upgrade_key
-        rows = store.admissions.match(principal_id=_principal(source), request_id=request_id)
-    else:
+    that build's ``(chat id, request id)`` on this route; *principal* is this delivery's. Only a row
+    keyed the earlier build's way is a candidate: this build keys these families by a ``sha256:``
+    identity, so a ``sha256:`` row is never read through a header. The row answers only when it equals
+    *payload* in everything but its key, as a same-key retry is compared. Nothing is written for the
+    match: every later retry checks the row again until it is pruned."""
+    if event._webhook_pre_upgrade_key is None:
         return None
-    if len(rows) != 1:
+    chat_id, request_id = event._webhook_pre_upgrade_key
+    identity = json.loads(principal.removeprefix('messaging:'))
+    identity[2] = chat_id
+    rows = authority_store(authority).admissions.match(
+        principal_id='messaging:' + json.dumps(identity, separators=(',', ':')), request_id=request_id)
+    if len(rows) != 1 or rows[0].request_id.startswith('sha256:'):
         return None
-    row = asdict(store.admissions.get(admission_id=rows[0].admission_id))
-    if not _same_delivery(row, _keyed_as(authority, payload, row), event):
-        if aliased:
-            raise AuthorityRefusal('admission_conflict')
+    row = asdict(rows[0])
+    if not _same_delivery(row, _keyed_as(payload, row), event):
         return None
-    if not aliased:
-        store.state_meta.set(alias, row['admission_id'])
     return _duplicate(authority, event, row)
 
 
-def _keyed_as(authority, payload, row):
-    """A copy of *payload* under the chat id and request id *row* was committed with."""
-    from gateway.session_envelope import restore_native
+def _keyed_as(payload, row):
+    """A copy of *payload* with the fields its key determined (chat id, message id, session route)
+    taken from *row*."""
     keyed = deepcopy(payload)
     envelope, retained = keyed['native_text_v1'], row['payload']['native_text_v1']
     envelope['source']['chat_id'] = retained['source']['chat_id']
     envelope['event']['message_id'] = retained['event']['message_id']
-    envelope['route'] = authority.runner.session_store._generate_session_key(restore_native(keyed).source)
+    envelope['route'] = retained['route']
     return keyed
 
 

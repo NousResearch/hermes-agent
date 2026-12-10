@@ -81,10 +81,13 @@ _REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _GH_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN")
 
 
+# Provider delivery id headers (GitHub, Svix, Standard Webhooks, generic), first present wins.
+_DELIVERY_ID_HEADERS = ("X-GitHub-Delivery", "svix-id", "webhook-id", "X-Request-ID")
+
+
 def _header_delivery_id(headers) -> str:
-    """The provider's delivery id (GitHub, Svix, Standard Webhooks, generic), else a fresh one."""
-    return headers.get("X-GitHub-Delivery", headers.get("svix-id", headers.get(
-        "webhook-id", headers.get("X-Request-ID", uuid.uuid4().hex))))
+    """The provider's delivery id, else a fresh one."""
+    return next((headers[name] for name in _DELIVERY_ID_HEADERS if name in headers), uuid.uuid4().hex)
 
 
 def _signed_content_id(signed: bytes) -> str:
@@ -113,14 +116,18 @@ def _delivery_id(family: Optional[str], headers, body: bytes) -> str:
     return rule(headers, body) if rule else _header_delivery_id(headers)
 
 
-def _pre_upgrade_delivery_id(family: Optional[str], headers, delivery_id: str) -> Optional[str]:
-    """The id header an earlier build keyed this signed delivery's receipt by, when it is not
-    *delivery_id*: only a lookup key for that receipt (``webhook_ingress._pre_upgrade_retry``)."""
-    if family not in _SIGNED_DELIVERY_IDS:
+# Families whose identity in this build is a ``sha256:`` digest, never the raw header an earlier build
+# keyed them by. Standard Webhooks / Svix sign their message id, the same form in both builds: a row
+# cannot be told apart by its key, so it is not looked up.
+_PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab"})
+
+
+def _pre_upgrade_delivery_id(family: Optional[str], headers) -> Optional[str]:
+    """The id header an earlier build keyed this signed delivery's receipt by: only a lookup key for
+    that receipt (``webhook_ingress._pre_upgrade_retry``), never an identity."""
+    if family not in _PRE_UPGRADE_FAMILIES:
         return None
-    header = next((headers[name] for name in ("X-GitHub-Delivery", "svix-id", "webhook-id", "X-Request-ID")
-                   if name in headers), None)
-    return header if header and header != delivery_id else None
+    return next((headers[name] for name in _DELIVERY_ID_HEADERS if name in headers), None) or None
 
 
 @dataclass(frozen=True)
@@ -750,10 +757,10 @@ class WebhookAdapter(BasePlatformAdapter):
         mcp_control = await handle_mcp_event_control(self, route_name, route_config, payload, profile)
         if mcp_control is not None:
             return mcp_control
-        signed_id = delivery_id
-        delivery_id = mcp_event_delivery_id(route_config, payload) or delivery_id
+        mcp_delivery_id = mcp_event_delivery_id(route_config, payload)  # ty: ignore[invalid-argument-type]
         # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
-        pre_upgrade_id = _pre_upgrade_delivery_id(family, headers, delivery_id) if delivery_id == signed_id else None
+        pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
+        delivery_id = mcp_delivery_id or delivery_id
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
                       or payload.get("event_type", "") or payload.get("type", "") or "unknown")
         allowed_events = route_config.get("events", [])

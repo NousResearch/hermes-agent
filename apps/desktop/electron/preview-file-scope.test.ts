@@ -77,6 +77,7 @@ beforeAll(() => {
     write('C/config/local-secrets')
     fs.symlinkSync(path.join('config', 'local-secrets'), at('C', '.env'))
     fs.symlinkSync('.env', at('A', 'settings.txt'))
+    fs.symlinkSync('sub', at('A', '.ssh'), 'dir')
     linked = true
   } catch (error) {
     // Windows without Developer Mode or elevation cannot create symlinks; only that row skips.
@@ -137,6 +138,35 @@ describe('preview file:// gate', () => {
 
     expect(await load(at('C', 'config', 'local-secrets'), resourceType, guest)).toBe(true)
     expect(await load(at('C', '.env'), resourceType, guest)).toBe(false)
+  })
+
+  it('refuses a folder alias named like a credential folder', async context => {
+    if (!linked) {
+      context.skip('Windows symlinks require Developer Mode or elevation')
+    }
+
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
+    expect(await load(at('A', 'sub', 'data.json'), 'xhr', guest)).toBe(true)
+    expect(await load(at('A', '.ssh', 'data.json'), 'xhr', guest)).toBe(false)
+    expect(await load(at('A', '.ssh', 'data.json'), 'mainFrame', guest)).toBe(false)
+  })
+
+  it('decodes a URL-encoded request name once before judging it', async () => {
+    write('A/100%.txt')
+    write('A/two words.txt')
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+    const folder = pathToFileURL(at('A')).href
+
+    expect(await load(`${folder}/100%25.txt`, 'xhr', guest)).toBe(true)
+    expect(await load(`${folder}/two%20words.txt`, 'xhr', guest)).toBe(true)
+    expect(await load(`${folder}/sub%2Fdata.json`, 'xhr', guest)).toBe(false)
+    expect(await load(`${folder}/sub%2fdata.json`, 'mainFrame', guest)).toBe(false)
+
+    for (const name of ['%2eenv', '%2e%65nv', '%2E%45NV']) {
+      expect(await load(`${folder}/${name}`, 'xhr', guest)).toBe(false)
+      expect(await load(`${folder}/${name}`, 'mainFrame', guest)).toBe(false)
+    }
   })
 
   it('refuses sensitive names and missing files inside the folder', async () => {
@@ -299,6 +329,33 @@ describe('pages opened from a shared folder load only themselves', () => {
 
     expect(await load(at('spaced', 'hermes ', 'attachments', 'uploaded.html'), 'subFrame', guest)).toBe(true)
     expect(await load(at('spaced', 'hermes ', 'attachments', 'other-chat.txt'), 'xhr', guest)).toBe(false)
+  })
+
+  it('a profile linked in after the gate was installed', async context => {
+    if (!linked) {
+      context.skip('Windows symlinks require Developer Mode or elevation')
+    }
+
+    write('later/attachments/uploaded.html')
+    write('later/attachments/other-chat.txt')
+    setSensitiveHermesHome(hermesHome)
+    const { load, session } = fakeSession()
+    installPreviewFileScope(session)
+
+    // Before the link, the folder is an ordinary one and keeps folder access.
+    const outside = at('later', 'attachments', 'uploaded.html')
+    const before = fakeGuest()
+    expect(await load(outside, 'mainFrame', before)).toBe(true)
+    before.emit('did-navigate', {}, pathToFileURL(outside).href)
+    expect(await load(at('later', 'attachments', 'other-chat.txt'), 'xhr', before)).toBe(true)
+
+    fs.symlinkSync(at('later'), at('home', '.hermes', 'profiles', 'later'))
+    const page = at('home', '.hermes', 'profiles', 'later', 'attachments', 'uploaded.html')
+    const guest = fakeGuest()
+    expect(await load(page, 'mainFrame', guest)).toBe(true)
+    guest.emit('did-navigate', {}, pathToFileURL(page).href)
+
+    expect(await load(at('later', 'attachments', 'other-chat.txt'), 'xhr', guest)).toBe(false)
   })
 
   it('a profile home linked from outside the Hermes home', async context => {

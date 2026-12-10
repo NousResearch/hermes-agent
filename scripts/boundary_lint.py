@@ -21,6 +21,11 @@ Existing violations never fail anything. ``scripts/boundary_lint_baseline.json``
 file and target (``<file> <target>``); ``--check`` (and ``tests/scripts/test_boundary_lint.py``) fails
 only when a key's count rises above it, and names that key. Run ``--update`` to record an intended site,
 or to drop the entries a change removed.
+
+**Gate 1, decision purity**, has no baseline: every module under ``agent/turn/decide/`` imports only
+the computation-only standard library (``DECIDE_STDLIB``) and its own package, and calls no I/O
+builtin (``DECIDE_IO_CALLS``); ``--check`` fails on any site. Imports under ``TYPE_CHECKING`` are types,
+so they are allowed.
 """
 
 from __future__ import annotations
@@ -39,6 +44,14 @@ FIX_HINT = ("Import the published plugin API (hermes_cli/data/plugin_api.json) o
             " discovery; if the import is intended, run `python scripts/boundary_lint.py --update` and say why"
             " in the PR.")
 _SKIP_PARTS = {"tests", "__pycache__", "node_modules", "dist", ".venv", "venv"}
+DECIDE = "agent/turn/decide"
+DECIDE_PACKAGE = DECIDE.replace("/", ".")
+DECIDE_STDLIB = frozenset({
+    "__future__", "abc", "bisect", "collections", "dataclasses", "decimal", "enum", "fractions",
+    "functools", "heapq", "itertools", "math", "numbers", "operator", "re", "statistics", "string",
+    "types", "typing",
+})
+DECIDE_IO_CALLS = frozenset({"open", "print", "input", "exec", "eval", "compile", "__import__", "breakpoint"})
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -161,6 +174,39 @@ def blindfold(root: Path = ROOT) -> dict[str, list[str]]:
     return _scan_core(root, module_dirs(root))[1].result()
 
 
+def _decide_import_allowed(module: str) -> bool:
+    return module.split(".", 1)[0] in DECIDE_STDLIB or module == DECIDE_PACKAGE or module.startswith(f"{DECIDE_PACKAGE}.")
+
+
+def decide_purity(root: Path = ROOT) -> list[str]:
+    """``["<rel>:<line> <import or call>", ...]`` for every site that makes an ``agent/turn/decide``
+    module impure (Gate 1): an import outside ``DECIDE_STDLIB`` and the package, or an I/O builtin call."""
+    decide = root / tree_moves(root).current(DECIDE)
+    if not decide.is_dir():
+        blindfold_lint.nothing_to_scan(f"{decide} does not exist")
+    found: list[str] = []
+    for path in sorted(decide.rglob("*.py")):
+        rel = path.relative_to(root)
+        if (parsed := blindfold_lint.parse(path)) is None:
+            found.append(f"{rel.as_posix()}:0 unparsable")  # fail closed: an unread module is not proven pure
+            continue
+        tree = parsed[0]
+        skipped = _type_checking_nodes(tree)
+        for node in ast.walk(tree):
+            if id(node) in skipped:
+                continue
+            if isinstance(node, ast.ImportFrom):
+                modules = [_absolute(rel, node) if node.level else node.module or ""]
+            elif isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in DECIDE_IO_CALLS:
+                modules = [f"{node.func.id}()"]
+            else:
+                continue
+            found += [f"{rel.as_posix()}:{node.lineno} {m}" for m in modules if not _decide_import_allowed(m)]
+    return found
+
+
 def collect(root: Path = ROOT) -> dict[str, list[str]]:
     modules = module_dirs(root)
     imports, probes = _scan_core(root, modules)
@@ -203,6 +249,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{rule}: {len(found[rule])}")
         if args.list:
             print("".join(f"  {site}\n" for site in found[rule]), end="")
+    impure = decide_purity()
+    print(f"decide_purity: {len(impure)}")
+    if args.check and impure:
+        print(f"impure {DECIDE} sites (Gate 1: stdlib computation only, no I/O):\n  " + "\n  ".join(impure),
+              file=sys.stderr)
+        return 1
     if args.update:
         BASELINE.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
         print(f"wrote {BASELINE.relative_to(ROOT)}")

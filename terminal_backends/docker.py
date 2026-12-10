@@ -904,6 +904,8 @@ class DockerEnvironment(BaseEnvironment):
         existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
         # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
         refusal = host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
+        # Kept apart from host_cwd (the dir actually bound): live cwd updates must not adopt it.
+        self.refused_host_cwd = host_cwd_abs if refusal else None
         if refusal:
             logger.warning(
                 "Not mounting host directory %s into the Docker sandbox: %s, and the mount would be "

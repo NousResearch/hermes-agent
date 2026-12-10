@@ -193,3 +193,51 @@ def test_workdir_after_a_refused_bind(docker_run_argv, layout, which, expected):
         assert resolve(f"{source}/child") == expected.format(src=source)
     finally:
         terminal_tool.clear_session_cwd("mount-guard-session")
+
+
+@pytest.fixture
+def live_env_registry(monkeypatch):
+    """Empty terminal-tool session state, so a test can cache one live env and re-register its cwd."""
+    for name in ("_session_cwd", "_task_env_overrides", "_active_environments", "_container_aliases"):
+        monkeypatch.setattr(terminal_tool, name, {})
+    return terminal_tool._active_environments
+
+
+@pytest.mark.parametrize("registered", ["{home}", "{home}/sessions", "{home}/workspace/app"])
+def test_a_refused_host_cwd_never_becomes_the_live_container_cwd(
+        docker_run_argv, live_env_registry, tmp_path, monkeypatch, registered):
+    """A service-style HERMES_HOME (/srv/hermes) matches none of the /home, /Users or drive prefixes.
+    Re-registering it (or a path under it) after the bind was refused must keep the container's own
+    cwd: nothing of that host directory is mounted, so every file-tools ``cd`` would fail."""
+    home, service = tmp_path / "home", tmp_path / "srv" / "hermes"
+    (service / "sessions").mkdir(parents=True)
+    (service / "workspace" / "app").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("HERMES_REAL_HOME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(service))
+    env, argv = docker_run_argv(service)
+    env.env_type = "docker"  # the tag terminal_backends.backends._create_environment sets
+    live_env_registry["default"] = env  # a cwd-only override resolves to the "default" container
+    assert not any(spec.startswith(f"{service}:") for spec in _binds(argv))
+
+    terminal_tool.register_task_env_overrides("svc-session", {"cwd": registered.format(home=service)})
+
+    assert env.cwd == "/workspace"
+    assert terminal_tool.get_session_cwd("svc-session") == registered.format(home=service)
+    # The per-command path reads the session record (still the host path); it must not cd there.
+    assert terminal_tool._resolve_command_cwd(
+        workdir=None, default_cwd=env.cwd, session_key="svc-session", env_type="docker",
+        mounted_host=env.host_cwd or str(service), env=env) == "/workspace"
+
+
+def test_an_unrelated_absolute_cwd_still_reaches_the_live_env(docker_run_argv, live_env_registry, layout):
+    """Only the refused directory is held back; other container paths are applied as before."""
+    env, _ = docker_run_argv(layout["home"])
+    env.env_type = "docker"
+    live_env_registry["default"] = env
+
+    terminal_tool.register_task_env_overrides("svc-session", {"cwd": "/opt/project"})
+
+    assert env.cwd == "/opt/project"

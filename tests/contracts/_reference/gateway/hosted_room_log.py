@@ -246,7 +246,8 @@ class HostedRoomLogMixin:
                 require_authority(room, expected_gateway_id, expected_epoch, "hosted room authority changed")
                 seq = int(room["next_seq"])
                 claim_bytes = prepare_event(tables, room, event_id, "authority.claimed", actor_json, payload_json, allow_control=True)
-                existing = insert_event(tables, room_id, seq, event_id, "authority.claimed", actor_json, target_epoch, payload_json, timestamp)
+                insert_event(tables, room_id, seq, event_id, "authority.claimed", actor_json, target_epoch, payload_json, timestamp)
+                existing = tables["hosted_room_events"][room_id][seq]
                 room.update(
                     authority_gateway_id=new_gateway_id,
                     authority_epoch=target_epoch,

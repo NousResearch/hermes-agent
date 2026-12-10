@@ -29,7 +29,8 @@ from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
 from hermes_cli.observability.shared_metrics_snapshot import collect_install_snapshot
-from persistence.sqlite.gateway._hosted_rooms_schema import _initialize_schema
+from persistence.sqlite.gateway._hosted_rooms_schema import ROOMS_STEP
+from persistence.sqlite.gateway._hosted_store import _connect_shared
 from tests.hermes_cli import test_relay_shared_metrics_runtime as runtime_tests
 
 direct_runtime = runtime_tests.direct_runtime  # the Relay runtime fixture the lifecycle test runs on
@@ -78,9 +79,8 @@ def _close_cleanly(path: Path) -> None:
 
 
 def _init_hosted_store(path: Path) -> None:
-    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        _initialize_schema(conn)
+    """Create the file the way the backend's write connection does: WAL, the room schema, the one-shot import."""
+    _connect_shared(path, (ROOMS_STEP,)).close()
 
 
 def _seed_gateway_store(path: Path) -> None:

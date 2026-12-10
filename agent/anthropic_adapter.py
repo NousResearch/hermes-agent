@@ -30,6 +30,7 @@ from agent.anthropic_message_convert import (
 from agent.errors import EmptyStreamError
 from agent.tool_history_as_text import tool_history_for_request
 
+from hermes_cli.urllib_security import url_origin
 from hermes_cli.version_info import get_version_info
 
 
@@ -419,6 +420,26 @@ def _client_timeout(timeout):
     return Timeout(timeout=float(read), connect=10.0)
 
 
+_CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key", "proxy-authorization", "cookie", "x-amz-security-token"})
+
+
+def _origin_scoped_http_client(sdk, timeout, private_headers=()):
+    """The SDK's own default httpx client (timeouts, limits, proxy env, redirects followed) whose
+    redirect hops to another origin drop the credential headers and *private_headers* (a
+    ``custom_providers`` entry's ``extra_headers``). httpx itself strips only ``Authorization``, so
+    ``x-api-key`` would otherwise reach whatever host a 307/308 names. A same-origin hop keeps them.
+    The first hop's origin rides in the request extensions, which httpx carries across redirects."""
+    names = _CREDENTIAL_HEADERS | {name.lower() for name in private_headers}
+
+    def scope_credentials(request):
+        origin = url_origin(str(request.url))
+        if request.extensions.setdefault("hermes_request_origin", origin) != origin:
+            for name in names:
+                request.headers.pop(name, None)
+
+    return sdk.DefaultHttpxClient(timeout=timeout, event_hooks={"request": [scope_credentials]})
+
+
 def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
     """Shared SDK constructor kwargs -> ``(normalized_base_url, kwargs)``. Retry is delegated to
     hermes's outer loop (``max_retries=0``): the SDK default of 2 uses its own backoff that ignores
@@ -490,9 +511,12 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     # Per-provider ``custom_providers[].extra_headers`` last: the most specific config level wins
     # over the SDK User-Agent and the attribution/beta sets above, on every builder path (init,
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
-    merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
+    extra = _custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token"))
+    merged.update(extra)
     if merged:
         kwargs["default_headers"] = merged
+    if "http_client" not in kwargs:
+        kwargs["http_client"] = _origin_scoped_http_client(sdk, kwargs["timeout"], extra)
     return sdk.Anthropic(**kwargs)
 
 
@@ -594,6 +618,7 @@ def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
     client = sdk.AnthropicBedrock(
         api_key=bearer or "", aws_region=region, timeout=_client_timeout(timeout),
         max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
+        http_client=_origin_scoped_http_client(sdk, _client_timeout(timeout)),
         default_headers={**_beta_header([*_COMMON_BETAS, _CONTEXT_1M_BETA]), **bedrock_guardrail_headers()},
     )
     return _pin_bedrock_auth(client, {"api_key": bearer or None, **aws_kwargs}, sdk.AnthropicBedrock.copy)

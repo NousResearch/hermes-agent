@@ -53,6 +53,17 @@ def mirror_to_session(
     mirrored text is the agent's own outgoing reply (a genuine assistant turn). See #2221.
     """
     try:
+        if platform.lower() == "discord":
+            from persistence.conversation.messages import NewMessage
+            from persistence_assembly import open_persistence, profile_scope
+            with open_persistence(profile_scope()) as store:
+                mirrored = store.messages.append_unique_discord_thread(
+                    chat_id=str(chat_id), thread_id=str(thread_id) if thread_id else None,
+                    user_id=user_id, expected_session_id=session_id,
+                    message=NewMessage(role=role, content=message_text))
+                if not mirrored:
+                    logger.warning("Mirror: Discord delivery had no unique live target session (source=%s)", source_label)
+                return mirrored
         if not session_id:
             session_id = _find_session_id(platform, str(chat_id), thread_id=thread_id, user_id=user_id)
         if not session_id:

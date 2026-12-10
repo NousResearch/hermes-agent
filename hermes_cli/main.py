@@ -440,20 +440,20 @@ def _apply_profile_override() -> None:
     from_sticky_profile = False
 
     # HERMES_HOME already set with no explicit flag: trust it only when it
-    # points at a specific profile dir ("profiles" as immediate parent). If it
+    # points at a specific profile dir (<root>/profiles/<name>, ".." applied). If it
     # points at the hermes root (systemd hardcodes HERMES_HOME=/root/.hermes)
     # we must still read active_profile — the user may have run
     # `hermes profile use` and the gateway should honour it (#22502).
+    from hermes_constants import get_default_hermes_root, profile_layout_root
     hermes_home_env = os.environ.get("HERMES_HOME", "")
-    if profile_name is None and hermes_home_env and Path(hermes_home_env).parent.name == "profiles":
+    if (profile_name is None and hermes_home_env
+            and profile_layout_root(Path(hermes_home_env)) != Path(hermes_home_env)):
         return
 
     if (profile_name is None and not _under_gateway_supervisor(argv)
             and not _startup_fast.is_desktop_ssh_backend_argv(argv)
             and not _s6_supervised_gateway_run(argv)):
         try:
-            from hermes_constants import get_default_hermes_root
-
             active_path = get_default_hermes_root() / "active_profile"
             if active_path.exists():
                 name = active_path.read_text(encoding="utf-8-sig").strip()

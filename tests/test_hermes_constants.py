@@ -113,6 +113,8 @@ class TestGetDefaultHermesRoot:
 
         assert hermes_constants.profile_name_for_home(spelled) == "w"
         assert profiles.get_active_profile_name() == "w"
+        assert Path(profiles.resolve_profile_env("default")) == custom_root
+        assert Path(profiles.resolve_profile_env("x")) == custom_root / "profiles" / "x"
         assert {"x", "w"} <= {info.name for info in profiles.list_profiles()}
 
     def test_dotdot_home_with_a_nul_byte_is_no_profile(self, tmp_path, monkeypatch):

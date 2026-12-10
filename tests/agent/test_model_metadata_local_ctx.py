@@ -6,7 +6,10 @@ All tests use synthetic inputs — no filesystem or live server required.
 
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+
+import agent.model_metadata as mm
 
 
 
@@ -1077,3 +1080,57 @@ class TestDetectLocalServerTypeSkipsHostedProviders:
             assert mm.detect_local_server_type(base_url) is None
         # Probe-count is an implementation detail; the contract is none vs some.
         assert bool(calls) == bool(expect_requests)
+
+
+@pytest.mark.parametrize("status, runtime_window, expected", [
+    ("unloaded", None, 65536),
+    ("loaded", 32768, 32768),
+    ("loaded", None, 65536),
+])
+@pytest.mark.parametrize("router_status", [200, 400])
+def test_llamacpp_endpoint_uses_runtime_window_before_training_max(
+    monkeypatch, status, runtime_window, expected, router_status,
+):
+    model = "Qwen-Test-UD-Q4_K_M"
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.path in ("/v1/models", "/models"):
+            return httpx.Response(200, json={"data": [{
+                "id": model,
+                "owned_by": "llamacpp",
+                "context_length": 262144,
+                "status": {
+                    "value": status,
+                    "args": ["llama-server.exe", "--ctx-size", "65536"],
+                },
+            }]})
+        if request.url.path in ("/v1/props", "/props"):
+            if not request.url.params.get("model"):
+                return httpx.Response(router_status, json={
+                    "model_alias": "llama-server",
+                    "default_generation_settings": {"n_ctx": 0},
+                })
+            if request.url.params.get("model") == model and runtime_window:
+                return httpx.Response(200, json={
+                    "default_generation_settings": {"n_ctx": runtime_window},
+                })
+            return httpx.Response(400, json={"error": {"message": "model is not loaded"}})
+        return httpx.Response(404)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: real_client(
+        **kwargs, transport=httpx.MockTransport(handle),
+    ))
+    monkeypatch.setattr(mm, "detect_local_server_type", lambda *a, **k: "llamacpp")
+    monkeypatch.setattr(mm, "_endpoint_model_metadata_cache", {})
+    monkeypatch.setattr(mm, "_endpoint_model_metadata_cache_time", {})
+
+    assert mm.get_model_context_length(
+        model, "http://127.0.0.1:18434/v1", provider="llamacpp",
+    ) == expected
+    assert all(
+        request.url.params.get("autoload") == "false"
+        for request in requests if request.url.params.get("model")
+    )

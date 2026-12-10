@@ -1377,8 +1377,6 @@ export function newSessionInProfile(name: string): void {
       noteCommittedDraftOwner({ connectionId, profile: target }, intent, request)
     },
     () => {
-      clearPendingDraftPick(intent)
-
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
         restorePreservedDraftOwner(preservedDraftOwner)
         requestPreservedDraftReconcile()

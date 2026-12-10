@@ -17,6 +17,7 @@ from hermes_cli.bundle_migration._paths import (
     _profile_homes,
     _text_references_source,
 )
+import hermes_cli.dashboard_procs as _dashboard_procs
 
 _SYS_PATH_INSERT_RE = re.compile(r"""sys\.path\.insert\(\s*0\s*,\s*(['"])(.*?)\1\s*\)""")
 _EXEC_BIN_RE = re.compile(r"""(?:^|\s)(['"]?)([^'"\s]+?)/\.hermes/bin/hermes(?:-acp)?\1(?:\s|$)""")
@@ -451,6 +452,25 @@ def _lexical_path_key(path: Path) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
 
 
+def _pid_hermes_home(pid: int, cmd: str, platform: str) -> Path | None:
+    """Resolve a live gateway PID's owning HERMES_HOME across platforms, or None if unverifiable."""
+    with suppress(OSError):
+        resolved = _dashboard_procs._hermes_home_for_pid(pid)
+        if resolved:
+            return Path(resolved)
+    if platform == "linux":
+        proc_home = _linux_pid_hermes_home(pid)
+        if proc_home is not None:
+            return proc_home
+    with suppress(ImportError, ValueError):
+        from gateway.status import hermes_home_assignments
+
+        assigned = hermes_home_assignments(cmd)
+        if assigned:
+            return Path(os.path.expanduser(assigned[-1]))
+    return None
+
+
 def find_running_source_gateway_pids(
     source_root: Path,
     hermes_home: Path,
@@ -476,10 +496,14 @@ def find_running_source_gateway_pids(
         for pid in find_gateway_pids(all_profiles=True):
             if not _process_matches_source(pid, source_root, hermes_home, plat):
                 continue
-            if plat == "linux":
-                proc_home = _linux_pid_hermes_home(pid)
-                if proc_home is not None and _lexical_path_key(proc_home) not in allowed_homes:
-                    continue
+            proc_home = _pid_hermes_home(pid, _process_cmdline(pid, plat), plat)
+            if proc_home is None:
+                continue
+            if (
+                _lexical_path_key(proc_home) not in allowed_homes
+                and _norm_path_key(proc_home) not in allowed_homes
+            ):
+                continue
             matched.add(pid)
     return sorted(matched)
 

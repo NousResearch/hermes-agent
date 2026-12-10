@@ -1690,3 +1690,38 @@ def test_astra_r2_partial_removal_retains_wal_query_access_denied_preserves_laun
     )
     assert res_clear_fail_rereg.ok is False
     assert res_clear_fail_rereg.status == "failed"
+
+
+def test_find_running_source_gateway_pids_excludes_foreign_and_unverifiable_homes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermes_cli.bundle_migration.launchers import find_running_source_gateway_pids
+
+    active_home = tmp_path / "active-hermes"
+    foreign_home = tmp_path / "foreign-hermes"
+    active_home.mkdir()
+    foreign_home.mkdir()
+    source_root = active_home / "hermes-agent"
+    source_root.mkdir()
+
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.launchers._source_root_from_active_gateways", lambda *_a, **_kw: (None, [])
+    )
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **_kw: [81001, 81002, 81003])
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.launchers._process_argv",
+        lambda pid, _plat: [str(source_root / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+    )
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.launchers._process_cmdline",
+        lambda pid, _plat: f"{source_root}/.venv/bin/python -m hermes_cli.main gateway run",
+    )
+    monkeypatch.setattr("hermes_cli.bundle_migration.launchers._linux_pid_hermes_home", lambda _pid: None)
+    monkeypatch.setattr(
+        "hermes_cli.dashboard_procs._hermes_home_for_pid",
+        lambda pid: str(active_home) if pid == 81001 else (str(foreign_home) if pid == 81002 else None),
+    )
+
+    assert find_running_source_gateway_pids(source_root, active_home, platform="darwin") == [81001]
+    assert find_running_source_gateway_pids(source_root, active_home, platform="win32") == [81001]
+    assert find_running_source_gateway_pids(source_root, active_home, platform="linux") == [81001]

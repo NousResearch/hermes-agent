@@ -21,6 +21,9 @@ from agent import model_metadata_http
 from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import llamacpp_context
+# The local-endpoint classification moved to its own module (it outgrew this file's size ratchet);
+# every caller imports it from here, so this is a deliberate re-export.
+from agent.model_metadata_dns import is_local_endpoint
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
@@ -51,9 +54,6 @@ _PROVIDER_PREFIXES: frozenset[str] = frozenset(
     for value in (profile.name, *profile.aliases)
 )
 _OLLAMA_TAG_PATTERN = re.compile(r"^(\d+\.?\d*b|latest|stable|q\d|fp?\d|instruct|chat|coder|vision|text)", re.IGNORECASE)
-# Tailscale CGNAT (RFC 6598): `ipaddress.is_private` excludes it, yet Ollama
-# reached over Tailscale must count as local (timeout auto-bumps).
-_TAILSCALE_CGNAT = ipaddress.IPv4Network("100.64.0.0/10")
 
 
 def _strip_provider_prefix(model: str) -> str:
@@ -427,9 +427,6 @@ _CONTEXT_LENGTH_KEYS = ("context_length", "context_window", "context_size", "max
 # Hosts whose plain /models omits every window but publishes it on request (NanoGPT: ?detailed=true).
 _MODELS_QUERY_BY_HOST = {"nano-gpt.com": {"detailed": "true"}}
 _MAX_COMPLETION_KEYS = ("max_completion_tokens", "max_output_tokens", "max_tokens")
-_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
-# Docker / Podman / Lima DNS names that resolve to the host machine
-_CONTAINER_LOCAL_SUFFIXES = (".docker.internal", ".containers.internal", ".lima.internal")
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -681,40 +678,6 @@ def _reconcile_local_cached_context_length(model: str, base_url: str, cached: in
     if live_ctx >= MINIMUM_CONTEXT_LENGTH:
         _maybe_cache_local_context_length(model, base_url, live_ctx)
     return live_ctx
-
-
-def is_local_endpoint(base_url: str) -> bool:
-    """True for loopback, container-internal DNS, unqualified hosts, RFC-1918,
-    link-local and Tailscale CGNAT (so a trusted Ollama box over Tailscale gets
-    the same timeout auto-bumps as localhost)."""
-    try:
-        parsed = _parse_base_url(base_url)
-        host = parsed.hostname or "" if parsed is not None else None
-    except Exception:
-        return False
-    if host is None:
-        return False
-    # Unqualified hostnames (no dots) are local by definition — Docker Compose service names, /etc/hosts
-    # entries, mDNS — as is `*.local` (RFC 6762 mDNS, LAN-only). IPv6 literals have no dots either, so
-    # they are excluded here and classified by scope below (a global address is not local).
-    if host in _LOCAL_HOSTS or host.endswith(_CONTAINER_LOCAL_SUFFIXES) or host.endswith(".local") or (host and "." not in host and ":" not in host):
-        return True
-    try:
-        addr = ipaddress.ip_address(host)
-        if addr.is_private or addr.is_loopback or addr.is_link_local or (isinstance(addr, ipaddress.IPv4Address) and addr in _TAILSCALE_CGNAT):
-            return True
-    except ValueError:
-        pass
-    # Dotted quad that ipaddress rejected but still looks like a private range
-    # (e.g. 172.26.x.x for WSL) or Tailscale CGNAT (100.64.x.x–100.127.x.x).
-    parts = host.split(".")
-    if len(parts) != 4:
-        return False
-    try:
-        first, second = int(parts[0]), int(parts[1])
-    except ValueError:
-        return False
-    return first == 10 or (first == 172 and 16 <= second <= 31) or (first == 192 and second == 168) or (first == 100 and 64 <= second <= 127)
 
 
 def _localhost_to_ipv4(url: str) -> str:

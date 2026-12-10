@@ -413,8 +413,9 @@ def _has_marker(provider: dict, marker: str) -> bool:
 
 
 def _managed_provider_active(provider: dict, config: dict, managed_feature: str, force_fresh: bool) -> bool:
-    """Active check for a Nous-managed row: the feature must be managed AND the category's selected
-    provider must be the row's vendor or ``nous``."""
+    """Active check for a Nous-managed row: the feature must be managed AND the category's stored
+    selection must be the managed ``nous`` pin (legacy ``use_gateway: true`` still counts). A vendor
+    name is the user's own credentials even when it names the vendor the gateway also serves."""
     from hermes_cli.tools_config import get_nous_subscription_features
 
     feature = get_nous_subscription_features(config, force_fresh=force_fresh).features.get(managed_feature)
@@ -438,8 +439,15 @@ def _managed_provider_active(provider: dict, config: dict, managed_feature: str,
         return feature.managed_by_nous and NOUS_MANAGED_PROVIDER in _web_serving_backends(config)
     for marker, section, key in _MANAGED_SELECTION_KEYS:
         if _has_marker(provider, marker):
+            if not feature.managed_by_nous:
+                return False
             current = cfg_get(config, section, key)
-            return feature.managed_by_nous and current in {provider[marker], NOUS_MANAGED_PROVIDER}
+            if current == NOUS_MANAGED_PROVIDER or is_truthy_value(cfg_get(config, section, "use_gateway")):
+                return True
+            # Browser is the one category runtime auto-detects: with no stored selection a managed
+            # subscriber's calls ride Browser Use through the gateway (browser.session_cloud). TTS/STT
+            # default to edge/local, so an unset key there is not the managed row.
+            return marker == "browser_provider" and current is None
     return feature.managed_by_nous
 
 

@@ -73,5 +73,8 @@ export const esNotifications = {
   completionSoundTitle: 'Sonido de finalización',
   completionSoundDesc:
     'Reproduce un sonido cuando termina el turno de un agente. Elige un ajuste predefinido y pruébalo aquí.',
-  completionSoundPreview: 'Vista previa'
+  completionSoundPreview: 'Vista previa',
+  boardNoticesTitle: 'Avisos de Kanban dentro de la app',
+  boardNoticesDesc:
+    'Muestra un aviso en la ventana de Hermes cuando una tarjeta de Kanban termina, se bloquea o falla. Desactivado deja el tablero y las notificaciones del sistema como están.'
 }

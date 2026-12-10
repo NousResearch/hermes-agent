@@ -417,6 +417,14 @@ export const SETTINGS_MANIFEST = {
         } satisfies SettingDefinition
       ])
     ),
+    boardNotices: {
+      subpage: 'alerts',
+      keywords: ['kanban', 'board', 'toast', 'in-app', 'popup', 'notice', 'card'],
+      copy: t => ({
+        label: t.settings.notifications.boardNoticesTitle,
+        description: t.settings.notifications.boardNoticesDesc
+      })
+    },
     browserPermission: {
       subpage: 'alerts',
       keywords: ['notifications', 'browser', 'permission', 'allow', 'tab', 'flash'],

@@ -5,6 +5,7 @@
 wrote it, and import writes restored files with the ordinary new-file mode, so neither name
 may enter a backup or come back out of an older one.
 """
+import os
 import zipfile
 from argparse import Namespace
 from pathlib import Path
@@ -41,9 +42,10 @@ def test_full_backup_leaves_the_proxy_token_and_its_staging_file_out(tmp_path):
     assert set(_KEPT) <= selected
 
 
-def _import(tmp_path, monkeypatch, members: dict[str, str]) -> tuple[Path, int | None]:
-    """Run a real ``hermes import`` of a ZIP holding ``members`` into ``<tmp>/.hermes``; return the
-    Hermes home and the command's exit status."""
+def _import(tmp_path, monkeypatch, members: dict[str, str], user_home: Path | None = None) -> tuple[Path, int | None]:
+    """Run a real ``hermes import`` of a ZIP holding ``members`` into ``<tmp>/.hermes``, with
+    ``user_home`` (default ``tmp_path``) as the user's home; return the Hermes home and the
+    command's exit status."""
     import hermes_cli.gateway as gateway_mod
     from hermes_cli.backup import run_import
 
@@ -53,7 +55,7 @@ def _import(tmp_path, monkeypatch, members: dict[str, str]) -> tuple[Path, int |
     hermes_home.mkdir()
     (hermes_home / "config.yaml").write_text("model: live\n")
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: user_home or tmp_path)
     zip_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
         for name, content in members.items():
@@ -87,6 +89,33 @@ def test_import_never_restores_the_proxy_token_through_an_external_member(tmp_pa
     assert (tmp_path / ".honcho/config.json").read_text() == "{}\n"
     assert (tmp_path / ".hermes-notes/proxy_token").read_text() == "user\n"  # outside the Hermes home
     assert [rel for rel in tokens if (tmp_path / rel).exists()] == []
+
+
+def test_an_external_member_reaching_the_hermes_home_by_another_spelling_is_still_skipped(tmp_path, monkeypatch):
+    """On a case-insensitive POSIX volume ``~/.HERMES`` is the Hermes home, and ``resolve()`` may keep
+    that spelling. Here the user's home is reached through a symlink alias whose spelling
+    ``resolve()`` keeps, which gives the same shape on any host: the alias path is not textually
+    under the Hermes home but is the same directory."""
+    real_home, alias = tmp_path / "real", tmp_path / "alias"
+    real_home.mkdir()
+    alias.symlink_to(real_home, target_is_directory=True)
+    real_resolve = Path.resolve
+
+    def resolve(self, strict=False):  # keeps the alias spelling, as a case-insensitive volume keeps case
+        return Path(os.path.abspath(self)) if str(self).startswith(str(alias)) else real_resolve(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    tokens = [".hermes/proxy_token", ".hermes/Profiles/work/proxy_token", ".hermes/profiles/work/.proxy_token.ab12cd.tmp"]
+    members = {f"_external/{rel}": "archived-proxy-token\n" for rel in tokens}
+    members.update({"_external/.honcho/config.json": "{}\n", "_external/.hermes-notes/proxy_token": "user\n",
+                    "_external/.hermes/skills/x/proxy_token": "skill data\n", "config.yaml": "model: restored\n"})
+    hermes_home, status = _import(real_home, monkeypatch, members, user_home=alias)
+
+    assert status is None
+    assert (real_home / ".honcho/config.json").read_text() == "{}\n"
+    assert (real_home / ".hermes-notes/proxy_token").read_text() == "user\n"
+    assert (hermes_home / "skills/x/proxy_token").read_text() == "skill data\n"
+    assert [rel for rel in tokens if (real_home / rel).exists()] == []
 
 
 def test_an_unresolvable_external_destination_is_reported_and_the_import_continues(tmp_path, monkeypatch, capsys):

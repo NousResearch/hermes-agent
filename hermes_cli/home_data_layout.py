@@ -91,12 +91,35 @@ def is_proxy_token_path(parts: tuple[str, ...]) -> bool:
     return name == PROXY_TOKEN_FILE or (name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))
 
 
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of an existing ``path``, None when it does not exist; other errors propagate."""
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _home_relative_by_identity(dest: Path, hermes_root: Path) -> tuple[str, ...] | None:
+    """Parts of ``dest`` below the Hermes home, found by the directory identity of ``dest``'s existing
+    parents. On a case-insensitive POSIX volume ``resolve()`` may keep another spelling of the home,
+    which reaches the same directory without being its textual ancestor. ``profiles/<name>`` needs
+    no anchor of its own: the walk passes it on the way to the home, and the remainder is case-folded."""
+    home = _directory_identity(hermes_root)
+    for parent in dest.parents:
+        if home is not None and _directory_identity(parent) == home:
+            return dest.relative_to(parent).parts
+    return None
+
+
 def is_proxy_token_under(target: Path, hermes_root: Path) -> bool:
     """:func:`is_proxy_token_path` for an absolute destination: True when ``target`` lands on the
     proxy token (or inside it) under ``hermes_root``. Only the parent is resolved, so a link already
-    at the token path still counts as the token. A path outside the Hermes root is never one."""
+    at the token path still counts as the token. Ancestry is textual first, then by directory
+    identity; a path outside the Hermes root is never one. Resolution errors propagate."""
+    dest = target.parent.resolve() / target.name
     try:
-        rel = (target.parent.resolve() / target.name).relative_to(hermes_root.resolve())
+        parts: tuple[str, ...] | None = dest.relative_to(hermes_root.resolve()).parts
     except ValueError:
-        return False
-    return is_proxy_token_path(rel.parts)
+        parts = _home_relative_by_identity(dest, hermes_root.resolve())
+    return parts is not None and is_proxy_token_path(parts)

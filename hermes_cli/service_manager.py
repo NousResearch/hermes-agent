@@ -247,8 +247,9 @@ def _profile_dir_for_gateway_service(name: str) -> Path:
     """
     profile = _profile_from_service(name)
     validate_profile_name(profile)
-    hermes_home = Path(os.environ.get("HERMES_HOME", "/opt/data"))
-    root = hermes_home.parent.parent if hermes_home.parent.name == "profiles" else hermes_home
+    from hermes_constants import profile_layout_root
+
+    root = profile_layout_root(Path(os.environ.get("HERMES_HOME", "/opt/data")))
     return root if profile == "default" else root / "profiles" / profile
 
 

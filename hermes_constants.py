@@ -144,10 +144,22 @@ def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
 
 def profile_layout_root(env_path: Path) -> Path:
     """Strip a named-profile suffix without rewriting an unrelated home or a plain root alias."""
-    home = env_path
-    if os.pardir in env_path.parts and "\0" not in str(env_path):
-        home = Path(_apply_pardir(str(env_path)))
+    home = _profile_layout_home(env_path)
     return home.parent.parent if home.parent.name == "profiles" else env_path
+
+
+def profile_layout_name(env_path: Path) -> str | None:
+    """The ``<name>`` of the ``profiles/<name>`` suffix :func:`profile_layout_root` strips, or None:
+    ``<root>/profiles/x/../w`` and ``<root>/profiles/w/sub/..`` are both ``w``."""
+    home = _profile_layout_home(env_path)
+    return home.name if home.parent.name == "profiles" else None
+
+
+def _profile_layout_home(env_path: Path) -> Path:
+    """*env_path* with its ``..`` applied as the OS applies them; unchanged without ``..``."""
+    if os.pardir in env_path.parts and "\0" not in str(env_path):
+        return Path(_apply_pardir(str(env_path)))
+    return env_path
 
 
 _ENV_REFERENCE = re.compile(r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z0-9_-]+)")

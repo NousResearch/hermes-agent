@@ -19,7 +19,9 @@ def _is_valid_telegram_bot_token(token: str) -> bool:
 
 def _profile_name_from_hermes_home(hermes_home) -> str | None:
     """Return the active profile name when HERMES_HOME is a profile dir."""
-    return hermes_home.name if hermes_home.parent.name == "profiles" else None
+    from hermes_constants import profile_layout_name
+
+    return profile_layout_name(hermes_home)
 
 
 def _setup_telegram_auto_result():

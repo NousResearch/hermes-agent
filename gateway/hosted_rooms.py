@@ -305,11 +305,9 @@ def default_db_path(home: Path | None = None) -> Path:
     tables in a dedicated file means profile gateways never open the master
     session store writable.
     """
-    if home is None:
-        from hermes_constants import get_hermes_home
-        home = get_hermes_home()
-    home = Path(home)
-    return (home.parent.parent if home.parent.name == "profiles" else home) / "shared-state.db"
+    from hermes_constants import get_hermes_home, profile_layout_root
+
+    return profile_layout_root(Path(get_hermes_home() if home is None else home)) / "shared-state.db"
 
 
 def local_authority_gateway_id() -> str:

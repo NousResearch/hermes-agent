@@ -15,6 +15,13 @@ def _raise():
     raise RuntimeError("provider failed")
 
 
+def _provider_source(install_memory_provider, tmp_path: Path, *declared: str) -> str:
+    """The ``__init__.py`` of a memory provider declaring ``declared`` (home-relative), as an archive
+    carries it."""
+    plugin = install_memory_provider(tmp_path / "provider-src" / "_".join(declared), *declared)
+    return (plugin / "__init__.py").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("declare, expected, warns", [
     (lambda h: [str(h / ".store")], [".store"], False),
     (lambda h: (h / ".store", str(h / ".other")), [".other", ".store"], False),
@@ -199,8 +206,8 @@ class TestMemoryProviderExternalPaths:
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
         assert not restored.exists()
         out = capsys.readouterr().out
-        assert ("_external/.memstore/peer.json: left out because no memory provider installed when this "
-                "import started declares this path; this import installed memory provider 'declaring'") in out
+        assert ("_external/.memstore/peer.json: left out because memory provider 'declaring' was not installed "
+                "when this import started; this import installed it") in out
         assert "install the provider" not in out
         assert out.rstrip().endswith(f"hermes import {zip_path} --force")
         assert revived == []  # a gateway started now would refuse the run that restores the rest
@@ -212,9 +219,9 @@ class TestMemoryProviderExternalPaths:
 
     def test_a_skipped_file_names_the_memory_provider_this_import_installed(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
-        """A file under a path named after a memory provider plugin the archive brings names that
-        provider; any other undeclared file lists every such provider. Other plugins, and providers
-        installed before the import, are not named."""
+        """A file under a path a memory provider the archive brings declares names that provider; a
+        file no such provider declares is reported as not restored. Other plugins, and providers
+        installed before the import (even when the archive declares more for them), are not named."""
         dst_home = tmp_path / "dst"
         hermes_home = dst_home / ".hermes"
         hermes_home.mkdir(parents=True)
@@ -222,9 +229,8 @@ class TestMemoryProviderExternalPaths:
         zip_path = tmp_path / "backup.zip"
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("config.yaml", "memory:\n  provider: honcho\n")
-            zf.writestr("plugins/honcho/__init__.py", "from agent.memory_provider import MemoryProvider\n")
-            zf.writestr("plugins/alpha/__init__.py", "def register(ctx):\n    ctx.register_memory_provider(None)\n")
-            zf.writestr("plugins/zeta/__init__.py", "from agent.memory_provider import MemoryProvider\n")
+            zf.writestr("plugins/honcho/__init__.py", _provider_source(install_memory_provider, tmp_path, ".honcho"))
+            zf.writestr("plugins/zeta/__init__.py", _provider_source(install_memory_provider, tmp_path, ".misc"))
             zf.writestr("plugins/tools_only/__init__.py", "def register(ctx):\n    pass\n")
             zf.writestr("_external/.honcho/config.json", "{}")
             zf.writestr("_external/.misc/b.json", "{}")
@@ -237,10 +243,75 @@ class TestMemoryProviderExternalPaths:
         out = capsys.readouterr().out
         assert ("_external/.honcho/config.json: left out because memory provider 'honcho' was not installed "
                 "when this import started; this import installed it, so run the same import again") in out
-        assert "this import installed memory providers 'alpha', 'honcho', so run the same import again" in out
-        assert "tools_only" not in out and "'zeta'" not in out and "install the provider" not in out
-        assert "2 file(s) wait for memory providers this import installed" in out
+        assert "_external/.misc/b.json: no installed memory provider declares this path" in out
+        assert "tools_only" not in out and "'zeta'" not in out
+        assert "1 file(s) wait for memory providers this import installed" in out
         assert not (dst_home / ".honcho").exists()
+
+    @pytest.mark.parametrize("declared, member, waits", [
+        (".memstore", "_external/.memstore/peer.json", True),
+        (".memstore", "_external/.other/peer.json", False),
+        (None, "_external/.mem/peer.json", False),
+    ], ids=["declared-by-the-arriving-provider", "a-path-it-does-not-declare", "a-provider-declaring-nothing"])
+    def test_the_gateway_stays_stopped_only_when_a_second_run_restores_the_skipped_files(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider, declared, member, waits):
+        """An import that brings a memory provider leaves the gateway service stopped and asks for a
+        second run only for files under a path that provider declares; otherwise it starts the
+        service as usual and reports the file as not restored."""
+        import hermes_cli.backup as backup_mod
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        source = (_provider_source(install_memory_provider, tmp_path, declared) if declared
+                  else "from agent.memory_provider import MemoryProvider\n")
+        zip_path = tmp_path / "backup.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("config.yaml", "memory:\n  provider: mem\n")
+            zf.writestr("plugins/mem/__init__.py", source)
+            zf.writestr(member, "{}")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+        revived = []
+        monkeypatch.setattr(backup_mod, "_revive_gateway_after_import", revived.append)
+
+        assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        out = capsys.readouterr().out
+        assert revived == ([] if waits else [hermes_home])
+        assert ("run the same import again" in out) == waits
+        assert (f"{member}: no installed memory provider declares this path" in out) == (not waits)
+
+    def test_a_damaged_plugin_is_refused_by_the_integrity_check_before_anything_is_restored(
+            self, tmp_path, monkeypatch, capsys):
+        """A plugin member that fails to decompress is reported by the integrity check, also when the
+        archive holds `_external/` members no installed provider declares."""
+        import lzma
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        zip_path = tmp_path / "backup.zip"
+        source = "from agent.memory_provider import MemoryProvider\n" + "x = 1\n" * 4000
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_LZMA) as zf:
+            zf.writestr("config.yaml", "model: restored\n")
+            zf.writestr("plugins/mem/__init__.py", source)
+            zf.writestr("_external/.mem/peer.json", "{}")
+        with zipfile.ZipFile(zip_path) as zf:
+            info = zf.getinfo("plugins/mem/__init__.py")
+        raw = bytearray(zip_path.read_bytes())
+        start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+        raw[start + 9:start + info.compress_size] = b"\xff" * (info.compress_size - 9)  # past the LZMA header
+        zip_path.write_bytes(bytes(raw))
+        with zipfile.ZipFile(zip_path) as zf, zf.open("plugins/mem/__init__.py") as handle, \
+                pytest.raises(lzma.LZMAError):
+            handle.read(8192)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        from hermes_cli.backup import run_import
+        assert run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        assert "backup archive is damaged" in capsys.readouterr().out
+        assert not (hermes_home / "config.yaml").exists()
 
     @pytest.mark.platforms("posix")
     def test_external_members_are_judged_at_the_folder_they_are_written_to(

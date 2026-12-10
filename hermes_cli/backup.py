@@ -708,7 +708,7 @@ def run_import(args) -> Optional[int]:
                 print("Aborted.")
                 return
 
-        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX, zf, prefix)
+        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX)
         listed, members = members, external.restorable(members)  # judged before any member lands; the writer reports the rest
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
@@ -734,6 +734,7 @@ def run_import(args) -> Optional[int]:
             print(f"\nImport refused; no files restored: {exc}")
             sys.exit(1)
         elapsed = time.monotonic() - t0
+        external, errors = external.settled(errors)  # with the memory providers this import installed
 
         # Summary
         print()
@@ -856,7 +857,7 @@ def _import_external_member(
             return False
         target = external.confirm(member)
     except (OSError, ValueError) as exc:
-        errors.append(f"  {member}: {exc}")
+        errors.append(external.refusal(member, exc))
         return False
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

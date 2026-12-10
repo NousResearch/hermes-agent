@@ -173,7 +173,7 @@ def test_the_backup_a_transfer_sends_carries_every_job_paused(tmp_path, monkeypa
 
 
 def test_a_restore_that_must_run_again_lists_only_its_skipped_files_and_says_a_retry_finishes_it(
-        tmp_path, monkeypatch, capsys):
+        tmp_path, monkeypatch, capsys, install_memory_provider):
     """The text a failed transfer shows is the import's skipped files, not the guidance lines printed
     after them, and says that running the transfer again finishes a restore that must run twice."""
     import zipfile
@@ -187,10 +187,11 @@ def test_a_restore_that_must_run_again_lists_only_its_skipped_files_and_says_a_r
     (home / ".hermes").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
     monkeypatch.setattr(Path, "home", lambda: home)
+    provider = install_memory_provider(tmp_path / "source", ".probemem") / "__init__.py"
     archive = tmp_path / "transfer.zip"
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("config.yaml", "memory:\n  provider: probemem\n")
-        zf.writestr("plugins/probemem/__init__.py", "from agent.memory_provider import MemoryProvider\n")
+        zf.writestr("plugins/probemem/__init__.py", provider.read_text(encoding="utf-8"))
         zf.writestr("_external/.probemem/marker.txt", "marker\n")
     assert run_import(Namespace(zipfile=str(archive), force=True)) == 1
 
@@ -198,5 +199,8 @@ def test_a_restore_that_must_run_again_lists_only_its_skipped_files_and_says_a_r
 
     assert text[0] == "Warnings (1 files skipped):"
     assert text[1].startswith("_external/.probemem/marker.txt: left out because memory provider 'probemem'")
-    assert text[2:] == ["Run the transfer again to finish it: this run installed the memory providers "
-                        "these files wait for, and the next run restores them."]
+    assert text[2:] == [_RETRY_FINISHES]
+
+
+_RETRY_FINISHES = ("Run the transfer again to finish it: this run installed the memory providers these files "
+                   "wait for, and the next run restores them.")

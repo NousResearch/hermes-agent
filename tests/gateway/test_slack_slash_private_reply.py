@@ -23,6 +23,7 @@ def adapter():
     a = SlackAdapter(PlatformConfig(enabled=True, token="***"))
     a._app = MagicMock()
     a._app.client = AsyncMock()
+    a._team_clients = {"T1": a._app.client}  # connect() registers every workspace's client
     a._app.client.users_info = AsyncMock(return_value={"user": {
         "is_bot": False, "profile": {"display_name": "Test User"}, "real_name": "Test User"}})
     a._bot_user_id = "U_BOT"
@@ -283,3 +284,22 @@ class TestSlashOwnerScope:
         seen = 0 if row == "first-post-fails" else 2
         assert wire.out == ([("url", "cmd", c) for c in "ABCDEFG"[:seen]]
                             + [("ephemeral", "U1", c) for c in "ABCDEFG"[seen:]])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["owner-workspace", "owner-workspace-missing"])
+    async def test_ephemeral_fallback_uses_the_invokers_workspace(self, adapter, monkeypatch, row):
+        """chat.postEphemeral goes through the invoking workspace's client, even when the channel
+        is also known under another workspace; without that client the reply is dropped, never
+        sent through another workspace's client or posted publicly."""
+        wire = _SlashWire(adapter, monkeypatch, url_fails="all")
+        primary = adapter._app.client
+        owner = MagicMock(chat_postEphemeral=AsyncMock(return_value={"ok": True}))
+        adapter._team_clients = {"T2": primary} | ({"T1": owner} if row == "owner-workspace" else {})
+        adapter._remember_channel_team("C1", "T2")
+        adapter._message_handler = AsyncMock(return_value="private reply")
+        await wire.slash("/status")
+        await wire.settle()
+        assert wire.out == []
+        primary.chat_postEphemeral.assert_not_awaited()
+        if row == "owner-workspace":
+            owner.chat_postEphemeral.assert_awaited_once_with(channel="C1", user="U1", text="private reply")

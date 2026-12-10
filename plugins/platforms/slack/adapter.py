@@ -1472,7 +1472,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return 0, "no user_id in slash context for postEphemeral"
         delivered = 0
         try:
-            client = self._get_client(chat_id)
+            # The invoker's workspace only: another workspace's bot cannot reach this user.
+            team = ctx.get("team_id", "")
+            if team and team not in self._team_clients:
+                logger.warning("[Slack] no client for workspace %s; slash reply not sent", team)
+                return 0, f"no Slack client for workspace {team}"
+            client = self._get_client(chat_id, team_id=team or None)
             for chunk in chunks:
                 result = await client.chat_postEphemeral(channel=chat_id, user=user_id, text=chunk)
                 payload = _slack_response_payload(result)

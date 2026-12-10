@@ -1,0 +1,132 @@
+"""Docker MEDIA delivery after the terminal refused to bind the launch cwd at ``/workspace``.
+
+With ``docker_mount_cwd_to_workspace`` on, a cwd that is or contains a home or a Hermes home is not
+bound (``terminal_backends.docker_mount_guard``); the container's ``/workspace`` is then its own
+sandbox directory. Delivery has to look there, and must never treat the refused host directory as
+the host side of ``/workspace``: that would hand out host files the container never had.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from gateway.platforms.base import BasePlatformAdapter, _translate_docker_container_media_path
+from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
+from tools.terminal_tool import workspace_key_for
+
+
+@pytest.fixture
+def docker_media(tmp_path, monkeypatch):
+    """Persistent Docker with cwd mounting on, a fake user home holding the Hermes home, and the
+    profile sandbox's ``/workspace`` holding one container-made file. Marker files only."""
+    home = tmp_path / "home"
+    hermes_home = home / ".hermes"
+    project = home / "projects" / "app"
+    sandbox = tmp_path / "sandboxes"
+    for path in (hermes_home / "memories", project, home / "notes"):
+        path.mkdir(parents=True)
+    (home / "notes" / "marker.txt").write_text("host-only marker\n")
+    (hermes_home / "memories" / "marker.txt").write_text("host-only marker\n")
+    (project / "report.txt").write_text("project file\n")
+    workspace = sandbox / "docker" / "default" / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "out.txt").write_text("made in the container\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("HERMES_REAL_HOME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+    monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(sandbox))
+    monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
+    monkeypatch.delenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", raising=False)
+    return {"home": home, "hermes_home": hermes_home, "project": project, "sandbox": sandbox,
+            "workspace": workspace}
+
+
+def _deliver(path):
+    return BasePlatformAdapter.validate_media_delivery_path(path)
+
+
+@pytest.mark.parametrize("launch", ["home", "hermes_home"])
+def test_a_refused_launch_dir_delivers_from_the_sandbox_workspace(docker_media, monkeypatch, launch):
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media[launch]))
+
+    assert _deliver("/workspace/out.txt") == str((docker_media["workspace"] / "out.txt").resolve())
+
+
+@pytest.mark.parametrize("launch,named", [
+    ("home", "/workspace/notes/marker.txt"),
+    ("home", "/workspace/.hermes/memories/marker.txt"),
+    ("hermes_home", "/workspace/memories/marker.txt"),
+])
+def test_a_refused_launch_dir_is_never_the_host_side_of_workspace(docker_media, monkeypatch, launch, named):
+    """The container never had these host files; a /workspace path must not reach them."""
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media[launch]))
+
+    assert _deliver(named) is None
+
+
+def test_an_ordinary_project_launch_dir_is_still_the_workspace_root(docker_media, monkeypatch):
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["project"]))
+
+    assert _deliver("/workspace/report.txt") == str((docker_media["project"] / "report.txt").resolve())
+
+
+def test_an_explicit_workspace_volume_keeps_its_own_root(docker_media, monkeypatch):
+    """docker_volumes is the user's own mapping; the terminal binds it as given."""
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["home"]))
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{docker_media['home']}:/workspace"]))
+
+    assert _deliver("/workspace/notes/marker.txt") == str((docker_media["home"] / "notes" / "marker.txt").resolve())
+
+
+def _session_sandbox(docker_media, key):
+    workspace = docker_media["sandbox"] / "docker" / _docker_sandbox_dir_candidates("", key)[0] / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "out.txt").write_text("made in the session container\n")
+    return workspace
+
+
+@pytest.mark.parametrize("bound", ["home", "hermes_home"])
+def test_session_lookup_for_a_refused_workspace_uses_its_sandbox_only(docker_media, monkeypatch, bound):
+    """The session-keyed lookup (web file routes): the session's own sandbox, never the refused dir."""
+    cwd = str(docker_media[bound])
+    monkeypatch.setenv("TERMINAL_CWD", cwd)
+    key = workspace_key_for(cwd)
+    own = _session_sandbox(docker_media, key)
+
+    def translate(path):
+        return _translate_docker_container_media_path(Path(path), workspace_key=key, workspace_cwd=cwd, quiet=True)
+
+    assert translate("/workspace/out.txt") == (own / "out.txt").resolve()
+    named = "/workspace/notes/marker.txt" if bound == "home" else "/workspace/memories/marker.txt"
+    assert translate(named) is None
+
+
+def test_session_lookup_for_a_project_workspace_uses_the_project(docker_media, monkeypatch):
+    cwd = str(docker_media["project"])
+    monkeypatch.setenv("TERMINAL_CWD", cwd)
+    key = workspace_key_for(cwd)
+
+    translated = _translate_docker_container_media_path(
+        Path("/workspace/report.txt"), workspace_key=key, workspace_cwd=cwd, quiet=True)
+
+    assert translated == (docker_media["project"] / "report.txt").resolve()
+
+
+def test_a_shared_container_never_guesses_a_refused_launch_dir(docker_media, monkeypatch):
+    """With a shared container key the profile cwd is only a guess at /workspace's host side; a
+    refused one is not used, so the shared sandbox answers instead."""
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["home"]))
+    monkeypatch.setenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "team")
+    key = workspace_key_for(str(docker_media["project"]))
+    shared = _session_sandbox(docker_media, key)
+
+    def translate(path):
+        return _translate_docker_container_media_path(Path(path), workspace_key=key, quiet=True)
+
+    assert translate("/workspace/out.txt") == (shared / "out.txt").resolve()
+    assert translate("/workspace/notes/marker.txt") is None

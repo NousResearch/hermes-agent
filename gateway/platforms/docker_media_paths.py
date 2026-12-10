@@ -85,13 +85,23 @@ def _docker_persistent_sandbox_roots(
 
 
 def _mounted_workspace_cwd(workspace_cwd: str = "") -> list[Path]:
+    """The host dir the cwd bind mounts at ``/workspace``, or nothing.
+
+    The terminal does not bind a cwd that ``host_cwd_mount_refusal`` refuses (a home, a Hermes home
+    or state inside one); that container's ``/workspace`` is its own sandbox directory, so the
+    refused dir is never the host side of ``/workspace``.
+    """
+    from terminal_backends.docker_mount_guard import host_cwd_mount_refusal
+
     tenv, _persistent = _scope()
     cwd = workspace_cwd or tenv("TERMINAL_CWD") or os.getcwd()
     try:
         host = Path(os.path.expanduser(cwd)).resolve(strict=False)
     except (OSError, RuntimeError, ValueError):
         return []
-    return [host] if host.is_dir() else []
+    if not host.is_dir() or host_cwd_mount_refusal(str(host)):
+        return []
+    return [host]
 
 
 def _session_mounted_workspace(workspace_key: str, workspace_cwd: str) -> list[Path]:
@@ -140,7 +150,9 @@ def _default_docker_workspace_host_roots(
 
     A cwd mount is tried first. With no workspace digest that mount is the
     profile's cwd and the only candidate, so MEDIA delivery (which has no
-    session) stays cwd-only. A download that names a digest mounts that
+    session) stays cwd-only; when the terminal refused to bind that cwd, the
+    container's ``/workspace`` is the profile sandbox and that is searched
+    instead. A download that names a digest mounts that
     session's own cwd (``workspace_cwd``) instead, unless its container is a
     shared one (``_shared_cwd_mount_guess``), then tries that session's
     sandbox: the container key can be ``default:ws:<digest>`` while
@@ -153,8 +165,9 @@ def _default_docker_workspace_host_roots(
     roots: list[Path] = []
     if _cwd_mount_enabled():
         if not _WORKSPACE_KEY_RE.fullmatch(workspace_key or ""):
-            return _mounted_workspace_cwd()
-        if tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
+            if mounted := _mounted_workspace_cwd():
+                return mounted
+        elif tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
             roots.extend(_shared_cwd_mount_guess(workspace_key))
         else:
             roots.extend(_session_mounted_workspace(workspace_key, workspace_cwd))

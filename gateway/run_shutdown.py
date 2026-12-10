@@ -1395,8 +1395,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             watcher_env = {**host_gateway_child_env(), GATEWAY_PROFILE_PIN_ENV: "1"}
         else:
             watcher_env = gateway_child_env(home)
-        watcher_env = drop_bridged_env(watcher_env)
-        watcher_env.pop("_HERMES_GATEWAY", None)
+        watcher_env = {key: value for key, value in drop_bridged_env(watcher_env).items()
+                       if key not in ("_HERMES_GATEWAY", "HERMES_DELEGATED_CHILD_CONTEXT")}
         from gateway.restart_watcher_env import keep_running_checkout_importable
         return keep_running_checkout_importable(watcher_env)
 

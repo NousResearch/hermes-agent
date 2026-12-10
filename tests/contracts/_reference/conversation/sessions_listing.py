@@ -267,7 +267,8 @@ class SessionListingMixin:
         return dataclasses.replace(
             root,
             session_id=tip.session_id, ended_at=tip.ended_at, end_reason=tip.end_reason, message_count=tip.message_count,
-            tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
+            tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title,
+            title_source=tip.title_source if tip.title is not None else root.title_source, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
         )
 

@@ -6227,7 +6227,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # This invocation's replies go ephemeral. COMMAND events only: free-form
         # "/hermes <question>" replies must stay public.
         if command.get("response_url") and user_id and channel_id and text.startswith("/"):
-            attach_reply_owner(event, command, user_id, channel_id, team_id)
+            attach_reply_owner(command, user_id, channel_id, team_id)
         try:
             if lane is not None:
                 source.chat_name = await self._resolve_channel_name(channel_id, team_id=team_id)

@@ -22,8 +22,7 @@ _slash_reply_context: contextvars.ContextVar[Optional[dict[str, Any]]] = context
     "_slash_reply_context", default=None)
 
 
-def attach_reply_owner(
-        event: Any, command: dict[str, Any], user_id: str, channel_id: str, team_id: str) -> None:
+def attach_reply_owner(command: dict[str, Any], user_id: str, channel_id: str, team_id: str) -> None:
     """Mark *command*'s replies private to *user_id*: ``posts`` counts the response_url POSTs of
     the whole invocation, ``ts``/``dm_attempted`` scope a DM reply to its first attempt."""
     command[REPLY_OWNER_KEY] = {

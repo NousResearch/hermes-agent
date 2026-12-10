@@ -261,7 +261,7 @@ class TestSlashOwnerScope:
     async def test_in_band_command_turn_keeps_its_own_reply_owner(self, adapter, monkeypatch):
         """A /steer that becomes its own turn (no agent to steer yet) and is drained in-band by
         the opening slash's task answers in its own private lane, not the opener's: the turn the
-        command produced carries neither the slash command dict nor a message id."""
+        command produced carries the /steer invocation's own command dict, but no message id."""
         from gateway.config import Platform
         from gateway.run import _dequeue_pending_event
         from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
@@ -338,10 +338,10 @@ class TestSlashOwnerScope:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["folded", "opener", "other_sender"])
     async def test_turn_reusing_the_openers_source_is_not_its_reply(self, adapter, monkeypatch, row):
-        """A turn the runner builds on the opener's source is not a turn of the slash invocation
-        unless the invoker sent it and it is not literal carry-over text: carry-over text (after
-        another member's input folded in, or the opener's own) and another sender's turn answer in
-        the channel, as without a slash, even though the adapter's dequeue and the processing hook
+        """A turn the runner builds on the opener's source is not a turn of the slash invocation:
+        only a turn carrying the invocation's command dict is. Carry-over text (after another
+        member's input folded in, or the opener's own) and another sender's turn answer in the
+        channel, as without a slash, even though the adapter's dequeue and the processing hook
         both run."""
         from gateway.config import Platform
         from gateway.run import _dequeue_pending_event

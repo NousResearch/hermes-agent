@@ -115,22 +115,19 @@ def test_resumed_codex_session_keeps_its_saved_proxy(monkeypatch, proxy):
 
 
 @pytest.fixture
-def catalog_profile(request):
-    """A plugin profile serving inference on one host and claiming another for catalog metadata only."""
+def catalog_profile(monkeypatch):
+    """A plugin profile serving inference on one host and claiming others for metadata."""
     import providers
     from providers.base import ProviderProfile
 
     profile = ProviderProfile(name="codex-test-catalog-vendor", base_url="https://api.catalog-vendor.example.test/v1",
                               hostnames=("api.catalog-vendor.example.test",),
-                              metadata_hostnames=("catalog.catalog-vendor.example.test",))
+                              metadata_hostnames=("catalog.catalog-vendor.example.test", "eu.openrouter.ai",
+                                                  "regional.inference-vendor.example.test"))
     providers.list_providers()  # discovery first, so the registration is not shadowed
+    monkeypatch.setattr(providers, "_REGISTRY", providers._REGISTRY.copy())
+    monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
     providers.register_provider(profile)
-
-    def _cleanup():
-        providers._REGISTRY.pop(profile.name, None)
-        providers._PROVIDER_LIST_CACHE = None
-
-    request.addfinalizer(_cleanup)
     return profile
 
 
@@ -141,6 +138,25 @@ def test_proxy_on_a_metadata_only_host_still_routes(monkeypatch, catalog_profile
     assert _resumed_routes(monkeypatch, proxy) == {"cli": (proxy, KEY), "tui": (proxy, KEY)}
     vendor = catalog_profile.base_url
     assert _routes(monkeypatch, vendor) == {"chat_pool": CHATGPT, "aux_pool": CHATGPT, "singleton": CHATGPT}
+
+
+@pytest.mark.parametrize("endpoint", ["https://eu.openrouter.ai/api/v1", "https://regional.inference-vendor.example.test/v1"])
+def test_metadata_claim_does_not_hide_another_providers_inference_host(monkeypatch, catalog_profile, endpoint):
+    import providers
+    from providers.base import ProviderProfile
+
+    inference_profile = ProviderProfile(
+        name="codex-test-inference-vendor", base_url="https://api.inference-vendor.example.test/v1",
+        hostnames=("inference-vendor.example.test",),
+    )
+    providers.register_provider(inference_profile)
+
+    routes = _routes(monkeypatch, endpoint)
+    resumed = _resumed_routes(monkeypatch, endpoint)
+    assert (routes, resumed) == (
+        {"chat_pool": CHATGPT, "aux_pool": CHATGPT, "singleton": CHATGPT},
+        {"cli": (CHATGPT, KEY), "tui": (CHATGPT, KEY)},
+    )
 
 
 def test_ignored_leftover_url_is_logged_by_host_once(monkeypatch, caplog):

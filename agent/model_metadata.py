@@ -473,13 +473,13 @@ except Exception:
     pass
 
 
-def _infer_provider_from_url(base_url: str) -> Optional[str]:
-    """models.dev provider name for a base URL (custom endpoints need no explicit provider)."""
+def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optional[str]:
+    """Provider name for a base URL; opt out of catalog-only claims for inference routing."""
     host = base_url_hostname(base_url)
     if not host:
         return None
     from providers import profile_for_host
-    if (profile := profile_for_host(base_url, metadata=True)) is not None:  # profile claims beat table rows
+    if (profile := profile_for_host(base_url, metadata=metadata)) is not None:  # profile claims beat table rows
         return profile.name
     for domain, provider in _URL_TO_PROVIDER.items():
         if base_url_host_matches(host, domain):

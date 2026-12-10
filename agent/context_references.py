@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Awaitable, Callable, Sequence
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
-from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from agent.model_metadata import estimate_tokens_rough
+from hermes_constants import CHARS_PER_TOKEN
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
     IS_WINDOWS,

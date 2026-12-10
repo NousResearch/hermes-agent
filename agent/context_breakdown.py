@@ -66,7 +66,7 @@ def _json_tokens(value: Any) -> int:
 
 
 def _bytes_to_tokens(size: Optional[int]) -> Optional[int]:
-    from agent.model_metadata import CHARS_PER_TOKEN
+    from hermes_constants import CHARS_PER_TOKEN
     return None if size is None else (int(size) + 3) // CHARS_PER_TOKEN
 
 

@@ -41,9 +41,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
-from agent.model_metadata import CHARS_PER_TOKEN
 from agent.redaction.exact_stream import redact_exact_values
-from hermes_constants import hermes_home_key
+from hermes_constants import CHARS_PER_TOKEN, hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 

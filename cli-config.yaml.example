@@ -1571,6 +1571,13 @@ platform_toolsets:
 #       # Public HTTPS origin in front of this listener; MCP servers with
 #       # `events: true` POST event deliveries to <public_url>/webhooks/<route>.
 #       public_url: "https://hermes.example.com"
+#       # Optional signed route that posts a Discord Home notice and continues in its public thread.
+#       # routes:
+#       #   completed-build:
+#       #     secret: "<route-specific signing secret>"
+#       #     signature: standard
+#       #     prompt: "Investigate completed build {build.id}"
+#       #     handoff_to: discord
 #
 # Discord-specific settings (config.yaml top-level, not under platforms:):
 #

@@ -117,6 +117,92 @@ Text-only submissions keep the `{text}` payload and fingerprint. The ACP transpo
 agent uses this for image, image resource-link and embedded-image prompt blocks;
 Ink and Desktop still attach through the legacy `image.attach`/`file.attach` RPCs.
 
+## Webhook route move storage contract
+
+`WebhookHandoffRouting.move_settled_webhook_route` moves one open, uncompressed
+webhook session to an unoccupied Discord thread in one SQLite transaction.
+The current authority must own the completed admission and its generation.
+The transaction checks the durable signed opt-in, the reserved Home parent
+against the admitted destination and the requested thread's parent, and the
+confirmed Discord thread ID against the destination's canonical shared thread
+key in the webhook session's profile namespace. The move preserves
+transcript rows and fences legacy imports, delayed routing saves, and peer
+updates that still name the old session and key. The cache reserves both
+lanes while the move commits outside its memory lock. Snapshots taken before
+cache publication carry an older generation and fold in the committed
+destination before saving, including snapshots captured during the move.
+
+The settled reply path reloads dynamic routes and checks the exact retained
+route, active webhook authority, configured Home and native Discord adapter
+before each Discord write and before binding. Dynamic handoffs require a
+readable, valid current route at each check. The native adapter posts a short
+completion notice to the validated Home guild text channel, using the configured
+route name when it passes the display allowlist and secret filter. The timestamp
+comes from admission settlement and is rendered in the reader's Discord locale.
+Older receipts without a timestamp omit it. The attached thread title uses
+`<route name> · MM/DD HH:MM:SS TZ` with the same sanitized route label and
+settlement time. It uses the profile's configured timezone as a numeric UTC
+offset, with `UTC` as the fallback. Unsafe route labels become `Webhook run`,
+and missing or invalid timestamps leave only the label. Runs on the same route
+that settle in the same second may share a title. The adapter sends no mentions,
+webhook payload, session identifier, or model output in the notice. It uses
+Discord's message-attached thread endpoint and requires the thread ID to equal
+the starter message ID. It verifies the public thread type, guild, parent, and
+bot ownership before binding and publication. Discord thread readership follows
+the parent channel's permissions. After Discord confirms the first message,
+the adapter persists participation in that exact thread using its normal thread
+tracker. This enables the default mention exemption for authorized follow-ups,
+including after restart. With `discord.thread_require_mention: true`, the thread
+follows the normal channel mention policy.
+
+The retained route digest includes the explicit single-family signature pin and
+effective secret. The pin selects verification before the gateway derives
+signed delivery identity, and a pin change invalidates retained delivery.
+Successful blank replies and silence markers close as `webhook_handoff_silent`
+without taking the external reservation. A refusal before any write is
+reserved closes the webhook with `webhook_handoff_refused`. Startup can close unattempted settlements from older epochs
+when their routes still authorize recovery. Compression, branched lineage,
+and split routing and session stores are refused before reserving the starter.
+
+For local reconciliation, inspect `admissions.settled_result` while the
+admission result is retained. The legacy `webhook_thread_attempt` key holds
+the reserved Home channel ID and permanently blocks another starter for this
+admission. The `webhook_handoff` object records progress, the verified
+`starter_message_id` once available, and the confirmed `thread_id` when
+creation is verified. The claim for each write commits before its POST.
+
+| State | Meaning |
+| --- | --- |
+| `starter_unknown` | The starter slot was consumed. The notice may be visible in Home. |
+| `starter_refused` | Discord definitively rejected the starter request. |
+| `starter_sent` | Discord confirmed the starter. No thread creation was reserved. |
+| `thread_creation_unknown` | The attached-thread creation slot was consumed. A thread may exist under the starter's ID. |
+| `thread_creation_refused` | Discord definitively rejected the attached-thread request. |
+| `created` | Discord confirmed the attached thread. The route was never bound. |
+| `bound` | The route moved. Initial publication was never reserved. |
+| `publish_unknown` | The initial publication slot was consumed. Discord may have accepted the text. |
+| `publish_refused` | Discord definitively rejected initial publication. The route remains bound. |
+| `published` | Discord confirmed the initial message. |
+
+Earlier reservations with only `webhook_thread_attempt` or with
+`creation_unknown` remain uncertain. Older confirmed rows may have a
+`thread_id` without a `starter_message_id` because their threads were
+message-less. An earlier prototype used different deduplication keys for
+handoff receipts. Those keys are not migrated, so do not replay deliveries
+from a prototype ledger. The progress fields store no reply text or
+credentials. A timeout, cancellation, ambiguous HTTP status, or unverifiable
+response leaves the write uncertain. Startup and duplicates never repeat a
+reserved write.
+
+To reconcile, have a trusted Home administrator inspect the bot's completion
+notice and attached thread. Use the recorded starter or thread ID when present.
+If the starter ID is unknown, use the route and settlement time to locate
+candidate notices and verify the author and Home channel. If a notice or empty
+thread survives, check whether the session is bound before removing it through
+Discord. Hermes has no automatic cleanup or resend for these states. Revocation
+stops the remaining steps, and a route already bound to Discord remains bound
+under ordinary Discord authorization.
+
 ## Native admission startup recovery
 
 Ordinary gateway startup recovers accepted native inputs after adapter connection,

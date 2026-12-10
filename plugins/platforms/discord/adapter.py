@@ -1172,7 +1172,9 @@ def _env_bool(name: str, default: bool = False) -> bool:
 from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
-    multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
+    PostRefused, multipart as _multipart, post_once as _post_once, post_paced as _post_paced,
+    read_bytes_limited as _standalone_read_response_bytes_limited,
+)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
@@ -5310,6 +5312,172 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             logger.debug("[%s] Failed to rename Discord thread %s", self.name, thread_id, exc_info=True)
             return False
 
+    def _webhook_handoff_parent_allowed(self, client, parent, home):
+        if (discord is None or self._client is not client or not isinstance(parent, discord.TextChannel)  # ty: ignore[missing-attribute]
+                or parent.type != discord.ChannelType.text or str(parent.id) != home["chat_id"]):  # ty: ignore[missing-attribute]
+            return False
+        guild = parent.guild
+        if (client.get_guild(guild.id) is not guild or not guild.me or not client.user
+                or guild.me.id != client.user.id or home.get("scope_id", str(guild.id)) != str(guild.id)):
+            return False
+        self._refresh_live_gates()
+        permissions = parent.permissions_for(guild.me)
+        keys = self._discord_channel_keys_from_channel(parent)
+        allowed = self._get_allowed_channels()
+        ignored = self._get_ignored_channels()
+        if (not permissions.view_channel or not permissions.send_messages or not permissions.create_public_threads
+                or not permissions.send_messages_in_threads or "*" in ignored or keys & ignored
+                or (allowed and "*" not in allowed and not keys & allowed)):
+            return False
+        return True
+
+    def _webhook_handoff_owner_allowed(self, parent, owner):
+        if owner is None:
+            return True
+        if not self._is_allowed_user(str(owner.id), owner, guild=parent.guild, channel_ids={str(parent.id)}):
+            return False
+        permissions = parent.permissions_for(owner)
+        return (permissions.view_channel and permissions.read_message_history
+                and permissions.send_messages_in_threads)
+
+    @staticmethod
+    def _discord_aiohttp_proxy_options():
+        from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+        return proxy_kwargs_for_aiohttp(resolve_proxy_url(platform_env_var="DISCORD_PROXY"))
+
+    async def _webhook_handoff_current_parent(self, client, home):
+        if discord is None or self._client is not client:
+            return None
+        parent = await asyncio.wait_for(self._resolve_channel(home["chat_id"]), timeout=10)
+        if not self._webhook_handoff_parent_allowed(client, parent, home):
+            return None
+        owner_id = home.get("user_id")
+        if not owner_id:
+            return parent
+        if not owner_id.isdecimal():
+            return None
+        guild = parent.guild
+        owner = guild.get_member(int(owner_id))
+        if owner is None:
+            try:
+                owner = await asyncio.wait_for(guild.fetch_member(int(owner_id)), timeout=10)
+            except discord.NotFound:  # ty: ignore[missing-attribute]
+                logger.warning("[discord] Webhook handoff Home owner is not a guild member")
+                return None
+            except (discord.HTTPException, TimeoutError, OSError):  # ty: ignore[missing-attribute]
+                logger.warning("[discord] Webhook handoff Home owner lookup unavailable", exc_info=True)
+                return None
+            parent = client.get_channel(int(home["chat_id"])) or parent
+            if not self._webhook_handoff_parent_allowed(client, parent, home) or parent.guild is not guild:
+                return None
+        if (str(owner.id) != owner_id or owner.guild is not guild or owner.bot
+                or not self._webhook_handoff_owner_allowed(parent, owner)):
+            logger.warning("[discord] Webhook handoff Home owner permission denied")
+            return None
+        return parent
+
+    async def prepare_webhook_handoff(self, home: dict[str, str]):
+        discord_mod = discord
+        if (not self._client or not DISCORD_AVAILABLE or discord_mod is None
+                or home.get("thread_id") or not home["chat_id"].isdecimal()):
+            return None
+        client = self._client
+        parent = await self._webhook_handoff_current_parent(client, home)
+        if parent is None:
+            return None
+
+        def matches_thread(thread, thread_id):
+            return (self._client is client and isinstance(thread, discord_mod.Thread) and str(thread.id) == thread_id  # ty: ignore[missing-attribute]
+                    and thread.guild is parent.guild and thread.parent_id == parent.id and client.user is not None
+                    and thread.owner_id == client.user.id
+                    and thread.type == discord_mod.ChannelType.public_thread)  # ty: ignore[missing-attribute]
+
+        async def current_parent():
+            current = await self._webhook_handoff_current_parent(client, home)
+            return current is not None and current.guild is parent.guild
+
+        async def starter(content):
+            data = await self._post_webhook_handoff(client, f"channels/{parent.id}/messages", {
+                "content": content, "allowed_mentions": {"parse": []},
+            })
+            if data is None:
+                return None
+            message_id = str(data.get("id", ""))
+            if (not message_id.isascii() or not message_id.isdecimal()
+                    or str(data.get("channel_id")) != str(parent.id)
+                    or str(data.get("author", {}).get("id")) != str(client.user.id)):
+                raise RuntimeError("Discord handoff returned an unverified starter message")
+            return message_id
+
+        async def create(starter_id, title):
+            # Match discord.py's message-attached endpoint without its HTTP retries.
+            data = await self._post_webhook_handoff(client, f"channels/{parent.id}/messages/{starter_id}/threads", {
+                "name": title, "auto_archive_duration": 1440,
+            })
+            if data is None:
+                return None
+            if (str(data.get("id")) != starter_id or str(data.get("parent_id")) != str(parent.id)
+                    or str(data.get("guild_id")) != str(parent.guild.id)
+                    or str(data.get("owner_id")) != str(client.user.id)
+                    or data.get("type") != discord_mod.ChannelType.public_thread.value):  # ty: ignore[missing-attribute]
+                raise RuntimeError("Discord handoff returned an unverified attached thread")
+            return starter_id
+
+        async def resolve(thread_id):
+            if self._client is not client:
+                return None
+            thread = await asyncio.wait_for(self._resolve_channel(thread_id), timeout=10)
+            if not matches_thread(thread, thread_id):
+                return None
+            if not await current_parent():
+                return None
+            live_thread = client.get_channel(thread.id) or thread
+            return live_thread if matches_thread(live_thread, thread_id) else None
+
+        return starter, create, current_parent, resolve
+
+    def webhook_handoff_source(self, thread):
+        return self.build_source(
+            chat_id=str(thread.id), thread_id=str(thread.id), chat_type="thread",
+            chat_name=self._format_thread_chat_name(thread), guild_id=str(thread.guild.id),
+            parent_chat_id=str(thread.parent_id),
+        )
+
+    def webhook_handoff_text(self, content: str) -> str:
+        """Fit the formatted text into one Discord message."""
+        formatted = self.format_message(content).strip()
+        if utf16_len(formatted) > self.MAX_MESSAGE_LENGTH:
+            formatted = _prefix_within_utf16_limit(formatted, self.MAX_MESSAGE_LENGTH - 1).rstrip() + "…"
+        return formatted
+
+    async def _post_webhook_handoff(self, client, path, body):
+        try:
+            data = await _post_once(client, path, body, proxy_options=self._discord_aiohttp_proxy_options())
+        except PostRefused:
+            logger.warning("[discord] Webhook handoff write refused", exc_info=True)
+            return None
+        if not isinstance(data, dict):
+            raise RuntimeError("Discord handoff returned an invalid response")
+        return data
+
+    async def publish_webhook_handoff(self, thread, content: str) -> bool:
+        client = self._client
+        data = await self._post_webhook_handoff(client, f"channels/{thread.id}/messages", {
+            "content": content, "allowed_mentions": {"parse": []},
+        })
+        if data is None:
+            return False
+        if (not str(data.get("id", "")).isdecimal() or str(data.get("channel_id")) != str(thread.id)
+                or str(data.get("author", {}).get("id")) != str(client.user.id)):
+            raise RuntimeError("Discord handoff returned an unverified publication message")
+        try:
+            await self._threads.mark_async(str(thread.id))
+        except OSError:
+            # Discord already confirmed publication even if the local tracker write fails.
+            logger.warning("[discord] Could not persist participation in handoff thread %s", thread.id, exc_info=True)
+
+        return True
+
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
         """Create a handoff thread under a text channel; thread id or ``None`` (DMs/voice/threads can't host one).
         Seed-message fallback; text channels ask for public_thread (discord.py makes message-less ones private)."""
@@ -5742,9 +5910,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not is_safe_url(att.url):
             raise ValueError(f"Blocked unsafe attachment URL (SSRF protection): {att.url}")
         import aiohttp
-        from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
-        _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
-        _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
+        _sess_kw, _req_kw = self._discord_aiohttp_proxy_options()
         async with aiohttp.ClientSession(**_sess_kw) as session:
             async with session.get(
                 att.url, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,

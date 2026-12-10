@@ -9,6 +9,7 @@ import json
 import threading
 from pathlib import Path
 
+from persistence import AuthorityRefusal
 from persistence.core.io_guard import MemoryLock
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field, fields
@@ -24,7 +25,7 @@ from gateway.session_recovery import SessionRecoveryMixin
 from gateway.session_lifecycle import SessionLifecycleMixin, _iso, _new_session_id, _now, _parse_iso
 from gateway.session_transcript import SessionTranscriptMixin
 # Inverse of _session_key_namespace, defined in the neutral session_keys module (storage must not import gateway).
-from session_keys import profile_from_session_key_namespace
+from session_keys import profile_from_session_key_namespace, shared_discord_thread_key
 
 logger = logging.getLogger(__name__)
 
@@ -786,7 +787,10 @@ def build_session_key(
     # Duck-typed sources may lack user_id_alt: read the participant only when it matters.
     participant_id = _canonical_participant(source) if (isolate_user or not is_dm) else None
 
-    parts = [_session_key_namespace(profile), source.platform.value, chat_type_slot]
+    ns = _session_key_namespace(profile)
+    if (source.platform, chat_type_slot, chat_id, isolate_user) == (Platform.DISCORD, "thread", thread_id, False) and thread_id:
+        return shared_discord_thread_key(ns, thread_id)
+    parts = [ns, source.platform.value, chat_type_slot]
     if source.platform == Platform.SLACK and source.scope_id:
         parts.append(str(source.scope_id))
     if chat_id:
@@ -894,7 +898,7 @@ class SessionStore(
         self._routing_db_sync_pending = False
         self._routing_db_retry_at = 0.0
         self._inflight_lock = threading.Lock()
-        self._inflight_sessions: dict[str, _SessionFlight] = {}
+        self._inflight_sessions: dict[str, _SessionFlight | None] = {}
         # Ids a route names before their state.db row is live: a route transition publishes under
         # _lock and inserts/reopens the row after releasing it. Guarded by _lock.
         self._rows_pending: set[str] = set()
@@ -1004,6 +1008,8 @@ class SessionStore(
 
         with inflight_lock:
             slot = self._inflight_sessions.get(session_key)
+            if slot is None and session_key in self._inflight_sessions:
+                raise AuthorityRefusal("admission_conflict")  # A handoff is binding this lane.
             owner = slot is None
             if owner:
                 slot = self._inflight_sessions[session_key] = _SessionFlight()
@@ -1234,7 +1240,7 @@ class SessionStore(
         compare-and-swap with the routing save: False (nothing written) once the route names another
         session, since a /resume or /new during the summary owns the key."""
         with self._lock:
-            entry = self._entries.get(session_key) if session_key else None
+            entry = self._entry_locked(session_key) if session_key and self._loaded else None
             if entry is None or entry.session_id != parent_session_id:
                 return False
             entry.session_id = child_session_id
@@ -1250,6 +1256,8 @@ class SessionStore(
         only while the route still names that session (a compaction finishing after a /resume)."""
         self._ensure_loaded()
         with self._lock:
+            if session_key in getattr(self, "_binding_webhook_routes", ()):
+                return
             entry = self._entries.get(session_key)
             if entry is None or expected_session_id not in (None, entry.session_id):
                 return
@@ -1269,6 +1277,8 @@ class SessionStore(
         """Return a metadata value stored on a live session entry."""
         self._ensure_loaded()
         with self._lock:
+            if session_key in getattr(self, "_binding_webhook_routes", ()):
+                return default
             entry = self._entries.get(session_key)
             return default if entry is None else entry.metadata.get(key, default)
 
@@ -1314,6 +1324,8 @@ class SessionStore(
         """Return the persisted /model override for *session_key*, if any."""
         self._ensure_loaded()
         with self._lock:
+            if session_key in getattr(self, "_binding_webhook_routes", ()):
+                return None
             entry = self._entries.get(session_key)
             return dict(entry.model_override) if entry and entry.model_override else None
 
@@ -1548,7 +1560,8 @@ class SessionStore(
         """List all sessions, optionally filtered by activity."""
         self._ensure_loaded()
         with self._lock:
-            entries = list(self._entries.values())
+            binding = getattr(self, "_binding_webhook_routes", ())
+            entries = [e for key, e in self._entries.items() if key not in binding]
         if active_minutes is not None:
             cutoff = _now() - timedelta(minutes=active_minutes)
             entries = [e for e in entries if e.updated_at.timestamp() >= cutoff.timestamp()]
@@ -1562,7 +1575,9 @@ class SessionStore(
             return None
         self._ensure_loaded()
         with self._lock:
-            return next((e for e in self._entries.values() if e.session_id == session_id), None)
+            binding = getattr(self, "_binding_webhook_routes", ())
+            return next((e for key, e in self._entries.items()
+                         if e.session_id == session_id and key not in binding), None)
 
     def lookup_by_session_key(self, session_key: str) -> Optional[SessionEntry]:
         """Return the persisted routing entry for an exact session key."""
@@ -1570,6 +1585,8 @@ class SessionStore(
             return None
         self._ensure_loaded()
         with self._lock:
+            if session_key in getattr(self, "_binding_webhook_routes", ()):
+                return None
             return self._entries.get(session_key)
 
     def peek_session_id(self, session_key: str) -> Optional[str]:
@@ -1578,6 +1595,8 @@ class SessionStore(
             return None
         self._ensure_loaded()
         with self._lock:
+            if session_key in getattr(self, "_binding_webhook_routes", ()):
+                return None
             entry = self._entries.get(session_key)
             return entry.session_id if entry else None
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import heapq
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
@@ -251,7 +252,11 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
                                  display_metadata=boundary.display_metadata)
         if result is not None:
             from ._runtime import RESULT_PREFIX
-            encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
+            payload = json.loads(row['payload_json'])
+            stored = compact_result(result, user_message=payload.get('text'))
+            if outcome == 'completed' and payload.get('native_text_v1', {}).get('webhook_delivery', {}).get('handoff'):
+                stored = {**stored, 'webhook_settled_at': int(time.time())}
+            encoded = _json(encode_result(stored))
             conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) '
                          'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                          (RESULT_PREFIX + admission_id, _sqlite_text(encoded)))

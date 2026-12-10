@@ -83,12 +83,14 @@ function formatDuration(ms: number | null | undefined): string {
 
   const s = ms / 1000
 
-  if (s < 60) {
+  // Pick the unit from the value as displayed: 59.97 s is "1m 0s", not "60.0s"; 119.7 s not "1m 60s".
+  if (Number(s.toFixed(1)) < 60) {
     return `${s.toFixed(1)}s`
   }
 
-  const m = Math.floor(s / 60)
-  const rs = Math.round(s - m * 60)
+  const total = Math.round(s)
+  const m = Math.floor(total / 60)
+  const rs = total % 60
 
   return `${m}m ${rs}s`
 }

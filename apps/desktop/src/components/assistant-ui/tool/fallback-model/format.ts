@@ -161,13 +161,14 @@ export function formatDurationSeconds(seconds: number): string {
     return ''
   }
 
-  if (seconds < 1) {
+  // Pick each unit from the value as displayed: 0.9996 s is not "1000ms", 59.7 s not "60s".
+  if (Math.round(seconds * 1000) < 1000) {
     const ms = Math.max(1, Math.round(seconds * 1000))
 
     return `${ms}ms`
   }
 
-  if (seconds < 60) {
+  if (Math.round(seconds) < 60) {
     return `${seconds.toFixed(seconds >= 10 ? 0 : 1)}s`
   }
 

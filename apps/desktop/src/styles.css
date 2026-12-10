@@ -113,6 +113,19 @@
   font-display: swap;
   src: url('./fonts/JetBrainsMono-Bold.woff2') format('woff2');
 }
+/* Noto Sans Thai (SIL OFL 1.1, google/fonts 64fcce1) — bundled so Thai reads in a loopless sans on
+   every host. THAI_SANS_FALLBACK (themes/font-stacks.ts) already names it first, but a stock Linux
+   has none of the faces it lists and fontconfig drew Thai in a looped TLWG face (Loma, Norasi).
+   The unicode-range keeps it off Latin text and unloaded until a Thai character renders. */
+@font-face {
+  font-family: 'Noto Sans Thai';
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 62.5% 100%;
+  font-display: swap;
+  src: url('./fonts/NotoSansThai.ttf') format('truetype');
+  unicode-range: U+0E01-0E5B, U+200C-200D, U+25CC;
+}
 @font-face {
   font-family: 'JetBrains Mono';
   font-style: italic;

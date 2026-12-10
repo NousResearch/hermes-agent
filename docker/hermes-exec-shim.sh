@@ -67,8 +67,11 @@ hermes_path="${hermes_path%:}"
 # supervised processes (uid 10000) and for `docker exec --user hermes`.
 # id by absolute path: this branch decides whether the drop below happens.
 if [ "$(/usr/bin/id -u)" != "0" ]; then
-    PATH="$hermes_path"
-    export PATH
+    # A supervised gateway's run script already set its PATH (an extra_env PATH as given).
+    if [ -z "${HERMES_S6_SUPERVISED_CHILD:-}" ]; then
+        PATH="$hermes_path"
+        export PATH
+    fi
     exec "$REAL" "$@"
 fi
 

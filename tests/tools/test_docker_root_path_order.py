@@ -408,6 +408,38 @@ def test_supervised_gateway_runs_the_hermes_from_a_path_override(tmp_path: Path,
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("uid", ["0", "10000"])
+def test_supervised_gateway_path_override_survives_the_image_shim(tmp_path: Path, uid: str) -> None:
+    """An override whose ``hermes`` is the image shim still reaches the real binary as given."""
+    from hermes_cli.service_manager import S6ServiceManager
+
+    h = _Harness(tmp_path)
+    drop = h.fake / "s6-setuidgid"  # the real drop leaves the child running as hermes
+    drop.write_text('#!/bin/sh\n[ "$1" = hermes ] || exit 99\nshift\nexport FAKE_UID=10000\nexec "$@"\n',
+                    encoding="utf-8")
+    log = tmp_path / "real.log"
+    real = tmp_path / "venv-hermes"
+    real.write_text(f'#!/bin/sh\nprintf "%s\\n" "$PATH" > "{log}"\n', encoding="utf-8")
+    real.chmod(0o755)
+    image_bin = tmp_path / "image-bin"
+    image_bin.mkdir()
+    shim = redirect_root_tools((DOCKER / "hermes-exec-shim.sh").read_text(encoding="utf-8"), h.fake)
+    (image_bin / "hermes").write_text(shim.replace("REAL=/opt/hermes/.venv/bin/hermes", f"REAL={real}"),
+                                      encoding="utf-8")
+    (image_bin / "hermes").chmod(0o755)
+    override = f"{image_bin}:{SYSTEM_PATH}"
+    text = S6ServiceManager._render_run_script("default", {"PATH": override})
+    script = tmp_path / "gateway-run"
+    script.write_text(redirect_root_tools(text.replace("\ncd /opt/data\n", "\n"), h.fake), encoding="utf-8")
+
+    proc = subprocess.run([_sh(), str(script)], capture_output=True, text=True, timeout=30, check=False,
+                          cwd=h.home, env={"PATH": f"{h.fake}:{SYSTEM_PATH}", "FAKE_UID": uid, "HOME": str(h.home)})
+
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text(encoding="utf-8") == f"{override}\n"
+
+
+@pytest.mark.platforms("posix")
 def test_main_wrapper_puts_the_hermes_local_bin_first_without_a_venv_bin(tmp_path: Path) -> None:
     h = _Harness(tmp_path)
     inherited = f"{h.planted}:{h.fake}:/usr/bin:/bin"

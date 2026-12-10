@@ -194,6 +194,7 @@ def _(rid, params: dict) -> dict:
     ``display.install.done``. Refused while one is already running for this profile."""
     from hermes_constants import hermes_home_key
     from bots.desktop import install as _bd_install, runtime as _bd_runtime
+    from tui_gateway.transport import current_transport
     if not _bd_runtime.is_supported_host():
         return _err(rid, _DISPLAY_ERR, "Bot Desktop runs on Linux gateway hosts only")
     if _bd_runtime.in_sandbox():
@@ -203,12 +204,13 @@ def _(rid, params: dict) -> dict:
     if _bd_runtime.install_command() is None:
         return _err(rid, _DISPLAY_ERR, "no supported package manager (apt-get, dnf, pacman) on this host")
     profile_key = hermes_home_key()
+    caller = current_transport()
 
     def _ask_password() -> str:
-        # App-level card, no session: it reaches the connection that clicked Install through the
-        # transport copy_context() carries below. A client-supplied session_id could route the
-        # masked password card into another window's chat, so none is accepted.
-        return _ask("display.install.sudo", "", {"profile_key": profile_key}, timeout=300)
+        # App-level card, no session: pinned to the connection that clicked Install, so only its
+        # answer settles it (the canonical socket settles nothing else, #161877). A client-supplied
+        # session_id could route the masked password card into another window's chat, so none is accepted.
+        return _ask("display.install.sudo", "", {"profile_key": profile_key}, timeout=300, transport=caller)
 
     def _line(text: str) -> None:
         _broadcast_global_event("display.install.log", {"profile_key": profile_key, "line": text})

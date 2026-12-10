@@ -282,7 +282,7 @@ def test_install_sudo_card_ignores_a_client_supplied_session_id(monkeypatch):
     asked = threading.Event()
     blocks = []
 
-    def fake_block(event, sid, payload, timeout=300):
+    def fake_block(event, sid, payload, timeout=300, transport=None):
         blocks.append((event, sid))
         asked.set()
         return ""
@@ -299,6 +299,52 @@ def test_install_sudo_card_ignores_a_client_supplied_session_id(monkeypatch):
     assert resp["result"]["started"], resp
     assert asked.wait(5)
     assert blocks == [("display.install.sudo", "")], blocks
+
+
+def test_install_sudo_answer_settles_only_on_the_socket_that_clicked_install(monkeypatch):
+    """#161877: the canonical socket settles a tui_gateway server request only when it is pinned to
+    that socket, so the unpinned sudo card's answer was dropped and the install read "" after 300 s."""
+    import time
+    from tui_gateway import server, server_requests
+    from tui_gateway.transport import bind_transport, reset_transport
+    from bots.desktop import install, runtime
+
+    monkeypatch.setattr(runtime, "is_supported_host", lambda: True)
+    monkeypatch.setattr(runtime, "install_command", lambda: "sudo apt-get install -y x")
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
+    frames, got, done = [], {}, threading.Event()
+
+    class _Transport:
+        desktop_local = False
+
+        def write(self, frame):
+            frames.append(frame)
+            return True
+
+    asker, bystander = _Transport(), _Transport()
+
+    def fake_install(*, ask_password, on_line, timeout_seconds=900.0, claimed=False):
+        got["password"] = ask_password()
+        done.set()
+        return 0
+
+    monkeypatch.setattr(install, "install_packages", fake_install)
+    token = bind_transport(asker)
+    try:
+        assert _call(server, "display.install", {})["result"]["started"]
+    finally:
+        reset_transport(token)
+    deadline = time.monotonic() + 5
+    while not frames and time.monotonic() < deadline:
+        time.sleep(0.01)
+    answer = {"jsonrpc": "2.0", "id": frames[0]["id"], "result": {"value": "pw"}}
+    try:
+        assert frames[0]["method"] == "display.install.sudo"
+        assert not server_requests.resolve_pinned_response(answer, bystander)
+        assert server_requests.resolve_pinned_response(answer, asker)
+        assert done.wait(5) and got["password"] == "pw"
+    finally:
+        server_requests.resolve_response(answer)  # RED: release the worker instead of its 300 s wait
 
 
 def test_thumbnail_grabbed_across_a_takeover_is_suppressed(monkeypatch, _fresh_lease):

@@ -14,6 +14,7 @@ import asyncio
 import os
 import socket
 import stat
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -339,6 +340,66 @@ def test_the_key_is_printed_only_to_a_terminal(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(proxy_cli.sys.stderr, "isatty", lambda: True)
     token, err = _start_on(monkeypatch, 18650, capsys)
     assert token in err
+
+
+class _NoIsatty:  # a service wrapper's stream that only writes
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+@pytest.mark.parametrize("stream", [None, _NoIsatty()], ids=["no-stderr", "no-isatty"])
+def test_a_stderr_without_terminal_detection_does_not_stop_the_start(tmp_path, monkeypatch, capsys, stream):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    monkeypatch.setattr(proxy_cli.sys, "stderr", stream)
+    token, _ = _start_on(monkeypatch, 18651, capsys)
+    assert (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text() == token + "\n"
+    assert token not in capsys.readouterr().out
+
+
+@pytest.mark.platforms("posix")
+def test_the_token_reader_refuses_a_fifo_without_blocking(tmp_path):
+    """Opening a FIFO with no writer for reading blocks; the reader must refuse it instead."""
+    fifo = tmp_path / proxy_cli.PROXY_TOKEN_FILE
+    os.mkfifo(fifo)
+    result: list = []
+    reader = threading.Thread(target=lambda: result.append(proxy_cli._reusable_token(fifo)), daemon=True)
+    reader.start()
+    reader.join(5)
+    blocked = reader.is_alive()
+    if blocked:  # unblock the reader so the test ends
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(10)
+    assert not blocked and result == [None]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shape", ["directory", "group-readable"])
+def test_a_refused_token_file_closes_its_descriptor(tmp_path, monkeypatch, shape):
+    path = tmp_path / proxy_cli.PROXY_TOKEN_FILE
+    if shape == "directory":
+        path.mkdir()
+    else:
+        path.write_text("some-token\n")
+        path.chmod(0o644)
+    opened: list[int] = []
+    real_open = os.open
+
+    def spy(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(proxy_cli.os, "open", spy)
+    assert proxy_cli._reusable_token(path) is None
+    monkeypatch.undo()
+    assert opened
+    for fd in opened:
+        with pytest.raises(OSError):
+            os.fstat(fd)
 
 
 def test_the_pin_overrides_a_published_token(tmp_path, monkeypatch):

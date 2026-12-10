@@ -30,6 +30,13 @@ def _err(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
+def _stderr_is_terminal() -> bool:
+    try:
+        return sys.stderr.isatty()
+    except (AttributeError, ValueError):  # no stderr (pythonw), a wrapper without isatty, or a closed one
+        return False
+
+
 def _write_token_file(path: Path, token: str) -> None:
     """Publish ``token`` at ``path`` owner-only without following whatever is already there.
 
@@ -54,7 +61,8 @@ def _reusable_token(path: Path) -> str | None:
     can be trusted: a regular file (a link is not followed), owner-only and owned by this account
     on POSIX, holding a token clients can send. Anything else gets a fresh token published over it."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                     | getattr(os, "O_NONBLOCK", 0))  # a FIFO with no writer must not block the start
     except OSError:
         return None
     st = os.fstat(fd)  # before fdopen, which raises IsADirectoryError for a directory
@@ -114,7 +122,7 @@ def cmd_proxy_start(args: Any) -> int:
     def publish() -> None:  # only once bound: a failed start must not replace a running proxy's token
         _write_token_file(token_path, proxy_token)  # a reused token is rewritten identically
         # A journal or redirected log can be readable by other accounts; only a terminal shows the key.
-        shown_key = proxy_token if sys.stderr.isatty() else f"(not printed: stderr is not a terminal; read {shown_path})"
+        shown_key = proxy_token if _stderr_is_terminal() else f"(not printed: stderr is not a terminal; read {shown_path})"
         _err(
             f"Hermes proxy for {adapter.display_name}\n"
             f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"

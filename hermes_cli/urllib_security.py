@@ -95,8 +95,9 @@ class _TlsOrLoopbackRedirectHandler(SafeCredentialRedirectHandler):
         target = urllib.parse.urljoin(req.full_url, newurl)
         try:
             require_tls_or_loopback(target)
-            if url_origin(req.full_url)[0] == "https" and url_origin(target)[0] != "https":
-                raise ValueError(f"{target} leaves https://")
+            scheme, host, _port = url_origin(target)
+            if url_origin(req.full_url)[0] == "https" and scheme != "https":
+                raise ValueError(f"{scheme}://{host} leaves https://")
         except ValueError as exc:
             fp.close()
             raise urllib.error.URLError(f"redirect refused: {exc}") from exc

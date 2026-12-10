@@ -131,9 +131,9 @@ def _redirecting_opener(location: str, hops: list):
 
 
 @pytest.mark.parametrize("dial_url, location", [
-    ("wss://relay.example/relay", "http://relay.example/relay/provision"),
-    ("wss://relay.example/relay", "http://127.0.0.1:9/relay/provision"),
-    ("ws://127.0.0.1:9/relay", "http://relay.example/relay/provision"),
+    ("wss://relay.example/relay", "http://relay.example/relay/provision?sig=sentinel-query"),
+    ("wss://relay.example/relay", "http://127.0.0.1:9/relay/provision?sig=sentinel-query"),
+    ("ws://127.0.0.1:9/relay", "http://relay.example/relay/provision?sig=sentinel-query"),
 ])
 def test_self_provision_refuses_a_redirect_to_a_plaintext_hop(monkeypatch, dial_url, location):
     hops: list = []
@@ -144,7 +144,9 @@ def test_self_provision_refuses_a_redirect_to_a_plaintext_hop(monkeypatch, dial_
     assert relay.self_provision_relay() is False
 
     assert len(hops) == 1  # the plaintext hop is never opened
-    assert "redirect refused" in (relay.relay_provision_problem() or "")
+    problem = relay.relay_provision_problem() or ""
+    # The reason names the refused origin, not the server-supplied path or query.
+    assert "redirect refused" in problem and "sentinel-query" not in problem
     assert not os.environ.get("GATEWAY_RELAY_SECRET")
 
 

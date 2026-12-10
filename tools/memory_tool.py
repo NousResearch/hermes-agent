@@ -7,6 +7,7 @@ Single `memory` tool: add/patch/remove or a batch `operations` list."""
 import copy
 import json
 import logging
+import re
 from contextvars import ContextVar
 from pathlib import Path
 from hermes_constants import get_hermes_home
@@ -35,9 +36,104 @@ logger = logging.getLogger(__name__)
 _memory_surface_flags: ContextVar[Optional[tuple[bool, bool]]] = ContextVar("memory_surface_flags", default=None)
 
 
+# --- Memory scope (P3): 'profile' (default) or 'project:<slug>' -------------------
+# A session whose workspace belongs to a desktop Project can keep its memory in
+# <hermes_home>/projects/<slug>/memories instead of the profile-global store, so one
+# project's notes never leak into another context's prompt -- and the curator only
+# ever touches the scope it is explicitly pointed at.
+_memory_scope: ContextVar[Optional[str]] = ContextVar("memory_scope", default=None)
+_SCOPE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def valid_memory_scope(scope: Optional[str]) -> bool:
+    return scope == "profile" or (
+        isinstance(scope, str) and scope.startswith("project:")
+        and bool(_SCOPE_SLUG_RE.match(scope.split(":", 1)[1]))
+    )
+
+
+def memory_dir_for_scope(scope: Optional[str]) -> Path:
+    """Memories dir for a scope ('profile' or 'project:<slug>'); ValueError on a bad scope."""
+    scope = scope or "profile"
+    if scope == "profile":
+        return get_hermes_home() / "memories"
+    if scope.startswith("project:"):
+        slug = scope.split(":", 1)[1]
+        if _SCOPE_SLUG_RE.match(slug):
+            return get_hermes_home() / "projects" / slug / "memories"
+    raise ValueError(f"invalid memory scope {scope!r}: expected 'profile' or 'project:<slug>'")
+
+
+def get_memory_scope() -> str:
+    """Active scope: a valid explicit pin wins; anything else coerces to 'profile'."""
+    scope = _memory_scope.get()
+    return scope if valid_memory_scope(scope) else "profile"
+
+
+def pin_memory_scope(scope: Optional[str]) -> Any:
+    """Pin *scope* for the current context; returns the previous scope (undo with
+    undo_memory_scope). Restoring by plain set keeps the ContextVar simple."""
+    prev = _memory_scope.get()
+    _memory_scope.set(scope if valid_memory_scope(scope) else "profile")
+    return prev
+
+
+def undo_memory_scope(prev: Any) -> None:
+    """Restore the scope saved by pin_memory_scope."""
+    _memory_scope.set(prev)
+
+
+def resolve_memory_scope(task_id: Optional[str] = None) -> str:
+    """Scope for a session: config ``memory.scope`` == 'project' AND the session's workspace
+    owning a desktop Project -> 'project:<slug>'; anything else (or any failure) -> 'profile'."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly() or {}
+        mem_cfg = cfg.get("memory") if isinstance(cfg, dict) else None
+        if not isinstance(mem_cfg, dict) or mem_cfg.get("scope", "profile") != "project":
+            return "profile"
+    except Exception:
+        return "profile"
+    if not task_id:
+        return "profile"
+    try:
+        from tools.terminal_tool import resolve_task_overrides
+        overrides = resolve_task_overrides(task_id) or {}
+        cwd = overrides.get("cwd") if overrides.get("cwd_source") == "session" else overrides.get("host_workspace")
+        if not cwd:
+            return "profile"
+        from hermes_cli import projects_db as pdb
+        with pdb.connect_closing() as conn:
+            proj = pdb.project_for_path(conn, str(cwd))
+        if proj is not None and proj.slug:
+            return f"project:{proj.slug}"
+    except Exception as e:
+        logger.debug("memory scope resolution failed for task %s: %s", task_id, e)
+    return "profile"
+
+
+def pin_memory_scope_for_task(task_id: Optional[str]) -> None:
+    """Resolve and pin the session's scope (called at agent init)."""
+    _memory_scope.set(resolve_memory_scope(task_id))
+
+
+def _with_task_scope(task_id: Optional[str], fn):
+    """Run *fn* with the calling session's scope pinned (memory tool handler)."""
+    prev = _memory_scope.get()
+    _memory_scope.set(resolve_memory_scope(task_id))
+    try:
+        return fn()
+    finally:
+        _memory_scope.set(prev)
+
+
 def get_memory_dir() -> Path:
-    """Profile-scoped memories dir, resolved per call (HERMES_HOME may switch after import)."""
-    return get_hermes_home() / "memories"
+    """Memories dir of the active scope, resolved per call (HERMES_HOME may switch after import)."""
+    try:
+        return memory_dir_for_scope(get_memory_scope())
+    except ValueError:
+        logger.warning("bad memory scope %r; using profile memories", get_memory_scope())
+        return get_hermes_home() / "memories"
 
 
 from tools.memory_tool_store import (
@@ -54,7 +150,10 @@ def load_on_disk_store() -> MemoryStore:
         mem_cfg = get_builtin_memory_config(config)
         memory_enabled, user_profile_enabled = get_builtin_memory_store_flags(config)
         store = MemoryStore(int(mem_cfg.get("memory_char_limit", 2200)), int(mem_cfg.get("user_char_limit", 1375)),
-                            memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled)
+                            memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled,
+                            max_entry_chars=int(mem_cfg.get("max_entry_chars") or 0),
+                            min_entry_chars=int(mem_cfg.get("min_entry_chars") or 0),
+                            protected_patterns=tuple(mem_cfg.get("protected_patterns") or ()))
     except Exception:
         store = MemoryStore()  # config optional — fall back to defaults rather than break /memory
     store.load_from_disk()
@@ -392,6 +491,11 @@ MEMORY_SCHEMA: dict[str, Any] = {
         "stay small.\n\n"
         "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
         "removes or shortens enough stale entries and adds the new one together.\n\n"
+        "RULES: every entry is checked on write. A per-entry char cap refuses one entry that "
+        "would eat a slice of the budget (split it into several one-fact entries); a minimum "
+        "length refuses a trivial entry (write a complete sentence, or remove it); and an entry "
+        "matching a protected phrase can be neither edited nor removed. Each refusal names the "
+        "limit and the fix, and a batch is all-or-nothing.\n\n"
         "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
         "notes (environment, conventions, tool quirks, lessons).\n\n"
         "SKIP: trivial/obvious info, easily re-discovered facts, raw data dumps, task progress, "
@@ -472,9 +576,9 @@ registry.register(
     name="memory",
     toolset="memory",
     schema=MEMORY_SCHEMA,
-    handler=lambda args, **kw: memory_tool(
+    handler=lambda args, **kw: _with_task_scope(kw.get("task_id"), lambda: memory_tool(
         action=args.get("action", ""), target=args.get("target"), store=kw.get("store"),
-        **{k: args.get(k) for k in ("content", "old_text", "new_text", "operations")}),
+        **{k: args.get(k) for k in ("content", "old_text", "new_text", "operations")})),
     check_fn=check_memory_requirements,
     emoji="🧠",
     # Flat single-op shape from old transcripts; memory_tool words its own missing-field errors.

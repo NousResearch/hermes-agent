@@ -242,8 +242,15 @@ class ReadHolder(Protocol):
     def flush_token_counts(self) -> bool: ...
     def flush_for_read(self) -> bool: ...
 
+# openbot-hardening: audit ledger + run-checkpoint mixins, ported from the v0.23.2 SessionDB
+# onto the v0.23.3 store holder (modules hermes_state_audit / hermes_state_run_checkpoints).
+try:
+    from hermes_state_audit import SessionAuditMixin as _OBH_AuditMixin
+    from hermes_state_run_checkpoints import SessionRunCheckpointMixin as _OBH_CkptMixin
+except Exception:
+    _OBH_AuditMixin = _OBH_CkptMixin = object
 
-class StoreHolder:
+class StoreHolder(_OBH_AuditMixin, _OBH_CkptMixin):
     """SQLite-backed store for one ``state.db``: many reader threads, one writer (WAL)."""
 
     # ── Write-contention tuning ──

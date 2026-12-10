@@ -63,9 +63,33 @@ def cmd_memory(args):
         _cmd_memory_off()
     elif sub == "reset":
         _cmd_memory_reset(args)
+    elif sub == "ledger":
+        _cmd_memory_ledger(args)
     else:
         from hermes_cli.memory_setup import memory_command
         memory_command(args)
+
+
+def _cmd_memory_ledger(args):
+    """Inspector for the built-in memory audit ledger (.memory_ledger.jsonl)."""
+    from tools.memory_ledger import format_entries, ledger_path, read_entries
+    from tools.memory_tool import memory_dir_for_scope
+    scope = getattr(args, "scope", None) or "profile"
+    try:
+        mdir = memory_dir_for_scope(scope)
+    except ValueError as exc:
+        print(f"error: {exc}")
+        return
+    rows = read_entries(
+        target=getattr(args, "target", None),
+        action=getattr(args, "action", None),
+        actor=getattr(args, "actor", None),
+        limit=getattr(args, "limit", 20),
+        memory_dir=mdir,
+    )
+    print(f"Ledger: {ledger_path(mdir)}  (scope: {scope})")
+    print(format_entries(rows, verbose=getattr(args, "verbose", False)))
+    print(f"\n({len(rows)} row(s) shown)")
 
 
 # (args attribute, acp flag) — forwarded in this order.

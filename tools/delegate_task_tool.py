@@ -174,6 +174,14 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "execution; if B needs A's output, dispatch B after A returns.",
                         ),
                     },
+                        "dag": {
+                            "type": "string",
+                            "description": (
+                                "Optional '<run>/<node>' handed out by the dag tool (action=ready): binds this child's "
+                                "session to that DAG node, so its write_file/patch calls are confined to the node's "
+                                "write_scope (enforced by tools/dag_scope_guard.py)."
+                            ),
+                        },
                     "required": ["goal"],
                 },
                 "description": (

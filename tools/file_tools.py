@@ -169,8 +169,16 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
     def _as_written(m: re.Match) -> bool:
         return hosted and not any(g.strip().startswith("~") for g in m.groups()[1:])
 
+    def _strip_confirm(m: "re.Match") -> str:
+        # F4: a Delete header may carry `` # confirm=<nonce>``; the nonce is not
+        # part of the path, so strip it before resolving/rewriting.
+        if m.group(2) == "Delete":
+            from tools.delete_confirm import split_delete_confirm
+            return split_delete_confirm(m.group(3))[0]
+        return m.group(3)
+
     patch = _V4A_SINGLE_HEADER_RE.sub(
-        lambda m: m.group(0) if _as_written(m) else f"{m.group(1)}{_res(m.group(3), entry=m.group(2) == 'Delete')}",
+        lambda m: m.group(0) if _as_written(m) else f"{m.group(1)}{_res(_strip_confirm(m), entry=m.group(2) == 'Delete')}",
         patch)
     return _V4A_MOVE_HEADER_RE.sub(
         lambda m: m.group(0) if _as_written(m)
@@ -833,6 +841,57 @@ def _resolve_or_none(filepath: str, task_id: str, *, entry: bool = False) -> str
         return None
 
 
+def _protected_paths_config() -> dict:
+    """Effective config for the protected_paths guard (top-level keys).
+
+    The whole config dict is read, not a section: ``protected_paths`` and
+    ``protected_paths_enabled`` are top-level keys, like ``file_read_max_chars``.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    except Exception:
+        logger.exception("protected_paths: config read failed - using defaults")
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _protected_path_error(paths: list[str], task_id: str) -> str | None:
+    """Refuse a write/patch/delete whose RESOLVED target lands in a protected
+    system path (C:\\Windows\\System32, /etc, /usr, ...).
+
+    Deterministic deny, evaluated BEFORE any file is created, modified or removed.
+    The target is resolved against the task base dir and normalized first, so a
+    relative path or a ``..`` hop cannot smuggle the write past the guard.
+    Fail-closed: a guard that cannot be evaluated refuses the write.
+    """
+    try:
+        from tools.protected_paths import (
+            block_message, is_protected_path, load_protected_config, normalize_path)
+        enabled, patterns = load_protected_config(_protected_paths_config())
+        if not enabled:
+            return None
+    except Exception:
+        logger.exception("protected_paths guard failed - failing closed for this write")
+        return ("Refusing to write: the protected_paths guard could not be evaluated "
+                "(internal error).")
+    for raw in paths or []:
+        if not raw:
+            continue
+        resolved = str(_resolve_or_none(raw, task_id) or raw)
+        candidates = [resolved]
+        try:
+            real = os.path.realpath(resolved)
+        except (OSError, ValueError):
+            real = ""
+        if real and real != resolved:
+            candidates.append(real)
+        for candidate in candidates:
+            if is_protected_path(normalize_path(candidate), patterns):
+                return block_message([resolved])
+    return None
+
+
 def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: str,
                           cross_profile: bool) -> str | None:
     """Run the shared write/patch guards in order; return the first error string.
@@ -846,6 +905,9 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
             None if cross_profile else _check_cross_profile_path(p, task_id))
         if err:
             return err
+    protected_err = _protected_path_error(list(paths) + list(content_paths), task_id)
+    if protected_err:
+        return protected_err
     for p in content_paths:
         err = _check_binary_document_write(p, task_id)
         if err:
@@ -925,6 +987,19 @@ def _whole_file_rewrite_hint(task_id: str, resolved: str | None, new_content: st
     )
 
 
+def _dag_scope_guard_error(tool_name: str, paths: list[str], task_id: str, session_id: str | None) -> str | None:
+    """DAG write-scope guard (tools/dag_scope_guard.py): refuse a dag-bound child session
+    writing outside its node's write_scope. Lazy import — a broken guard module must not
+    take file writes down with it (fail-open with a debug log, same as upstream's
+    unresolvable-lookup rule)."""
+    try:
+        from tools.dag_scope_guard import check_write_scope
+        return check_write_scope(tool_name, paths, task_id, session_id)
+    except Exception:
+        logger.debug("dag scope guard skipped", exc_info=True)
+        return None
+
+
 def write_file_tool(path: str, content: str, task_id: str = "default",
                     cross_profile: bool = False,
                     session_id: str | None = None) -> str:
@@ -936,10 +1011,12 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     """
     # write_file checks the binary-document guard before the mirror guard.
     err = (_check_sensitive_path(path, task_id)
+           or _protected_path_error([path], task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id)
            or _check_approval_required_write([path], task_id)
-           or (None if cross_profile else _check_cross_profile_path(path, task_id)))
+           or (None if cross_profile else _check_cross_profile_path(path, task_id))
+           or _dag_scope_guard_error("write_file", [path], task_id, session_id))
     if not err and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
                "Strip read_file line-number prefixes or reconstruct the intended "
@@ -1003,7 +1080,12 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     """
     from utils.path_safety import has_traversal_component
 
-    headers = [(m.group(3), m.group(2) in ("Update", "Add")) for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
+    from tools.delete_confirm import split_delete_confirm
+    headers = [
+        (split_delete_confirm(m.group(3))[0] if m.group(2) == "Delete" else m.group(3),
+         m.group(2) in ("Update", "Add"))
+        for m in _V4A_SINGLE_HEADER_RE.finditer(patch)
+    ]
     headers += [(g, False) for m in _V4A_MOVE_HEADER_RE.finditer(patch) for g in (m.group(2), m.group(3))]
     paths: list[str] = []
     content_paths: list[str] = []
@@ -1048,6 +1130,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         _content_write_paths += collected[1]
         _entry_paths = collected[2]
     precheck_err = _write_precheck_error(_paths_to_check, _content_write_paths, task_id, cross_profile)
+    if not precheck_err:
+        precheck_err = _dag_scope_guard_error("patch", _paths_to_check, task_id, session_id)
     if precheck_err:
         return tool_error(precheck_err)
     try:

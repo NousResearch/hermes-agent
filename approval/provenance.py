@@ -33,6 +33,7 @@ _SCOPE_PHRASES = {
     # Both a 'session' and an 'always' answer session-approve their keys, so a session-only grant may
     # be what is left of an 'always' answer whose command_allowlist entry the operator removed.
     "session": "an approval the user gave earlier in this session",
+    "scoped_grant": "a scoped, expiring grant (`hermes approvals grant`)",
 }
 
 

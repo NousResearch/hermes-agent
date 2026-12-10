@@ -1266,6 +1266,22 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "write_approval": False,
         "memory_char_limit": 2200,   # ~800 tokens at 2.75 chars/token
         "user_char_limit": 1375,     # ~500 tokens at 2.75 chars/token
+        # Write-time quality policy for ONE entry: a cap so a single entry cannot eat the
+        # budget, a floor so a trivial entry is refused, and the phrases whose entries no
+        # write may edit or remove. 0 disables a length rule.
+        "max_entry_chars": 1200,
+        "min_entry_chars": 15,
+        "protected_patterns": [],
+        # Append-only audit ledger of every persisted write: memories/.memory_ledger.jsonl
+        # (one JSONL row per write with before/after fingerprints and a per-entry diff).
+        # Telemetry only — a failed append never blocks the memory write. False disables.
+        "ledger": True,
+        "ledger_max_bytes": 2097152,  # 2 MiB; oldest rows trimmed to 80% when exceeded. 0 = unbounded
+        # Memory scope: "profile" (default) = one store at <home>/memories for the whole
+        # profile; "project" = sessions whose workspace belongs to a desktop Project use
+        # <home>/projects/<slug>/memories. The curator only touches the scope it is given
+        # (--scope, default "profile") and never sweeps other scopes.
+        "scope": "profile",
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
         # One catalog-installed external provider (honcho, hindsight, supermemory, mem0,
@@ -1597,6 +1613,31 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "free_response_rooms": "",  # comma-separated room IDs answered without mention
         "allowed_rooms": "",  # if set, ONLY respond in these room IDs (whitelist)
     },
+    # Per-tool-call audit ledger (audit_events in state.db): each tool result records the
+    # initiator of its run (person / cron / single_query / unattended) — the OpenBot "what
+    # started a run" pattern. Rows are pruned after audit.retention_days days.
+    "audit": {
+        "retention_days": 30,
+    },
+    # Declarative permission rules (claude-code family): three buckets evaluated
+    # DENY -> ASK -> ALLOW, first match wins; specificity never changes the sequence, so an
+    # allow can never carve into a deny. A rule is "Tool" or "Tool(argument)":
+    #   Bash                     any terminal call
+    #   Bash(npm run *)          terminal commands starting with "npm run " (a trailing " *"
+    #                            also matches the bare prefix)
+    #   Read(~/.ssh/**)          path tools (read_file/write_file/patch/search_files) under ~/.ssh
+    #   Read(!~/notes/draft.md)  every read except that file (negation)
+    #   WebFetch(domain:example.com)  web calls to that host and its subdomains
+    #   Agent(Explore)           delegate_task calls of that agent type
+    # claude-code tool names work as aliases (Bash/Read/Write/Edit/Grep/Glob/WebFetch).
+    # deny is unconditional (fires before --yolo / approvals.mode=off, at tool dispatch and in
+    # the command gate); ask forces the human gate even under yolo. A malformed rule denies the
+    # tool it names; a malformed deny list denies every tool (the refusal names the rule).
+    "permissions": {
+        "allow": [],
+        "ask": [],
+        "deny": [],
+    },
     # Approvals for dangerous commands.
     # mode: manual (always prompt) | smart (aux LLM auto-approves low-risk) | off (= --yolo)
     # cron_mode / single_query_mode / unattended_mode: deny | approve — what to do when a
@@ -1623,6 +1664,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
+        # Read-only dispatch boundary for unattended runs (fail-closed at tool dispatch, never
+        # via the system prompt): when the flag for a context is on, every tool call from that
+        # context is checked against a positive read-only allowlist; writes, terminal,
+        # execute_code, delegation, messaging, unknown/plugin tools and any MCP server not in
+        # read_only_mcp_servers are refused with a governed refusal. Default off (opt-in).
+        # A present-but-malformed flag fails closed (treated as ON).
+        "cron_read_only": False,
+        "single_query_read_only": False,
+        "unattended_read_only": False,
+        "read_only_mcp_servers": [],
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
         # commands touching /etc".
         "smart_policy": "",

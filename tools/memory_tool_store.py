@@ -129,6 +129,29 @@ def _over_limit(new_total: int, limit: int) -> str:
     return f"would put memory at {new_total:,}/{limit:,} chars: free at least {new_total - limit:,} chars"
 
 
+# Write-time quality rules for ONE entry: a cap so a single entry cannot eat the whole
+# budget, a floor so a trivial entry stays out, and protected phrases whose entries no
+# write may edit or remove. Configured in the memory section of config.yaml; enforced by
+# every write path (single op and operations[] batch).
+_QUALITY_FAILURE_CLASSES = frozenset({"entry_too_short", "entry_too_long", "protected_entry"})
+
+
+def _too_short_message(length: int, minimum: int) -> str:
+    return (f"Memory entry is too short to be useful ({length} chars; minimum {minimum}). "
+            "Write it as a complete sentence stating a fact, a preference or a rule — or use "
+            "'remove' if the entry is not worth keeping.")
+
+
+def _too_long_message(length: int, cap: int) -> str:
+    return (f"Memory entry is too long ({length} chars; per-entry cap {cap}). Split it into "
+            "shorter entries, each carrying one fact, and add them in the same operations[] batch.")
+
+
+def _protected_message(pattern: str) -> str:
+    return (f"Memory entry is protected and cannot be edited or removed (it matches the protected "
+            f"pattern '{pattern}'). Leave it unchanged; add a new entry if more is needed.")
+
+
 # Patch content cannot be empty, and 'remove' would drop the sibling facts in the entry.
 PATCH_DROP_HINT = "To drop text inside an entry, patch a longer span that contains it; 'remove' deletes the whole entry."
 
@@ -185,11 +208,18 @@ class MemoryStore:
     _MAX_CONSOLIDATION_FAILURES_PER_TURN = 3
 
     def __init__(self, memory_char_limit: int = 2200, user_char_limit: int = 1375, *,
-                 memory_enabled: bool = True, user_profile_enabled: bool = True):
+                 memory_enabled: bool = True, user_profile_enabled: bool = True,
+                 max_entry_chars: int = 0, min_entry_chars: int = 0,
+                 protected_patterns: tuple[str, ...] = ()):
         self.memory_entries: list[str] = []
         self.user_entries: list[str] = []
         self.memory_char_limit, self.user_char_limit = memory_char_limit, user_char_limit
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
+        # Write-time quality policy for a single entry (0 disables a length rule).
+        # config.yaml carries the values a real install runs with.
+        self.max_entry_chars = max(0, int(max_entry_chars))
+        self.min_entry_chars = max(0, int(min_entry_chars))
+        self.protected_patterns = tuple(p for p in protected_patterns if p)
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
 
@@ -201,6 +231,28 @@ class MemoryStore:
     def reset_consolidation_failures(self) -> None:
         """Call at turn start."""
         self._consolidation_failures = 0
+
+    def _entry_length_violation(self, content: str, *,
+                                original: Optional[str] = None) -> Optional[tuple[str, str]]:
+        """``(message, failure class)`` when *content* breaks the per-entry rules, else None.
+
+        *original* is the entry a patch is editing: a patch that leaves an already-oversized
+        entry SHORTER is allowed, so the cap cannot trap an entry written before it existed.
+        """
+        if self.min_entry_chars and len(content) < self.min_entry_chars:
+            return _too_short_message(len(content), self.min_entry_chars), "entry_too_short"
+        if self.max_entry_chars and len(content) > self.max_entry_chars:
+            if original is None or len(content) >= len(original):
+                return _too_long_message(len(content), self.max_entry_chars), "entry_too_long"
+        return None
+
+    def _protected_pattern(self, entry: str) -> Optional[str]:
+        """The configured protected phrase *entry* matches (case-insensitive), else None."""
+        folded = entry.casefold()
+        for pattern in self.protected_patterns:
+            if pattern.casefold() in folded:
+                return pattern
+        return None
 
     def _consolidation_failure(self, response: dict[str, Any]) -> dict[str, Any]:
         """Count a consolidation failure: under the per-turn cap return ``response``
@@ -342,15 +394,18 @@ class MemoryStore:
             f"{over:,} chars AND adds this entry — the limit is checked only on the batch result."))
 
     def _batch_failure(self, target: str, message: str, failure_class: str,
-                       closest_entries: Optional[list[str]] = None) -> dict[str, Any]:
+                       closest_entries: Optional[list[str]] = None, *,
+                       consolidation: bool = True) -> dict[str, Any]:
         """Batch-abort failure WITHOUT ``current_entries``: the store did not change and the
         caller already holds the inventory, so echoing it made each consolidation retry
         grow the context it was invoked to shrink (#97316). A zero-match op carries only
-        its few ``closest_entries``."""
-        return self._consolidation_failure(
-            _error(message + " No operations were applied (batch is all-or-nothing).", failure_class,
-                   usage=self._usage(target),
-                   **({"closest_entries": closest_entries} if closest_entries else {})))
+        its few ``closest_entries``. A write-time QUALITY refusal is not a consolidation
+        failure: the model can fix the entry in its next call, so it does not consume the
+        per-turn consolidation-failure budget."""
+        error = _error(message + " No operations were applied (batch is all-or-nothing).", failure_class,
+                       usage=self._usage(target),
+                       **({"closest_entries": closest_entries} if closest_entries else {}))
+        return self._consolidation_failure(error) if consolidation else error
 
     def _mutate(self, target: str, mutate, *, skip_drift: bool = False) -> dict[str, Any]:
         """Lock, re-read from disk, run ``mutate(entries, limit)`` -> ``(new_entries, message)``
@@ -400,6 +455,12 @@ class MemoryStore:
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            try:
+                from tools.memory_ledger import append_entry
+                append_entry(target=target, action=getattr(mutate, "_ledger_action", "write"),
+                             before=before, after=result[0])
+            except Exception as _ledger_err:  # telemetry never gates a memory write
+                logger.debug("memory store: ledger append skipped (%s)", _ledger_err)
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -409,6 +470,8 @@ class MemoryStore:
             return _error("Content cannot be empty.", "missing_content")
         if scan_error := _scan_memory_content(content):
             return _error(scan_error, "scan_blocked")
+        if violation := self._entry_length_violation(content):
+            return _error(violation[0], violation[1])
 
         def _add(entries, limit):
             if content in entries:
@@ -416,6 +479,7 @@ class MemoryStore:
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
             return entries + [content], "Entry added."
+        _add._ledger_action = "add"  # type: ignore[attr-defined]
         # Append-only: skip the drift guard (appending never clobbers foreign
         # content) but still refuse a failed read — add rewrites the WHOLE file.
         return self._mutate(target, _add, skip_drift=True)
@@ -454,10 +518,14 @@ class MemoryStore:
             idx = self._locate(entries, old_text, "patch", matched_entry)
             if isinstance(idx, dict):
                 return idx
+            if pattern := self._protected_pattern(entries[idx]):
+                return _error(_protected_message(pattern), "protected_entry")
             before = entries[idx]
             after, message, failure_class = _patch_entry(before, old_text, new_text)
             if after is None:
                 return _error(message, failure_class)
+            if violation := self._entry_length_violation(after, original=before):
+                return _error(violation[0], violation[1])
             patched = entries[:idx] + [after] + entries[idx + 1:]
             new_total = len(ENTRY_DELIMITER.join(patched))
             if new_total > limit:
@@ -467,6 +535,7 @@ class MemoryStore:
                     f"(see current_entries below), then retry — all in this turn."))
             return patched, "Entry patched.", {
                 "patched_entry_before": before, "patched_entry_after": after}
+        _apply._ledger_action = "patch"  # type: ignore[attr-defined]
         return self._mutate(target, _apply)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -507,6 +576,11 @@ class MemoryStore:
             idx = self._locate(entries, old_text, "replace" if new_content else "remove", matched_entry)
             if isinstance(idx, dict):
                 return idx
+            if pattern := self._protected_pattern(entries[idx]):
+                return _error(_protected_message(pattern), "protected_entry")
+            if new_content is not None:
+                if violation := self._entry_length_violation(new_content):
+                    return _error(violation[0], violation[1])
             replaced = entries[:idx] + ([] if new_content is None else [new_content]) + entries[idx + 1:]
             if new_content is None:
                 return replaced, "Entry removed.", {"removed_entry": entries[idx]}
@@ -517,10 +591,10 @@ class MemoryStore:
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
             return replaced, "Entry replaced.", {"replaced_entry": entries[idx]}
+        _apply._ledger_action = "replace" if new_content is not None else "remove"  # type: ignore[attr-defined]
         return self._mutate(target, _apply)
 
-    @staticmethod
-    def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
+    def _apply_batch_op(self, working: list[str], act: str, content: str, old_text: str, pos: str,
                         matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
@@ -532,6 +606,8 @@ class MemoryStore:
         if act == "add":
             if not content:
                 return f"{pos}: content is required.", None, "missing_content", None
+            if violation := self._entry_length_violation(content):
+                return f"{pos}: {violation[0]}", None, violation[1], None
             if content not in working:  # idempotent -- skip duplicate, don't fail the batch
                 working.append(content)
             return None, None, "none", None
@@ -558,12 +634,19 @@ class MemoryStore:
                 miss = _no_match_error(working, old_text, act)
                 return f"{pos}: {miss['error']}", miss.get("closest_entries"), "no_match", None
         previous_content = working[idx]
+        if pattern := self._protected_pattern(previous_content):
+            return f"{pos}: {_protected_message(pattern)}", None, "protected_entry", None
         if act != "patch":
+            if content:
+                if violation := self._entry_length_violation(content):
+                    return f"{pos}: {violation[0]}", None, violation[1], None
             working[idx:idx + 1] = [content] if act == "replace" else []
             return None, previous_content, "none", None
         patched, message, failure_class = _patch_entry(previous_content, old_text, content)
         if patched is None:
             return f"{pos}: {message}", None, failure_class, None
+        if violation := self._entry_length_violation(patched, original=previous_content):
+            return f"{pos}: {violation[0]}", None, violation[1], None
         working[idx:idx + 1] = [patched]
         return None, previous_content, "none", patched
 
@@ -607,7 +690,8 @@ class MemoryStore:
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
                     op.get("matched_entry"))
                 if msg:  # a failed op's second value is its closest_entries (or None)
-                    return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
+                    return self._batch_failure(target, msg, failure_class, closest_entries=previous_content,
+                                               consolidation=failure_class not in _QUALITY_FAILURE_CLASSES)
                 matched.append(previous_content)
                 if after is not None:
                     produced[i + 1] = after
@@ -652,6 +736,7 @@ class MemoryStore:
             if removed:
                 replaced_fields["removed_entries"] = removed
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
+        _apply._ledger_action = "batch"  # type: ignore[attr-defined]
         return self._mutate(target, _apply, skip_drift=not commit)
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:

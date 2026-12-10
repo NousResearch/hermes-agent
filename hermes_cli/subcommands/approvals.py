@@ -67,4 +67,31 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
         help="The command to evaluate (prefix with -- to protect its flags)")
     test_parser.set_defaults(func=cmd_approvals)
 
+    grant_parser = approvals_subparsers.add_parser(
+        "grant", help="Grant a scoped, expiring approval for one exact command",
+        description="Record a context-bound grant (goose ToolPermissionStore pattern): "
+            "it covers ONLY the exact command given (hash of its real arguments), "
+            "optionally until a TTL elapses, and never outranks the hard floors. "
+            "The approval gate then runs that command without prompting. "
+            "Use `--` before the command so its own flags aren't parsed.")
+    grant_parser.add_argument(
+        "command_words", nargs=argparse.REMAINDER, metavar="command",
+        help="The exact command to grant (prefix with -- to protect its flags)")
+    grant_parser.add_argument(
+        "--minutes", type=float, default=None,
+        help="TTL in minutes (default: no expiry; 0 = no expiry)")
+    grant_parser.add_argument("--label", default="", help="Human-readable label stored with the grant")
+    add_json_flag(grant_parser, "Emit the grant entry as JSON")
+    grant_parser.set_defaults(func=cmd_approvals)
+
+    grants_parser = approvals_subparsers.add_parser(
+        "grants", help="List / revoke scoped expiring grants",
+        description="List live scoped grants (context key, tool, expiry, label) or "
+            "revoke one by key/prefix (--revoke) or all (--clear).")
+    grants_parser.add_argument("--revoke", metavar="KEY", default=None,
+                               help="Revoke the grant with this context key (or unique prefix)")
+    grants_parser.add_argument("--clear", action="store_true", help="Revoke ALL scoped grants")
+    add_json_flag(grants_parser, "Emit the grant list as JSON")
+    grants_parser.set_defaults(func=cmd_approvals)
+
     approvals_parser.set_defaults(func=cmd_approvals)

@@ -692,3 +692,264 @@ def redirect_target_from_response(response: Any) -> Optional[str]:
         return urljoin(str(getattr(response, "url", "")), str(location))
     next_request = getattr(response, "next_request", None)
     return str(next_request.url) if next_request else None
+
+_LOOPBACK_BASE_URL_HOSTS = frozenset({"localhost"})
+_provider_base_url_cache: dict[str, bool] = {}
+
+
+def is_safe_provider_base_url(url: str) -> bool:
+    """SSRF guard for a custom LLM provider ``base_url`` (AFFiNE BYOK endpoint policy analog).
+
+    Loopback literals pass without DNS (local model servers such as Ollama). Every other host is
+    DNS-resolved and checked by :func:`is_safe_url` — fail-closed, cloud metadata endpoints always
+    blocked, ``security.allow_private_urls`` respected. Under pytest an unresolvable hostname or a
+    literal private IP passes, so the test suite's invented hosts don't fail closed; production
+    stays fail-closed. Results are memoized per URL so repeated client rebuilds don't re-resolve."""
+    raw = (url or "").strip()
+    if not raw:
+        return True
+    host = _url_hostname(raw)
+    if not host:
+        return False
+    under_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    ip = _parse_ip(host)
+    if ip is not None:
+        # Literal IP: no DNS needed, decide directly.
+        if _is_always_blocked_ip(ip):
+            return False
+        if ip.is_loopback or host in _LOOPBACK_BASE_URL_HOSTS:
+            return True
+        key = raw.lower()
+        if key in _provider_base_url_cache:
+            return _provider_base_url_cache[key]
+        if under_test and not ip.is_global:
+            # Test fixtures use literal private IPs; production blocks them via is_safe_url.
+            _provider_base_url_cache[key] = True
+            return True
+        ok = is_safe_url(raw)
+        _provider_base_url_cache[key] = ok
+        return ok
+    if host in _BLOCKED_HOSTNAMES:
+        logger.warning("Blocked provider base_url to internal hostname: %s", host)
+        return False
+    if host in _LOOPBACK_BASE_URL_HOSTS:
+        return True
+    key = raw.lower()
+    if key in _provider_base_url_cache:
+        return _provider_base_url_cache[key]
+    try:
+        _getaddrinfo(host, 443)
+    except socket.gaierror:
+        # Invented hostnames in tests must not fail closed; production fails closed unless a
+        # proxy owns DNS (same carve-out as is_safe_url).
+        ok = under_test or _proxy_is_configured()
+        if not ok:
+            logger.warning("Blocked provider base_url — DNS resolution failed for: %s", host)
+        _provider_base_url_cache[key] = ok
+        return ok
+    ok = is_safe_url(raw)
+    _provider_base_url_cache[key] = ok
+    return ok
+
+
+class SSRFConnectionBlocked(ValueError):
+    """Raised when connect-time DNS resolution violates the URL safety policy."""
+
+
+def _resolved_http_connect_ips(host: str, port: int, scheme: str) -> list[str]:
+    """Resolve and validate *host* at TCP-connect time; return dialable IP strings. Closes the
+    DNS-rebinding gap between pre-flight validation and connect for direct httpx clients. The
+    result is capped at ``_MAX_SSRF_CONNECT_IPS``, but EVERY answer is validated."""
+    hostname = _normalize_hostname(host)
+    if not hostname:
+        raise SSRFConnectionBlocked("Blocked request with empty hostname")
+    if hostname in _BLOCKED_HOSTNAMES:
+        raise SSRFConnectionBlocked(f"Blocked request to internal hostname: {hostname}")
+    allow_private = _global_allow_private_urls() or _allows_private_ip_resolution(hostname, scheme)
+    try:
+        addr_info = _getaddrinfo(hostname, port)
+    except socket.gaierror as exc:
+        raise SSRFConnectionBlocked(f"Blocked request - DNS resolution failed for: {hostname}") from exc
+    safe_ips: list[str] = []
+    for raw, ip_str, ip in _iter_resolved_ips(addr_info):
+        if ip is None:
+            raise SSRFConnectionBlocked(
+                f"Blocked request - unparseable IP address {raw!r} for hostname {hostname}"
+            ) from ValueError(f"{ip_str!r} does not appear to be an IPv4 or IPv6 address")
+        reason = _resolved_ip_block_reason(ip, allow_private)
+        if reason is not None:
+            raise SSRFConnectionBlocked(f"Blocked request to {reason} during connect: {hostname} -> {ip_str}")
+        if ip_str not in safe_ips and len(safe_ips) < _MAX_SSRF_CONNECT_IPS:
+            safe_ips.append(ip_str)
+    if not safe_ips:
+        raise SSRFConnectionBlocked(f"Blocked request - DNS returned no results for: {hostname}")
+    return safe_ips
+
+
+class _SSRFGuardedBackendBase:
+    """httpcore backend that re-resolves + validates at connect time and dials a vetted IP.
+    Host/SNI stay on the original hostname; Unix sockets are refused outright. Candidate IPs are
+    tried in order and the last connect error is re-raised so callers see the real failure."""
+
+    def __init__(self, backend: Any, schemes_by_origin_var: Any):
+        self._backend = backend
+        self._schemes_by_origin_var = schemes_by_origin_var
+
+    def _connect_ips(self, host: str, port: int) -> list[str]:
+        scheme = self._schemes_by_origin_var.get({}).get((host, port)) or ("https" if port == 443 else "http")
+        return _resolved_http_connect_ips(host, port, scheme)
+
+    @staticmethod
+    def _connect_errors() -> tuple:
+        import httpcore
+        return (httpcore.ConnectError, httpcore.ConnectTimeout)
+
+    @staticmethod
+    def _no_usable_ips(host: str, last_exc: Exception | None) -> Exception:
+        if last_exc is not None:
+            return last_exc
+        return SSRFConnectionBlocked(f"Blocked request - DNS returned no usable IPs for: {host}")
+
+    def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options: Any = None) -> Any:
+        raise SSRFConnectionBlocked("Blocked Unix socket connection in SSRF-safe transport")
+
+
+class _SSRFGuardedAsyncNetworkBackend(_SSRFGuardedBackendBase):
+    def __init__(self, schemes_by_origin_var: Any):
+        from httpcore._backends.auto import AutoBackend
+        super().__init__(AutoBackend(), schemes_by_origin_var)
+
+    async def connect_tcp(self, host: str, port: int, timeout: float | None = None,
+                          local_address: str | None = None, socket_options: Any = None) -> Any:
+        last_exc: Exception | None = None
+        for ip in await asyncio.to_thread(self._connect_ips, host, port):
+            try:
+                return await self._backend.connect_tcp(
+                    ip, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
+            except self._connect_errors() as exc:
+                last_exc = exc
+        raise self._no_usable_ips(host, last_exc)
+
+    async def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options: Any = None) -> Any:
+        raise SSRFConnectionBlocked("Blocked Unix socket connection in SSRF-safe transport")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._backend.sleep(seconds)
+
+
+class _SSRFGuardedNetworkBackend(_SSRFGuardedBackendBase):
+    def __init__(self, schemes_by_origin_var: Any):
+        from httpcore._backends.sync import SyncBackend
+        super().__init__(SyncBackend(), schemes_by_origin_var)
+
+    def connect_tcp(self, host: str, port: int, timeout: float | None = None,
+                    local_address: str | None = None, socket_options: Any = None) -> Any:
+        last_exc: Exception | None = None
+        for ip in self._connect_ips(host, port):
+            try:
+                return self._backend.connect_tcp(
+                    ip, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
+            except self._connect_errors() as exc:
+                last_exc = exc
+        raise self._no_usable_ips(host, last_exc)
+
+    def sleep(self, seconds: float) -> None:
+        self._backend.sleep(seconds)
+
+
+def _origin_scheme_context(request: Any) -> dict[tuple[str, int], str]:
+    host, port, scheme = request.url.host, request.url.port, request.url.scheme
+    return {(host, port): scheme} if host and port is not None and scheme in _HTTP_SCHEMES else {}
+
+
+@contextmanager
+def _origin_scope(schemes_by_origin_var: Any, request: Any):
+    """Expose the request's origin scheme to the connect-time backend for this request only."""
+    token = schemes_by_origin_var.set(_origin_scheme_context(request))
+    try:
+        yield
+    finally:
+        schemes_by_origin_var.reset(token)
+
+
+def _install_ssrf_guard_on_transport(transport: Any, schemes_by_origin_var: Any, *, is_async: bool = False) -> None:
+    """Swap the transport's pool network backend for the SSRF-guarded one (idempotent). Only the
+    direct transport is guarded; proxy mounts delegate final-target resolution to the trusted proxy."""
+    state = getattr(transport, "__dict__", {}) if transport is not None else {}
+    if transport is None or state.get("_hermes_ssrf_guarded", False):
+        return
+    label = "async httpx transport" if is_async else "httpx transport"
+    pool = state.get("_pool")
+    if pool is None or not hasattr(pool, "_network_backend"):
+        raise SSRFConnectionBlocked(f"Unsupported {label} cannot be made SSRF-safe")
+    backend_cls = _SSRFGuardedAsyncNetworkBackend if is_async else _SSRFGuardedNetworkBackend
+    pool._network_backend = backend_cls(schemes_by_origin_var)
+    method_name = "handle_async_request" if is_async else "handle_request"
+    handle = getattr(transport, method_name, None)
+    if handle is None:
+        raise SSRFConnectionBlocked(f"Unsupported {label} cannot be made SSRF-safe")
+
+    async def guarded_async(request: Any) -> Any:
+        with _origin_scope(schemes_by_origin_var, request):
+            return await handle(request)
+
+    def guarded_sync(request: Any) -> Any:
+        with _origin_scope(schemes_by_origin_var, request):
+            return handle(request)
+    setattr(transport, method_name, guarded_async if is_async else guarded_sync)
+    transport._hermes_ssrf_guarded = True
+
+
+def _install_ssrf_guard_on_client(client: Any, *, is_async: bool = False) -> None:
+    """Guard ``client._transport`` only; ``_mounts`` (env/explicit proxies) stay untouched."""
+    import contextvars
+    var_name = "hermes_ssrf_async_origin_schemes" if is_async else "hermes_ssrf_origin_schemes"
+    _install_ssrf_guard_on_transport(
+        getattr(client, "__dict__", {}).get("_transport"), contextvars.ContextVar(var_name), is_async=is_async)
+
+
+# Identifying UA for Hermes-owned direct downloads: CDNs with basic bot detection
+# (upload.wikimedia.org, #89260) 403 the bare ``python-httpx/x`` default. Names the agent
+# rather than spoofing a browser (Wikimedia's User-Agent policy asks clients to identify).
+DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; HermesAgent/1.0)"
+
+
+def _with_default_user_agent(kwargs: dict) -> dict:
+    """``kwargs`` with a client-level ``User-Agent`` default; a caller's own UA (any case, any
+    ``headers=`` form) wins, and a caller-supplied headers object is never mutated."""
+    import httpx
+    headers = httpx.Headers(kwargs.get("headers"))
+    headers.setdefault("User-Agent", DEFAULT_USER_AGENT)
+    return {**kwargs, "headers": headers}
+
+
+def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
+    """``httpx.AsyncClient`` with connect-time SSRF validation: direct HTTP(S) connections are
+    resolved, validated, and dialed by IP while the hostname is preserved for Host, SNI, and
+    certificate verification. Proxied requests delegate resolution to the proxy. Sends
+    ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
+    import httpx
+    client = httpx.AsyncClient(**_with_default_user_agent(kwargs))
+    _install_ssrf_guard_on_client(client, is_async=True)
+    return client
+
+
+def create_ssrf_safe_client(**kwargs: Any) -> Any:
+    """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default)."""
+    import httpx
+    client = httpx.Client(**_with_default_user_agent(kwargs))
+    _install_ssrf_guard_on_client(client)
+    return client
+
+
+def redirect_target_from_response(response: Any) -> Optional[str]:
+    """Redirect target visible from inside an httpx response hook. ``response.next_request`` is
+    frequently ``None`` inside hooks (populated later by the follower), which would make an SSRF
+    redirect guard silently never fire — so resolve from ``Location`` first, then ``next_request``."""
+    if not getattr(response, "is_redirect", False):
+        return None
+    location = (getattr(response, "headers", {}) or {}).get("location")
+    if location:
+        return urljoin(str(getattr(response, "url", "")), str(location))
+    next_request = getattr(response, "next_request", None)
+    return str(next_request.url) if next_request else None

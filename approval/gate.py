@@ -16,6 +16,7 @@ import hashlib
 import importlib
 import logging
 import os
+import queue
 import threading
 from typing import Any, Iterable, Optional
 
@@ -122,7 +123,8 @@ def _denial_breaker_addendum(session_key: str) -> str:
 
 # Optional free-text reason supplied with an explicit deny (``/deny <reason>``) so the agent can adapt
 # instead of only hearing "denied". Ported from qwibitai/nanoclaw#2832.
-_gateway_queues: dict[str, list] = {}        # session_key → [_ApprovalEntry, …]
+_gateway_queues: dict[str, list] = {}
+_pending: dict[str, dict] = {}        # local (non-gateway) pending approvals, con traza durable de checkpoint        # session_key → [_ApprovalEntry, …]
 _gateway_notify_cbs: dict[str, object] = {}  # session_key → callable(approval_data)
 
 
@@ -316,6 +318,77 @@ def get_pending_gateway_approval(session_key: str) -> dict | None:
         if not queue:
             return None
         return dict(queue[0].data)
+
+
+def submit_pending(session_key: str, approval: dict):
+    """Store a pending approval request for a session."""
+    with _lock:
+        _pending[session_key] = approval
+
+
+# --- Durable trace of a pending approval ------------------------------------
+# The approval path carries a hard fail-closed deadline: the guard that
+# answers an unanswered approval must do it in seconds, not in seconds plus
+# a database round trip. The durable trace is therefore handed to a daemon
+# worker. The in-memory queue stays authoritative for the live session and
+# the trace lands a moment later, off the path that has to answer now.
+_checkpoint_jobs: "queue.Queue[tuple[str, dict] | None]" = queue.Queue(maxsize=256)
+_checkpoint_worker: Optional[threading.Thread] = None
+
+
+def _persist_pending_approval_job(session_key: str, approval: dict) -> None:
+    """Write the durable trace of one pending approval. Never raises."""
+    try:
+        from hermes_state_run_checkpoints import persist_pending_approval
+
+        persist_pending_approval(session_key, approval)
+    except Exception:
+        logger.debug("Could not persist the pending approval checkpoint", exc_info=True)
+
+
+def _checkpoint_worker_loop() -> None:
+    while True:
+        job = _checkpoint_jobs.get()
+        try:
+            if job is None:
+                return
+            _persist_pending_approval_job(*job)
+        finally:
+            _checkpoint_jobs.task_done()
+
+
+def _schedule_pending_approval_checkpoint(session_key: str, approval: dict) -> None:
+    """Hand the durable trace to the background worker. Never blocks."""
+    global _checkpoint_worker
+    with _lock:
+        if _checkpoint_worker is None or not _checkpoint_worker.is_alive():
+            _checkpoint_worker = threading.Thread(
+                target=_checkpoint_worker_loop,
+                name="approval-checkpoint",
+                daemon=True,
+            )
+            _checkpoint_worker.start()
+    try:
+        _checkpoint_jobs.put_nowait((session_key, approval))
+    except queue.Full:
+        logger.debug("Pending approval checkpoint queue is full; skipping the durable trace")
+
+
+def queue_pending_approval(session_key: str, approval: dict):
+    """Store a pending approval request and leave a durable trace of it.
+
+    The in-memory queue is what the live session reads; the checkpoint is
+    what survives a restart, so a turn stopped on an unanswered approval can
+    be resumed instead of asked again from scratch.
+
+    The durable trace is written by a background worker, never on this path:
+    the approval flow has to answer an unanswered request within a fail-closed
+    deadline, and a database round trip there could turn a prompt into a
+    stall. Persistence also stays best effort -- a state database that is not
+    reachable must not break the approval path.
+    """
+    submit_pending(session_key, approval)
+    _schedule_pending_approval_checkpoint(session_key, approval)
 
 
 def approve_session(session_key: str, pattern_key: str):
@@ -712,6 +785,15 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
         return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
     if (denied := stranded_denial(session_key, gateway, spec.noun, pattern_key, description)) is not None:
         return denied
+    pending = {"command": command, "pattern_key": pattern_key}
+    if spec.pending_keys:
+        pending["pattern_keys"] = pattern_keys
+    pending["description"] = description
+    if smart_denied:
+        pending.update(smart_denied=True, allow_permanent=False)
+    if one_shot:
+        pending.update(allow_session=False, allow_permanent=False)
+    queue_pending_approval(session_key, pending)
     if not spec.pending_keys:
         return {
             "approved": False, "pattern_key": pattern_key, "status": "approval_required",
@@ -834,12 +916,38 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     rules keep the first key only. A command the hardline scan could not read to the end also
     carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
-    if not is_dangerous:
-        return []
-    findings = [(pattern_key, description)] + [
-        (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
+    findings: list[tuple[str, str]] = []
+    if is_dangerous:
+        findings.append((pattern_key, description))
+        findings += [(key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
+    # Structural shell AST audit (tools/shell_ast_audit.py, ported from OpenHands
+    # sdk/security): catches pipeline / substitution / eval chains that the
+    # whole-string regexes evade. A scanner error fails closed (needs consent).
+    try:
+        from tools.shell_ast_audit import scan_shell_command
+
+        # When the whole-string regexes already flagged this command, the AST pipe
+        # detectors describe the same hazard — don't demand a second consent key.
+        skip_when_flagged = (
+            {
+                "shell_ast.exec.net.curl_pipe_exec",
+                "shell_ast.exec.net.wget_pipe_exec",
+                "shell_ast.exec.pipe_to_shell",
+            }
+            if is_dangerous
+            else set()
+        )
+        for det in scan_shell_command(command).detectors:
+            key = f"shell_ast.{det}"
+            if key in skip_when_flagged:
+                continue
+            if key not in {k for k, _ in findings}:
+                findings.append((key, f"shell audit: {det}"))
+    except Exception:
+        logger.exception("shell_ast_audit failed (fail-closed: requires consent)")
+        findings.append(("shell_ast.error", "shell audit error (fail-closed: requires consent)"))
     return findings
 
 
@@ -873,6 +981,27 @@ def _allowlisted(command: str) -> dict:
     if not findings or rule is None:
         return _approved()
     return allowlisted_result(rule, "; ".join(text for _, text in findings))
+
+
+def _command_matches_scoped_grant(command: str) -> bool:
+    """True iff a live scoped grant (tools/approval_grants.py — goose ToolPermissionStore port)
+    covers this exact command. Store errors fail closed (False -> normal prompt path)."""
+    try:
+        from tools.approval_grants import is_granted
+
+        return is_granted("terminal", {"command": command})
+    except Exception:
+        logger.exception("scoped-grant check failed (fail-closed: falls through to the prompt)")
+        return False
+
+
+def _scoped_grant_result(command: str) -> dict:
+    """Approved result for a command covered by a scoped, expiring grant — keyed to the
+    exact call arguments, never to a command pattern."""
+    findings = _command_findings(command)
+    if not findings:
+        return _approved()
+    return preapproved_result(findings, lambda _key: "scoped_grant")
 
 
 def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
@@ -1030,6 +1159,27 @@ _ACTION_GATE = _GateSpec(
 )
 
 
+# Coverage of the guardian-LLM step: how many commands it reviewed, how many it
+# approved or denied, how many it escalated to the human, and how many times it
+# was unavailable. "Unavailable" is counted separately because a reviewer that
+# cannot answer must never count as an approval.
+_SMART_POLICY_COUNTERS = {"reviewed": 0, "approved": 0, "denied": 0,
+                          "escalated": 0, "unavailable": 0}
+
+# How many detector categories the reviewer is allowed to see. The reviewer
+# reads the command plus these categories; the cap keeps its input bounded.
+_SMART_PATTERN_BUDGET = 12
+
+
+def smart_policy_stats() -> dict:
+    """A snapshot of the guardian-LLM coverage counters."""
+    stats = dict(_SMART_POLICY_COUNTERS)
+    reviewed = stats.get("reviewed") or 0
+    stats["decided"] = stats.get("approved", 0) + stats.get("denied", 0)
+    stats["coverage"] = round(stats["decided"] / reviewed, 4) if reviewed else None
+    return stats
+
+
 def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: str,
                 pattern_keys: list[str], session_key: str, *,
                 human_present: bool) -> tuple[dict | None, bool]:
@@ -1042,13 +1192,26 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     counts toward the denial breaker even when an owner may override it. ESCALATE follows the
     normal, potentially persistent manual behavior.
     """
-    verdict = _smart_verdict(command, description, pattern_key, pattern_keys, session_key)
+    _SMART_POLICY_COUNTERS["reviewed"] += 1
+    try:
+        verdict = _smart_verdict(
+            command, description, pattern_key, pattern_keys[:_SMART_PATTERN_BUDGET], session_key)
+    except Exception:
+        # The reviewer is unavailable: that is never an implicit allow. Fall
+        # through to the human gate, exactly like an ESCALATE verdict.
+        logger.warning("smart approval reviewer failed - escalating to the human gate",
+                       exc_info=True)
+        _SMART_POLICY_COUNTERS["unavailable"] += 1
+        return None, False
     if verdict == "approve":
+        _SMART_POLICY_COUNTERS["approved"] += 1
         _reset_denials(session_key)
         logger.debug(spec.smart_log.format(command=command[:60], description=description, session_key=session_key))
         return {"approved": True, "message": None, "smart_approved": True, "description": description}, False
     if verdict != "deny":
+        _SMART_POLICY_COUNTERS["escalated"] += 1
         return None, False
+    _SMART_POLICY_COUNTERS["denied"] += 1
     _record_denial(session_key)
     if human_present:
         return None, True
@@ -1375,6 +1538,178 @@ def _user_deny_block(command: str) -> dict | None:
     return _user_deny_block_result(deny_pattern)
 
 
+def _permission_rules_command_decision(command: str) -> tuple[str, str] | None:
+    """The declarative permission-rules decision for a terminal command, or None.
+    Wraps tools.permission_rules so a broken module can never take the gate down:
+    an internal error fails closed (deny) with the reason named as the rule."""
+    try:
+        from tools.permission_rules import command_decision
+        return command_decision(command)
+    except Exception:
+        logger.exception("permission rules check failed - failing closed for this command")
+        return ("deny", "<internal error evaluating permission rules>")
+
+
+def _permission_rule_deny_result(rule: str) -> dict:
+    """Block result for a permissions.deny match (same shape as an approvals.deny block)."""
+    try:
+        from tools.permission_rules import deny_message
+        message = deny_message(rule)
+    except Exception:
+        message = f"BLOCKED: this command matches the permissions.deny rule '{rule}' (config.yaml)."
+    logger.warning("permissions.deny rule %r blocked a command", rule)
+    return {"approved": False, "user_deny": True, "permission_rule": rule, "message": message}
+
+
+def _protected_paths_config() -> dict:
+    """Effective config for the protected_paths guard (top-level keys).
+
+    The whole config dict is read, not a section: ``protected_paths`` and
+    ``protected_paths_enabled`` are top-level keys, like ``file_read_max_chars``.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    except Exception:
+        logger.exception("protected_paths: config read failed - using defaults")
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _protected_paths_block_result(message: str, hit: str = "") -> dict:
+    """Standard block result for a protected_paths hit.
+
+    Same shape as the other unconditional floors (``hardline`` / ``approvals.deny``):
+    a plain refusal with no consent keys, because no human was asked.
+    """
+    result = {
+        "approved": False,
+        "protected_path": hit,
+        "message": message,
+        "outcome": "blocked",
+        "user_consent": False,
+    }
+    return result
+
+
+def _protected_paths_command_block(command: str) -> dict | None:
+    """Deny-level guard: a command that touches a protected system path is blocked
+    DETERMINISTICALLY, before any approval prompt, allowlist shortcut or LLM judge runs.
+
+    Fail-closed like the sibling permission-rules gate: when the guard itself cannot be
+    evaluated (broken module, unreadable config) the command is refused instead of
+    waved through. Config read failures still fall back to the default patterns, so the
+    guard is ON unless the operator turns it off explicitly.
+    """
+    try:
+        from tools.protected_paths import (
+            block_message, find_protected_in_command, load_protected_config)
+        enabled, patterns = load_protected_config(_protected_paths_config())
+        if not enabled:
+            return None
+        hits = find_protected_in_command(command, patterns)
+    except Exception:
+        logger.exception("protected_paths guard failed - failing closed for this command")
+        return _protected_paths_block_result(
+            "BLOCKED: the protected_paths guard could not be evaluated "
+            "(internal error). Fix the configuration and retry.")
+    if not hits:
+        return None
+    message = block_message(hits)
+    logger.warning("protected_paths rule blocked a command: %s", hits)
+    return _protected_paths_block_result(message, hits[0])
+
+
+def _dry_run_command_block(command: str) -> dict | None:
+    """F2 dry-run: when dry-run mode is ON, destructive commands are reported,
+    not executed. Runs at the same deny-level floor as protected_paths, before
+    yolo / mode=off / allowlist / LLM judge. A per-command escape hatch exists:
+    prefix with HERMES_FORCE_RUN=1. Fail-open on internal error unless the env
+    var explicitly enables the mode (the feature is opt-in and off by default).
+    """
+    import os as _os
+
+    try:
+        from tools.dry_run import (
+            dry_run_message, is_destructive_command, load_dry_run_enabled,
+            split_force_prefix)
+        if not load_dry_run_enabled(_protected_paths_config()):
+            return None
+        body, forced = split_force_prefix(command)
+        if forced or not is_destructive_command(body):
+            return None
+    except Exception:
+        logger.exception("dry_run guard failed on a command")
+        env_val = _os.environ.get("HERMES_DRY_RUN_DESTRUCTIVE", "").strip().lower()
+        if env_val in ("1", "true", "yes", "on"):
+            return _protected_paths_block_result(
+                "DRY-RUN: the dry_run guard could not be evaluated (internal "
+                "error); command NOT executed.")
+        return None
+    logger.warning("dry_run: command NOT executed: %s", command[:200])
+    return _protected_paths_block_result(dry_run_message("command", command))
+
+
+def _permission_rules_always_gate(command: str, rule: str, approval_callback) -> dict:
+    """permissions.ask_always: a human decides EVERY time.
+
+    Codex calls this shape NeedsHumanApproval: the decision covers one attempt
+    only, so a stored session/always answer must not apply to it. The pattern
+    key therefore carries a per-call nonce, which no stored scope can match.
+
+    The result may carry ``proposed_amendment``: the allow rule that would
+    cover this command in the future (codex proposes the same thing when a
+    human approves a command).
+    """
+    import time
+
+    approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
+    if not is_cli and not is_gateway and not is_ask:
+        return {"approved": False, "message": (
+            f"BLOCKED: this command matches the permissions.ask_always rule '{rule}' (config.yaml) "
+            "and no interactive user or gateway is present to approve it. Run it yourself "
+            "outside the agent, or adjust the rule.")}
+    nonce = hashlib.sha256(
+        f"{rule}\x00{command}\x00{time.time_ns()}".encode()
+    ).hexdigest()[:16]
+    rule_key = "permission_rule_always:" + nonce
+    logger.warning(
+        "permissions.ask_always rule %r requires a fresh approval: %s", rule, command[:200])
+    result = _human_decision(
+        _COMMAND_GATE, command=command,
+        description=f"permissions.ask_always rule '{rule}' (every time)",
+        pattern_key=rule_key, pattern_keys=[rule_key],
+        session_key=get_current_session_key(), approval_callback=approval_callback,
+        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, smart=False)
+    try:
+        from tools.permission_rules import propose_amendment
+        amendment = propose_amendment(command)
+    except Exception:
+        amendment = None
+    if amendment and isinstance(result, dict):
+        result["proposed_amendment"] = amendment
+    return result
+
+
+def _permission_rule_ask_gate(command: str, rule: str, approval_callback) -> dict:
+    """permissions.ask: the rule survives yolo/off and the allowlist/grant shortcuts —
+    the command goes straight to the human gate, or fails closed with no human surface."""
+    approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
+    if not is_cli and not is_gateway and not is_ask:
+        return {"approved": False, "message": (
+            f"BLOCKED: this command matches the permissions.ask rule '{rule}' (config.yaml) "
+            "but no interactive user or gateway is present to approve it. Run it yourself "
+            "outside the agent, or adjust the rule.")}
+    rule_key = "permission_rule:" + hashlib.sha256(rule.encode("utf-8")).hexdigest()[:12]
+    logger.warning("permissions.ask rule %r requires approval: %s", rule, command[:200])
+    return _human_decision(
+        _COMMAND_GATE, command=command,
+        description=f"permissions.ask rule '{rule}'",
+        pattern_key=rule_key, pattern_keys=[rule_key],
+        session_key=get_current_session_key(), approval_callback=approval_callback,
+        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, smart=False)
+
+
 def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
     """Unconditional floors, BEFORE yolo / mode=off / cron approve-mode so no
     session-level setting can bypass them: hardline catastrophic commands,
@@ -1398,6 +1733,15 @@ def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
         if is_sudo_guess:
             logger.warning("Sudo stdin guard block: %s (command: %s)", sudo_guess_desc, command[:200])
             return _sudo_stdin_block_result(sudo_guess_desc)
+    # Protected system paths: a deterministic deny that no approval mode, allowlist
+    # entry or LLM judge can wave through (it runs before yolo / mode=off below).
+    protected = _protected_paths_command_block(command)
+    if protected is not None:
+        return protected
+    # F2 dry-run: in dry-run mode, destructive commands are reported, not executed.
+    dry = _dry_run_command_block(command)
+    if dry is not None:
+        return dry
     return _user_deny_block(command)
 
 
@@ -1488,6 +1832,14 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
         return floor
 
+    _rule_decision = _permission_rules_command_decision(command)
+    if _rule_decision is not None and _rule_decision[0] == "deny":
+        return _permission_rule_deny_result(_rule_decision[1])
+    if _rule_decision is not None and _rule_decision[0] == "ask_always":
+        return _permission_rules_always_gate(command, _rule_decision[1], approval_callback)
+    if _rule_decision is not None and _rule_decision[0] == "ask":
+        return _permission_rule_ask_gate(command, _rule_decision[1], approval_callback)
+
     if use_prepared:
         # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
         from agent.terminal_approval_batch import consume_prepared_guard
@@ -1501,8 +1853,12 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     unread = hardline_scan_incomplete(command)
     if _yolo_active() or approval_mode == "off":
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
+    if not unread and _rule_decision is not None and _rule_decision[0] == "allow":
+        return {"approved": True, "message": None, "permission_rule": _rule_decision[1]}
     if not unread and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
+    if _command_matches_scoped_grant(command):
+        return _scoped_grant_result(command)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     # Outside CLI/gateway/ask flows we never block on approvals: each

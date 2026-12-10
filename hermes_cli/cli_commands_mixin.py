@@ -1592,6 +1592,65 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # process_command() returns (see cli.py main loop).
         self._pending_agent_seed = composed
 
+    def _handle_prompts_command(self, cmd_original: str) -> None:
+        """``/prompts`` — declarative prompt catalog in ``<hermes_home>/prompts/*.yaml``.
+        Bare ``/prompts`` lists prompts; ``show <name>`` prints a spec; ``run <name> k=v ...``
+        renders the template and queues it as the next agent turn (one-shot
+        ``_pending_agent_seed``). Fail-closed: bad params never seed an empty prompt."""
+        from hermes_cli.prompt_catalog import (
+            PromptUsageError, load_catalog, parse_args, prompts_dir, render, usage_line,
+        )
+        args = _command_arg(cmd_original)
+        specs, errors = load_catalog()
+        for e in errors:
+            _cp(_dim_line(f"  ! {e}"))
+        argv = args.split()
+        if not argv or argv[0] in ("list", "help"):
+            if not specs:
+                _cp(_dim_line(f"  No prompts found. Add YAML files to {prompts_dir()}"))
+            else:
+                for name in sorted(specs):
+                    s = specs[name]
+                    params = ", ".join(p.name for p in s.params) or "-"
+                    _cp(f"  {_accent_line(name)}  {_dim_line(s.description)}  [params: {params}]")
+            _cp(_dim_line("  Usage: /prompts show <name> | /prompts run <name> k=v ..."))
+            return
+        action = argv[0]
+        if action == "show":
+            if len(argv) < 2:
+                _cp(_dim_line("  Usage: /prompts show <name>"))
+                return
+            spec = specs.get(argv[1].lower())
+            if spec is None:
+                _cp(f"  unknown prompt '{argv[1]}'. Available: {', '.join(sorted(specs)) or '(none)'}")
+                return
+            _cp(f"  {_accent_line(spec.name)} — {spec.description}")
+            _cp(f"  usage: {usage_line(spec)}")
+            if spec.route:
+                _cp(_dim_line(f"  route (reserved, not applied): {spec.route}"))
+            _cp(_dim_line("  template:"))
+            _cp(spec.template)
+            return
+        if action == "run":
+            argv = argv[1:]
+            if not argv:
+                _cp(_dim_line("  Usage: /prompts run <name> k=v ..."))
+                return
+        name, rest = argv[0].lower(), " ".join(argv[1:])
+        spec = specs.get(name)
+        if spec is None:
+            _cp(f"  unknown prompt '{name}'. Available: {', '.join(sorted(specs)) or '(none)'}")
+            return
+        try:
+            rendered = render(spec, parse_args(spec, rest))
+        except PromptUsageError as exc:
+            _cp(f"\033[1;31m  {exc}\033[0m")
+            if exc.usage:
+                _cp(_dim_line(f"  usage: {exc.usage}"))
+            return
+        self._pending_agent_seed = rendered
+        _cp(_dim_line(f"  queued prompt '{spec.name}' as the next turn ({len(rendered)} chars)"))
+
     # ---- /focus and its display hooks -----------------------------------------------------
     def _handle_focus_command(self, cmd_original: str) -> None:
         """``/focus [on|off|status]`` — DISPLAY-ONLY reduced output. Reuses the ``/verbose``

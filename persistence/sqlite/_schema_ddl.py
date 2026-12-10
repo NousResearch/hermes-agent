@@ -512,6 +512,57 @@ CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usag
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
 CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
+-- openbot-hardening (ported from the v0.23.2 hermes_state_common schema):
+-- run_checkpoints = resume points for interrupted runs; audit_events = per-tool-call audit ledger.
+-- Resume points for an interrupted run (proposal R). The id is derived from
+-- (run_id, slot), so a replayed step rewrites the row it owns instead of
+-- adding a new one. No FK to sessions on purpose, for the same reason
+-- audit_events has none: a checkpoint may outlive a pruned session.
+CREATE TABLE IF NOT EXISTS run_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    session_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('resumable','resumed','abandoned')),
+    step INTEGER NOT NULL DEFAULT 0 CHECK (step >= 0),
+    resume_count INTEGER NOT NULL DEFAULT 0 CHECK (resume_count >= 0),
+    state TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_checkpoints_session
+    ON run_checkpoints(session_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_run_checkpoints_run
+    ON run_checkpoints(run_id, updated_at);
+
+-- Per-tool-call audit ledger (OpenBot "what started a run" pattern): every tool result
+-- records the initiator of the run that made it. initiator_kind vocabulary:
+-- person | cron | single_query | unattended (webhook/api_server-style platforms).
+-- root_initiator_kind preserves the ROOT run's kind across delegation hops, so the
+-- "Nobody watching" query (root_initiator_kind != 'person') finds unattended work.
+-- No FK to sessions: audit rows outlive pruned sessions (retention prunes them instead).
+CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    tool_call_id TEXT,
+    tool_name TEXT NOT NULL,
+    event_type TEXT NOT NULL DEFAULT 'tool_result',
+    initiator_kind TEXT NOT NULL,
+    initiator_id TEXT,
+    root_initiator_kind TEXT NOT NULL,
+    effect TEXT,
+    is_error INTEGER NOT NULL DEFAULT 0,
+    -- v34: ensemble security verdict per call (tools/security_risk.classify_tool_call;
+    -- OpenHands SecurityAnalysisEvent pattern). NULL on rows written before v34.
+    risk TEXT,
+    payload_json TEXT,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_events_kind_time ON audit_events(initiator_kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_root_time ON audit_events(root_initiator_kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_session_time ON audit_events(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_tool_time ON audit_events(tool_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_type_time ON audit_events(event_type, created_at DESC);
 """
 
 # These state_meta indexes read ``value``; create_state_meta_value_indexes builds them after _reconcile_columns.

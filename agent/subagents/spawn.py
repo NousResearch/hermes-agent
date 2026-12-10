@@ -499,6 +499,24 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     }
 
 
+def _bind_child_to_dag(child, dag_ref: str, parent_agent) -> None:
+    """Bind a child's session to a dag run node ('<run>/<node>' from the dag tool) so the
+    write-scope guard (tools/dag_scope_guard.py) confines its file writes to the node's
+    scope. Lazy import of dag_store; the run's workspace_root is recorded on the binding.
+    A missing session id or unknown/cancelled run simply leaves the child unbound."""
+    from tools import dag_store
+    run_id, _, node_id = dag_ref.partition("/")
+    session_id = str(getattr(child, "session_id", "") or "")
+    if not session_id or not run_id or not node_id:
+        return
+    owner = str(getattr(parent_agent, "session_id", None) or "default")
+    record = dag_store.read_run(owner, run_id)
+    if record is None or record.get("cancelled_at"):
+        return
+    workspace = str(record.get("workspace_root") or str(Path.cwd()))
+    dag_store.bind_child(session_id, run_id, node_id, owner, workspace)
+
+
 def _build_children(
     task_list: list[dict[str, Any]], task_schemas: list[Optional[dict[str, Any]]], routes: list[Any], *,
     top_role: str, max_iterations: int, parent_agent,
@@ -534,6 +552,10 @@ def _build_children(
                 _close_child(built, "Failed to close child after a refused sibling")
             return [], str(exc)
         pin_child_service_tier(child, route.creds)
+        _dag_ref = t.get("dag")
+        if isinstance(_dag_ref, str) and "/" in _dag_ref:
+            with _quiet("Could not bind child %d to dag node %s", i, _dag_ref):
+                _bind_child_to_dag(child, _dag_ref, parent_agent)
         if isinstance(getattr(child, "_delegate_resume", None), dict):
             child._delegate_resume["route"] = route
         if _task_schema is not None:

@@ -965,7 +965,23 @@ class ToolRegistry:
                 if not quiet:
                     logger.debug("Tool %s unavailable (check failed)", name)
                 continue
-            result.append(self._definition(entry))
+            _openbot_def = self._definition(entry)
+            _openbot_fn = _openbot_def.get("function") if isinstance(_openbot_def, dict) else {}
+            # Read-only unattended runs: keep effect-capable tools visible but stub their
+            # description as BLOCKED, so the model gets a clear refusal instead of "unknown
+            # tool". Enforcement itself lives in dispatch(); this is only the schema surface.
+            try:
+                from tools.read_only_guard import (
+                    active_read_only_policy, is_read_only_allowed, read_only_stub_description)
+                _ro_policy = active_read_only_policy()
+                if _ro_policy is not None and not is_read_only_allowed(name, _ro_policy):
+                    _openbot_fn = {**_openbot_fn,
+                                        "description": read_only_stub_description(name, _ro_policy.context)}
+            except Exception:
+                _openbot_err = None  # stubbing must never break tool listing; dispatch() still enforces
+            if isinstance(_openbot_def, dict) and isinstance(_openbot_fn, dict):
+                _openbot_def = {**_openbot_def, "function": _openbot_fn}
+            result.append(_openbot_def)
         return result
 
     def definition_for(self, name: str) -> Optional[dict]:
@@ -1024,6 +1040,88 @@ class ToolRegistry:
         refusal, unknown, valid = check_tool_args(entry, args)
         if refusal is not None:
             return refusal
+        # Read-only boundary for unattended runs (cron/-q/unattended platform with
+        # approvals.*_read_only on): architectural, fail-closed at dispatch — never via the
+        # system prompt. Non-read-only tools get a governed refusal, the handler never runs.
+        from tools.read_only_guard import (
+            active_read_only_policy,
+            is_read_only_allowed,
+            read_only_refusal,
+        )
+        policy = active_read_only_policy()
+        if policy is not None and not is_read_only_allowed(name, policy):
+            logger.warning("Read-only unattended policy (%s) refused tool %s", policy.context, name)
+            return read_only_refusal(name, policy.context)
+
+        # Semantic safety floors (credentials/payments, ported from OpenBot
+        # SAFETY_REQUIREMENTS): unconditional, before any mode/yolo/allowlist —
+        # the handler never runs. Wrapped so a floor bug can never open the gate.
+        try:
+            from tools.approval_semantic_floors import semantic_floor_hit, semantic_floor_refusal
+            _floor = semantic_floor_hit(name, args)
+        except Exception:
+            # Fail closed: a floor that cannot evaluate the call must not let the
+            # call through. Read-only calls are unaffected — the floor never
+            # applies to them — so they continue even if the module is broken.
+            logger.exception("semantic floor check failed - failing closed for side-effecting calls")
+            try:
+                from agent.tool_result_classification import tool_may_have_side_effect
+                _may_write = tool_may_have_side_effect(name)
+            except Exception:
+                _may_write = True
+            if _may_write:
+                return json.dumps(
+                    {
+                        "refusal": "semantic_safety_floor",
+                        "category": "internal_error",
+                        "tool": name,
+                        "error": (
+                            "Blocked by semantic safety floor (internal error): the floor could "
+                            "not evaluate this call. Perform it manually outside the agent."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+            _floor = None
+        if _floor is not None:
+            logger.warning("Semantic safety floor (%s) refused tool %s: %.120s", _floor[0], name, _floor[1])
+            return semantic_floor_refusal(name, *_floor)
+
+        # Declarative permission rules (permissions.allow/ask/deny): the deny bucket is
+        # unconditional and sits before any mode/yolo/allowlist — the handler never runs.
+        # Fail-closed: a malformed rule denies the tool it names; a malformed deny list
+        # denies every tool. ask/allow are honoured in the approval gate (commands);
+        # dispatch only enforces deny.
+        try:
+            from tools.permission_rules import deny_hit, deny_message
+            _rule_deny = deny_hit(name, args)
+        except Exception:
+            logger.exception("permission rules check failed - failing closed")
+            _rule_deny = "<internal error evaluating permission rules>"
+        if _rule_deny is not None:
+            logger.warning("Permission rule refused tool %s: %.120s", name, str(_rule_deny))
+            return json.dumps(
+                {
+                    "refusal": "permission_rule_deny",
+                    "tool": name,
+                    "rule": str(_rule_deny),
+                    "error": deny_message(str(_rule_deny)),
+                },
+                ensure_ascii=False,
+            )
+        # Security risk verdict (tools/security_risk.py, ported from the OpenHands
+        # sdk/security ensemble): computed per call; a HIGH verdict is logged for
+        # audit. Consent prompting itself happens upstream in tools/approval.py,
+        # which now also consults the shell AST audit. A classification error
+        # fails closed (treated as HIGH) but never blocks dispatch on its own.
+        try:
+            from tools.security_risk import SecurityRisk, classify_tool_call
+
+            _risk, _risk_detectors = classify_tool_call(name, args)
+            if _risk is SecurityRisk.HIGH:
+                logger.warning("High security risk on tool %s: %s", name, ",".join(_risk_detectors))
+        except Exception:
+            logger.exception("security risk classification failed (fail-closed -> HIGH)")
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``

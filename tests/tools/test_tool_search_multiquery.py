@@ -544,8 +544,8 @@ class TestConfigAndSchema:
         so the description has to say so before the model tries it; and `tool_describe`'s cap
         belongs in the schema the model reads, not only in the error it gets back.
         """
-        from tools import tool_search
-        from tools.tool_search import bridge_tool_schemas
+        from tools import deferral as tool_search
+        from tools.deferral import bridge_tool_schemas
 
         schemas = {s["function"]["name"]: s["function"] for s in bridge_tool_schemas(3)}
         call_desc = schemas["tool_call"]["description"]

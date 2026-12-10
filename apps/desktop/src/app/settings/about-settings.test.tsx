@@ -9,7 +9,6 @@ import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
-import type * as UpdatesStore from '@/store/updates'
 import {
   $backendUpdateStatus,
   $desktopVersion,
@@ -70,8 +69,6 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     setBackendUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
-    sourceUpdateChannel: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateChannel,
-    sourceUpdateTrack: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateTrack,
     openUpdateOverlayFor: vi.fn(),
     openUpdatesWindow: vi.fn(),
     startActiveUpdate: vi.fn()

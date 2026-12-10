@@ -863,13 +863,6 @@ export async function checkUpdates({ force = false }: UpdateCheckOptions = {}): 
   }
 }
 
-export {
-  type SourceUpdateChannel,
-  sourceUpdateChannel,
-  type SourceUpdateTrack,
-  sourceUpdateTrack
-} from '@/store/updates-channel'
-
 /**
  * Persist the source checkout's channel; the reply is a fresh check against it.
  * An unreachable release still returns a status naming the saved channel.

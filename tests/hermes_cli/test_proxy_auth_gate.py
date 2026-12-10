@@ -343,21 +343,27 @@ def test_the_key_is_printed_only_to_a_terminal(tmp_path, monkeypatch, capsys):
 
 
 class _NoIsatty:  # a service wrapper's stream that only writes
+    def __init__(self):
+        self.written = ""
+
     def write(self, text):
+        self.written += text
         return len(text)
 
     def flush(self):
         pass
 
 
-@pytest.mark.parametrize("stream", [None, _NoIsatty()], ids=["no-stderr", "no-isatty"])
-def test_a_stderr_without_terminal_detection_does_not_stop_the_start(tmp_path, monkeypatch, capsys, stream):
+@pytest.mark.parametrize("make_stream", [lambda: None, _NoIsatty], ids=["no-stderr", "no-isatty"])
+def test_a_stderr_without_terminal_detection_does_not_stop_the_start(tmp_path, monkeypatch, capsys, make_stream):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    stream = make_stream()
     monkeypatch.setattr(proxy_cli.sys, "stderr", stream)
-    token, _ = _start_on(monkeypatch, 18651, capsys)
+    token = _start(monkeypatch)
     assert (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text() == token + "\n"
-    assert token not in capsys.readouterr().out
+    banner = capsys.readouterr().out + getattr(stream, "written", "")  # print(file=None) writes to stdout
+    assert "not printed" in banner and token not in banner
 
 
 @pytest.mark.platforms("posix")

@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import time
 from typing import Any, Iterator, Optional
 
 REPLY_OWNER_KEY = "_hermes_reply_owner"
+_DM_REPLACE_TTL = 120.0  # seconds a DM reply may still replace the "Running /cmd…" ack
 
 _slash_reply_context: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
     "_slash_reply_context", default=None)
@@ -21,20 +23,29 @@ _slash_reply_context: contextvars.ContextVar[Optional[dict[str, Any]]] = context
 
 def attach_reply_owner(command: dict[str, Any], user_id: str, channel_id: str, team_id: str) -> None:
     """Mark *command*'s replies private to *user_id*: ``posts`` counts the response_url POSTs of
-    the whole invocation, ``replied`` whether any reply landed."""
+    the whole invocation, ``ts``/``dm_attempted`` scope a DM reply to its first attempt."""
     command[REPLY_OWNER_KEY] = {
         "response_url": command["response_url"], "user_id": user_id, "channel_id": channel_id,
-        "team_id": str(team_id or ""), "posts": 0, "replied": False}
+        "team_id": str(team_id or ""), "posts": 0, "ts": time.monotonic(), "dm_attempted": False}
 
 
 def slash_reply_owner(chat_id: str, team_id: str = "") -> Optional[dict[str, Any]]:
     """The bound invocation's owner when an egress targets its channel (and its workspace, when
-    the egress names one), else None. Never consumed: an acknowledgement, a retry or a later
-    message must not turn the invocation's final answer public. Not time-limited: once the
-    response_url has expired, chat.postEphemeral keeps the reply private."""
+    the egress names one), else None. In a channel it is never consumed: an acknowledgement, a
+    retry or a later message must not turn the invocation's final answer public, and once the
+    response_url has expired chat.postEphemeral keeps the reply private."""
     ctx = _slash_reply_context.get()
     if not ctx or ctx["channel_id"] != chat_id or (team_id and ctx["team_id"] != str(team_id)):
         return None
+    return _first_dm_attempt(ctx) if chat_id.startswith("D") else ctx
+
+
+def _first_dm_attempt(ctx: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A DM is already private: only the first delivery attempt within ``_DM_REPLACE_TTL`` replaces
+    the ack, so a late answer or a retry lands in the conversation history."""
+    if ctx["dm_attempted"] or time.monotonic() - ctx["ts"] > _DM_REPLACE_TTL:
+        return None
+    ctx["dm_attempted"] = True
     return ctx
 
 

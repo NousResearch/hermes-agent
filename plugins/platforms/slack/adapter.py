@@ -2166,9 +2166,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         try:
             team_id = self._metadata_team_id(metadata)
             slash_ctx = slash_reply_owner(chat_id, team_id)
-            # A DM is already private: there only the reply that replaces the ack is ephemeral, so
-            # the rest of the answer stays in the conversation history.
-            if slash_ctx and not (chat_id.startswith("D") and slash_ctx["replied"]):
+            if slash_ctx:
                 return await self._send_slash_reply(chat_id, slash_ctx, content, metadata)
             # An active native stream that this content finalizes IS the final
             # message: seal it instead of posting a duplicate.
@@ -2272,8 +2270,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 chat_id, slash_ctx, chunks[delivered:])
             delivered += landed
             done = delivered == len(chunks)
-        if delivered:
-            slash_ctx["replied"] = True
         if done:
             await self._clear_thread_status_quietly(chat_id, metadata)
             return SendResult(success=True, message_id=None)

@@ -753,3 +753,112 @@ class TestHostedRoomRuns:
                 )
             assert rejected.status == 403
             create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_room_grant_run_cannot_choose_memory_scope(self, auth_adapter, tmp_path):
+        """X-Hermes-Session-Key is reserved for API-key callers; a room grant is refused
+        before anything starts, and the same dispatch without the header still runs."""
+        adapter = auth_adapter
+        _use_idempotency_db(adapter, tmp_path / "idem.db")
+        app = _create_runs_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            invitation = await cli.post(
+                "/v1/room-members/invitations",
+                json={
+                    "room_id": "room-1",
+                    "home_install_id": "install-home",
+                    "authority_gateway_id": "gateway-home",
+                    "authority_epoch": 1,
+                    "member_id": "member-reviewer",
+                },
+                headers={"Authorization": "Bearer sk-secret"},
+            )
+            invitation_body = await invitation.json()
+            catalog = invitation_body["catalog"]
+            prompt = "Review."
+            dispatch = {
+                "protocol_version": 2,
+                "room_id": "room-1",
+                "home_install_id": "install-home",
+                "authority_gateway_id": "gateway-home",
+                "authority_epoch": 1,
+                "member_id": "member-reviewer",
+                "target_install_id": catalog["installation_id"],
+                "target_profile": "default",
+                "task_id": "task-room-1",
+                "execution_generation": 1,
+                "source_event_seq": 1,
+                "cancellation_scope_id": "cancel-room-1",
+                "prompt": prompt,
+                "prompt_digest": hashlib.sha256(prompt.encode()).hexdigest(),
+                "capability_digest": catalog["catalog_digest"],
+                "execution_policy_digest": catalog["execution_policy"]["policy_digest"],
+                "trace_id": "trace-room-1",
+            }
+            headers = {
+                "Authorization": f"HermesRoom {invitation_body['grant']}",
+                "Idempotency-Key": "room:task-room-1:1",
+            }
+            with patch.object(adapter, "_create_agent") as create:
+                agent = MagicMock()
+                agent.run_conversation.return_value = {"final_response": "ok"}
+                agent.session_prompt_tokens = agent.session_completion_tokens = (
+                    agent.session_total_tokens) = 0
+                create.return_value = agent
+                rejected = await cli.post(
+                    "/v1/runs",
+                    json={"input": prompt, "hosted_room_dispatch": dispatch},
+                    headers={**headers, "X-Hermes-Session-Key": "agent:main:webui:dm:user-42"},
+                )
+                rejected_body = await rejected.json()
+                assert rejected.status == 403
+                assert "X-Hermes-Session-Key" in rejected_body["error"]["message"]
+                assert "X-Hermes-Session-Key" not in rejected.headers
+                assert adapter._run_statuses == {}
+                create.assert_not_called()
+                accepted = await cli.post(
+                    "/v1/runs",
+                    json={"input": prompt, "hosted_room_dispatch": dispatch},
+                    headers=headers,
+                )
+                assert accepted.status == 202
+                assert "X-Hermes-Session-Key" not in accepted.headers
+
+
+class TestRunSessionKeyOutsideRooms:
+    @pytest.mark.asyncio
+    async def test_api_key_run_keeps_its_memory_scope(self, auth_adapter, tmp_path):
+        _use_idempotency_db(auth_adapter, tmp_path / "idem.db")
+        async with TestClient(TestServer(_create_runs_app(auth_adapter))) as cli:
+            with patch.object(auth_adapter, "_create_agent") as create:
+                agent = MagicMock()
+                agent.run_conversation.return_value = {"final_response": "ok"}
+                agent.session_prompt_tokens = agent.session_completion_tokens = (
+                    agent.session_total_tokens) = 0
+                create.return_value = agent
+                started = await cli.post(
+                    "/v1/runs", json={"input": "hi"},
+                    headers={"Authorization": "Bearer sk-secret", "X-Hermes-Session-Key": "webui:chan-1"})
+                assert started.status == 202
+                assert started.headers["X-Hermes-Session-Key"] == "webui:chan-1"
+                for _ in range(40):
+                    if create.called:
+                        break
+                    await asyncio.sleep(0.05)
+            assert create.call_args.kwargs["gateway_session_key"] == "webui:chan-1"
+
+    @pytest.mark.asyncio
+    async def test_run_session_key_refused_when_no_api_key_is_configured(self, tmp_path):
+        adapter = _make_adapter()
+        _use_idempotency_db(adapter, tmp_path / "idem.db")
+        async with TestClient(TestServer(_create_runs_app(adapter))) as cli:
+            with patch.object(adapter, "_create_agent") as create:
+                refused = await cli.post(
+                    "/v1/runs", json={"input": "hi"},
+                    headers={"Authorization": "Bearer any", "X-Hermes-Session-Key": "webui:chan-1"})
+                assert refused.status == 403
+                assert "X-Hermes-Session-Key" in (await refused.json())["error"]["message"]
+                create.assert_not_called()
+                plain = await cli.post("/v1/runs", json={"input": "hi"})
+                assert plain.status == 202
+            assert adapter._run_statuses.keys() == {(await plain.json())["run_id"]}

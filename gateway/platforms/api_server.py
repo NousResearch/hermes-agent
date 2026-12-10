@@ -1653,17 +1653,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     def _parse_session_key_header(
         self, request: web.Request) -> tuple[Optional[str], Optional[web.Response]]:
         """Validate ``X-Hermes-Session-Key`` (per-channel memory scope) -> ``(key_or_None, None)``
-        or ``(None, error)``. Requires API-key auth so a client can't guess another scope."""
+        or ``(None, error)``. Requires the caller to have presented the API key: a narrower
+        credential (a RoomLink ``HermesRoom`` grant on ``/v1/runs``) must not pick a scope."""
         raw = request.headers.get("X-Hermes-Session-Key", "").strip()
         if not raw:
             return None, None
-        if not self._api_key:
-            logger.warning(
-                "X-Hermes-Session-Key rejected: no API key configured. "
-                "Set API_SERVER_KEY to enable long-term memory scoping.")
+        bearer = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if not secrets_match(bearer, self._expected_api_key()):
+            logger.warning("X-Hermes-Session-Key rejected: request not authenticated with API_SERVER_KEY")
             return None, _error_response(
-                "X-Hermes-Session-Key requires API key authentication. "
-                "Configure API_SERVER_KEY to enable this feature.", 403)
+                "X-Hermes-Session-Key requires API key authentication (API_SERVER_KEY).", 403)
         # Control characters could enable header injection on the echo path.
         if re.search(r'[\r\n\x00]', raw):
             return None, _invalid_request("Invalid session key")

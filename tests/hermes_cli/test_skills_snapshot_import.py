@@ -2,9 +2,10 @@
 
 Regression for #107640: unattended imports answer every `Confirm [y/N]:` with no,
 printed `Snapshot import complete.` and exited 0 while `hermes skills list` showed zero
-hub skills. The contract: `do_install` reports whether the skill is present afterwards,
-`do_snapshot_import` reports whether every identified skill was restored, and the
-`hermes skills` router turns that into the exit status a recovery script reads.
+hub skills. The contract: `do_snapshot_import` reports whether every identified skill is
+installed afterwards, and the `hermes skills` router turns that into the exit status a
+recovery script reads. `do_install` keeps its own contract: None for a declined prompt and
+for a skill that is already installed.
 """
 
 import json
@@ -16,6 +17,7 @@ from rich.console import Console
 
 from hermes_cli import skills_hub
 from hermes_cli.skills_hub import do_install, do_snapshot_import, skills_command
+from tools.skills_hub_models import SkillBundle
 
 
 def _console() -> tuple[Console, StringIO]:
@@ -60,7 +62,7 @@ def test_snapshot_import_reports_unrestored_skills_and_the_cli_exits_nonzero(
     text = out.getvalue()
     assert f"{int(first_present)} of 2" in text
     missing = ", ".join(identifier for identifier, restored in present.items() if not restored)
-    assert f"Not installed (cancelled, blocked or unavailable): {missing}" in text
+    assert f"Not installed (cancelled, blocked, unavailable or name already taken): {missing}" in text
     assert "Snapshot import complete" not in text
 
     assert _import_exit_code(snapshot) == 1
@@ -108,7 +110,43 @@ def test_snapshot_import_counts_an_available_built_in_skill_as_restored(monkeypa
     assert "1 skill(s) restored" in out.getvalue()
 
 
-def test_do_install_reports_presence_after_a_cancelled_and_a_confirmed_prompt(monkeypatch, tmp_path):
+@pytest.mark.parametrize("registry, installed, wanted, restored", [
+    pytest.param("github", "owner/repo/gamma", "owner/repo/gamma", True, id="same-skill"),
+    pytest.param("github", "other/repo/gamma", "owner/repo/gamma", False, id="other-source"),
+    pytest.param("clawhub", "@bob/gamma", "@alice/gamma", False, id="other-clawhub-owner"),
+])
+def test_snapshot_import_counts_only_the_same_installed_hub_skill_as_restored(
+    monkeypatch, tmp_path, registry, installed, wanted, restored
+):
+    import tools.skills_hub as hub
+    import tools.skills_hub_search as hub_search
+
+    class _Source:
+        def source_id(self):
+            return registry
+
+        def inspect(self, identifier):
+            return SimpleNamespace(extra={}, identifier=identifier, name="gamma", path="gamma")
+
+        def fetch(self, identifier):
+            return SkillBundle(
+                name="gamma", files={"SKILL.md": "---\nname: gamma\ndescription: ok\n---\n# body\n"},
+                source=registry, identifier=identifier, trust_level="community")
+
+    monkeypatch.setattr(hub_search, "create_source_router", lambda auth: [_Source()])
+    hub.HubLockFile().record_install(
+        name="gamma", source=registry, identifier=installed, trust_level="community", scan_verdict="safe",
+        skill_hash="hash", install_path="gamma", files=["SKILL.md"])
+    before = hub.HubLockFile().list_installed()
+    console, out = _console()
+
+    assert do_snapshot_import(str(_snapshot(tmp_path, [wanted])), console=console) is restored
+    assert "already installed" in out.getvalue()
+    assert ("1 skill(s) restored" if restored else "0 of 1 skill(s) restored") in out.getvalue()
+    assert hub.HubLockFile().list_installed() == before
+
+
+def test_do_install_reports_a_cancelled_a_confirmed_and_a_repeated_install(monkeypatch, tmp_path):
     import tools.skills_guard as guard
     import tools.skills_hub as hub
     import tools.skills_hub_install as hub_install
@@ -137,6 +175,9 @@ def test_do_install_reports_presence_after_a_cancelled_and_a_confirmed_prompt(mo
     class _Lock:
         def get_installed(self, name):
             return installed_entry
+
+        def by_identifier(self):
+            return {}
 
     def record_install(*, kind, source, name, outcome, failure_class=None, registry=None, error=None):
         events.append({"kind": kind, "source": source, "name": name, "outcome": outcome,
@@ -189,6 +230,6 @@ def test_do_install_reports_presence_after_a_cancelled_and_a_confirmed_prompt(mo
     assert installs == ["gamma"]
     assert events == [{"kind": "skill", "source": "hub", "name": "gamma", "outcome": "success",
                        "failure_class": None, "registry": "github", "error": None}]
-    assert do_install("owner/repo/gamma", console=console) is True
+    assert do_install("owner/repo/gamma", console=console) is None
     assert installs == ["gamma"], "an existing skill is not reinstalled without force"
     assert len(events) == 1, "an existing skill emits no duplicate install metric"

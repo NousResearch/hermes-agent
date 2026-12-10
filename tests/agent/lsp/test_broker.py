@@ -367,25 +367,36 @@ async def test_idle_timeout_stops_the_server_and_the_broker(tmp_path: Path) -> N
         assert not h.broker.socket_path.exists()
 
 
+async def detached(broker: LSPBroker, server_id: str) -> None:
+    await assert_eventually(lambda: all(c.server_id != server_id for c in broker.clients.values()),
+                            f"the {server_id} client never detached")
+
+
+def backdate_idle(broker: LSPBroker, *servers) -> None:
+    """Stamp ``servers`` idle for longer than the timeout, so the next reap decides without waiting."""
+    for srv in servers:
+        srv.idle_since = time.monotonic() - broker.idle_timeout - 1
+
+
 @pytest.mark.asyncio
 async def test_idle_server_is_stopped_while_other_clients_keep_the_broker_alive(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    async with running_broker(tmp_path, idle_timeout=0.5) as h:
+    async with running_broker(tmp_path) as h:
         ca = make_client(h.broker.socket_path, ws, server_id="mock-a")
         cb = make_client(h.broker.socket_path, ws, server_id="mock-b", script="errors")
         await asyncio.gather(ca.start(), cb.start())
         try:
             srv_a, srv_b = h.broker.servers["mock-a"], h.broker.servers["mock-b"]
             await ca.shutdown()
-            await assert_eventually(lambda: "mock-a" not in h.broker.servers, "idle server A was never stopped")
-            await assert_eventually(lambda: srv_a.proc.returncode is not None, "idle server A was not reaped")
-            assert srv_a.dead
+            await detached(h.broker, "mock-a")
+            backdate_idle(h.broker, srv_a, srv_b)  # B's attached client must still protect it
+            h.broker._reap_idle_servers()  # what the watchdog tick does
+            await asyncio.gather(*h.broker._stopping)
+            assert "mock-a" not in h.broker.servers and srv_a.dead and srv_a.proc.returncode is not None
             # B still has a client: its server and the broker keep running, and it still answers.
-            await asyncio.sleep(1.5)
-            assert h.broker.servers.get("mock-b") is srv_b and srv_b.proc.returncode is None
-            assert not h.task.done()
-            assert cb.is_running
+            assert h.broker.servers.get("mock-b") is srv_b and srv_b.serving and srv_b.idle_since is None
+            assert srv_b.proc.returncode is None and not h.task.done() and cb.is_running
             doc = ws / "b.py"
             doc.write_text("b = 1\n", encoding="utf-8")
             v = await cb.open_file(str(doc), language_id="python")
@@ -399,24 +410,26 @@ async def test_idle_server_is_stopped_while_other_clients_keep_the_broker_alive(
 async def test_reattach_before_the_idle_timeout_keeps_the_same_server(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    async with running_broker(tmp_path, idle_timeout=1.0) as h:
-        keeper = make_client(h.broker.socket_path, ws, server_id="mock-b")
+    async with running_broker(tmp_path) as h:
         c1 = make_client(h.broker.socket_path, ws, server_id="mock-a")
-        await asyncio.gather(keeper.start(), c1.start())
+        await c1.start()
         c2 = make_client(h.broker.socket_path, ws, server_id="mock-a")
         try:
             srv = h.broker.servers["mock-a"]
             pid = srv.proc.pid
             await c1.shutdown()
-            await assert_eventually(lambda: srv.idle_since is not None, "server A never became idle")
-            await c2.start()  # well inside the 1 s timeout
-            assert srv.idle_since is None
-            await asyncio.sleep(2.5)  # several timeouts' worth of watchdog ticks
-            assert h.broker.servers.get("mock-a") is srv and not srv.dead
+            await detached(h.broker, "mock-a")
+            h.broker._reap_idle_servers()  # the first tick without clients starts the idle clock
+            assert srv.idle_since is not None and srv.serving
+            await c2.start()
+            backdate_idle(h.broker, srv)  # even an expired stamp is cleared, not acted on, once a client is back
+            h.broker._reap_idle_servers()
+            assert srv.idle_since is None and not h.broker._stopping
+            assert h.broker.servers.get("mock-a") is srv and srv.serving
             assert srv.proc.pid == pid and srv.proc.returncode is None
             assert c2.is_running
         finally:
-            await asyncio.gather(keeper.shutdown(), c1.shutdown(), c2.shutdown(), return_exceptions=True)
+            await asyncio.gather(c1.shutdown(), c2.shutdown(), return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -425,23 +438,26 @@ async def test_attach_after_an_idle_reap_spawns_a_fresh_server(tmp_path: Path) -
     ws.mkdir()
     doc = ws / "a.py"
     doc.write_text("a = 1\n", encoding="utf-8")
-    async with running_broker(tmp_path, idle_timeout=0.5) as h:
-        keeper = make_client(h.broker.socket_path, ws, server_id="mock-b")
+    async with running_broker(tmp_path) as h:
         first = make_client(h.broker.socket_path, ws, server_id="mock-a", script="errors")
-        await asyncio.gather(keeper.start(), first.start())
+        await first.start()
         fresh = make_client(h.broker.socket_path, ws, server_id="mock-a", script="errors")
         try:
             old = h.broker.servers["mock-a"]
             await first.shutdown()
-            await assert_eventually(lambda: old.proc.returncode is not None, "idle server A was never reaped")
+            await detached(h.broker, "mock-a")
+            backdate_idle(h.broker, old)
+            h.broker._reap_idle_servers()
+            await asyncio.gather(*h.broker._stopping)
+            assert old.proc.returncode is not None
             await fresh.start()
             new = h.broker.servers["mock-a"]
-            assert new is not old and new.proc.pid != old.proc.pid and not new.dead
+            assert new is not old and new.proc.pid != old.proc.pid and new.serving
             v = await fresh.open_file(str(doc), language_id="python")
             assert await fresh.wait_for_diagnostics(str(doc), v, timeout=10)
             assert fresh.diagnostics_for(str(doc))
         finally:
-            await asyncio.gather(keeper.shutdown(), first.shutdown(), fresh.shutdown(), return_exceptions=True)
+            await asyncio.gather(first.shutdown(), fresh.shutdown(), return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -454,11 +470,10 @@ async def test_attach_while_an_idle_server_is_stopping_gets_a_fresh_server(tmp_p
         await first.start()
         old = h.broker.servers["mock-a"]
         await first.shutdown()
-        await assert_eventually(lambda: not h.broker.clients, "client never detached")
-        # Make the reap decision deterministic instead of waiting on watchdog ticks.
-        old.idle_since = time.monotonic() - h.broker.idle_timeout - 1
-        h.broker._reap_idle_servers()  # what the watchdog tick does
-        assert old.dead and "mock-a" not in h.broker.servers
+        await detached(h.broker, "mock-a")
+        backdate_idle(h.broker, old)
+        h.broker._reap_idle_servers()
+        assert old.stopping and "mock-a" not in h.broker.servers
         assert h.broker._stopping, "the stop should still be in flight"
         fresh = make_client(h.broker.socket_path, ws, server_id="mock-a")
         try:
@@ -470,6 +485,122 @@ async def test_attach_while_an_idle_server_is_stopping_gets_a_fresh_server(tmp_p
             assert new.proc.returncode is None
         finally:
             await fresh.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_reap_stops_the_server_with_the_lsp_shutdown_handshake(tmp_path: Path) -> None:
+    """A reaped server gets ``shutdown`` + ``exit`` and exits on its own, not by SIGTERM."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    log = tmp_path / "events.jsonl"
+    async with running_broker(tmp_path, idle_timeout=600.0) as h:
+        c = make_client(h.broker.socket_path, ws, server_id="mock-a", log=log)
+        await c.start()
+        srv = h.broker.servers["mock-a"]
+        await c.shutdown()
+        await detached(h.broker, "mock-a")
+        backdate_idle(h.broker, srv)
+        h.broker._reap_idle_servers()
+        await asyncio.gather(*h.broker._stopping)
+        assert [e["method"] for e in read_events(log) if e["method"] in {"shutdown", "exit"}] == ["shutdown", "exit"]
+        assert srv.proc.returncode == 0  # exited after `exit`; SIGTERM would leave -15
+        assert srv.dead
+        assert "server exited" not in h.broker.last_error  # an intended stop is not reported as a crash
+
+
+_HUNG_SERVER = (
+    "import signal, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"  # only SIGKILL ends it
+    "time.sleep(120)\n"  # never reads stdin, never answers
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wedge", ["full_stdin", "write_lock_held"])
+async def test_stop_of_a_hung_server_is_bounded(tmp_path: Path, monkeypatch, wedge: str) -> None:
+    """The shutdown/exit writes wait on ``write_lock`` and ``stdin.drain()``; a server that never reads
+    its stdin, or a writer stuck holding the lock, must not keep the stop from reaching SIGKILL."""
+    from agent.lsp import broker as broker_mod
+
+    grace = 0.3
+    monkeypatch.setattr(broker_mod, "SHUTDOWN_GRACE", grace)
+    broker = LSPBroker(socket_path=tmp_path / "broker.sock", state_path=tmp_path / "state.json")
+    srv = await broker._spawn_server(
+        "hung", {"command": [sys.executable, "-c", _HUNG_SERVER], "cwd": str(tmp_path)}
+    )
+    assert srv is not None
+    try:
+        await asyncio.sleep(0.2)  # let it install the SIGTERM handler
+        if wedge == "full_stdin":
+            assert srv.proc.stdin is not None
+            srv.proc.stdin.write(b"x" * (4 << 20))  # far past the pipe buffer: drain() now blocks
+        else:
+            await srv.write_lock.acquire()  # a writer that never lets go
+        started = time.monotonic()
+        # The outer bound only turns a regression into a failure instead of a hung test run.
+        await asyncio.wait_for(broker._stop_server(srv), timeout=10)
+        elapsed = time.monotonic() - started
+        assert srv.dead
+        assert srv.proc.returncode == -9  # SIGTERM is ignored, so only the SIGKILL path ends it
+        assert elapsed < 3 * grace + 1.0  # handshake + SIGTERM wait + SIGKILL wait, plus slack
+    finally:
+        if srv.proc.returncode is None:
+            srv.proc.kill()
+            await srv.proc.wait()
+
+
+def test_document_pruning_forgets_only_disconnected_holders(tmp_path: Path) -> None:
+    """One pruning policy for crash and reap: holders no longer in ``clients`` are dropped, a closing
+    holder (``_disconnect`` not run yet) is kept, and a document nobody holds is forgotten."""
+    from agent.lsp.broker import ClientConn, Document
+
+    broker = LSPBroker(socket_path=tmp_path / "broker.sock", state_path=tmp_path / "state.json")
+    live, closing = (ClientConn(cid=i, reader=None, writer=None) for i in (1, 2))  # type: ignore[arg-type]
+    closing.closed = True
+    broker.clients = {1: live, 2: closing}
+    broker.documents = {"file:///shared": Document("file:///shared", clients={1, 2, 3}),
+                        "file:///closing": Document("file:///closing", clients={2, 3}),
+                        "file:///orphan": Document("file:///orphan", clients={3})}
+    broker._prune_documents()
+    assert {uri: doc.clients for uri, doc in broker.documents.items()} == {
+        "file:///shared": {1, 2}, "file:///closing": {2}}
+
+
+@pytest.mark.asyncio
+async def test_closing_holder_survives_another_servers_reap_and_still_sends_did_close(tmp_path: Path) -> None:
+    """A client whose connection is closing but not yet disconnected keeps its documents through a
+    prune triggered by another server's reap, so its ``_disconnect`` still sends didClose upstream."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = ws / "a.py"
+    doc.write_text("a = 1\n", encoding="utf-8")
+    uri = file_uri(str(doc))
+    log = tmp_path / "events.jsonl"
+    async with running_broker(tmp_path) as h:
+        ca = make_client(h.broker.socket_path, ws, server_id="mock-a", log=log)
+        cb = make_client(h.broker.socket_path, ws, server_id="mock-b")
+        await asyncio.gather(ca.start(), cb.start())
+        try:
+            await ca.open_file(str(doc), language_id="python")
+            await assert_eventually(lambda: uri in h.broker.documents, "broker never recorded the didOpen")
+            conn_a = next(c for c in h.broker.clients.values() if c.server_id == "mock-a")
+            srv_b = h.broker.servers["mock-b"]
+            await cb.shutdown()
+            await detached(h.broker, "mock-b")
+            # A's connection is closing (as _close_conn leaves it) but _disconnect has not run yet.
+            conn_a.closed = True
+            backdate_idle(h.broker, srv_b)
+            h.broker._reap_idle_servers()  # prunes documents synchronously
+            assert h.broker.documents[uri].clients == {conn_a.cid}
+            await asyncio.gather(*h.broker._stopping)
+            await h.broker._disconnect(conn_a)
+            assert uri not in h.broker.documents
+            await assert_eventually(
+                lambda: any(e["method"] == "textDocument/didClose" and e["uri"] == uri for e in read_events(log)),
+                "the closing client's _disconnect never sent didClose",
+            )
+        finally:
+            await asyncio.gather(ca.shutdown(), cb.shutdown(), return_exceptions=True)
 
 
 @pytest.mark.asyncio

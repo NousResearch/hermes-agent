@@ -369,10 +369,12 @@ def main():
             continue
 
         if msg.get("method") == "shutdown":
+            _event_log("shutdown")
             write_message({"jsonrpc": "2.0", "id": msg["id"], "result": None})
             continue
 
         if msg.get("method") == "exit":
+            _event_log("exit")
             return 0
 
         # Unknown request: respond with method-not-found.

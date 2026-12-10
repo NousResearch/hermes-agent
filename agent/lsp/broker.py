@@ -280,9 +280,18 @@ class ServerProc:
     reader_task: Optional[asyncio.Task] = None
     stderr_task: Optional[asyncio.Task] = None
     stderr_tail: list[str] = field(default_factory=list)
+    # ``stopping``: being stopped on purpose — routed to no client and never reaped again, but the LSP
+    # shutdown/exit handshake can still be written.  ``dead``: nothing more is written (the process
+    # exited or the handshake is over).
+    stopping: bool = False
     dead: bool = False
     started_at: float = field(default_factory=time.time)
-    idle_since: Optional[float] = None  # time.monotonic() when its last client went away
+    idle_since: Optional[float] = None  # time.monotonic() of the first reaper tick that saw it without clients
+
+    @property
+    def serving(self) -> bool:
+        """True while clients may be routed to it."""
+        return not (self.dead or self.stopping)
 
 
 class LSPBroker:
@@ -435,7 +444,7 @@ class LSPBroker:
             # Per-client graceful stop: the shared server must outlive this client.
             await self._reply(conn, req_id, None)
             return
-        if srv is None or srv.dead:
+        if srv is None or not srv.serving:
             await self._reply_error(conn, req_id, SERVER_FAILED, f"{method}: no live {conn.server_id or 'LSP'} server")
             return
         if method == "initialize":
@@ -478,11 +487,11 @@ class LSPBroker:
             # outside the spawn lock, or the idle reaper could claim the server we just picked.
             await self._release_client_from_server(conn)
         srv = self.servers.get(key)
-        reused = srv is not None and not srv.dead
-        if srv is None or srv.dead:
+        reused = srv is not None and srv.serving
+        if not reused:
             async with self._spawn_lock:
                 srv = self.servers.get(key)  # another attach may have won the race
-                reused = srv is not None and not srv.dead
+                reused = srv is not None and srv.serving
                 if not reused:
                     srv = await self._spawn_server(key, params)
                     if srv is None:
@@ -490,9 +499,8 @@ class LSPBroker:
                             conn, req_id, SERVER_FAILED, f"{server_id}: could not start the server"
                         )
                         return
-        assert srv is not None and not srv.dead  # set either from the dict or by the spawn above
+        assert srv is not None and srv.serving  # set either from the dict or by the spawn above
         conn.server_id = key  # from now on the idle reaper sees a client on this server
-        srv.idle_since = None
         conn.label = str(params.get("label") or conn.label or f"client-{conn.cid}")
         self._mark_dirty()
         await self._reply(conn, req_id, {"server_pid": srv.proc.pid, "reused": reused, "initialized": srv.initialized})
@@ -537,7 +545,7 @@ class LSPBroker:
             # LSP `exit` closes THIS client's session, not the shared server.
             self._close_conn(conn)
             return
-        if srv is None or srv.dead:
+        if srv is None or not srv.serving:
             return
         if method == "initialized":
             if srv.initialized and not srv.initialized_sent:
@@ -831,8 +839,9 @@ class LSPBroker:
             pass
 
     async def _server_died(self, srv: ServerProc) -> None:
-        """Fail its clients, reap the process group, drop the entry so the next attach respawns."""
-        if srv.dead:
+        """Fail its clients, reap the process group, drop the entry so the next attach respawns.
+        A server exiting while :meth:`_stop_server` stops it is that stop's business, not a crash."""
+        if srv.dead or srv.stopping:
             return
         srv.dead = True
         code = srv.proc.returncode
@@ -865,32 +874,29 @@ class LSPBroker:
             srv.stderr_task.cancel()
         if self.servers.get(srv.server_id) is srv:
             self.servers.pop(srv.server_id, None)
-        for doc in self.documents.values():
-            doc.clients = {cid for cid in doc.clients if cid in self.clients}
+        self._prune_documents()
         self._mark_dirty()
 
-    async def _stop_server(self, srv: ServerProc, *, claimed: bool = False) -> None:
-        """LSP shutdown/exit, then SIGTERM/SIGKILL the process group.
+    async def _stop_server(self, srv: ServerProc) -> None:
+        """LSP shutdown/exit, then SIGTERM/SIGKILL the process group if it is still running.
 
-        ``claimed`` means the caller already set ``srv.dead`` synchronously (the idle reaper does,
-        so no attach can pick the server up between the decision and this task starting).
+        ``srv.stopping`` keeps clients off it while the handshake is still written; the idle reaper
+        sets it synchronously before scheduling this, so no attach can pick the server up meanwhile.
+
+        The whole handshake is bounded by one ``SHUTDOWN_GRACE``: its writes wait on ``write_lock``
+        and ``stdin.drain()``, which a hung server (full stdin pipe) or a stuck writer would otherwise
+        block forever, so the stop always reaches the bounded SIGTERM/SIGKILL path.
         """
-        if srv.dead and not claimed:
+        if srv.dead:
             return
-        srv.dead = True
+        srv.stopping = True
         try:
-            pending = _Pending(future=asyncio.get_running_loop().create_future())
-            rid = self._register_pending(srv, pending)
-            fut = pending.future
-            assert fut is not None
-            await self._send_upstream(srv, {"jsonrpc": "2.0", "id": rid, "method": "shutdown"})
-            with contextlib.suppress(asyncio.TimeoutError, Exception):
-                await asyncio.wait_for(fut, timeout=SHUTDOWN_GRACE)
-            await self._send_upstream(srv, {"jsonrpc": "2.0", "method": "exit"})
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(srv.proc.wait(), timeout=SHUTDOWN_GRACE)
+            await asyncio.wait_for(self._shutdown_handshake(srv), timeout=SHUTDOWN_GRACE)
+        except TimeoutError:
+            logger.info("%s: no clean shutdown within %.1fs, terminating", srv.server_id, SHUTDOWN_GRACE)
         except (LSPProtocolError, OSError):
             pass
+        srv.dead = True
         if srv.proc.returncode is None:
             self._kill_group(srv.proc, signal.SIGTERM)
             with contextlib.suppress(asyncio.TimeoutError):
@@ -906,6 +912,22 @@ class LSPBroker:
             *(t for t in (srv.reader_task, srv.stderr_task) if t is not None), return_exceptions=True
         )
         logger.info("stopped %s (pid=%s, rc=%s)", srv.server_id, srv.proc.pid, srv.proc.returncode)
+
+    async def _shutdown_handshake(self, srv: ServerProc) -> None:
+        """LSP ``shutdown`` request, then ``exit``, then wait for the process.  Unbounded on its own;
+        :meth:`_stop_server` runs it under one deadline."""
+        pending = _Pending(future=asyncio.get_running_loop().create_future())
+        rid = self._register_pending(srv, pending)
+        fut = pending.future
+        assert fut is not None
+        try:
+            await self._send_upstream(srv, {"jsonrpc": "2.0", "id": rid, "method": "shutdown"})
+            with contextlib.suppress(LSPProtocolError, LSPRequestError):
+                await fut  # an error reply still lets us send `exit`
+        finally:
+            srv.pending.pop(rid, None)
+        await self._send_upstream(srv, {"jsonrpc": "2.0", "method": "exit"})
+        await srv.proc.wait()
 
     @staticmethod
     def _kill_group(proc: asyncio.subprocess.Process, sig: int) -> None:
@@ -939,8 +961,6 @@ class LSPBroker:
                     await self._remove_root(conn, srv, root)
         conn.docs.clear()
         conn.roots.clear()
-        if srv is not None and not self._server_has_clients(srv.server_id):
-            srv.idle_since = time.monotonic()
         with contextlib.suppress(Exception):
             conn.writer.close()
             await conn.writer.wait_closed()
@@ -959,13 +979,27 @@ class LSPBroker:
 
     # ---- idle + state ----
 
-    def _server_has_clients(self, server_id: str) -> bool:
-        return any(c.server_id == server_id for c in self.clients.values())
+    def _prune_documents(self) -> None:
+        """Forget document holders that are no longer connected, then documents nobody holds.
+
+        A holder stays while its ``cid`` is in ``self.clients``, even if its connection is already
+        closing (``conn.closed`` set, :meth:`_disconnect` not yet run): ``_disconnect`` releases that
+        holder's documents itself and sends the didClose the server needs.  Dropping the holder here
+        would make ``_disconnect`` find no entry, skip the didClose, and turn the next didOpen of the
+        URI into a duplicate open.  An entry with no holders left is never needed (``_on_did_open``
+        treats it like a missing one), so it is removed."""
+        for uri, doc in list(self.documents.items()):
+            doc.clients = {cid for cid in doc.clients if cid in self.clients}
+            if not doc.clients:
+                del self.documents[uri]
 
     def _reap_idle_servers(self) -> None:
         """Stop every server that has had no attached client for ``idle_timeout`` seconds.
 
-        Synchronous on purpose: the idle decision, ``srv.dead = True`` and dropping the entry from
+        The only writer of ``srv.idle_since``: stamped on the first tick that finds the server without
+        clients, cleared on the first tick that finds one again.
+
+        Synchronous on purpose: the idle decision, ``srv.stopping = True`` and dropping the entry from
         ``self.servers`` happen with no await in between, so a concurrent ``hermes/attach`` either
         bound its connection before this ran (the server is busy and survives) or finds the entry
         gone/dead and spawns a fresh server — it can never be handed the dying process.
@@ -975,7 +1009,7 @@ class LSPBroker:
         now = time.monotonic()
         busy = {c.server_id for c in self.clients.values() if c.server_id}
         for server_id, srv in list(self.servers.items()):
-            if srv.dead:
+            if not srv.serving:
                 continue
             if server_id in busy:
                 srv.idle_since = None
@@ -987,14 +1021,11 @@ class LSPBroker:
             if idle < self.idle_timeout:
                 continue
             logger.info("stopped idle %s (pid=%s, idle %.0fs)", server_id, srv.proc.pid, idle)
-            srv.dead = True  # claim it before any await; _stop_server(claimed=True) does the rest
+            srv.stopping = True  # claim it before any await; _stop_server does the rest
             if self.servers.get(server_id) is srv:
                 self.servers.pop(server_id, None)
-            for uri, doc in list(self.documents.items()):
-                doc.clients = {cid for cid in doc.clients if cid in self.clients}
-                if not doc.clients:
-                    self.documents.pop(uri, None)
-            task = asyncio.create_task(self._stop_server(srv, claimed=True), name=f"lsp-broker-{server_id}-stop")
+            self._prune_documents()
+            task = asyncio.create_task(self._stop_server(srv), name=f"lsp-broker-{server_id}-stop")
             self._stopping.add(task)
             task.add_done_callback(self._stopping.discard)
             self._mark_dirty()

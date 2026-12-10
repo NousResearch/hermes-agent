@@ -98,9 +98,7 @@ def unit_belongs_to_caller(unit_path: Path, system: bool, action: str, run_as_us
     process would pin there (``run_as_user``'s for an explicit ``--system --run-as-user`` install)."""
     from hermes_cli import gateway as gw
 
-    if system and action == "rewrite" and installed_unit_account(unit_path) is None:
-        print(f"✗ Not rewriting {unit_path}: its [Service] User= could not be read, so the account it runs as "
-              "is unknown. Fix the line, or reinstall with `hermes gateway install --system --run-as-user <account>`.")
+    if system and action == "rewrite" and refuse_unknown_unit_account(unit_path):
         return False
     home = service_home_for_unit(unit_path, system)
     if system and run_as_user:
@@ -412,12 +410,31 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
     return not (judged and uid == _installed_unit_uid())
 
 
+def _unit_lines(text: str):
+    """Logical lines of a unit file in systemd's order: a line whose first non-blank character is ``#`` or
+    ``;`` is a comment, never continued and skipped inside a continuation; any other line ending in ``\\``
+    continues onto the next one (the backslash becomes a space)."""
+    pending = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line[:1] in ("#", ";"):
+            continue
+        if line.endswith("\\"):
+            pending = f"{pending} {line[:-1]}" if pending is not None else line[:-1]
+            continue
+        yield f"{pending} {line}".strip() if pending is not None else line
+        pending = None
+    if pending is not None:
+        yield pending.strip()
+
+
 def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
-    """``(readable, User=)`` of the unit file's ``[Service]`` section, read as systemd reads it: whitespace
-    around the key and ``=`` ignored, comment lines and other sections skipped, ``\\``-continued lines
-    joined, the last assignment wins and an empty one resets it. ``(True, None)``: no ``User=`` (or no
-    file). ``(False, None)``: the file cannot be read, or a user line cannot be interpreted here (a
-    differently cased key, no ``=``, a value with quotes, whitespace, escapes or ``%`` specifiers)."""
+    """``(readable, User=)`` of the unit file's ``[Service]`` section, read as systemd reads it
+    (``_unit_lines``; whitespace around the key and ``=`` ignored, other sections skipped, the last
+    assignment wins and an empty one resets it). ``(True, None)``: no ``User=`` (or no file).
+    ``(False, hint)``: unreadable file, a ``[Service]`` line without ``=``, or a user line this cannot
+    interpret (another case or spacing of the key, quotes, whitespace, escapes or ``%`` specifiers in
+    the value); *hint* is that value without surrounding quotes, or None."""
     if not unit_path.exists():
         return True, None
     try:
@@ -425,21 +442,40 @@ def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
     except (OSError, UnicodeDecodeError):
         return False, None
     section, user = None, None
-    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
-        line = line.strip()
-        if not line or line[0] in "#;":
-            continue
-        if line.startswith("["):
-            section = line
+    for line in _unit_lines(text):
+        if not line or line.startswith("["):
+            section = line or section
             continue
         key, sep, value = line.partition("=")
-        key = key.strip()
-        if section != "[Service]" or (key.split()[0].lower() if key else "") != "user":
+        if section != "[Service]":
             continue
-        if key != "User" or not sep or set(value.strip()) & set(" \t\"'%\\"):
-            return False, None
-        user = value.strip() or None
+        key, value = key.strip(), value.strip()
+        if not sep or key.lower().replace(" ", "").replace("\t", "") == "user" and (
+                key != "User" or set(value) & set(" \t\"'%\\")):
+            return False, value.strip("\"'") or None
+        if key == "User":
+            user = value or None
     return True, user
+
+
+def refuse_unknown_unit_account(unit_path: Path) -> bool:
+    """True, with the repair command, when the installed unit's account cannot be read
+    (``unit_service_user``): it is not rewritten for any guessed account."""
+    readable, hint = unit_service_user(unit_path)
+    if readable:
+        return False
+    named = hint if hint and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*\$?", hint) else None
+    print(f"✗ Not rewriting {unit_path}: its [Service] User= could not be read, so the account it runs as is "
+          "unknown. Fix that line, or reinstall the unit for its account:\n  sudo hermes gateway install "
+          f"--system --force --run-as-user {shlex.quote(named) if named else '<account>'}")
+    return True
+
+
+def require_known_unit_account(unit_path: Path, system: bool) -> None:
+    """Exit 1 (``refuse_unknown_unit_account``) before an install repairs, enables or reports success for
+    an existing system unit whose account is unknown."""
+    if system and refuse_unknown_unit_account(unit_path):
+        sys.exit(1)
 
 
 def installed_unit_account(unit_path: Path) -> str | None:

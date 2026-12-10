@@ -1661,10 +1661,10 @@ def test_status_by_a_non_root_caller_judges_an_installed_root_unit_by_its_uid(se
     ("# User=nobody\n; User=nobody\n", (True, None)),
     ("Environment=A=1 \\\n  B=2\nUser=nobody\n", (True, "nobody")),
     ("", (True, None)),
-    ("user=nobody\n", (False, None)),
+    ("user=nobody\n", (False, "nobody")),
     ("User nobody\n", (False, None)),
-    ('User="nobody"\n', (False, None)),
-    ("User=%i\n", (False, None)),
+    ('User="nobody"\n', (False, "nobody")),
+    ("User=%i\n", (False, "%i")),
 ], ids=["canonical", "spaced-key-and-equals", "tab", "last-wins", "empty-resets", "comments", "continuation",
         "absent", "other-case", "no-equals", "quoted", "specifier"])
 def test_unit_service_user_reads_the_service_section_as_systemd_does(tmp_path, service_lines, expected):
@@ -1674,6 +1674,8 @@ def test_unit_service_user_reads_the_service_section_as_systemd_does(tmp_path, s
 
     assert gso.unit_service_user(unit) == expected
     assert gso.installed_unit_account(unit) == (expected[1] or "root" if expected[0] else None)
+    # every other reader of the installed User= (linger, display, unit home) gets no account when unknown
+    assert gw._read_systemd_user_from_unit(unit) == (expected[1] if expected[0] else None)
 
 
 def test_an_unreadable_unit_has_no_known_account(tmp_path, monkeypatch):
@@ -1731,3 +1733,80 @@ def test_an_explicit_root_install_warns_however_the_name_is_spaced(service_accou
     _cli("install", "--system", "--run-as-user", given, "--no-start-now")
 
     assert "Installing gateway service to run as root." in capsys.readouterr().out
+
+
+
+@pytest.mark.parametrize(("service_lines", "expected"), [
+    ("# a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
+    ("; a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
+    ("  # indented note \\\n# second note\nUser=nobody\n", (True, "nobody")),
+    ("Environment=A=1 \\\nUser=nobody\n", (True, None)),
+    ("Environment=A=1 \\\n# inside the continuation\n  B=2\nUser=nobody\n", (True, "nobody")),
+    ("User=nobody \\\n  # inside\nExecStart=/usr/bin/true\n", (False, None)),
+    ("User=nobody\nnot an assignment\n", (False, None)),
+    ("U ser=nobody\n", (False, "nobody")),
+], ids=["hash-comment-backslash", "semicolon-comment-backslash", "comment-runs", "continued-assignment",
+        "comment-inside-continuation", "continued-user-value", "line-without-equals", "split-key"])
+def test_unit_lines_follow_systemds_comment_and_continuation_order(tmp_path, service_lines, expected):
+    """Cross-checked with ``systemd-analyze verify`` (systemd 262) using an invalid name in place of
+    nobody: it parsed User= in rows 1, 2, 3 and 5, absorbed it into Environment= in row 4, and read
+    the continued value of row 6 as ``nobody  ExecStart=...``."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
+
+    readable, user = gso.unit_service_user(unit)
+
+    assert readable == expected[0]
+    if readable:
+        assert user == expected[1]
+        assert gso.installed_unit_account(unit) == (expected[1] or "root")
+    else:
+        assert gso.installed_unit_account(unit) is None
+
+
+def test_refresh_keeps_the_account_after_a_comment_ending_in_a_backslash(service_account, monkeypatch):
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n",
+                                             f"# account note \\\nUser={SERVICE_USER}\n"))
+    monkeypatch.setenv("HERMES_HOME", str(service_account.target_home))
+    chosen = []
+    real = gw.generate_systemd_unit
+    monkeypatch.setattr(gw, "generate_systemd_unit",
+                        lambda system=False, run_as_user=None: chosen.append(run_as_user) or real(system=system, run_as_user=run_as_user))
+
+    gw.refresh_systemd_unit_if_needed(system=True)
+
+    assert chosen and set(chosen) == {SERVICE_USER}
+    assert f"User={SERVICE_USER}" in unit.read_text().splitlines()
+
+
+def test_an_unknown_installed_account_fails_install_and_names_a_repair_that_works(service_account, monkeypatch, capsys):
+    """``install --system`` over a unit whose ``User=`` cannot be read exits 1 without enabling it or
+    claiming an update; the printed command, run as printed, rewrites the unit for that account."""
+    import shlex
+
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", f'User="{SERVICE_USER}"\n'))
+    before = unit.read_text()
+    monkeypatch.setenv("HERMES_HOME", str(service_account.target_home))  # the operator of that install
+    capsys.readouterr()
+    systemctl = []
+    real_systemctl = gw._run_systemctl
+    monkeypatch.setattr(gw, "_run_systemctl", lambda args, **k: systemctl.append(args) or real_systemctl(args, **k))
+
+    with pytest.raises(SystemExit) as exited:
+        _cli("install", "--system")
+
+    out = capsys.readouterr().out
+    assert exited.value.code == 1
+    assert unit.read_text() == before
+    assert "definition updated" not in out and not any(a[:1] == ["enable"] for a in systemctl)
+    command = shlex.split(out.split("\n  sudo ", 1)[1].splitlines()[0])
+    assert command[:3] == ["hermes", "gateway", "install"] and "--force" in command
+
+    _cli(*command[2:], "--no-start-now")
+
+    assert f"User={SERVICE_USER}" in unit.read_text().splitlines()
+    assert gso.unit_service_user(unit) == (True, SERVICE_USER)

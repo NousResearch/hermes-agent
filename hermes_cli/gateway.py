@@ -2616,7 +2616,8 @@ def _system_service_identity(run_as_user: str | None = None) -> tuple[str, str, 
 
 def _read_systemd_user_from_unit(unit_path: Path) -> str | None:
     """The unit's ``[Service]`` ``User=`` (``unit_service_user``); None when absent or unreadable."""
-    return gateway_service_owner.unit_service_user(unit_path)[1]
+    readable, user = gateway_service_owner.unit_service_user(unit_path)
+    return user if readable else None
 
 
 def _default_system_service_user() -> str | None:
@@ -3420,6 +3421,7 @@ def systemd_install(
         _sync_hermes_home_from_systemd_unit(system=system)
 
     if unit_path.exists() and not (force or force_unit_path):
+        gateway_service_owner.require_known_unit_account(unit_path, system)
         if not systemd_unit_is_current(system=system):
             print(f"↻ Repairing outdated {scope_label} systemd service at: {unit_path}")
             refresh_systemd_unit_if_needed(system=system)

@@ -748,14 +748,23 @@ def _bot_relay_outbox_sig():
     Envelopes are written by the AGENT process (``message_agent`` → ``bots.relay.enqueue_envelope``) —
     a different process that never touches this gateway's transports — so the files are the only shared
     signal, exactly like the pairing store. See #92760, #93091.
+
+    Mailboxes are PER-SEAT: ``session_bot.relay_operation`` claims ``bot_relay/outbox`` under each
+    served profile's home ('The canonical gateway keeps a roster and an outbox per profile home'),
+    so the signal must cover EVERY watched home plus the install root (the default seat's mailbox,
+    where home==root). A root-only scan leaves named-seat outboxes never signaled, so relay.ts's
+    signaledRoutes skip starves both the push door and the interval drain, and TTL expiry — which
+    runs only at claim — never stamps the fossilized mail (the 437e3d85d6 regression, #146035).
     """
     global _bot_relay_outbox_seen
     home = _watcher_home()
-    root = home.parent.parent if home.parent.name == "profiles" else home
-    with contextlib.suppress(OSError):
-        for entry in (root / "bot_relay" / "outbox").iterdir():
-            if entry.name.endswith(".json"):
-                _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
+    roots = {home.parent.parent if home.parent.name == "profiles" else home, *_watched_homes()}
+    for base in roots:
+        with contextlib.suppress(OSError):
+            # Per-root suppress: one absent mailbox must not hide the others' mail.
+            for entry in (base / "bot_relay" / "outbox").iterdir():
+                if entry.name.endswith(".json"):
+                    _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
     return _bot_relay_outbox_seen or None
 
 

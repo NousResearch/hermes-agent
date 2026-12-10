@@ -1559,6 +1559,7 @@ def do_snapshot_import(input_path: str, force: bool = False,
     installed afterwards; a cancelled prompt (unattended stdin answers "no"), a blocked scan or
     a fetch failure leaves the snapshot unrestored and must not read as success (#107640)."""
     from tools.skills_hub import TapsManager
+    from tools.skills_sync_bundled_ops import bundled_skill_for_install
     c = console or _console
     inp = Path(input_path)
     if not inp.exists():
@@ -1592,7 +1593,9 @@ def do_snapshot_import(input_path: str, force: bool = False,
             continue
         identified += 1
         c.print(f"[bold]--- {entry.get('name', identifier)} ---[/]")
-        if not do_install(identifier, category=entry.get("category", ""), force=force, console=c):
+        restored = do_install(identifier, category=entry.get("category", ""), force=force, console=c)
+        # None is a declined prompt, except for a built-in: those never prompt and are already there.
+        if not restored and not (restored is None and bundled_skill_for_install(identifier)):
             not_restored.append(identifier)
     if not_restored:
         c.print(f"[bold red]Snapshot import failed:[/] {identified - len(not_restored)} of {identified} "
@@ -1612,9 +1615,7 @@ def _snapshot_cli(args) -> Optional[bool]:
     if snap_action == "export":
         do_snapshot_export(args.output)
     elif snap_action == "import":
-        # A recovery script reads the exit status: a snapshot that restored nothing is a failure.
-        if not do_snapshot_import(args.input, force=getattr(args, "force", False)):
-            raise SystemExit(1)
+        return do_snapshot_import(args.input, force=getattr(args, "force", False))
     else:
         _console.print("Usage: hermes skills snapshot [export|import]\n")
     return None

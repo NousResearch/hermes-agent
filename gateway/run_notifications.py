@@ -254,10 +254,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             # Capture [[as_document]] before extract_media strips it: images then go via send_document.
             force_document_attachments = "[[as_document]]" in response
             from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
-            media_files, cleaned = adapter.extract_media(response)
-            media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
             from gateway.platforms.docker_media_paths import hand_back_unreadable_media
-            await hand_back_unreadable_media([p for p, _ in media_files])
+            # Validate under the ROUTED profile, like the non-streaming chain: the turn's scope is reset
+            # by now, so without this a served profile's MEDIA: paths were judged by the launch
+            # profile's media policy (its strict / allow-dir / recency settings and cache roots).
+            with self._media_delivery_scope_for_source(event.source):
+                media_files, cleaned = adapter.extract_media(response)
+                media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+                await hand_back_unreadable_media([p for p, _ in media_files])
             # Strip image URLs (parity with the non-streaming chain); no extract_local_files here.
             # Do NOT deduplicate explicit MEDIA tags against prior turns here (#73771). This rescan is
             # already EXPLICIT-ONLY (see docstring): a MEDIA: directive in the final streamed reply is the

@@ -754,6 +754,8 @@ MEDIA_DELIVERY_SAFE_ROOTS = (
         "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")),
     # Canonical cache layout, alongside the legacy *_cache dirs (installs may have both).
     *(_HERMES_HOME / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
+_MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT = MEDIA_DELIVERY_SAFE_ROOTS
+_LEGACY_MEDIA_CACHE_NAMES = ("image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")
 
 # Recency window (s) for trusting fresh files: artifacts land seconds before delivery,
 # pre-existing host files (/etc/passwd, ~/.ssh/id_rsa) are days/months old.
@@ -788,14 +790,38 @@ _ROOT_CREDENTIAL_PATHS = (
     "sessions", "browser-profile", *_sqlite_files("state.db"), *_sqlite_files("kanban.db"))
 
 
+def _home_cache_roots(home: Path) -> list[Path]:
+    """One Hermes home's deliverable cache roots: canonical ``cache/<subdir>``, the legacy
+    ``*_cache`` dirs (``get_hermes_dir`` still writes there when populated, e.g. TTS
+    ``audio_cache``) and its connector downloads dir."""
+    return [*(home / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS),
+            *(home / d for d in _LEGACY_MEDIA_CACHE_NAMES), home / CONNECTOR_DOWNLOADS_SUBDIR]
+
+
+def _served_profile_home() -> Optional[Path]:
+    """The routed profile's home when a HERMES_HOME override for ANOTHER home is active (a
+    multiplexed secondary's turn, delivery scope or cron fire), else None (launch profile)."""
+    from hermes_constants import get_hermes_home_override
+    if not get_hermes_home_override():
+        return None
+    home = get_hermes_home()
+    try:
+        same = home.resolve() == _HERMES_HOME.resolve()
+    except (OSError, RuntimeError):
+        same = home == _HERMES_HOME
+    return None if same else home
+
+
 def _profile_cache_roots() -> list[Path]:
-    """Per-profile cache roots ``<root>/profiles/<name>/cache/{images,...}`` and every home's connector
-    downloads dir (the static safe roots cover only the launch HERMES_HOME). Enumerated at check
-    time so profiles created after startup count, and allowlisted BEFORE the ``/root`` denylist,
-    which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733).
+    """Cache roots of the ACTIVE profile only (allowlisted BEFORE the ``/root`` denylist, which
+    otherwise wins when HERMES_HOME is symlinked under a denied prefix, #31733).
+
+    A served profile's turn sees its own caches and nothing else: not the launch profile's
+    (``MEDIA_DELIVERY_SAFE_ROOTS`` is skipped for it, see ``_media_delivery_allowed_roots``) and
+    not a sibling profile's, so one bot can never deliver another's cached media or documents.
     """
-    return [*(p / "cache" / subdir for p in _profile_dirs() for subdir in _MEDIA_DELIVERY_CACHE_SUBDIRS),
-            *(p / CONNECTOR_DOWNLOADS_SUBDIR for p in (get_hermes_home(), *_profile_dirs()))]
+    served = _served_profile_home()
+    return _home_cache_roots(served if served is not None else _HERMES_HOME)
 
 
 def _profile_dirs() -> list[Path]:
@@ -822,7 +848,11 @@ def _media_delivery_allowed_roots() -> list[Path]:
         root for chunk in media_delivery_allow_dirs().split(os.pathsep)
         for raw_root in chunk.split(",")
         if (root := Path(os.path.expanduser(raw_root.strip()))).is_absolute())
-    return [*map(Path, MEDIA_DELIVERY_SAFE_ROOTS), *_profile_cache_roots(),
+    # Static roots are the LAUNCH home's caches: only for the launch profile's own turns (or when a
+    # test pins them), never for a served profile, which gets its own caches from _profile_cache_roots.
+    static_roots = (MEDIA_DELIVERY_SAFE_ROOTS if _served_profile_home() is None
+                    or MEDIA_DELIVERY_SAFE_ROOTS is not _MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT else ())
+    return [*map(Path, static_roots), *_profile_cache_roots(),
             *_kanban_attachment_roots(), *operator_roots]
 
 

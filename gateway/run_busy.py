@@ -24,6 +24,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -419,21 +420,36 @@ class GatewayBusySessionMixin:
         unanswered tail is that turn's input until the follow-up's own is stored, and a resume
         would answer it in the channel. The token stays on the opener, whose cleanup clears it.
 
-        False when the follow-up must not run in-band now: it is private and the store raised on
-        every clear attempt, so the opener's marker may still be stored and an unclean restart would
-        resume the session in the channel. The opener keeps its token (its cleanup tries again) and
-        the follow-up goes back to the queue head, like one the recursion cap refuses. A clear the
-        store answers False (a newer turn owns the marker, or the entry is gone) does not hold it."""
+        False when the follow-up must not run in-band now: it is private and the opener's marker
+        may still stand (``_private_turn_may_start``). It goes back to the queue head, like one the
+        recursion cap refuses; a fresh turn passes the same check again."""
         state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         opener = state.turn.event if state is not None else None
         if opener is None or not private:
             return True
-        held = (getattr(opener, "_gateway_active_turn_session_key", None),
-                getattr(opener, "_gateway_active_turn_token", None))
-        if not held[1] or await self._clear_durable_active_turn(opener) or not self._turn_marker_stored(*held):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return True
-        opener._gateway_active_turn_session_key, opener._gateway_active_turn_token = held
+        logger.info("Holding back a private-reply follow-up for session %s: a restart could resume its opener", session_key)
         self._requeue_at_depth_cap(session_key, source, follow_up, pending)
+        return False
+
+    async def _private_turn_may_start(self, session_key: Optional[str], owner: Any = None) -> bool:
+        """A private-reply turn starts only once no durable active-turn marker stands for its session:
+        an unclean restart would resume the session and answer that turn's input in the channel.
+        The marker is *owner*'s (an in-band opener's), else the one stored for the session (a fresh
+        turn holds the session lease, so it is a stale one whose own clear failed); it is cleared
+        here. False when the store raised on every clear attempt and the marker still stands: the
+        owner keeps its token for its own cleanup. A clear the store answers False (a newer turn
+        owns the marker, or the entry is gone) does not hold the turn."""
+        if owner is None:
+            entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            owner = SimpleNamespace(_gateway_active_turn_session_key=session_key,
+                                    _gateway_active_turn_token=getattr(entry, "active_turn_token", None))
+        held = (getattr(owner, "_gateway_active_turn_session_key", None),
+                getattr(owner, "_gateway_active_turn_token", None))
+        if not held[1] or await self._clear_durable_active_turn(owner) or not self._turn_marker_stored(*held):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True
+        owner._gateway_active_turn_session_key, owner._gateway_active_turn_token = held
         return False
 
     def _turn_marker_stored(self, session_key: Optional[str], token: Optional[str]) -> bool:

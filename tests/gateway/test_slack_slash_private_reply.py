@@ -1090,6 +1090,54 @@ def _record_ledger_rows(monkeypatch):
     return rows
 
 
+def _in_band_runner(store, adapter, opener):
+    """A runner on the SQLite-backed *store* whose session's running turn is *opener*, plus the
+    opener's turn context for ``_run_agent_queued_followup``."""
+    from gateway.config import Platform
+    from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+    runner_type, runner, ctx, _ = _chain_runner_and_ctx(None)
+    runner.session_store = store
+    runner.adapters = {Platform.SLACK: adapter}
+    runner._intake_adapter_for = runner._delivery_adapter_for = lambda source: adapter
+    entry = store.get_or_create_session(opener.source)
+    runner._session_key_for_source = lambda _source: entry.session_key
+    ctx.source, ctx.session_key, ctx.session_id = opener.source, entry.session_key, entry.session_id
+    runner._session_state(entry.session_key).turn.event = opener
+    return runner_type, runner, ctx, entry
+
+
+def _stub_turn_preparation(runner, monkeypatch):
+    """Stub the session-setup steps of ``_hmwa_prepare_turn`` around its durable-marker step; the
+    returned exception class is raised once preparation goes past that step."""
+    from gateway.config import GatewayConfig
+
+    class Reached(Exception):
+        pass
+
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict)
+    runner.config = GatewayConfig()
+    runner._hmwa_open_session = AsyncMock(return_value=(False, False))
+    runner._set_session_env = lambda _context: {}
+    runner._clear_session_env = lambda _tokens: None
+    runner._pinned_session_context_prompt = lambda *_args, **_kwargs: ""
+    runner._hmwa_acquire_turn_lease = AsyncMock()
+    runner._hmwa_run_session_hygiene = AsyncMock(side_effect=Reached)
+    return Reached
+
+
+def _record_ledger_rows(monkeypatch):
+    import gateway.delivery_ledger as ledger
+
+    rows = []
+    monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
+    monkeypatch.setattr(ledger, "record_obligation", lambda **kw: rows.append(kw["content"]))
+    for name in ("mark_attempting", "mark_delivered"):
+        monkeypatch.setattr(ledger, name, lambda _oid: None)
+    monkeypatch.setattr(ledger, "mark_failed", lambda _oid, _error: None)
+    return rows
+
+
 class TestSlashInBandTurnRecovery:
     """Restart recovery judges the turn running now: the in-band follow-up the opener's task runs,
     the terminal turn of a queued chain, and the queued-lane final sent for the running turn."""
@@ -1116,6 +1164,74 @@ class TestSlashInBandTurnRecovery:
         with runner._follow_up_turn_scope(key, opener.source, follow_up, follow_up.text):
             await runner._mark_running_sessions_resume_pending("restart")
         assert marked == ([key] if private_opener else [])
+
+    @pytest.mark.asyncio
+    async def test_private_follow_up_held_back_by_a_marker_it_cannot_clear_does_not_start_fresh(
+            self, adapter, monkeypatch, tmp_path):
+        """A channel slash follow-up held back because the normal opener's marker could not be
+        cleared is dispatched again by the adapter as a fresh turn; while the marker still stands
+        that turn does not start either: the invoker is told, privately, to resend once the store
+        is healthy, and nothing loops."""
+        from agent.i18n import t
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+
+        wire = _SlashWire(adapter, monkeypatch)
+        follow_up = await _slash_turn_event(wire, adapter)
+        opener = wire.message("U1", "ordinary opener")
+        store = _make_db_store(tmp_path)
+        runner_type, runner, ctx, entry = _in_band_runner(store, adapter, opener)
+        adapter.gateway_runner = runner
+        runner._is_user_authorized_for_source = lambda *_args, **_kwargs: True  # U1 is admitted
+        key = entry.session_key
+        dispatched = []
+        failed = AsyncMock(side_effect=OSError("clear write failed"))
+        monkeypatch.setattr(runner.async_session_store, "clear_turn_active", failed)
+        _stub_turn_preparation(runner, monkeypatch)
+        runner._run_agent = AsyncMock(side_effect=AssertionError("the follow-up ran"))
+
+        async def dispatch(event):
+            dispatched.append(event)
+            runner._session_state(key).turn.event = event
+            if event is opener:
+                assert await runner._mark_durable_active_turn(event, key)
+                event._turn_marker_handoff = True
+                await runner_type._run_agent_queued_followup(
+                    runner, ctx, adapter, follow_up.text, follow_up, "", {"interrupted": True, "messages": []}, None)
+                return None
+            reply, _ = await runner._hmwa_prepare_turn(event, event.source, entry, key, key, 1)
+            return reply
+
+        adapter._message_handler = dispatch
+        try:
+            await adapter.handle_message(opener)
+            await wire.settle()
+            for task in tuple(adapter._session_tasks.values()):
+                await task
+            stored = store.lookup_by_session_key(key).active_turn_token
+        finally:
+            _close_store_handles(store)
+        assert dispatched == [opener, follow_up] and stored
+        assert wire.out == [("url", "plan", t("gateway.errors.history_unavailable"))]
+
+    @pytest.mark.asyncio
+    async def test_fresh_private_turn_clears_a_marker_an_earlier_turn_left(self, adapter, monkeypatch, tmp_path):
+        """A channel slash turn that starts while an earlier turn's marker is still stored (its own
+        clear failed) clears it first and then runs."""
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+
+        wire = _SlashWire(adapter, monkeypatch)
+        event = await _slash_turn_event(wire, adapter)
+        store = _make_db_store(tmp_path)
+        _, runner, _, entry = _in_band_runner(store, adapter, event)
+        reached = _stub_turn_preparation(runner, monkeypatch)
+        try:
+            assert store.mark_turn_active(entry.session_key)
+            with pytest.raises(reached):
+                await runner._hmwa_prepare_turn(event, event.source, entry, entry.session_key, entry.session_key, 1)
+            stored = store.lookup_by_session_key(entry.session_key).active_turn_token
+        finally:
+            _close_store_handles(store)
+        assert not stored
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("private_opener", "private_follow_up", "resumed"), [

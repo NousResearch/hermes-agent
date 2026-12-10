@@ -16,6 +16,7 @@ import {
 } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
+import { threadId } from 'node:worker_threads'
 
 import type { SubmissionDestination } from '../app/submissionDestination.js'
 import type { QueueItem } from '../hooks/useQueue.js'
@@ -39,11 +40,17 @@ const published = new WeakSet<object>()
 // and each read a write depends on (a move's rollback check), runs under it, so no other client's
 // write lands in between. Reads alone take no lock: a record is published whole by rename, so a
 // reader sees the old file, the new one, or none. The lock is a file holding its owner's host, pid,
-// start time and a unique token, published whole (see createLock). A waiter takes it over once that
-// pid is gone (same host) or it is older than `stale` ms, and gives up after `wait` ms: the write
-// then throws like any failed save. Reentrant within a process. Exported for tests only.
+// start time and a unique token, published whole (see createLock). A waiter takes it over once
+// its owner is gone: on this host, a pid that no longer runs (or now runs a process started after
+// the lock, on Linux), or this very process when it does not hold it (a lock its release could
+// not remove). A live owner on this host keeps it however long it takes. Only a lock whose owner
+// cannot be checked (another host, or no readable owner) is taken over by age, once older than
+// `stale` ms. A waiter gives up after `wait` ms: the write then throws like any failed save.
+// Every journal write first checks the lock still holds its owner (see fenceJournal), so an owner
+// it was taken from writes nothing more. Reentrant within a process. Exported for tests only.
 export const journalLockTiming = { poll: 5, stale: 10_000, wait: 5_000 }
-const heldLocks = new Set<string>()
+// Each lock this process (thread) holds, with the content it wrote there.
+const heldLocks = new Map<string, string>()
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
 function readText(path: string): string | undefined {
@@ -68,7 +75,31 @@ const isAlive = (pid: number) => {
   }
 }
 
-// The lock's content when it is stale (its owner gone, or older than `stale` ms), else undefined.
+// Linux only: whether the process now running `pid` started after `at` (ms since the epoch), so
+// it reused the pid of a lock owner that has gone. False when that cannot be read.
+function startedAfter(pid: number, at: number): boolean {
+  if (process.platform !== 'linux') {
+    return false
+  }
+
+  try {
+    // Field 22 of /proc/<pid>/stat, in clock ticks (USER_HZ, 100 on Linux) since boot; fields
+    // count from after the command name's closing parenthesis, the line's last ')', since the
+    // name itself may hold spaces and parentheses.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    const ticks = Number(fields[19])
+    const boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1])
+
+    // Whole seconds of boot time, and some slack for clock adjustments.
+    return Number.isFinite(ticks) && Number.isFinite(boot) && (boot + ticks / 100) * 1000 > at + 2_000
+  } catch {
+    return false
+  }
+}
+
+// The lock's content when it is stale, else undefined: its owner is gone (see journalLockTiming),
+// or it cannot be checked and the lock is older than `stale` ms.
 function staleLock(lock: string): string | undefined {
   const content = readText(lock)
 
@@ -76,7 +107,7 @@ function staleLock(lock: string): string | undefined {
     return undefined
   }
 
-  let owner: { at?: unknown; host?: unknown; pid?: unknown } = {}
+  let owner: { at?: unknown; host?: unknown; pid?: unknown; thread?: unknown } = {}
 
   try {
     owner = JSON.parse(content)
@@ -91,9 +122,14 @@ function staleLock(lock: string): string | undefined {
     return undefined
   }
 
-  const dead = owner.host === hostname() && typeof owner.pid === 'number' && !isAlive(owner.pid)
+  if (owner.host === hostname() && typeof owner.pid === 'number') {
+    const mine = owner.pid === process.pid && owner.thread === threadId
+    const gone = mine ? !heldLocks.has(lock) : !isAlive(owner.pid) || startedAfter(owner.pid, at)
 
-  return dead || Date.now() - at > journalLockTiming.stale ? content : undefined
+    return gone ? content : undefined
+  }
+
+  return Date.now() - at > journalLockTiming.stale ? content : undefined
 }
 
 // Removes `lock` if it still holds `content`. Breakers take turns under a guard so that one cannot
@@ -208,7 +244,7 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
 
   for (;;) {
     const token = randomUUID()
-    owner = JSON.stringify({ at: Date.now(), host: hostname(), pid: process.pid, token })
+    owner = JSON.stringify({ at: Date.now(), host: hostname(), pid: process.pid, thread: threadId, token })
 
     if (createLock(lock, owner, token)) {
       break
@@ -227,34 +263,41 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
     sleepSync(journalLockTiming.poll)
   }
 
-  heldLocks.add(lock)
+  heldLocks.set(lock, owner)
 
-  // Only our own lock: one taken over from us (we ran past the stale bound) is another's now.
+  // Only our own lock: one taken over from us is another's now. A release that fails leaves ours
+  // behind, and it does not change what `run` did: a write that landed is reported as landed. The
+  // lock left is taken over once this process exits, or at once by its own next write.
   const release = () => {
     heldLocks.delete(lock)
 
-    if (readText(lock) === owner) {
-      rmSync(lock, { force: true })
+    try {
+      if (readText(lock) === owner) {
+        rmSync(lock, { force: true })
+      }
+    } catch {
+      // Left for that takeover.
     }
   }
-
-  let result: T
 
   try {
-    result = run()
-  } catch (error) {
-    try {
-      release()
-    } catch {
-      // The write's own error is the one to report, not a failed release after it.
-    }
-
-    throw error
+    return run()
+  } finally {
+    release()
   }
+}
 
-  release()
+/**
+ * Throws unless this process still holds the journal lock of the profile at `home`: called just
+ * before each write commits, so an owner whose lock was taken over writes nothing more.
+ */
+function fenceJournal(home: string | undefined): void {
+  const lock = join(directory(home), '.lock')
+  const owner = heldLocks.get(lock)
 
-  return result
+  if (owner === undefined || readText(lock) !== owner) {
+    throw new Error(`another TUI client took over the pending-input lock (${lock})`)
+  }
 }
 
 export function markPendingInputUnsaved(submissionId?: string): void {
@@ -297,8 +340,17 @@ export function migratePendingInputs(previous: SubmissionDestination, successorS
 
   const successor = Object.freeze({ ...previous, sid: successorSid, storedSid: successorStoredSid ?? null })
 
-  const migrate = () => {
-    for (const item of loadPendingInputs(previous, true)) {
+  // One row at a time, each re-read under the lock it is saved under: a record another client
+  // removed since the load is not saved back, and one it edited is migrated as edited.
+  for (const loaded of loadPendingInputs(previous, true)) {
+    withPendingInputLock(previous.profileHome, () => {
+      const record = readRecord(directory(previous.profileHome), `${loaded.submissionId}.json`)
+
+      if (!record || !ownedBy(record, previous, true)) {
+        return
+      }
+
+      const item = fromRecord(record)
       // Cold resume knows the stored ID, not the prior process's runtime handle.
       successors.set(pendingDestinationKey(item.ownerDestination ?? item.destination!), successor)
       item.ownerDestination = successor
@@ -308,12 +360,7 @@ export function migratePendingInputs(previous: SubmissionDestination, successorS
       }
 
       savePendingInput(item)
-    }
-  }
-
-  // Locked from the load on, so a record another client removes meanwhile is not saved back.
-  if (existsSync(directory(previous.profileHome))) {
-    withPendingInputLock(previous.profileHome, migrate)
+    })
   }
 
   successors.set(pendingDestinationKey(previous), successor)
@@ -377,6 +424,15 @@ export function savePendingInput(item: QueueItem): boolean {
     const path = join(dir, `${item.submissionId}.json`)
     const temporary = `${path}.${process.pid}.tmp`
     writeFileSync(temporary, record, { mode: 0o600, flush: true })
+
+    try {
+      fenceJournal(home)
+    } catch (error) {
+      rmSync(temporary, { force: true })
+
+      throw error
+    }
+
     renameSync(temporary, path)
     // The rename published the record; a directory sync error below still escapes to the caller.
     unsaved.delete(item.submissionId!)
@@ -422,6 +478,7 @@ export function removePendingInput(item: QueueItem, retainInMemory = false): voi
   }
 
   withPendingInputLock(home, () => {
+    fenceJournal(home)
     rmSync(join(dir, `${submissionId}.json`), { force: true })
     mark()
     syncDirectory(dir)
@@ -473,6 +530,19 @@ export function pendingInputMatches(item: QueueItem, record: string): boolean {
   return stored !== undefined && JSON.stringify(stored) === record
 }
 
+// Whether `record` belongs to `destination`'s queue; a durable resume matches the stored session ID.
+function ownedBy(record: StoredRecord, destination: SubmissionDestination, durableResume: boolean): boolean {
+  const owner = record.ownerDestination ?? record.destination
+
+  return (
+    (durableResume
+      ? (owner?.storedSid || owner?.sid) === (destination.storedSid || destination.sid)
+      : owner?.sid === destination.sid) &&
+    owner?.profileHome === destination.profileHome &&
+    owner?.profile === destination.profile
+  )
+}
+
 export function loadPendingInputs(destination: SubmissionDestination, durableResume = false): QueueItem[] {
   const dir = directory(destination.profileHome)
 
@@ -489,18 +559,7 @@ export function loadPendingInputs(destination: SubmissionDestination, durableRes
         return []
       }
 
-      const owner = record.ownerDestination ?? record.destination
-
-      if (
-        (durableResume
-          ? (owner?.storedSid || owner?.sid) !== (destination.storedSid || destination.sid)
-          : owner?.sid !== destination.sid) ||
-        owner?.profileHome !== destination.profileHome || owner?.profile !== destination.profile
-      ) {
-        return []
-      }
-
-      return [fromRecord(record)]
+      return ownedBy(record, destination, durableResume) ? [fromRecord(record)] : []
     })
     .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
 }

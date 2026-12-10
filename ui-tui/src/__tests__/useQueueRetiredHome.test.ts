@@ -387,3 +387,30 @@ it('forgets an unsaved id once /queue rm removes the item', async () => {
 
   expect(texts(queue)).toEqual(['typed second'])
 })
+
+it('keeps an input in the queue, saved once, when the journal lock cannot be released after its save', () => {
+  const home = join(root, 'live')
+  const journal = join(home, 'tui-pending-inputs')
+  vi.stubEnv('HERMES_HOME', home)
+  patchUiState({ info: null, sid: 'live' })
+  const queue = useQueue()
+  const real = vi.mocked(rmSync).getMockImplementation()!
+
+  vi.mocked(rmSync).mockImplementationOnce((path, options) => {
+    if (path === join(journal, '.lock')) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    }
+
+    real(path, options)
+  })
+
+  expect(() => queue.enqueue('saved')).not.toThrow()
+  expect(texts(queue)).toEqual(['saved'])
+  expect(readdirSync(journal).filter(name => name.endsWith('.json'))).toHaveLength(1)
+  expect(existsSync(join(journal, '.lock'))).toBe(true) // left behind; this client's next write takes it back
+
+  queue.enqueue('next')
+  expect(texts(queue)).toEqual(['saved', 'next'])
+  expect(readdirSync(journal).filter(name => name.endsWith('.json'))).toHaveLength(2)
+  expect(existsSync(join(journal, '.lock'))).toBe(false)
+})

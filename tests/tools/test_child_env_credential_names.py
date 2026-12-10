@@ -3,11 +3,12 @@ driven with sentinel values and the child (or the env handed to it) is observed.
 
 import json
 import os
+import threading
 
 import pytest
 
 from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal, project_python, run_code
-from terminal_backends import local
+from terminal_backends import local, local_env_policy
 
 # 1Password vault access: Connect server credentials and ``op signin`` session tokens.
 OP_VAULT_AUTH = ["OP_SESSION", "OP_SESSION_myacct", "OP_CONNECT_TOKEN", "OP_CONNECT_HOST"]
@@ -176,6 +177,79 @@ def test_vault_token_under_its_configured_name_stays_withheld_while_config_canno
     configure(other, "secrets: [\n")
     monkeypatch.setenv("HERMES_HOME", str(other))
     assert passed() == [sorted(names)] * 3
+
+
+def test_vault_token_name_from_the_newer_config_read_survives_an_older_concurrent_read(
+        sentinels, monkeypatch):
+    """Two children built at once in one profile: a build that read config.yaml before the vault
+    token was renamed must not finish after one that read the rename and put the old name back,
+    so the renamed token stays withheld once config.yaml stops parsing."""
+    from tools.code_execution_env import _scrub_child_env
+
+    names = ("VAULT_SESSION", "NEXT_VAULT_SESSION")
+    for name in names:
+        monkeypatch.setenv(name, _sentinel(name))
+    home = sentinels / "hermes"
+    home.mkdir(exist_ok=True)
+    config = home / "config.yaml"
+
+    def vault(name):
+        return f"secrets:\n  onepassword:\n    service_account_token_env: {name}\n"
+
+    older_read, resume, newer_ran_or_waits = threading.Event(), threading.Event(), threading.Event()
+    real_read = local_env_policy.read_raw_config_readonly
+
+    def gated_read():
+        raw = real_read()
+        if threading.current_thread() is older:
+            older_read.set()
+            assert resume.wait(timeout=10)
+        return raw
+
+    class SignallingLock:
+        """The real lock; tells the test when the newer build reaches it (and would wait)."""
+
+        def __init__(self, real):
+            self.real = real
+
+        def __enter__(self):
+            if threading.current_thread() is newer:
+                newer_ran_or_waits.set()
+            return self.real.__enter__()
+
+        def __exit__(self, *exc):
+            return self.real.__exit__(*exc)
+
+    def newer_build():
+        try:
+            local_env_policy._bootstrap_token_env_now()
+        finally:
+            newer_ran_or_waits.set()
+
+    monkeypatch.setattr(local_env_policy, "read_raw_config_readonly", gated_read)
+    monkeypatch.setattr(local_env_policy, "_BOOTSTRAP_TOKEN_ENV_LOCK",
+                        SignallingLock(getattr(local_env_policy, "_BOOTSTRAP_TOKEN_ENV_LOCK", threading.Lock())),
+                        raising=False)
+    older = threading.Thread(target=local_env_policy._bootstrap_token_env_now)
+    newer = threading.Thread(target=newer_build)
+    config.write_text(vault("VAULT_SESSION"), encoding="utf-8")
+    try:
+        older.start()
+        assert older_read.wait(timeout=10)
+        config.write_text(vault("NEXT_VAULT_SESSION"), encoding="utf-8")
+        newer.start()
+        assert newer_ran_or_waits.wait(timeout=10)
+    finally:
+        resume.set()
+        older.join(timeout=10)
+        if newer.ident is not None:
+            newer.join(timeout=10)
+    assert not older.is_alive() and not newer.is_alive()
+
+    config.write_text("secrets: [\n", encoding="utf-8")
+    children = (local._make_run_env({}), local.hermes_subprocess_env(inherit_credentials=True),
+                _scrub_child_env(dict(os.environ), toolchain=frozenset(names)))
+    assert [sorted(k for k in names if k in child) for child in children] == [["VAULT_SESSION"]] * 3
 
 
 def test_execute_code_client_toolchain_never_carries_hermes_credentials(

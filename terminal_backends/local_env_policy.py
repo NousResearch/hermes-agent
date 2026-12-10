@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sys
+import threading
 from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
@@ -102,6 +103,8 @@ def _secret_source_bootstrap_env(secrets_cfg: dict | None = None) -> frozenset[s
 
 
 _BOOTSTRAP_TOKEN_ENV_KNOWN: dict[str, frozenset[str]] = {}
+# Held from the config read to the publish, so an older read never replaces a newer one's names.
+_BOOTSTRAP_TOKEN_ENV_LOCK = threading.Lock()
 
 
 def _bootstrap_token_env_now() -> frozenset[str]:
@@ -111,17 +114,18 @@ def _bootstrap_token_env_now() -> frozenset[str]:
     froze, and its token kept reaching spawned children (#161034). While config.yaml cannot be
     read, the names this home already withheld stay withheld (per home, as
     :func:`_home_declared_key_env` keeps its names) instead of turning ordinary."""
-    raw = read_raw_config_readonly()
-    failed = isinstance(raw, FailedConfigRead)
-    if failed:
-        raw = _raw_config_behind_effective()
-    secrets_cfg = raw.get("secrets") if isinstance(raw, dict) else None
-    names = frozenset(name.upper() for name in _secret_source_bootstrap_env(secrets_cfg))
-    key = hermes_home_key()
-    if failed:
-        names |= _BOOTSTRAP_TOKEN_ENV_KNOWN.get(key, frozenset())
-    _BOOTSTRAP_TOKEN_ENV_KNOWN[key] = names
-    return names
+    with _BOOTSTRAP_TOKEN_ENV_LOCK:
+        raw = read_raw_config_readonly()
+        failed = isinstance(raw, FailedConfigRead)
+        if failed:
+            raw = _raw_config_behind_effective()
+        secrets_cfg = raw.get("secrets") if isinstance(raw, dict) else None
+        names = frozenset(name.upper() for name in _secret_source_bootstrap_env(secrets_cfg))
+        key = hermes_home_key()
+        if failed:
+            names |= _BOOTSTRAP_TOKEN_ENV_KNOWN.get(key, frozenset())
+        _BOOTSTRAP_TOKEN_ENV_KNOWN[key] = names
+        return names
 
 
 def _per_call_secret_env() -> frozenset[str]:

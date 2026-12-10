@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
+from hermes_constants import hermes_home_key
+
 try:  # POSIX; Windows keeps the single-dispatcher assumption and skips the lock
     import fcntl
 except ImportError:  # pragma: no cover - Windows
@@ -38,7 +40,7 @@ _log = logging.getLogger(__name__)
 _GIT_TIMEOUT = 120
 _GATE_TIMEOUT_DEFAULT = 1800
 _LOCK_TIMEOUT = 120
-_LANDING_WORKERS: dict[str, threading.Thread] = {}
+_LANDING_WORKERS: dict[tuple[str, str], threading.Thread] = {}
 _LANDING_WORKERS_LOCK = threading.Lock()
 
 
@@ -478,8 +480,9 @@ def land_pending(
 
 
 def schedule_landing_pass(board: Optional[str] = None) -> bool:
-    """Start the one background landing worker for this board, if idle."""
-    key = board or _kb().get_current_board()
+    """Start the one background landing worker for this profile/board, if idle."""
+    board_slug = board or _kb().get_current_board()
+    key = (hermes_home_key(), board_slug)
     with _LANDING_WORKERS_LOCK:
         worker = _LANDING_WORKERS.get(key)
         if worker is not None and worker.is_alive():
@@ -487,14 +490,14 @@ def schedule_landing_pass(board: Optional[str] = None) -> bool:
         from agent.memory_provider import spawn_context_thread
 
         worker = spawn_context_thread(
-            _landing_worker, args=(key,), name=f"kanban-land-{key}",
+            _landing_worker, args=(key, board_slug), name=f"kanban-land-{board_slug}",
         )
         _LANDING_WORKERS[key] = worker
         worker.start()
         return True
 
 
-def _landing_worker(board: str) -> None:
+def _landing_worker(key: tuple[str, str], board: str) -> None:
     try:
         from hermes_cli import kanban_db_connect as kbc
 
@@ -504,7 +507,7 @@ def _landing_worker(board: str) -> None:
         _log.warning("landing worker for board %s failed: %s", board, exc, exc_info=True)
     finally:
         with _LANDING_WORKERS_LOCK:
-            _LANDING_WORKERS.pop(board, None)
+            _LANDING_WORKERS.pop(key, None)
 
 
 def landing_pass(conn, *, board: Optional[str] = None, dry_run: bool = False) -> list[str]:

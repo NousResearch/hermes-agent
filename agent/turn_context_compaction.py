@@ -456,6 +456,15 @@ def _run_preflight_passes(
         _preflight_tokens = _tc._preflight_request_tokens(
             agent, out.messages, out.active_system_prompt or ""
         )
+        if getattr(_compressor, "awaiting_real_usage_after_compression", False):
+            # A committed pass has no provider count yet: this re-estimate is the schema-heavy
+            # whole-request rough figure, not pressure. Never fail the turn closed on it (the
+            # post-tool path has the same guard, #135992); the next request's real usage decides.
+            out.conversation_history = conversation_history_after_compression(
+                agent, out.messages, out.conversation_history
+            )
+            _reset_retry_state_after_compaction(agent)
+            break
         if not _tc.compression_made_progress(
             _orig_len, len(out.messages), _orig_tokens, _preflight_tokens
         ):

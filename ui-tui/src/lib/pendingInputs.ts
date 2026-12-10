@@ -100,41 +100,50 @@ function syncDirectory(dir: string) {
   }
 }
 
-// Separate files avoid read/modify/write loss between two native clients.
-export function savePendingInput(item: QueueItem): void {
+/** The record savePendingInput writes for `item`, serialized; undefined when it saves nothing. */
+export function pendingInputRecord(item: QueueItem): string | undefined {
   if (!item.submissionId || !item.destination?.sid) {
-    return
+    return undefined
+  }
+
+  const ownerDestination = pendingInputOwner(item.ownerDestination ?? item.destination)
+  const { submissionId, display, text, preparedText, attachments, controlMethod, executionGeneration, inFlight, failed, createdAt, queued, legacyAttempted } = item
+  const destination = inFlight || failed ? item.destination : ownerDestination
+
+  return JSON.stringify({
+    submissionId,
+    destination,
+    ownerDestination,
+    display,
+    text,
+    preparedText,
+    attachments,
+    controlMethod,
+    executionGeneration,
+    legacyAttempted,
+    createdAt,
+    queued,
+    attempted: inFlight || failed
+  })
+}
+
+// Separate files avoid read/modify/write loss between two native clients. False when there is
+// nothing to save (no submission id or no live session).
+export function savePendingInput(item: QueueItem): boolean {
+  const record = pendingInputRecord(item)
+
+  if (!record) {
+    return false
   }
 
   const dir = directory(item.destination?.profileHome)
   mkdirUnderHome(dir, dirname(dir), 0o700)
   const path = join(dir, `${item.submissionId}.json`)
   const temporary = `${path}.${process.pid}.tmp`
-  const ownerDestination = pendingInputOwner(item.ownerDestination ?? item.destination)
-  const { submissionId, display, text, preparedText, attachments, controlMethod, executionGeneration, inFlight, failed, createdAt, queued, legacyAttempted } = item
-  const destination = inFlight || failed ? item.destination : ownerDestination
-  writeFileSync(
-    temporary,
-    JSON.stringify({
-      submissionId,
-      destination,
-      ownerDestination,
-      display,
-      text,
-      preparedText,
-      attachments,
-      controlMethod,
-      executionGeneration,
-      legacyAttempted,
-      createdAt,
-      queued,
-      attempted: inFlight || failed
-    }),
-    { mode: 0o600, flush: true }
-  )
+  writeFileSync(temporary, record, { mode: 0o600, flush: true })
   renameSync(temporary, path)
   // The rename published the record; a directory sync error below still escapes to the caller.
-  unsaved.delete(submissionId)
+  unsaved.delete(item.submissionId!)
 
   try {
     syncDirectory(dir)
@@ -145,6 +154,8 @@ export function savePendingInput(item: QueueItem): void {
 
     throw error
   }
+
+  return true
 }
 
 /** Whether `error`, thrown by savePendingInput, came after its rename had already published the record. */
@@ -170,6 +181,51 @@ export function removePendingInput(item: QueueItem, retainInMemory = false): voi
   }
 }
 
+type StoredRecord = Omit<QueueItem, 'failed' | 'inFlight' | 'settle'> & { attempted?: boolean }
+
+// One record file, validated. Undefined when it is gone: a concurrent client's acknowledgement,
+// not corruption. A record that is not a pending input throws.
+function readRecord(dir: string, name: string): StoredRecord | undefined {
+  let raw: string
+
+  try {
+    raw = readFileSync(join(dir, name), 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined
+    }
+
+    throw error
+  }
+
+  const record = JSON.parse(raw)
+
+  if (record.submissionId + '.json' !== name || typeof record.text !== 'string' || typeof record.display !== 'string') {
+    throw new Error(t('canonical.queue.invalidRecord', name))
+  }
+
+  return record
+}
+
+const fromRecord = (record: StoredRecord): QueueItem => ({ ...record, inFlight: false, failed: Boolean(record.attempted) })
+
+const storedRecord = (item: QueueItem) =>
+  item.submissionId ? readRecord(directory(item.destination?.profileHome), `${item.submissionId}.json`) : undefined
+
+/** The record saved for `item`, whoever owns it; undefined when none is on disk. */
+export function savedPendingInput(item: QueueItem): QueueItem | undefined {
+  const record = storedRecord(item)
+
+  return record && fromRecord(record)
+}
+
+/** Whether disk holds exactly `record` (from pendingInputRecord) for `item`, every stored field equal. */
+export function pendingInputMatches(item: QueueItem, record: string): boolean {
+  const stored = storedRecord(item)
+
+  return stored !== undefined && JSON.stringify(stored) === record
+}
+
 export function loadPendingInputs(destination: SubmissionDestination, durableResume = false): QueueItem[] {
   const dir = directory(destination.profileHome)
 
@@ -180,27 +236,10 @@ export function loadPendingInputs(destination: SubmissionDestination, durableRes
   return readdirSync(dir)
     .filter(name => recordName.test(name))
     .flatMap(name => {
-      // A missing record is a concurrent client's acknowledgement, not corruption.
-      let raw: string
+      const record = readRecord(dir, name)
 
-      try {
-        raw = readFileSync(join(dir, name), 'utf8')
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          return []
-        }
-
-        throw error
-      }
-
-      const record = JSON.parse(raw)
-
-      if (
-        record.submissionId + '.json' !== name ||
-        typeof record.text !== 'string' ||
-        typeof record.display !== 'string'
-      ) {
-        throw new Error(t('canonical.queue.invalidRecord', name))
+      if (!record) {
+        return []
       }
 
       const owner = record.ownerDestination ?? record.destination
@@ -214,7 +253,7 @@ export function loadPendingInputs(destination: SubmissionDestination, durableRes
         return []
       }
 
-      return [{ ...record, inFlight: false, failed: Boolean(record.attempted) }]
+      return [fromRecord(record)]
     })
     .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
 }

@@ -523,13 +523,30 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
       }
 
       // New text is a new input. The original's record goes first: a failed removal throws with
-      // the row in place and nothing sent. The original then stays in memory, marked unsaved,
-      // until the replacement's claim journals it, so a refused claim loses nothing.
+      // the row in place and nothing sent. Once its unlink succeeds the original stays in memory,
+      // marked unsaved even if the directory sync then fails, until the replacement's claim
+      // journals it, so a refused claim loses nothing.
       if (previous && previous.submissionId !== item.submissionId) {
         queue.items.splice(i, 0, previous)
-        removePendingInput(previous)
-        markPendingInputUnsaved(previous.submissionId)
-        claim(queue, item)
+        removePendingInput(previous, true)
+        // The replacement's rename clears this mark. If claim throws after it (a directory sync
+        // error), the published replacement still takes the original's place, unconfirmed like a
+        // cold load, because the composer keeps the draft.
+        item.submissionId ??= randomUUID()
+        markPendingInputUnsaved(item.submissionId)
+
+        try {
+          claim(queue, item)
+        } catch (error) {
+          if (!isPendingInputUnsaved(item.submissionId)) {
+            item.failed = true
+            queue.items.splice(queue.items.indexOf(previous), 1, item)
+            syncQueue()
+          }
+
+          throw error
+        }
+
         queue.items.splice(queue.items.indexOf(previous), 1, item)
         syncQueue()
 

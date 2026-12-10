@@ -242,6 +242,18 @@ it('keeps pre-session input in memory when its rename fails', async () => {
   expect(texts(queue)).toEqual(['unpublished'])
 })
 
+it.skipIf(process.platform === 'win32')('keeps the original when a composer edit unlinks it but directory sync fails', () => {
+  vi.stubEnv('HERMES_HOME', join(root, 'live'))
+  patchUiState({ info: null, sid: 'live' })
+  const queue = useQueue()
+  queue.enqueue('original')
+  vi.mocked(fsyncSync).mockImplementationOnce(() => { throw new Error('directory sync failed') })
+
+  expect(() => queue.takeQ(0, 'edited')).toThrow(/directory sync failed/)
+  resumeElsewhere('w1')
+  expect(texts(queue)).toEqual(['original'])
+})
+
 it('keeps an unsaved row in place when a composer edit cannot save its replacement', async () => {
   const queue = useQueue()
   await drainUnsaved(queue)
@@ -275,6 +287,25 @@ it("removes a saved row's record once a composer edit saves its replacement", ()
   resumeElsewhere('w1')
 
   expect(texts(queue)).toEqual(['edited'])
+})
+
+it.skipIf(process.platform === 'win32')('keeps only the replacement, unconfirmed, when a composer edit publishes it but the directory sync fails', () => {
+  vi.stubEnv('HERMES_HOME', join(root, 'live'))
+  patchUiState({ info: null, sid: 'live' })
+  const queue = useQueue()
+  queue.enqueue('original')
+
+  vi.mocked(fsyncSync)
+    .mockImplementationOnce(() => undefined) // removing the original's record
+    .mockImplementationOnce(() => {
+      throw new Error('directory sync failed') // publishing the replacement
+    })
+  expect(() => queue.takeQ(0, 'edited')).toThrow(/directory sync failed/) // the composer keeps the draft
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['edited'])
+  expect(queue.dequeue()).toBeUndefined() // like a cold load, it waits for an explicit retry
+  expect(queue.dequeue(true)).toMatchObject({ text: 'edited' })
 })
 
 it("keeps a saved row and sends nothing when a composer edit cannot remove the original's record", () => {

@@ -1,12 +1,23 @@
 """Admission-scoped finite consumers, independent of viewer or daemon lifetime."""
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 from persistence.core.errors import AuthorityRefusal
 
 _finite_turn = ContextVar('finite_turn', default=None)
-_finite_holds: ContextVar[list | None] = ContextVar('finite_holds', default=None)  # process ids held by this finite turn
+class _FiniteHolds:
+    """One finite turn's held process ids. ``closed`` once the turn ended: a tool worker the turn
+    left running (the executor's grace period ran out) must not register a hold nothing releases."""
+    __slots__ = ("closed", "ids")
+
+    def __init__(self):
+        self.ids, self.closed = [], False
+
+
+_finite_holds: ContextVar[_FiniteHolds | None] = ContextVar('finite_holds', default=None)
 _held_process_ids: set[str] = set()  # every running finite turn's holds (watchers run on another thread)
+_holds_lock = threading.Lock()  # a registration and the turn's close never interleave
 _unattended_turn = ContextVar('unattended_turn', default=False)
 _hermes_launched_turn = ContextVar('hermes_launched_turn', default=False)
 
@@ -55,9 +66,12 @@ def hold_for_finite_turn(session) -> None:
     turn's stop gate takes the completion itself. Released when the turn's scope ends, so a
     completion the turn did not take still reaches the session afterwards."""
     holds = _finite_holds.get()
-    if holds is not None:
-        holds.append(session.id)
-        _held_process_ids.add(session.id)
+    if holds is None:
+        return
+    with _holds_lock:
+        if not holds.closed:
+            holds.ids.append(session.id)
+            _held_process_ids.add(session.id)
 
 
 def held_for_finite_turn(session_id: str) -> bool:
@@ -70,11 +84,15 @@ def finite_turn_scope(finite, unattended=False, hermes_launched=False):
     token = _finite_turn.set(finite)
     unattended_token = _unattended_turn.set(bool(finite and unattended))
     launched_token = _hermes_launched_turn.set(bool(finite and hermes_launched))
-    holds_token = _finite_holds.set([] if finite is True else None)
+    holds = _FiniteHolds() if finite is True else None
+    holds_token = _finite_holds.set(holds)
     try:
         yield
     finally:
-        _held_process_ids.difference_update(_finite_holds.get() or ())
+        if holds is not None:
+            with _holds_lock:
+                holds.closed = True
+                _held_process_ids.difference_update(holds.ids)
         _finite_holds.reset(holds_token)
         _hermes_launched_turn.reset(launched_token)
         _unattended_turn.reset(unattended_token)

@@ -73,6 +73,11 @@ def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
     rounds = getattr(agent, "_finite_completion_rounds", 0)
     if not owner or rounds >= _MAX_ROUNDS or not finite_turn_delivers_completions():
         return None
+    from agent.iteration_budget import allows_another_model_call
+    if not allows_another_model_call(agent, getattr(agent, "_api_call_count", 0)):
+        # No model call would read it: leave it for the gateway watcher, which writes it into
+        # the session once this turn ends, instead of consuming it here.
+        return None
     from agent.completion_notices.awaiting import awaits_notification
     from agent.tool_executor import _run_with_activity_heartbeat
     from terminal_backends.process_registry import process_registry

@@ -4,13 +4,14 @@ Without the hold the watcher's follow-up and the turn's own copy deliver one exi
 the watcher a completion that lands after the client exits is lost."""
 
 import asyncio
+import contextvars
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from agent.completion_notices import rendering
-from gateway.session_finite import finite_turn_scope, hold_for_finite_turn
+from gateway.session_finite import finite_turn_scope, held_for_finite_turn, hold_for_finite_turn
 from terminal_backends.process_registry import process_registry
 
 
@@ -73,3 +74,13 @@ async def test_a_completion_the_turn_took_is_never_delivered_again(exited):
         exited.consumed.add(exited.session.id)  # the finite stop gate drained it
     await asyncio.wait_for(task, 10)
     runner._enqueue_process_completion_notification.assert_not_awaited()
+
+
+def test_a_worker_that_outlives_its_turn_cannot_hold_the_watcher():
+    """A tool worker the executor left running past its grace period may register the hold after
+    the turn ended; nothing would release it, so the closed turn refuses it."""
+    late = SimpleNamespace(id="proc_late")
+    with finite_turn_scope(True):
+        worker_context = contextvars.copy_context()  # what a tool worker thread inherits
+    worker_context.run(hold_for_finite_turn, late)
+    assert not held_for_finite_turn(late.id)

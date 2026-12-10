@@ -32,10 +32,14 @@ def _spawn(home, command, owner, notify=True):
     return session
 
 
-def _agent():
+def _agent(*, calls_made=1, max_iterations=90):
+    from agent.iteration_budget import IterationBudget
+
     statuses = []
     return SimpleNamespace(_emit_diagnostic_status=statuses.append, statuses=statuses,
-                           run_budget_seconds=None, _run_budget_started_at=None)
+                           run_budget_seconds=None, _run_budget_started_at=None,
+                           _api_call_count=calls_made, max_iterations=max_iterations,
+                           iteration_budget=IterationBudget(max_iterations), _budget_grace_call=False)
 
 
 def _queued_for(session):
@@ -136,3 +140,14 @@ def test_a_gateway_hosted_finite_turn_holds_its_watcher_until_the_turn_ends(home
     assert result["notify_on_complete"] is True and "completion_delivery" in result
     assert session.watcher_platform == "local", "the watcher still covers a completion after the run"
     assert not held_for_finite_turn(session.id), "released when the finite turn ends"
+
+
+def test_an_answer_on_the_last_model_call_leaves_the_completion_for_the_session(home, monkeypatch):
+    """With no model call left nothing would read the result: the gate neither waits nor takes
+    it, so the gateway watcher still writes it into the session after the run."""
+    session = _spawn(home, "echo LAST_CALL", "owner-last")
+    wait_until(lambda: _queued_for(session), timeout=10, what="the completion queued")
+    _never_wait(monkeypatch, "no model call can read it")
+    with finite_turn_scope(True):
+        assert finite_completion_note(_agent(calls_made=2, max_iterations=2), "owner-last") is None
+    assert _queued_for(session) and not pr.process_registry.is_completion_consumed(session.id)

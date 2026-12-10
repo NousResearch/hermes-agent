@@ -275,10 +275,15 @@ def test_live_restart_reads_the_service_homes_local_config_under_a_remote_backen
 
 def test_system_unit_for_another_uid_reads_its_watchdog_from_the_local_file_under_a_remote_backend(
         service_account, monkeypatch):
-    target = service_account.target_home
+    caller_profile = service_account.caller_home / "profiles" / "named"  # a profile the remote backend serves
+    caller_profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(caller_profile))
+    target = service_account.target_home / "profiles" / "named"
+    target.mkdir(parents=True)
     (target / "config.yaml").write_text("gateway:\n  systemd_watchdog_seconds: 90\n", encoding="utf-8")
+    account_dir = str(service_account.target_home.parent)
     monkeypatch.setattr(gw, "_system_service_identity",
-                        lambda run_as_user=None: (SERVICE_USER, SERVICE_USER, str(target.parent), os.geteuid() + 1))
+                        lambda run_as_user=None: (SERVICE_USER, SERVICE_USER, account_dir, os.geteuid() + 1))
     monkeypatch.setenv("HERMES_RESTART_DRAIN_TIMEOUT", "60")  # this account's timeouts come from env, not config
     monkeypatch.setenv("HERMES_CRON_DRAIN_TIMEOUT", "60")
     for name, value in _select_remote_config_backend(monkeypatch).items():

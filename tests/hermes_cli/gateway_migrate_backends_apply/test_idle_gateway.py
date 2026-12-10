@@ -339,6 +339,49 @@ def test_the_host_stops_only_the_gateway_it_checked(home, monkeypatch, now, owne
         SystemHost(home).stop_stray_gateway(_ME)
 
 
+def test_the_host_never_signals_a_gateway_that_replaced_the_checked_one(home, monkeypatch):
+    """#160209 review: the checked pid passes the host's guard, then a replacement owns the PID file."""
+    from hermes_cli import gateway as gw
+    from hermes_cli import main_dashboard
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    signalled, swept, now = [], [], iter([_ME + 1])
+    monkeypatch.setattr(SystemHost, "gateway_state", lambda self: {"running_pid": _ME, "active": False})
+    monkeypatch.setattr(SystemHost, "gateway_pid", lambda self: next(now, None))
+    monkeypatch.setattr(SystemHost, "sleep", lambda self, seconds: None)
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", lambda pid: None)
+    monkeypatch.setattr(gw, "_owned_gateway_pid", lambda: _ME + 1)  # the replacement
+    monkeypatch.setattr(gw, "is_windows", lambda: False)
+    monkeypatch.setattr(gw, "_mark_planned_stop", lambda pid: signalled.append(("planned-stop", pid)))
+    monkeypatch.setattr(gw.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+    monkeypatch.setattr(gw, "_reap_unsupervised_gateway_orphans", lambda **kw: swept.append(kw))
+
+    try:
+        SystemHost(home).stop_stray_gateway(_ME)
+        error = ""
+    except RuntimeError as exc:
+        error = str(exc)
+
+    assert signalled == [] and swept == []
+    assert "changed since the check" in error
+
+
+def test_a_hybrid_cgroup_host_restarts_a_user_unit_through_its_own_manager(monkeypatch):
+    """#160209 review: ``0::/`` beside a v1 ``name=systemd`` user-unit path is not an unknown scope."""
+    from types import SimpleNamespace
+
+    from hermes_cli import main_dashboard
+    unit = "hermes-dashboard.service"
+    path = f"/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}"
+    calls = []
+    monkeypatch.setattr(main_dashboard, "_pid_cgroup_text", lambda pid: f"0::/\n1:name=systemd:{path}\n")
+    monkeypatch.setattr(main_dashboard, "_run_probe",
+                        lambda cmd, timeout: calls.append(cmd) or SimpleNamespace(returncode=0, stdout=str(_ME)))
+
+    assert main_dashboard._try_restart_systemd_service(main_dashboard._get_systemd_service_for_pid(_ME),
+                                                       main_dashboard._get_pid_cgroup_path(_ME))
+    assert calls[-1] == ["systemctl", "--user", "restart", unit]
+
+
 @pytest.mark.parametrize(("cgroup", "manager"), [
     ("1:name=systemd:/system.slice/hermes@agent.service\n", "system"),  # cgroup v1
     ("0::/workload.slice/hermes@agent.service\n", "system"),  # v2, a custom Slice=

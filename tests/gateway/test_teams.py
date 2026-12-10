@@ -282,7 +282,9 @@ def webhook(monkeypatch):
 
         async def initialize(self):
             async def handle(request):
-                auth = request["headers"].get("authorization") or request["headers"].get("Authorization")
+                auth = request["headers"].get("authorization") or request["headers"].get("Authorization") or ""
+                if not auth.startswith("Bearer "):
+                    return {"status": 401}
                 try:
                     await self.server._token_validator.validate_token(auth.removeprefix("Bearer "), None)
                 except PyJWTError:
@@ -308,13 +310,16 @@ def webhook(monkeypatch):
         assert call is not None
         web_app = call.args[1]
 
-        async def post(token, *, on_body=None):
+        async def post(token, *, on_body=None, body_gate=None):
             async def body():
                 if on_body:
                     on_body()
+                if body_gate is not None:
+                    await body_gate.wait()
                 return {"type": "message"}
 
-            request = make_mocked_request("POST", "/api/messages", {"Authorization": f"Bearer {token}"}, app=web_app)
+            headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+            request = make_mocked_request("POST", "/api/messages", headers, app=web_app)
             monkeypatch.setattr(request, "json", body)
             return await web_app._handle(request)
 
@@ -465,6 +470,24 @@ async def test_webhook_activity_handling_does_not_hold_admission_slots(webhook):
     finally:
         finish.set()
         await asyncio.gather(*requests)
+
+
+@pytest.mark.asyncio
+async def test_webhook_slow_bodies_do_not_starve_valid_requests(webhook):
+    post, _, _ = await webhook()
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    reading = [asyncio.Event() for _ in range(4)]
+    release_bodies = asyncio.Event()
+    stalled = [asyncio.create_task(post(token, on_body=ev.set, body_gate=release_bodies)) for ev in reading]
+    try:
+        await asyncio.wait_for(asyncio.gather(*(ev.wait() for ev in reading)), 2)
+        assert (await asyncio.wait_for(post(token), 2)).status == 200
+    finally:
+        release_bodies.set()
+        await asyncio.gather(*stalled, return_exceptions=True)
+    parsed = MagicMock()
+    assert (await post(None, on_body=parsed)).status == 401
+    parsed.assert_not_called()
 
 
 @pytest.mark.asyncio

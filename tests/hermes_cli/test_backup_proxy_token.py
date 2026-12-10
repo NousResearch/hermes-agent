@@ -41,7 +41,8 @@ def test_full_backup_leaves_the_proxy_token_and_its_staging_file_out(tmp_path):
     assert set(_KEPT) <= selected
 
 
-def test_import_of_an_older_backup_does_not_recreate_the_proxy_token(tmp_path, monkeypatch):
+def _import(tmp_path, monkeypatch, members: dict[str, str]) -> Path:
+    """Run a real ``hermes import`` of a ZIP holding ``members`` into ``<tmp>/.hermes``."""
     import hermes_cli.gateway as gateway_mod
     from hermes_cli.backup import run_import
 
@@ -54,15 +55,34 @@ def test_import_of_an_older_backup_does_not_recreate_the_proxy_token(tmp_path, m
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     zip_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        for rel in _TOKEN_PATHS:
-            zf.writestr(rel, "archived-proxy-token\n")
-        zf.writestr("config.yaml", "model: restored\n")
-        zf.writestr("notes.tmp", "user note\n")
-        zf.writestr("profiles/work/config.yaml", "model: work\n")
-
+        for name, content in members.items():
+            zf.writestr(name, content)
     run_import(Namespace(zipfile=str(zip_path), force=True))
+    return hermes_home
+
+
+def test_import_of_an_older_backup_does_not_recreate_the_proxy_token(tmp_path, monkeypatch):
+    members = {rel: "archived-proxy-token\n" for rel in _TOKEN_PATHS}
+    members.update({"config.yaml": "model: restored\n", "notes.tmp": "user note\n",
+                    "profiles/work/config.yaml": "model: work\n"})
+    hermes_home = _import(tmp_path, monkeypatch, members)
 
     assert (hermes_home / "config.yaml").read_text() == "model: restored\n"
     assert (hermes_home / "notes.tmp").read_text() == "user note\n"
     assert (hermes_home / "profiles/work/config.yaml").read_text() == "model: work\n"
     assert [rel for rel in _TOKEN_PATHS if (hermes_home / rel).exists()] == []
+
+
+def test_import_never_restores_the_proxy_token_through_an_external_member(tmp_path, monkeypatch):
+    """``_external/`` members restore relative to the user's home, which holds the Hermes home;
+    one that lands on a profile's proxy token is skipped like the HERMES_HOME-relative members."""
+    tokens = [".hermes/proxy_token", ".hermes/PROXY_TOKEN", ".hermes/profiles/work/.proxy_token.ab12cd.tmp",
+              ".hermes/Profiles/work/Proxy_Token"]
+    members = {f"_external/{rel}": "archived-proxy-token\n" for rel in tokens}
+    members.update({"_external/.honcho/config.json": "{}\n", "_external/.hermes-notes/proxy_token": "user\n",
+                    "config.yaml": "model: restored\n"})
+    _import(tmp_path, monkeypatch, members)
+
+    assert (tmp_path / ".honcho/config.json").read_text() == "{}\n"
+    assert (tmp_path / ".hermes-notes/proxy_token").read_text() == "user\n"  # outside the Hermes home
+    assert [rel for rel in tokens if (tmp_path / rel).exists()] == []

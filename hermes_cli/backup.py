@@ -32,7 +32,7 @@ from hermes_cli.config_backend import drop_other_access, require_file_tooling, s
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    is_proxy_token_path, profile_root_entry)
+    is_proxy_token_path, is_proxy_token_under, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -895,8 +895,8 @@ def _import_members_exclusive(
         # ``_external/`` arc prefix restores to its original home-relative
         # location (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
-            if not member[len(_EXTERNAL_PREFIX):]:
-                continue
+            if not member[len(_EXTERNAL_PREFIX):] or is_proxy_token_under(home_dir / member[len(_EXTERNAL_PREFIX):], hermes_root):
+                continue  # an _external/ entry that lands on a profile's proxy token is never restored either
             if _import_external_member(zf, member, home_dir, new_file_mode, errors):
                 restored += 1
                 restored_external += 1

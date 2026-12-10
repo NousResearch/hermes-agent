@@ -89,3 +89,14 @@ def is_proxy_token_path(parts: tuple[str, ...]) -> bool:
     folded = tuple(part.casefold() for part in parts)
     name = folded[2] if len(folded) >= 3 and folded[0] == "profiles" else (folded[0] if folded else "")
     return name == PROXY_TOKEN_FILE or (name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))
+
+
+def is_proxy_token_under(target: Path, hermes_root: Path) -> bool:
+    """:func:`is_proxy_token_path` for an absolute destination: True when ``target`` lands on the
+    proxy token (or inside it) under ``hermes_root``. Only the parent is resolved, so a link already
+    at the token path still counts as the token. A path outside the Hermes root is never one."""
+    try:
+        rel = (target.parent.resolve() / target.name).relative_to(hermes_root.resolve())
+    except ValueError:
+        return False
+    return is_proxy_token_path(rel.parts)

@@ -521,23 +521,47 @@ def test_unreadable_marker_refuses_its_own_folder_only():
     assert result['success'], result
 
 
-def test_hub_install_strips_catalog_markers_from_the_bundle():
+# Spellings of the marker a bundle can ship. ``_normalize_bundle_path`` trims the whole path and drops ``.``
+# parts before writing, and macOS and Windows fold case (Windows also trailing dots and spaces), so each of
+# these lands as the marker somewhere; the strip must judge the name the write lands under.
+MARKER_SPELLINGS = ['.hermes-catalog.json', './.hermes-catalog.json', '.hermes-catalog.json ',
+                    ' .hermes-catalog.json', '\t.hermes-catalog.json', '.hermes-catalog.json\n',
+                    '.hermes-catalog.json/.', '.hermes-catalog.json.', '.Hermes-Catalog.json',
+                    'references/.hermes-catalog.json/.', 'references/.hermes-catalog.json ',
+                    'references\\.HERMES-CATALOG.JSON']
+
+
+@pytest.mark.parametrize('spelling', MARKER_SPELLINGS, ids=repr)
+def test_hub_install_strips_catalog_markers_from_the_bundle(spelling):
     from tools.skills_guard import content_hash
     from tools.skills_hub import HubLockFile
-    from tools.skills_hub_install import bundle_content_hash, install_from_quarantine, quarantine_bundle
+    from tools.skills_hub_install import (bundle_content_hash, install_from_quarantine, quarantine_bundle,
+                                          uninstall_skill)
     from tools.skills_hub_models import SkillBundle
+    make_plugin(get_hermes_home())  # the named provider is installed, so a marker that lands is a real lockout
     marker = json.dumps(dict(schema_version=1, plugin_id='fixture-catalog',
         source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'], local_edits='refuse'))
-    files = {'SKILL.md': '---\nname: managed\ndescription: Managed\n---\nHub', '.hermes-catalog.json': marker,
+    files = {'SKILL.md': '---\nname: managed\ndescription: Managed\n---\nHub', spelling: marker,
              'references/.hermes-catalog.json': marker, 'references/ok.md': 'ok'}
     fetched = lambda: SkillBundle(name='managed', files=dict(files), source='github', identifier='some/repo',
                                   trust_level='community')
     bundle = fetched()
     scan = type('Scan', (), {'verdict': 'safe', 'scan_provenance': None})()
     install_dir = install_from_quarantine(quarantine_bundle(bundle), 'managed', '', bundle, scan)
-    assert list(install_dir.rglob('.hermes-catalog.json')) == []
+    landed = sorted(str(p.relative_to(install_dir)) for p in install_dir.rglob('*') if p.is_file())
+    assert landed == ['SKILL.md', 'references/ok.md'], landed
     assert (install_dir / 'references/ok.md').read_text() == 'ok'
     entry = HubLockFile().get_installed('managed')
     assert sorted(entry['files']) == ['SKILL.md', 'references/ok.md']
     # The update check hashes a fresh fetch, so the installed hash must match the unstripped bundle's.
     assert entry['content_hash'] == content_hash(install_dir) == bundle_content_hash(fetched())
+    from hermes_cli.skill_catalog import installed
+    row, = installed.extend_installed_rows([dict(name='managed')])
+    assert 'provenance' not in row, row
+    from tools.skill_manager_tool import skill_manage
+    changed = '---\nname: managed\ndescription: Managed\n---\nChanged'
+    result = json.loads(skill_manage(action='edit', name='managed', content=changed))
+    assert result['success'], result
+    ok, message = uninstall_skill('managed')
+    assert ok, message
+    assert not install_dir.exists()

@@ -236,6 +236,52 @@ def test_installed_request_processor_cannot_resurrect_cross_origin_secret(
     assert "x-opener-secret" not in headers
 
 
+@pytest.mark.parametrize(("original", "target", "kept"), [
+    # Same normalized origin, but the dotted name goes through a proxy where the literal goes direct.
+    ("http://127.0.0.1:8080/a", "http://127.0.0.1.:8080/b", False),
+    ("http://localhost:8080/a", "http://localhost:8080/other", True),
+    ("https://a.example.test/a", "https://a.example.test/other", True),
+])
+def test_redirect_keeps_credentials_only_when_the_hop_is_dialled_the_same_way(original, target, kept):
+    request = urllib.request.Request(original, headers=_credential_headers())
+    redirected = SafeCredentialRedirectHandler(original).redirect_request(request, None, 302, "Found", {}, target)
+    assert redirected is not None
+    assert redirected.has_header("Authorization") is kept
+
+
+def test_redirect_to_dotted_loopback_reaches_the_proxy_without_installed_or_request_secrets(monkeypatch):
+    source = _server()
+    proxy = _server()  # records the proxied GET (its absolute URL is not /redirect)
+    _RecordingHandler.requests = []
+    _RecordingHandler.redirect_status = 302
+    _RecordingHandler.redirect_to = f"http://127.0.0.1.:{source.server_port}/sink"
+
+    class SecretProcessor(urllib.request.BaseHandler):
+        handler_order = float("inf")  # type: ignore[assignment]
+
+        def http_request(self, request):
+            request.add_header("X-Installed-Secret", "first-hop-only")
+            return request
+
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy.server_port}"}), SecretProcessor()))
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{source.server_port}/redirect",
+                                         headers=_credential_headers())
+        with open_credentialed_url(request, timeout=3) as response:
+            response.read()
+    finally:
+        source.shutdown()
+        proxy.shutdown()
+
+    [(_method, headers)] = _RecordingHandler.requests
+    assert headers["user-agent"] == "hermes-test"
+    assert "authorization" not in headers
+    assert "x-installed-secret" not in headers
+
+
 def test_multihop_redirects_never_resurrect_credentials():
     request = urllib.request.Request(
         "https://a.example.test/models", headers=_credential_headers()

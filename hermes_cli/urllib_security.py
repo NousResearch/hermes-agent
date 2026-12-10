@@ -54,6 +54,14 @@ def dials_loopback(url: str) -> bool:
     return host in ("localhost", "localhost.") or is_loopback_host(host)
 
 
+def _credential_scope(url: str) -> tuple[tuple[str, str, int | None], bool]:
+    """The origin plus, for plaintext ``http://``, whether the hop goes direct or through the
+    installed proxy: ``127.0.0.1`` and ``127.0.0.1.`` share an origin but only the first skips
+    the proxy, so headers kept across that redirect would reach the proxy in clear text."""
+    origin = url_origin(url)
+    return origin, origin[0] == "http" and dials_loopback(url)
+
+
 def _strip_headers(request, keep: frozenset[str]) -> None:
     """Drop every header on *request* whose lowercased name is not in *keep*."""
     for name, _value in list(request.header_items()):
@@ -75,7 +83,7 @@ class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(
         self, original_url: str, *, cross_origin_safe_headers: Iterable[str] = _CROSS_ORIGIN_SAFE_HEADERS
     ) -> None:
-        self._original_origin = url_origin(original_url)
+        self._original_scope = _credential_scope(original_url)
         self._cross_origin_safe_headers = frozenset(str(name).lower() for name in cross_origin_safe_headers)
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -86,7 +94,7 @@ class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
 
         # Allowlist rather than guessing credential header names: normalize_extra_headers
         # permits arbitrary secret-bearing names.
-        if url_origin(urllib.parse.urljoin(req.full_url, newurl)) != self._original_origin:
+        if _credential_scope(urllib.parse.urljoin(req.full_url, newurl)) != self._original_scope:
             _strip_headers(redirected, self._cross_origin_safe_headers)
         return redirected
 
@@ -121,10 +129,10 @@ class _CrossOriginRequestSanitizer(urllib.request.BaseHandler):
     handler_order: ClassVar[Any] = float("inf")
 
     def __init__(self, original_url: str) -> None:
-        self._original_origin = url_origin(original_url)
+        self._original_scope = _credential_scope(original_url)
 
     def _sanitize(self, request: urllib.request.Request):
-        if url_origin(request.full_url) != self._original_origin:
+        if _credential_scope(request.full_url) != self._original_scope:
             _strip_headers(request, _CROSS_ORIGIN_SAFE_HEADERS)
         return request
 

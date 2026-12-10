@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import urllib.request
+from collections.abc import Callable
 
 import pytest
 
@@ -20,8 +21,9 @@ from gateway.relay.media import RelayMediaClient, media_base_url
 from gateway.relay.ws_transport import WEBSOCKETS_AVAILABLE, WebSocketRelayTransport
 
 
-async def _capture_server(reply: bytes):
-    """A local TCP server that records each request's bytes (answering CONNECT like a proxy)."""
+async def _capture_server(reply: bytes | Callable[[], bytes]):
+    """A local TCP server that records each request's bytes (answering CONNECT like a proxy).
+    ``reply`` may be a callable, read per request, for a reply that names the server's port."""
     seen: list[bytes] = []
 
     async def handle(reader, writer):
@@ -31,7 +33,7 @@ async def _capture_server(reply: bytes):
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
             seen.append(await reader.read(65536))
-        writer.write(reply)
+        writer.write(reply() if callable(reply) else reply)
         await writer.drain()
         writer.close()
 
@@ -110,6 +112,57 @@ async def test_media_download_from_dotted_numeric_loopback_keeps_the_proxy_witho
 
     assert direct == []
     assert len(via_proxy) == 1 and b"Authorization" not in via_proxy[0]
+
+
+@pytest.mark.asyncio
+async def test_media_redirect_to_dotted_numeric_loopback_reaches_the_proxy_without_the_bearer(monkeypatch):
+    # ``127.0.0.1`` and ``127.0.0.1.`` share a normalized origin, but only the first hop goes
+    # direct; the redirected one goes through the installed proxy in clear text.
+    proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
+    location: list[bytes] = []
+    connector, connector_port, direct = await _capture_server(lambda: location[0])
+    location.append(f"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1.:{connector_port}/relay/media/abc\r\n"
+                    "Content-Length: 0\r\n\r\n".encode())
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
+    client = RelayMediaClient(media_base_url(f"ws://127.0.0.1:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
+    try:
+        assert await client.download(f"http://127.0.0.1:{connector_port}/relay/media/abc") is None
+    finally:
+        proxy.close()
+        connector.close()
+
+    assert len(direct) == 1 and b"Authorization: Bearer " in direct[0]
+    assert len(via_proxy) == 1 and b"127.0.0.1.:" in via_proxy[0] and b"Authorization" not in via_proxy[0]
+
+
+@pytest.mark.asyncio
+async def test_media_redirect_on_localhost_keeps_the_bearer_and_skips_the_proxy(monkeypatch):
+    proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
+    location: list[bytes] = []
+    hops = []
+
+    def reply() -> bytes:
+        hops.append(None)
+        if len(hops) == 1:
+            return location[0]
+        return b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5\r\n\r\nmedia"
+
+    connector, connector_port, direct = await _capture_server(reply)
+    location.append(f"HTTP/1.1 302 Found\r\nLocation: http://localhost:{connector_port}/relay/media/other\r\n"
+                    "Content-Length: 0\r\n\r\n".encode())
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
+    client = RelayMediaClient(media_base_url(f"ws://localhost:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
+    try:
+        path = await client.download(f"http://localhost:{connector_port}/relay/media/abc")
+    finally:
+        proxy.close()
+        connector.close()
+
+    assert via_proxy == []
+    assert path and len(direct) == 2 and all(b"Authorization: Bearer " in hop for hop in direct)
+    os.unlink(path)
 
 
 @pytest.mark.skipif(not WEBSOCKETS_AVAILABLE, reason="websockets not installed")

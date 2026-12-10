@@ -114,15 +114,21 @@ def account_default_hermes_home() -> Path:
 
 def _apply_pardir(spelled: str) -> str:
     """*spelled* with its ``..`` applied as the OS applies them. POSIX resolves a ``..`` after the
-    symlinks before it, so the parent is realpath'd and the leaf kept (a ``..`` leaf resolves it all);
-    Windows collapses ``..`` lexically first, as ``normpath`` does."""
+    symlink before it, so a ``..`` that follows a symlink climbs the link's target (that prefix comes
+    back realpath'd), and any other ``..`` drops the component before it, which keeps the spelling
+    of a symlinked root or ``profiles/`` dir. Windows collapses ``..`` lexically first, as
+    ``normpath`` does."""
     if os.name == "nt":
         return os.path.normpath(spelled)
-    spelled = spelled.rstrip(os.sep) or spelled
-    head, leaf = os.path.split(spelled)
-    if leaf == os.pardir:
-        return os.path.realpath(spelled)
-    return os.path.join(os.path.realpath(head or os.curdir), leaf)
+    if "\0" in spelled:
+        raise ValueError("embedded null byte")
+    path = os.sep
+    for part in (spelled if os.path.isabs(spelled) else os.path.join(os.getcwd(), spelled)).split(os.sep):
+        if part == os.pardir:
+            path = os.path.dirname(os.path.realpath(path) if os.path.islink(path) else path)
+        elif part and part != os.curdir:
+            path = os.path.join(path, part)
+    return path
 
 
 def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:

@@ -99,6 +99,32 @@ class TestGetDefaultHermesRoot:
 
         assert get_default_hermes_root() == link
 
+    @pytest.mark.require_symlinks
+    def test_dotdot_home_keeps_a_symlinked_profiles_dir_under_its_root(self, tmp_path, monkeypatch):
+        """Only a ".." right after a symlink climbs the link's target: with <root>/profiles linked to
+        another disk, both ".." spellings still name <root>, for the root, -p default and the guard."""
+        from hermes_cli import profiles
+
+        custom_root = tmp_path / "deployment"
+        (custom_root / "tmp").mkdir(parents=True)
+        (custom_root / "config.yaml").write_text("")
+        disk = tmp_path / "disk" / "profiles"
+        for name in ("x", "w"):
+            (disk / name).mkdir(parents=True)
+            (disk / name / "config.yaml").write_text("")
+        (custom_root / "profiles").symlink_to(disk, target_is_directory=True)
+        dead = custom_root / "profiles" / "dead"
+        hermes_constants.mark_named_profile_deleted(dead)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        for spelled in (f"{custom_root}/tmp/../profiles/w", f"{custom_root}/profiles/x/../w"):
+            monkeypatch.setenv("HERMES_HOME", spelled)
+            assert get_default_hermes_root() == custom_root
+            assert Path(profiles.resolve_profile_env("default")) == custom_root
+            for mkdir_spelling in (dead, f"{custom_root}/profiles/x/./../dead"):
+                with pytest.raises(FileNotFoundError):
+                    os.mkdir(mkdir_spelling)
+
     def test_dotdot_profile_is_named_for_its_real_leaf(self, tmp_path, monkeypatch):
         from hermes_cli import profiles
 
@@ -122,6 +148,13 @@ class TestGetDefaultHermesRoot:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "deployment"))
 
         assert hermes_constants.profile_name_for_home(f"{tmp_path}/x/\0/../y") is None
+
+    @pytest.mark.platforms("linux", "macos")
+    def test_dotdot_drops_no_nul_component_on_posix(self, tmp_path, monkeypatch):
+        """POSIX fails a NUL as realpath did, even where the ".." would drop the component holding it."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "deployment"))
+
+        assert hermes_constants.profile_name_for_home(f"{tmp_path}/deployment/profiles/bad\0/../w") is None
 
     @pytest.mark.platforms("linux", "macos")
     def test_dotdot_environment_home_with_a_nul_byte_stays_its_own_root(self, tmp_path):

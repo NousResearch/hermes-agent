@@ -753,7 +753,7 @@ class HostedRoomDriverRepository(Protocol):
         """Release an idle lease; an already released lease replays with ``idempotent=True``."""
         ...
 
-    def admit_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, payload: Mapping[str, JsonValue], now: float | None = None) -> Mapping[str, JsonValue]:
+    def admit_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, payload: Mapping[str, JsonValue], now: float | None = None, expected_latest_seq: int | None = None) -> Mapping[str, JsonValue]:
         """Admit a queued task for a live room; an identical task replays, a different one refuses ``TaskConflictError``."""
         ...
 
@@ -823,6 +823,14 @@ class HostedRoomDriverRepository(Protocol):
 
     def prune_published_terminal_tasks(self, *, placement: HostedPlacement, room_id: str, now: float | None = None, retention_seconds: float = 2592000.0, retain: int = 2048) -> int:
         """Delete published terminal tasks past the retention and count bounds; returns the deleted count."""
+        ...
+
+    def pending_followups(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping, ...]:
+        """Settled parents still owed one reply with their source and discussion fences."""
+        ...
+
+    def dismiss_followup(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, execution_generation: int) -> None:
+        """Forget one exact cohort after its room authority no longer permits a continuation."""
         ...
 
     def get_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue]:

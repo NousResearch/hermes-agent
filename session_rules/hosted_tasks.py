@@ -24,7 +24,7 @@ MAX_TASK_PRUNE_BATCH = 1000
 
 
 _TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
-_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing"})
+_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing", "room_followup"})
 
 
 _identifier = partial(identifier, error=DriverValidationError, max_chars=MAX_IDENTIFIER_CHARS)
@@ -32,6 +32,31 @@ _bounded_int = partial(bounded_int, error=DriverValidationError)
 
 
 MAX_TASK_INPUT_EVENTS = 128
+
+
+def validate_delegation_ids(ids):
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 128:
+        raise DriverValidationError("invalid room delegation IDs")
+    normalized = [_identifier(item, label="delegation_id") for item in ids]
+    if ids != sorted(set(normalized)):
+        raise DriverValidationError("room delegation IDs must be sorted and unique")
+    return ids
+
+
+def validate_room_followup(value, *, receipt=False):
+    fields = {"delegation_ids", "ready"} if receipt else {"delegation_ids", "task_id", "execution_generation"}
+    if not isinstance(value, dict) or set(value) != fields:
+        raise DriverValidationError("invalid room follow-up")
+    ids = validate_delegation_ids(value["delegation_ids"])
+    if receipt:
+        if type(value["ready"]) is not bool:
+            raise DriverValidationError("invalid room follow-up readiness")
+    else:
+        if _identifier(value["task_id"], label="originating room task") != value["task_id"]:
+            raise DriverValidationError("invalid originating room task")
+        if type(value["execution_generation"]) is not int or value["execution_generation"] < 1:
+            raise DriverValidationError("invalid originating room task generation")
+    return {**value, "delegation_ids": ids}
 
 
 def validate_task_input(value: Any) -> dict[str, Any]:
@@ -82,6 +107,8 @@ def normalize_task_payload(value: Any) -> tuple[dict[str, Any], str, str]:
     source_event_seq = _bounded_int(
         value["source_event_seq"], message="source_event_seq must be a positive integer", low=1)
     normalized = {"target_profile": target_profile, "prompt": prompt, "source_event_seq": source_event_seq}
+    if "room_followup" in value:
+        normalized["room_followup"] = validate_room_followup(value["room_followup"])
     if "input_context" in value:
         try:
             normalized["input_context"] = validate_task_input(value["input_context"])

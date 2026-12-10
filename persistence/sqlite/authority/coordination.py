@@ -456,9 +456,25 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str,
                                    origin_ui_session_id: str, parent_session_id: Optional[SessionId],
                                    dispatched_at: float, owner: OwnerStamp, task: JsonValue,
-                                   origin_session_id: str = '') -> None:
+                                   origin_session_id: str = '', room_parent: tuple[str, str, int] | None = None) -> None:
         now = time.time()
         def _do(conn):
+            if conn.execute("SELECT 1 FROM room_delegation_results WHERE delegation_id=?", (delegation_id,)).fetchone():
+                raise AuthorityRefusal("admission_conflict", field="delegation_id")
+            if room_parent is not None:
+                if conn.execute("SELECT 1 FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone():
+                    raise AuthorityRefusal("admission_conflict", field="delegation_id")
+                session_id, admission_id, generation = room_parent
+                parent = conn.execute("""SELECT 1 FROM session_admissions WHERE
+                    target_session_id=? AND admission_id=? AND generation=? AND status='started'""",
+                    (session_id, admission_id, generation)).fetchone()
+                if parent is None:
+                    raise AuthorityRefusal('stale_generation')
+                if conn.execute("SELECT COUNT(*) FROM room_delegation_results WHERE parent_admission_id=?",
+                                (admission_id,)).fetchone()[0] >= 128:
+                    raise AuthorityRefusal('queue_full', field='delegation_ids')
+                conn.execute("INSERT INTO room_delegation_results(delegation_id,parent_admission_id) VALUES (?,?)",
+                             (delegation_id, admission_id))
             conn.execute("""INSERT OR REPLACE INTO async_delegations
                    (delegation_id, origin_session, origin_ui_session_id,
                     parent_session_id, state, dispatched_at, updated_at,
@@ -502,18 +518,35 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
 
     # The finished state, event and result; a ``pending`` completion then waits for delivery, a ``delivered`` one
     # (every child of the unit waits on a promised automatic resume) is recorded but never offered.
+    def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
+        field = 'r.result_text' if results else 'NULL'
+        def read(conn):
+            rows = conn.execute(f"""SELECT r.delegation_id, r.result_text IS NOT NULL, {field}
+                FROM room_delegation_results r JOIN session_admissions a ON a.admission_id=r.parent_admission_id
+                WHERE a.target_session_id=? AND r.parent_admission_id=? ORDER BY r.delegation_id""",
+                (session_id, admission_id))
+            return tuple((key, bool(ready), text) for key, ready, text in rows)
+        with translated():
+            return self._ledger_read(read)
+
     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float,
                                      event: JsonValue, result: JsonValue,
-                                     delivery: Literal["pending", "delivered"] = "pending") -> None:
+                                     delivery: Literal["pending", "delivered"] = "pending", room_result: str | None = None) -> None:
         if delivery not in COMPLETION_DELIVERIES:
             raise AuthorityRefusal("invalid_params", field="delivery")
         now = time.time()
         def _do(conn):
+            room = conn.execute("SELECT 1 FROM room_delegation_results WHERE delegation_id=?", (delegation_id,)).fetchone()
+            if room and room_result is None:
+                raise AuthorityRefusal("invalid_params", field="room_result")
+            if room:
+                conn.execute("UPDATE room_delegation_results SET result_text=? WHERE delegation_id=? AND result_text IS NULL",
+                             (room_result, delegation_id))
             conn.execute("""UPDATE async_delegations SET state=?, completed_at=?, updated_at=?,
                    event_json=?, result_json=?, delivery_state=?
                    WHERE delegation_id=?""",
                 (state, completed_at, now,
-                 json.dumps(event), json.dumps(result), delivery, delegation_id))
+                 json.dumps(event), json.dumps(result), 'delivered' if room else delivery, delegation_id))
         with translated():
             self._ledger_write(_do)
 
@@ -550,9 +583,12 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                        updated_at=?, event_json=?, result_json=?, delivery_state=?
                        WHERE delegation_id=? AND state=? AND updated_at=?""",
                     (recovery.completed_at, now, json.dumps(recovery.event), json.dumps(recovery.result),
-                     recovery.delivery, recovery.delegation_id, recovery.expected_state,
+                     'delivered' if recovery.room_result is not None else recovery.delivery, recovery.delegation_id, recovery.expected_state,
                      recovery.expected_updated_at))
                 recovered += cursor.rowcount
+                if cursor.rowcount and recovery.room_result is not None:
+                    conn.execute("UPDATE room_delegation_results SET result_text=? WHERE delegation_id=? AND result_text IS NULL",
+                                 (recovery.room_result, recovery.delegation_id))
             return recovered
         with translated():
             return self._ledger_write(_do)
@@ -617,6 +653,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         now = time.time()
         def _do(conn):
+            if conn.execute("SELECT 1 FROM room_delegation_results WHERE delegation_id=?", (delegation_id,)).fetchone():
+                return False
             row = conn.execute(
                 "SELECT delivery_state FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
             if row is None:
@@ -678,6 +716,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def reopen_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
         now = time.time()
         def _do(conn):
+            if conn.execute("SELECT 1 FROM room_delegation_results WHERE delegation_id=?", (delegation_id,)).fetchone():
+                return None
             exhausted = conn.execute("""UPDATE async_delegations SET delivery_state='dropped', updated_at=?
                    WHERE delegation_id=? AND delivery_state='delivered' AND delivery_attempts>=?""",
                 (now, delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS))
@@ -700,6 +740,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     # The cleanup of a dispatch whose submit was never scheduled.
     def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
         def _do(conn):
+            conn.execute("DELETE FROM room_delegation_results WHERE delegation_id=? AND result_text IS NULL", (delegation_id,))
             conn.execute("DELETE FROM async_delegations WHERE delegation_id=?", (delegation_id,))
         with translated():
             self._ledger_write(_do)
@@ -825,7 +866,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         def _read(conn):
             return conn.execute("""SELECT event_json, completed_at, dispatched_at, delivery_attempts
                    FROM async_delegations
-                   WHERE delegation_id=? AND delivery_state='delivered' AND event_json IS NOT NULL""",
+                   WHERE delegation_id=? AND delivery_state='delivered' AND event_json IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM room_delegation_results r WHERE r.delegation_id=async_delegations.delegation_id)""",
                 (delegation_id,)).fetchone()
         with translated():
             row = self._ledger_read(_read)

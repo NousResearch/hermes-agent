@@ -579,7 +579,8 @@ class HostedRoomService:
         dispatch = build_member_dispatch(
             binding=binding, route=route, room_id=identity.room_id, task_id=identity.task_id,
             target_profile=route.target_profile, execution_generation=execution_generation,
-            source_event_seq=source_event_seq, prompt=prompt, trace_id=route.trace_id)
+            source_event_seq=source_event_seq, prompt=prompt, trace_id=route.trace_id,
+            thread_id=identity.thread_id, room_followup=payload.get("room_followup"))
         refresh = _hook(client, "refresh_receipt")
         if task.get("status") == "deferred" and refresh is not None:
             refresh(dispatch=dispatch.as_mapping(), grant=route.grant)
@@ -602,7 +603,7 @@ class HostedRoomService:
             binding=binding, route=route, room_id=identity.room_id, task_id=identity.task_id,
             target_profile=route.target_profile, execution_generation=int(task["execution_generation"]),
             source_event_seq=int(payload["source_event_seq"]), prompt=str(payload["prompt"]),
-            trace_id=route.trace_id)
+            trace_id=route.trace_id, thread_id=identity.thread_id, room_followup=payload.get("room_followup"))
         result = close(dispatch=dispatch.as_mapping(), grant=route.grant)
         return isinstance(result, Mapping) and result.get("closed") is True
 
@@ -770,7 +771,7 @@ class HostedRoomService:
         return max(cursor, int(appended["seq"]))
 
     def _append_room_status(
-        self, room: Mapping[str, Any], decision: discussion.DiscussionDecision) -> None:
+        self, room: Mapping[str, Any], decision: discussion.DiscussionDecision, *, expected_latest_seq=None) -> None:
         if decision.discussion_event_id is None:
             return
         gateway_id, epoch = _authority(room)
@@ -784,7 +785,7 @@ class HostedRoomService:
                 "status": decision.status, "reason_code": decision.reason,
                 "thread_id": decision.thread_id,
                 "discussion_event_id": decision.discussion_event_id},
-            authority_gateway_id=gateway_id, authority_epoch=epoch)
+            authority_gateway_id=gateway_id, authority_epoch=epoch, expected_latest_seq=expected_latest_seq)
 
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
@@ -841,6 +842,9 @@ class HostedRoomService:
                 self._append_room_status(room, decision)
             elif decision.status == "route":
                 self._start_router(binding, room, snapshot, decision)
+        if decision.status in {"settled", "idle", "bounded"}:
+            from tui_gateway.hosted_room_followups import prepare_followups
+            prepare_followups(self, binding)
 
     def profile_homes(self) -> Mapping[str, Path]:
         """Profile name -> home, for the router's member roles (``profile.yaml`` descriptions)."""

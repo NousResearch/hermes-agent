@@ -74,6 +74,33 @@ def test_acquire_lease_creates_extends_and_refuses_another_live_generation(backe
         _lease(store, process="proc-b", now=150.0)
 
 
+def test_followup_admission_consumes_only_its_exact_origin_and_room_cursor(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store)
+    parent = _identity()
+    source = store.hosted_rooms.append_event(placement="profile", room_id=ROOM, event_id="source", kind="message.user",
+        actor={"kind": "user", "id": "human"}, payload={"text": "investigate", "thread_id": parent.thread_id},
+        authority_gateway_id="gw", authority_epoch=1, now=100)
+    payload = _payload(source["seq"], target_member_id="m1")
+    repo = store.hosted_room_driver
+    repo.admit_task(parent, placement="profile", payload=payload, now=100)
+    attempt = _start(store, _lease(store))
+    descriptor = {"ready": True, "delegation_ids": ["deleg_a"]}
+    _settle(store, attempt, result={"text": "Started", "room_followup": descriptor})
+    [owed] = repo.pending_followups(placement="profile", room_id=ROOM)
+    assert owed["task"]["identity"] == parent and owed["source"]["event_id"] == "source"
+    child = HostedTaskIdentity(ROOM, "followup", parent.thread_id, "continuation")
+    ref = {"task_id": parent.task_id, "execution_generation": 1, "delegation_ids": descriptor["delegation_ids"]}
+    for cursor, ids in [(source["seq"] - 1, ["deleg_a"]), (source["seq"], ["deleg_b"])]:
+        with pytest.raises(StaleTaskError):
+            repo.admit_task(child, placement="profile", payload={**payload, "room_followup": {**ref, "delegation_ids": ids}},
+                            expected_latest_seq=cursor, now=125)
+    args = dict(placement="profile", payload={**payload, "room_followup": ref}, expected_latest_seq=source["seq"], now=125)
+    assert repo.admit_task(child, **args)["status"] == "queued"
+    assert repo.admit_task(child, **args)["idempotent"]
+    assert not repo.pending_followups(placement="profile", room_id=ROOM)
+
+
 def test_acquire_lease_takes_over_an_expired_or_released_lease_with_the_next_generation(backend, scope_a):
     store = backend.open(scope_a)
     _room(store)

@@ -61,7 +61,7 @@ class InternalSessionRPC(Protocol):
     def submit(
         self, *, profile: str, session_id: str, prompt: str, source: str, task: HostedTaskIdentity,
         execution_generation: int, on_terminal: Callable[[Mapping[str, Any]], None], member_id: str,
-        attachments: Sequence[Mapping[str, Any]] | None = None,
+        attachments: Sequence[Mapping[str, Any]] | None = None, room_followup: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]: ...
     def history(
         self, *, profile: str, session_id: str, source: str) -> Sequence[Mapping[str, Any]]: ...
@@ -864,6 +864,7 @@ class HostedRoomRuntime:
                     task=attempt.identity, execution_generation=attempt.execution_generation,
                     attachments=attachments,
                     member_id=_member_id(task),
+                    **({"room_followup": task["payload"]["room_followup"]} if "room_followup" in task["payload"] else {}),
                     on_terminal=lambda receipt: self._on_terminal(binding, attempt, receipt))
                 self._unavailable_route_retries.pop(
                     (task["identity"].room_id, _member_id(task)), None)
@@ -1310,12 +1311,15 @@ def discarded_receipt(result: Mapping[str, Any], task: Mapping[str, Any]) -> _Te
 
 
 def _bounded_terminal_result(receipt: Mapping[str, Any]) -> dict[str, Any]:
+    from session_rules.hosted_tasks import validate_room_followup
     text, truncated = _truncate_utf8(receipt.get("text", ""), max_bytes=MAX_TERMINAL_TEXT_BYTES)
     error, error_truncated = _truncate_utf8(receipt.get("error", ""), max_bytes=4096)
     tools = turn_tool_records(receipt.get("tools"))
     omitted = receipt.get("tools_omitted")
     return {
         "message_id": receipt.get("message_id"), "text": text,
+        **({"room_followup": validate_room_followup(receipt["room_followup"], receipt=True)}
+           if receipt.get("room_followup") is not None else {}),
         **({"error": error} if error else {}),
         **({"truncated": True} if truncated or error_truncated else {}),
         **({"tools": tools} if tools else {}),
@@ -1339,7 +1343,7 @@ def _find_terminal_receipt(
             status=cast(TerminalStatus, status), settlement_id=receipt_id,
             result=_bounded_terminal_result(
                 {"message_id": receipt_id, "text": message.get("content", ""), "tools": message.get("tools"),
-                 "tools_omitted": message.get("tools_omitted")}))
+                 "tools_omitted": message.get("tools_omitted"), "room_followup": message.get("room_followup")}))
     return None
 
 

@@ -113,7 +113,8 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                         and attempt_retired(stored, params.get('execution_generation'))):
                     from gateway.session_hosted_transport import source_attachment_digests
                     manifest = stored['payload'].get('attachments', [])
-                    return {**result, 'retired': True, 'prompt': stored['payload']['prompt'], 'attachments': manifest,
+                    return {**result, 'retired': True, 'room_followup': stored['payload'].get('room_followup'),
+                            'prompt': stored['payload']['prompt'], 'attachments': manifest,
                             'attachment_digests': source_attachment_digests(self, member, room_id, manifest)}
         if operation in {'submit', 'execute', 'attachment'}:
             matches = [t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
@@ -142,7 +143,8 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             else:
                 from gateway.session_hosted_transport import source_attachment_digests
                 manifest = payload.get('attachments', [])
-                result.update(prompt=payload['prompt'], attachments=manifest,
+                result.update(room_delegation_tracking_v1=True, room_followup=payload.get('room_followup'),
+                              prompt=payload['prompt'], attachments=manifest,
                               attachment_digests=source_attachment_digests(self, member, room_id, manifest))
         return result
 
@@ -281,8 +283,12 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                         if t['identity'] == identity)
             rpc = self._resolve_member_transport(HostedRoomBinding(identity.room_id,
                 room['authority_gateway_id'], room['authority_epoch']), task)
-            if (getattr(rpc, 'ref', None) != ref
-                    or row['payload'] != committed_submission_payload(rpc, task['payload']['prompt'], task['payload'].get('attachments'))):
+            from gateway.session_hosted_delegations import followup_prompt, matches_hosted_payload
+            reference = task['payload'].get('room_followup')
+            prompt = followup_prompt(self.store, ref.session_id, owner, identity, task['payload']['prompt'], reference)
+            if (getattr(rpc, 'ref', None) != ref or not matches_hosted_payload(
+                    row['payload'], committed_submission_payload(rpc, prompt, task['payload'].get('attachments')),
+                    original=reference is None)):
                 raise ValueError('changed hosted binding')
             retired = attempt_retired(task, generation)
             # A retired attempt still needs a seated, served member: only the attempt check is skipped.

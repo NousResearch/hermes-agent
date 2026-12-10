@@ -62,7 +62,7 @@ _MEMBER_CONTROL_FRAME_RELABEL = "[member-quoted "
 _TURN_ID_RE = re.compile(
     r"^d(?P<source>[1-9][0-9]*)\.r(?P<round>0|[1-9][0-9]*)\."
     r"p(?P<position>[0-5])\.s(?P<seen>[1-9][0-9]*)\."
-    r"m(?P<member>[0-9a-f]{24})$")
+    r"m(?P<member>[0-9a-f]{24})(?:\.f[0-9a-f]{24})?$")
 
 
 def turn_round(turn_id: str) -> int | None:
@@ -674,8 +674,11 @@ def _make_task_plan(
     *, room: DiscussionRoom, discussion_event: _ValidatedEvent, member: DiscussionMember, member_index: int,
     round_index: int, seen_through_seq: int, prompt: str,
     input_context: Mapping[str, Any] | None = None,
-    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False) -> DiscussionTaskPlan:
+    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False,
+    room_followup: Mapping[str, Any] | None = None) -> DiscussionTaskPlan:
     turn_id = f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}.m{_member_digest(member)}"
+    if room_followup:
+        turn_id += ".f" + hashlib.sha256(compact_json(room_followup).encode()).hexdigest()[:24]
     if attachments:
         attachments = driver.validate_bound_task_manifest(list(attachments))
     # A routing turn's id omits its prompt: the planner re-mints it on every replay to find its receipt, and
@@ -686,6 +689,7 @@ def _make_task_plan(
         "room_id": room.room_id,
         "round_index": round_index, "seen_through_seq": seen_through_seq, "source_event_seq": discussion_event.seq,
         "thread_id": discussion_event.payload["thread_id"],
+        **({"room_followup": room_followup} if room_followup else {}),
         **({"input_context": input_context} if input_context is not None else {}),
         **({"attachments": attachments} if attachments else {}),
         **({"lead_routing": True} if lead_routing else {})})
@@ -701,6 +705,8 @@ def _make_task_plan(
         payload["input_context"] = dict(input_context)
     if lead_routing:
         payload["lead_routing"] = True
+    if room_followup:
+        payload["room_followup"] = dict(room_followup)
     return DiscussionTaskPlan(
         identity, payload, discussion_event.event_id, member, member_index, round_index, seen_through_seq)
 
@@ -964,10 +970,28 @@ def reconstruct_task_plan(
     reconstructed = _make_task_plan(
         room=room, discussion_event=discussion, member=member, member_index=int(match.group("position")),
         round_index=int(match.group("round")), seen_through_seq=int(match.group("seen")), prompt=prompt,
-        input_context=input_context, attachments=attachments, lead_routing=lead_routing)
+        input_context=input_context, attachments=attachments, lead_routing=lead_routing,
+        room_followup=payload.get("room_followup"))
     if reconstructed.identity != identity or dict(reconstructed.payload) != dict(payload):
         raise DiscussionReconstructionError("driver task failed deterministic reconstruction")
     return reconstructed
+
+
+def followup_plan(room_value, source, parent, *, local_profiles):
+    """This member's results return to its original discussion, even after the active projection compacts."""
+    room = validate_room(room_value, local_profiles=local_profiles)
+    member = next((m for m in room.members if m.member_id == parent["payload"]["target_member_id"]), None)
+    match = _TURN_ID_RE.fullmatch(parent["identity"].turn_id)
+    if member is None or not match or _member_digest(member) != match.group("member"):
+        return None
+    source, = _validated_events([source], room=room)
+    ref = {"task_id": parent["identity"].task_id, "execution_generation": parent["execution_generation"],
+           "delegation_ids": parent["result"]["room_followup"]["delegation_ids"]}
+    return _make_task_plan(
+        room=room, discussion_event=source, member=member, member_index=room.members.index(member),
+        round_index=int(match.group("round")), seen_through_seq=source.seq,
+        prompt="Review the completed delegation results for this request. Verify the findings and report the outcome to the room.",
+        input_context={"watermark": 0, "event_seqs": [source.seq]}, room_followup=ref)
 
 
 def _turn_coordinates(task: DiscussionTaskPlan) -> dict[str, Any]:

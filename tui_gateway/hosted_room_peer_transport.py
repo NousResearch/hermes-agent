@@ -27,6 +27,8 @@ class HostedRoomPeerClient(Protocol):
     def prepare(self, *, room_id: str, profile: str, source: str, grant: str, create: bool,
                 expected_session_id: str | None = None) -> Mapping[str, Any] | None: ...
     def dispatch(self, *, dispatch: Mapping[str, Any], grant: str) -> Mapping[str, Any]: ...
+    def room_followup_status(self, *, task_id: str, execution_generation: int,
+                             delegation_ids: list[str], grant: str) -> bool | None: ...
     def history(self, *, room_id: str, profile: str, session_id: str, grant: str,
                 task_id: str | None = None, execution_generation: int | None = None,
                 ) -> Sequence[Mapping[str, Any]]: ...
@@ -98,6 +100,7 @@ class FailoverHostedRoomPeerClient:
         return call
 
     prepare, dispatch, history, status, stop = map(_delegate, ("prepare", "dispatch", "history", "status", "stop"))
+    room_followup_status = _delegate("room_followup_status")
     del _delegate
 
     def bind_room_scope(self, **kwargs):
@@ -142,10 +145,13 @@ def route_identity(
 def build_member_dispatch(
     *, binding: HostedRoomBinding, route: PeerMemberRoute, room_id: str, task_id: str,
     target_profile: str, execution_generation: int, source_event_seq: int, prompt: str,
-    trace_id: str) -> HostedMemberDispatch:
+    trace_id: str, thread_id: str | None = None,
+    room_followup: Mapping[str, Any] | None = None) -> HostedMemberDispatch:
     """Build the fully fenced member dispatch shared by submit and recovery."""
     return HostedMemberDispatch.from_mapping({
         "protocol_version": PROTOCOL_VERSION, "room_id": room_id,
+        **({"thread_id": thread_id} if thread_id else {}),
+        **({"room_followup": room_followup} if room_followup is not None else {}),
         "home_install_id": route.home_install_id, "authority_gateway_id": binding.gateway_id,
         "authority_epoch": binding.authority_epoch, "member_id": route.member_id,
         "target_install_id": route.target_install_id, "target_profile": target_profile,
@@ -220,6 +226,7 @@ class PeerHostedRoomTransport(InternalSessionRPC):
         self, *, profile: str, session_id: str, prompt: str, source: str, task: HostedTaskIdentity,
         execution_generation: int, on_terminal: Callable[[Mapping[str, Any]], None],
         member_id: str | None = None, attachments: Sequence[Mapping[str, Any]] | None = None,
+        room_followup: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
         if attachments:  # the driver refuses files before submit on this route
             raise ValueError("attachments_unsupported_on_route: peer route cannot carry files")
@@ -233,6 +240,7 @@ class PeerHostedRoomTransport(InternalSessionRPC):
             binding=self.binding, route=self.route, room_id=task.room_id, task_id=task.task_id,
             target_profile=profile, execution_generation=execution_generation,
             source_event_seq=self.source_event_seq, prompt=prompt,
+            thread_id=task.thread_id, room_followup=room_followup,
             trace_id=self.route.trace_id or f"trace-{uuid.uuid4().hex}")
         self._dispatch = dispatch
         self.task_id, self.execution_generation = task.task_id, execution_generation
@@ -241,6 +249,11 @@ class PeerHostedRoomTransport(InternalSessionRPC):
         if result.get("status") in {"settled", "failed", "cancelled"}:
             on_terminal(result)
         return result
+
+    def room_followup_status(self, *, task_id: str, execution_generation: int,
+                             delegation_ids: list[str]) -> bool | None:
+        return self.client.room_followup_status(task_id=task_id, execution_generation=execution_generation,
+                                                delegation_ids=delegation_ids, grant=self.route.grant)
 
     def history(self, *, profile: str, session_id: str, source: str) -> Sequence[Mapping[str, Any]]:
         self._validate_coordinates(profile=profile, source=source)

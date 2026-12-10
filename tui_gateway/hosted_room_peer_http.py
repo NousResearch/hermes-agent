@@ -209,6 +209,12 @@ def _run_path(record: Mapping[str, Any], *suffix: str) -> str:
 
 def _run_status(full: Mapping[str, Any]) -> dict[str, Any]:
     status = {key: full[key] for key in _RUN_STATUS_KEYS if key in full}
+    if full.get("status") == "completed" and "room_followup" in full:
+        from session_rules.hosted_tasks import DriverValidationError, validate_room_followup
+        try:
+            status["room_followup"] = validate_room_followup(full["room_followup"], receipt=True)
+        except DriverValidationError:
+            pass  # A malformed extension cannot schedule work or suppress the ordinary parent reply.
     if "pending_controls" in full:
         prompt = next((p for p in full["pending_controls"] if p.get("kind") == "approval"), None)
         status["approval"] = None if prompt is None else {
@@ -460,13 +466,22 @@ class PeerRunsHTTPClient:
     def _admit_dispatch(self, checked: HostedMemberDispatch, *, grant: str) -> Mapping[str, Any]:
         session_id = self._session_id(checked, grant=grant)
 
+        wire = checked.as_mapping()
+        headers = {"Idempotency-Key": f"room:{checked.task_id}:{checked.execution_generation}"}
+        # Older lenders accept this same v2 dispatch and ignore the thread header.
+        # Only a terminal receipt from a cooperating lender advertises a cohort.
+        if thread := wire.pop("thread_id", None):
+            headers["X-Hermes-Room-Thread"] = thread
+        if followup := checked.room_followup:
+            origin = self._receipt(followup["task_id"], followup["execution_generation"])
+            if origin is None or not thread:
+                raise PeerRunsHTTPError("peer room follow-up has no originating run", not_admitted=True)
+            headers["X-Hermes-Room-Parent-Run"] = origin["run_id"]
+
         def admit() -> dict[str, Any]:
             result = self._request(
-                "/v1/runs", method="POST",
-                body={"input": checked.prompt, "hosted_room_dispatch": checked.as_mapping()},
-                headers={
-                    "Idempotency-Key": f"room:{checked.task_id}:{checked.execution_generation}"},
-                room_grant=grant)
+                "/v1/runs", method="POST", body={"input": checked.prompt, "hosted_room_dispatch": wire},
+                headers=headers, room_grant=grant)
 
             if not str(result.get("run_id") or ""):
                 raise PeerRunsHTTPError(
@@ -494,6 +509,8 @@ class PeerRunsHTTPClient:
                 ) from replay_error
         run_id = str(result.get("run_id") or "")
         self._save_receipt(checked, run_id=run_id, session_id=session_id)
+        if checked.room_followup:
+            self._terminal_receipts.add((followup["task_id"], followup["execution_generation"]))
         return self._accepted(
             checked, run_id=run_id, session_id=session_id,
             replayed=bool(result.get("replayed", False)))
@@ -547,7 +564,7 @@ class PeerRunsHTTPClient:
         cached = self._status_cache.get(run_id)
         if cached is not None:
             status = cached["status"]
-            if status.get("status") in _TERMINAL_RUN_STATES:
+            if status.get("status") in _TERMINAL_RUN_STATES and status.get("room_followup", {}).get("ready", True):
                 return status
             if now < float(cached["next_poll_at"]):
                 error = cached.get("error")
@@ -558,7 +575,8 @@ class PeerRunsHTTPClient:
         entry = {"delay": delay, "next_poll_at": now + delay,
                  "approvals": cached.get("approvals", {}) if cached is not None else {}}
         try:
-            full = self._request(_run_path(record), room_grant=self._require_room_grant(grant))
+            full = self._request(_run_path(record), room_grant=self._require_room_grant(grant),
+                                 headers={"X-Hermes-Room-Followup-Status": "1"})
             if full.get("status") == "unknown" and str(full.get("run_id") or "") == run_id:
                 full = self._resolve_unknown(record, full, grant)
             status = _run_status(full)
@@ -576,7 +594,10 @@ class PeerRunsHTTPClient:
                 "request_id": approval["request_id"],
                 **{key: status[key] for key in ("execution_generation",) if key in status}})
         self._status_cache = {run_id: {"status": status, **entry}}
-        if status.get("status") in _TERMINAL_RUN_STATES:
+        # Keep a receipt for the second poll even when the room moves on to another
+        # member. A bound durable store can always load it again after memory eviction.
+        if status.get("status") in _TERMINAL_RUN_STATES and (
+                self.receipt_store is not None or "room_followup" not in status):
             self._terminal_receipts.add(
                 (str(record["task_id"]), int(record["execution_generation"])))
         return status
@@ -607,6 +628,7 @@ class PeerRunsHTTPClient:
             "execution_generation": receipt["execution_generation"],
             "status": "settled" if state == "completed" else "failed",
             "message_id": f"peer-run:{status.get('run_id')}",
+            **({"room_followup": status["room_followup"]} if "room_followup" in status else {}),
             "content": status.get("output") or status.get("error") or ""}]
 
     def status(
@@ -625,7 +647,23 @@ class PeerRunsHTTPClient:
             "run_execution_generation": status.get("execution_generation"),
             "status": status.get("status"), "run_id": status.get("run_id"),
             "approval": status.get("approval"),
-            **{key: status[key] for key in ("tool", "progress_at") if key in status}}
+            **{key: status[key] for key in ("tool", "progress_at", "room_followup") if key in status}}
+
+    def room_followup_status(self, *, task_id: str, execution_generation: int,
+                             delegation_ids: list[str], grant: str) -> bool | None:
+        record = self._receipt(task_id, execution_generation)
+        if record is None:
+            return False
+        try:
+            status = self._poll_receipt(record, grant=grant)
+        except PeerRunsHTTPError as exc:
+            if exc.status_code == 404 and exc.error_code == "run_not_found":
+                return False
+            raise
+        cohort = status.get("room_followup")
+        if not cohort or cohort["delegation_ids"] != delegation_ids:
+            return False
+        return True if cohort["ready"] else None
 
     def approve_receipt(
         self, *, task_id: str, execution_generation: int, request_id: str, choice: str, grant: str

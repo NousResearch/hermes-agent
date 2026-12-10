@@ -40,7 +40,7 @@ from .hosted_room_driver_tasks import (
     run_fence,
     tasks_in_order,
 )
-from .hosted_room_tables import read_tables, task_view, write_tables
+from .hosted_room_tables import event_from_row, read_tables, task_view, write_tables
 from .hosted_room_work import capture_transition_locked
 
 __all__ = ["InMemoryHostedRoomDriverRepository"]
@@ -147,7 +147,8 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
         with write_tables(self._store, placement) as tables:
             published = {key[0] for key in tables["hosted_room_policy_publications"].get(room_id, {}) if key[1] in _TERMINAL_PUBLICATIONS}
             rows = [row for row in tables["hosted_room_driver_tasks"].get(room_id, {}).values()
-                    if row["status"] in {"settled", "failed", "cancelled"} and row["task_id"] in published]
+                    if row["status"] in {"settled", "failed", "cancelled"} and row["task_id"] in published
+                    and row["task_id"] not in tables["hosted_room_followups"].get(room_id, {})]
             # ORDER BY terminal_at DESC, task_id ASC: SQLite sorts NULL below every number, so a NULL terminal_at comes last.
             rows.sort(key=lambda row: (row["terminal_at"] is None, -float(row["terminal_at"] or 0.0), row["task_id"]))
             cutoff = now - float(retention_seconds)
@@ -158,6 +159,39 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
             for task_id in candidates:
                 del tasks[task_id]
             return len(candidates)
+
+    def pending_followups(self, *, placement, room_id):
+        tables = read_tables(self._store, placement)
+        owed = tables["hosted_room_followups"].get(room_id, {})
+        if not owed:
+            return ()
+        room = tables["hosted_rooms"][room_id]
+        events = [event_from_row(row) for _, row in sorted(tables["hosted_room_events"][room_id].items())]
+        pending = []
+        for row in tasks_in_order(tables, room_id):
+            if row["task_id"] not in owed:
+                continue
+            parent = task_view(row)
+            source = next(e for e in events if e["seq"] == row["source_event_seq"] and e["kind"] == "message.user")
+            after = [e for e in events if e["seq"] > source["seq"]]
+            discussion = [e for e in after if e["payload"].get("discussion_event_id") == source["event_id"]]
+            latest = next((e for e in reversed(discussion) if e["kind"] in {"room.activity", "room.continued"}), None)
+            stopped = ((owed[row["task_id"]][1], parent["run_gateway_id"]) != (room["authority_epoch"], room["authority_gateway_id"])
+                       or any(e["kind"] == "room.stop_requested"
+                              or (e["kind"] == "message.user" and e["payload"]["thread_id"] == row["thread_id"])
+                              or (e["kind"] == "room.members_changed" and parent["payload"]["target_member_id"] not in
+                                  {m["member_id"] for m in e["payload"]["members"]}) for e in after))
+            pending.append({"task": parent, "source": source, "stopped": stopped, "cursor": room["next_seq"] - 1,
+                            "messages": sum(e["kind"] == "message.member" for e in discussion),
+                            "continues": sum(e["kind"] == "room.continued" for e in discussion),
+                            "discussion_status": latest["payload"].get("status") if latest else None})
+        return tuple(pending)
+
+    def dismiss_followup(self, identity, *, placement, execution_generation):
+        with write_tables(self._store, placement) as tables:
+            owed = tables.rows("hosted_room_followups", identity.room_id)
+            if identity.task_id in owed and owed[identity.task_id][0] == execution_generation:
+                del owed[identity.task_id]
 
     def get_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue]:
         row = load_task(read_tables(self._store, placement), identity)

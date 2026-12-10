@@ -164,6 +164,9 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
         key: record.get(key)
         for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_transcripts", *_ROUTING_KEYS)
         if key in record}
+    room_parent = record.get('_room_parent')
+    if room_parent is not None:
+        task_payload['room_delegation_owned'] = True
     try:  # where the children's terminals started; lets recovery add a git-state hint
         task_payload["owner_cwd"] = os.getcwd()
     except OSError:
@@ -174,7 +177,8 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
             origin_ui_session_id=record.get("origin_ui_session_id", ""),
             parent_session_id=record.get("parent_session_id"), dispatched_at=record["dispatched_at"],
             owner=OwnerStamp(pid=os.getpid(), started_at=owner_started_at), task=task_payload,
-            origin_session_id=record.get("origin_session_id", ""))
+            origin_session_id=record.get("origin_session_id", ""),
+            **({'room_parent': room_parent} if room_parent is not None else {}))
     _prune_durable_records()
 
 
@@ -185,16 +189,20 @@ def _prune_durable_records() -> None:
         store.coordination.prune_delegation_ledger()
 
 
-def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending") -> None:
+def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending", room_owned: bool = False) -> None:
     """*delivery* ``delivered``: a unit whose every child waits on a promised automatic resume is recorded but never
     offered (restart recovery must not resurrect it)."""
     event, result = redact_completion_event(event), redact_child_result(result)
     if remote := worker_ledger():
         return remote.complete(event, result, delivery)
+    extra = {}
+    if room_owned:
+        from gateway.room_delegations import result_summary
+        extra['room_result'] = result_summary(event)
     with _DB_LOCK, _ledger() as store:
         store.coordination.record_delegation_completion(
             delegation_id=event["delegation_id"], state=event.get("status", "completed"),
-            completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery)
+            completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery, **extra)
 
 
 def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> None:
@@ -318,9 +326,14 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         result = {"status": "unknown", "summary": None, "error": event["error"], **diagnostics,
                   **({"results": recovered_results} if recovered_results else {})}
         event, result = redact_completion_event(event), redact_child_result(result)
+        room_result = None
+        if task.get('room_delegation_owned'):
+            from gateway.room_delegations import result_summary
+            room_result = result_summary(event)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,
-            completed_at=now, event=event, result=result, delivery="delivered" if silent else "pending"))
+            completed_at=now, event=event, result=result,
+            delivery="delivered" if silent or room_result is not None else "pending", room_result=room_result))
     return recoveries, promised_ids
 
 
@@ -819,6 +832,7 @@ def _dispatch_admitted(
     (default: its own id); the units of one delegate_task call share the first unit's id so
     splitting a call into per-group completions never consumes more capacity than the call did."""
     worker_ledger()  # refuse unbound workers before publishing a live record
+    from gateway.room_delegations import child_scope, current_origin
     is_batch = goals is not None
     label = " batch" if is_batch else ""
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")
@@ -842,6 +856,8 @@ def _dispatch_admitted(
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
         "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None,
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
+    if (room_parent := current_origin()) is not None:
+        record['_room_parent'] = room_parent
     with _records_lock:
         if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
             return {"status": "rejected", "error": "This session was closed (exit or /new): no new background work."}
@@ -850,7 +866,18 @@ def _dispatch_admitted(
             return {"status": "rejected", "error": capacity_error}
         _records[delegation_id] = record
         live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
-    _persist_dispatch(record)
+    try:
+        _persist_dispatch(record)
+    except Exception as exc:
+        with _records_lock:
+            _records.pop(delegation_id, None)
+        from persistence import AuthorityRefusal
+        if record.get('_room_parent') is not None and isinstance(exc, AuthorityRefusal):
+            if exc.reason == 'queue_full':
+                return {"status": "rejected", "error": "This room turn has reached its background delegation limit."}
+            if exc.reason == 'stale_generation':
+                return {"status": "rejected", "error": "The room turn that requested this delegation is no longer running."}
+        raise
     # Units of one call share a slot, so live units can exceed slots: size the pool by units or a
     # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
     executor = _get_executor(max(max_async_children, live_units))
@@ -869,7 +896,8 @@ def _dispatch_admitted(
                 # The stall clock starts when the runner starts; a unit queued behind a full pool is not stalled.
                 rec.update(_started=True, _progress_ts=time.time())
         try:
-            result = run_with_notify_lease(lease, runner) or {}
+            with child_scope(delegation_id if record.get('_room_parent') is not None else None):
+                result = run_with_notify_lease(lease, runner) or {}
             status = classify(result)
         except Exception as exc:
             from storage_user_copy import error_type_name
@@ -1074,13 +1102,18 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
     The queued event is the parent's in-process copy and honours ``security.redact_secrets: false``;
     ``_persist_completion`` re-scrubs with force for the durable row (and the worker IPC)."""
     label = " batch" if record.get("is_batch") else ""
+    evt, result, silent = completion_event(record, result, status)
+    if record.get('_room_parent') is not None:
+        # The room reads the authoritative terminal result. A generic fallback would
+        # wake a second turn and could cross the room's stop fence.
+        _persist_completion(evt, result, delivery="delivered", room_owned=True)
+        return
     try:
         from terminal_backends.process_registry import process_registry
     except Exception as exc:  # pragma: no cover  # health: allow BLE001 -- a worker thread logs the lost result
         logger.error(f"Async delegation{label} %s finished but process_registry import failed; "
                      "result lost: %s", record.get("delegation_id"), exc)
         return
-    evt, result, silent = completion_event(record, result, status)
     try:
         _persist_completion(evt, result, delivery="delivered" if silent else "pending")
     except Exception as exc:
@@ -1109,7 +1142,7 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
     entry = redact_child_result(entry, force=False)
     with _records_lock:
         record = _records.get(delegation_id)
-        if record is None or record.get("status") not in _ACTIVE_STATES:
+        if record is None or record.get("status") not in _ACTIVE_STATES or record.get('_room_parent') is not None:
             return
         snapshot = dict(record)
     try:

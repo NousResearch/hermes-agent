@@ -1005,3 +1005,64 @@ def test_grant_refresh_retries_old_grant_after_response_loss():
     assert first["grant"] == "replacement-one"
     assert second["grant"] == "replacement-two"
     assert first["catalog"] == second["catalog"] == raw_catalog
+
+
+def test_room_delegation_pending_after_parent_reply_and_scope_bound_followup(monkeypatch):
+    """Another room task may run before the original turn's children finish."""
+    import copy
+
+    now = [0.0]
+    client = PeerRunsHTTPClient(base_url="https://peer.example", api_key="", clock=lambda: now[0])
+    grant = "scoped-room-grant"
+    parent = _dispatch(thread_id="the-thread")
+    cohort = {"delegation_ids": ["deleg-a", "deleg-b"], "ready": False}
+    sent = []
+    polls = []
+    runs = iter(["run-parent", "run-other", "run-child"])
+
+    def request(path, *, method="GET", body=None, headers=None, room_grant=None):
+        assert room_grant == grant
+        if method == "POST":
+            sent.append((copy.deepcopy(body), dict(headers)))
+            return {"run_id": next(runs), "status": "started"}
+        assert path == "/v1/runs/run-parent"
+        assert headers["X-Hermes-Room-Followup-Status"] == "1"
+        polls.append(path)
+        return {"run_id": "run-parent", "status": "completed", "output": "Parent reply.",
+                "room_followup": copy.deepcopy(cohort)}
+
+    monkeypatch.setattr(client, "_request", request)
+    receipt = client.dispatch(dispatch=parent, grant=grant)
+    assert "thread_id" not in sent[0][0]["hosted_room_dispatch"]  # accepted by older v2 lenders
+    assert sent[0][1]["X-Hermes-Room-Thread"] == "the-thread"
+    observed = client.history(room_id=parent["room_id"], profile=parent["target_profile"],
+                              session_id=receipt["session_id"], task_id=parent["task_id"],
+                              execution_generation=1, grant=grant)
+    assert observed[0]["room_followup"] == cohort
+    ref = {"task_id": parent["task_id"], "execution_generation": 1, "delegation_ids": cohort["delegation_ids"]}
+    assert client.room_followup_status(**ref, grant=grant) is None
+    client.dispatch(dispatch=_dispatch(task_id="task-other", thread_id="other-thread"), grant=grant)
+    now[0] = 60
+    cohort["ready"] = True
+    assert client.room_followup_status(**ref, grant=grant) is True
+    assert len(polls) == 2
+    assert client.room_followup_status(**{**ref, "delegation_ids": ["deleg-other"]}, grant=grant) is False
+    client.dispatch(dispatch=_dispatch(task_id="publish", thread_id="the-thread", room_followup=ref), grant=grant)
+    body, headers = sent[-1]
+    assert headers["X-Hermes-Room-Parent-Run"] == "run-parent"
+    assert body["hosted_room_dispatch"]["room_followup"] == ref
+    assert set(body) == {"input", "hosted_room_dispatch"}
+
+
+def test_prior_lender_without_dynamic_followup_metadata_keeps_ordinary_terminal_receipt(peer_server):
+    client = PeerRunsHTTPClient(base_url=peer_server, api_key="")
+    parent = _dispatch(thread_id="the-thread")
+    receipt = client.dispatch(dispatch=parent, grant="scoped-room-grant")
+    FakePeer.runs[receipt["run_id"]].update(status="completed", output="Parent reply.")
+    messages = client.history(room_id=parent["room_id"], profile=parent["target_profile"],
+                              session_id=receipt["session_id"], task_id=parent["task_id"],
+                              execution_generation=1, grant="scoped-room-grant")
+    assert messages[0]["content"] == "Parent reply."
+    assert "room_followup" not in messages[0]
+    assert client.room_followup_status(task_id=parent["task_id"], execution_generation=1,
+                                       delegation_ids=["deleg-a"], grant="scoped-room-grant") is False

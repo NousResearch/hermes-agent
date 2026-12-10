@@ -290,7 +290,12 @@ def record_start(run: Any) -> None:
     # Who started this run: a parent's spawn, a parent's continue (no automatic resume after it), the scheduler.
     origin = getattr(child, "_delegate_run_origin", None)
     origin = origin if origin in ("continue", "auto") else "spawn"
+    # A room-owned completion is consumed by its fenced scheduler. A second automatic
+    # resume would dispatch an ordinary child whose notice bypasses that room.
+    from gateway.room_delegations import owns_child
+    room_owns = owns_child(getattr(child, "_delegation_unit_id", None))
     auto = {"auto_attempts": int(earlier.get("auto_attempts") or 0), "auto_off": earlier.get("auto_off")
+            or ("the room coordinates its follow-up" if room_owns else None)
             or ("the parent continued it itself" if origin == "continue" else None),
             # The automatic-resume deadline counts from the FIRST stop, across every resumed run.
             "auto_first_stopped_at": earlier.get("auto_first_stopped_at")}

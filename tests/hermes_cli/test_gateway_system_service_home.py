@@ -1461,3 +1461,67 @@ def test_a_new_unit_for_another_uid_reads_a_judged_own_home_from_disk(service_ac
         assert gso.reads_local_config_only(service_account.target_home, os.geteuid() + 7)
         assert not gso.reads_local_config_only(service_account.target_home, os.geteuid())
     assert gso.reads_local_config_only(service_account.target_home, os.geteuid() + 7)  # no operation: by uid
+
+
+
+
+@pytest.mark.parametrize('bad_slot, expected', [(True, 41), (False, 52)])
+def test_status_reads_another_accounts_watchdog_and_bridge_settings_without_writing(service_account, monkeypatch, bad_slot, expected):
+    from gateway import config_loader
+    _install(False)
+    target = service_account.target_home
+    service_account.manager.user = str(os.geteuid() + 1)
+    monkeypatch.delenv('TELEGRAM_REQUIRE_MENTION', raising=False)
+    monkeypatch.delenv('SIGNAL_REQUIRE_MENTION', raising=False)
+    (target / 'gateway.json').write_text(json.dumps({
+        'systemd_watchdog_seconds': 41, 'platforms': {'telegram': {'extra': None if bad_slot else {}}},
+    }))
+    (target / 'config.yaml').write_text('gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\nsignal: {require_mention: false}\n')
+    original_seed = config_loader.seed_core_bridge_extra
+    seeds, watchdogs = [], []
+    def seed(yaml_cfg, platforms, setter):
+        if yaml_cfg.get('require_mention') is True:
+            seeds.append(yaml_cfg)
+        return original_seed(yaml_cfg, platforms, setter)
+    original_watchdog = gw._systemd_watchdog_seconds
+    def observe(home, uid):
+        result = original_watchdog(home, uid)
+        watchdogs.append((Path(home), result))
+        return result
+    original_load = gw.load_gateway_config
+    def load():
+        assert hermes_constants.get_hermes_home() != target
+        return original_load()
+    monkeypatch.setattr(config_loader, 'seed_core_bridge_extra', seed)
+    monkeypatch.setattr(gw, '_systemd_watchdog_seconds', observe)
+    monkeypatch.setattr(gw, 'load_gateway_config', load)
+    before = {p: p.read_bytes() for p in target.rglob('*') if p.is_file()}
+    snapshot = service_account.snapshot()
+    _cli('status', '--system')
+    assert watchdogs == [(target, expected)]
+    assert len(seeds) == 1
+    assert 'TELEGRAM_REQUIRE_MENTION' not in os.environ and 'SIGNAL_REQUIRE_MENTION' not in os.environ
+    assert service_account.snapshot() == snapshot
+    assert {p: p.read_bytes() for p in target.rglob('*') if p.is_file()} == before
+
+
+def test_forced_reinstall_for_a_new_account_keeps_the_watchdog_when_the_old_account_is_gone(service_account, monkeypatch):
+    """The installed unit names an account that no longer exists; the replacement for a live account
+    reads that account's watchdog instead of failing on the old name and dropping it."""
+    _install(False)
+    target = service_account.target_home
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f'User={SERVICE_USER}\n', 'User=retired-service-account\n'))
+    (target / 'config.yaml').write_text('gateway: {systemd_watchdog_seconds: 52}\n')
+    # The caller deliberately selected the same home: account lookup with no manager reply keeps its own disposition.
+    monkeypatch.setenv('HERMES_HOME', str(target))
+    service_account.manager.answers = False
+    def identity(run_as_user=None):
+        if run_as_user == 'retired-service-account':
+            raise ValueError(f'Unknown user: {run_as_user}')
+        return SERVICE_USER, SERVICE_USER, str(target.parent), os.geteuid() + 1
+    monkeypatch.setattr(gw, '_system_service_identity', identity)
+    _cli('install', '--system', '--force', '--run-as-user', SERVICE_USER, '--no-start-now')
+    installed = unit.read_text()
+    assert f'User={SERVICE_USER}\n' in installed
+    assert 'WatchdogSec=52s' in installed, installed

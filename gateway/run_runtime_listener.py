@@ -77,11 +77,14 @@ def _start_private_listener(run_api, runner):
 
 
 def exit_on_invalid_api_port() -> None:
-    """Exit EX_CONFIG (the generated units park on it) for a bad ``gateway.api_port``, before ``--replace``
-    stops a running gateway for a launch that cannot start."""
+    """Exit EX_CONFIG (the generated units park on it) for a bad ``gateway.api_port`` or
+    ``HERMES_GATEWAY_LISTEN``, before ``--replace`` stops a running gateway for a launch that cannot start."""
+    from gateway.webapp_listener import ListenAddressError, resolve_listen_override
+
     try:
         private_listener_port()
-    except ApiPortError as exc:
+        resolve_listen_override()
+    except (ApiPortError, ListenAddressError) as exc:
         from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
         logger.error("Gateway exiting %d: %s", GATEWAY_FATAL_CONFIG_EXIT_CODE, exc)
         print(exc, file=sys.stderr, flush=True)

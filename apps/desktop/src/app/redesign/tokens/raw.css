@@ -49,6 +49,11 @@
      see-through (LB-08; Figma 878:6044 #0D0D1E on dark, white on light). */
   --portal-raw-elevated-dark: #0d0d1e;
   --portal-raw-elevated-light: #ffffff;
+  /* Appearance thumbnails (HADESK-644): the sidebar-view schematic canvas on light and on dark, and
+     the Dark color-mode preview, which keeps its own canvas in both modes so it stays recognizable. */
+  --portal-raw-thumb-canvas-light: #f3f3f6;
+  --portal-raw-thumb-canvas-dark: #111129;
+  --portal-raw-thumb-dark-preview: #0e0e22;
   /* Opaque navy-charcoal for model picker, filter, provider, effort, and benchmark help floating menus on dark. */
   --portal-raw-floating-dark: #202033;
   /* Figma secondary/green (live dots and gradients); at .6 it is the connected / online ink on dark

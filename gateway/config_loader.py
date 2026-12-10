@@ -482,7 +482,8 @@ def seed_core_bridge_extra(yaml_cfg: dict, platforms_data: dict, set_env: Callab
     the platform's ``extra`` in *platforms_data* and hand each env value to *set_env*. Raises where that
     bridge does (a non-mapping ``telegram:`` section, a legacy platform slot or ``extra`` that is not a
     mapping), which falls the gateway loader back to gateway.json; ``read_systemd_watchdog_setting`` runs
-    it with a no-op *set_env* so its unit agrees with that fallback."""
+    it with ``check_bridged_env`` (the setter's own checks, exporting nothing) so its unit agrees with
+    that fallback."""
     tl_require_mention = yaml_cfg.get("require_mention")
     if tl_require_mention is not None and "require_mention" not in (yaml_cfg.get("telegram") or {}):
         tg_plat = platforms_data.setdefault(Platform.TELEGRAM.value, {})
@@ -576,11 +577,12 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
     ``gateway.<name>`` shorthand of a platform that left core) leaves the gateway.json value, as does
     one the core env bridge rejects (``seed_core_bridge_extra`` on the same parsed document, writing no
     env: a non-mapping ``telegram:`` next to a top-level ``require_mention``, or a legacy Telegram /
-    Signal slot it cannot seed). Not seen here, because only the loader's
+    Signal slot it cannot seed, or a value its environment write rejects). Not seen here, because only the loader's
     plugin activation raises it: a failure merging a discovered plugin's YAML hook result; the loader
     then falls back to gateway.json while this reader keeps config.yaml's value. This account's own
     active home therefore goes through the loader itself (``gateway_service_owner.watchdog_setting``).
     """
+    from gateway.platforms._shared import check_bridged_env
     from hermes_cli.left_core_migration import LEFT_CORE
 
     key = "systemd_watchdog_seconds"
@@ -594,7 +596,7 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
         yaml_cfg = read_yaml_layers(home, local_file=local_file)
         platforms = _merge_yaml_platform_blocks(yaml_cfg, moved, layered)
         if yaml_cfg:  # the loader runs its bridges only for a non-empty config.yaml
-            seed_core_bridge_extra(yaml_cfg, platforms, lambda _name, _value: None)
+            seed_core_bridge_extra(yaml_cfg, platforms, check_bridged_env)
         return layered
 
     data = with_yaml_fallback(home, overlay, lambda: gw_data)

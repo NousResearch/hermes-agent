@@ -364,6 +364,29 @@ def record_yaml_env_prior(name: str, undo: Callable[[], None]) -> None:
             load.undo.append(undo)
 
 
+def _bridged_text(value: Any) -> str:
+    return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
+
+
+def check_bridged_env(name: str, value: Any) -> None:
+    """Raise what :func:`yaml_env_setter`'s writes of *value* to *name* and its marker would, exporting
+    nothing: the same text and marker digest, encoded as ``os.environ`` encodes them, then ``putenv``'s
+    checks (a NUL in a name or value, an empty name or one with ``=``). ``set_env`` runs it before any
+    early return, so whether a YAML value fails the load does not depend on this process's environment;
+    the read-only watchdog reader runs it in place of ``set_env``."""
+    if value is None:
+        return
+    bridged = _bridged_text(value)
+    for key, text in ((name, bridged), (bridged_env_marker(name), bridged_env_digest(bridged) or "")):
+        # os.environ's own encoding (bytes on POSIX, str on Windows); latin-1 maps each byte 1:1.
+        encoded_key, encoded = (raw.decode("latin-1") if isinstance(raw, bytes) else raw
+                                for raw in (os.environ.encodekey(key), os.environ.encodevalue(text)))
+        if "\0" in encoded_key or "\0" in encoded:
+            raise ValueError("embedded null byte")
+        if not encoded_key or "=" in encoded_key:
+            raise ValueError("illegal environment variable name")
+
+
 def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
     """``set_env(name, value)`` for ``apply_yaml_config_fn`` hooks: writes ``os.environ[name]``
     unless the operator set that var themselves, and NEVER while a multiplexed secondary
@@ -380,6 +403,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
     skip = bridge_env_skipped()
 
     def set_env(name: str, value: Any) -> None:
+        check_bridged_env(name, value)
         if value is None or skip:
             return
         with _YAML_ENV_LOCK:
@@ -388,7 +412,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
                 if fallback and name in load.seen:
                     return  # The plugin already resolved authored/managed precedence this load.
                 load.seen.add(name)
-            bridged = ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
+            bridged = _bridged_text(value)
             marker = bridged_env_marker(name)
             current = os.getenv(name)
             if current is not None and current.strip():

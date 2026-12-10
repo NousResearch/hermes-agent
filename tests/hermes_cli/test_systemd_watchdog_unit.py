@@ -116,11 +116,17 @@ def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkey
         ({"platforms": {"telegram": True}}, "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\n", 0),
         # Control: the loader keeps config.yaml's value here, and so must the unit.
         ({"platforms": {"signal": {"extra": None}}}, "gateway: {systemd_watchdog_seconds: 52}\nsignal: {require_mention: true}\n", 52),
+        # A value the bridge's environment write rejects (NUL, lone surrogate, one the marker digest cannot encode).
+        ({}, 'gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: "a\\0b"\n', 0),
+        ({}, 'gateway: {systemd_watchdog_seconds: 52}\nsignal: {require_mention: "a\\0b"}\n', 0),
+        ({}, 'gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: "\\ud800"\n', 0),
+        ({}, 'gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: "\\udcff"\n', 0),
     ],
     ids=["malformed-platform-block", "non-mapping-gateway-json", "malformed-left-core-shorthand",
          "env-bridge-rejects-telegram", "env-bridge-rejects-telegram-watchdog-off",
          "env-bridge-legacy-telegram-extra-null", "env-bridge-legacy-telegram-not-a-mapping",
-         "legacy-signal-extra-null-control"],
+         "legacy-signal-extra-null-control", "env-write-rejects-nul", "env-write-rejects-nul-signal",
+         "env-write-rejects-lone-surrogate", "env-write-rejects-surrogateescape-byte"],
 )
 def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch, legacy, yaml_text, expected):
     """Another account's service home goes through the read-only reader; it must fall back as the loader does."""

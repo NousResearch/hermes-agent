@@ -21,10 +21,11 @@ from urllib.parse import urljoin
 from hermes_cli.version_info import hermes_user_agent
 from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
+from speech.transcription.command import _enforce_prompt_length_limit
 from speech.transcription.languages import agreed_language, language_codes, single_language
 from speech.transcription.settings import (
-    ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, STTResponseError,
-    XAI_STT_BASE_URL,
+    DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, GROQ_MODELS,
+    OPENAI_BASE_URL, OPENAI_LANGUAGE_LIST_MODELS, RETIRED_GROQ_MODELS, STTResponseError, XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
     elevenlabs_request_fields, normalize_xai_stt_model, openai_language_fields, served_stt_model,
     stt_provider_label, xai_request_fields)
@@ -149,14 +150,58 @@ def _transcribe_groq(
     return _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
 
 
+def _normalize_openai_model(model_name: str) -> str:
+    """Preserve raw hook context if the native fallback selects gpt-transcribe.
+
+    Compatible servers can serve Groq models. Leave all other corrections to
+    served_stt_model once the backend has resolved its endpoint.
+    """
+    if DEFAULT_STT_MODEL == "gpt-transcribe" and model_name in GROQ_MODELS | RETIRED_GROQ_MODELS:
+        from speech.transcription.transcriber import _load_stt_config  # health: allow PLC0415 -- facade imports this module
+        base_url = (_get_stt_section(_load_stt_config(), "openai").get("base_url") or "").strip()
+        if _is_native_openai_transcription_endpoint(base_url or OPENAI_BASE_URL):
+            return DEFAULT_STT_MODEL
+    return model_name
+
+
+def _is_native_openai_transcription_endpoint(base_url: Any) -> bool:
+    """Check the constructed SDK client's URL, never a provider label or assumed default."""
+    return re.fullmatch(r"(?i:https://api\.openai\.com)(?::443)?/v1/?", str(base_url)) is not None
+
+
+def _decode_transcription_keywords(value: Any) -> list[str]:
+    """Leading ``[`` reserves JSON-list syntax; validate raw keywords before trimming."""
+    if value is None:
+        return []
+    # The config CLI stores a single numeric term such as 1984 as an integer.
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if isinstance(value, str):
+        if any(char in value for char in "<>\r\n"):
+            raise ValueError("stt.openai.keywords: forbidden character (<, >, CR or LF)")
+        if value.lstrip().startswith("["):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError("stt.openai.keywords: expected a valid JSON list of strings") from exc
+        else:
+            value = [value]
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError("stt.openai.keywords: expected a string or list of strings")
+    if any(char in item for item in value for char in "<>\r\n"):
+        raise ValueError("stt.openai.keywords: forbidden character (<, >, CR or LF)")
+    return [item.strip() for item in value if item.strip()]
+
+
 def _transcribe_openai(
     file_path: str, model_name: str, *, api_key: Optional[str] = None,
     base_url: Optional[str] = None, provider_label: str = "openai", language: Optional[str] = None,
-    prompt: Optional[str] = None) -> dict[str, Any]:
+    prompt: Optional[str] = None, stt_config: Optional[dict[str, Any]] = None,
+    extra_body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Transcribe via the OpenAI ``audio.transcriptions.create`` SDK shape, shared by every
     OpenAI-compatible endpoint (DeepInfra etc.): explicit ``api_key``/``base_url`` skip the
     OpenAI-only auth chain; ``provider_label`` names the response's provider."""
-    from speech.transcription.transcriber import _HAS_OPENAI, _resolve_stt_language
+    from speech.transcription.transcriber import _HAS_OPENAI, _load_stt_config, _resolve_stt_language  # health: allow PLC0415 -- the facade imports this module; its patchable state is read at call time
     if api_key is None:
         try:
             api_key, fallback_base = _resolve_openai_audio_client_config()
@@ -164,7 +209,7 @@ def _transcribe_openai(
             return _error_result(str(exc))
         base_url = base_url or fallback_base
     # Language: hook override > stt.<provider>.language > stt.language > env > auto.
-    language = language or _resolve_stt_language(provider_label)
+    language = language or _resolve_stt_language(provider_label, stt_config)
     if not _HAS_OPENAI:
         return _error_result("openai package not installed")
     model_name = served_stt_model(provider_label, model_name, base_url)
@@ -172,17 +217,54 @@ def _transcribe_openai(
     def _run(client):
         from openai import APIStatusError
 
+        request_prompt = prompt
+        fields = openai_language_fields(model_name, language)
+        request_language = fields.get("language")
+        body = dict(extra_body or {})
+        if model_name in OPENAI_LANGUAGE_LIST_MODELS:
+            # The SDK has no languages argument; merge the list with the other extra fields.
+            body.pop("language", None)
+            body.update(fields)
+        native_context = model_name == "gpt-transcribe" and _is_native_openai_transcription_endpoint(
+            getattr(client, "base_url", None))
+        if native_context:
+            cfg = _load_stt_config() if stt_config is None else stt_config
+            openai_cfg = _get_stt_section(cfg, "openai")
+            if request_prompt is None:
+                request_prompt = openai_cfg.get("prompt")
+                if request_prompt is None or (isinstance(request_prompt, str) and not request_prompt.strip()):
+                    generic_prompt = cfg.get("prompt")
+                    request_prompt = (generic_prompt if isinstance(generic_prompt, str)
+                                      and generic_prompt.strip() else None)
+            if request_prompt is not None and not isinstance(request_prompt, str):
+                raise ValueError("stt.openai.prompt: expected a string")
+            # Hermes acceptance ceiling, checked BEFORE the established whisper tail cap.
+            if request_prompt and len(request_prompt) > 5000:
+                raise ValueError("OpenAI transcription prompt exceeds 5000 characters")
+            keywords = _decode_transcription_keywords(openai_cfg.get("keywords"))
+            if keywords:
+                body["keywords"] = keywords
+        # Deferred compatible routes also include DeepInfra's catalog-selected non-GPT models.
+        # Only native GPT context changes defaults/validation; every other route keeps its old cap.
+        if not native_context and request_prompt is None and stt_config is not None:
+            request_prompt = stt_config.get("prompt")
+            if not isinstance(request_prompt, str) or not request_prompt.strip():
+                request_prompt = None
+        if native_context or stt_config is not None:
+            request_prompt = _enforce_prompt_length_limit(
+                request_prompt, "openai" if native_context else provider_label)
+
         def _create_transcription(path: str):
             create_kwargs: dict[str, Any] = {
                 "model": model_name, "response_format": "text" if model_name == "whisper-1" else "json",
             }
-            if language:
-                fields = openai_language_fields(model_name, language)
-                # The SDK has no ``languages`` argument, so the list travels in extra_body.
-                create_kwargs.update({"extra_body": fields} if "languages" in fields else fields)
-                logger.debug("Using language hint '%s' for OpenAI STT", language)
-            if prompt:  # only when set so the bare request stays byte-identical
-                create_kwargs["prompt"] = prompt
+            if request_language:
+                create_kwargs["language"] = request_language
+                logger.debug("Using language hint '%s' for OpenAI STT", request_language)
+            if body:
+                create_kwargs["extra_body"] = body
+            if request_prompt:  # only when set so the bare request stays byte-identical
+                create_kwargs["prompt"] = request_prompt
             with open(path, "rb") as audio_file:
                 return client.audio.transcriptions.create(file=audio_file, **create_kwargs)
         with tempfile.TemporaryDirectory(prefix="hermes-stt-") as work_dir:
@@ -442,7 +524,8 @@ def _transcribe_elevenlabs(
 
 
 def _transcribe_deepinfra(
-    file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None
+    file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None,
+    stt_config: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Resolve DeepInfra credentials/model (shared ``hermes_cli.models`` helpers), then delegate to :func:`_transcribe_openai`."""
     from speech.transcription.transcriber import _load_stt_config, _resolve_provider_key
@@ -451,14 +534,16 @@ def _transcribe_deepinfra(
         return _error_result("DEEPINFRA_API_KEY not set")
     from hermes_cli.models import deepinfra_base_url, deepinfra_model_ids
     # ``stt.deepinfra: null`` in YAML yields None, not {} — coalesce.
-    base_url = deepinfra_base_url(_get_stt_section(_load_stt_config(), "deepinfra"))
+    cfg = _load_stt_config() if stt_config is None else stt_config
+    base_url = deepinfra_base_url(_get_stt_section(cfg, "deepinfra"))
     resolved_model = model_name or next(iter(deepinfra_model_ids("stt")), None)
     if not resolved_model:
         return _error_result(
             "No DeepInfra STT model available. Pin one in config.yaml under stt.deepinfra.model, "
             "or check connectivity to api.deepinfra.com so the live catalog can be fetched.")
     return _transcribe_openai(file_path, resolved_model, api_key=api_key, base_url=base_url,
-                              provider_label="deepinfra", language=language, prompt=prompt)
+                              provider_label="deepinfra", language=language, prompt=prompt,
+                              stt_config=stt_config)
 
 
 # Gemini Transcribe takes the container's own MIME type; extensions Hermes accepts map onto it.

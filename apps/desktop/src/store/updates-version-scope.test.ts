@@ -56,9 +56,10 @@ vi.mock('@/store/connections', () => ({
   refreshConnectionsRegistry: () => Promise.resolve($mockConnectionsRegistry.get())
 }))
 
+const checkHermesUpdate = vi.fn()
 const setHermesUpdateChannel = vi.fn()
 vi.mock('@/hermes', () => ({
-  checkHermesUpdate: vi.fn(),
+  checkHermesUpdate,
   setHermesUpdateChannel,
   updateHermes: vi.fn(),
   getActionStatus: vi.fn()
@@ -66,10 +67,16 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/store/gateway-reconnect', () => ({ reconnectGateway: vi.fn() }))
 
 const {
+  $backendUpdateChecking,
   $backendUpdateStatus,
   $desktopVersion,
+  $updateChecking,
+  $updateStatus,
+  checkBackendUpdates,
+  checkUpdates,
   refreshDesktopVersion,
   setBackendUpdateChannel,
+  setUpdateChannel,
   startUpdatePoller,
   stopUpdatePoller
 } = await import('./updates')
@@ -286,5 +293,103 @@ describe('setBackendUpdateChannel', () => {
     })
     await expect(setBackendUpdateChannel('canary')).rejects.toThrow(/cannot change its update channel/i)
     expect(setHermesUpdateChannel).not.toHaveBeenCalled()
+  })
+
+  it('prevents an older in-flight backend check from overwriting a newer channel save or clearing checking early', async () => {
+    setApiRequestConnection('box-a')
+    setRemote(true)
+
+    const reply = (channel: string) => ({
+      install_method: 'git',
+      current_version: '0.24.0',
+      behind: 0,
+      update_available: false,
+      can_apply: true,
+      channel,
+      branch: null,
+      channel_selectable: true,
+      update_command: 'hermes update',
+      message: "You're on the latest version."
+    })
+
+    // Case 1: earlier GET finishes AFTER POST saves 'stable' -> must NOT overwrite back to 'canary'.
+    let releaseOldCheck!: (value: unknown) => void
+    checkHermesUpdate.mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck = resolve)))
+    setHermesUpdateChannel.mockResolvedValueOnce(reply('stable'))
+
+    const oldCheck = checkBackendUpdates()
+    expect($backendUpdateChecking.get()).toBe(true)
+
+    const saved = await setBackendUpdateChannel('stable')
+    expect(saved.channel).toBe('stable')
+    expect($backendUpdateStatus.get()?.channel).toBe('stable')
+    expect($backendUpdateChecking.get()).toBe(false)
+
+    releaseOldCheck(reply('canary'))
+    await oldCheck
+    expect($backendUpdateStatus.get()?.channel).toBe('stable')
+    expect($backendUpdateChecking.get()).toBe(false)
+
+    // Case 2: earlier GET finishes WHILE POST is still in flight -> must keep checking=true and ignore stale data.
+    let releaseOldCheck2!: (value: unknown) => void
+    let releaseSave!: (value: unknown) => void
+    checkHermesUpdate.mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck2 = resolve)))
+    setHermesUpdateChannel.mockImplementationOnce(() => new Promise(resolve => (releaseSave = resolve)))
+
+    const oldCheck2 = checkBackendUpdates()
+    const inFlightSave = setBackendUpdateChannel('canary')
+
+    releaseOldCheck2(reply('main'))
+    await oldCheck2
+    expect($backendUpdateChecking.get()).toBe(true)
+    expect($backendUpdateStatus.get()?.channel).toBe('stable')
+
+    releaseSave(reply('canary'))
+    await inFlightSave
+    expect($backendUpdateChecking.get()).toBe(false)
+    expect($backendUpdateStatus.get()?.channel).toBe('canary')
+  })
+
+  it('prevents an older in-flight client check from overwriting a newer client channel save', async () => {
+    $updateStatus.set(null)
+    let releaseOldCheck!: (value: unknown) => void
+    const check = vi.fn().mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck = resolve)))
+    const setChannel = vi.fn().mockResolvedValueOnce({
+      supported: true,
+      mechanism: 'posix-handoff',
+      channel: 'stable',
+      channelSelectable: true
+    })
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        getVersion: vi.fn().mockResolvedValue({
+          appVersion: '0.24.0',
+          electronVersion: '40',
+          nodeVersion: '26',
+          platform: 'linux',
+          hermesRoot: ''
+        }),
+        updates: { check, setChannel, onProgress: vi.fn(() => () => {}) }
+      },
+      writable: true
+    })
+
+    const oldCheck = checkUpdates()
+    expect($updateChecking.get()).toBe(true)
+
+    await setUpdateChannel('stable')
+    expect($updateStatus.get()?.channel).toBe('stable')
+    expect($updateChecking.get()).toBe(false)
+
+    releaseOldCheck({
+      supported: true,
+      mechanism: 'posix-handoff',
+      channel: 'canary',
+      channelSelectable: true
+    })
+    await oldCheck
+    expect($updateStatus.get()?.channel).toBe('stable')
+    expect($updateChecking.get()).toBe(false)
   })
 })

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, fsyncSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,6 +22,14 @@ vi.mock('react', async importOriginal => ({
 }))
 
 vi.mock('@nanostores/react', () => ({ useStore: () => getUiState() }))
+
+// Lets a test fail one save before (renameSync) or after (fsyncSync) its rename publishes the
+// record, or fail one record removal (rmSync).
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<{ fsyncSync: typeof fsyncSync; renameSync: typeof renameSync; rmSync: typeof rmSync }>()
+
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync), renameSync: vi.fn(fs.renameSync), rmSync: vi.fn(fs.rmSync) }
+})
 
 let root: string
 
@@ -144,6 +152,147 @@ it('lets the disk decide once dequeue or prependQ saves an unsaved item', async 
   expect(texts(queue)).toEqual([])
 })
 
+it("keeps another client's /queue move order while an unsaved row is held", async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home)
+  const destination = captureDestination()
+  const at = Date.now() + 10_000
+  const id = (n: string) => `00000000-0000-4000-8000-00000000000${n}` // a record name is a UUID
+  const a = { createdAt: at + 1, destination, display: 'a', submissionId: id('a'), text: 'a' }
+  const b = { ...a, createdAt: at + 2, display: 'b', submissionId: id('b'), text: 'b' }
+  savePendingInput(a)
+  savePendingInput(b)
+  resumeElsewhere('w1')
+  expect(texts(queue)).toEqual(['typed early', 'typed second', 'a', 'b']) // a render reuses these rows
+
+  // Another client's /queue move 4 3 restamps b ahead of a.
+  savePendingInput({ ...b, createdAt: at + 3 })
+  savePendingInput({ ...a, createdAt: at + 4 })
+  resumeElsewhere('w2')
+
+  expect(texts(queue)).toEqual(['typed early', 'typed second', 'b', 'a'])
+})
+
+it("places an unsaved row by the records' stamps, not this client's stale copies", async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home)
+  const destination = captureDestination()
+  const at = Date.now() + 10_000
+  const id = (n: string) => `00000000-0000-4000-8000-00000000000${n}`
+  const a = { createdAt: at + 1, destination, display: 'a', submissionId: id('a'), text: 'a' }
+  const b = { ...a, createdAt: at + 2, display: 'b', submissionId: id('b'), text: 'b' }
+  savePendingInput(a)
+  savePendingInput(b)
+  resumeElsewhere('w1')
+  queue.queueRef.current[1]!.createdAt = at + 3 // typed after a and b, before the restamp below
+
+  // Another client's /queue move restamps b and a past the unsaved row.
+  savePendingInput({ ...b, createdAt: at + 5 })
+  savePendingInput({ ...a, createdAt: at + 6 })
+  resumeElsewhere('w2')
+
+  expect(texts(queue)).toEqual(['typed early', 'typed second', 'b', 'a'])
+})
+
+it('keeps a newer unsaved item after an older one the disk holds', async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home) // `hermes profile create coder` again
+  const [early] = queue.queueRef.current
+  savePendingInput(early!)
+
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['typed early', 'typed second'])
+})
+
+it.skipIf(process.platform === 'win32')('honors removal after publishing a row whose directory sync failed', async () => {
+  const home = join(root, 'live')
+  vi.stubEnv('HERMES_HOME', home)
+  patchUiState({ info: null, sid: null })
+  const queue = useQueue()
+  queue.enqueue('published')
+  patchUiState({ sid: 'live' })
+  vi.mocked(fsyncSync).mockImplementationOnce(() => {
+    throw new Error('directory sync failed')
+  })
+  const [item] = queue.queueRef.current
+  await Promise.resolve()
+  expect(getUiState().status).toMatch(/directory sync failed/) // still reported
+  rmSync(join(home, 'tui-pending-inputs', `${item!.submissionId}.json`))
+  resumeElsewhere('w1')
+  expect(texts(queue)).toEqual([])
+})
+
+it('keeps pre-session input in memory when its rename fails', async () => {
+  const home = join(root, 'live')
+  vi.stubEnv('HERMES_HOME', home)
+  patchUiState({ info: null, sid: null })
+  const queue = useQueue()
+  queue.enqueue('unpublished')
+  patchUiState({ sid: 'live' })
+  vi.mocked(renameSync).mockImplementationOnce(() => {
+    throw new Error('rename failed')
+  })
+  expect(texts(queue)).toEqual(['unpublished'])
+  await Promise.resolve()
+  resumeElsewhere('w1')
+  expect(texts(queue)).toEqual(['unpublished'])
+})
+
+it('keeps an unsaved row in place when a composer edit cannot save its replacement', async () => {
+  const queue = useQueue()
+  await drainUnsaved(queue)
+
+  expect(() => queue.takeQ(1, 'second edited')).toThrow(/deleted or renamed/) // the composer keeps the draft
+  expect(texts(queue)).toEqual(['typed early', 'typed second'])
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['typed early', 'typed second'])
+})
+
+it('replaces an unsaved row once a composer edit saves its replacement', async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home)
+
+  const edited = queue.takeQ(1, 'second edited')
+  expect(queue.queueRef.current[1]).toBe(edited)
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['typed early', 'second edited'])
+})
+
+it("removes a saved row's record once a composer edit saves its replacement", () => {
+  vi.stubEnv('HERMES_HOME', join(root, 'live'))
+  patchUiState({ info: null, sid: 'live' })
+  const queue = useQueue()
+  queue.enqueue('original')
+
+  expect(queue.takeQ(0, 'edited')).toMatchObject({ text: 'edited' })
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['edited'])
+})
+
+it("keeps a saved row and sends nothing when a composer edit cannot remove the original's record", () => {
+  vi.stubEnv('HERMES_HOME', join(root, 'live'))
+  patchUiState({ info: null, sid: 'live' })
+  const queue = useQueue()
+  queue.enqueue('original')
+
+  vi.mocked(rmSync).mockImplementationOnce(() => {
+    throw Object.assign(new Error('EACCES: permission denied, unlink'), { code: 'EACCES' })
+  })
+  expect(() => queue.takeQ(0, 'edited')).toThrow(/EACCES/) // the composer keeps the draft
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['original'])
+  expect(readdirSync(join(root, 'live', 'tui-pending-inputs'))).toHaveLength(1)
+})
+
 // /queue edit and /queue move save through savePendingInput directly, outside useQueue.
 function slash(queue: ReturnType<typeof useQueue>, command: string) {
   const plan = planQueueSlash(command, command)
@@ -177,6 +326,20 @@ it.each([
   resumeElsewhere('w1')
 
   expect(texts(queue)).not.toContain(saved)
+})
+
+it('keeps an item unsaved when its save fails before the rename publishes it', async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home)
+  vi.mocked(renameSync).mockImplementationOnce(() => {
+    throw new Error('rename failed')
+  })
+
+  expect(slash(queue, '/queue move 2 1')).toMatch(/queue kept$/)
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['typed early', 'typed second'])
 })
 
 it('forgets an unsaved id once /queue rm removes the item', async () => {

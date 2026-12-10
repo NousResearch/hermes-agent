@@ -107,13 +107,33 @@ function nextQueueCreatedAt(floor = 0): number {
 // Rebuild a queue from its records on disk, reusing the in-memory copies. A record missing from
 // disk was removed by another client and drops out, unless its id is still unsaved (its save
 // failed, so it never had a record): that item stays. A later save or remove clears the id.
+// Rows from disk keep the disk's order (another client may have restamped them with /queue
+// move); each unsaved row goes before the first record stamped after it.
 function rebuildQueue(loaded: QueueItem[], previous: QueueItem[]): QueueItem[] {
   const retained = new Map(previous.map(item => [item.submissionId, item]))
   const items = loaded.map(item => retained.get(item.submissionId) ?? item)
   const onDisk = new Set(items.map(item => item.submissionId))
-  const kept = previous.filter(item => !onDisk.has(item.submissionId) && isPendingInputUnsaved(item.submissionId))
 
-  return kept.length ? [...items, ...kept].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)) : items
+  const kept = previous
+    .filter(item => !onDisk.has(item.submissionId) && isPendingInputUnsaved(item.submissionId))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+
+  if (!kept.length) {
+    return items
+  }
+
+  const merged: QueueItem[] = []
+  let next = 0
+
+  items.forEach((item, index) => {
+    while (next < kept.length && (kept[next]!.createdAt ?? 0) < (loaded[index]!.createdAt ?? 0)) {
+      merged.push(kept[next++]!)
+    }
+
+    merged.push(item)
+  })
+
+  return [...merged, ...kept.slice(next)]
 }
 
 // `gw` owns server-queued rows: the authority's pending fanout is rendered
@@ -187,12 +207,14 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
 
       for (const item of unbound.current.items) {
         item.destination = destination
+        // Marked before the save: its rename clears the mark, so a later directory sync error
+        // does not hold a published row that another client may send and remove.
+        markPendingInputUnsaved(item.submissionId)
 
         try {
           savePendingInput(item)
         } catch (error) {
           failure ??= error as Error
-          markPendingInputUnsaved(item.submissionId)
         }
 
         queue.items.push(item)
@@ -500,8 +522,18 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
         return undefined
       }
 
+      // New text is a new input. The original's record goes first: a failed removal throws with
+      // the row in place and nothing sent. The original then stays in memory, marked unsaved,
+      // until the replacement's claim journals it, so a refused claim loses nothing.
       if (previous && previous.submissionId !== item.submissionId) {
+        queue.items.splice(i, 0, previous)
         removePendingInput(previous)
+        markPendingInputUnsaved(previous.submissionId)
+        claim(queue, item)
+        queue.items.splice(queue.items.indexOf(previous), 1, item)
+        syncQueue()
+
+        return item
       }
 
       queue.items.splice(i, 0, item)

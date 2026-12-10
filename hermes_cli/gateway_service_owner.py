@@ -233,6 +233,16 @@ def adopted_foreign_service_account() -> str | None:
     return operation.foreign_homes.get(get_hermes_home().resolve()) if operation else None
 
 
+def timeout_config(read_raw_config) -> dict:
+    """config.yaml for a gateway timeout lookup (read only, never mutated), from *read_raw_config*. In
+    another account's adopted home (``adopted_foreign_service_account``) a parse error yields ``{}`` without
+    that reader's parse-failure report, which saves a copy of the broken file into the home."""
+    if not adopted_foreign_service_account():
+        return read_raw_config()
+    from hermes_cli import config
+    return config._read_raw_config_impl(want_deepcopy=False, warn=False)
+
+
 def api_server_config(load_gateway_config):
     """api_server's ``PlatformConfig`` (None when absent) for a restart's port wait, from
     *load_gateway_config*. None in another account's adopted home (``adopted_foreign_service_account``):

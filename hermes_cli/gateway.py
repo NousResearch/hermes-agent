@@ -3345,7 +3345,7 @@ def _get_restart_drain_timeout() -> float:
     """Return the configured gateway restart drain timeout in seconds."""
     raw = os.getenv("HERMES_RESTART_DRAIN_TIMEOUT", "").strip()
     if not raw:
-        cfg = read_raw_config()
+        cfg = gateway_service_owner.timeout_config(read_raw_config)
         agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
         raw = str(agent_cfg.get("restart_drain_timeout", DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT))
     return parse_restart_drain_timeout(raw)
@@ -3356,7 +3356,7 @@ def _agent_timeout_setting(env_var: str, key: str, parse) -> float:
     env_raw = os.getenv(env_var)
     if env_raw is not None and str(env_raw).strip() != "":
         return parse(env_raw)
-    cfg = read_raw_config()
+    cfg = gateway_service_owner.timeout_config(read_raw_config)
     agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
     if isinstance(agent_cfg, dict) and key in agent_cfg:
         return parse(agent_cfg.get(key))

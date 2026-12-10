@@ -215,6 +215,41 @@ def test_restart_all_in_the_service_homes_skips_the_api_port_wait_without_loadin
     assert service_account.snapshot() == before
 
 
+def _restart_live_service(service_account, monkeypatch, config_text: str) -> list[float]:
+    """``restart --system`` against a live service gateway whose home holds *config_text*; returns the
+    drain budgets the graceful restart waited with."""
+    _install(False)
+    (service_account.target_home / "config.yaml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    for name in ("HERMES_RESTART_DRAIN_TIMEOUT", "HERMES_RESTART_AFTER_TURN_TIMEOUT", "HERMES_CRON_DRAIN_TIMEOUT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: 4242)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid: None)
+    budgets = []
+    monkeypatch.setattr(gw, "_graceful_restart_via_sigusr1", lambda pid, budget, **k: budgets.append(budget) or True)
+
+    _cli("restart", "--system", "--yes")
+
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
+    return budgets
+
+
+def test_live_restart_with_a_broken_service_config_copies_nothing_into_its_home(service_account, monkeypatch):
+    before = service_account.snapshot()[:2]
+
+    budgets = _restart_live_service(service_account, monkeypatch, "agent: [\n")
+
+    assert service_account.snapshot()[:2] == before  # no corrupt-config copy through backups/config
+    assert budgets == [gw._get_restart_exit_wait_budget()]  # this account's (default) budget
+
+
+def test_live_restart_waits_with_the_service_homes_drain_timeout(service_account, monkeypatch):
+    budgets = _restart_live_service(service_account, monkeypatch, "agent:\n  restart_drain_timeout: 5000\n")
+
+    assert len(budgets) == 1 and budgets[0] >= 5000
+
+
 @pytest.mark.parametrize("argv", [("start", "--all", "--system"), ("stop", "--all", "--system"),
                                   ("restart", "--all", "--system", "--yes")], ids=["start", "stop", "restart"])
 def test_all_verbs_return_with_the_callers_home_not_the_host_scopes(service_account, monkeypatch, argv):

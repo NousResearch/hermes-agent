@@ -144,6 +144,23 @@ def standalone_launcher_decision(config) -> Optional[MultiplexDecision]:
     return MultiplexDecision(False, "guard", STANDALONE_PROFILE_REASON)
 
 
+def standalone_cron_homes() -> Optional[list]:
+    """``[(profile, home)]`` when a NAMED profile launched this process, else None (the host).
+
+    Only the default home runs the multiplexer: boot serves a named launch alone, whether it set the
+    deprecated ``gateway.standalone: true`` or was downgraded from the implicit default, and refuses an
+    explicit ``multiplex_profiles: true`` there (``run_bootstrap._launch_home_may_multiplex``). So its
+    cron ticker owns only its own store for the process's lifetime, decided by the launch home and
+    not by YAML edited after boot. Ticking the roster would run other profiles' jobs in this process
+    whenever the host is down or unpublished, and deliver them through this process's adapters
+    (another bot, another Relay socket)."""
+    from hermes_constants import get_hermes_home, profile_name_for_home
+
+    home = get_hermes_home()
+    name = profile_name_for_home(home)
+    return None if name in (None, "default") else [(name, home)]
+
+
 def implicit_multiplex_blocker() -> Optional[str]:
     """Why THIS process must not multiplex right now, or None when it may.
 

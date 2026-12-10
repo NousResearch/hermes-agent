@@ -70,7 +70,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     """Adapter lifecycle: connect/teardown, fatal recovery, reconnect watcher, multiplex profiles."""
 
     @staticmethod
-    async def _wait_or_detach(task: asyncio.Future, timeout: float) -> bool:
+    async def _wait_or_detach(task: asyncio.Future, timeout: float, *, pending=None) -> bool:
         """Wait up to ``timeout`` for ``task``; on deadline (or our own cancellation) detach it. Not
         ``asyncio.wait_for``: that WAITS for the cancelled child, so a connect()/close() swallowing
         ``CancelledError`` blocks recovery forever. True if it finished in time."""
@@ -81,36 +81,27 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             if task not in done:  # timed out, or our own cancellation
                 task.cancel()
                 task.add_done_callback(consume_detached_task_result)
+                if pending is not None:
+                    pending.append(task)
         return task in done
 
-    async def _await_adapter_cleanup_with_timeout(self, awaitable: Awaitable[Any], timeout: float) -> bool:
-        """Await adapter cleanup with a detach-on-deadline bound; True when it completed."""
-        if timeout <= 0:
-            await awaitable
-            return True
-        task = asyncio.ensure_future(awaitable)
-        if not await self._wait_or_detach(task, timeout):
-            return False
-        await task
-        return True
-
-    async def _safe_adapter_disconnect(self, adapter, platform) -> None:
-        """Call adapter.disconnect() defensively (bounded, never raises, tolerates partial-init state):
-        after a failed connect() partial resources (ClientSession, poll tasks, subprocesses) leak."""
+    async def _safe_adapter_disconnect(self, adapter, platform, *, reconnect_cleanup: bool = False) -> None:
+        """Suppress partial-init close errors; only reconnect cleanup retains the live credential."""
         timeout = self._adapter_disconnect_timeout_secs()
         label = platform.value if platform is not None else "adapter"
         with _log_suppressed(logging.DEBUG, "Defensive %s disconnect after failed connect raised: %s", label):
-            if not await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout):
+            if not await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout, reconnect_cleanup=reconnect_cleanup):
                 logger.warning(
                     "Timed out after %.1fs while disconnecting %s adapter; continuing shutdown",
                     timeout, label,
                 )
 
-    async def _bounded_adapter_teardown(self, adapter, platform, *, profile: Optional[str] = None) -> None:
-        """Tear down one adapter on the shutdown path with bounded awaits (never raises). Unbounded,
-        a half-dead transport stalls past systemd's ``TimeoutStopSec``; the SIGKILL skips ``atexit``
-        PID-file cleanup and the next start dies with "PID file race lost".
-
+    async def _bounded_adapter_teardown(
+        self, adapter, platform, *, profile: Optional[str] = None, pending: Optional[list[asyncio.Future]] = None,
+    ) -> None:
+        """Bound shutdown awaits: a half-dead transport otherwise outlasts systemd's ``TimeoutStopSec``;
+        SIGKILL skips PID cleanup and the next start dies with "PID file race lost". Collect detached
+        tasks when requested: a deadline releases the caller, not its claims.
         Both ``cancel_background_tasks()`` and ``disconnect()`` can block indefinitely when a platform's
         network state is half-dead (e.g. a wedged Feishu/Lark WebSocket thread waiting on I/O). See #14128.
         """
@@ -118,44 +109,34 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         suffix = f" (profile: {profile})" if profile else ""
         started_at = time.monotonic()
         try:
-            if not await self._await_adapter_cleanup_with_timeout(adapter.cancel_background_tasks(), timeout):
-                logger.warning(
-                    "✗ %s background-task cancel timed out after %.1fs - forcing continue%s",
-                    platform.value, timeout, suffix,
-                )
-        except Exception as e:
-            logger.debug("✗ %s background-task cancel error%s: %s", platform.value, suffix, e)
-        with _log_suppressed(
-            logging.ERROR, "✗ %s disconnect error after %.2fs%s: %s",
-            platform.value, time.monotonic() - started_at, suffix,
-        ):
-            if await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout):
-                logger.info(
-                    "✓ %s disconnected (%.2fs)%s", platform.value, time.monotonic() - started_at, suffix,
-                )
-            else:
-                logger.warning(
-                    "✗ %s disconnect timed out after %.1fs - forcing continue%s",
-                    platform.value, timeout, suffix,
-                )
-
-    @staticmethod
-    def _env_timeout_override(name: str) -> Optional[float]:
-        """Non-negative float from env var ``name``; None when unset or unparseable (warned)."""
-        raw = os.getenv(name, "").strip()
-        if not raw:
-            return None
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            logger.warning("Ignoring invalid %s=%r", name, raw)
-            return None
+            try:
+                if not await self._await_adapter_cleanup_with_timeout(adapter.cancel_background_tasks(), timeout, pending=pending):
+                    logger.warning(
+                        "✗ %s background-task cancel timed out after %.1fs - forcing continue%s",
+                        platform.value, timeout, suffix,
+                    )
+            except Exception as e:
+                logger.debug("✗ %s background-task cancel error%s: %s", platform.value, suffix, e)
+        finally:
+            with _log_suppressed(
+                logging.ERROR, "✗ %s disconnect error after %.2fs%s: %s",
+                platform.value, time.monotonic() - started_at, suffix,
+            ):
+                if await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout, pending=pending):
+                    logger.info(
+                        "✓ %s disconnected (%.2fs)%s", platform.value, time.monotonic() - started_at, suffix,
+                    )
+                else:
+                    logger.warning(
+                        "✗ %s disconnect timed out after %.1fs - forcing continue%s",
+                        platform.value, timeout, suffix,
+                    )
 
     @staticmethod
     def _adapter_disconnect_timeout_secs() -> float:
         """Return the per-adapter disconnect timeout (shutdown and unused-adapter disposal)."""
         from gateway.run import _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
-        override = GatewayAdapterLifecycleMixin._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT")
+        override = GatewayAdapterLifecycleMixin._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", finite=True)
         return _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT if override is None else override
 
     def _platform_connect_timeout_secs(self, platform=None, *, initial: bool = False) -> float:
@@ -178,7 +159,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         return _TELEGRAM_INITIAL_CONNECT_TIMEOUT_SECS_DEFAULT if initial else _TELEGRAM_CONNECT_TIMEOUT_SECS_DEFAULT
 
     async def _connect_adapter_with_timeout(
-        self, adapter, platform, *, is_reconnect: bool = False, initial: bool = False
+        self, adapter, platform, *, is_reconnect: bool = False, initial: bool = False, pending=None
     ) -> bool:
         """Connect with a bound so one platform can't block others. ``is_reconnect``: cold boot
         drops the stale server-side queue, a reconnect keeps it. ``initial``: capped budget.
@@ -189,12 +170,13 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         #46621).
         ``initial`` selects the capped cold-start budget for platforms whose full connect budget is too long
         to spend before the gateway reaches ``running`` (#85993 — Telegram's 180s).
+        ``pending`` lets a secondary owner retain a detached connect through final cleanup.
         """
         # A connecting Telegram adapter polls before it is published; restart_when_idle waits for it.
         connecting = self.__dict__.setdefault("_adapters_connecting", set())
         connecting.add(adapter)
         try:
-            ok = await self._connect_adapter_bounded(adapter, platform, is_reconnect=is_reconnect, initial=initial)
+            ok = await self._connect_adapter_bounded(adapter, platform, is_reconnect=is_reconnect, initial=initial, pending=pending)
         except Exception as exc:
             record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=False, exc=exc)
             raise
@@ -203,12 +185,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=bool(ok))
         return ok
 
-    async def _connect_adapter_bounded(self, adapter, platform, *, is_reconnect: bool, initial: bool) -> bool:
+    async def _connect_adapter_bounded(self, adapter, platform, *, is_reconnect: bool, initial: bool, pending=None) -> bool:
         timeout = self._platform_connect_timeout_secs(platform, initial=initial)
         if timeout <= 0:
             return await adapter.connect(is_reconnect=is_reconnect)
         task = asyncio.ensure_future(adapter.connect(is_reconnect=is_reconnect))
-        if await self._wait_or_detach(task, timeout):
+        if await self._wait_or_detach(task, timeout, pending=pending):
             return bool(await task)
         raise TimeoutError(f"{platform.value} connect timed out after {timeout:g}s")
 
@@ -1144,10 +1126,17 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             _own_policy_open_startup_violation, _profile_runtime_scope,
         )
         from gateway.config import load_gateway_config
-        from gateway.run_platform_reconcile import load_platform_config_strict
+        from gateway.run_platform_reconcile import load_platform_config_strict, PlatformConfigUnreadable
+        from hermes_cli.config_backend import ConfigBackendUnavailable
         from hermes_cli.env_loader import hydrate_profile_secret_sources
         # Hydrate external secret sources off-loop ONCE: sync hydration would stall every heartbeat.
-        await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
+        rescan = profile_name in (getattr(self, "_profile_configs", None) or {})
+        try:
+            await asyncio.to_thread(hydrate_profile_secret_sources, profile_home, **({"strict": True} if rescan else {}))
+        except (Exception, ConfigBackendUnavailable) as exc:
+            if not rescan:
+                raise
+            raise PlatformConfigUnreadable("Profile credential sources could not be read") from exc
         # A platform that left core for a catalog plugin is installed before discovery below.
         from gateway.run_startup import recover_left_core_in
         from gateway.run_sessions_only import runner_sessions_only  # it connects no platform: install none
@@ -1166,7 +1155,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             )
             # A rescan never swaps a served profile's config for the env-only fallback of an unreadable
             # YAML: it raises, and the profile keeps the last good one (run_platform_reconcile).
-            rescan = profile_name in (getattr(self, "_profile_configs", None) or {})
             profile_cfg = load_platform_config_strict() if rescan else load_gateway_config()
             violation = _own_policy_open_startup_violation(profile_cfg)
         self._snapshot_profile_busy_modes(profile_name, profile_runtime_cfg)

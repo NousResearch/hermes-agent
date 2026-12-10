@@ -945,50 +945,50 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if not job_ids:
             return 0
         try:
-            from cron.jobs import get_job
-            from cron.scheduler import _resolve_delivery_targets
+            from cron.scheduler_provider import interrupted_job_delivery
         except Exception as e:
             logger.debug("Cron interrupt notification unavailable: %s", e)
             return 0
-        action = t("gateway.shutdown.action_restarting" if self._restart_requested else "gateway.shutdown.action_shutting_down")
         notified: set = set()
         for job_id in job_ids:
             try:
-                job = get_job(job_id)
+                # Read in the job's OWN home (a served profile's store, its profile's adapters). deliver=local /
+                # unresolvable-origin jobs resolve to zero targets and stay silent (no home-channel fallback).
+                # Interrupted notices are failure-category status: honor failure_deliver. See #43014.
+                job, targets, adapter_for, notice_allowed, owner_home = interrupted_job_delivery(self, job_id)
                 if not job:
                     continue
-                # deliver=local / unresolvable-origin jobs resolve to zero targets and stay silent (no home-
-                # channel fallback). Interrupted notices are failure-category status: honor failure_deliver.
-                # See #43014.
-                targets = _resolve_delivery_targets(job, for_failure=True)
             except Exception as e:
                 logger.debug("Cron interrupt targets unresolved for %s: %s", job_id, e)
                 continue
             job_name = job.get("name") or job_id
-            msg = t("gateway.shutdown.cron_interrupted", job=job_name, action=action)
             for target in targets or ():
                 try:
                     platform = Platform(str(target.get("platform", "")).lower())
                 except Exception:
                     continue
-                adapter = self.adapters.get(platform)
-                if adapter is None or not self._restart_notification_allowed(platform):
+                adapter = adapter_for(platform, target)
+                if adapter is None or not notice_allowed(platform):  # the OWNER's policy, not the launch profile's
                     continue
                 chat_id = str(target.get("chat_id"))
                 thread_id = target.get("thread_id")
-                dedup_key = (job_id, *_notice_target_key(platform.value, chat_id, thread_id))
+                dedup_key = (job_id, getattr(job_id, "profile_home", None), *_notice_target_key(platform.value, chat_id, thread_id))
                 if dedup_key in notified:
                     continue
                 with _log_suppressed(logging.DEBUG, "Cron interrupt notice to %s:%s raised: %s", platform.value, chat_id):
                     metadata = self._thread_metadata_for_target(platform, chat_id, thread_id, adapter=adapter)
                     async def send_notice():
+                        action = t("gateway.shutdown.action_restarting" if self._restart_requested else "gateway.shutdown.action_shutting_down")
+                        msg = t("gateway.shutdown.cron_interrupted", job=job_name, action=action)
                         if await self._send_notice_logged(
                             adapter, chat_id, msg, platform.value, "Cron interrupt notice to %s:%s failed: %s",
                             "Cron interrupt notice to %s:%s raised: %s", metadata=metadata,
                         ):
                             notified.add(dedup_key)
+                    from gateway.run import _async_profile_runtime_scope
                     from gateway.warning_notifications import present_notification
-                    await present_notification(send_notice, platform=platform)
+                    async with _async_profile_runtime_scope(owner_home) if owner_home else nullcontext():
+                        await present_notification(send_notice, platform=platform)  # owner's display mute
         if notified:
             logger.info("Shutdown: delivered %d interrupted-cron-job notice(s)", len(notified))
         return len(notified)

@@ -1516,13 +1516,13 @@ def _multiplex_profile_homes(config: object) -> list[tuple[str, Path]]:
 
 
 def _cron_tick_profile_homes(config: object) -> list[tuple[str, Path]]:
-    """Profile homes the in-process ticker visits: the served set PLUS the process-active
-    profile: ``profiles_to_serve`` lists default + every live named profile, but a ``--profile
-    <name>`` gateway's own profile may sit outside ``profiles/`` (custom HERMES_HOME). One host
-    process ticks all of them regardless of ``gateway.multiplex_profiles``. Adapter startup
-    already skips ``active``."""
+    """Tick the served set plus the active home (which may live outside ``profiles/``).
+    The host ticks all homes regardless of ``gateway.multiplex_profiles``; a standalone
+    named launch ticks only itself via ``standalone_cron_homes``."""
     from hermes_cli.profiles import get_active_profile_name, get_profile_dir
-
+    from hermes_cli.gateway_multiplex_mode import standalone_cron_homes
+    if (own := standalone_cron_homes()) is not None:
+        return own
     homes = _multiplex_profile_homes(config)
     active = get_active_profile_name() or "default"  # launch profile, pre-identity (ticker boot)
     if any(name == active for name, _home in homes):
@@ -4193,8 +4193,8 @@ def _housekeeping_checkpoint_prune() -> None:
 
 
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-    """Drain each profile's worker queue through its matching live adapters. A credential-less satellite
-    profile (no bot of its own) drains through the primary's adapters routed by its own profile routes."""
+    """Drain each profile's worker queue through its matching live adapters; a secondary's map comes from
+    ``cron_delivery_adapters`` (own bots, else the primary's routed bots or the process Relay)."""
     from cron import scheduler as cron_scheduler
     from cron import scheduler_preflight as sched_preflight
 

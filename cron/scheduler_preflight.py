@@ -335,6 +335,9 @@ class SharedRouteAdapters:
     the same profile, as dispatch would pick it. Build cron's view with
     ``shared_route_adapters_for_current_home`` so both tables come from one read.
 
+    The process Relay serves every profile; relay_adapters() lends it without a local route.
+    Callers resolve it under the profile config so its Relay opt-out holds.
+
     A profile with a bot of its own on another platform passes it as ``own_adapters``/``owned``: a
     platform it owns is served by its own adapter alone (a dropped bot is a miss, never the primary's),
     every other platform rides the routed primary as above — the per-platform credential boundary of
@@ -368,7 +371,13 @@ class SharedRouteAdapters:
         return owned if owned is not None else ()
 
     def __bool__(self) -> bool:
-        return bool(self._primary) and bool(self._routes)
+        return bool(self.relay_adapters()) or (bool(self._primary) and bool(self._routes))
+
+    def relay_adapters(self) -> dict:
+        """``{Platform.RELAY: relay}`` when the primary holds the process's Relay, else ``{}``."""
+        from gateway.config import Platform
+        relay = self._primary.get(Platform.RELAY)
+        return {Platform.RELAY: relay} if relay is not None else {}
 
     def owns(self, platform) -> bool:
         """Whether the profile has a bot of its own on *platform* (connected or not)."""
@@ -445,10 +454,21 @@ class SharedRouteAdapters:
 
 def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, owned=None) -> SharedRouteAdapters:
     """Cron's view of the primary's bots for the profile being served, with its own routes and the
-    dispatch routes taken from one read; falsy when no route maps here (or the read failed)."""
+    dispatch routes taken from one read; falsy when it can lend nothing (no route maps here, or the
+    read failed, and the primary holds no Relay)."""
     routes, dispatch_routes = _primary_route_tables_for_current_home()
     return SharedRouteAdapters(primary_adapters, routes, dispatch_routes=dispatch_routes,
                                own_adapters=own_adapters, owned=owned)
+
+
+def routed_primary_adapter(primary_adapters, profile_routes, profile, platform, target):
+    """The primary's adapter for *target* when the primary's already-loaded route table maps it exactly
+    to *profile* and dispatch would pick it (``SharedRouteAdapters.get``), else None: cron's target-scoped
+    native grant for a caller holding the runner's parsed routes instead of reading a home's YAML."""
+    routes = [route for route in profile_routes or () if route.enabled]
+    return SharedRouteAdapters(primary_adapters, [route for route in routes if route.profile == profile],
+                               dispatch_routes=[route for route in routes if route.bot_profile is None]
+                               ).get(platform, target)
 
 
 def _resolve_own_adapters(own_adapters):
@@ -462,7 +482,7 @@ def cron_delivery_adapters(own_adapters, owned, primary_adapters):
     """The adapter map a secondary profile's cron output leaves through (the tick and the restart-safe
     drain). A credentialless satellite rides the routed primary; a profile with a bot of its own keeps
     it for that platform and still rides the routed primary on the platforms it has no bot on. With no
-    route mapping here (or no primary), only its own adapters."""
+    route mapping here and no process Relay (or no primary), only its own adapters."""
     if not primary_adapters:
         return _resolve_own_adapters(own_adapters)
     shared = shared_route_adapters_for_current_home(

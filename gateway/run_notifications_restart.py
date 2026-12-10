@@ -21,7 +21,7 @@ import contextvars
 import json
 import logging
 import time
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from agent.i18n import t
 from gateway.config import Platform
@@ -96,21 +96,29 @@ class GatewayRestartNoticeMixin:
     async def _deliver_restart_notification(self, data: dict) -> tuple[Optional[tuple[str, str, Optional[str]]], bool]:
         """One send of the requester notice: ``(delivered target or None, keep the marker)``."""
         from gateway.delivery import resolve_delivery_transport
-        from gateway.run import _non_conversational_metadata
+        from gateway.run import _async_profile_runtime_scope, _non_conversational_metadata
         platform_str = data.get("platform")
         chat_id = data.get("chat_id")
         thread_id = data.get("thread_id")
         if not platform_str or not chat_id:
             return None, False
         platform = Platform(platform_str)
-        platform_cfg = self.config.platforms.get(platform)
+        profile = self._marker_profile(data)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # The REQUESTER's policy: a served profile's own config, else the launch profile's.
+        caller_cfg = (getattr(self, "_profile_configs", None) or {}).get(profile) if profile else None
+        platform_cfg = (caller_cfg or self.config).platforms.get(platform)
         if platform_cfg is not None and not platform_cfg.gateway_restart_notification:
             logger.info("Restart notification suppressed: %s has gateway_restart_notification=false", platform_str)
             return None, False
         # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
         # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
-        transport = resolve_delivery_transport(
-            platform, self.config, self._adapters_for_profile(self._marker_profile(data)))
+        adapters, resolve_cfg = self._adapters_for_profile(profile), self.config
+        if caller_cfg is not None:
+            adapters = self._served_requester_adapters(profile, platform, caller_cfg, adapters, data)
+            own = ((getattr(self, "_profile_adapters", None) or {}).get(profile) or {}).get(platform)
+            if own is not None and adapters.get(platform) is own:
+                resolve_cfg = caller_cfg  # its OWN bot answers to its own config; a lent one to the primary's
+        transport = resolve_delivery_transport(platform, resolve_cfg, adapters)
         if transport is None:
             logger.info("Restart notification pending: no live transport for %s yet", platform_str)
             return None, True
@@ -120,10 +128,12 @@ class GatewayRestartNoticeMixin:
             for field in ("user_id", "scope_id"):
                 if data.get(field):
                     metadata[field] = str(data[field])
-        result = await transport.send(
-            platform, str(chat_id), t("gateway.startup.restarted"),
-            metadata=_non_conversational_metadata(metadata, platform=platform),
-        )
+        owner_home = self._routed_profile_home(profile) if profile else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        async with self._async_scope_or_null(_async_profile_runtime_scope, owner_home):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            result = await transport.send(
+                platform, str(chat_id), t("gateway.startup.restarted"),
+                metadata=_non_conversational_metadata(metadata, platform=platform),
+            )
         # adapter.send() catches provider errors (e.g. "Chat not found") and returns
         # SendResult(success=False) rather than raising, so inspect the result before claiming success.
         if _send_failed(result):
@@ -138,6 +148,22 @@ class GatewayRestartNoticeMixin:
             return None, keep
         logger.info("Sent restart notification to %s:%s", platform_str, chat_id)
         return (str(platform_str), str(chat_id), str(thread_id) if thread_id else None), False
+
+    def _served_requester_adapters(self, profile, platform, caller_cfg, adapters, data) -> dict:
+        """A served requester's candidates: its map minus any Relay it does not own (the layered
+        shared-bot map already lends the primary's), plus the process Relay only for a /restart that
+        arrived over it, on a platform the profile owns no bot on (connected or not), while its OWN
+        config keeps the Relay on (no ``platforms.relay`` block inherits the host's; only an explicit
+        ``enabled: false`` opts out). Only the primary's map holds the Relay on a shared host."""
+        own = (getattr(self, "_profile_adapters", None) or {}).get(profile) or {}
+        owned = {*own, *((getattr(self, "_profile_bot_platforms", None) or {}).get(profile) or ())}
+        candidates = {p: a for p, a in adapters.items() if p is not Platform.RELAY or a is own.get(p)}
+        caller_relay = caller_cfg.platforms.get(Platform.RELAY)
+        relay = self._primary_adapters().get(Platform.RELAY)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if (relay is not None and data.get("delivered_via_upstream_relay") is True and platform not in owned
+                and Platform.RELAY not in candidates and (caller_relay is None or caller_relay.enabled)):
+            candidates[Platform.RELAY] = relay
+        return candidates
 
     async def _replay_restart_notices(self) -> None:
         await self._send_restart_notification(replay=True)

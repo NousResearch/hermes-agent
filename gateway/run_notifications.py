@@ -15,16 +15,17 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, cast
+from typing import Any, Callable, Dict, Optional, cast
 
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
-from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
+from gateway.config import GatewayConfig, Platform, _BUILTIN_PLATFORM_VALUES
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.run_profile_home import completion_event_scope_or_refuse
-from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
+from gateway.run_shutdown import _log_suppressed, _notice_target_key, _send_error, _send_failed
+from gateway.run_shutdown_home_notice import online_notice_chat_key, online_notice_sender
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
@@ -453,13 +454,26 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         channel with a live transport — the launch profile's (``profile`` ``None``) first."""
         for platform, platform_cfg, home, transport in self._home_channel_transports():
             yield None, platform, platform_cfg, home, transport
+        from cron.scheduler_preflight import routed_primary_adapter
+        primary, routes = self._primary_adapters(), getattr(self.config, "profile_routes", None)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        relay = primary.get(Platform.RELAY)
         for profile, profile_cfg in (getattr(self, "_profile_configs", None) or {}).items():
             adapters = (getattr(self, "_profile_adapters", None) or {}).get(profile) or {}
+            owned = {*adapters, *((getattr(self, "_profile_bot_platforms", None) or {}).get(profile) or ())}
             for platform, platform_cfg in profile_cfg.platforms.items():
                 home = platform_cfg.home_channel
                 if not home or not home.chat_id:
                     continue
-                transport = _safe_delivery_transport(platform, profile_cfg, adapters, profile=profile)
+                candidates = adapters
+                if platform not in owned:
+                    # No bot of its own on this platform (connected or not): cron's grants, resolved against
+                    # ITS config so its own opt-outs hold: the primary's bot for an exactly routed home, else
+                    # the process Relay (one connector socket that only the primary's map holds on a shared host).
+                    lent = routed_primary_adapter(
+                        primary, routes, profile, platform, {"chat_id": home.chat_id, "thread_id": home.thread_id})
+                    candidates = {**({Platform.RELAY: relay} if relay is not None else {}),
+                                  **({platform: lent} if lent is not None else {}), **adapters}
+                transport = _safe_delivery_transport(platform, profile_cfg, candidates, profile=profile)
                 if transport is None:
                     continue
                 yield profile, platform, platform_cfg, home, transport
@@ -542,15 +556,15 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         notification is queued for the same chat.
         """
         delivered: set[tuple[str, str, Optional[str]]] = set()
+        pending_targets: dict[Optional[tuple], set] = {}
         skipped = skip_targets or set()
         message = t("gateway.startup.online")
-        targets = list(self._served_home_channel_transports())
-        # A chat already notified for ANOTHER profile is not notified again.
+        targets, primary = list(self._served_home_channel_transports()), self._primary_adapters()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # A chat already notified for ANOTHER profile is not notified again; a receipt names no bot.
         notified_chats = {
-            _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=profile)
-            for profile, platform, _cfg, home, _transport in targets
+            online_notice_chat_key(platform, home, None) for profile, platform, _cfg, home, _t in targets
             if _served_notice_target_key(profile, platform.value, home.chat_id, home.thread_id) in skipped
-        }
+        } - {None}
         for profile, platform, platform_cfg, home, transport in targets:
             if not platform_cfg.gateway_restart_notification:
                 logger.info(
@@ -561,7 +575,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             target = _served_notice_target_key(profile, platform.value, home.chat_id, home.thread_id)
             if target in skipped or target in delivered:
                 continue
-            chat = _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=profile)
+            chat = online_notice_chat_key(platform, home, online_notice_sender(profile, platform, transport, primary))
+            pending_targets.setdefault(chat, set()).add(target)
             if chat in notified_chats:
                 delivered.add(target)
                 continue
@@ -569,7 +584,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 platform, home, transport, message, "Home-channel startup notification failed for %s:%s: %s",
             ):
                 notified_chats.add(chat)
-                delivered.add(target)
+                delivered.update(pending_targets[chat])  # success settles earlier refused debts on this sender too
                 logger.info("Sent home-channel startup notification to %s:%s", platform.value, home.chat_id)
         return delivered
 

@@ -330,3 +330,81 @@ def test_removing_the_last_plugin_source_revokes_its_process_env_value(
         os.environ.pop("REVIEW_PLUGIN_SECRET", None)
         reg._reset_registry_for_tests()
         env_loader.reset_secret_source_cache()
+
+
+def test_source_failure_is_permissive_at_startup_but_not_strict_absence(tmp_path, monkeypatch):
+    import json
+    from hermes_cli.env_loader import hydrate_profile_secret_sources, reset_secret_source_cache
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    def select(command):
+        (tmp_path / "config.yaml").write_text(json.dumps({
+            "secrets": {"command": {"enabled": True, "command": command}}}))
+
+    try:
+        select("false")
+        assert hydrate_profile_secret_sources(tmp_path) == {}  # stock fail-open path
+        with pytest.raises(ValueError, match="credential source failed"):
+            hydrate_profile_secret_sources(tmp_path, strict=True)
+        select("true")
+        assert hydrate_profile_secret_sources(tmp_path, strict=True) == {}  # successful empty source
+        select("false")
+        with pytest.raises(ValueError, match="credential source failed"):
+            hydrate_profile_secret_sources(tmp_path, strict=True)  # cached success cannot prove current absence
+    finally:
+        reset_secret_source_cache(tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_strict_refresh_publishes_only_a_complete_successful_snapshot(tmp_path, monkeypatch, fails):
+    import asyncio
+    import json
+    import threading
+    from agent.secret_scope import build_profile_secret_scope
+    from agent.secret_sources.base import ErrorKind
+    from agent.secret_sources.registry import register_source
+    from hermes_cli.env_loader import hydrate_profile_secret_sources, reset_secret_source_cache
+
+    home = tmp_path / "root/profiles/worker"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home.parent.parent))
+    key, value = "TELEGRAM_BOT_TOKEN", "99999:synthetic"
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    calls = []
+
+    class Stable(_StubSource):
+        def fetch(self, cfg, home_path):
+            calls.append(home_path)
+            if len(calls) > 1:
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+                if fails:
+                    return FetchResult(error=ErrorKind.NETWORK)
+            return FetchResult(secrets={key: value})
+
+    assert register_source(Stable("stablefixture"), scope=str(home.resolve()))
+    (home / "config.yaml").write_text(json.dumps({"secrets": {"stablefixture": {"enabled": True}}}))
+    try:
+        assert await asyncio.to_thread(hydrate_profile_secret_sources, home) == {key: value}
+        assert build_profile_secret_scope(home).get(key) == value
+        refresh = asyncio.create_task(asyncio.to_thread(hydrate_profile_secret_sources, home, strict=True))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert build_profile_secret_scope(home).get(key) == value  # no transient withdrawal
+        finally:
+            release.set()
+            if fails:
+                with pytest.raises(ValueError, match="credential source failed"):
+                    await refresh
+            else:
+                assert await refresh == {key: value}
+        assert build_profile_secret_scope(home).get(key) == value  # failed refresh cannot publish partial data
+        (home / "config.yaml").write_text("{}")
+        assert await asyncio.to_thread(hydrate_profile_secret_sources, home, strict=True) == {}
+        assert build_profile_secret_scope(home).get(key) is None  # verified removal still revokes
+    finally:
+        release.set()
+        reset_secret_source_cache(home)

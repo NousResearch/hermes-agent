@@ -2,9 +2,22 @@
 
 import os
 import threading
+from pathlib import Path
 from typing import Optional
 
 EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
+
+
+class InterruptedJobId(str):
+    """A job ID ``mark_running_jobs_interrupted`` reports, carrying the home whose cron store holds it
+    (``profile_home``): one process ticks every served profile's store, and IDs are unique per store."""
+
+    profile_home: Optional[Path]
+
+    def __new__(cls, job_id, profile_home=None):
+        self = super().__new__(cls, job_id)
+        self.profile_home = profile_home
+        return self
 
 
 def fail_empty_response(d, final_response):

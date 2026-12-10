@@ -945,7 +945,7 @@ def load_gateway_config(*, strict: bool = False) -> GatewayConfig:
 
     _home = get_hermes_home()
     version = gate_config_version()
-    gw_data = config_loader.load_legacy_gateway_json(_home)
+    gw_data = config_loader.load_legacy_gateway_json(_home, strict=strict)
     # One transaction through typed construction, overrides and validation: the runner's authorization
     # reads the bridged env, so a load that fails after the YAML overlay must not leave its writes.
     with yaml_env_transaction():
@@ -965,7 +965,7 @@ def _load_gateway_config_layers(_home: Path, gw_data: dict, strict: bool) -> Gat
     layered = copy.deepcopy(gw_data)
 
     def overlay() -> dict:
-        config_loader.load_yaml_layer(_home, layered)
+        config_loader.load_yaml_layer(_home, layered, strict=strict)
         return layered
 
     def legacy_only() -> dict:

@@ -15,9 +15,11 @@ import asyncio
 from dataclasses import dataclass, field
 import functools
 import logging
+import math
+import os
 from pathlib import Path
 import time
-from typing import Callable, Iterable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from agent.async_utils import consume_detached_task_result
 from gateway.config import Platform
@@ -167,6 +169,56 @@ class GatewaySecondaryReconnectMixin:
     """Queue, rebuild and reconnect a secondary profile's platform, plus the capped plugin-load re-arm
     that both reconnect lanes (launch profile and secondaries) share."""
 
+    @staticmethod
+    def _env_timeout_override(name: str, *, finite: bool = False) -> Optional[float]:
+        """Non-negative env timeout; invalid (with ``finite``, also non-finite) values warn and use the default."""
+        raw = os.getenv(name, "").strip()
+        if not raw:
+            return None
+        try:
+            value = float(raw)
+            if finite and not math.isfinite(value):
+                raise ValueError("non-finite timeout")
+            return max(0.0, value)
+        except ValueError:
+            logger.warning("Ignoring invalid %s=%r", name, raw)
+            return None
+
+    async def _await_adapter_cleanup_with_timeout(
+        self, awaitable: Awaitable[Any], timeout: float, *, pending: Optional[list[asyncio.Future]] = None,
+        reconnect_cleanup: bool = False,
+    ) -> bool:
+        """Ordinary zero waits directly; reconnect cleanup alone has a non-cancelling finite join."""
+        if not reconnect_cleanup and timeout <= 0:
+            await awaitable
+            return True
+        task = asyncio.ensure_future(awaitable)
+        if reconnect_cleanup:
+            from gateway.run import _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
+            deadline = asyncio.get_running_loop().time() + max(_ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT, timeout)
+            cancelled = False
+            while not task.done():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    self._detach_secondary_cleanup(task)
+                    task.add_done_callback(consume_detached_task_result)
+                    # No retry may start against the still-closing credential.
+                    raise asyncio.CancelledError
+                try:
+                    await asyncio.wait({task}, timeout=remaining)
+                except asyncio.CancelledError:
+                    cancelled = True
+            if cancelled:
+                consume_detached_task_result(task)
+                raise asyncio.CancelledError
+            await task
+            return True
+        if not await self._wait_or_detach(task, timeout, pending=pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return False
+        await task
+        return True
+
+
     def _token_contention_reconnect_delay(self, status_key: str, adapter: BasePlatformAdapter) -> float:
         """Delay before reconnecting a fatal adapter, shared by the launch profile and secondaries: 0 unless another
         poller holds its token. Past the delay table the adapter is re-marked non-retryable
@@ -280,6 +332,25 @@ class GatewaySecondaryReconnectMixin:
         held[key] = (owner, claims)
         if isinstance(owner, asyncio.Future) and (previous is None or previous[0] is not owner):
             owner.add_done_callback(lambda done: self._release_secondary_claims(profile_name, platform, done))
+
+    def _detach_secondary_cleanup(self, cleanup: asyncio.Future) -> None:
+        """Transfer this caller's existing holds to actual cleanup, not its finite join."""
+        caller = asyncio.current_task()
+        keys = set()
+        for (profile, platform), (owner, claims) in tuple(
+                (getattr(self, "_secondary_held_claims", None) or {}).items()):
+            if owner is caller:
+                self._hold_secondary_claims(profile, platform, cleanup, claims)
+                keys.add((profile, platform))
+        teardown = getattr(self, "_teardown_held_claims", None) or {}
+        if (held := teardown.get(id(caller))) is not None and held[0] is caller:
+            _, key, claims = teardown.pop(id(caller))
+            teardown[id(cleanup)] = (cleanup, key, claims)
+            cleanup.add_done_callback(lambda done: self._release_secondary_claims(key[0], key[1], done))
+            keys.add(key)
+        for profile, _platform in keys:
+            cleanup.add_done_callback(
+                lambda _done, profile=profile: self._schedule_platform_reconcile(profile, "cleanup-settled"))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     def _release_secondary_claims(self, profile_name: str, platform: Platform, owner) -> None:
         """Drop the hold on (profile, platform) if ``owner`` still owns it (a newer owner keeps its hold), and
@@ -542,13 +613,19 @@ class GatewaySecondaryReconnectMixin:
                 return None, None
             self._hold_secondary_claims(profile_name, platform, asyncio.current_task(), claims)
             carry_inbound_dedup(predecessor, adapter)
+            connecting = []
             try:
                 self._configure_profile_adapter(adapter, profile_name, platform)
-                success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
+                success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True, pending=connecting)
             except BaseException:
                 # Caller never sees this adapter; release its partial resources and return its held inbound.
-                await self._safe_adapter_disconnect(adapter, platform)
-                hand_over_held_inbound(adapter, predecessor)
+                try:
+                    await asyncio.gather(*connecting, return_exceptions=True)
+                finally:
+                    try:
+                        await self._safe_adapter_disconnect(adapter, platform, reconnect_cleanup=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    finally:
+                        hand_over_held_inbound(adapter, predecessor)
                 raise
             return adapter, success
 
@@ -618,15 +695,20 @@ class GatewaySecondaryReconnectMixin:
                     if adapter is not None:
                         # Not installed (newer reconnect won the slot, shutdown began, or connect failed):
                         # release partial resources and return its held inbound; stop only for a non-retryable fatal.
-                        await self._safe_adapter_disconnect(adapter, platform)
-                        hand_over_held_inbound(adapter, predecessor)
-                        if self._end_secondary_reconnect(profile_name, platform, predecessor, adapter, success):
+                        closing, adapter = adapter, None  # cleanup cancellation must not close it a second time
+                        try:
+                            await self._safe_adapter_disconnect(closing, platform, reconnect_cleanup=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                        finally:
+                            hand_over_held_inbound(closing, predecessor)
+                        if self._end_secondary_reconnect(profile_name, platform, predecessor, closing, success):
                             return
                 except BaseException as exc:
                     if adapter is not None:
-                        await self._safe_adapter_disconnect(adapter, platform)
-                        if self._profile_adapters.get(profile_name, {}).get(platform) is not adapter:
-                            hand_over_held_inbound(adapter, predecessor)  # an installed adapter owns its queue
+                        try:
+                            await self._safe_adapter_disconnect(adapter, platform, reconnect_cleanup=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                        finally:
+                            if self._profile_adapters.get(profile_name, {}).get(platform) is not adapter:
+                                hand_over_held_inbound(adapter, predecessor)  # an installed adapter owns its queue
                     if not isinstance(exc, Exception):
                         raise  # CancelledError (and other BaseExceptions) propagate after release
                     logger.debug(

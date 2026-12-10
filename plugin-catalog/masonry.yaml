@@ -1,0 +1,24 @@
+# Masonry's hosted MCP server as a portable Agent Plugin (no Python).
+#
+# Submitted by Masonry, the owner of the plugin repository and the service.
+name: masonry
+title: Masonry
+repo: https://github.com/sushilk1991/masonry-plugins
+sha: "26a9c88206b3b9bdbbb27e8db10f3501a29735f3"
+subdir: hermes
+description: "Make AI videos, reels, voiceovers, music and images in your own Masonry workspace: generate and edit clips, animate photos, combine scenes with voiceover, captions and music, cut captioned shorts from your own footage, run Studio product shoots and keep one character across a series. Masonry's hosted MCP server plus seven skills. Disclosure: Hermes connects to masonry.so (/mcp) only and signs in with OAuth 2.1 + PKCE through `hermes mcp login masonry`; Hermes stores the token. Prompts, reference images and media passed to tools go to masonry.so. Generations spend the connected workspace's Masonry credits. The server is declared trust: untrusted, so every tool call asks for approval and fails closed in unattended runs; calls may wait up to 300 s while a clip renders. No code runs locally: no Python, shell commands, background processes, files written or telemetry."
+maintainer: Masonry
+tier: community
+category: tools
+docs_url: https://masonry.so/connect/hermes?utm_source=hermes&utm_medium=catalog
+requires_hermes: ">=0.23.0"
+version: "1.0.0"
+readme: true
+known_issues:
+  - "Run `hermes mcp login masonry` once after enabling; until then Masonry's tools are unavailable."
+  - "Every Masonry tool call asks for approval until you approve it for the session or always."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

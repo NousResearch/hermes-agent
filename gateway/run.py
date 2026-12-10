@@ -4245,11 +4245,11 @@ def _start_gateway_housekeeping(
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
-        chores.append((5, "Misfire catch-up sweep", lambda: _housekeeping_misfire_catch_up(cron_provider, adapters, loop)))
+        chores.append((5, "Misfire catch-up sweep", lambda: _housekeeping_misfire_catch_up(getattr(runner, "_cron_provider", cron_provider), adapters, loop)))
     if cron_thread is not None:
         # The ticker's own guards keep its loop alive; this is the outer layer for a thread that has
         # already ended (#111010). Runs every tick so the outage is bounded by one housekeeping interval.
-        chores.append((1, "Cron ticker supervisor", cron_thread.restart_if_dead))
+        chores.append((1, "Cron ticker supervisor", lambda: getattr(runner, "_cron_thread", cron_thread).restart_if_dead()))
     chores += [
         # Per served profile: each has its own skills tree, curator state, Nous login and state.db.
         (60, "Curator tick", profile_scoped_chore(runner, lambda: _housekeeping_curator(idle_fence))),
@@ -4269,8 +4269,8 @@ def _start_gateway_housekeeping(
         # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
         # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
         (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
-        # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
-        (1, "Checkpoint prune tick", _housekeeping_checkpoint_prune)]
+        # Last: a real prune can hold this thread; per served profile, as store and marker are (#145267).
+        (1, "Checkpoint prune tick", profile_scoped_chore(runner, _housekeeping_checkpoint_prune))]
 
     # Between ticks the queue file is watched so a worker's send goes out when it is queued,
     # not up to ``interval`` later (#117307); the tick's drain above remains the fallback.

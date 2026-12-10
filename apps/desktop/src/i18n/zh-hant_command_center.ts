@@ -508,6 +508,7 @@ export const zhHantCommandCenter = {
     failedDelete: '刪除設定檔失敗',
     failedCopy: '複製安裝指令失敗',
     failedLoadSoul: '載入 SOUL.md 失敗',
+    unfinishedDelete: '刪除未完成',
     failedSaveSoul: '儲存 SOUL.md 失敗',
     failedCreate: '建立設定檔失敗',
     failedRename: '重新命名設定檔失敗'

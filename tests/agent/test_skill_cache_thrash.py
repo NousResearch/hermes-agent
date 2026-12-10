@@ -250,3 +250,160 @@ def test_reload_invalidates_every_identity_slot(tmp_path):
             assert "/b-skill" in get_skill_commands()
         finally:
             reset_hermes_home_override(token)
+
+
+def test_plugin_skill_projection_cache_survives_profile_switching(tmp_path, monkeypatch):
+    """Switching between profile A and profile B must not thrash a single-slot plugin skill cache (#166416)."""
+    import agent.skill_commands as sc_mod
+    from hermes_cli import plugins
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    homes = {}
+    for label in ("a", "b"):
+        home = tmp_path / f"profile-{label}"
+        plugin = home / "plugins" / f"p-{label}"
+        (plugin / "skills" / "guide").mkdir(parents=True)
+        (plugin / "plugin.yaml").write_text(f"name: p-{label}\nversion: 0.1.0\n", encoding="utf-8")
+        (plugin / "__init__.py").write_text(
+            "from pathlib import Path\ndef register(ctx):\n"
+            "    ctx.register_skill('guide', Path(__file__).parent / 'skills' / 'guide' / 'SKILL.md')\n",
+            encoding="utf-8",
+        )
+        (plugin / "skills" / "guide" / "SKILL.md").write_text(
+            f"---\nname: guide\ndescription: {label} guide\n---\nbody\n", encoding="utf-8"
+        )
+        (home / "config.yaml").write_text(f"plugins:\n  enabled: [p-{label}]\n", encoding="utf-8")
+        homes[label] = home
+
+    scans = 0
+    real_scan = sc_mod._scan_plugin_skill_commands
+
+    def counting_scan(*args, **kwargs):
+        nonlocal scans
+        scans += 1
+        return real_scan(*args, **kwargs)
+
+    plugins._reset_plugin_managers_for_tests()
+    sc_mod.invalidate_plugin_skill_commands()
+    monkeypatch.setattr(sc_mod, "_scan_plugin_skill_commands", counting_scan)
+    try:
+        for label in ("a", "b", "a"):
+            token = set_hermes_home_override(homes[label])
+            try:
+                cmds = sc_mod.get_plugin_skill_commands()
+                assert f"/p-{label}:guide" in cmds
+            finally:
+                reset_hermes_home_override(token)
+        assert scans == 2
+    finally:
+        plugins._reset_plugin_managers_for_tests()
+        sc_mod.invalidate_plugin_skill_commands()
+
+
+def test_profile_global_skills_reused_across_workspaces_with_project_override(tmp_path, monkeypatch):
+    """Opening workspace B under the same profile must reuse cached profile-global skills with zero
+    global file reads — both when project B is empty and when project B overrides a global skill (#166416)."""
+    import agent.skill_commands as sc_mod
+    import tools.skills_tool as st
+    from agent import skill_utils
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home = tmp_path / "home"
+    for name in ("global-a", "global-b"):
+        _make_skill(home / "skills", name)
+    repo_a = tmp_path / "repo-a"
+    repo_b_empty = tmp_path / "repo-b-empty"
+    repo_b_override = tmp_path / "repo-b-override"
+    for repo in (repo_a, repo_b_empty, repo_b_override):
+        (repo / ".git").mkdir(parents=True)
+    _make_skill(repo_b_override / ".hermes" / "skills", "global-a")
+    (repo_b_override / ".hermes" / "skills" / "global-a" / "SKILL.md").write_text(
+        "---\nname: global-a\ndescription: Project B override.\n---\n# override\n", encoding="utf-8"
+    )
+    _make_skill(repo_b_override / ".hermes" / "skills", "proj-only")
+    (home / "config.yaml").write_text(
+        f"skills:\n  trusted_project_dirs:\n    - {repo_b_override}\n", encoding="utf-8"
+    )
+
+    active_repo = {"root": repo_a}
+    global_scans: list[Path] = []
+    global_reads: list[Path] = []
+    real_scan_md = sc_mod._scan_skill_md
+    real_read_text = st._read_skill_text
+
+    def track_scan(path: Path, *args):
+        if path.is_relative_to(home):
+            global_scans.append(path)
+        return real_scan_md(path, *args)
+
+    def track_read(path: Path):
+        if path.is_relative_to(home):
+            global_reads.append(path)
+        return real_read_text(path)
+
+    monkeypatch.setattr(sc_mod, "_skill_commands_by_key", {})
+    monkeypatch.setattr(sc_mod, "_skill_commands_sig_by_key", {})
+    monkeypatch.setattr(sc_mod, "_profile_skill_commands_by_key", {})
+    monkeypatch.setattr(st, "_SKILLS_CACHE", {})
+    monkeypatch.setattr(skill_utils, "find_project_root", lambda start=None: active_repo["root"])
+    monkeypatch.setattr(sc_mod, "_scan_skill_md", track_scan)
+    monkeypatch.setattr(st, "_read_skill_text", track_read)
+
+    token = set_hermes_home_override(home)
+    try:
+        cmds_a = get_skill_commands()
+        assert {"/global-a", "/global-b"} <= set(cmds_a)
+        assert len(global_scans) == 2
+
+        global_scans.clear()
+        global_reads.clear()
+        active_repo["root"] = repo_b_empty
+        cmds_b_empty = get_skill_commands()
+        assert {"/global-a", "/global-b"} <= set(cmds_b_empty)
+        assert global_scans == [] and global_reads == []
+
+        active_repo["root"] = repo_b_override
+        cmds_b_override = get_skill_commands()
+        assert cmds_b_override["/global-a"]["description"] == "Project B override."
+        assert {"/global-b", "/proj-only"} <= set(cmds_b_override)
+        assert global_scans == [] and global_reads == []
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_profile_skill_cache_applies_app_gate_live_across_workspaces(tmp_path, monkeypatch):
+    """The profile-global parse cache must not pin an offer-time verdict: a skill hidden because its
+    required app was missing appears in the next workspace once the app is available (#166416)."""
+    import agent.skill_commands as sc_mod
+    import tools.skills_tool as st
+    from agent import skill_utils
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home = tmp_path / "home"
+    skill_dir = home / "skills" / "needs-app"
+    skill_dir.mkdir(parents=True)
+    # Frontmatter longer than the catalog's 4000-char window: the catalog cannot see requires_apps.
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: needs-app\ndescription: Needs an app.\nrequires_apps: [demo-app]\n"
+        f"notes: {'x' * 4500}\n---\n# needs-app\n", encoding="utf-8",
+    )
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    for repo in (repo_a, repo_b):
+        (repo / ".git").mkdir(parents=True)
+    active_repo = {"root": repo_a}
+    app_ready = [False]
+    monkeypatch.setattr(sc_mod, "_skill_commands_by_key", {})
+    monkeypatch.setattr(sc_mod, "_skill_commands_sig_by_key", {})
+    monkeypatch.setattr(sc_mod, "_profile_skill_commands_by_key", {})
+    monkeypatch.setattr(st, "_SKILLS_CACHE", {})
+    monkeypatch.setattr(skill_utils, "find_project_root", lambda start=None: active_repo["root"])
+    monkeypatch.setattr(st, "skill_matches_apps", lambda fm: not fm.get("requires_apps") or app_ready[0])
+
+    token = set_hermes_home_override(home)
+    try:
+        assert "/needs-app" not in get_skill_commands()
+        app_ready[0] = True
+        active_repo["root"] = repo_b
+        assert "/needs-app" in get_skill_commands()
+    finally:
+        reset_hermes_home_override(token)

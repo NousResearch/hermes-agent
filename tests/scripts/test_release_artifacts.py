@@ -535,7 +535,7 @@ def test_standalone_promote_still_promotes_a_canary_candidate(tmp_path, monkeypa
 def candidate_workflow_step(tmp_path, r2_server, staged_candidate):
     """Run real workflow shell/CLIs; replace only service endpoints and tool setup."""
     manifest, fetched, base = staged_candidate
-    jobs = hermes_yaml.safe_load((ROOT / '.github/workflows/desktop-bundled-release.yml').read_text(encoding='utf-8-sig'))['jobs']
+    jobs = hermes_yaml.safe_load((ROOT / '.github/workflows/desktop-release-publish.yml').read_text(encoding='utf-8-sig'))['jobs']
     stable_jobs = hermes_yaml.safe_load(
         (ROOT / '.github/workflows/stable-release.yml').read_text(encoding='utf-8-sig'))['jobs']
     render = next(step for step in stable_jobs['complete']['steps']

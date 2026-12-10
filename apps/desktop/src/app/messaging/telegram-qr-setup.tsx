@@ -291,6 +291,7 @@ export function TelegramQrSetup({
         error={error}
         onStart={() => void start()}
         phase={phase}
+        sheet={sheet}
       />
 
       {setup && qrDataUrl && (
@@ -348,10 +349,12 @@ interface TelegramIntroPanelProps {
   error: string
   onStart: () => void
   phase: Phase
+  /** The 640px drawer carries "Quick setup" as the section head above this card. */
+  sheet: boolean
 }
 
 /** Quick setup's copy, its Create with QR action, and the idle-state notices. */
-function TelegramIntroPanel({ configured, connectedBot, error, onStart, phase }: TelegramIntroPanelProps) {
+function TelegramIntroPanel({ configured, connectedBot, error, onStart, phase, sheet }: TelegramIntroPanelProps) {
   const { t } = useI18n()
   const q = t.messaging.telegramQr
 
@@ -359,11 +362,15 @@ function TelegramIntroPanel({ configured, connectedBot, error, onStart, phase }:
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[length:var(--conversation-text-font-size)] font-medium">{q.quickSetup}</span>
-            <Badge variant="success">{q.recommended}</Badge>
-          </div>
-          <p className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
+          {!sheet && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[length:var(--conversation-text-font-size)] font-medium">{q.quickSetup}</span>
+              <Badge variant="success">{q.recommended}</Badge>
+            </div>
+          )}
+          <p
+            className={`${sheet ? '' : 'mt-1 '}text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)`}
+          >
             {q.quickHelp}
           </p>
         </div>

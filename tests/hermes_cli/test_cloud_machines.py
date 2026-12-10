@@ -160,7 +160,7 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
     snap = _refresh(http, body={"accountId": "user-1:o1"}).json()
     moved = {r.get("cloudMachineId"): r for r in _rows(home).values()}
     assert moved["m1"]["id"] == rows["m1"]["id"] and moved["m1"]["url"] == "https://one-b.example.test"
-    assert "m2" in moved  # missing from a successful listing: reported, never deleted
+    assert "m2" in moved  # a hand-saved row missing from a successful listing: reported, never deleted
     missing = {m["id"]: m for m in snap["accounts"][0]["machines"]}["m2"]
     assert missing["missing"] is True and missing["connectionId"] == rows["m2"]["id"]
 
@@ -169,6 +169,28 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
     failed = _refresh(http).json()["accounts"][0]
     assert failed["state"] == "error" and next(m["id"] for m in failed["machines"]) == "m1"
     assert (home / "gateway-connections.json").read_bytes() == before
+
+
+def test_an_auto_row_goes_once_its_machine_leaves_the_listing(gateway, portal):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test"), _machine("m2", "https://two.example.test")]})
+    _refresh(http)
+    gone = next(r["id"] for r in _rows(home).values() if r["cloudMachineId"] == "m2")
+    store.set_primary(gone)
+
+    server.listings[INSTALL] = (500, {})
+    _refresh(http)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1", "m2"}  # a failed listing deletes nothing
+
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    snap = _refresh(http).json()
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+    assert [m["id"] for m in snap["accounts"][0]["machines"]] == ["m1"]
+    registry = store.read_registry()
+    assert registry["primary"] == "local" and not registry.get("disconnectedCloudMachines")
 
 
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):

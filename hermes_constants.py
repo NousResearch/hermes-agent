@@ -279,7 +279,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     ``os.environ["HERMES_HOME"]`` for legacy readers (Hermes WebUI) otherwise makes every turn's own
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
-    launch-home checks (``secret_scope._is_process_home``, ``terminal_backends.local._is_routed_home``,
+    launch-home checks (``profile_env.is_process_home``, ``terminal_backends.local._is_routed_home``,
     ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
@@ -511,9 +511,10 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     mkdir. Create, import and distribution install clear the record when they bring a name back, as
     before this guard. A backup restore runs with the guard off
     (:func:`restoring_profile_homes`), as before it. Only this process's own root is guarded. Not
-    covered: a ``dir_fd``-relative mkdir, a path with a ``..`` component, a path through a symlink to
-    ``profiles/`` under another name, a process that never imports this module, and a delete that lands
-    between this check and the mkdir. A home one of those makes keeps its record: list and serve skip
+    covered: a ``dir_fd``-relative mkdir, a path through a symlink to ``profiles/`` under another name, a
+    custom-root ``HERMES_HOME`` spelled ``<root>/profiles/x/../<name>`` (its own root to every caller), a
+    process that never imports this module, and a delete that lands between this check and the mkdir.
+    A home one of those makes keeps its record: list and serve skip
     it, and create replaces it after a delete when it holds no identity files, else (and always after a
     rename) names it as an unfinished delete.
 
@@ -532,10 +533,11 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     elif args[2] != -1:  # relative to a dir_fd; no Hermes creator uses one
         return
     raw, path = path, os.path.normpath(os.path.abspath(path))
+    if os.name != "nt" and os.pardir in raw.split(os.sep):  # POSIX mkdir resolves ".." after symlinks (Windows
+        spelled = raw.rstrip(os.sep) or raw  # collapses it first, as normpath did): resolve the parent as it will
+        path = os.path.join(os.path.realpath(os.path.dirname(spelled) or os.curdir), os.path.basename(spelled))
     parent, name = os.path.split(path)
     if os.path.basename(parent) != "profiles" or name.startswith(".") or not name:
-        return
-    if ".." in Path(raw).parts:  # mkdir resolves ".." after symlinks: a lexical guess could name another dir
         return
     home = Path(path)  # an existing home is left to EEXIST: an unfinished delete keeps its home and record
     if (not os.path.lexists(path) and os.path.lexists(profile_tombstone_path(home))
@@ -1015,7 +1017,7 @@ def socket_safe_tmpdir() -> str:
 # ``skipped_protected``) and ``onepassword.apply_onepassword_secrets``; refused by the ``.env``
 # writers (``validate_env_var_name_for_write``) and never mirrored by ``_publish_env_value``.
 LAUNCH_ONLY_ENV_KEYS = frozenset({"HERMES_MANAGED_DIR", "HERMES_HOME", "GATEWAY_STATUS_REPORT_URL",
-                                  "HERMES_INSTALL_STATE_DIR"})
+                                  "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET"})
 
 
 def is_launch_only_env_key(name: str) -> bool:

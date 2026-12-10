@@ -7,6 +7,7 @@
  */
 
 import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
 import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -49,7 +50,8 @@ import {
   persistTree,
   presetSplitWeights,
   setTreeGroupMinimized,
-  setTreeSplitWeights
+  setTreeSplitWeights,
+  type TreeSide
 } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
@@ -70,6 +72,9 @@ import {
   type TrackContext
 } from './track-model'
 import { TreeNode } from './tree-node'
+
+/** Only the root row owns sidebar visibility; deeper splits never read a side toggle. */
+const noCollapsedSides = atom<ReadonlySet<TreeSide>>(new Set())
 
 /** A key press moves the seam one step; Shift moves it a larger one. */
 const SASH_KEY_STEP_PX = 16
@@ -164,8 +169,10 @@ export function TreeSplit({
   const overrides = useSubtreeOverrides(useMemo(() => allPaneIds(node), [node]))
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
-  const collapsedSides = useStore($collapsedTreeSides)
   const horizontal = node.orientation === 'row'
+  // A side toggle only changes the root row's tracks. Every other split reads an inert set,
+  // so ⌘B/⌘J and the Chats icon do not re-render the whole tree.
+  const collapsedSides = useStore(rootRow && horizontal ? $collapsedTreeSides : noCollapsedSides)
   // Classic keeps main's pointer-only seam; the redesign's is a focusable window splitter.
   const portal = usePortalShell()
   const axis = node.orientation
@@ -994,7 +1001,7 @@ export function TreeSplit({
                 leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                 node={child}
                 parentAxis={axis}
-                railSide={horizontal ? railSideFor(i) : undefined}
+                railSide={horizontal && minimized ? railSideFor(i) : undefined}
                 rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
                 rootRow={rootRow || childRootRow(child)}
                 topEdge={trackTop}

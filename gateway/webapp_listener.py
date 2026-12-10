@@ -433,10 +433,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         return status
 
     def webapp_launch(params, _peer):
-        from urllib.parse import urlencode
-
-        from hermes_cli.web_routers.webapp import (
-            LAUNCH_TICKET_TTL_SECONDS, mint_launch_ticket, mint_printed_launch_ticket)
+        from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
         from hermes_constants import PROFILE_ID_RE
         profile = params.get("profile")
         if profile is not None and not (isinstance(profile, str) and PROFILE_ID_RE.match(profile)):
@@ -465,9 +462,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         # to open by hand ("private": printed, never passed to a browser launcher), and its ticket spends
         # without that check. Either way it works once, for 60 seconds, and carries no lasting credential.
         checked = _one_use_links_work() if links_checked is None else links_checked
-        ticket = mint_launch_ticket(web.app.state) if checked else mint_printed_launch_ticket(web.app.state)
-        fragment = urlencode({"ticket": ticket, **({"query": query} if query else {})})
-        return {"url": f"{status['url']}/webapp/launch#{fragment}", "private": not checked,
+        return {"url": launch_url(web.app.state, status["url"], query, checked=checked), "private": not checked,
                 "expires_in_seconds": LAUNCH_TICKET_TTL_SECONDS}
 
     def webapp_sign_out(_params, _peer):

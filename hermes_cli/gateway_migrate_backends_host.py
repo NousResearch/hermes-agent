@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli import gateway_migrate_backends_timeouts as _timeouts
+from hermes_cli.profile_env import load_env_file
 
 _ENV_FILE_ENTRY = re.compile(r"(\S+) \(ignore_errors=(yes|no)\)")
 logger = logging.getLogger(__name__)
@@ -155,7 +156,6 @@ def exec_start_argv(value: str) -> list[str]:
 
 
 def _dotenv_file(path: str) -> dict[str, str]:
-    from agent.secret_scope import load_env_file
     with contextlib.suppress(Exception):
         return dict(load_env_file(Path(path)))
     return {}

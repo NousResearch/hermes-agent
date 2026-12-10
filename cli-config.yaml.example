@@ -1426,6 +1426,11 @@ agent:
 # Gateway Lifecycle
 # =============================================================================
 gateway:
+  # Loopback port of the private listener the CLI, TUI and Desktop use when the
+  # Webapp is off. 0 = ephemeral. Pin it for an SSH PermitOpen rule or an OS
+  # sandbox that allows only known loopback ports.
+  # api_port: 0
+
   # Post-interrupt grace for running agents during an unexpected SIGTERM.
   # Adapter, bridge, and database teardown starts after this many seconds even
   # if an agent has not unwound. Keep it below the service-manager stop budget.

@@ -1987,6 +1987,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         halfAgent: string
         halfAgentIn: (profile: string) => string
         defaultProfile: string
+        pluginOptions: string
+        updatesSection: string
+        autoUpdateHint: string
+        localFilesSection: string
+        reloadLocalPlugins: string
+        reloadLocalPluginsHint: string
         kindAgent: string
         kindDesktop: string
         kindBoth: string
@@ -2722,6 +2728,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     failedDelete: string
     failedCopy: string
     failedLoadSoul: string
+    unfinishedDelete: string
     failedSaveSoul: string
     failedCreate: string
     failedRename: string

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
-from scripts.releases import lanes as lane_set
+from scripts.releases import lanes as lane_set, stable
 
 from tests.ci.desktop_release_roles import evaluate, gate
 from tests.ci.workflow_steps import is_checkout
@@ -37,6 +37,37 @@ def ancestors(jobs, name):
     return seen
 
 
+def test_diagnostic_archive_cannot_hold_a_docker_release_while_bundle_claims_still_require_it():
+    jobs = workflow("stable-release.yml")["jobs"]
+    gate_cmd = next(step["run"] for step in jobs["acceptance"]["steps"] if "stable gate " in step.get("run", ""))
+    required = gate_cmd.split("stable gate ")[1].split()
+
+    # 1. Docker + diagnostic Linux: archive-inputs serves only diagnostic Linux, so its failure
+    #    must not block Docker acceptance or appear as a direct acceptance dependency.
+    docker_linux = lane_set.select(only=["docker", "linux"])
+    needs_docker = {name: {"result": result} for name, result in stable.gate_expectations(required, docker_linux).items()}
+    needs_docker["archive-inputs"] = {"result": "failure"}
+    stable.require_gate(needs_docker, required, lanes=docker_linux)
+    assert "archive-inputs" not in direct_needs(jobs, "acceptance")
+
+    # 2. A claim with a required bundle (macos-arm64): an archive-inputs failure skips the
+    #    candidate build, which still blocks acceptance cleanly through the candidate's own result.
+    macos_lanes = lane_set.select(only=["macos-arm64", "smoke"])
+    candidate_runs = gate(
+        jobs["candidates-darwin-arm64"]["if"],
+        {},
+        {
+            "admit": {"result": "success", "outputs": {"jobs": json.dumps(lane_set.jobs_to_run(macos_lanes))}},
+            "archive-inputs": {"result": "failure"},
+        },
+    )
+    assert not candidate_runs
+    needs_macos = {name: {"result": result} for name, result in stable.gate_expectations(required, macos_lanes).items()}
+    needs_macos["candidates-darwin-arm64"] = {"result": "skipped"}
+    with pytest.raises(ValueError, match="candidates-darwin-arm64=skipped"):
+        stable.require_gate(needs_macos, required, lanes=macos_lanes)
+
+
 def test_admit_can_read_the_claim_draft():
     jobs = workflow("stable-release.yml")["jobs"]
     assert jobs["admit"]["permissions"]["contents"] == "write"
@@ -55,35 +86,50 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
         assert direct_needs(jobs, parallel) == ["admit"], parallel
     candidate_calls = ["candidates-darwin-arm64", "candidates-win32-arm64",
                        "candidates-win32-x64", "candidates-win32-bundle", "candidates-termux"]
-    # The Windows bundle group is the only candidate that waits on a peer.
+    smoke_calls = ["smoke-darwin-arm64", "smoke-win32-arm64", "smoke-win32-x64"]
+    assert direct_needs(jobs, "archive-inputs") == ["admit"]
+    # Candidate builds wait only on admit + single shared archive-inputs; win32-bundle waits on both Windows arches.
     for call in candidate_calls:
         assert set(direct_needs(jobs, call)) <= {
-            "admit", "candidates-win32-arm64", "candidates-win32-x64"}, call
-    required = {"ci", "docker", "nix", "pm-bundle", "install-e2e", "windows-packaged",
+            "admit", "archive-inputs", "candidates-win32-arm64", "candidates-win32-x64"}, call
+    required = {"archive-inputs", "ci", "docker", "nix", "pm-bundle", "install-e2e", "windows-packaged",
                 "macos-packaged-arm64", "termux-checks", "windows-live",
                 "candidate-manifest", "transitions-darwin-arm64",
-                "transitions-win32", "bootstrap-version", *candidate_calls}
+                "transitions-win32", "bootstrap-version", *candidate_calls, *smoke_calls}
     assert required <= ancestors(jobs, "acceptance")
-    # B3: stable calls one build group at a time; the bundle group waits for
-    # both Windows arches, and the Linux groups are not called at all.
+    # B3: stable calls one build group at a time; win32-bundle uses its own 2-job workflow
+    # and the Linux groups use desktop-release-linux.yml instead of spawning 31-job graphs.
     assert "candidates" not in jobs
-    for name, group in zip(candidate_calls, ("darwin-arm64", "win32-arm64",
-                                            "win32-x64", "win32-bundle", "termux"), strict=True):
+    for name, group in (("candidates-darwin-arm64", "darwin-arm64"),
+                        ("candidates-win32-arm64", "win32-arm64"),
+                        ("candidates-win32-x64", "win32-x64"),
+                        ("candidates-termux", "termux")):
         call = jobs[name]
         assert call["uses"] == "./.github/workflows/desktop-bundled-release.yml"
         assert call["with"]["release-phase"] == "candidate"
         assert call["with"]["jobs"] == group
+        assert call["with"]["skip-archive-inputs"] == "true"
+        assert call["with"]["skip-smoke"] == "true"
         assert {"tag", "claim-tag", "claim-object"} <= set(call["with"])
-    assert {"candidates-win32-arm64", "candidates-win32-x64"} <= set(jobs["candidates-win32-bundle"]["needs"])
+    win_bundle = jobs["candidates-win32-bundle"]
+    assert win_bundle["uses"] == "./.github/workflows/desktop-release-win32-bundle.yml"
+    assert win_bundle["with"]["release-phase"] == "candidate"
+    assert {"tag", "claim-tag", "claim-object"} <= set(win_bundle["with"])
+    assert {"candidates-win32-arm64", "candidates-win32-x64"} <= set(win_bundle["needs"])
+    # Native smokes run directly at top level in parallel with bundle assembly and upgrade acceptance.
+    for smoke_job, build_job in (("smoke-darwin-arm64", "candidates-darwin-arm64"),
+                                 ("smoke-win32-arm64", "candidates-win32-arm64"),
+                                 ("smoke-win32-x64", "candidates-win32-x64")):
+        assert direct_needs(jobs, smoke_job) == ["admit", build_job], smoke_job
+        assert jobs[smoke_job]["uses"] == "./.github/workflows/desktop-bundle-smoke.yml", smoke_job
     # Diagnostic Linux AppImage builds run on canaries (off on default stable) and
     # never gate candidate-manifest, publish-canary, acceptance, publication, or complete.
     diagnostic_calls = ("candidates-linux-x64", "candidates-linux-arm64")
-    for name, group in zip(diagnostic_calls, ("linux-x64", "linux-arm64"), strict=True):
+    for name, arch in zip(diagnostic_calls, ("x64", "arm64"), strict=True):
         call = jobs[name]
-        assert direct_needs(jobs, name) == ["admit"]
-        assert call["uses"] == "./.github/workflows/desktop-bundled-release.yml"
-        assert call["with"]["release-phase"] == "candidate"
-        assert call["with"]["jobs"] == group
+        assert direct_needs(jobs, name) == ["admit", "archive-inputs"]
+        assert call["uses"] == "./.github/workflows/desktop-release-linux.yml"
+        assert call["with"]["arch"] == arch
         assert {"tag", "claim-tag", "claim-object"} <= set(call["with"])
     for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles", "publication", "complete"):
         assert set(diagnostic_calls).isdisjoint(ancestors(jobs, gated)), gated
@@ -107,11 +153,11 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
                   "publication", "complete", "track-canary-red"):
         assert "stage-linux-evidence" not in ancestors(jobs, gated), gated
     # B4: each install arm starts from its own receipt, and the manifest is
-    # written after every candidate call (so after every smoke).
+    # written after every candidate build and native smoke.
     for name in ("transitions", "macos-packaged"):
         assert name not in jobs
     assert set(jobs["candidate-manifest"]["needs"]) == \
-        {"admit", *candidate_calls}
+        {"admit", *candidate_calls, *smoke_calls}
     for receipt, call, packaged, matrix in (
             ("transitions-darwin-arm64", "candidates-darwin-arm64", "macos-packaged-arm64", "macos"),
             ("transitions-win32", "candidates-win32-bundle", "windows-packaged", "windows")):
@@ -180,8 +226,8 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     jobs a stable release with those lanes runs, except the other policy's publication job."""
     jobs = workflow("stable-release.yml")["jobs"]
     # The canary app cannot upgrade a stable install; install-e2e tests old stable -> this commit.
-    # Termux stays opt-in via --with termux, matching DEFAULT.
-    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade", "termux"}
+    # Termux and Microsoft Store stay opt-in via --with termux / --with windows-store.
+    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade", "termux", "windows-store"}
     canary = lane_set.jobs_to_run(lane_set.CANARY, "canary")
     assert set(canary) <= set(jobs)
     upgrade = {job for job, needs in lane_set.JOB_LANES.items() if "upgrade" in needs}
@@ -299,8 +345,8 @@ def test_canary_publication_follows_its_claims_green_policy_and_never_touches_st
     bundles = jobs["publish-bundles"]
     accepted = {"admit": admit, "acceptance": {"result": "success"}, "candidate-manifest": manifest}
     assert not gate(bundles["if"], {}, accepted)
-    store = workflow("desktop-bundled-release.yml")["jobs"]["stable-store"]["if"]
-    publish_phase = {"release-phase": "publish", "skip-store": False}
+    store = workflow("desktop-release-publish.yml")["jobs"]["stable-store"]["if"]
+    publish_phase = {"skip-store": False}
     assert gate(store, {**publish_phase, "tag": "rc.1-v1.2.3"}, {"validate": {"result": "success"}})
     assert not gate(store, {**publish_phase, "tag": "canary.20261021T064100Z-v1.2.3"},
                     {"validate": {"result": "success"}})
@@ -339,10 +385,14 @@ def test_canary_publication_follows_its_claims_green_policy_and_never_touches_st
 
 def test_lane_inputs_reach_the_workflows_they_configure():
     jobs = workflow("stable-release.yml")["jobs"]
-    # Tests the image and the candidates run for themselves follow their own lane.
+    # Tests the image and Linux diagnostic builds run for themselves follow their own lane;
+    # native desktop smokes run as decoupled top-level calls gated by the smoke lane.
     assert jobs["docker"]["with"]["skip-tests"] == "${{ !fromJSON(needs.admit.outputs.lanes)['docker-tests'] }}"
     for name in ("candidates-darwin-arm64", "candidates-win32-arm64",
-                 "candidates-win32-x64", "candidates-win32-bundle", "candidates-termux"):
+                 "candidates-win32-x64", "candidates-termux"):
+        assert jobs[name]["with"]["skip-tests"] == "${{ !fromJSON(needs.admit.outputs.lanes).smoke }}", name
+        assert jobs[name]["with"]["skip-smoke"] == "true", name
+    for name in ("candidates-linux-x64", "candidates-linux-arm64"):
         assert jobs[name]["with"]["skip-tests"] == "${{ !fromJSON(needs.admit.outputs.lanes).smoke }}", name
     # Which Windows packages the shared builds make follows the two Windows lanes, and the Store
     # submission follows the Store lane.
@@ -350,11 +400,9 @@ def test_lane_inputs_reach_the_workflows_they_configure():
     for name in ("candidates-win32-arm64", "candidates-win32-x64", "candidates-win32-bundle"):
         assert jobs[name]["with"]["skip-signed"] == "${{ !fromJSON(needs.admit.outputs.lanes).windows }}", name
         assert jobs[name]["with"]["skip-store"] == store_off, name
-        # The MSIX smokes run in the bundle call, so the bundle never waits for them.
-        assert jobs[name]["with"]["windows-smokes-with-bundle"] == "true", name
     assert jobs["publish-bundles"]["with"]["skip-store"] == store_off
-    desktop = workflow("desktop-bundled-release.yml")["jobs"]
-    assert "inputs.skip-store" in desktop["stable-store"]["if"]
+    publish_wf = workflow("desktop-release-publish.yml")["jobs"]
+    assert "inputs.skip-store" in publish_wf["stable-store"]["if"]
     assert {"lanes", "jobs"} <= set(jobs["admit"]["outputs"])
     for name in ("acceptance", "publication", "complete"):
         gate_step = next(step for step in jobs[name]["steps"]
@@ -455,14 +503,18 @@ def test_claim_custody_and_final_payload_identity_reach_every_privileged_phase()
     # receipt URL and digest cross the call boundary as workflow outputs.
     assert "manifest-url" not in desktop["on"]["workflow_call"]["outputs"]
     assert "manifest-sha256" not in desktop["on"]["workflow_call"]["outputs"]
-    receipts = {"darwin-arm64": "stage-receipt-darwin-arm64", "win32-bundle": "assemble-win32-bundle"}
-    for group, job in receipts.items():
-        producer = desktop["jobs"][job]
+    win_bundle_wf = workflow("desktop-release-win32-bundle.yml")
+    receipts = {
+        "darwin-arm64": (desktop, "stage-receipt-darwin-arm64"),
+        "win32-bundle": (win_bundle_wf, "assemble-win32-bundle"),
+    }
+    for group, (wf_doc, job) in receipts.items():
+        producer = wf_doc["jobs"][job]
         assert producer["outputs"]["receipt-url"] == "${{ steps.receipt.outputs.receipt-url }}"
         assert producer["outputs"]["receipt-sha256"] == "${{ steps.receipt.outputs.receipt-sha256 }}"
         for suffix, output in (("url", "receipt-url"), ("sha256", "receipt-sha256")):
             expected = "${{ jobs." + job + ".outputs." + output + " }}"
-            assert desktop["on"]["workflow_call"]["outputs"][f"{group}-receipt-{suffix}"]["value"] == expected
+            assert wf_doc["on"]["workflow_call"]["outputs"][f"{group}-receipt-{suffix}"]["value"] == expected
     for name in ("smoke-darwin-arm64",):
         assert f"stage-receipt-{name.removeprefix('smoke-')}" in desktop["jobs"][name]["needs"]
     for call, key, output in (("candidates-darwin-arm64", "RECEIPT_URL", "darwin-arm64-receipt-url"),
@@ -840,3 +892,35 @@ def test_reconciler_purges_after_a_failed_sequencer_pass_but_not_one_that_never_
     assert runs("failure", failed=True)
     assert not runs("skipped", failed=True)
     assert not runs("failure", cancelled=True)
+
+
+def test_extracted_release_workflows_enforce_candidate_admission_and_preserve_contracts():
+    """Guard workflow security and backward-compat contracts across extracted release workflows."""
+    win_bundle = workflow("desktop-release-win32-bundle.yml")
+    bundle_inputs = win_bundle["on"]["workflow_call"]["inputs"]
+    assert not [k for k in bundle_inputs if k.startswith("prevalidated-")]
+    admission_step = next(s for s in win_bundle["jobs"]["validate"]["steps"] if s.get("id") == "admission")
+    assert "scripts.releases.stable verify" in admission_step["run"]
+    assert 'RELEASE_PHASE" != "candidate"' in admission_step["run"]
+
+    # Base permissions are preserved across extracted candidate/publish calls.
+    expected_perms = {"contents": "write", "actions": "read", "packages": "write", "id-token": "write"}
+    stable_jobs = workflow("stable-release.yml")["jobs"]
+    for name in ("candidates-win32-bundle", "candidates-linux-x64", "candidates-linux-arm64", "publish-bundles"):
+        assert stable_jobs[name]["permissions"] == expected_perms, name
+    for wf_name in ("desktop-release-win32-bundle.yml", "desktop-release-linux.yml", "desktop-release-publish.yml"):
+        assert workflow(wf_name)["permissions"] == expected_perms, wf_name
+
+    # desktop-bundled-release.yml: skip-archive-inputs defaults false (and empty on workflow_dispatch
+    # still runs archive_inputs), and skip-smoke suppresses nested smokes without skipping contract tests.
+    bundled = workflow("desktop-bundled-release.yml")
+    validate_steps = bundled["jobs"]["validate"]["steps"]
+    archive_step = next(s for s in validate_steps if s.get("name") == "Archive every pinned input")
+    assert gate(archive_step["if"], {"skip-archive-inputs": "", "disposable_run": "", "disposable_channel": "", "release-phase": ""}, {}, job_if=False)
+    assert not gate(archive_step["if"], {"skip-archive-inputs": True, "disposable_run": "", "disposable_channel": "", "release-phase": "candidate"}, {}, job_if=False)
+    win_steps = bundled["jobs"]["build-win32-x64-release"]["steps"]
+    sig_test = next(s for s in win_steps if s.get("name") == "Verify native signature cache contracts")
+    assert "skip-smoke" not in str(sig_test.get("if", ""))
+    assert gate(sig_test["if"], {"skip-tests": False, "skip-smoke": True}, {}, job_if=False)
+    for smoke_name in ("smoke-darwin-arm64", "smoke-win32-x64", "smoke-win32-arm64"):
+        assert "inputs.skip-smoke != true" in bundled["jobs"][smoke_name]["if"]

@@ -123,6 +123,71 @@ def test_unscoped_backends_still_list_every_profile(client, homes, monkeypatch, 
     assert {item["text"] for item in _profile_mention_items("")} == {"@default", "@worker", "@hermes"}
 
 
+def test_profiles_endpoint_names_unfinished_deletes_like_profile_list(client, homes, monkeypatch, capsys):
+    """#155595: a delete that did not finish keeps its files and ``profile list`` names it with the
+    commands that finish or keep it; ``/api/profiles`` must too, scoped like its ``profiles``."""
+    import argparse
+    from pathlib import Path
+
+    from hermes_cli import profile_cmd
+    from hermes_constants import mark_named_profile_deleted
+
+    gone = homes["default"] / "profiles" / "gone"
+    gone.mkdir()
+    (gone / "SOUL.md").write_text("left behind\n", encoding="utf-8")
+    mark_named_profile_deleted(gone, incomplete=True)
+    profile_cmd._profile_list(argparse.Namespace())
+    assert "delete incomplete" in capsys.readouterr().out
+
+    body = client.get("/api/profiles").json()
+    assert "gone" not in {p["name"] for p in body["profiles"]}
+    [row] = body["unfinished_deletes"]
+    assert row["name"] == "gone" and Path(row["path"]).resolve() == gone.resolve()
+    assert "`hermes profile delete gone`" in row["message"] and "`hermes profile rename gone" in row["message"]
+
+    assert _launch_in(monkeypatch, homes["worker"]) == "worker"
+    assert client.get("/api/profiles").json()["unfinished_deletes"] == []
+
+
+def test_profiles_fallback_keeps_unfinished_deletes_out_of_the_roster(client, homes, monkeypatch):
+    """When the rich listing fails, the directory-scan fallback must not offer a tombstoned
+    profile as selectable while the same response names it as an unfinished delete."""
+    from hermes_cli import profiles
+    from hermes_constants import mark_named_profile_deleted
+
+    gone = homes["default"] / "profiles" / "gone"
+    gone.mkdir()
+    (gone / "SOUL.md").write_text("left behind\n", encoding="utf-8")
+    mark_named_profile_deleted(gone, incomplete=True)
+
+    def broken(**_kwargs):
+        raise RuntimeError("rich listing failed")
+
+    monkeypatch.setattr(profiles, "list_profiles", broken)
+    body = client.get("/api/profiles").json()
+    assert {p["name"] for p in body["profiles"]} == {"default", "worker"}
+    assert [row["name"] for row in body["unfinished_deletes"]] == ["gone"]
+
+
+def test_profiles_endpoint_survives_an_unreadable_unfinished_delete(client, homes, monkeypatch):
+    """An OSError while describing an unfinished delete drops the notice, not the profile list."""
+    from hermes_cli import profiles_remove
+    from hermes_constants import mark_named_profile_deleted
+
+    gone = homes["default"] / "profiles" / "gone"
+    gone.mkdir()
+    mark_named_profile_deleted(gone, incomplete=True)
+
+    def unreadable(*_args):
+        raise PermissionError("tombstone unreadable")
+
+    monkeypatch.setattr(profiles_remove, "delete_incomplete_message", unreadable)
+    response = client.get("/api/profiles")
+    assert response.status_code == 200
+    assert {p["name"] for p in response.json()["profiles"]} == {"default", "worker"}
+    assert response.json()["unfinished_deletes"] == []
+
+
 def test_isolated_root_home_stays_unscoped(homes, monkeypatch):
     # `serve --isolated` from the root home is the default profile's dedicated server; it owns
     # the profiles/ tree, so there is no sibling to hide from it.

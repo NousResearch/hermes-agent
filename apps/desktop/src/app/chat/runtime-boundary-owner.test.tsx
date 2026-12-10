@@ -41,7 +41,13 @@ function ScopeProbe() {
   )
 }
 
-function mountBoundary($storedId = atom<string | null>(null), scope?: ComposerScope) {
+type BoundaryOwner = { connectionId: string; profile: string }
+
+function mountBoundary(
+  $storedId = atom<string | null>(null),
+  scope?: ComposerScope,
+  routeOwner?: null | BoundaryOwner
+) {
   const view = {
     ...PRIMARY_SESSION_VIEW,
     $messages,
@@ -57,6 +63,7 @@ function mountBoundary($storedId = atom<string | null>(null), scope?: ComposerSc
         onEdit={vi.fn()}
         onReload={vi.fn()}
         onThreadMessagesChange={vi.fn()}
+        routeOwner={routeOwner}
         suppressMessages
       >
         <ScopeProbe />
@@ -152,6 +159,17 @@ describe('ChatRuntimeBoundary session owner scope', () => {
     act(() => $sessions.set([makeSessionInfo({ id: 'stored-beta', message_count: 1, profile: 'alpha' })]))
 
     expect(screen.getByTestId('scope').dataset.profile).toBe('alpha')
+  })
+
+  it('names the chat from the route owner when no list row or hint knows it yet', () => {
+    // A chat opened from another profile keeps the active gateway profile.
+    // Its route names that chat's owner before its row lands in the loaded
+    // page — and a hidden chat never gets a row at all.
+    $sessions.set([])
+    mountBoundary(atom<string | null>('stored-beta'), undefined, { connectionId: 'local', profile: 'beta' })
+
+    expect(screen.getByTestId('scope').dataset.connection).toBe('local')
+    expect(screen.getByTestId('scope').dataset.profile).toBe('beta')
   })
 
   it('skips the owner lookup for a tile whose scope already names its agent', () => {

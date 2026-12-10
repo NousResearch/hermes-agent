@@ -3248,6 +3248,18 @@ def main():
 
         logging.getLogger(__name__).debug("pm startup check failed", exc_info=True)
 
+    # NixOS container mode routes ALL invocations into the managed container. MUST run before
+    # every fast path (each would otherwise decide on env the home's .env set) and parse_args(),
+    # so --help, unrecognised flags and every subcommand are forwarded, not handled on the host.
+    from hermes_cli.main_container import container_exec_info
+
+    container_info = container_exec_info()  # None for a profile a plugin runs elsewhere
+    if container_info:
+        from hermes_cli.main_container import exec_in_container
+
+        exec_in_container(container_info, sys.argv[1:])
+        sys.exit(1)  # unreachable: execve replaces the process or raises
+
     if _try_termux_fast_tui_launch():
         return
     if _try_termux_fast_cli_launch():
@@ -3258,18 +3270,6 @@ def main():
         return
 
     parser, subparsers = _build_cli_parser()
-
-    # NixOS container mode routes ALL invocations into the managed container.
-    # MUST run before parse_args() so --help, unrecognised flags and every
-    # subcommand are forwarded instead of intercepted by argparse on the host.
-    from hermes_cli.main_container import container_exec_info
-
-    container_info = container_exec_info()  # None for a profile a plugin runs elsewhere
-    if container_info:
-        from hermes_cli.main_container import exec_in_container
-
-        exec_in_container(container_info, sys.argv[1:])
-        sys.exit(1)  # unreachable: execvp replaces the process or raises
 
     args = _parse_cli_args(parser, subparsers, sys.argv[1:])
     _enable_cpu_profile(args)

@@ -758,3 +758,27 @@ def test_example_files_are_not_copied_through_symlinks_the_repo_ships(world, tmp
     assert not (target / "linked.yaml").exists()
     assert (target / "config.yaml").read_text() == "endpoint: default\n"
     assert pc._get_enabled_set() == set()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("via", ["catalog-install", "catalog-repin"])
+def test_catalog_sidecar_is_written_inside_the_plugin_dir(world, tmp_path, via):
+    """The catalog sidecar is always a regular file in the plugin dir: when the repo ships that name as a
+    symlink, the link itself is replaced and the file it points to is left as it was."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.json").write_text("outside bytes\n")
+    repo = world["repo"]
+    if via == "catalog-repin":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    (repo / cat.CATALOG_SIDECAR).symlink_to(outside / "kept.json")
+    world["state"]["pin"] = _commit(repo, "sidecar link")
+    if via == "catalog-install":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    else:
+        assert pc.dashboard_update_user_plugin("cat-plugin")["ok"] is True
+
+    assert (outside / "kept.json").read_text() == "outside bytes\n"
+    sidecar = target / cat.CATALOG_SIDECAR
+    assert not sidecar.is_symlink()
+    assert json.loads(sidecar.read_text())["sha"] == world["state"]["pin"]

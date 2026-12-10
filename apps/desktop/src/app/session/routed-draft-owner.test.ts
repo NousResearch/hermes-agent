@@ -30,6 +30,7 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 import { currentNewChatIntent, pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
+import { $profileSwitchFailure, $profileSwitchPending } from '@/store/profile-switch-state'
 
 import { adoptRoutedNewChatOwner, isRoutedDraftSupersededByPick } from './routed-draft-owner'
 
@@ -37,12 +38,16 @@ beforeEach(() => {
   _resetDraftUrlSyncForTests()
   ensureGatewayAgent.mockReset()
   notifyError.mockReset()
+  $profileSwitchFailure.set(null)
+  $profileSwitchPending.set(null)
   setSelectedStoredSessionId(null)
   setActiveSessionId(null)
 })
 
 afterEach(() => {
   _resetDraftUrlSyncForTests()
+  $profileSwitchFailure.set(null)
+  $profileSwitchPending.set(null)
   setSelectedStoredSessionId(null)
   setActiveSessionId(null)
 })
@@ -149,5 +154,37 @@ describe('adoptRoutedNewChatOwner', () => {
     expect(isRoutedDraftSupersededByPick(ownerA)).toBe(true)
     clearPendingDraftPick(intentC)
     expect(isRoutedDraftSupersededByPick(ownerA)).toBe(false)
+  })
+
+  it('preserves pick intent and Retry failure state during recovery adoption and aborts if Retry starts', async () => {
+    const dial = deferred<void>()
+    let capturedOptions: { preserveFailureRetry?: boolean; signal?: AbortSignal } | undefined
+    ensureGatewayAgent.mockImplementationOnce(
+      async (_conn: string, _profile: string, options?: { preserveFailureRetry?: boolean; signal?: AbortSignal }) => {
+        capturedOptions = options
+        await dial.promise
+      }
+    )
+
+    const retry = vi.fn()
+    const intentBefore = currentNewChatIntent()
+    $profileSwitchFailure.set({ profile: 'beta', retry })
+
+    adoptRoutedNewChatOwner({ connectionId: 'hosted-a', profile: 'alpha' }, { preserveFailureRetry: true })
+    expect(currentNewChatIntent()).toBe(intentBefore)
+    expect($profileSwitchFailure.get()?.profile).toBe('beta')
+    expect(capturedOptions?.preserveFailureRetry).toBe(true)
+    expect(capturedOptions?.signal?.aborted).toBe(false)
+
+    // Starting a Retry immediately aborts recovery without emitting an error toast.
+    $profileSwitchPending.set('beta')
+    expect(capturedOptions?.signal?.aborted).toBe(true)
+
+    dial.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect($committedDraftOwner.get()).toBeNull()
+    expect(notifyError).not.toHaveBeenCalled()
   })
 })

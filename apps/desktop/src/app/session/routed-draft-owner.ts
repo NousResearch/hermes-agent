@@ -2,7 +2,12 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { ParsedSessionRouteOwner } from '@/app/routes'
 import { beginProfilePick } from '@/store/default-profile'
-import { $committedDraftOwner, hasPendingDraftPick, noteCommittedDraftOwner } from '@/store/draft-url-sync'
+import {
+  $committedDraftOwner,
+  $pendingDraftPickIntent,
+  hasPendingDraftPick,
+  noteCommittedDraftOwner
+} from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
@@ -16,6 +21,7 @@ import {
   normalizeProfileKey,
   pinNewChatRoute
 } from '@/store/profile'
+import { $profileSwitchPending } from '@/store/profile-switch-state'
 import { exitProjectScope } from '@/store/project-scope'
 import { $activeSessionId, $freshDraftKey, $selectedStoredSessionId } from '@/store/session'
 
@@ -56,9 +62,24 @@ export function isRoutedDraftSupersededByPick(owner: ParsedSessionRouteOwner): b
   return Boolean(committed && committed.intent === intent && !matchesOwner(committed.route, owner))
 }
 
-export function adoptRoutedNewChatOwner(owner: ParsedSessionRouteOwner): void {
-  const commitPick = beginProfilePick()
-  const captured = pinNewChatRoute({ connectionId: owner.connectionId, profile: owner.profile })
+export interface AdoptRoutedNewChatOwnerOptions {
+  /** Re-activate the restored preserved owner without advancing pick intent or clearing Retry state. */
+  preserveFailureRetry?: boolean
+}
+
+export function adoptRoutedNewChatOwner(
+  owner: ParsedSessionRouteOwner,
+  options?: AdoptRoutedNewChatOwnerOptions
+): void {
+  const preserveFailureRetry = options?.preserveFailureRetry ?? false
+  const commitPick = preserveFailureRetry ? null : beginProfilePick()
+  const captured = preserveFailureRetry
+    ? { connectionId: owner.connectionId.trim(), profile: normalizeProfileKey(owner.profile) }
+    : pinNewChatRoute({ connectionId: owner.connectionId, profile: owner.profile })
+
+  if (!captured.connectionId) {
+    return
+  }
 
   if (
     captured.profile !== normalizeProfileKey($activeGatewayProfile.get()) ||
@@ -70,10 +91,29 @@ export function adoptRoutedNewChatOwner(owner: ParsedSessionRouteOwner): void {
   const intent = currentNewChatIntent()
   const activation = new AbortController()
   const abort = () => activation.abort()
+  const isStillCurrent = () =>
+    currentNewChatIntent() === intent &&
+    !$selectedStoredSessionId.get() &&
+    !$activeSessionId.get() &&
+    (!preserveFailureRetry || (!hasPendingDraftPick(intent) && !$profileSwitchPending.get()))
   const stopDraft = $freshDraftKey.listen(abort)
   const stopFreshRequest = $freshSessionRequest.listen(abort)
   const stopRoute = $newChatRoute.listen(abort)
   const stopProfile = $newChatProfile.listen(abort)
+  const stopPendingPick = preserveFailureRetry
+    ? $pendingDraftPickIntent.listen(pending => {
+        if (pending !== null) {
+          activation.abort()
+        }
+      })
+    : null
+  const stopSwitchPending = preserveFailureRetry
+    ? $profileSwitchPending.listen(pending => {
+        if (pending !== null) {
+          activation.abort()
+        }
+      })
+    : null
   const stopSession = $selectedStoredSessionId.listen(sessionId => {
     if (sessionId) {
       activation.abort()
@@ -86,24 +126,26 @@ export function adoptRoutedNewChatOwner(owner: ParsedSessionRouteOwner): void {
   })
 
   void ensureGatewayAgent(captured.connectionId, captured.profile, {
-    beforeActivate: () =>
-      currentNewChatIntent() === intent && !$selectedStoredSessionId.get() && !$activeSessionId.get(),
+    beforeActivate: isStillCurrent,
+    ...(preserveFailureRetry ? { preserveFailureRetry: true } : {}),
     rejectIfNotActivated: true,
     signal: activation.signal
   })
     .then(() => {
-      if (activation.signal.aborted || currentNewChatIntent() !== intent) {
+      if (activation.signal.aborted || !isStillCurrent()) {
         return
       }
 
-      commitPick()
+      if (!preserveFailureRetry) {
+        commitPick?.()
 
-      if (captured.connectionId === LOCAL_CONNECTION_ID) {
-        noteCommittedDraftOwner(captured, intent)
+        if (captured.connectionId === LOCAL_CONNECTION_ID) {
+          noteCommittedDraftOwner(captured, intent)
+        }
       }
     })
     .catch((error: unknown) => {
-      if (!activation.signal.aborted && currentNewChatIntent() === intent) {
+      if (!activation.signal.aborted && isStillCurrent()) {
         notifyError(error, `Failed to open profile "${captured.profile}"`)
       }
     })
@@ -112,6 +154,8 @@ export function adoptRoutedNewChatOwner(owner: ParsedSessionRouteOwner): void {
       stopFreshRequest()
       stopRoute()
       stopProfile()
+      stopPendingPick?.()
+      stopSwitchPending?.()
       stopSession()
       stopActiveSession()
     })

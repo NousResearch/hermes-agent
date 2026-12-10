@@ -40,3 +40,10 @@ def test_persona_stays_silent_while_waiting():
         "While the backend works, stay silent: do not announce the handoff, say \"one moment\" "
         "or narrate what the backend is doing. Desktop shows that it is working."
     ) in LIVE_PERSONA
+
+
+def test_persona_answers_greetings_itself_once():
+    # A greeting was answered by the voice and also delegated, so the user heard two greetings.
+    assert (
+        "Answer a greeting or small talk yourself, once, and do not also delegate it."
+    ) in LIVE_PERSONA

@@ -316,7 +316,8 @@ def get_board(
             p["done"] += row["cstatus"] in ("done", "landed")
         diagnostics_per_task = _compute_task_diagnostics(conn, task_ids=None)
         latest_event_id = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM task_events").fetchone()["m"]
-        columns: dict[str, list[dict]] = {c: [] for c in BOARD_COLUMNS}
+        board_columns = list(BOARD_COLUMNS)
+        columns: dict[str, list[dict]] = {c: [] for c in board_columns}
         if include_archived:
             columns["archived"] = []
         # One window-function query for latest summaries (avoids N+1); cards get a
@@ -736,7 +737,7 @@ def _parents_blocking_ready(conn: sqlite3.Connection, task_id: str) -> list:
     rows = conn.execute(
         "SELECT t.id, t.title, t.status FROM tasks t "
         "JOIN task_links l ON l.parent_id = t.id "
-        "WHERE l.child_id = ? AND t.status != 'done'",
+        "WHERE l.child_id = ? AND t.status NOT IN ('done', 'landed')",
         (task_id,)).fetchall()
     return [{"id": r["id"], "title": r["title"], "status": r["status"]} for r in rows]
 

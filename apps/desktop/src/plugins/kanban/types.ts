@@ -245,6 +245,7 @@ export const COLUMN_META: Record<string, { codicon: string; tone: string }> = {
   blocked: { codicon: 'error', tone: '#f87171' },
   review: { codicon: 'eye', tone: '#fbbf24' },
   done: { codicon: 'pass', tone: 'var(--ui-text-tertiary)' },
+  landed: { codicon: 'verified', tone: '#34d399' },
   archived: { codicon: 'archive', tone: 'var(--ui-text-quaternary)' }
 }
 

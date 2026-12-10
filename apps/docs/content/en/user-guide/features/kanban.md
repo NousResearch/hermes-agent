@@ -94,6 +94,42 @@ guard, not OS isolation against arbitrary direct database writes. GitHub Enterpr
 is not covered. Related publication/lifecycle work: #91230, #84254, #52311; local
 verification and publication alone are not remote acceptance.
 
+## Landing on a board trunk
+
+A board can make `done` mean “the worktree finished” and add a second terminal
+status, `landed`, meaning “the trunk contains it.” This is opt-in per board and
+does not affect boards without a trunk.
+
+```bash
+hermes kanban boards set-trunk my-project main
+hermes kanban boards set-land-gates my-project "scripts/check" "scripts/run_tests.sh tests/"
+hermes kanban land t_abcd        # retry a card that failed to land
+```
+
+When a worktree card completes on such a board it stays `done` until the
+background landing pass:
+
+1. rebases the card branch onto the trunk,
+2. runs the board's `land_gates` in the card worktree on the rebased result,
+3. fast-forwards the trunk (a dedicated `.trunk` worktree under the main
+   repository; a clean existing checkout is used only when the trunk is already
+   checked out there),
+4. records `landed` with the merged commit.
+
+A failing gate or conflict leaves the card `done` with a `land_failed` event and
+preserves its worktree/branch for the retry. The dispatcher holds the ready lane
+while a landing is pending; review cards can still be dispatched. Landing runs
+in one background worker per board, not in the dispatcher tick, so a slow gate
+does not freeze the board loop.
+
+Adoption starts at `boards set-trunk`: cards completed before that timestamp are
+not landed, so set the trunk before completing work on a new board. Changing the
+trunk branch starts a new adoption window.
+`completion_contract` cards whose contract is a GitHub PR are skipped; their
+remote acceptance gate remains authoritative. Trunk landing is local to the
+host — it does not push the trunk to a remote, and it is not a substitute for
+the PR acceptance contract.
+
 ## Kanban vs. `delegate_task`
 
 They look similar; they are not the same primitive.

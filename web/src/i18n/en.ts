@@ -900,6 +900,7 @@ export const en: Translations = {
       running: "In Progress",
       blocked: "Blocked",
       done: "Done",
+      landed: "Landed",
       archived: "Archived",
     },
     columnHelp: {
@@ -910,6 +911,7 @@ export const en: Translations = {
       running: "Claimed by a worker — in-flight",
       blocked: "Worker asked for human input",
       done: "Completed",
+      landed: "Merged into the board trunk",
       archived: "Archived",
     },
     confirmDone:

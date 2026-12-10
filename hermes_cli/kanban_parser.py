@@ -311,7 +311,7 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
-    ], help="Mark one or more tasks done (on a board with a trunk, the branch is landed first)"),
+    ], help="Mark one or more tasks done (on a board with a trunk, the background landing pass merges the branch)"),
     _cmd("land", [
         _TASK_ID,
         _json_flag(),

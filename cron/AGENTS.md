@@ -143,9 +143,8 @@ zero outside a kanban task (footprint ladder rung 3).
   the full set plus `kanban_list`/`kanban_unblock` for board routing. The check_fn reads the schema
   build's own selection (`tools/kanban_toolset_context.py`), never the legacy top-level `toolsets`
   key alone.
-- **Dispatcher:** long-lived loop (default 60s) that reclaims stale claims, promotes ready tasks,
-  atomically claims, and spawns assigned profiles. Runs **inside the gateway** by default
-  (`kanban.dispatch_in_gateway: true`). Standalone: `plugins/kanban/systemd/hermes-kanban-dispatcher.service`.
+- **Dispatcher:** long-lived loop (default 60s) that reclaims stale claims, promotes ready tasks, atomically claims, and spawns assigned profiles. Runs **inside the gateway** by default (`kanban.dispatch_in_gateway: true`). Standalone: `plugins/kanban/systemd/hermes-kanban-dispatcher.service`.
+- **Landing:** a board may opt into `trunk_branch` + `land_gates` in `board.json` via `kanban boards set-trunk`/`set-land-gates`. Completion leaves a worktree card `done`; the dispatcher holds the ready lane and runs one background landing worker per board (rebase → gates → ff-only → `landed`). Landing never runs gates on the dispatcher thread. Adoption filters on `trunk_set_at`, so pre-existing `done` cards are not rewritten. `_parents_satisfied` treats a done-but-unlanded worktree parent as open. A failed gate preserves the worktree for `kanban land <id>`; a remote `completion_contract` card is skipped.
 - **Plugin assets:** `plugins/kanban/dashboard/` (web UI) + systemd unit. `kanban_db.connect` is its
   own connection helper — do not alias it to `projects_db.connect` (a path-proximity generator did).
 

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.kanban_db_caps import count_running_tasks, count_running_tasks_other_boards
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
 
 if TYPE_CHECKING:
@@ -1740,60 +1741,6 @@ def configured_max_in_progress() -> Optional[int]:
     return ival if ival >= 1 else None
 
 
-def count_running_tasks(conn: sqlite3.Connection) -> int:
-    """Number of tasks in ``status='running'``.
-
-    Used by the multi-board sweep to count OTHER boards' workers against the
-    host-level budget — the memory-derived cap bounds the machine, not the
-    board. Fails open to 0 so a broken board doesn't brick dispatch on healthy ones.
-    """
-    try:
-        return int(
-            conn.execute(
-                "SELECT COUNT(*) FROM tasks WHERE status = 'running'"
-            ).fetchone()[0]
-        )
-    except Exception:
-        return 0
-
-
-def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
-    """Total ``running`` tasks across every board EXCEPT ``board``.
-
-    Caps bound the HOST, but each board's tick only sees its own DB; without
-    this a derived cap of N gets multiplied by the number of active boards.
-    Boards are matched by resolved DB path, so ``HERMES_KANBAN_DB`` (pins every
-    board to one file) yields 0. Fails open per board.
-    """
-    try:
-        current_path = str(_kb.kanban_db_path(board=board).expanduser().resolve())
-    except Exception:
-        current_path = None
-    try:
-        boards = _kb.list_boards(include_archived=False)
-    except Exception:
-        return 0
-    total = 0
-    for meta in boards:
-        slug = meta.get("slug") or _kb.DEFAULT_BOARD
-        try:
-            path = _kb.kanban_db_path(board=slug).expanduser()
-            resolved = str(path.resolve())
-            if current_path is not None and resolved == current_path:
-                continue
-            if not path.exists():
-                continue
-            other = _kbc.connect(board=slug)
-            try:
-                total += count_running_tasks(other)
-            finally:
-                with contextlib.suppress(Exception):
-                    other.close()
-        except Exception:
-            continue
-    return total
-
-
 def _memory_pressure_level(sample: Optional[Mapping[str, Any]] = None) -> str:
     """Classify system memory pressure: ok/elevated/critical/unknown.
 
@@ -2184,21 +2131,15 @@ def _dispatch_once_locked(
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
     # Landing gate: `done` is a claim about a worktree, `landed` a claim about
-    # the trunk. A card that finished but never reached the trunk would make
-    # the next worker fork from a base missing finished work, so land first
-    # and spawn nothing while anything is still unmerged.
-    try:
-        from hermes_cli.kanban_land import land_pending, pending_task_ids
+    # the trunk. The tick only reports pending landings and starts the one
+    # background worker; gates never run on the dispatcher thread. While a
+    # landing is pending, the ready lane is held, but review spawns (which do
+    # not fork a new base) continue.
+    from hermes_cli.kanban_land import landing_pass
 
-        if dry_run:
-            result.awaiting_landing = pending_task_ids(conn, board=board)
-        else:
-            result.awaiting_landing = [
-                task_id for task_id, ok, _detail in land_pending(conn, board=board) if not ok
-            ]
-    except Exception:  # a landing bug must not stop reclaim/spawn bookkeeping forever
-        _kb._log.warning("landing pass failed on board %s", board, exc_info=True)
-    if result.awaiting_landing:
+    result.awaiting_landing = landing_pass(conn, board=board, dry_run=dry_run)
+    landing_hold = bool(result.awaiting_landing)
+    if dry_run and landing_hold:
         return result
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
@@ -2206,7 +2147,7 @@ def _dispatch_once_locked(
     if not may_spawn:
         return result
 
-    ready_rows = _lane_rows(conn, "ready")
+    ready_rows = [] if landing_hold else _lane_rows(conn, "ready")
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.
     review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []

@@ -895,6 +895,7 @@ export interface Translations {
       running: string;
       blocked: string;
       done: string;
+      landed?: string;
       archived: string;
     };
     columnHelp: {
@@ -905,6 +906,7 @@ export interface Translations {
       running: string;
       blocked: string;
       done: string;
+      landed?: string;
       archived: string;
     };
     confirmDone: string;

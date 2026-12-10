@@ -16,10 +16,10 @@ type KanbanMessages = {
   newTaskCommand: string
   countTip: (running: number, ready: number) => string
   col: Record<
-    'archived' | 'blocked' | 'done' | 'ready' | 'review' | 'running' | 'scheduled' | 'todo' | 'triage',
+    'archived' | 'blocked' | 'done' | 'landed' | 'ready' | 'review' | 'running' | 'scheduled' | 'todo' | 'triage',
     { label: string; help: string }
   >
-  locked: { review: string; running: string; scheduled: string }
+  locked: { review: string; running: string; scheduled: string; landed: string }
   arcRunning: string
   arcStale: string
   title: string
@@ -243,12 +243,14 @@ export const en: KanbanMessages = {
     blocked: { label: 'Blocked', help: 'The worker asked for human input.' },
     review: { label: 'Review', help: 'A review agent is checking the work. Set by the dispatcher.' },
     done: { label: 'Done', help: 'Completed; dependent children become ready.' },
+    landed: { label: 'Landed', help: 'Merged into the board trunk after its gates passed.' },
     archived: { label: 'Archived', help: 'Hidden from the default board view.' }
   },
   locked: {
     review: 'Review is entered by the dispatcher when a review agent takes the card.',
     running: 'Running is set by the dispatcher when a worker claims the card.',
-    scheduled: 'Scheduled needs a wake-up time — agents set it; it can’t be dragged into.'
+    scheduled: 'Scheduled needs a wake-up time — agents set it; it can’t be dragged into.',
+    landed: 'Landed is set by the landing worker after the trunk merge succeeds.'
   },
   arcRunning: 'An agent is working on this now.',
   arcStale: 'Claimed, but no worker heartbeat for 2+ minutes — the dispatcher will reclaim it.',
@@ -475,12 +477,14 @@ const ja: KanbanMessages = {
     blocked: { label: 'ブロック', help: 'ワーカーが人間の入力を求めています。' },
     review: { label: 'レビュー', help: 'レビューエージェントが作業を確認中。ディスパッチャが設定します。' },
     done: { label: '完了', help: '完了。依存する子タスクが Ready になります。' },
+    landed: { label: 'ランディング済み', help: 'ゲート通過後、ボードのトランクにマージされました。' },
     archived: { label: 'アーカイブ', help: 'デフォルトのボード表示から非表示。' }
   },
   locked: {
     review: 'レビューは、レビューエージェントがカードを取得するとディスパッチャによって設定されます。',
     running: '実行中は、ワーカーがカードを取得するとディスパッチャによって設定されます。',
-    scheduled: 'スケジュールには起動時刻が必要です — エージェントが設定します。ドラッグでは移動できません。'
+    scheduled: 'スケジュールには起動時刻が必要です — エージェントが設定します。ドラッグでは移動できません。',
+    landed: 'ランディングは、トランクへのマージが成功した後にランディングワーカーが設定します。'
   },
   arcRunning: 'エージェントが現在作業中です。',
   arcStale: '取得済みですが、2分以上ワーカーのハートビートがありません — ディスパッチャが再取得します。',
@@ -706,12 +710,14 @@ const zh: KanbanMessages = {
     blocked: { label: '受阻', help: '工作单元需要人工输入。' },
     review: { label: '审查', help: '审查代理正在检查工作。由调度器设置。' },
     done: { label: '完成', help: '已完成；依赖它的子任务变为就绪。' },
+    landed: { label: '已落地', help: '通过门禁后已合并到看板主干。' },
     archived: { label: '已归档', help: '从默认面板视图中隐藏。' }
   },
   locked: {
     review: '审查状态由调度器在审查代理领取卡片时设置。',
     running: '运行中由调度器在工作单元领取卡片时设置。',
-    scheduled: '排期需要唤醒时间 — 由代理设置；无法拖入。'
+    scheduled: '排期需要唤醒时间 — 由代理设置；无法拖入。',
+    landed: '落地状态由落地工作单元在主干合并成功后设置。'
   },
   arcRunning: '有代理正在处理它。',
   arcStale: '已领取，但超过 2 分钟没有工作单元心跳 — 调度器将重新领取。',
@@ -934,12 +940,14 @@ const zhHant: KanbanMessages = {
     blocked: { label: '受阻', help: '工作單元需要人工輸入。' },
     review: { label: '審查', help: '審查代理正在檢查工作。由排程器設定。' },
     done: { label: '完成', help: '已完成；相依它的子任務變為就緒。' },
+    landed: { label: '已落地', help: '通過門禁後已合併到看板主幹。' },
     archived: { label: '已封存', help: '從預設面板檢視中隱藏。' }
   },
   locked: {
     review: '審查狀態由排程器在審查代理領取卡片時設定。',
     running: '執行中由排程器在工作單元領取卡片時設定。',
-    scheduled: '排程需要喚醒時間 — 由代理設定；無法拖入。'
+    scheduled: '排程需要喚醒時間 — 由代理設定；無法拖入。',
+    landed: '落地狀態由落地工作單元在主幹合併成功後設定。'
   },
   arcRunning: '有代理正在處理它。',
   arcStale: '已領取，但超過 2 分鐘沒有工作單元心跳 — 排程器將重新領取。',

@@ -53,6 +53,9 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
         # this trunk and the card becomes ``landed``. Gates run in the worktree
         # before the merge, on the rebased result.
         "trunk_branch": None,
+        # Epoch when the trunk was adopted. Only cards completed at/after this
+        # are landed; existing done cards are not silently rewritten.
+        "trunk_set_at": None,
         "land_gates": [],
         "created_at": None,
         "archived": False,
@@ -98,7 +101,12 @@ def write_board_metadata(
         if value is not None:
             meta[key] = str(value) if value else None
     if trunk_branch is not None:
-        meta["trunk_branch"] = str(trunk_branch).strip() or None
+        new_trunk = str(trunk_branch).strip() or None
+        adopted_at = meta.get("trunk_set_at")
+        if new_trunk != meta.get("trunk_branch") or (new_trunk and not adopted_at):
+            meta["trunk_branch"] = new_trunk
+            # Adoption cutoff: only cards completed after this point land.
+            meta["trunk_set_at"] = int(time.time()) if new_trunk else None
     if land_gates is not None:
         meta["land_gates"] = [str(g).strip() for g in land_gates if str(g).strip()]
     if not meta.get("created_at"):

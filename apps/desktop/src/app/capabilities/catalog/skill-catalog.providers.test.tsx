@@ -5,7 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
 import { $providerActions } from '@/store/provider-actions'
+import { $shellChoice } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
+
+import { PageSearchShell } from '../../page-search-shell'
 
 import { parseCatalog } from './catalog-data'
 import completed from './provider-fixtures/confirm-completed.json'
@@ -59,7 +62,7 @@ beforeEach(() => {
   window.hermesDesktop = { api } as unknown as typeof window.hermesDesktop
 })
 
-afterEach(() => { cleanup(); queryClient.clear() })
+afterEach(() => { cleanup(); queryClient.clear(); $shellChoice.set(null) })
 
 function setup(skills: SkillInfo[] = [], scope = profile) {
   const props = { profile: scope, skills, renderInstalledDetail: (skill: SkillInfo) => <button>Local delete {skill.name}</button> }
@@ -1324,4 +1327,36 @@ it('a public row merged into a managed install keeps its provider actions and ma
   await within(dialog).findByText('Installed')
   expect(within(dialog).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
   expect(within(dialog).queryByRole('button', { name: 'Review update' })).toBeNull()
+})
+
+// The provider label has to reach both shells' facet pickers through the page's own wiring, not only
+// through the components tested on their own: the classic bar's Filters popover shares
+// CatalogFacetFields with the redesigned toolbar, and the redesigned page wires CatalogToolbar itself.
+it('names a registered source by its provider label in the classic Filters popover', async () => {
+  setup()
+  await teamCard()
+  fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
+  const panel = within(await screen.findByRole('dialog', { name: 'Filters' }))
+  expect(panel.getByRole('button', { name: source.label, pressed: false })).toBeTruthy()
+  expect(panel.queryByText(source.id)).toBeNull()
+})
+
+it('names a registered source by its provider label in the redesigned toolbar', async () => {
+  $shellChoice.set(true)
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PageSearchShell pageTitle="Plugins & skills" searchHidden secondaryAction={<span />}>
+          <SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={[]} />
+        </PageSearchShell>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+  await teamCard()
+  const tools = within(globalThis.document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!)
+  fireEvent.click(tools.getByRole('button', { name: /^Filters/ }))
+  const panel = within(await screen.findByRole('dialog', { name: 'Filters' }))
+  fireEvent.click(panel.getByRole('button', { name: source.label, pressed: false }))
+  await waitFor(() => expect(tools.getByRole('button', { name: `Remove: ${source.label}` })).toBeTruthy())
+  expect(tools.queryByText(source.id)).toBeNull()
 })

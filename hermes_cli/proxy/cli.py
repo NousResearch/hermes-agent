@@ -99,8 +99,8 @@ def cmd_proxy_start(args: Any) -> int:
     pinned = get_env_value(PROXY_TOKEN_ENV) or ""
     if pinned and not proxy_token_is_sendable(pinned):
         _err(f"Error: {PROXY_TOKEN_ENV} has leading or trailing whitespace, is only whitespace, or "
-             f"contains a control character (such as a line break); clients could never send it "
-             f"as-is. Fix it in {display_hermes_home()}/.env or unset it.")
+             f"contains a control (such as a line break) or non-ASCII character; clients could not send "
+             f"it as-is. Fix it in {display_hermes_home()}/.env or unset it.")
         return 2
     token_path = get_hermes_home() / PROXY_TOKEN_FILE
     shown_path = f"{display_hermes_home()}/{PROXY_TOKEN_FILE}"

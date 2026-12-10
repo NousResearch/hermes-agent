@@ -76,7 +76,7 @@ proxy on another port or provider, reuse it, so the token persists across
 restarts until you delete the file. A file that is a link, readable by other
 accounts, or not a usable token is replaced with a fresh one. To choose the
 value yourself, set `HERMES_PROXY_TOKEN` in that profile's `.env` (no leading
-or trailing whitespace, no control characters); it wins over the file.
+or trailing whitespace, no control or non-ASCII characters); it wins over the file.
 The token never leaves the proxy: it attaches your real Portal credential to
 the upstream request instead. Refreshes happen automatically when the bearer
 approaches expiry.

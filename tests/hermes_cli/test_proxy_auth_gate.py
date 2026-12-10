@@ -349,7 +349,7 @@ def test_start_reads_the_pin_from_the_active_profile_env_file(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("pin", [" leading", "trailing ", "   ", "line\nbreak", "carriage\rreturn",
-                                 "nul\x00byte", "tab\tinside", "del\x7fchar"])
+                                 "nul\x00byte", "tab\tinside", "del\x7fchar", "pinned-é-token"])
 def test_start_refuses_a_pin_clients_could_never_send(tmp_path, monkeypatch, capsys, pin):
     """Presented tokens are stripped and no header can carry a control character, so such a pin
     (as the .env reader can return it, multiline values included) would lock every client out."""

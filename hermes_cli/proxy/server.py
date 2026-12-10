@@ -58,9 +58,10 @@ class PublicationError(RuntimeError):
 
 def proxy_token_is_sendable(token: str) -> bool:
     """True when a client can present ``token`` verbatim in an ``Authorization`` header: non-empty,
-    no surrounding whitespace (presented values are stripped) and no control characters (CR/LF and
-    the rest of 0x00-0x1f, 0x7f), which no HTTP header value can carry."""
-    return bool(token) and token == token.strip() and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in token)
+    ASCII (HTTPX, under the OpenAI SDK, refuses other header text), no surrounding whitespace
+    (presented values are stripped) and no control characters (CR/LF, 0x00-0x1f, 0x7f)."""
+    return (bool(token) and token.isascii() and token == token.strip()
+            and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in token))
 
 
 def _request_is_authorized(authorization: str, proxy_token: str) -> bool:

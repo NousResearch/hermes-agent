@@ -181,7 +181,8 @@ const RERUN_ONLY = 'Run the same import again; it may restore them.'
 
 /** What went wrong, from an action's log: the import's own warning list (the files it could not
  *  restore, up to the blank line that ends it) when it printed one, else the last lines; plus that a
- *  retry may finish an import whose only missing files may come with its second run. */
+ *  retry may finish an import whose only missing files may come with its second run, which the
+ *  import says in its closing line (the log's last non-empty line) and nowhere else. */
 export function failureText(lines: string[]): string {
   const start = lines.findIndex(line => /^\s*Warnings \(\d+ files? skipped\):/.test(line))
   const end = lines.findIndex((line, index) => index > start && !line.trim())
@@ -198,7 +199,7 @@ export function failureText(lines: string[]): string {
         ]
       : lines.slice(-3)
 
-  if (lines.some(line => line.trim() === RERUN_ONLY)) {
+  if (lines.findLast(line => line.trim())?.trim() === RERUN_ONLY) {
     text.push(
       'Retry the transfer: this run installed memory provider plugins, and the next run may restore these files.'
     )

@@ -213,10 +213,16 @@ _RETRY_FINISHES = ("Run the transfer again: this run installed memory provider p
       "Fix the cause for the other 1, then run the same import again; it may restore the 1 left out for now."], False),
     (["Import incomplete: 2 file(s) were not restored (see Warnings above). Fix the cause and re-run the import."],
      False),
-], ids=["only-files-a-second-run-restores", "other-problems-too", "no-second-run"])
+    (["Run the same import again; it may restore them.",
+      "Import incomplete: 2 file(s) were not restored (see Warnings above). Fix the cause and re-run the import."],
+     False),
+    (["  hermes -p default import --force -- /b.zip", "Run the same import again; it may restore them.", "", ""], True),
+], ids=["only-files-a-second-run-restores", "other-problems-too", "no-second-run", "the-line-before-the-last",
+        "trailing-blank-lines"])
 def test_a_failed_transfer_says_a_retry_finishes_it_only_when_nothing_else_went_wrong(closing, retry_finishes):
-    """Running the transfer again may finish it only when the import's closing line says every file it
-    left out may be restored by that second run; otherwise the failure text is the import's own list."""
+    """Running the transfer again may finish it only when the import's closing line (its last
+    non-empty line) says every file it left out may be restored by that second run; the same text
+    anywhere else in the log does not count. Otherwise the failure text is the import's own list."""
     from hermes_cli.cloud_agents.transfer import failure_text
 
     warnings = ["  Warnings (2 files skipped):", "  a: [Errno 13] Permission denied",

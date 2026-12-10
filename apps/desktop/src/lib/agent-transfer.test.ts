@@ -366,6 +366,21 @@ describe('failureText', () => {
     ])
   })
 
+  it('takes the retry line only as the last non-empty line of the log', () => {
+    const lines = [
+      '  Warnings (1 files skipped):',
+      '  memories/MEMORY.md: [Errno 13] Permission denied',
+      '',
+      'Run the same import again; it may restore them.',
+      'Import incomplete: 1 file(s) were not restored (see Warnings above). Fix the cause and re-run the import.'
+    ]
+
+    expect(failureText(lines)).toBe('Warnings (1 files skipped):\nmemories/MEMORY.md: [Errno 13] Permission denied')
+    expect(failureText(['  hermes -p default import --force -- /b.zip', 'Run the same import again; it may restore them.', '']).split('\n').at(-1)).toBe(
+      'Retry the transfer: this run installed memory provider plugins, and the next run may restore these files.'
+    )
+  })
+
   it('promises nothing when other files failed too', () => {
     const lines = [
       '  Warnings (2 files skipped):',

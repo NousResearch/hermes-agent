@@ -58,6 +58,22 @@ export function windowTopDragInset({ portal, touch }: TitlebarBandInput): number
   return titlebarBandHeight({ portal, touch }) + TITLEBAR_DRAG_OVERHANG
 }
 
+/** How far down from the window top the OS window controls reach, in CSS px. Native controls report
+ *  their own clearance (`nativeTop`: main's nativeChrome.top, the macOS lights plus their gap). The
+ *  redesign seats the self-drawn Windows/Linux cluster inside the workspace card, spanning its chat
+ *  bar (portal-shell.css: 6px inset + 1px stroke + 48px), deeper than the 34px band main reports. */
+export function windowControlsBottom({
+  customControls,
+  nativeTop,
+  portal
+}: {
+  customControls: boolean
+  nativeTop: number
+  portal: boolean
+}): number {
+  return customControls && portal ? PORTAL_WORKSPACE_INSET_TOP + 1 + PORTAL_CHAT_BAR_HEIGHT : nativeTop
+}
+
 /** Permanent native drag target beside a top-edge tab strip. */
 export const TITLEBAR_DRAG_HANDLE_WIDTH = 48
 export const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14

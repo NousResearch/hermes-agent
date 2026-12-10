@@ -168,7 +168,11 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
         # under the wrong interpreter (#108628). _hermes_cli pins the entrypoint beside
         # this interpreter; _local_delivery_home matches argv[0] by basename,
         # so the absolute path stays compatible.
-        return _start_delivery([_hermes_cli(), "-p", _self_profile_name(root), "peer", "dm", dm_target], content,
+        # The runner's stdout is the sender's reply: when the peer's Bot Chat answers after the call
+        # stopped waiting, read the answer from there, bounded like a local live DM's wait. A
+        # notify-only send has nobody waiting for it.
+        late = [] if wake == "none" else ["--late-reply-wait", str(_LIVE_WAIT_MAX_SECONDS)]
+        return _start_delivery([_hermes_cli(), "-p", _self_profile_name(root), "peer", "dm", dm_target, *late], content,
                                f"@{peer_profile or peer_name} on peer '{peer_name}'", stdin_file=True,
                                author=peer_author, **delivery)
 

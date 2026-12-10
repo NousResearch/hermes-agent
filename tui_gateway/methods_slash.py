@@ -7,6 +7,7 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from __future__ import annotations
 
 import contextlib
+import uuid
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -361,7 +362,7 @@ def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str 
         return None
     word = words[1] if len(words) > 1 else ""
     always = word == "always"
-    response = _methods["reload.mcp"]("reload", {  # ty: ignore[unresolved-reference]  # rebound from server.py
+    response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", {  # ty: ignore[unresolved-reference]  # rebound from server.py
         "session_id": sid, "confirm": always or word in _RELOAD_MCP_CONFIRM_WORDS, "always": always})
     from agent.i18n import t
     if error := response.get("error"):

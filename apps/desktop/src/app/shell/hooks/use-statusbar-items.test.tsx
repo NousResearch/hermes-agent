@@ -32,11 +32,7 @@ import {
 } from '@/store/session'
 import { $focusedTreePaneId as $focusedTreePaneIdMock } from '@/store/session-focus'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
-import {
-  $statusbarHiddenIds,
-  $statusbarVisible,
-  setStatusbarItemVisible
-} from '@/store/statusbar-prefs'
+import { $statusbarHiddenIds, $statusbarVisible, setStatusbarItemVisible } from '@/store/statusbar-prefs'
 import {
   $backendUpdateApply,
   $backendUpdateStatus,
@@ -727,7 +723,9 @@ describe('backend statusbar pill when /api/status reports an unknown version', (
 const EMPTY_USAGE = { calls: 0, input: 0, output: 0, total: 0 }
 const SESSION_GAUGE = { id: 'day', label: 'today', resets_at_ms: null, used_bp: 1_000 }
 const WINDOW_PLAN: PlanUsage = {
-  gauges: [{ label: 'day', left_fraction: 0.58, resets_at_ms: 4_000_000_000_000, scope: 'all', style: 'green', title: 'today' }],
+  gauges: [
+    { label: 'day', left_fraction: 0.58, resets_at_ms: 4_000_000_000_000, scope: 'all', style: 'green', title: 'today' }
+  ],
   kind: 'usage_window'
 }
 
@@ -819,4 +817,3 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 })
-

@@ -3369,6 +3369,8 @@ export const jaOverrides = {
     collapseAll: 'すべてのフォルダーを折りたたむ',
     showIgnored: 'gitignore されたファイルを表示',
     hideIgnored: 'gitignore されたファイルを非表示',
+    showHidden: '隠しファイルを表示',
+    hideHidden: '隠しファイルを非表示',
     previewUnavailable: 'プレビューは利用できません',
     couldNotPreview: path => `${path} をプレビューできませんでした`,
     noProjectTitle: 'プロジェクトなし',

@@ -512,6 +512,8 @@ export const zhHantChrome = {
     collapseAll: '收合所有資料夾',
     showIgnored: '顯示 gitignore 的檔案',
     hideIgnored: '隱藏 gitignore 的檔案',
+    showHidden: '顯示隱藏檔案',
+    hideHidden: '隱藏隱藏檔案',
     previewUnavailable: '預覽不可用',
     couldNotPreview: path => `無法預覽 ${path}`,
     noProjectTitle: '沒有專案',

@@ -4956,6 +4956,8 @@ export const frOverrides = {
     collapseAll: 'Réduire tous les dossiers',
     showIgnored: 'Afficher les fichiers ignorés par Git',
     hideIgnored: 'Masquer les fichiers ignorés par Git',
+    showHidden: 'Afficher les fichiers cachés',
+    hideHidden: 'Masquer les fichiers cachés',
     previewUnavailable: 'Aperçu indisponible',
     couldNotPreview: path => `Impossible d'apercevoir ${path}`,
     noProjectTitle: 'Aucun projet',

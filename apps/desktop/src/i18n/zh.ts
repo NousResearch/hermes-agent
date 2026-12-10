@@ -4358,6 +4358,8 @@ export const zhOverrides = {
     collapseAll: '折叠所有文件夹',
     showIgnored: '显示 gitignore 的文件',
     hideIgnored: '隐藏 gitignore 的文件',
+    showHidden: '显示隐藏文件',
+    hideHidden: '隐藏隐藏文件',
     previewUnavailable: '预览不可用',
     couldNotPreview: path => `无法预览 ${path}`,
     noProjectTitle: '没有项目',

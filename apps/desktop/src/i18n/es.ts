@@ -4930,6 +4930,8 @@ export const esOverrides = {
     collapseAll: 'Contraer todas las carpetas',
     showIgnored: 'Mostrar archivos ignorados por git',
     hideIgnored: 'Ocultar archivos ignorados por git',
+    showHidden: 'Mostrar archivos ocultos',
+    hideHidden: 'Ocultar archivos ocultos',
     previewUnavailable: 'Vista previa no disponible',
     couldNotPreview: path => `No se pudo previsualizar ${path}`,
     noProjectTitle: 'Sin proyecto',

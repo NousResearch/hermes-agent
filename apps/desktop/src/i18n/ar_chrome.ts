@@ -573,6 +573,8 @@ export const arChrome = {
     collapseAll: 'طي الكل',
     showIgnored: 'إظهار الملفات المتجاهلة في git',
     hideIgnored: 'إخفاء الملفات المتجاهلة في git',
+    showHidden: 'إظهار الملفات المخفية',
+    hideHidden: 'إخفاء الملفات المخفية',
     previewUnavailable: 'المعاينة غير متاحة',
     couldNotPreview: path => `تعذرت معاينة ${path}`,
     noProjectTitle: 'لا يوجد مشروع',

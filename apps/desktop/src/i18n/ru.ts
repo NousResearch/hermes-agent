@@ -3598,6 +3598,8 @@ export const ruOverrides = {
     collapseAll: 'Свернуть все папки',
     showIgnored: 'Показать файлы из gitignore',
     hideIgnored: 'Скрыть файлы из gitignore',
+    showHidden: 'Показать скрытые файлы',
+    hideHidden: 'Скрыть скрытые файлы',
     previewUnavailable: 'Предпросмотр недоступен',
     couldNotPreview: path => `Не удалось предпросмотреть ${path}`,
     noProjectTitle: 'Проект не открыт',

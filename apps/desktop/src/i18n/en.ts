@@ -4516,6 +4516,8 @@ export const en: Translations = {
     collapseAll: 'Collapse all folders',
     showIgnored: 'Show gitignored files',
     hideIgnored: 'Hide gitignored files',
+    showHidden: 'Show hidden files',
+    hideHidden: 'Hide hidden files',
     previewUnavailable: 'Preview unavailable',
     couldNotPreview: path => `Could not preview ${path}`,
     noProjectTitle: 'No project',

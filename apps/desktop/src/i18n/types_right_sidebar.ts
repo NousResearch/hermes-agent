@@ -20,6 +20,8 @@ export interface RightSidebarTranslations {
   collapseAll: string
   showIgnored: string
   hideIgnored: string
+  showHidden: string
+  hideHidden: string
   previewUnavailable: string
   couldNotPreview: (path: string) => string
   noProjectTitle: string

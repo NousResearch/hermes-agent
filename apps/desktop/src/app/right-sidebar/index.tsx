@@ -49,7 +49,9 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
     rootError,
     rootLoading,
     setNodeOpen,
+    setShowHidden,
     setShowIgnored,
+    showHidden,
     showIgnored
   } = useProjectTree(hasWorkspace ? targetCwd : '')
 
@@ -121,8 +123,10 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
         onNodeOpenChange={setNodeOpen}
         onPreviewFile={previewFile}
         onRefresh={handleRefresh}
+        onToggleShowHidden={() => setShowHidden(!showHidden)}
         onToggleShowIgnored={() => setShowIgnored(!showIgnored)}
         openState={openState}
+        showHidden={showHidden}
         showIgnored={showIgnored}
       />
     </aside>
@@ -135,7 +139,9 @@ interface FilesystemTabProps extends FileTreeBodyProps {
   hasWorkspace: boolean
   onCollapseAll: () => void
   onRefresh: () => void
+  onToggleShowHidden: () => void
   onToggleShowIgnored: () => void
+  showHidden: boolean
   showIgnored: boolean
 }
 
@@ -162,8 +168,10 @@ function FilesystemTab({
   onNodeOpenChange,
   onPreviewFile,
   onRefresh,
+  onToggleShowHidden,
   onToggleShowIgnored,
   openState,
+  showHidden,
   showIgnored
 }: FilesystemTabProps) {
   const { t } = useI18n()
@@ -195,6 +203,20 @@ function FilesystemTab({
           <SidebarPanelLabel title={cwd}>{cwdName}</SidebarPanelLabel>
           {portal && <PanePath path={cwd} />}
         </div>
+        <Tip label={showHidden ? r.hideHidden : r.showHidden}>
+          <Button
+            aria-label={showHidden ? r.hideHidden : r.showHidden}
+            aria-pressed={showHidden}
+            // Same visibility contract as the gitignored toggle: stays lit while
+            // active so the non-default view state is legible without hovering.
+            className={showHidden ? HEADER_ACTION_CLASS : HEADER_ACTION_LABEL_REVEAL}
+            onClick={onToggleShowHidden}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Codicon name="list-filter" size="0.8125rem" />
+          </Button>
+        </Tip>
         <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
           <Button
             aria-label={showIgnored ? r.hideIgnored : r.showIgnored}

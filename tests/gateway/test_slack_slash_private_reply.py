@@ -614,6 +614,55 @@ class TestSlashOwnerScope:
         assert authority.admission_raw == {}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["run", "cancelled"])
+    async def test_a_row_ended_before_its_entry_is_recorded_keeps_none(self, adapter, monkeypatch, path):
+        """The write is held between the real SQLite commit of B's row and the recording of its
+        invocation data; meanwhile the drain runs B to the end (its text and answer go to the
+        channel, never another invocation's lane), or B is cancelled while queued. The late
+        recording is dropped: nothing of B is kept, and no id is left behind for it."""
+        import threading
+        from gateway.session_contract import SessionActor, SessionRef
+        authority, wire, find, gates, _failing = await _shared_session_drain(adapter, monkeypatch)
+        store = type(authority.persistence.admissions)
+        admit, committed, release = store.admit, threading.Event(), threading.Event()
+
+        def pause_after_commit(self, **kwargs):
+            row, created = admit(self, **kwargs)
+            if row.payload.get("text") == "B":
+                committed.set()
+                assert release.wait(10)
+            return row, created
+        monkeypatch.setattr(store, "admit", pause_after_commit)
+        gates["B"].set()
+        second = None
+        try:
+            await wire.slash("/queue A", user="U1")
+            await _wait_status(find, "A", "started")
+            second = asyncio.create_task(wire.slash("/queue B", user="U2"))
+            await _wait(committed.is_set, "B committed, its entry not recorded")
+            if path == "cancelled":
+                actor = SessionActor("U2", "default", frozenset({"session:submit", "session:control"}), "slack")
+                b = find("B")
+                assert b is not None
+                await authority.cancel_queued(actor, SessionRef("default", b.target_session_id), b.admission_id)
+            gates["A"].set()
+            await _wait_status(find, "B", "terminal")
+            if path == "run":
+                await _wait(lambda: any(lane[-1] == "answer B" for lane in wire.out), "B delivered")
+            release.set()
+            await second
+            await wire.settle()
+        finally:
+            release.set()
+            if second is not None and not second.done():
+                await asyncio.gather(second, return_exceptions=True)
+            _close(authority, gates)
+        assert [lane for lane in wire.out if lane[-1] in ("working on B", "answer B")] == {
+            "run": [("public", "working on B"), ("public", "answer B")], "cancelled": []}[path]
+        assert authority.admission_raw == {}
+        assert (authority._raw_publishing, authority._raw_taken) == (0, set())
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("path", ["fails-before-run", "cancelled-before-run", "turn-fails", "retired"])
     async def test_no_row_data_is_kept_once_the_row_leaves_this_owner(self, adapter, monkeypatch, path):
         """A queued command's invocation data is dropped on every way its row ends here: a claim that

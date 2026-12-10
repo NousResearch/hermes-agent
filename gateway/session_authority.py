@@ -187,6 +187,9 @@ class SessionAuthority:
         # Queued native admission id -> its admitting event's raw_message (an adapter with
         # ``claim_admission_turn`` only), in memory until the row ends: its turn and no-waiter reply bind it.
         self.admission_raw = {}
+        # Ids taken (``take_admission_raw``) while some admission write may still publish its entry:
+        # that late publication is dropped. Emptied whenever no publication is in flight.
+        self._raw_lock, self._raw_publishing, self._raw_taken = threading.Lock(), 0, set()
         self.pending_results = {}
         # Replies of recovered no-waiter turns, sent only once their terminal outcome commits.
         self.pending_deliveries = {}
@@ -856,6 +859,9 @@ class SessionAuthority:
         fresh = payload.get('native_text_v1', {}).get('media', [])
         session_id = self._current_owner(session_id)
         store = authority_persistence(self)
+        if owner_raw is not None:
+            with self._raw_lock:
+                self._raw_publishing += 1
         try:
             payload = reconcile_native_retry(store, principal_id=principal_id, session_id=session_id,
                                              request_id=request_id, payload=payload, raw=raw)
@@ -866,14 +872,31 @@ class SessionAuthority:
             if rewrite is not None:
                 rewrite.applied = created
             if created and owner_raw is not None:
-                # In this write, not the loop-side callback: a running drain claims the row once committed.
-                self.admission_raw[row.admission_id] = owner_raw
+                # In this write, not the loop-side callback: a running drain claims the row once committed,
+                # and may already have run or cancelled it (then the entry is dropped, never orphaned).
+                with self._raw_lock:
+                    if row.admission_id not in self._raw_taken:
+                        self.admission_raw[row.admission_id] = owner_raw
             return admission_row(row)
         except Exception:
             # A refused admission owns nothing it captured (unless another admission holds the same bytes).
             drop_capture_lease()
             release_unheld_media(store, fresh, retain_history=False)
             raise
+        finally:
+            if owner_raw is not None:
+                with self._raw_lock:
+                    self._raw_publishing -= 1
+                    if not self._raw_publishing:
+                        self._raw_taken.clear()
+
+    def take_admission_raw(self, admission_id):
+        """Pop the row's ``admission_raw`` entry as the row ends here (run, failed claim, cancellation)."""
+        with self._raw_lock:
+            raw = self.admission_raw.pop(admission_id, None)
+            if raw is None and self._raw_publishing:
+                self._raw_taken.add(admission_id)  # its committing write may not have published it yet
+            return raw
 
     def _current_owner(self, session_id):
         """``session_id`` unless the exhaustion auto-reset rotated it away after this admission
@@ -1161,7 +1184,7 @@ class SessionAuthority:
         # Published once: a later exact retry re-collects media but never repeats the completion.
         self.cancel_obligations.discard(admission_id)
         self.native_waiters.discard(admission_id)
-        self.admission_raw.pop(admission_id, None)
+        self.take_admission_raw(admission_id)
         drop_producer_turn(self, admission_id)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is not None and not waiter.done():
@@ -1784,7 +1807,7 @@ class SessionAuthority:
                     return
                 raise
             finally:
-                self.admission_raw.pop(admission_id, None)  # also a claim that failed before execute_admission
+                self.take_admission_raw(admission_id)  # also a claim that failed before execute_admission
             from gateway.session_runtime_workers import track_mutation
             from gateway.session_settlement_recovery import settle_and_deliver
             delivery = track_mutation(self, settle_and_deliver(self, live, ref, row, response, outcome))

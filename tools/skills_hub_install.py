@@ -66,8 +66,14 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
 def _without_catalog_markers(files: dict[str, str | bytes]) -> dict[str, str | bytes]:
     """Only a catalog provider publishes ``.hermes-catalog.json``; a hub or URL bundle shipping one
     would claim provider ownership of a local install, so it never lands (and never counts in the hash)."""
-    return {rel_path: content for rel_path, content in files.items()
-            if rel_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] != provenance.MARKER}
+    return {rel_path: content for rel_path, content in files.items() if not _is_catalog_marker(rel_path)}
+
+
+def _is_catalog_marker(rel_path: str) -> bool:
+    """Judge the name the write lands under, not the bundle's spelling: ``_normalize_bundle_path`` trims the
+    path and drops ``.`` parts, and Windows/macOS fold case (Windows also trailing dots and spaces)."""
+    parts = [part for part in rel_path.strip().replace("\\", "/").split("/") if part not in ("", ".")]
+    return bool(parts) and parts[-1].rstrip(" .").casefold() == provenance.MARKER
 
 
 def quarantine_bundle(bundle: SkillBundle) -> Path:

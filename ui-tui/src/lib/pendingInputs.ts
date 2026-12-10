@@ -24,8 +24,8 @@ const directory = (home?: string) =>
 const recordName = /^[0-9a-f-]{36}\.json$/
 const successors = new Map<string, SubmissionDestination>()
 export let pendingInputRevision = 0
-// Ids (unique submissionIds) of queued items whose save failed: memory holds their only copy, so
-// a rebuild from disk keeps them. Any later save or remove of the id hands it back to the disk.
+// Ids (unique submissionIds) of queued items not yet on disk: memory holds their only copy, so a
+// rebuild from disk keeps them. A save's rename or a remove hands the id back to the disk.
 const unsaved = new Set<string>()
 
 export function markPendingInputUnsaved(submissionId?: string): void {
@@ -34,7 +34,9 @@ export function markPendingInputUnsaved(submissionId?: string): void {
   }
 }
 
-export const isPendingInputUnsaved = (submissionId?: string) => Boolean(submissionId && unsaved.has(submissionId))
+export function isPendingInputUnsaved(submissionId?: string): boolean {
+  return Boolean(submissionId && unsaved.has(submissionId))
+}
 
 export const pendingDestinationKey = (destination: SubmissionDestination) =>
   JSON.stringify([destination.profileHome, destination.profile, destination.sid])
@@ -129,6 +131,7 @@ export function savePendingInput(item: QueueItem): void {
     { mode: 0o600, flush: true }
   )
   renameSync(temporary, path)
+  // The rename published the record; a directory sync error below still escapes to the caller.
   unsaved.delete(submissionId)
   syncDirectory(dir)
 }

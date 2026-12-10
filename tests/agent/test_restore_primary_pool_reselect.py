@@ -182,3 +182,20 @@ class TestRestorePrimaryPoolReselect:
             "api_key": "original-key-entry-1", "base_url": "https://chatgpt.com/backend-api/codex",
         }
         assert all(key != "key-1" and "custom-endpoint" not in url for key, url in self._built_clients(agent))
+
+    def test_restore_waits_while_every_entry_for_the_endpoint_is_rate_limited(self):
+        """The entry for the primary endpoint is benched until a known reset and the only available
+        entry serves another host: restore stays on the fallback, as with a pool of the benched entry
+        alone, instead of reinstalling the benched key."""
+        benched = {
+            **_make_entry("entry-1", "original-key-entry-1", priority=0),
+            "last_status": "exhausted", "last_status_at": time.time(), "last_error_code": 429,
+            "last_error_reset_at": time.time() + 3600,
+        }
+        other = {**_make_entry("entry-other", "key-other", priority=1), "base_url": "https://custom-endpoint.example.com/v1"}
+        agent = self._make_agent(_build_mock_pool([benched, other], strategy="fill_first"))
+        self._on_fallback(agent)
+
+        assert agent._restore_primary_runtime() is False
+
+        assert (agent.base_url, agent.api_key) == ("https://openrouter.ai/api/v1", "fallback-key")

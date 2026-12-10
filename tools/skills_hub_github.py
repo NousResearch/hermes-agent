@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import httpx
 
+from agent.daemon_pool import DaemonThreadPoolExecutor
 from agent.retry_utils import parse_retry_after_seconds
 from tools.skills_guard import TRUSTED_REPOS
 from tools.skills_hub_models import (
@@ -396,8 +397,6 @@ class GitHubSource(SkillSource):
         queued fetches are cancelled and in-flight ones finish on daemon workers."""
         if not blobs:
             return True
-        from agent.daemon_pool import DaemonThreadPoolExecutor
-
         # Resolve the token once here: the workers share one GitHubAuth, and a cold or lapsed cache
         # would otherwise have every worker mint its own GitHub App installation token at once.
         self.auth.get_headers()

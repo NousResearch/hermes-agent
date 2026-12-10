@@ -42,7 +42,9 @@ async def synthesize_auto_tts(adapter, text_content: str, source, output_path_fo
     try:
         from tools.tts_tool import check_tts_requirements
         async with _profile_scope(adapter, source):
-            if check_tts_requirements():
+            if not check_tts_requirements():  # a dropped voice reply is never silent (#151261)
+                logger.warning("[%s] Auto-TTS skipped: TTS provider requirements not met", adapter.name)
+            else:
                 speech_text = adapter.prepare_tts_text(text_content)
                 if not speech_text:
                     raise ValueError("Empty text after markdown cleanup")

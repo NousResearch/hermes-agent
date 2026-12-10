@@ -210,6 +210,10 @@ def test_history_binding_returns_the_stored_text(backend, scope_a):
     assert read(SessionId("s-cold")) == json.dumps(["default", "alice-é"], separators=(",", ":"))
     assert read(SessionId("s-plain")) is None
     assert read(SessionId("s-missing")) is None
+    # CONTRACT: the batch read answers each id as the single read does, every id a key.
+    ids = [SessionId("s-cold"), SessionId("s-plain"), SessionId("s-missing")]
+    assert store.bindings.history_bindings(ids) == {sid: read(sid) for sid in ids}
+    assert store.bindings.history_bindings([]) == {}
 
 
 # ── handoff_head ──────────────────────────────────────────────────────────

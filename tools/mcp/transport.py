@@ -894,7 +894,9 @@ _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({
     "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATHEXT", "PROCESSOR_ARCHITECTURE",
     "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PUBLIC",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME",
-    "USERPROFILE", "WINDIR"})
+    "USERPROFILE", "WINDIR",
+    # hermes_bootstrap's switch: without it a server's own bare-name spawns search its cwd first.
+    "NODEFAULTCURRENTDIRECTORYINEXEPATH"})
 
 _ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
@@ -991,9 +993,14 @@ def _which_with_config_pathext(command: str, path_arg, env: dict):
     if not candidates or any(command.lower().endswith(ext.lower()) for ext in exts):
         candidates = [command]
     directories = str(path_arg or "").split(os.pathsep)
-    if sys.platform == "win32" and os.curdir not in directories:
-        directories.insert(0, os.curdir)  # Windows resolves from the cwd first
+    # Resolver policy (it cannot change the parent's own CreateProcess lookup): search the cwd first
+    # unless the child env carries ``NoDefaultCurrentDirectoryInExePath`` (only the name counts).
+    no_cwd = any(key.upper() == "NODEFAULTCURRENTDIRECTORYINEXEPATH" for key in env)
+    if sys.platform == "win32" and not no_cwd and os.curdir not in directories:
+        directories.insert(0, os.curdir)
     for raw in directories:
+        if not raw and no_cwd:
+            continue  # resolver policy: with the switch an empty component is not the cwd; "." still is
         directory = raw or os.curdir  # POSIX: an empty PATH component means the cwd
         if not os.path.isdir(directory):
             continue

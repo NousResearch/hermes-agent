@@ -307,3 +307,152 @@ describe('DropdownMenuSubContent portal', () => {
     expect(onMenuOpenChange).not.toHaveBeenCalledWith(false)
   })
 })
+
+describe('narrow-viewport horizontal clamping (#166427)', () => {
+  const originalInnerWidth = window.innerWidth
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth })
+    window.document.documentElement.style.removeProperty('--browser-ui-scale')
+  })
+
+  function stubWrapperRect(element: Element, rect: { left: number; width: number }) {
+    const wrapper = element.parentElement!
+    wrapper.style.transform = `translate(${rect.left}px, 200px)`
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({
+      bottom: 360,
+      height: 160,
+      left: rect.left,
+      right: rect.left + rect.width,
+      toJSON: () => ({}),
+      top: 200,
+      width: rect.width,
+      x: rect.left,
+      y: 200
+    })
+
+    return wrapper
+  }
+
+  it('shifts an off-screen submenu back into a 410px viewport and leaves wide desktop untouched', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 410 })
+
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <DropdownMenuSub open>
+            <DropdownMenuSubTrigger>Effort</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-52 p-0">
+              <DropdownMenuItem>High</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    const sub = screen.getByRole('menuitem', { name: 'High' }).closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+
+    // Right overflow (e.g. model-options submenu next to a full-width model menu): [398, 606] -> shift -204px -> [194, 402].
+    stubWrapperRect(sub, { left: 398, width: 208 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(sub.style.left).toBe('-204px')
+
+    // Left overflow (e.g. Effort submenu flipped left of right-aligned `…` menu): [-72, 152] -> shift +80px -> [8, 232].
+    stubWrapperRect(sub, { left: -72, width: 224 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(sub.style.left).toBe('80px')
+
+    // Wide desktop: already inside [8, 1272] -> clears any shift.
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    stubWrapperRect(sub, { left: 400, width: 208 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(sub.style.left).toBe('')
+  })
+
+  it('clamps submenus under Webapp CSS zoom and caps top-level composer menus to the scaled viewport', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 410 })
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent align="end" className="w-52 p-0" side="top">
+          <DropdownMenuItem>Medium</DropdownMenuItem>
+          <DropdownMenuSub open>
+            <DropdownMenuSubTrigger>Effort</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-52 p-0">
+              <DropdownMenuItem>Max</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    const content = screen.getByRole('menuitem', { name: 'Medium' }).closest('[data-slot="dropdown-menu-content"]') as HTMLElement
+    const sub = screen.getByRole('menuitem', { name: 'Max' }).closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+
+    // 410px / 1.25 = 328px layout width -> maxRight = 320px.
+    // Screen rect [375, 635] => layout [300, 508] => shift 320 - 508 = -188px.
+    stubWrapperRect(sub, { left: 375, width: 260 })
+    stubWrapperRect(content, { left: -40, width: 260 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+
+    expect(sub.style.left).toBe('-188px')
+    // Screen rect [-40, 220] => layout [-32, 176] => shift 8 - (-32) = 40px.
+    expect(content.style.left).toBe('40px')
+    expect(content.className).toContain('max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)]')
+  })
+
+  it('restores caller-owned style.left on unclamp and forwards React 19 callback ref cleanup', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 410 })
+    const refCleanup = vi.fn()
+    const contentRef = { current: null as HTMLDivElement | null }
+
+    const { unmount } = render(
+      <DropdownMenu open>
+        <DropdownMenuContent ref={contentRef}>
+          <DropdownMenuSub open>
+            <DropdownMenuSubTrigger>Effort</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent
+              ref={node => {
+                if (node) {
+                  return refCleanup
+                }
+              }}
+              style={{ left: 5 }}
+            >
+              <DropdownMenuItem>High</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    const sub = screen.getByRole('menuitem', { name: 'High' }).closest('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+    expect(contentRef.current).toBeInstanceOf(HTMLDivElement)
+
+    stubWrapperRect(sub, { left: 398, width: 208 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(sub.style.left).toBe('-204px')
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    stubWrapperRect(sub, { left: 400, width: 208 })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(sub.style.left).toBe('5px')
+
+    unmount()
+    expect(refCleanup).toHaveBeenCalledTimes(1)
+    expect(contentRef.current).toBeNull()
+  })
+})

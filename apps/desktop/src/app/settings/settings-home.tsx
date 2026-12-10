@@ -13,6 +13,7 @@ import {
   BarChart3,
   Bell,
   Book,
+  Cpu,
   ExternalLink,
   Gateway,
   Info,
@@ -180,6 +181,13 @@ export function SettingsHome() {
       title: copy.sections.models.title,
       description: copy.sections.models.description,
       rows: [
+        {
+          id: 'models',
+          label: copy.modelsRowLabel,
+          description: copy.rows.models,
+          icon: Cpu,
+          onSelect: () => openTab('config:model')
+        },
         {
           id: 'providers',
           label: editorCopy.providers,

@@ -923,7 +923,7 @@
 :root[data-shell='portal'] .conn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 2rem;
+  column-gap: var(--portal-directory-column-gap);
   row-gap: 0.25rem;
 }
 
@@ -933,9 +933,10 @@
    sidebar open (or a split stage) collapses exactly as a narrow window does. A one-item
    section keeps its half-width card in the wide grid, and the fold leaves it full width, as
    the 640px viewport rule below already does. */
-@container conn-sections (max-width: 40rem) {
+@container conn-sections (width < 40rem) {
   :root[data-shell='portal'] .conn-grid {
     grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
   }
 }
 
@@ -1205,6 +1206,7 @@
 
   :root[data-shell='portal'] .conn-grid {
     grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
   }
 
   :root[data-shell='portal'] .conn-tools-group-header {

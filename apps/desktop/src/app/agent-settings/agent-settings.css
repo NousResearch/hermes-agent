@@ -499,8 +499,12 @@
 
 .agent-directory-sections {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 2.1875rem;
+  /* Scale the 2-column grid gap with the directory's available content width, not viewport width
+     (HADESK-605). Context menus and dialogs portal to body, so layout containment is inert. */
+  container: agent-directory-sections / inline-size;
 }
 
 /* A Bot Mode section of the grid: main's section head one level down (h3, count as its quiet meta),
@@ -555,12 +559,14 @@
 .agent-directory-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.25rem 2rem;
+  column-gap: var(--portal-directory-column-gap);
+  row-gap: 0.25rem;
 }
 
 @media (max-width: 639.98px) {
   .agent-directory-grid {
     grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
   }
 }
 

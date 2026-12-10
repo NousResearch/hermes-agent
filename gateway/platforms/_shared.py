@@ -9,9 +9,11 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import hmac
+import ipaddress
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -729,3 +731,45 @@ def coerce_port(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+    """Owner UID of the client end of a local TCP connection, from Linux ``/proc/net/tcp*``.
+
+    Both ends of a loopback connection are listed with their socket owner; the client's is
+    the row whose local address is *client* and remote address is *server*. None when absent
+    (another network namespace, a closed connection, a record no process owns any more) or
+    unreadable.
+    """
+    def _normal(host: str | bytes, port: int):
+        address = ipaddress.ip_address(host)
+        return getattr(address, "ipv4_mapped", None) or address, port
+
+    def _row_address(field: str):
+        host_hex, port_hex = field.split(":")
+        raw = bytes.fromhex(host_hex)
+        # The kernel prints each 32-bit word of the address in host byte order.
+        packed = b"".join(int.from_bytes(raw[i:i + 4], "big").to_bytes(4, sys.byteorder)
+                          for i in range(0, len(raw), 4))
+        return _normal(packed, int(port_hex, 16))
+
+    try:
+        wanted = (_normal(*client), _normal(*server))
+    except ValueError:
+        return None
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, encoding="ascii") as stream:
+                rows = stream.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            try:
+                # Inode 0 is a record no process owns (TIME_WAIT, an orphaned FIN_WAIT2): the kernel
+                # prints uid 0 for it, which must not read as a root-owned socket.
+                if (_row_address(fields[1]), _row_address(fields[2])) == wanted and int(fields[9]) != 0:
+                    return int(fields[7])
+            except (IndexError, ValueError):
+                continue
+    return None

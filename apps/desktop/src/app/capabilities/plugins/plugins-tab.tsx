@@ -7,9 +7,9 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
@@ -59,7 +59,6 @@ import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
-import { PageStickySecondaryTrailing } from '../../page-search-shell'
 import { Pill } from '../../settings/primitives'
 import { useSettingsOwner } from '../../settings/profile-scope'
 import { useSettingsGatewayRequest } from '../../settings/settings-owner-request'
@@ -639,12 +638,15 @@ function PackageRow({
 export function PluginActions({
   profile,
   install = true,
-  checkForUpdates = false
+  checkForUpdates = false,
+  pendingUpdates = 0
 }: {
   profile: ProfileScope
   install?: boolean
   /** The agent's own Plugins page: offer the on-demand update check (never the classic header). */
   checkForUpdates?: boolean
+  /** Installed plugins with an upstream update; the `···` menu badges Update all when > 0. */
+  pendingUpdates?: number
 }) {
   const { t } = useI18n()
   const portal = usePortalShell()
@@ -679,9 +681,9 @@ export function PluginActions({
     }
   }, [checkForUpdates, gatewayState, portal, requestGateway, scope])
 
-  // Foundations 03.1 / HADESK-262: in the redesigned 48px tab bar, keep one secondary action
-  // ("Install from Git") and fold Auto-update, Update all, Open folder, and Rescan into `···`
-  // so the bar stays strictly one row and never floats Auto-update above it.
+  // Foundations 03.1 / HADESK-624: the redesigned tab row keeps two 32px icon controls — `+`
+  // (Install from Git) and `···` (this menu), grouped into Updates and Local Files so the actions
+  // read as the groups they belong to.
   if (portal && !checkForUpdates) {
     const runUpdateAll = async () => {
       if (updateRunning) {
@@ -691,79 +693,109 @@ export function PluginActions({
       await updateAllPlugins(requestGateway, scope, owner, p)
     }
 
+    const sectionClass =
+      'px-2 pb-1 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)'
+
     return (
       <>
         {install && (
-          <Button
-            aria-label={d.installModal.installFromGit}
-            className="plugin-install-action h-9 shrink-0 whitespace-nowrap"
-            onClick={() =>
-              openPluginInstallRequest({
-                profile: scope,
-                repo: '',
-                ...(requestGateway.ownerKey ? { legacyHint: 'agent' as const } : {})
-              })
-            }
-            size="sm"
-            type="button"
-            variant="secondary"
-          >
-            <Codicon name="add" />
-            <span>{d.installModal.installFromGit}</span>
-          </Button>
+          <Tip label={d.installModal.installFromGit}>
+            <Button
+              aria-label={d.installModal.installFromGit}
+              onClick={() =>
+                openPluginInstallRequest({
+                  profile: scope,
+                  repo: '',
+                  ...(requestGateway.ownerKey ? { legacyHint: 'agent' as const } : {})
+                })
+              }
+              size="icon-sm"
+              type="button"
+              variant="ghost"
+            >
+              <Codicon name="add" />
+            </Button>
+          </Tip>
         )}
-        <PageStickySecondaryTrailing>
-          <DropdownMenu>
-            <Tip label={t.catalog.more}>
-              <DropdownMenuTrigger asChild>
-                <Button aria-label={t.catalog.more} className="h-9 w-9 shrink-0" size="icon-sm" type="button" variant="ghost">
-                  <MoreHorizontal className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-            </Tip>
-            <DropdownMenuContent align="end">
-              {autoForScope && (
-                <>
-                  <DropdownMenuCheckboxItem
-                    checked={autoForScope.autoApply}
-                    onCheckedChange={enable =>
-                      void setPluginAutoUpdate(requestGateway, scope, enable).catch(err =>
-                        notifyError(err, p.autoUpdateFailed)
-                      )
-                    }
-                    onSelect={event => event.preventDefault()}
-                  >
-                    {p.autoUpdate}
-                  </DropdownMenuCheckboxItem>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuItem disabled={checking} onSelect={() => void runCheckForUpdates()}>
-                <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
-                <span>{checking ? p.checkingForUpdates : p.checkForUpdates}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled={updateRunning} onSelect={() => void runUpdateAll()}>
-                <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
-                <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
-              </DropdownMenuItem>
-              {!requestGateway.ownerKey && (
-                <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
-                  <FolderOpen className="size-3.5" />
-                  <span>{d.openFolder}</span>
-                </DropdownMenuItem>
-              )}
+        <DropdownMenu>
+          <Tip label={p.pluginOptions}>
+            <DropdownMenuTrigger asChild>
+              <Button aria-label={p.pluginOptions} size="icon-sm" type="button" variant="ghost">
+                <MoreHorizontal className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+          </Tip>
+          <DropdownMenuContent align="end" className="w-64">
+            <DropdownMenuLabel className={sectionClass}>{p.updatesSection}</DropdownMenuLabel>
+            {autoForScope && (
               <DropdownMenuItem
-                onSelect={() => {
-                  triggerHaptic('selection')
-                  void rescanAll(requestGateway, scope, owner)
+                aria-checked={autoForScope.autoApply}
+                onSelect={event => {
+                  // Keep the menu open so the switch is seen flipping.
+                  event.preventDefault()
+                  void setPluginAutoUpdate(requestGateway, scope, !autoForScope.autoApply).catch(err =>
+                    notifyError(err, p.autoUpdateFailed)
+                  )
                 }}
+                role="menuitemcheckbox"
               >
-                <RefreshCw className="size-3.5" />
-                <span>{d.rescan}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span>{p.autoUpdate}</span>
+                  <span className="text-(--ui-text-tertiary)">{p.autoUpdateHint}</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors',
+                    autoForScope.autoApply
+                      ? 'border-transparent bg-primary'
+                      : 'border-[color-mix(in_srgb,var(--dt-foreground)_18%,transparent)] bg-[color-mix(in_srgb,var(--dt-background)_58%,var(--dt-input))]'
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'block size-3 rounded-full transition-transform',
+                      autoForScope.autoApply ? 'translate-x-3.5 bg-background' : 'translate-x-0 bg-foreground'
+                    )}
+                  />
+                </span>
               </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </PageStickySecondaryTrailing>
+            )}
+            <DropdownMenuItem disabled={checking} onSelect={() => void runCheckForUpdates()}>
+              <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
+              <span>{checking ? p.checkingForUpdates : p.checkForUpdates}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={updateRunning} onSelect={() => void runUpdateAll()}>
+              <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
+              <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
+              {pendingUpdates > 0 && (
+                <span className="ms-auto rounded-full bg-(--ui-bg-tertiary) px-1.5 text-[0.625rem] tabular-nums text-(--ui-text-secondary)">
+                  {pendingUpdates}
+                </span>
+              )}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className={sectionClass}>{p.localFilesSection}</DropdownMenuLabel>
+            {!requestGateway.ownerKey && (
+              <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
+                <FolderOpen className="size-3.5" />
+                <span>{d.openFolder}</span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              onSelect={() => {
+                triggerHaptic('selection')
+                void rescanAll(requestGateway, scope, owner)
+              }}
+            >
+              <RefreshCw className="size-3.5" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span>{p.reloadLocalPlugins}</span>
+                <span className="text-(--ui-text-tertiary)">{p.reloadLocalPluginsHint}</span>
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </>
     )
   }
@@ -1292,15 +1324,26 @@ export const PluginsTab = memo(function PluginsTab({
     ]
   )
 
+  const pendingUpdateCount = useMemo(
+    () => installedEntries.filter(entry => entry.updateAvailable).length,
+    [installedEntries]
+  )
+  const updateAllRunning = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope, requestGateway.ownerKey)
+  const onUpdateAll = useCallback(
+    () => void updateAllPlugins(requestGateway, scope, owner, p),
+    [owner, p, requestGateway, scope]
+  )
+
   const headerActions = useMemo(
     () => (
       <PluginActions
         checkForUpdates={installedOnly}
         install={!installedOnly || settingsOwnerElsewhere(owner)}
+        pendingUpdates={pendingUpdateCount}
         profile={profile}
       />
     ),
-    [installedOnly, owner, profile]
+    [installedOnly, owner, pendingUpdateCount, profile]
   )
 
   const pendingRestartNames = useMemo(() => {
@@ -1373,10 +1416,12 @@ export const PluginsTab = memo(function PluginsTab({
       // CatalogEntry has no `tier` field, so don't "fix" this to entry.tier.
       onInstall={handleInstall}
       onQueryChange={onQueryChange}
+      onUpdateAll={onUpdateAll}
       query={query}
       renderInstalledAction={renderInstalledAction}
       renderInstalledDetail={renderInstalledDetail}
       selectedEntryId={selectedEntryId}
+      updateAllRunning={updateAllRunning}
     />
   )
 })

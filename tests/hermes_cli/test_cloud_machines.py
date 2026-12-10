@@ -160,7 +160,7 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
     snap = _refresh(http, body={"accountId": "user-1:o1"}).json()
     moved = {r.get("cloudMachineId"): r for r in _rows(home).values()}
     assert moved["m1"]["id"] == rows["m1"]["id"] and moved["m1"]["url"] == "https://one-b.example.test"
-    assert "m2" in moved  # missing from a successful listing: reported, never deleted
+    assert "m2" in moved  # a hand-saved row missing from a successful listing: reported, never deleted
     missing = {m["id"]: m for m in snap["accounts"][0]["machines"]}["m2"]
     assert missing["missing"] is True and missing["connectionId"] == rows["m2"]["id"]
 
@@ -169,6 +169,28 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
     failed = _refresh(http).json()["accounts"][0]
     assert failed["state"] == "error" and next(m["id"] for m in failed["machines"]) == "m1"
     assert (home / "gateway-connections.json").read_bytes() == before
+
+
+def test_an_auto_row_goes_once_its_machine_leaves_the_listing(gateway, portal):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test"), _machine("m2", "https://two.example.test")]})
+    _refresh(http)
+    gone = next(r["id"] for r in _rows(home).values() if r["cloudMachineId"] == "m2")
+    store.set_primary(gone)
+
+    server.listings[INSTALL] = (500, {})
+    _refresh(http)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1", "m2"}  # a failed listing deletes nothing
+
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    snap = _refresh(http).json()
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+    assert [m["id"] for m in snap["accounts"][0]["machines"]] == ["m1"]
+    registry = store.read_registry()
+    assert registry["primary"] == "local" and not registry.get("disconnectedCloudMachines")
 
 
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
@@ -1057,3 +1079,58 @@ def test_a_second_machine_taking_a_released_auto_rows_url_is_not_deleted(gateway
     assert set(by_machine) == {"m1", "m2"}
     assert by_machine["m1"]["id"] == mine["id"]
     assert by_machine["m2"]["url"] == "https://one.example.test"
+
+
+def test_a_cloud_machine_mints_each_pass_for_the_viewer_it_names_and_caches_it_for_that_viewer(gateway, portal):
+    """On a Hermes Cloud machine the pass is minted with the machine's own login, so each mint names
+    the viewer (RFC 8693 ``actor_token``) and a pass minted for one viewer is never handed to another."""
+    from hermes_cli import webapp_relay_target as relay
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    row = next(iter(_rows(home).values()))
+    owner, teammate = _jwt({"sub": "user-1"}), _jwt({"sub": "user-2"})
+
+    first = asyncio.run(relay.resolve_target(row["id"], actor_token=owner))
+    exchange = [s["form"] for s in server.seen if s["form"].get("audience") == "agent:m1"]
+    assert exchange[-1]["actor_token"] == owner
+    assert exchange[-1]["actor_token_type"] == "urn:ietf:params:oauth:token-type:access_token"
+    assert asyncio.run(relay.resolve_target(row["id"], actor_token=owner)).bearer == first.bearer  # cached
+    assert first.actor_token == owner  # its socket tickets are minted for the same viewer
+
+    other = asyncio.run(relay.resolve_target(row["id"], actor_token=teammate))
+    exchange = [s["form"] for s in server.seen if s["form"].get("audience") == "agent:m1"]
+    assert other.bearer != first.bearer and exchange[-1]["actor_token"] == teammate
+    assert len(exchange) == 2
+    asyncio.run(relay.resolve_target(row["id"]))  # no viewer named: a pass of its own, no actor
+    exchange = [s["form"] for s in server.seen if s["form"].get("audience") == "agent:m1"]
+    assert len(exchange) == 3 and "actor_token" not in exchange[-1]
+
+
+def test_only_a_cloud_machine_names_the_viewer(monkeypatch):
+    """Elsewhere the install's own login is the user's: no ``actor_token`` is sent."""
+    from types import SimpleNamespace
+
+    from hermes_cli import hosting
+    from hermes_cli.cloud_agents.passes import actor_of
+
+    session = SimpleNamespace(access_token="viewer-token", provider="nous")
+    monkeypatch.setattr(hosting, "on_hermes_cloud_machine", lambda: False)
+    assert actor_of(session) == ""
+    monkeypatch.setattr(hosting, "on_hermes_cloud_machine", lambda: True)
+    assert actor_of(session) == "viewer-token"
+    assert actor_of(None) == ""
+    # Only a Portal sign-in: a deployment session token stays on the machine.
+    assert actor_of(SimpleNamespace(access_token="deploy-secret", provider="session_token")) == ""
+
+
+def test_a_relay_socket_ticket_keeps_the_viewer_server_side():
+    from hermes_cli.dashboard_auth.ws_tickets import consume_ticket
+    from hermes_cli.web_routers.webapp import mint_socket_ticket
+    from hermes_cli.web_session_sockets import RELAY_SOCKET
+
+    identity = {"user_id": "user-1", "provider": "nous"}
+    ticket = mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1", portal_token="viewer-token")
+    assert consume_ticket(ticket)["portal_token"] == "viewer-token"
+    assert "portal_token" not in consume_ticket(mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1"))

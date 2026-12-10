@@ -492,10 +492,10 @@ def _secure_dir(path):
     return apply_secure_dir_policy(path)
 
 
-def _secure_file(path):
-    """chmod a file 0600. Skipped when managed (activation sets 0640 group-readable) or in a
-    container (mounts often need broader permissions)."""
-    if is_managed() or _container_or_chmod_skipped():
+def _secure_file(path, *, preserve_symlink_target=False):
+    """chmod a file 0600; skipped when managed/containerized, or when preserve_symlink_target
+    (config files only) and the path is a symlink, since chmod follows the link to its target."""
+    if is_managed() or _container_or_chmod_skipped() or (preserve_symlink_target and os.path.islink(str(path))):
         return
     try:
         if os.path.exists(str(path)):
@@ -508,21 +508,20 @@ def seed_config_file(config_path: Path, template: Optional[Path] = None) -> bool
     """Create a missing config.yaml the way the installers do: copy cli-config.yaml.example (the display keys
     there are commented out), else write stripped DEFAULT_CONFIG. Never DEFAULT_CONFIG verbatim -- the gateway
     merges no defaults, so every written display key becomes a global that beats each platform's own default
-    (#121230). Shared by ``hermes config edit`` and ``hermes doctor --fix`` so the seeders cannot drift.
-    Returns True when the template was copied (the fallback, like save_config, writes get_config_path())."""
+    (#121230). Shared by ``hermes config edit`` and ``hermes doctor --fix`` so the seeders cannot drift. Returns True when the template was copied (the fallback, like save_config, writes get_config_path())."""
     template = template or get_project_root() / "cli-config.yaml.example"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     if template.exists():
+        target_existed = config_exists(config_path)
         shutil.copy2(template, config_path)
-        _secure_file(config_path)
+        _secure_file(config_path, preserve_symlink_target=target_existed)
         return True
     save_config(DEFAULT_CONFIG)
     return False
 
 
 def _ensure_default_soul_md(home: Path) -> None:
-    """Seed DEFAULT_SOUL_MD on first run; upgrade a legacy comment-only scaffold in place.
-    A SOUL.md the user actually customized is never touched."""
+    """Seed DEFAULT_SOUL_MD on first run; upgrade a legacy comment-only scaffold in place; a customized SOUL.md is never touched."""
     soul_path = home / "SOUL.md"
     if soul_path.exists():
         try:
@@ -531,6 +530,7 @@ def _ensure_default_soul_md(home: Path) -> None:
             return
         if not is_legacy_template_soul(existing):
             return
+    target_existed = soul_path.exists()
     try:
         soul_path.write_text(DEFAULT_SOUL_MD, encoding="utf-8")
     except OSError:
@@ -551,7 +551,7 @@ def _ensure_default_soul_md(home: Path) -> None:
             with suppress(OSError):
                 os.unlink(tmp_name)
             raise
-    _secure_file(soul_path)
+    _secure_file(soul_path, preserve_symlink_target=target_existed)
 
 
 # Home paths whose directory skeleton was created this process. Only successful passes are
@@ -2206,8 +2206,7 @@ def save_config(
     """Save configuration to ~/.hermes/config.yaml.
     Schema defaults are not written unless the user explicitly set them (the path exists in the
     raw config before normalisation), so config.yaml is never contaminated with defaults that
-    would hide future default changes. ``merge_existing`` deep-merges the on-disk raw config
-    under *config* so partial callers cannot drop sections they omitted."""
+    would hide future default changes. ``merge_existing`` deep-merges the on-disk raw config under *config* so partial callers cannot drop sections they omitted."""
     with _CONFIG_LOCK:
         if is_managed():
             managed_error("save configuration")
@@ -2238,9 +2237,10 @@ def save_config(
         from hermes_cli.config_backups import backup_before_shrink
         backup_before_shrink(config_path, canonical_raw, normalized)
         normalized = EmptyConfigRead.carry(source_config, normalized)
+        target_existed = config_exists(config_path)
         atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
         _mark_empty_read_saved(source_config)
-        _secure_file(config_path)
+        _secure_file(config_path, preserve_symlink_target=target_existed)
         _RAW_CONFIG_CACHE.pop(str(config_path), None)
         _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
     from hermes_cli.observability.shared_metrics_disabled import record_config_saved

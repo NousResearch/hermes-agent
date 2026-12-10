@@ -173,8 +173,12 @@ _REDIRECTION_RE = re.compile(r"^[0-9]*(?:[<>]|&>)")
 _BARE_REDIRECTION_RE = re.compile(r"^[0-9]*(?:<<<|<<-?|<>|>>|>\||<|>)$")
 
 
-def _option_words_carry_own_input(words: list[str]) -> bool:
-    """True when sudo's option words (up to its command) include a stdin or askpass option."""
+def _option_words_include(words: list[str], short: str, long: tuple[str, ...], unknown: bool) -> bool:
+    """True when sudo's option words (up to its command) include one of the given options.
+
+    *unknown* is returned when a word cannot be read literally (an expansion, a parse error),
+    so each caller picks its own safe answer.
+    """
     skip_value = False
     for raw in words:
         if skip_value:
@@ -184,15 +188,15 @@ def _option_words_carry_own_input(words: list[str]) -> bool:
             skip_value = bool(_BARE_REDIRECTION_RE.match(raw))
             continue
         if "$" in raw or "`" in raw:
-            return True  # an expansion could produce the option: keep the stdin form
+            return unknown  # an expansion could produce (or hide) the option
         try:
             parsed = shlex.split(raw)
         except ValueError:
-            return True
+            return unknown
         if len(parsed) != 1:
-            return True
+            return unknown
         word = parsed[0]
-        if word in ("--stdin", "--askpass"):
+        if word in long:
             return True
         if word == "--" or not word.startswith("-") or word == "-":
             return False
@@ -200,12 +204,33 @@ def _option_words_carry_own_input(words: list[str]) -> bool:
             skip_value = word in _VALUE_LONG_OPTIONS
             continue
         for index, char in enumerate(word[1:], start=1):
-            if char in "SA":
+            if char in short:
                 return True
             if char in _VALUE_SHORT_OPTIONS:
                 skip_value = index == len(word) - 1
                 break
     return False
+
+
+def _option_words_carry_own_input(words: list[str]) -> bool:
+    """True when sudo's option words (up to its command) include a stdin or askpass option."""
+    # Unknown words keep the stdin form.
+    return _option_words_include(words, "SA", ("--stdin", "--askpass"), unknown=True)
+
+
+def all_sudo_non_interactive(command: str | None) -> bool:
+    """True when every counted sudo carries ``-n``/``--non-interactive`` (clusters like ``-nl`` count).
+
+    Such sudo never reads a password, so there is nothing to prompt for or to pipe. Unknown
+    words (expansions) and an unmatched list count make the answer False: the caller then
+    keeps the usual password handling.
+    """
+    if not command:
+        return False
+    count, lists = _counted_sudo_words(command)
+    return bool(count) and len(lists) == count and all(
+        _option_words_include(words[2:], "n", ("--non-interactive",), unknown=False) for words in lists
+    )
 
 
 def has_own_stdin_or_askpass(command: str | None) -> bool:

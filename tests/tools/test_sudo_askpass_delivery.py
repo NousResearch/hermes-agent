@@ -312,6 +312,40 @@ def test_has_own_stdin_or_askpass_table(command, expected):
     assert askpass.has_own_stdin_or_askpass(command) is expected
 
 
+@pytest.mark.parametrize(("command", "expected"), [
+    ("sudo -n -l", True),
+    ("sudo -nl 2>&1 | head -30", True),
+    ("sudo --non-interactive true", True),
+    ("sudo -u root -n id", True),
+    ("ls /x; sudo -n -l 2>&1 | head", True),
+    ("sudo -n true && sudo -n id", True),
+    ("sudo -n true && sudo id", False),
+    ("sudo id", False),
+    ("sudo -u n id", False),
+    ("sudo -un id", False),
+    ("sudo -p n id", False),
+    ("sudo id -n", False),
+    ("sudo $FLAGS -n id", False),
+    ("echo sudo -n", False),
+    ("", False),
+])
+def test_all_sudo_non_interactive_table(command, expected):
+    assert askpass.all_sudo_non_interactive(command) is expected
+
+
+def test_non_interactive_sudo_skips_prompt_and_stdin(monkeypatch):
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    prompted = []
+    monkeypatch.setattr(terminal_tool_sudo, "_prompt_for_sudo_password",
+                        lambda **kw: prompted.append(kw) or PW)
+    command = "ls -la /x 2>&1 | head; sudo -n -l 2>&1 | head -30"
+    assert terminal_tool_sudo._transform_sudo_command(command, lambda: False) == (command, None)
+    monkeypatch.setenv("SUDO_PASSWORD", PW)
+    assert terminal_tool_sudo._transform_sudo_command(command, lambda: False) == (command, None)
+    assert prompted == []
+
+
 def test_default_rewrite_is_unchanged_and_askpass_rewrite_prefixes_each_sudo():
     command = "sudo a && '/opt/my tools/sudo' -u root b; env -i sudo c"
     assert terminal_tool_sudo._rewrite_real_sudo_invocations(command) == (

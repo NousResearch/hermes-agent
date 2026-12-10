@@ -19,7 +19,7 @@ from contextvars import ContextVar
 
 from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, publish_secret_source_values
 from hermes_constants import get_hermes_home
-from terminal_backends.sudo_askpass import SUDO_ASKPASS_PREFIX, SUDO_ASKPASS_SUFFIX
+from terminal_backends.sudo_askpass import SUDO_ASKPASS_PREFIX, SUDO_ASKPASS_SUFFIX, all_sudo_non_interactive
 from utils import env_var_enabled
 
 # Log-record parity with the origin module.
@@ -518,6 +518,9 @@ def _transform_sudo_command(
         return None, None
     transformed, sudo_count = _rewrite_real_sudo_invocations(command)
     if sudo_count == 0:
+        return command, None
+    # `sudo -n` never reads a password: no prompt, and no password line left on the command's stdin.
+    if all_sudo_non_interactive(command):
         return command, None
 
     # Scope-aware read: under multiplex the process env may hold another profile's SUDO_PASSWORD;

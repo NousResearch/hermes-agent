@@ -15,6 +15,7 @@ caller, and so gateway shutdown, forever. A claim that lands after the bound is 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 from typing import Any, Callable, Iterable
@@ -78,15 +79,18 @@ async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim
     except asyncio.CancelledError:
         result = await _landed(future)
         if result is _NOT_LANDED:
-            future.add_done_callback(lambda f: _defer_late_claim(settle, f, delegation_id, claim_id))
+            ctx = contextvars.copy_context()  # the profile scope that picked this ledger's state.db
+            future.add_done_callback(lambda f: _defer_late_claim(ctx, settle, f, delegation_id, claim_id))
         elif result:
             await settle_claims(settle, [("defer", delegation_id, claim_id or str(result))])
         raise
 
 
-def _defer_late_claim(settle: Settle, future: asyncio.Future, delegation_id: str, claim_id: str) -> None:
-    """Defer a claim that landed after its cancelled caller stopped waiting, off the loop."""
+def _defer_late_claim(ctx: contextvars.Context, settle: Settle, future: asyncio.Future, delegation_id: str,
+                      claim_id: str) -> None:
+    """Defer a claim that landed after its cancelled caller stopped waiting, off the loop and in the
+    caller's context, so the defer reaches the same profile's ledger as the claim."""
     if future.cancelled() or future.exception() is not None or not (result := future.result()):
         return
-    threading.Thread(target=settle, args=("defer", delegation_id, claim_id or str(result)),
+    threading.Thread(target=ctx.run, args=(settle, "defer", delegation_id, claim_id or str(result)),
                      name="ledger-late-defer", daemon=True).start()

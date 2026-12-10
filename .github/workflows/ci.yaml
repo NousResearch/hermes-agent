@@ -95,6 +95,8 @@ jobs:
       e2e_upgrade: ${{ steps.gate-lanes.outputs.e2e_upgrade }}
       e2e_desktop_core: ${{ steps.gate-lanes.outputs.e2e_desktop_core }}
       e2e_desktop_update: ${{ steps.gate-lanes.outputs.e2e_desktop_update }}
+      desktop_core_deflake: ${{ steps.gate-lanes.outputs.desktop_core_deflake }}
+      desktop_core_deflake_specs: ${{ steps.gate-lanes.outputs.desktop_core_deflake_specs }}
       event_name: ${{ github.event_name }}
     steps:
       # Upstream checkout, not Blacksmith's: Blacksmith's post step refreshes its git mirror
@@ -121,6 +123,11 @@ jobs:
         # lanes are forced off unless this is a release run or a manual dispatch
         # (whose empty diff already turns every lane on): never on a pull request
         # or a push to main, whatever the diff or labels say.
+        #
+        # The PR-only desktop_core_deflake lane is the inverse: it stays active ONLY
+        # on non-release pull requests that add or modify apps/desktop/e2e/core/*.spec.ts
+        # (within the cap) so racy specs are caught with --repeat-each=5 before merge,
+        # and is forced off on pushes to main, manual dispatches, and releases.
         id: gate-lanes
         env:
           RELEASE: ${{ inputs.release }}
@@ -132,10 +139,31 @@ jobs:
           values = json.loads(os.environ['CLASSIFIED'])
           release = os.environ['RELEASE'] == 'true'
           e2e_allowed = release or os.environ['EVENT_NAME'] == 'workflow_dispatch'
+          deflake_allowed = (not release) and os.environ['EVENT_NAME'] == 'pull_request'
+          raw_specs = values.get('desktop_core_deflake_specs')
+          deflake_specs = ''
+          if (
+              deflake_allowed
+              and isinstance(raw_specs, str)
+              and raw_specs.startswith('[')
+              and '\n' not in raw_specs
+              and '\r' not in raw_specs
+          ):
+              try:
+                  parsed_specs = json.loads(raw_specs)
+              except json.JSONDecodeError:
+                  parsed_specs = []
+              if isinstance(parsed_specs, list) and parsed_specs:
+                  deflake_specs = raw_specs
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               for lane, value in values.items():
+                  value = '' if value is None else str(value)
                   if lane.startswith('e2e') and not e2e_allowed:
                       value = 'false'
+                  elif lane == 'desktop_core_deflake':
+                      value = 'true' if deflake_specs else 'false'
+                  elif lane == 'desktop_core_deflake_specs':
+                      value = deflake_specs
                   elif release and value in ('true', 'false'):
                       value = 'true'
                   if '\n' in value or '\r' in value:
@@ -256,10 +284,15 @@ jobs:
     needs: detect
     # The deterministic core suite (apps/desktop/e2e/core): transcript
     # integrity, boot/respawn/orphans, clarify+approval. Required; retries 0.
-    if: needs.detect.outputs.e2e_desktop_core == 'true'
+    # Full sharded suite runs on release/dispatch (e2e_desktop_core); on PRs
+    # that add or modify core specs (within the cap), only the touched specs
+    # stress-run with --repeat-each=5 --retries=0 (desktop_core_deflake).
+    if: needs.detect.outputs.e2e_desktop_core == 'true' || needs.detect.outputs.desktop_core_deflake == 'true'
     uses: ./.github/workflows/e2e-desktop-core.yml
     with:
       commit: ${{ inputs.commit }}
+      run_core: ${{ needs.detect.outputs.e2e_desktop_core == 'true' }}
+      deflake_specs: ${{ needs.detect.outputs.desktop_core_deflake_specs }}
 
   e2e-desktop-update:
     name: Desktop update E2E

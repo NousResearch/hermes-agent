@@ -703,6 +703,7 @@ def _iter_if_expressions(job: object):
 _REAL_UPDATE_LANES = (
     ("ci.yaml", "tests", "tests.yml", "e2e_upgrade"),
     ("ci.yaml", "tests-os", "tests-os.yml", "e2e_upgrade"),
+    ("ci.yaml", "e2e-desktop-core", "e2e-desktop-core.yml", "desktop_core_deflake"),
     ("ci.yaml", "e2e-desktop-update", "e2e-desktop-update.yml", "e2e_desktop_update"),
     ("tests-os.yml", "install-update-e2e", "windows-install-update-e2e.yml", "e2e_upgrade"),
     # Not an update suite, but the same contract: the real SSH/Docker backend lane.
@@ -899,3 +900,144 @@ def test_a_list_at_the_compare_cap_runs_every_lane(monkeypatch, capsys):
     assert main() == 0
     out = capsys.readouterr().out
     assert "python=true" in out and all(f"{lane}=true" in out for lane in SLOW_LANES)
+
+
+def test_core_e2e_deflake_selects_sorted_existing_touched_specs():
+    entries = _mod.parse_changed_files([
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts\t\tmodified",
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/new-name.spec.ts\tapps/desktop/e2e/core/old-name.spec.ts\trenamed",
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tmodified",
+    ])
+    selection = _mod.select_core_e2e_deflake_specs(entries, event_name="pull_request")
+    assert selection.enabled is True
+    assert selection.skipped_reason == ""
+    assert selection.touched_count == 3
+    assert selection.specs == (
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts",
+        "apps/desktop/e2e/core/new-name.spec.ts",
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts",
+    )
+
+
+def test_core_e2e_deflake_ignores_deleted_unit_tests_helpers_and_other_suites():
+    entries = _mod.parse_changed_files([
+        "apps/desktop/e2e/core/deleted.spec.ts\t\tremoved",
+        "apps/desktop/e2e/core/unchanged.spec.ts\t\tunchanged",
+        "apps/desktop/e2e/core/process-census.unit.test.ts\t\tmodified",
+        "apps/desktop/e2e/core/harness.ts\t\tmodified",
+        "apps/desktop/e2e/core/README.md\t\tmodified",
+        "apps/desktop/e2e/chat.spec.ts\t\tadded",
+        "apps/desktop/e2e/update/app-update.spec.ts\t\tmodified",
+        "apps/desktop/e2e/moved-out.spec.ts\tapps/desktop/e2e/core/old-core.spec.ts\trenamed",
+        "apps/desktop/e2e/core/nested/sub.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/-flag.spec.ts\t\tadded",
+    ])
+    selection = _mod.select_core_e2e_deflake_specs(entries, event_name="pull_request")
+    assert selection.enabled is False
+    assert selection.specs == ()
+    assert selection.skipped_reason == ""
+
+
+@pytest.mark.parametrize(
+    ("event_name", "release"),
+    [
+        ("push", False),
+        ("workflow_dispatch", False),
+        ("workflow_call", False),
+        ("workflow_call", True),
+        ("pull_request", True),
+        ("", False),
+    ],
+)
+def test_core_e2e_deflake_is_empty_on_non_pr_and_release_events(event_name, release):
+    entries = _mod.parse_changed_files([
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tmodified",
+    ])
+    selection = _mod.select_core_e2e_deflake_specs(
+        entries, event_name=event_name, release=release,
+    )
+    assert selection.enabled is False
+    assert selection.specs == ()
+    assert selection.skipped_reason == ""
+
+
+def test_core_e2e_deflake_cap_and_over_cap_notice_and_summary(tmp_path, monkeypatch, capsys):
+    at_cap = _mod.parse_changed_files([
+        f"apps/desktop/e2e/core/spec-{i}.spec.ts\t\tmodified"
+        for i in range(_mod.MAX_CORE_E2E_DEFLAKE_SPECS)
+    ])
+    selected = _mod.select_core_e2e_deflake_specs(at_cap, event_name="pull_request")
+    assert selected.enabled is True
+    assert len(selected.specs) == _mod.MAX_CORE_E2E_DEFLAKE_SPECS
+
+    over_cap_lines = [
+        f"apps/desktop/e2e/core/spec-{i}.spec.ts\t\tmodified"
+        for i in range(_mod.MAX_CORE_E2E_DEFLAKE_SPECS + 1)
+    ]
+    gh_output = tmp_path / "github_output.txt"
+    gh_summary = tmp_path / "step_summary.md"
+    monkeypatch.setattr(_mod, "pull_request_labels", list)
+    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(gh_summary))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(over_cap_lines) + "\n"))
+
+    assert main() == 0
+    stdout = capsys.readouterr().out
+    outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
+    assert outputs["desktop_core_deflake"] == "false"
+    assert outputs["desktop_core_deflake_specs"] == ""
+    assert f"::notice::PR touched {_mod.MAX_CORE_E2E_DEFLAKE_SPECS + 1} Desktop core E2E specs" in stdout
+    summary = gh_summary.read_text(encoding="utf-8")
+    assert "Desktop core E2E PR deflake" in summary
+    assert f"cap: {_mod.MAX_CORE_E2E_DEFLAKE_SPECS}" in summary
+    assert "--repeat-each=5 --retries=0" in summary
+
+
+def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
+    tmp_path, monkeypatch, capsys,
+):
+    stdin_lines = "\n".join([
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts\t\tmodified",
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/deleted.spec.ts\t\tremoved",
+        "apps/desktop/e2e/core/process-census.unit.test.ts\t\tmodified",
+        "docs/moved.md\tDockerfile\trenamed",
+    ]) + "\n"
+    gh_output = tmp_path / "github_output.txt"
+    gh_summary = tmp_path / "step_summary.md"
+    monkeypatch.setattr(_mod, "pull_request_labels", list)
+    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(gh_summary))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+
+    assert main() == 0
+    capsys.readouterr()
+    outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
+    assert outputs["desktop_core_deflake"] == "true"
+    assert json.loads(outputs["desktop_core_deflake_specs"]) == [
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts",
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts",
+    ]
+    # Status words ("added", "removed", "renamed") must never leak into lane paths as unknown files.
+    assert outputs["python"] == "false"
+    assert outputs["frontend"] == "true"
+    assert outputs["docker"] == "true"
+    assert outputs["e2e_desktop_core"] == "true"
+    assert "boot-lifecycle.spec.ts" in gh_summary.read_text(encoding="utf-8")
+
+    # On push, the same input produces empty deflake outputs.
+    gh_output_push = tmp_path / "github_output_push.txt"
+    monkeypatch.setenv("EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_output_push))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+    assert main() == 0
+    capsys.readouterr()
+    push_outputs = dict(
+        line.split("=", 1) for line in gh_output_push.read_text(encoding="utf-8").splitlines()
+    )
+    assert push_outputs["desktop_core_deflake"] == "false"
+    assert push_outputs["desktop_core_deflake_specs"] == ""

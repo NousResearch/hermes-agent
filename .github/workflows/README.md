@@ -31,7 +31,8 @@ pull_request / push main
  │                             ├─ tests-os.yml ──────────── windows-install-update-e2e.yml
  │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
- │                             ├─ e2e-desktop-core.yml, e2e-desktop-update.yml (release/dispatch only)
+ │                             ├─ e2e-desktop-core.yml (full: release/dispatch; deflake: PRs touching core specs)
+ │                             ├─ e2e-desktop-update.yml (release/dispatch only)
  │                             ├─ repo-guards.yml (one job: every cheap guard as a lane-gated step)
  │                             └─ all-checks-pass  ← the ONLY required branch-protection check
  │                                                   (+ the CI timing report steps)
@@ -175,7 +176,7 @@ GET and the commit 404s.
 
 | Event | Behaviour |
 |---|---|
-| `pull_request` (any branch, any path) | The classifier selects lanes from the PR diff. E2E lanes are forced **off**. |
+| `pull_request` (any branch, any path) | The classifier selects lanes from the PR diff. Full E2E lanes are forced **off**; PRs adding or modifying up to 6 `apps/desktop/e2e/core/*.spec.ts` files run the shift-left PR deflake pass (`--repeat-each=5 --retries=0`). |
 | `push` to `main` | Every lane is on (a push has no PR diff, so the classifier fails open). E2E lanes are forced **off**. PR-only jobs skip. |
 | `workflow_dispatch` | Every lane is on, **E2E included**. Inputs: `release` (strict gate), `strict_acceptance`. |
 | `workflow_call` from `stable-release.yml` or `canary-e2e.yml` | `release: true` and `commit: <claim or canary commit>`. Every lane is forced on, E2E included, with the strict gate. |
@@ -198,7 +199,13 @@ Then a gate step in `ci.yaml` rewrites the result:
 
 - The `e2e*` lanes are forced **false** unless the run is a release or a
   `workflow_dispatch`. A diff or a label cannot turn them on for a PR or a push.
-- With `release: true`, every lane is forced **true**.
+- The PR-only `desktop_core_deflake` / `desktop_core_deflake_specs` outputs are
+  active only on non-release `pull_request` runs that add or modify 1–6
+  existing `apps/desktop/e2e/core/*.spec.ts` files (excluding deleted specs and
+  `*.unit.test.ts`; PRs touching > 6 core specs skip with a `::notice::` and
+  step summary). They are forced off on pushes to `main`, manual dispatches,
+  and releases.
+- With `release: true`, every other boolean lane is forced **true**.
 
 | Lane | Selected on a PR when the diff touches… (summary; see `classify_changes.py`) |
 |---|---|
@@ -219,6 +226,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `docker_meta` | Dockerfiles and Docker scripts |
 | `docker`, `nix` | slow lanes, read by `docker.yml` and `nix.yml` (not by `ci.yaml`) |
 | `e2e`, `e2e_upgrade`, `e2e_desktop_core`, `e2e_desktop_update` | computed, then forced off except on release or dispatch |
+| `desktop_core_deflake`, `desktop_core_deflake_specs` | PR-only: 1–6 added/modified existing `apps/desktop/e2e/core/*.spec.ts` files (deleted specs and `*.unit.test.ts` ignored; > 6 skips with a notice); forced off on push, dispatch, and release |
 
 A cross-language fixture (`_SHARED_FIXTURE_CONSUMERS`) also turns on the lanes
 of every suite that reads it.
@@ -246,7 +254,9 @@ of every suite that reads it.
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
-| Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) | PRs and pushes |
+| Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) or `desktop_core_deflake` (PR touching 1–6 core specs) | PRs without touched core specs (or > 6), pushes to `main` |
+| ↳ `Desktop core E2E (Linux, 1/6 … 6/6)` | | `e2e_desktop_core` (release or dispatch) | PRs and pushes |
+| ↳ `Desktop core E2E deflake (Linux)` | | `desktop_core_deflake` (PRs adding/modifying 1–6 `apps/desktop/e2e/core/*.spec.ts` files; `--repeat-each=5 --retries=0`) | PRs without touched core specs (or > 6), pushes, dispatches, and releases |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
 | Repository guards | `repo-guards.yml` (one job) | **always** | never |
@@ -279,9 +289,9 @@ ones. OSV runs on a weekly schedule.
 
 - **Regular mode (PR / push / dispatch without `release`):** any non-success
   that is not an allowed skip fails the gate. Skips are allowed, except for
-  the lane-bound consumers `tests`, `tests-os`, `e2e-desktop-update`,
-  `remote-backends` and `catalog-tests`: when `detect` selected their lane,
-  they must succeed.
+  the lane-bound consumers `tests`, `tests-os`, `e2e-desktop-core`,
+  `e2e-desktop-update`, `remote-backends` and `catalog-tests`: when `detect`
+  selected their lane, they must succeed.
 - **Cancelled duplicate (PR runs, `--allow-superseded`):** GitHub can deliver
   one push as two `pull_request` runs (seen when the push also dismisses a
   stale review). The per-PR concurrency group cancels the older copy, and

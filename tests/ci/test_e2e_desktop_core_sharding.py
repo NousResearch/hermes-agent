@@ -41,6 +41,11 @@ def _load_core_job() -> dict:
     return doc["jobs"]["core"]
 
 
+def _load_deflake_job() -> dict:
+    doc = YAML(typ="safe").load(WORKFLOW.read_text(encoding="utf-8"))
+    return doc["jobs"]["deflake"]
+
+
 def _shard_ctx(shard: int, total: int, *, commit: str = "", sha: str = "a" * 40) -> dict:
     return {
         "matrix": {"shard": shard},
@@ -52,7 +57,13 @@ def _shard_ctx(shard: int, total: int, *, commit: str = "", sha: str = "a" * 40)
     }
 
 
-def _replay_run_step(script: str, tmp_path: Path) -> list[list[str]]:
+def _replay_run_step(
+    script: str,
+    tmp_path: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+    expect_success: bool = True,
+) -> tuple[int, list[list[str]], str]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     bash = locate_command("bash").command[0]
     calls_file = tmp_path / "calls.jsonl"
@@ -64,6 +75,7 @@ def _replay_run_step(script: str, tmp_path: Path) -> list[list[str]]:
         "HOME": str(tmp_path),
         "REPLAY_PYTHON": sys.executable,
         "REPLAY_CALLS": str(calls_file),
+        **(extra_env or {}),
     }
     proc = subprocess.run(
         [bash, "--noprofile", "--norc", "-eo", "pipefail", str(step_file)],
@@ -74,8 +86,10 @@ def _replay_run_step(script: str, tmp_path: Path) -> list[list[str]]:
         timeout=30,
         check=False,
     )
-    assert proc.returncode == 0, f"step failed ({proc.returncode}): {proc.stderr}"
-    return [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines() if line]
+    if expect_success:
+        assert proc.returncode == 0, f"step failed ({proc.returncode}): {proc.stderr}"
+    calls = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines() if line]
+    return proc.returncode, calls, proc.stdout + proc.stderr
 
 
 def _extract_shard_flag(args: list[str]) -> str | None:
@@ -110,7 +124,7 @@ def test_core_job_shards_playwright_across_parallel_runners_without_fail_fast(tm
     for shard in shards:
         ctx = _shard_ctx(shard, total)
         rendered = gha.render(run_step["run"], ctx)
-        calls = _replay_run_step(rendered, tmp_path / f"shard-{shard}")
+        _, calls, _ = _replay_run_step(rendered, tmp_path / f"shard-{shard}")
         assert len(calls) == 1, calls
         cmd = calls[0]
         assert cmd[:6] == ["pnpm", "exec", "playwright", "test", "-c", "e2e/core/playwright.config.ts"], cmd
@@ -147,3 +161,78 @@ def test_core_shards_have_distinct_job_and_failure_artifact_names():
         ]
         assert len(set(artifact_names)) == total, artifact_names
         assert all(expected_sha in name for name in artifact_names), artifact_names
+
+
+@pytest.mark.platforms("linux")
+def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_uploads_artifacts(tmp_path):
+    core_job = _load_core_job()
+    deflake_job = _load_deflake_job()
+
+    assert gha.condition(core_job.get("if"), {"inputs": {"run_core": True}})
+    assert not gha.condition(core_job.get("if"), {"inputs": {"run_core": False}})
+    assert gha.condition(deflake_job.get("if"), {"inputs": {"deflake_specs": '["apps/desktop/e2e/core/boot-lifecycle.spec.ts"]'}})
+    assert not gha.condition(deflake_job.get("if"), {"inputs": {"deflake_specs": ""}})
+
+    # Setup steps up through electron-builder packaging stay identical to the core job.
+    core_run_idx = next(i for i, s in enumerate(core_job["steps"]) if s.get("name") == "Run the core suite under xvfb")
+    deflake_run_idx = next(
+        i for i, s in enumerate(deflake_job["steps"])
+        if s.get("name") == "Stress-run touched core specs under xvfb (--repeat-each=5)"
+    )
+    assert deflake_job["steps"][:deflake_run_idx] == core_job["steps"][:core_run_idx]
+
+    run_step = deflake_job["steps"][deflake_run_idx]
+    assert run_step.get("working-directory") == "apps/desktop"
+    env = run_step.get("env") or {}
+    assert str(env.get("CI")) == "true"
+    assert str(env.get("HERMES_E2E_REQUIRE_PACKAGED")) == "1"
+
+    specs_json = json.dumps([
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts",
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts",
+        "apps/desktop/e2e/core/does-not-exist-on-disk.spec.ts",
+    ])
+    ctx = {
+        "inputs": {"commit": "", "deflake_specs": specs_json},
+        "github": {"sha": "b" * 40},
+        "steps": {"pm": {"outputs": {"python-path": "/venv/bin/python"}}},
+        "__status__": {"always": True, "success": True, "failure": False, "cancelled": False},
+    }
+    summary = tmp_path / "summary.md"
+    rendered = gha.render(run_step["run"], ctx)
+    _, calls, output = _replay_run_step(
+        rendered,
+        tmp_path / "valid",
+        extra_env={
+            "DEFLAKE_SPECS": gha.render(env["DEFLAKE_SPECS"], ctx),
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+    )
+    assert len(calls) == 1, calls
+    assert calls[0] == [
+        "pnpm", "exec", "playwright", "test", "-c", "e2e/core/playwright.config.ts",
+        "--repeat-each=5", "--retries=0",
+        "e2e/core/boot-lifecycle.spec.ts",
+        "e2e/core/no-idle-reap.spec.ts",
+    ]
+    assert "Skipping missing deflake spec apps/desktop/e2e/core/does-not-exist-on-disk.spec.ts" in output
+    assert "e2e/core/boot-lifecycle.spec.ts" in summary.read_text(encoding="utf-8")
+
+    # Malformed or unsafe paths fail loudly without invoking Playwright.
+    for bad in ('["apps/desktop/e2e/core/-bad.spec.ts"]', '["apps/desktop/e2e/update/app-update.spec.ts"]', "[]"):
+        rc, bad_calls, _ = _replay_run_step(
+            rendered,
+            tmp_path / f"bad-{abs(hash(bad))}",
+            extra_env={"DEFLAKE_SPECS": bad},
+            expect_success=False,
+        )
+        assert rc != 0
+        assert bad_calls == []
+
+    upload_step = next(s for s in deflake_job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    cond = upload_step.get("if")
+    assert gha.condition(cond, {"__status__": {"always": True, "success": False, "failure": True, "cancelled": False}})
+    assert gha.condition(cond, {"__status__": {"always": True, "success": False, "failure": False, "cancelled": True}})
+    assert not gha.condition(cond, {"__status__": {"always": True, "success": True, "failure": False, "cancelled": False}})
+    artifact_name = gha.render(str((upload_step.get("with") or {}).get("name") or ""), ctx)
+    assert artifact_name == f"desktop-core-e2e-deflake-{'b' * 40}"

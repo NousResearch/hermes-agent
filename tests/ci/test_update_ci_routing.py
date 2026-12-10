@@ -910,3 +910,61 @@ def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release()
         event_name="workflow_dispatch",
     )
     assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None
+
+
+def test_pr_desktop_core_deflake_runs_only_for_pr_touched_core_specs_and_never_on_push_or_release():
+    spec_list = json.dumps(["apps/desktop/e2e/core/boot-lifecycle.spec.ts"])
+    with_deflake = {
+        **cc.classify(["apps/desktop/e2e/core/boot-lifecycle.spec.ts"]),
+        "desktop_core_deflake": "true",
+        "desktop_core_deflake_specs": spec_list,
+    }
+
+    # PR touching a core spec: runs deflake only, skips the 6-shard full core suite.
+    pr_touched = _run_workflow(
+        ".github/workflows/ci.yaml",
+        inputs={},
+        detect=_detect_outputs(with_deflake, "pull_request"),
+        event_name="pull_request",
+    )
+    assert _reached(pr_touched, "e2e-desktop-core", "deflake") is not None
+    assert _reached(pr_touched, "e2e-desktop-core", "core") is None
+    assert pr_touched["e2e-desktop-core"]["inputs"]["deflake_specs"] == spec_list
+
+    # PR touching unrelated desktop source: skips e2e-desktop-core completely.
+    pr_other = _run_workflow(
+        ".github/workflows/ci.yaml",
+        inputs={},
+        detect=_detect_outputs(cc.classify(["apps/desktop/src/app.tsx"]), "pull_request"),
+        event_name="pull_request",
+    )
+    assert "e2e-desktop-core" not in pr_other
+
+    # Push to main: gate-lanes strips deflake and keeps full E2E off.
+    push_main = _run_workflow(
+        ".github/workflows/ci.yaml",
+        inputs={},
+        detect=_detect_outputs(with_deflake, "push"),
+        event_name="push",
+    )
+    assert "e2e-desktop-core" not in push_main
+
+    # Manual workflow_dispatch: runs full sharded core suite, skips deflake.
+    dispatch = _run_workflow(
+        ".github/workflows/ci.yaml",
+        inputs={},
+        detect=_detect_outputs(with_deflake, "workflow_dispatch"),
+        event_name="workflow_dispatch",
+    )
+    assert _reached(dispatch, "e2e-desktop-core", "core") is not None
+    assert _reached(dispatch, "e2e-desktop-core", "deflake") is None
+
+    # Release run: runs full sharded core suite, forces deflake off (never skips the parent job).
+    release = _run_workflow(
+        ".github/workflows/ci.yaml",
+        inputs={"release": True},
+        detect=_detect_outputs(with_deflake, "workflow_call", {"release": True}),
+        event_name="workflow_call",
+    )
+    assert _reached(release, "e2e-desktop-core", "core") is not None
+    assert _reached(release, "e2e-desktop-core", "deflake") is None

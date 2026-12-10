@@ -10,12 +10,28 @@ name: E2E Desktop core
 # one runs with retries: 0 and one worker; every wait is event-driven, and the
 # suite was held to 10/10 consecutive green full runs on a loaded host before
 # it was wired in.
+#
+# Two conditional jobs share this workflow:
+#   - `core` (6 shards): runs the full suite on release runs and manual
+#     dispatches (`run_core: true`).
+#   - `deflake` (single runner): shift-left PR gate that stress-runs only newly
+#     added or modified `apps/desktop/e2e/core/*.spec.ts` files with
+#     `--repeat-each=5 --retries=0` (`deflake_specs` non-empty) so racy specs
+#     are caught before merging to `main`.
 
 on:
   workflow_call:
     inputs:
       commit:
         description: Commit to test and build. Empty keeps the triggering commit.
+        type: string
+        default: ''
+      run_core:
+        description: Run the full sharded Desktop core E2E suite (release / manual dispatch).
+        type: boolean
+        default: true
+      deflake_specs:
+        description: JSON array of touched apps/desktop/e2e/core/*.spec.ts paths to stress-run with --repeat-each=5 --retries=0 on PRs.
         type: string
         default: ''
 
@@ -30,6 +46,7 @@ concurrency:
 jobs:
   core:
     name: Desktop core E2E (Linux, ${{ matrix.shard }}/${{ strategy.job-total }})
+    if: inputs.run_core == true
     runs-on: blacksmith-8vcpu-ubuntu-2404
     # Each shard stops after 5 failures (maxFailures); this bound is for a hang.
     timeout-minutes: 40
@@ -111,6 +128,130 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}
+          path: |
+            apps/desktop/test-results/core
+            apps/desktop/playwright-report/core
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: ignore
+
+  deflake:
+    name: Desktop core E2E deflake (Linux)
+    if: inputs.deflake_specs != ''
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # Up to 6 touched specs × 5 repeats on one worker; this bound is for a hang.
+    timeout-minutes: 40
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ inputs.commit }}
+
+      - name: Install system dependencies for Electron
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            xvfb \
+            libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
+            xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64
+
+      - name: Prepare locked Desktop build and test toolchain
+        id: pm
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          extras: '[]'
+          test-environment: 'true'
+
+      # Native addons still need lifecycle scripts. Electron 42 requires
+      # explicit binary preparation before the native fixtures launch.
+      - uses: ./.github/actions/retry
+        with:
+          command: just js-install
+
+      - name: Prepare locked Electron runtime
+        run: just electron-runtime
+
+      - name: Build the desktop app
+        # The generator uses the runtime's Pillow + resvg-py, not a build-only venv.
+        run: just desktop-build
+
+      # webapp-gateway-attach.spec.ts drives the Webapp from a real browser: it needs the
+      # Webapp renderer and a Chromium Playwright can launch.
+      - name: Build the Webapp renderer
+        working-directory: apps/desktop
+        run: pnpm run build:webapp
+
+      - uses: ./.github/actions/retry
+        with:
+          working-directory: apps/desktop
+          command: pnpm exec playwright install --with-deps chromium
+
+      # Package the Linux app the way users get it (electron-builder --dir; no
+      # installer formats, no publish). The packaging preparer acquires its
+      # pinned archive separately. packaged-smoke.spec.ts asserts the asarUnpack contract
+      # on this output (#121097) and boots the packaged binary to a first chat.
+      - name: Package the desktop app (electron-builder --dir)
+        working-directory: apps/desktop
+        run: pnpm run builder --dir --publish never --linux
+
+      - name: Stress-run touched core specs under xvfb (--repeat-each=5)
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          resolved="$(python3 - <<'PY'
+          import json, os, pathlib, sys
+          raw = json.loads(os.environ["DEFLAKE_SPECS"])
+          if not isinstance(raw, list) or not raw:
+              raise SystemExit("DEFLAKE_SPECS must be a non-empty JSON list")
+          prefix = "apps/desktop/"
+          out = []
+          for item in raw:
+              if not isinstance(item, str) or not item.startswith("apps/desktop/e2e/core/") or not item.endswith(".spec.ts"):
+                  raise SystemExit(f"invalid deflake spec path: {item!r}")
+              stem = item[len("apps/desktop/e2e/core/"):]
+              if not stem or stem == ".spec.ts" or "/" in stem or "\\" in stem or stem.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in stem):
+                  raise SystemExit(f"invalid deflake spec path: {item!r}")
+              rel = item[len(prefix):]
+              if not pathlib.Path(rel).is_file():
+                  print(f"::warning::Skipping missing deflake spec {item}", file=sys.stderr)
+                  continue
+              out.append(rel)
+          for rel in out:
+              print(rel)
+          PY
+          )"
+          if [ -z "$resolved" ]; then
+            echo "::notice::No existing touched core E2E spec files on disk; skipping deflake pass."
+            exit 0
+          fi
+          mapfile -t specs <<< "$resolved"
+          echo "Running Desktop core E2E deflake (--repeat-each=5 --retries=0) on ${#specs[@]} spec(s):"
+          printf '  %s\n' "${specs[@]}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Desktop core E2E deflake (--repeat-each=5 --retries=0)"
+              printf -- '- `%s`\n' "${specs[@]}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          xvfb-run -a --server-args="-screen 0 1280x1024x24" \
+            pnpm exec playwright test -c e2e/core/playwright.config.ts \
+              --repeat-each=5 --retries=0 "${specs[@]}"
+        env:
+          CI: 'true'
+          DEFLAKE_SPECS: ${{ inputs.deflake_specs }}
+          HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
+          # The pack step above ran: a missing release/linux-unpacked is a failure, not a skip.
+          HERMES_E2E_REQUIRE_PACKAGED: '1'
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+          ANTHROPIC_API_KEY: ''
+
+      - name: Upload failure artifacts
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-core-e2e-deflake-${{ inputs.commit || github.sha }}
           path: |
             apps/desktop/test-results/core
             apps/desktop/playwright-report/core

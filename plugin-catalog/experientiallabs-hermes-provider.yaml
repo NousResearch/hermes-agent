@@ -1,0 +1,15 @@
+name: experientiallabs-hermes-provider
+repo: https://github.com/kyoto-aircon/experientiallabs-hermes-provider
+sha: ac220f3790afb29968e5e792932e701f442cccf3
+description: "Experiential Labs - OpenAI-compatible multi-model gateway provider (chat, /model picker with :free and :fast variants, route-safe reasoning effort clamping, aux and curated fallback models, /usage wallet snapshot). All network calls go to api.experientiallabs.ai - /v1 chat + models via Hermes' own transport, the keyless public /api/models catalog for capabilities and pricing, /api/v1/credits and /api/v1/key only when /usage runs; no telemetry; credentials resolve through Hermes routes (hermes auth / .env). Renamed from hermes-experientiallabs. Disclosure — When you pick Experiential Labs as your model, every prompt, tool result and attachment of that session goes to api.experientiallabs.ai, a third-party gateway that routes to upstream model vendors. /usage sends your key to its Cost API (GET /credits and /key) or to the cost_api_base you set. Independent integration, not affiliated with Experiential Labs."
+maintainer: kyoto-aircon
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+version: "0.9.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - EXPLABS_API_KEY

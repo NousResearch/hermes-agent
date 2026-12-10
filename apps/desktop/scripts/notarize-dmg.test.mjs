@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 
-import { Arch, MacPackager, Packager, Platform, PublishManager } from 'app-builder-lib'
+import { Arch, Platform } from 'app-builder-lib'
 import { buildBlockMap, createBlockmap, validateConfiguration } from 'app-builder-lib/internal'
 import jsYaml from 'js-yaml'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -15,18 +15,21 @@ import notarize, {
   COMBINED_NOTARY_BUDGET_MS,
   DMG_VERIFY_RESERVE_MS,
   clearDeferredAppNotarizations,
-  isSinglePassNotarize,
   submitAndStaple,
   validateStapled
 } from './notarize.mjs'
 import notarizeDmg, { resolveDmgSigningIdentity } from './notarize-dmg.mjs'
-import waitForAppStaple from './wait-for-app-staple.mjs'
+import {
+  createBuilderFixture as createSharedBuilderFixture,
+  DMG_SUBMISSION_ID,
+  IDENTITY_HASH,
+  signAppWith
+} from './notarize-test-helpers.mjs'
 
 const require = createRequire(import.meta.url)
 const desktopDir = path.resolve(import.meta.dirname, '..')
 const builderConfig = require(path.join(desktopDir, 'electron-builder.config.cjs'))
 
-const IDENTITY_HASH = '0123456789ABCDEF0123456789ABCDEF01234567'
 const SECOND_IDENTITY_HASH = 'FEDCBA9876543210FEDCBA9876543210FEDCBA98'
 const IDENTITY_LIST = `  1) ${IDENTITY_HASH} "Developer ID Application: Nous Research (TEAM123456)"\n  1 valid identities found\n`
 const TWO_IDENTITY_LIST =
@@ -34,7 +37,6 @@ const TWO_IDENTITY_LIST =
   `  2) ${SECOND_IDENTITY_HASH} "Developer ID Application: Nous Research (TEAM123456)"\n` +
   '  2 valid identities found\n'
 const SUBMISSION_ID = '00000000-0000-4000-8000-000000000042'
-const DMG_SUBMISSION_ID = '00000000-0000-4000-8000-000000000043'
 const NOTARY_TIMEOUT = `Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out." UserInfo={NSErrorFailingURLStringKey=https://appstoreconnect.apple.com/notary/v2/submissions/${SUBMISSION_ID}?})`
 const SWIFT_CONNECT_TIMEOUT = 'Error: HTTPClientError.connectTimeout'
 const CONNECTION_LOST = 'error is Error Domain=NSURLErrorDomain Code=-1005 "The network connection was lost."\nThe staple and validate action failed! Error 68.'
@@ -54,82 +56,8 @@ function sha512Base64(bytes) {
   return createHash('sha512').update(bytes).digest('base64')
 }
 
-async function createBuilderFixture({
-  keychainFile,
-  platformOptions = { sign: () => {} },
-  preStapleBytes = Buffer.from('udif-dmg-unsigned-payload-'.repeat(600))
-} = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-dmg-notarize-'))
-  roots.push(root)
-  const effectiveKeychain = keychainFile === undefined ? path.join(root, 'builder.keychain') : keychainFile
-  const outDir = path.join(root, 'release')
-  fs.mkdirSync(outDir, { recursive: true })
-  fs.writeFileSync(
-    path.join(root, 'package.json'),
-    JSON.stringify({ name: 'hermes-fixture', version: '1.2.3', description: 'fixture', author: 'Test' })
-  )
-
-  const info = new Packager({
-    projectDir: root,
-    config: {
-      appId: 'ai.hermes.fixture',
-      productName: 'Hermes Fixture',
-      directories: { output: outDir },
-      mac: {
-        publish: [{ provider: 'generic', url: 'https://updates.example/releases/darwin/stable/', channel: 'stable' }]
-      }
-    }
-  })
-  await info.validateConfig()
-  info._appInfo = new (await import('app-builder-lib')).AppInfo(info, null)
-
-  const publishManager = new PublishManager(info, { publish: 'never' })
-  const packager = new MacPackager(info)
-  Object.assign(packager.platformSpecificBuildOptions, platformOptions)
-  packager.codeSigningInfo = { value: Promise.resolve({ keychainFile: effectiveKeychain }) }
-
-  const dmgPath = path.join(outDir, 'HermesBundled-1.2.3-mac-arm64.dmg')
-  const zipPath = path.join(outDir, 'HermesBundled-1.2.3-mac-arm64.zip')
-  fs.writeFileSync(dmgPath, preStapleBytes)
-  fs.writeFileSync(zipPath, Buffer.from('signed-app-zip-bytes'))
-
-  const dmgTarget = { name: 'dmg', outDir, options: {} }
-  const zipTarget = { name: 'zip', outDir, options: {} }
-  const keyFile = path.join(root, 'api-key.p8')
-  fs.writeFileSync(keyFile, 'test-key-file')
-
-  return {
-    root,
-    outDir,
-    keychainFile: effectiveKeychain,
-    info,
-    publishManager,
-    packager,
-    dmgPath,
-    zipPath,
-    dmgTarget,
-    zipTarget,
-    preStapleBytes,
-    signedEnv: {
-      APPLE_API_KEY: keyFile,
-      APPLE_API_KEY_ID: 'KEY123',
-      APPLE_API_ISSUER: 'ISSUER456'
-    }
-  }
-}
-
-/** Sign the fixture's app through createMacSigner, as electron-builder does before afterSign and the DMG hook. */
-async function signAppWith(f, identity = IDENTITY_HASH) {
-  const appPath = path.join(f.outDir, 'Hermes Fixture.app')
-  fs.mkdirSync(path.join(appPath, 'Contents', 'Resources', 'agent-payload'), { recursive: true })
-  const signer = createMacSigner(
-    { hardenedRuntime: true, entitlements: 'ent.plist', entitlementsInherit: 'ent.plist', ignore: () => false },
-    { env: {}, sign: vi.fn(async () => {}) }
-  )
-  await signer(
-    { app: appPath, platform: 'darwin', type: 'distribution', identity, keychain: f.keychainFile },
-    Object.assign(f.packager, { helper: { getOptionsForFile: async () => () => ({}) } })
-  )
+function createBuilderFixture(options) {
+  return createSharedBuilderFixture(roots, options)
 }
 
 test('signed and notarized DMG signs with timestamp, retries notary/stapler/validate, verifies Gatekeeper, and updates blockmap and stable-mac.yml to post-staple bytes', async () => {
@@ -952,163 +880,4 @@ test('empty, whitespace, non-string, or malformed JSON id from submit fails loud
     expect(calls.filter(c => c[1] === 'stapler'), name).toHaveLength(0)
     expect(sleep, name).not.toHaveBeenCalled()
   }
-})
-
-test('single-pass notarization activates only for canary DMG builds without channel or two-pass override', () => {
-  const dmgAndZip = [{ name: 'dmg' }, { name: 'zip' }]
-  const canaryTag = 'canary.20261210T022429Z-v1.0.0'
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: canaryTag }, dmgAndZip)).toBe(true)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: canaryTag, HERMES_MAC_NOTARIZE_MODE: 'two-pass' }, dmgAndZip)).toBe(false)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: canaryTag, HERMES_CHANNEL_BUILD: '1' }, dmgAndZip)).toBe(false)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: canaryTag, _HERMES_CHANNEL_REQUEST_JSON: '{}' }, dmgAndZip)).toBe(false)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: canaryTag }, [{ name: 'zip' }])).toBe(false)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: 'v1.0.0' }, dmgAndZip)).toBe(false)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: 'rc.1-v1.0.0' }, dmgAndZip)).toBe(false)
-  expect(isSinglePassNotarize({}, dmgAndZip)).toBe(false)
-})
-
-test('canary single-pass defers afterSign notarization, holds zip until DMG staples the app, and verifies both artifacts', async () => {
-  const f = await createBuilderFixture()
-  await signAppWith(f)
-  const appOutDir = path.join(f.outDir, 'mac-arm64')
-  const appPath = path.join(appOutDir, `${f.packager.appInfo.productFilename}.app`)
-  fs.mkdirSync(appPath, { recursive: true })
-
-  const env = { ...f.signedEnv, HERMES_PAYLOAD_TAG: 'canary.20261210T022429Z-v1.0.0' }
-  const events = []
-  const run = vi.fn(async (command, args) => {
-    events.push(`${command} ${args.join(' ')}`)
-    if (command === 'xcrun' && args[0] === 'notarytool' && args[1] === 'submit') {
-      return { stdout: JSON.stringify({ id: DMG_SUBMISSION_ID, message: 'Successfully uploaded file' }), stderr: '' }
-    }
-    if (command === 'xcrun' && args[0] === 'notarytool' && args[1] === 'wait') {
-      return { stdout: JSON.stringify({ id: DMG_SUBMISSION_ID, status: 'Accepted' }), stderr: '' }
-    }
-    return { stdout: '', stderr: '' }
-  })
-  const buildBlockMap = vi.fn(async () => {
-    events.push('refresh-dmg-blockmap')
-    return { size: 42, sha512: 'stub' }
-  })
-
-  await notarize(
-    {
-      electronPlatformName: 'darwin',
-      appOutDir,
-      outDir: f.outDir,
-      targets: [{ name: 'dmg' }, { name: 'zip' }],
-      packager: f.packager
-    },
-    { run, env, sleep: vi.fn(), log: vi.fn(), now: () => 0 }
-  )
-  expect(events).toEqual([])
-
-  let zipReleased = false
-  const zipHold = waitForAppStaple(
-    { targetPresentableName: 'macOS zip', file: path.join(f.outDir, 'HermesBundled-mac-arm64.zip') },
-    { log: vi.fn() }
-  ).then(() => {
-    zipReleased = true
-    events.push('zip-released')
-  })
-  await Promise.resolve()
-  expect(zipReleased).toBe(false)
-
-  const dmgEvent = {
-    file: f.dmgPath,
-    target: f.dmgTarget,
-    arch: Arch.arm64,
-    packager: f.packager,
-    isWriteUpdateInfo: true
-  }
-  await notarizeDmg(dmgEvent, {
-    run,
-    env,
-    sleep: vi.fn(),
-    log: vi.fn(),
-    now: () => 0,
-    buildBlockMap
-  })
-  await zipHold
-  expect(zipReleased).toBe(true)
-
-  expect(events.filter(line => line.includes('notarytool submit'))).toHaveLength(1)
-  expect(events).toContain(`xcrun stapler staple -v ${f.dmgPath}`)
-  expect(events).toContain(`xcrun stapler staple -v ${appPath}`)
-  expect(events).toContain(`codesign --verify --strict --verbose=2 ${appPath}`)
-  expect(events).toContain(`xcrun stapler validate ${appPath}`)
-  expect(events).toContain(`spctl -a -vv -t exec ${appPath}`)
-  const appVerifiedIdx = events.indexOf(`spctl -a -vv -t exec ${appPath}`)
-  const zipReleasedIdx = events.indexOf('zip-released')
-  expect(appVerifiedIdx).toBeGreaterThan(-1)
-  expect(zipReleasedIdx).toBeGreaterThan(appVerifiedIdx)
-})
-
-test('canary single-pass propagates DMG notarization failures to the waiting zip target instead of deadlocking', async () => {
-  const f = await createBuilderFixture()
-  await signAppWith(f)
-  const appOutDir = path.join(f.outDir, 'mac-arm64')
-  const appPath = path.join(appOutDir, `${f.packager.appInfo.productFilename}.app`)
-  fs.mkdirSync(appPath, { recursive: true })
-
-  const env = { ...f.signedEnv, HERMES_PAYLOAD_TAG: 'canary.20261210T022429Z-v1.0.0' }
-  await notarize(
-    {
-      electronPlatformName: 'darwin',
-      appOutDir,
-      outDir: f.outDir,
-      targets: [{ name: 'dmg' }, { name: 'zip' }],
-      packager: f.packager
-    },
-    { run: vi.fn(), env, sleep: vi.fn(), log: vi.fn(), now: () => 0 }
-  )
-
-  const zipHold = waitForAppStaple(
-    { targetPresentableName: 'macOS zip', file: path.join(f.outDir, 'HermesBundled-mac-arm64.zip') },
-    { log: vi.fn() }
-  )
-
-  const failingRun = vi.fn(async (command, args) => {
-    if (command === 'xcrun' && args[0] === 'notarytool' && args[1] === 'submit') {
-      throw Object.assign(new Error('notary rejected'), { code: 1 })
-    }
-    return { stdout: '', stderr: '' }
-  })
-  const dmgEvent = {
-    file: f.dmgPath,
-    target: f.dmgTarget,
-    arch: Arch.arm64,
-    packager: f.packager,
-    isWriteUpdateInfo: true
-  }
-  await expect(
-    notarizeDmg(dmgEvent, { run: failingRun, env, sleep: vi.fn(), log: vi.fn(), now: () => 0 })
-  ).rejects.toThrow(/notary rejected/)
-  await expect(zipHold).rejects.toThrow(/notary rejected/)
-})
-
-test('canary single-pass rejects waiting zip target if build cancels before DMG finishes', async () => {
-  const f = await createBuilderFixture()
-  const appOutDir = path.join(f.outDir, 'mac-arm64')
-  const appPath = path.join(appOutDir, `${f.packager.appInfo.productFilename}.app`)
-  fs.mkdirSync(appPath, { recursive: true })
-
-  const env = { ...f.signedEnv, HERMES_PAYLOAD_TAG: 'canary.20261210T022429Z-v1.0.0' }
-  await notarize(
-    {
-      electronPlatformName: 'darwin',
-      appOutDir,
-      outDir: f.outDir,
-      targets: [{ name: 'dmg' }, { name: 'zip' }],
-      packager: f.packager
-    },
-    { run: vi.fn(), env, sleep: vi.fn(), log: vi.fn(), now: () => 0 }
-  )
-
-  const zipHold = waitForAppStaple(
-    { targetPresentableName: 'macOS zip', file: path.join(f.outDir, 'HermesBundled-mac-arm64.zip') },
-    { log: vi.fn() }
-  )
-  f.info.cancellationToken.cancel()
-  await expect(zipHold).rejects.toThrow(/Build cancelled before single-pass DMG notarization stapled/)
 })

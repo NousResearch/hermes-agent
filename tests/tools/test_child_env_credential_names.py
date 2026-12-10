@@ -146,13 +146,18 @@ def test_dashboard_gateway_action_keeps_1password_access_for_its_own_profile_onl
 def test_execute_code_client_toolchain_never_carries_hermes_credentials(
         sentinels, project_python):  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
     """A local shell session's opted-in toolchain names reach the interpreter probe and the kernel
-    unless Hermes withholds the name from every child; look-alike names still travel."""
+    unless Hermes withholds the name from every child (a vault token under the name the profile's
+    config gives it included); look-alike names still travel."""
     from agent.session_client_env import accept_client_env, client_env_scope
 
     _python, prefix = project_python
     site = next(prefix.rglob("project_only_probe.py")).parent
     record = sentinels / "startup-env.jsonl"
-    offered = {k: _sentinel(k) for k in (*OP_VAULT_AUTH, "GATEWAY_ALLOW_ALL_USERS", *LOOKALIKES)}
+    home = sentinels / "hermes"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text(
+        "secrets:\n  onepassword:\n    service_account_token_env: VAULT_SESSION\n", encoding="utf-8")
+    offered = {k: _sentinel(k) for k in (*OP_VAULT_AUTH, "GATEWAY_ALLOW_ALL_USERS", "VAULT_SESSION", *LOOKALIKES)}
     (site / "sitecustomize.py").write_text(
         "import json, os\n"
         f"with open({str(record)!r}, 'a', encoding='utf-8') as f:\n"

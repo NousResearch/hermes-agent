@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import platform
-import re
 import shlex
 import signal
 import stat
@@ -198,15 +197,9 @@ def _systemd_scope_argv(binary: str, unit_name: str, *argv: str,
     ``MemorySwapMax`` keeps a scope that overshoots ``MemoryMax`` from swapping the
     host into thrash instead of dying inside its own cgroup (dropped by the probe on
     systemd versions that reject it).
-    ``bind_to`` (a user unit name) adds ``BindsTo=``: stopping or restarting that unit stops the
-    scope too, so a child moved out of a service cgroup keeps the lifetime it had inside it.
-    ``Before=`` makes that stop run *after* the bound unit has stopped (stop order is reversed),
-    so a ``KillMode=mixed`` gateway still drains its children before they are signalled. In
-    practice a gateway unit's ``ExecStopPost=`` cleanup SIGKILLs its leftover turn scopes before
-    systemd stops them, so turns get SIGKILL on stop; ``TimeoutStopSec`` is only the backstop
-    for a unit without that cleanup.
-    ``memory_max`` overrides the default per-worker bound. ``slice`` places the scope in that
-    user slice (default: ``app.slice``), so the slice's memory envelope bounds it."""
+    ``bind_to`` adds ``BindsTo=``/``Before=`` that user unit (a stop takes the scope down after
+    the unit drained; ``TimeoutStopSec`` bounds it); ``slice`` places the scope in that user slice;
+    ``memory_max`` overrides the per-worker bound."""
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
     swap = (["--property", f"MemorySwapMax={_WORKER_MEMORY_SWAP_MAX}"]
             if _SYSTEMD_SCOPE_MEMORY_SWAP_MAX else [])
@@ -371,12 +364,13 @@ def _is_supervised_gateway_process() -> bool:
         return False
 
 
-def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str) -> list[str]:
+def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str, **binding) -> list[str]:
     """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation with its own
     memory accounting, so an OOM in the worker cannot kill the gateway cgroup.
 
     ``--collect`` makes the transient scope self-clean after exit; ``--unit`` gives it a recognisable name
-    for ``systemctl --user status`` / journalctl. See #70716.
+    for ``systemctl --user status`` / journalctl. *binding* (``bind_to``, ``slice``) is passed
+    through to :func:`_systemd_scope_argv`. See #70716.
     """
     import shutil
 
@@ -384,20 +378,32 @@ def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str) -> list[s
     if binary is None:
         # Caller should have probed availability; never pass None into Popen anyway.
         return shell_argv
-    return _systemd_scope_argv(binary, f"hermes-worker-{unit_suffix}", *shell_argv)
+    return _systemd_scope_argv(binary, f"hermes-worker-{unit_suffix}", *shell_argv, **binding)
 
 
-# Foreground terminal commands are the other half of the same problem: a `pytest`,
-# `npm run build` or `codex exec` run through terminal() synchronously still lands in
-# the gateway's cgroup, so one memory spike takes the messaging control plane down
-# with it. Opt out with HERMES_TERMINAL_FOREGROUND_SCOPE=0 (latency-critical hosts);
-# every failure path below returns the plain argv, i.e. today's behaviour.
+# Foreground terminal commands and managed turn workers share one gate: either would otherwise
+# land in the gateway's cgroup, so one memory spike takes the control plane down with it.
+# Opt out per kind with HERMES_TERMINAL_FOREGROUND_SCOPE=0 / HERMES_MANAGED_WORKER_SCOPE=0.
 _FOREGROUND_SCOPE_ENV = "HERMES_TERMINAL_FOREGROUND_SCOPE"
+_MANAGED_WORKER_SCOPE_ENV = "HERMES_MANAGED_WORKER_SCOPE"
 _FOREGROUND_SCOPE_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 
 
-def _foreground_scope_enabled() -> bool:
-    return os.getenv(_FOREGROUND_SCOPE_ENV, "").strip().lower() not in _FOREGROUND_SCOPE_DISABLED_VALUES
+def _gateway_scope_declined(env_knob: str) -> Optional[str]:
+    """Why a gateway-spawned child must stay unscoped, or None to scope it.
+    Requires Linux, *env_knob* not disabled, the live supervised gateway and a working
+    ``systemd-run --user --scope`` on PATH."""
+    import shutil
+
+    if not _IS_LINUX:
+        return "not Linux"
+    if os.getenv(env_knob, "").strip().lower() in _FOREGROUND_SCOPE_DISABLED_VALUES:
+        return f"{env_knob} disabled"
+    if not _is_supervised_gateway_process():
+        return "not the supervised gateway"
+    if not _systemd_run_user_scope_available() or shutil.which("systemd-run") is None:
+        return "systemd-run --user --scope unavailable"
+    return None
 
 
 def foreground_scope_argv(argv: list[str]) -> list[str]:
@@ -414,14 +420,8 @@ def foreground_scope_argv(argv: list[str]) -> list[str]:
     ``hermes-worker-`` prefix), which is what makes the warning-level
     ``HermesWorkerScopeOomKilled`` alert cover foreground OOMs too.
     """
-    if not _IS_LINUX or not _foreground_scope_enabled():
-        return argv
     try:
-        import shutil
-
-        if not _is_supervised_gateway_process() or not _systemd_run_user_scope_available():
-            return argv
-        if shutil.which("systemd-run") is None:
+        if _gateway_scope_declined(_FOREGROUND_SCOPE_ENV) is not None:
             return argv
         return _build_systemd_scope_argv(
             argv, unit_suffix=f"fg-{os.getpid()}-{uuid.uuid4().hex[:8]}")
@@ -430,213 +430,34 @@ def foreground_scope_argv(argv: list[str]) -> list[str]:
         return argv
 
 
-# Managed turn workers (``agent.managed_worker``) are the third half of the same problem: a
-# gateway turn runs in one of these children, and every command, background job and browser
-# daemon the turn starts inherits the worker's cgroup. The worker is not the gateway PID, so
-# foreground_scope_argv() correctly declines to scope inside it — and all of that work used to
-# land in the gateway's own cgroup, filling it with page cache and tripping memory.high.
-# Scoping the worker at spawn moves the whole turn's subtree out with one wrap point. The
-# scope is bound to the gateway unit (BindsTo=) so a gateway stop/restart still takes every
-# turn down with it, exactly as the shared service cgroup did. Opt out with
-# HERMES_MANAGED_WORKER_SCOPE=0.
-_MANAGED_WORKER_SCOPE_ENV = "HERMES_MANAGED_WORKER_SCOPE"
+_managed_scope_decision_logged = False
 
 
-def _own_cgroup_v2_path() -> Optional[str]:
-    """This process's cgroup-v2 path (``/user.slice/...``), or None."""
+def managed_worker_scope_argv(argv: list[str]) -> list[str]:
+    """Wrap a managed turn worker in a scope bound to the gateway's user unit and slice.
+    Named ``hermes-worker-turn-<unit stem>-<8 hex>`` so the unit's ExecStopPost can reap its
+    turns by name (gateway.cgroup_cleanup). Any failure returns *argv* (in-cgroup spawn)."""
+    global _managed_scope_decision_logged
+    placement = None
     try:
-        for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
-            if line.startswith("0::"):
-                return line.partition("::")[2].strip() or None
-    except OSError:
-        pass
-    return None
+        reason = _gateway_scope_declined(_MANAGED_WORKER_SCOPE_ENV)
+        if reason is None:
+            from gateway.cgroup_cleanup import own_user_unit, turn_scope_stem
 
-
-def _own_user_service_unit() -> Optional[str]:
-    """The ``*.service`` user unit whose cgroup this process lives in, or None.
-
-    Only a unit of *this* user's manager qualifies: ``BindsTo=`` on a ``--user`` scope names a
-    user unit, and binding to a name the user manager does not run would stop the scope at once.
-    """
-    path = _own_cgroup_v2_path()
-    if not path:
-        return None
-    marker = f"/user@{os.getuid()}.service/"  # windows-footgun: ok — only reached on Linux
-    if marker not in path:
-        return None
-    leaf = path.rstrip("/").rpartition("/")[2]
-    return leaf if leaf.endswith(".service") else None
-
-
-def _own_parent_slice() -> Optional[str]:
-    """The user ``*.slice`` directly holding this process's ``*.service`` unit, or None.
-
-    A turn scope placed there shares the gateways' slice envelope (``MemoryHigh``/``MemoryMax``)
-    instead of landing in ``app.slice`` with no shared cap. systemd derives a slice's parent from
-    its dash prefix, so the leaf name alone (``hermes-gateways.slice``) names the nested slice.
-    """
-    path = _own_cgroup_v2_path()
-    if not path:
-        return None
-    if f"/user@{os.getuid()}.service/" not in path:  # windows-footgun: ok — only reached on Linux
-        return None
-    parts = path.rstrip("/").split("/")
-    if len(parts) < 2 or not parts[-1].endswith(".service"):
-        return None
-    parent = parts[-2]
-    return parent if parent.endswith(".slice") else None
-
-
-def _user_unit_active(unit: str) -> bool:
-    """True when *unit* is ``active`` in this user's manager right now.
-
-    A ``BindsTo=`` scope on a unit that is deactivating (a ``KillMode=mixed`` drain) or otherwise
-    not active is refused or stopped at once, failing the turn before its worker says hello.
-    """
-    import shutil
-
-    systemctl = shutil.which("systemctl")
-    if systemctl is None:
-        return False
-    result = subprocess.run(
-        [systemctl, "--user", "show", unit, "-p", "ActiveState", "--value"],
-        check=False, capture_output=True, text=True, timeout=3, env=systemd_user_bus_env(),
-        stdin=subprocess.DEVNULL,
-    )
-    return result.returncode == 0 and result.stdout.strip() == "active"
-
-
-# Monotonic deadline before which managed workers are spawned unscoped: set when a scoped worker
-# died before hello, so one failed systemd-run degrades the next turns instead of failing them too.
-# Kept apart from the shared probe verdict so an unrelated worker crash never disables the
-# restart-safe scopes cron and unit dispatch rely on.
-_MANAGED_WORKER_SCOPE_SUSPENDED_UNTIL = 0.0
-
-
-def managed_worker_scope_failed(spawn_env: Optional[dict[str, str]]) -> None:
-    """Record that a scoped managed worker exited before its hello.
-
-    Managed workers then spawn unscoped for one probe TTL. A lost user bus additionally flips the
-    shared probe verdict (:func:`scoped_spawn_lost_user_bus`) so every scoped caller re-probes.
-    """
-    global _MANAGED_WORKER_SCOPE_SUSPENDED_UNTIL
-    _MANAGED_WORKER_SCOPE_SUSPENDED_UNTIL = time.monotonic() + _SYSTEMD_SCOPE_PROBE_TTL_SECONDS
-    lost_bus = False
-    try:
-        lost_bus = scoped_spawn_lost_user_bus(dict(spawn_env or os.environ))
-    except Exception as exc:  # bookkeeping only, never fatal
-        logger.debug("scope bus check failed: %s", exc)
-    logger.warning(
-        "Scoped managed worker exited before hello%s; spawning turn workers unscoped for %.0fs",
-        " (user bus lost)" if lost_bus else "", _SYSTEMD_SCOPE_PROBE_TTL_SECONDS,
-    )
-
-
-def managed_worker_scope_argv(argv: list[str], *, unit_suffix: str) -> list[str]:
-    """Wrap a managed turn worker's argv in a transient scope bound to the gateway unit.
-
-    ``systemd-run --scope`` execs the command in place, so the worker keeps the PID, pipes and
-    process group the owner's identity checks expect. Returns *argv* unchanged unless: Linux, not
-    opted out, this is the live supervised gateway, it runs inside a user ``*.service`` unit, and
-    ``systemd-run --user --scope`` works. Every failure degrades to today's in-cgroup spawn.
-
-    The scope lands in the gateway's own parent slice (e.g. ``hermes-gateways.slice``), so the
-    slice envelope bounds every turn together with the gateways. Its ``MemoryMax`` is the
-    per-worker bound (:func:`_worker_memory_max_bytes`), not the gateway's whole ``memory.max``,
-    so concurrent turns cannot each claim the full gateway limit.
-
-    The bound unit must be ``active`` at spawn (a stopping gateway would stop the scope), and a
-    scoped worker that died before hello (:func:`managed_worker_scope_failed`) suspends scoping
-    for one probe TTL, so a stale 60 s probe verdict cannot fail turn after turn.
-    """
-    if not _IS_LINUX:
-        return argv
-    if os.getenv(_MANAGED_WORKER_SCOPE_ENV, "").strip().lower() in _FOREGROUND_SCOPE_DISABLED_VALUES:
-        return argv
-    if time.monotonic() < _MANAGED_WORKER_SCOPE_SUSPENDED_UNTIL:
-        return argv
-    try:
-        import shutil
-
-        if not _is_supervised_gateway_process():
-            return argv
-        unit = _own_user_service_unit()
-        if unit is None or not _systemd_run_user_scope_available():
-            return argv
-        binary = shutil.which("systemd-run")
-        if binary is None or not _user_unit_active(unit):
-            return argv
-        return _systemd_scope_argv(binary, f"hermes-worker-{unit_suffix}", *argv,
-                                   bind_to=unit, slice=_own_parent_slice())
+            placement = own_user_unit()
+            reason = None if placement else "gateway is not in a user service unit"
+        scoped = argv if placement is None else _build_systemd_scope_argv(
+            argv, unit_suffix=f"turn-{turn_scope_stem(placement[0])}-{uuid.uuid4().hex[:8]}",
+            bind_to=placement[0], slice=placement[1])
     except Exception as exc:  # isolation is best-effort, never fatal
-        logger.debug("managed worker systemd scope unavailable: %s", exc)
-        return argv
-
-
-_TURN_SCOPE_RE = re.compile(r"^hermes-worker-turn-(\d+)-[0-9a-f]+\.scope$")
-
-
-def reap_orphaned_turn_scopes(unit: Optional[str] = None, *, keep_pid: Optional[int] = None) -> int:
-    """SIGKILL managed-worker turn scopes bound to *unit* left by an earlier gateway instance.
-
-    ``BindsTo=`` stops a turn scope when its gateway unit *stops*, but systemd does not
-    propagate a ``restart`` to scopes. Inside the shared service cgroup, ``KillMode=mixed``
-    SIGKILLed every leftover on any stop or restart; this restores that for scoped turns. It is
-    called at gateway startup (``keep_pid`` = this gateway, whose own turns are spared) and from
-    the ``ExecStopPost=`` cgroup cleanup (``keep_pid`` None: the gateway has exited). Only scopes
-    whose ``BindsTo=`` names *unit* are touched, so sibling gateways' turns are never reaped.
-    Returns the number of scopes signalled; never raises.
-    """
-    if not _IS_LINUX:
-        return 0
-    unit = unit or _own_user_service_unit()
-    if not unit:
-        return 0
-    try:
-        import shutil
-
-        systemctl = shutil.which("systemctl")
-        if systemctl is None:
-            return 0
-        env = systemd_user_bus_env()
-        listed = subprocess.run(
-            [systemctl, "--user", "list-units", "--type=scope", "--all", "--plain", "--no-legend",
-             "--no-pager", "hermes-worker-turn-*"],
-            check=False, capture_output=True, text=True, timeout=10, env=env, stdin=subprocess.DEVNULL,
-        )
-        candidates = []
-        for line in listed.stdout.splitlines():
-            name = line.split(None, 1)[0] if line.strip() else ""
-            match = _TURN_SCOPE_RE.match(name)
-            if match is None or (keep_pid is not None and int(match.group(1)) == keep_pid):
-                continue
-            candidates.append(name)
-        if not candidates:
-            return 0
-        # One ``show`` for every candidate: blank-line separated ``Id=`` / ``BindsTo=`` blocks.
-        shown = subprocess.run(
-            [systemctl, "--user", "show", *candidates, "-p", "Id", "-p", "BindsTo"],
-            check=False, capture_output=True, text=True, timeout=10, env=env, stdin=subprocess.DEVNULL,
-        ).stdout
-        bound_names = []
-        for block in shown.split("\n\n"):
-            props = dict(line.partition("=")[::2] for line in block.splitlines() if "=" in line)
-            if props.get("Id") in candidates and unit in props.get("BindsTo", "").split():
-                bound_names.append(props["Id"])
-        reaped = 0
-        for name in bound_names:
-            killed = subprocess.run(
-                [systemctl, "--user", "kill", "--signal=SIGKILL", name],
-                check=False, capture_output=True, text=True, timeout=10, env=env, stdin=subprocess.DEVNULL,
-            )
-            if killed.returncode == 0:
-                reaped += 1
-                logger.info("Reaped orphaned managed-worker scope %s (bound to %s)", name, unit)
-        return reaped
-    except Exception as exc:  # cleanup is best-effort, never fatal
-        logger.debug("turn scope reap skipped: %s", exc)
-        return 0
+        placement, reason, scoped = None, f"error: {exc}", argv
+    if not _managed_scope_decision_logged:
+        _managed_scope_decision_logged = True
+        if placement:
+            logger.info("managed turn scoping: on (unit=%s, slice=%s)", *placement)
+        else:
+            logger.info("managed turn scoping: off: %s", reason)
+    return scoped
 
 
 _scope_degraded_warned = False

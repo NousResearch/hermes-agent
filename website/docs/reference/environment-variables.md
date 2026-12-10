@@ -257,6 +257,8 @@ These variables configure the [Tool Gateway](../user-guide/features/tool-gateway
 | `TERMINAL_LIFETIME_SECONDS` | Max lifetime for terminal sessions in seconds |
 | `TERMINAL_CWD` | Deprecated direct override for gateway/cron terminal sessions. Prefer `terminal.cwd` in `config.yaml`; CLI still uses the launch directory. |
 | `SUDO_PASSWORD` | Enable sudo without interactive prompt |
+| `HERMES_TERMINAL_FOREGROUND_SCOPE` | Linux, supervised gateway only: run each foreground local terminal command in its own memory-capped `systemd-run --user --scope` (`hermes-worker-fg-*`), so a memory spike cannot take the gateway's cgroup down. Default on; `0`/`false`/`no`/`off` disables. Degrades to a plain spawn when the user bus is unavailable. |
+| `HERMES_MANAGED_WORKER_SCOPE` | Linux, gateway running as a systemd **user** service only: run each managed turn worker (and everything the turn starts) in its own scope `hermes-worker-turn-<unit>-<8 hex>`, placed in the gateway's slice and bound to the gateway unit (`BindsTo=`). Default on; `0`/`false`/`no`/`off` disables. The gateway logs one `managed turn scoping: on/off` line at the first turn. Turn scopes are not stopped by a `systemctl restart`; a unit with `ExecStopPost=… gateway.cgroup_cleanup` SIGKILLs them by name on every stop and restart. |
 
 For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETIME_SECONDS` controls when Hermes cleans up an idle terminal session, and later resumes may recreate the sandbox rather than keep the same live processes running.
 

@@ -11,9 +11,11 @@ cgroup-wide kill while per-PID signal delivery still works.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import re
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +28,37 @@ def _own_cgroup_path() -> str | None:
         return None
     match = re.search(r"^0::(.+)$", text, re.MULTILINE)
     return match.group(1).strip() if match else None
+
+
+@functools.cache
+def own_user_unit() -> tuple[str, str | None] | None:
+    """``(unit, parent slice or None)`` of the user ``*.service`` holding this process, else None.
+    ExecStopPost may run in the unit's ``.control`` subgroup. Fixed for the process lifetime."""
+    parts = (_own_cgroup_path() or "").rstrip("/").split("/")
+    if parts[-1] == ".control":
+        parts.pop()
+    manager = f"user@{os.getuid()}.service"  # windows-footgun: ok — Linux-only (cgroup v2 path)
+    if manager not in parts[:-1] or not parts[-1].endswith(".service"):
+        return None
+    return parts[-1], parts[-2] if parts[-2].endswith(".slice") else None
+
+
+def turn_scope_stem(unit: str) -> str:
+    """*unit* as used in its ``hermes-worker-turn-<stem>-<8 hex>`` scope names (no ``@`` in a scope)."""
+    return unit.removesuffix(".service").replace("@", "_")
+
+
+def reap_turn_scopes(unit: str) -> None:
+    """SIGKILL *unit*'s managed-turn scopes: ``BindsTo=`` does not follow a restart. Exactly
+    eight ``?`` so ``apollo-gateway`` never matches ``apollo-gateway-x``'s turns. Best effort."""
+    try:
+        subprocess.run(
+            ["systemctl", "--user", "kill", "--signal=SIGKILL",
+             f"hermes-worker-turn-{turn_scope_stem(unit)}-????????.scope"],
+            check=False, capture_output=True, timeout=10, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"cgroup_cleanup: turn-scope reap for {unit} failed: {exc}", file=sys.stderr)
 
 
 def _read_cgroup_pids(cgroup_path: str) -> list[int]:
@@ -124,11 +157,10 @@ def main() -> int:
     if reap_cgroup() is None:
         # A live gateway is still in the unit: its turn scopes are its in-flight turns.
         return 1
-    # Turn workers live in their own scopes bound to this unit (tools.process_registry); a
-    # restart does not stop those, so reap whatever the exited gateway left behind.
-    with contextlib.suppress(Exception):
-        from tools.process_registry import reap_orphaned_turn_scopes
-        reap_orphaned_turn_scopes()
+    unit = own_user_unit()
+    if unit is not None:
+        with contextlib.suppress(Exception):
+            reap_turn_scopes(unit[0])
     return 0
 
 

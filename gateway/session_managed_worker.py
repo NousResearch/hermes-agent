@@ -176,9 +176,6 @@ class ManagedWorker:
         self.stderr_drain = None
         # Exact secrets this worker was handed; the stderr sink scrubs them besides the patterns.
         self.secrets = []
-        # The env a systemd-run scoped spawn was launched with (None: unscoped). A scoped child
-        # that dies before hello suspends scoping for later turns (managed_worker_scope_failed).
-        self.scope_env = None
 
     def _write_controls(self):
         try:
@@ -586,27 +583,15 @@ async def _settle_lost(authority, row, scope, recording):
 
 
 def _worker_argv_env(env):
-    """The worker's argv, in its own gateway-bound systemd scope when the host supports it.
-
-    ``systemd-run --scope`` execs in place (same PID, pipes and process group), so the hello /
-    reservation identity checks are unchanged. A scoped spawn needs the user bus in its env; an
-    unscoped one gets *env* back untouched (None still means "inherit the process env").
-    Returns ``(argv, env, scoped)``.
-    """
-    import uuid
+    """``(argv, env)`` for the worker, in its own gateway-bound systemd scope when supported.
+    ``systemd-run --scope`` execs in place (same PID, pipes, process group); a scoped spawn gets
+    the user bus in its env, an unscoped one *env* untouched (None: inherit)."""
     from tools.process_registry import managed_worker_scope_argv, systemd_user_bus_env
     argv = [sys.executable, '-m', 'agent.managed_worker']
-    scoped = managed_worker_scope_argv(argv, unit_suffix=f'turn-{os.getpid()}-{uuid.uuid4().hex[:8]}')
+    scoped = managed_worker_scope_argv(argv)
     if scoped is argv:
-        return argv, env, False
-    return scoped, systemd_user_bus_env(env), True
-
-
-def _note_scoped_spawn_failed(worker):
-    """A scoped worker died before hello: degrade later turns' spawns instead of failing them too."""
-    with suppress(Exception):
-        from tools.process_registry import managed_worker_scope_failed
-        managed_worker_scope_failed(worker.scope_env)
+        return argv, env
+    return scoped, systemd_user_bus_env(env)
 
 
 async def _spawn_registered_worker(authority, ref, row):
@@ -620,7 +605,7 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        argv, env, scoped = await asyncio.to_thread(_worker_argv_env, env)
+        argv, env = await asyncio.to_thread(_worker_argv_env, env)
         process = await acquire_process(subprocess.Popen, argv,
             cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
@@ -633,8 +618,6 @@ async def _spawn_registered_worker(authority, ref, row):
         spawning.pop(ref.session_id, None)
         raise
     worker = ManagedWorker(process)
-    if scoped:
-        worker.scope_env = dict(env)
     if log_path is not None:
         worker.drain_stderr(log_path)
     workers = getattr(authority, '_managed_workers', None)
@@ -683,7 +666,7 @@ async def execute_managed(authority, ref, row, policy):
     # generation; consume it in the same step that makes the worker reachable to interrupt_managed.
     authority.adopt_agent(ref.session_id, row['generation'], worker)
     accepted = usage = None
-    scope = hello = None
+    scope = None
     try:
         # The interpreter behind the handle introduces itself first; the owner verifies that
         # identity (alive, same birth, descends from the handle) before reserving for it.
@@ -744,9 +727,6 @@ async def execute_managed(authority, ref, row, policy):
         import logging
         reason = exc.reason if isinstance(exc, RuntimeStoreError) else type(exc).__name__
         logging.getLogger(__name__).warning('Managed worker lost: %s', reason)
-        if (hello is None and worker.scope_env is not None and not worker.stop.is_set()
-                and not isinstance(exc, asyncio.CancelledError)):
-            _note_scoped_spawn_failed(worker)
         if scope is None:
             if isinstance(exc, asyncio.CancelledError) or (
                     isinstance(exc, RuntimeStoreError) and exc.reason == 'managed_worker_stopped'):

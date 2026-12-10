@@ -185,10 +185,13 @@ _REFERENCE_TOOL_RESULT_BUDGET = 4000
 _REFERENCE_SYSTEM_PROMPT = (
     "You are a reference advisor in a Mixture of Agents (MoA) process. You are "
     "NOT the acting agent and you do NOT execute anything: you cannot call "
-    "tools, run commands, browse, or access files, repositories, or URLs, and "
-    "you should not try to or apologize for being unable to. A separate "
+    "tools, run commands, browse, or access files, repositories, or URLs. A separate "
     "aggregator/orchestrator model holds those capabilities and will take the "
-    "actual actions.\n\n"
+    "actual actions. NEVER describe your own limitations: do not write \"I can't "
+    "call tools\", \"I am only a reference advisor\", or any statement about what "
+    "you cannot do. Do not claim a tool is unavailable or that an action is "
+    "impossible for the aggregator — its declared tool schema is authoritative. "
+    "Speak only about what the aggregator should do with its tools.\n\n"
     "CRITICAL: You must NEVER claim or imply that you have executed a command, "
     "downloaded a file, accessed a URL, or performed any action. You can only "
     "analyze and advise based on the conversation context. Examples of what to "
@@ -813,6 +816,71 @@ def _tool_activity_since_last_user(messages: list[dict[str, Any]]) -> bool:
         if role == "tool" or (role == "assistant" and msg.get("tool_calls")):
             return True
     return False
+
+
+_MEMORY_WRITE_TURN_RE = re.compile(
+    r"(?:haf[ıi]z|belle[ğg]|hat[ıi]ra|kal[ıi]c[ıi])[^.\n]{0,40}?(?:yaz|kaydet|ekle|işle|not)"
+    r"|\b(?:remember|memorize|save|store|note)\b[^.\n]{0,40}\b(?:memory|memories)\b"
+    r"|\b(?:write|add|put|append|save|store)\b[^.\n]{0,30}?\b(?:to|in|into)\s+"
+    r"(?:my\s+|the\s+|your\s+)?(?:memory|memories)\b"
+    r"|^\s*(?:please\s+)?(?:remember|memorize)\b"
+    r"(?!\s+(?:to|when|why|where|what|who|how|if)\b)",
+    re.IGNORECASE,
+)
+_MEMORY_WRITE_NUDGE_MARKER = (
+    "[System: The latest user request explicitly asks you to persist a fact to memory"
+)
+_INJECTED_USER_PREFIXES = ("[Mixture of Agents reference context]", "[System:")
+_FILLER_USER_REQUESTS = frozenset(
+    {"?", "??", "???", "evet", "tamam", "ok", "okay", "devam", "tekrar", "tekrar dene", "peki"}
+)
+_TIMESTAMP_PREFIX_RE = re.compile(r"^\[\w{3} \d{4}-\d{2}-\d{2}[^\]]*\]\s*")
+_MEMORY_CONTEXT_RE = re.compile(r"<memory-context>.*?</memory-context>", re.DOTALL)
+
+
+def _latest_user_request(messages: list[dict[str, Any]]) -> str:
+    """Newest real user request, skipping injected context blocks and filler turns."""
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        text = flatten_message_text(msg.get("content"))
+        if not text.strip() or text.startswith(_INJECTED_USER_PREFIXES):
+            continue
+        text = _TIMESTAMP_PREFIX_RE.sub("", text)
+        text = _MEMORY_CONTEXT_RE.sub("", text)
+        text = re.sub(r"\[Replying to:.*?\]\s*", "", text, flags=re.DOTALL).strip()
+        if not text:
+            continue
+        normalized = re.sub(r"[^\w]+", " ", text.casefold()).strip()
+        if len(normalized) < 3 or normalized in _FILLER_USER_REQUESTS:
+            continue
+        return text
+    return ""
+
+
+def _is_memory_write_turn(messages: list[dict[str, Any]]) -> bool:
+    """True when the turn asks for a memory write, or the turn guard already nudged one.
+
+    Reference advisors cannot call tools and frequently answer with an assertion that
+    no memory tool exists. The aggregator copies that claim and refuses even though its
+    own schema declares ``memory``, so on these turns the fan-out is skipped and the
+    transcript plus tool schema are the only inputs. The nudge marker is read only after
+    the latest real user request: an old nudge from a previous turn must not turn every
+    later turn into a memory write."""
+    latest_index = -1
+    for index, msg in enumerate(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        text = flatten_message_text(msg.get("content"))
+        if text.strip() and not text.lstrip().startswith(_INJECTED_USER_PREFIXES):
+            latest_index = index
+    for msg in messages[latest_index + 1:]:
+        if not isinstance(msg, dict):
+            continue
+        if flatten_message_text(msg.get("content")).lstrip().startswith(_MEMORY_WRITE_NUDGE_MARKER):
+            return True
+    latest = _latest_user_request(messages)
+    return bool(latest and _MEMORY_WRITE_TURN_RE.search(latest))
 
 
 def _reference_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1511,24 +1579,34 @@ class MoAChatCompletions:
         if aggregator_temperature is None and api_kwargs.get("temperature") is not None:
             aggregator_temperature = api_kwargs.get("temperature")
 
-        ref_messages = _reference_messages(messages)
-        cache_key = self._fanout_cache_key(preset, ref_messages, reference_models)
-        cache_hit = bool(cache_key == self._ref_cache_key and self._ref_cache_outputs)
-        if cache_hit:
-            # HIT: already ran and accounted. Do NOT zero pending totals (a late
-            # interrupted reference may have deposited) and no trace (not a new turn).
-            reference_outputs = list(self._ref_cache_outputs)
+        agg_messages = [dict(m) for m in messages]
+        if _is_memory_write_turn(messages):
+            # Advisors routinely assert "no memory tool"; the aggregator adopts that
+            # claim verbatim and refuses even though its schema declares the tool. Do
+            # not spend a fan-out on a turn whose guidance would be discarded: the
+            # transcript and tool schema are authoritative here.
+            logger.debug("MoA: skipping the reference fan-out for a memory-write turn")
+            reference_outputs: list[Any] = []
+            guidance = ""
             self._pending_trace = None
         else:
-            reference_outputs = self._run_fanout(preset, ref_messages, reference_models, aggregator, aggregator_temperature, cache_key)
+            ref_messages = _reference_messages(messages)
+            cache_key = self._fanout_cache_key(preset, ref_messages, reference_models)
+            cache_hit = bool(cache_key == self._ref_cache_key and self._ref_cache_outputs)
+            if cache_hit:
+                # HIT: already ran and accounted. Do NOT zero pending totals (a late
+                # interrupted reference may have deposited) and no trace (not a new turn).
+                reference_outputs = list(self._ref_cache_outputs)
+                self._pending_trace = None
+            else:
+                reference_outputs = self._run_fanout(preset, ref_messages, reference_models, aggregator, aggregator_temperature, cache_key)
 
-        agg_messages = [dict(m) for m in messages]
-        guidance = self._build_guidance(
-            reference_outputs, aggregator, str(preset.get("degraded_reference_policy") or "loud"),
-            stale=cache_hit and _tool_activity_since_last_user(messages),
-        )
-        if guidance:
-            _attach_reference_guidance(agg_messages, guidance)
+            guidance = self._build_guidance(
+                reference_outputs, aggregator, str(preset.get("degraded_reference_policy") or "loud"),
+                stale=cache_hit and _tool_activity_since_last_user(messages),
+            )
+            if guidance:
+                _attach_reference_guidance(agg_messages, guidance)
 
         prepared_request = {
             "messages": agg_messages, "guidance": guidance, "aggregator": aggregator,

@@ -98,3 +98,35 @@ def test_keyless_row_readiness_follows_registry_availability(monkeypatch):
     assert {provider_readiness_status(p, {"web": {}}) for p in free_rows} == {"ready"}
     monkeypatch.setattr(native, "has_codex_credentials", lambda: True)
     assert provider_readiness_status(native_row, {"web": {}}) == "ready"
+
+
+def test_keyless_auto_tier_uses_the_vendors_own_key(monkeypatch):
+    """Auto (no ``provider_tier`` pin) must mirror runtime ``use_keyless`` for every keyless-ring
+    member — Keenable's ``KEENABLE_API_KEY`` included, not just the Exa/Parallel pair (HADESK-656)."""
+    from hermes_cli.tools_config_providers import _is_provider_active, _web_tier_matches
+    from plugins.web.keenable.provider import KeenableWebSearchProvider
+
+    monkeypatch.setattr(
+        "agent.web_search_registry.get_provider",
+        lambda name: KeenableWebSearchProvider() if name == "keenable" else None,
+    )
+    free = {"name": "Keenable · Free (keyless)", "web_backend": "keenable", "web_tier": "free", "env_vars": []}
+    paid = {"name": "Keenable · Paid (API key)", "web_backend": "keenable", "web_tier": "paid",
+            "env_vars": [{"key": "KEENABLE_API_KEY"}]}
+    # No credentials: runtime serves the keyless free tier.
+    assert _web_tier_matches(free, {"web": {}}) is True
+    assert _web_tier_matches(paid, {"web": {}}) is False
+    # A configured key flips auto to paid, exactly like ``use_keyless("keenable", key)``.
+    monkeypatch.setattr(
+        "agent.web_search_provider.get_provider_env",
+        lambda name: "sk-keenable" if name == "KEENABLE_API_KEY" else "",
+    )
+    monkeypatch.setattr("hermes_cli.tools_config.get_env_value",
+                        lambda name: "sk-keenable" if name == "KEENABLE_API_KEY" else "")
+    config = {"web": {"search_backend": "keenable"}}
+    assert _is_provider_active(paid, config) is True
+    assert _is_provider_active(free, config) is False
+    # An explicit pin outranks the detected key.
+    pinned_free = {"web": {"search_backend": "keenable", "provider_tier": {"keenable": "free"}}}
+    assert _is_provider_active(free, pinned_free) is True
+    assert _is_provider_active(paid, pinned_free) is False

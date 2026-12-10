@@ -1230,3 +1230,15 @@ class TestSlashInBandTurnRecovery:
         assert rows == ([] if private_running else ["queued final"])
         assert wire.out == ([] if uncertain else [("url", "plan", "queued final") if private_running
                                                   else ("public", "queued final")])
+
+    def test_event_copy_keeps_the_private_reply_verdict(self, adapter):
+        """A copy of an event (a rewrite hook's ``dataclasses.replace``) keeps the runner's
+        private-reply verdict instead of falling back to the adapter's answer."""
+        from dataclasses import replace
+
+        from gateway.platforms.base_delivery_ledger import reply_is_private
+
+        event = MessageEvent(text="ordinary opener", source=adapter.build_source(
+            chat_id="C1", chat_type="group", user_id="U1", scope_id="T1"))
+        event._reply_private = True
+        assert reply_is_private(adapter, replace(event)) and reply_is_private(adapter, replace(event, text="x"))

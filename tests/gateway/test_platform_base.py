@@ -871,10 +871,17 @@ class TestMediaDeliveryDefaultMode:
             "gateway.platforms.base._HERMES_ROOT", hermes_root
         )
 
-        assert (
-            BasePlatformAdapter.validate_media_delivery_path(str(image))
-            == str(image.resolve())
-        )
+        # A profile's caches deliver while THAT profile is served (t_1fe8adaa: never another's).
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        token = set_hermes_home_override(hermes_root / "profiles" / "myprof")
+        try:
+            assert (
+                BasePlatformAdapter.validate_media_delivery_path(str(image))
+                == str(image.resolve())
+            )
+        finally:
+            reset_hermes_home_override(token)
+        assert BasePlatformAdapter.validate_media_delivery_path(str(image)) is None
 
 
     @pytest.mark.require_symlinks

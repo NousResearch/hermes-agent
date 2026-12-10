@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import gateway.platforms.base as base
+from gateway.platforms import base
 from gateway.config import Platform
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType

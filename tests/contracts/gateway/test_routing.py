@@ -359,6 +359,40 @@ def test_discord_mirror_requires_one_matching_live_session(backend, scope_a):
     assert not store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message, user_id='bob')
 
 
+def test_discord_mirror_uses_supplied_routing_snapshot(backend, scope_a):
+    store = backend.open(scope_a)
+    key = 'agent:main:discord:thread:222:222'
+    _keyed(backend, scope_a, 'snapshot-session', key, source='discord', chat_id='222',
+           thread_id='222', chat_type='thread', user_id='alice')
+    message = NewMessage(role='user', content='snapshot brief')
+    assert not store.messages.append_unique_discord_thread(
+        chat_id='111', thread_id='222', message=message, routing_snapshot={})
+    assert not store.messages.append_unique_discord_thread(
+        chat_id='111', thread_id='222', message=message,
+        routing_snapshot={key: json.dumps({'session_id': 'different'})})
+    assert not store.messages.append_unique_discord_thread(
+        chat_id='111', thread_id='222', message=message, routing_snapshot={key: 'not json'})
+    assert not store.messages.append_unique_discord_thread(
+        chat_id='111', thread_id='222', message=message,
+        routing_snapshot={key: json.dumps({'session_id': []})})
+    assert store.messages.append_unique_discord_thread(
+        chat_id='111', thread_id='222', message=message,
+        routing_snapshot={key: json.dumps({'session_id': 'snapshot-session'})})
+
+
+@pytest.mark.parametrize('stored_thread,expected', [(None, True), ('', False)])
+def test_discord_mirror_prospective_thread_requires_null(backend, scope_a, stored_thread, expected):
+    store = backend.open(scope_a)
+    key = 'agent:main:discord:thread:111:222'
+    _keyed(backend, scope_a, 'prospective-session', key, source='discord', chat_id='111',
+           thread_id=stored_thread, chat_type='group', user_id='alice',
+           origin={'prospective_thread_id': '222'})
+    result = store.messages.append_unique_discord_thread(
+        chat_id='111', thread_id='222', message=NewMessage(role='user', content='brief'),
+        routing_snapshot={key: json.dumps({'session_id': 'prospective-session'})})
+    assert result is expected
+
+
 def test_discord_mirror_unique_isolated_session_without_user(backend, scope_a):
     from pathlib import Path
     store = backend.open(scope_a)

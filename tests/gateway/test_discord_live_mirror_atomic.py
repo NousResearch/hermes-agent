@@ -18,6 +18,37 @@ def _contents(home, sid):
         return [r[0] for r in db.execute('SELECT content FROM messages WHERE session_id=?', (sid,))]
 
 
+def test_multiplex_secondary_mirror_uses_gateway_route_and_profile_transcript(tmp_path, monkeypatch):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    root = tmp_path / 'hermes'
+    profile = root / 'profiles' / 'fitness'
+    sibling = root / 'profiles' / 'music'
+    profile.mkdir(parents=True)
+    sibling.mkdir(parents=True)
+    (profile / 'config.yaml').write_text('{}\n')
+    (sibling / 'config.yaml').write_text('{}\n')
+    monkeypatch.setenv('HERMES_HOME', str(root))
+    store = SessionStore(root / 'sessions', GatewayConfig(multiplex_profiles=True))
+    token = set_hermes_home_override(str(sibling))
+    try:
+        sibling_entry = store.get_or_create_session(SessionSource(platform=Platform.DISCORD,
+            chat_id='222', thread_id='222', chat_type='thread', user_id='alice', profile='music'))
+    finally:
+        reset_hermes_home_override(token)
+    token = set_hermes_home_override(str(profile))
+    try:
+        entry = store.get_or_create_session(SessionSource(platform=Platform.DISCORD,
+            chat_id='222', thread_id='222', chat_type='thread', user_id='alice', profile='fitness'))
+        assert mirror.mirror_to_session('discord', '111', 'secondary brief', thread_id='222')
+    finally:
+        reset_hermes_home_override(token)
+    assert _contents(profile, entry.session_id) == ['secondary brief']
+    assert _contents(sibling, sibling_entry.session_id) == []
+    with sqlite3.connect(root / 'state.db') as db:
+        assert db.execute('SELECT count(*) FROM messages WHERE session_id=?', (entry.session_id,)).fetchone()[0] == 0
+
+
 def test_discord_failed_mirror_warns_without_logging_content(tmp_path, monkeypatch, caplog):
     import logging
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))

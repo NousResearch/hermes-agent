@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -147,7 +148,8 @@ class MessageWritesMixin(MessageBase):
     """Appends, detached results, replace, row edits, reactions and the cooldown."""
 
     def append_unique_discord_thread(self, *, chat_id: str, thread_id: Optional[str], message: NewMessage,
-                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None) -> bool:
+                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None,
+                                     routing_snapshot: Optional[Mapping[str, str]] = None) -> bool:
         if not chat_id:
             return False
         scope = self._backend.scope
@@ -157,7 +159,7 @@ class MessageWritesMixin(MessageBase):
                     and row.get('session_key') is not None and row.get('ended_at') is None
                     and ((thread_id and row.get('chat_id') in (str(chat_id), str(thread_id))
                           and (row.get('thread_id') == str(thread_id)
-                               or (not row.get('thread_id') and (row.get('origin') or {}).get('prospective_thread_id') == str(thread_id))))
+                               or (row.get('thread_id') is None and (row.get('origin') or {}).get('prospective_thread_id') == str(thread_id))))
                          or (not thread_id and ((row.get('chat_id') == str(chat_id)
                              and (row.get('thread_id') == str(chat_id) or
                                   (not row.get('thread_id') and not (row.get('origin') or {}).get('prospective_thread_id'))))
@@ -169,9 +171,15 @@ class MessageWritesMixin(MessageBase):
                 if expected_session_id and sid != str(expected_session_id):
                     continue
                 routing_scope = str((Path(scope.hermes_home_key) / 'sessions').resolve())
-                entries = index.get(routing_scope, {})
-                routes = [entries[key]] if key in entries else []
-                if not routes or {route.session_id for route in routes} != {sid}:
+                if routing_snapshot is None:
+                    entries = index.get(routing_scope, {})
+                    route_ids = {entries[key].session_id} if key in entries else set()
+                else:
+                    try:
+                        route_ids = {json.loads(routing_snapshot[key]).get('session_id')} if key in routing_snapshot else set()
+                    except (ValueError, TypeError, AttributeError):
+                        return False
+                if not route_ids or route_ids != {sid}:
                     continue
                 shared = row.get('chat_type') == 'dm' or key.endswith(':' + str(thread_id or chat_id))
                 if not shared and user_id and str(row.get('user_id') or '') != str(user_id):

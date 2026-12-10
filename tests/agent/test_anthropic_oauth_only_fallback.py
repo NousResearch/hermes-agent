@@ -73,6 +73,10 @@ def test_explicit_native_route_api_key_remains_authorized(monkeypatch):
 
     _init_anthropic_client(agent, LITERAL_API_KEY, NATIVE_URL, None)
 
-    assert built == [(LITERAL_API_KEY, NATIVE_URL, {"timeout": None, "provider": "anthropic"})]
+    assert built == [(
+        LITERAL_API_KEY,
+        NATIVE_URL,
+        {"timeout": None, "provider": "anthropic", "requested_provider": None},
+    )]
     assert agent.api_key == LITERAL_API_KEY
     assert agent._is_anthropic_oauth is False

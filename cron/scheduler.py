@@ -2466,7 +2466,7 @@ class _FireAudit:
             "deliver_target": self.job.get("deliver"),
             "model": None if non_attributable_moa_aggregate else (getattr(self.agent, "model", None) or self.model or None),
             "duration_ms": int((time.monotonic() - self.t_start) * 1000),
-            "error": ("rate_limited" if error_code == 429 else ("failed" if error else None))})
+            "error": error})
 
 
 

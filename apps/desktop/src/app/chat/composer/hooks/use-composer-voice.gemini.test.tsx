@@ -150,7 +150,14 @@ vi.mock('@/lib/wake-indicator', () => ({
 
 vi.mock('@/store/composer', () => ({
   $voiceConversationStartRequest: { get: () => null },
-  takeVoiceConversationStart: vi.fn(() => mocks.wakeStartPending)
+  // One-shot like the real store: a wake request is consumed once, not on every later render.
+  takeVoiceConversationStart: vi.fn(() => {
+    const pending = mocks.wakeStartPending
+
+    mocks.wakeStartPending = false
+
+    return pending
+  })
 }))
 
 vi.mock('@/store/composer-input-history', () => ({ resetBrowseState: vi.fn() }))

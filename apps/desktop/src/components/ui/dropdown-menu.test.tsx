@@ -530,4 +530,67 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
       expect(content.style.left).toBe(expectedLeft)
     }
   )
+
+  it('re-clamps an open menu when Webapp zoom changes and stops listening on unmount', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 })
+    const bridge = window.hermesDesktop
+    let zoomChanged: (() => void) | undefined
+    const unsubscribe = vi.fn()
+    Object.assign(window, {
+      hermesDesktop: {
+        zoom: {
+          onChanged: (callback: () => void) => {
+            zoomChanged = callback
+
+            return unsubscribe
+          }
+        }
+      }
+    })
+
+    try {
+      const { unmount } = render(
+        <DropdownMenu open>
+          <DropdownMenuContent align="end" side="top">
+            <DropdownMenuItem>Compact conversation</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )
+
+      const content = screen
+        .getByRole('menuitem', { name: 'Compact conversation' })
+        .closest('[data-slot="dropdown-menu-content"]') as HTMLElement
+
+      // 100%: box [1000, 1300] sits inside [8, 1358].
+      const wrapper = stubWrapperRect(content, { left: 1000, width: 300 })
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(content.style.left).toBe('')
+
+      // 200% with no resize event: 1366 / 2 = 683px layout width -> maxRight 675px. The unmoved
+      // 1000px layout offset measures [2000, 2600] on screen => layout [1000, 1300] => shift -625px.
+      window.document.documentElement.style.setProperty('--browser-ui-scale', '2')
+      vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({
+        bottom: 720,
+        height: 320,
+        left: 2000,
+        right: 2600,
+        toJSON: () => ({}),
+        top: 400,
+        width: 600,
+        x: 2000,
+        y: 400
+      })
+      act(() => {
+        zoomChanged?.()
+      })
+      expect(content.style.left).toBe('-625px')
+
+      unmount()
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.assign(window, { hermesDesktop: bridge })
+    }
+  })
 })

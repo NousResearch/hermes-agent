@@ -278,7 +278,8 @@ class ReuseOwners:
             if record["State"]["Running"]:
                 run_capture([docker, "stop", "--time", "10", container_id], timeout=20, check=True)
             # No -f: daemon-side concurrent restarts still protect the container.
-            run_capture([docker, "rm", container_id], timeout=10, check=True)
+            # -v: see ``DockerEnvironment.cleanup``.
+            run_capture([docker, "rm", "-v", container_id], timeout=10, check=True)
             logger.info("Reaped superseded container %s after its last owner exited", container_id[:12])
             return True
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as exc:

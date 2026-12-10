@@ -172,3 +172,32 @@ def test_roster_that_changes_speaker_after_capture_does_not_claim_the_audio():
     _set_roster(receiver, [bot, alice])  # bob leaves, alice joins before the drain
     assert receiver.check_silence() == []
     assert 100 not in receiver._ssrc_to_user
+
+
+def _enable_dave(receiver, monkeypatch):
+    """A DAVE session at protocol 0 (plaintext passes through) whose decrypt returns the frame."""
+    davey = types.ModuleType("davey")
+    davey.MediaType = SimpleNamespace(audio="audio")
+    monkeypatch.setitem(sys.modules, "davey", davey)
+    receiver._vc._connection.dave_session = SimpleNamespace(decrypt=lambda uid, kind, data: data)
+    receiver.refresh_credentials("test")
+
+
+@pytest.mark.parametrize("drain", ["check_silence", "flush_pending"])
+@pytest.mark.parametrize("dave_from_start", [True, False], ids=["roster-ambiguous", "other-speaker"])
+def test_packet_time_inference_does_not_claim_audio_already_pending(monkeypatch, drain, dave_from_start):
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    # Pending audio began with alice and bob both present, or (before DAVE) with bob alone.
+    receiver = _receiver([bot, alice, bob] if dave_from_start else [bot, bob])
+    if dave_from_start:
+        _enable_dave(receiver, monkeypatch)
+    _capture(receiver, 100, age_s=0.0)
+    assert 100 not in receiver._ssrc_to_user
+
+    _set_roster(receiver, [bot, alice])  # bob leaves; alice is now the only participant
+    _enable_dave(receiver, monkeypatch)
+    _capture(receiver, 100, age_s=3.0 if drain == "check_silence" else 0.0)
+
+    # Only the packet that arrived with alice alone is hers.
+    assert [(uid, len(pcm)) for uid, pcm in getattr(receiver, drain)()] == [(42, 192000)]
+    assert not receiver._capture_speaker

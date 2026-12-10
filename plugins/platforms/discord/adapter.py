@@ -1008,7 +1008,7 @@ class VoiceReceiver:
                     # Rejoin race: SPEAKING may never be resent for a user who
                     # was already talking — try the sole-member inference
                     # before giving up on this frame.
-                    user_id = self._infer_user_for_ssrc(ssrc)
+                    user_id = infer_for_packet(self, ssrc)
             if user_id:
                 try:
                     import davey
@@ -1177,7 +1177,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
-from plugins.platforms.discord.adapter_voice_speaker import note_capture_start, sole_allowed_speaker
+from plugins.platforms.discord.adapter_voice_speaker import infer_for_packet, note_capture_start, sole_allowed_speaker
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 

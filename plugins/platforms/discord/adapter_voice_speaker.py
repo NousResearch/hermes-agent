@@ -32,3 +32,15 @@ def note_capture_start(receiver: Any, ssrc: int) -> None:
     the drain attributes that buffer only if the roster still names the same user."""
     if not receiver._buffers[ssrc] and ssrc not in receiver._ssrc_to_user:
         receiver._capture_speaker[ssrc] = sole_allowed_speaker(receiver._vc, receiver._allowed_user_ids)
+
+
+def infer_for_packet(receiver: Any, ssrc: int) -> int:
+    """Infer the speaker for one incoming packet (lock held). PCM already pending for the SSRC
+    whose capture-time answer names someone else (or no one) is dropped before the mapping is
+    cached, so the inferred user is credited only with audio from this packet on."""
+    uid = receiver._infer_user_for_ssrc(ssrc)
+    if uid and receiver._capture_speaker.get(ssrc, uid) != uid:
+        receiver._buffers.pop(ssrc, None)
+        receiver._last_packet_time.pop(ssrc, None)
+        receiver._capture_speaker.pop(ssrc, None)
+    return uid

@@ -2315,7 +2315,7 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
     _sync_bundled_skills_quietly()
 
     # Bridge terminal.* config into TERMINAL_* env for THIS process, like the
-    # CLI (cli.py env_mappings) and gateway (_terminal_env_map) do. The
+    # CLI (cli_config_load) and gateway (gateway/run.py) do via hermes_cli.terminal_env. The
     # dashboard/serve backend runs agents in-process (tui_gateway.ws →
     # server._make_agent) and ticks cron itself when desktop-spawned; without
     # this those consumers saw an unset TERMINAL_ENV and ran every command on

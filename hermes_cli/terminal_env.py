@@ -211,29 +211,6 @@ def apply_legacy_sudo_password(
         target["SUDO_PASSWORD"] = val_str
 
 
-def explicit_terminal_values(
-    raw_cfg: Optional[Mapping[str, Any]],
-    managed_cfg: Optional[Mapping[str, Any]],
-    loaded_t: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Explicit non-null user + managed terminal keys with their expanded, overlay-applied values."""
-    raw_norm = normalize_terminal_mapping(raw_cfg)
-    managed_norm = normalize_terminal_mapping(managed_cfg)
-    explicit_keys = {k for k, v in raw_norm.items() if v is not None} | {
-        k for k, v in managed_norm.items() if v is not None
-    }
-    values = {k: loaded_t[k] for k in explicit_keys if k in loaded_t}
-    # Legacy env_type -> backend: load_config_readonly() seeds DEFAULT_CONFIG["terminal"]["backend"],
-    # so carry the expanded env_type value into "backend" when neither raw nor managed set "backend".
-    raw_has_backend = isinstance(raw_cfg, Mapping) and raw_cfg.get("backend") is not None
-    managed_has_backend = isinstance(managed_cfg, Mapping) and managed_cfg.get("backend") is not None
-    if (not raw_has_backend and not managed_has_backend
-            and isinstance(raw_cfg, Mapping) and raw_cfg.get("env_type") is not None):
-        values["env_type"] = loaded_t.get("env_type", raw_cfg["env_type"])
-        values.pop("backend", None)
-    return values
-
-
 def apply_terminal_env(
     *,
     target: MutableMapping[str, str],

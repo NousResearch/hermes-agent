@@ -4560,8 +4560,26 @@ export const en: Translations = {
     addToChat: 'Add to chat'
   },
 
+  downloads: {
+    heading: (count: number) => `${count} downloads`,
+    activeHeading: (count: number) => `Downloading ${count} file${count === 1 ? '' : 's'}`,
+    connections: (count: number) => `${count} connections`,
+    singleStream: 'single stream',
+    completed: 'Completed',
+    paused: 'Paused',
+    canceled: 'Canceled',
+    failed: 'Failed',
+    pause: 'Pause',
+    resume: 'Resume',
+    cancel: 'Cancel',
+    dismiss: 'Dismiss',
+    showInFolder: 'Open'
+  },
   preview: {
     tab: 'Preview',
+    openFile: 'Open file',
+    documentNotice: (format: string) => `Document text preview (${String(format).toUpperCase()}); layout follows the original file.`,
+    openOriginal: 'Open original file',
     pin: 'Pin to workspace',
     unpin: 'Unpin from workspace',
     closePane: 'Close preview pane',

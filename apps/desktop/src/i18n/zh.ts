@@ -4399,8 +4399,26 @@ export const zhOverrides = {
     addToChat: '添加到对话'
   },
 
+  downloads: {
+    heading: (count: number) => `${count} 个下载`,
+    activeHeading: (count: number) => `正在下载 ${count} 个文件`,
+    connections: (count: number) => `${count} 个连接`,
+    singleStream: '单线程',
+    completed: '已完成',
+    paused: '已暂停',
+    canceled: '已取消',
+    failed: '失败',
+    pause: '暂停',
+    resume: '继续',
+    cancel: '取消',
+    dismiss: '移除',
+    showInFolder: '打开'
+  },
   preview: {
     tab: '预览',
+    openFile: '打开文件',
+    documentNotice: (format: string) => `文档正文预览（${String(format).toUpperCase()}），版式以原文件为准。`,
+    openOriginal: '打开原文件',
     pin: '固定到工作区',
     unpin: '从工作区取消固定',
     closePane: '关闭预览面板',

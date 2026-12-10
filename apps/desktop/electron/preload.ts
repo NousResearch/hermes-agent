@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
+import type { DownloadOptions, DownloadProgress } from './download-manager'
 
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
@@ -479,6 +480,23 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   dropPreviewSigninsForProfile: (request: { profile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-deleted', request),
   openExternal: url => ipcRenderer.invoke('hermes:openExternal', url),
+  downloads: {
+    start: (payload: DownloadOptions & { url: string }) =>
+      ipcRenderer.invoke('hermes:download:start', payload) as Promise<DownloadProgress>,
+    pause: (id: string) => ipcRenderer.invoke('hermes:download:pause', id) as Promise<DownloadProgress | null>,
+    resume: (id: string) => ipcRenderer.invoke('hermes:download:resume', id) as Promise<DownloadProgress | null>,
+    cancel: (id: string) => ipcRenderer.invoke('hermes:download:cancel', id) as Promise<DownloadProgress | null>,
+    list: () => ipcRenderer.invoke('hermes:download:list') as Promise<DownloadProgress[]>,
+    dismiss: (id: string) => ipcRenderer.invoke('hermes:download:dismiss', id) as Promise<boolean>,
+    openFile: (id: string) => ipcRenderer.invoke('hermes:download:open-file', id) as Promise<boolean>,
+    reveal: (id: string) => ipcRenderer.invoke('hermes:download:reveal', id) as Promise<boolean>,
+    onProgress: (callback: (progress: DownloadProgress) => void) => {
+      const listener = (_event: unknown, payload: DownloadProgress) => callback(payload)
+      ipcRenderer.on('hermes:download:progress', listener)
+
+      return () => ipcRenderer.removeListener('hermes:download:progress', listener)
+    }
+  },
   freeTierChallenge: {
     // Load the account service's challenge page in a hidden window (revealed
     // only if the page asks for the human). Resolves with how it ended.

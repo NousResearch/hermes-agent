@@ -23,6 +23,22 @@
   inset: auto;
 }
 
+/* Below wide (breakpoints.ts: max-width 1023.98px): the transcript fills the
+   stage with too little left gutter to clear a floating top-left chip, so keep
+   the anchor in flow above the thread instead of painting over the first
+   message. Simple mode already places the chip in its top band. */
+@media (max-width: 1023.98px) {
+  :root[data-shell='portal'] .chat-agent-chip-anchor[data-placement='floating'] {
+    position: static;
+    inset: auto;
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    padding-block: var(--portal-space-compact) var(--portal-space-tight);
+    padding-inline: var(--portal-space-tight);
+  }
+}
+
 :root[data-shell='portal'] .portal-simple-chip-host {
   display: flex;
   align-items: center;

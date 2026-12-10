@@ -64,7 +64,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
-        attach_reply_owner, bind_reply_owner, claim_pending_turn, reply_owner_bound,
+        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, reply_owner_bound,
         slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import slack_reactions_marker
@@ -86,7 +86,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
-        attach_reply_owner, bind_reply_owner, claim_pending_turn, reply_owner_bound,
+        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, reply_owner_bound,
         slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
@@ -6247,9 +6247,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         with reply_owner_bound(event):
             await super().handle_message(event)
 
-    def claim_follow_up_event(self, event: MessageEvent) -> MessageEvent:
+    def claim_follow_up_event(self, event: MessageEvent):
         # A follow-up with no event of its own, or one taken from the queue overflow: never the opener's lane.
-        return claim_pending_turn(event)
+        return follow_up_owner_bound(event)
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,

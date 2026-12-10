@@ -410,19 +410,40 @@ class GatewayBusySessionMixin:
             event._reply_private = private
         return scoped_turn_actor(event, self._session_state(session_key).turn)
 
-    async def _rotate_durable_active_turn(self, session_key: Optional[str], private: bool) -> None:
+    async def _rotate_durable_active_turn(
+            self, session_key: Optional[str], private: bool, source: SessionSource,
+            follow_up: MessageEvent, pending: Optional[str]) -> bool:
         """The durable active-turn marker judges the turn about to run in-band (*private*, the verdict
-        on its resolved event, ``_follow_up_turn_event``), not the opener: a private follow-up drops
-        it, a normal one after a private opener sets it. The token stays on the opener, whose cleanup
-        clears it."""
+        on its resolved event *follow_up*, ``_follow_up_turn_event``), not the opener: a private
+        follow-up drops it, a normal one after a private opener sets it. The token stays on the
+        opener, whose cleanup clears it.
+
+        False when the follow-up must not run in-band now: it is private and the store raised on
+        every clear attempt, so the opener's marker may still be stored and an unclean restart would
+        resume the session in the channel. The opener keeps its token (its cleanup tries again) and
+        the follow-up goes back to the queue head, like one the recursion cap refuses. A clear the
+        store answers False (a newer turn owns the marker, or the entry is gone) does not hold it."""
         state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         opener = state.turn.event if state is not None else None
         if opener is None:
-            return
-        if private:
-            await self._clear_durable_active_turn(opener)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        elif not getattr(opener, "_gateway_active_turn_token", None):
-            await self._mark_durable_active_turn(opener, session_key, private=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True
+        held = (getattr(opener, "_gateway_active_turn_session_key", None),
+                getattr(opener, "_gateway_active_turn_token", None))
+        if not private:
+            if not held[1]:
+                await self._mark_durable_active_turn(opener, session_key, private=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True
+        if not held[1] or await self._clear_durable_active_turn(opener) or not self._turn_marker_stored(*held):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True
+        opener._gateway_active_turn_session_key, opener._gateway_active_turn_token = held
+        self._requeue_at_depth_cap(session_key, source, follow_up, pending)
+        return False
+
+    def _turn_marker_stored(self, session_key: Optional[str], token: Optional[str]) -> bool:
+        """The store's entry still names *token* as its active turn (a clear that raised published
+        nothing; one it refused names another turn or none)."""
+        entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return entry is not None and entry.active_turn_token == token
 
     def _queue_depth(self, session_key: str, *, adapter: Any = None) -> int:
         """Total pending /queue items for a session — slot + overflow."""

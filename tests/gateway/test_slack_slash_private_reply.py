@@ -1271,6 +1271,55 @@ class TestSlashInBandTurnRecovery:
         live_private = wire.out[-1][0] == "url"
         assert (running, merged[0]["queued_terminal_reply_private"]) == ([live_private], live_private)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clear", ["store-error", "newer-owner"])
+    async def test_private_follow_up_waits_while_the_opener_marker_may_stand(
+            self, adapter, monkeypatch, tmp_path, clear):
+        """A channel slash follow-up runs in-band only once the normal opener's durable marker is
+        known to be gone. When every clear write fails the follow-up does not run under it: it goes
+        back to the queue head and the opener keeps its token for its own cleanup, so an unclean
+        restart cannot resume it in the channel. A clear the store refuses because a newer turn owns
+        the marker does not hold the follow-up back."""
+        from gateway.config import Platform
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        follow_up = await _slash_turn_event(wire, adapter)
+        opener = wire.message("U1", "ordinary opener")
+        runner_type, runner, ctx, _ = _chain_runner_and_ctx(None)
+        runner.session_store = store = _make_db_store(tmp_path)
+        runner.adapters = {Platform.SLACK: adapter}
+        runner._intake_adapter_for = runner._delivery_adapter_for = lambda source: adapter
+        entry = store.get_or_create_session(opener.source)
+        runner._session_key_for_source = lambda _source: entry.session_key
+        ctx.source, ctx.session_key, ctx.session_id = opener.source, entry.session_key, entry.session_id
+        ran = []
+
+        async def in_band_turn(**_kw):
+            ran.append(True)
+            return {"final_response": "done", "messages": []}
+
+        runner._run_agent = in_band_turn
+        try:
+            runner._session_state(entry.session_key).turn.event = opener
+            assert await runner._mark_durable_active_turn(opener, entry.session_key)
+            token = opener._gateway_active_turn_token
+            if clear == "store-error":
+                failed = AsyncMock(side_effect=OSError("clear write failed"))
+                monkeypatch.setattr(runner.async_session_store, "clear_turn_active", failed)
+            else:
+                assert store.mark_turn_active(entry.session_key)  # a newer turn's marker
+            await runner_type._run_agent_queued_followup(
+                runner, ctx, adapter, follow_up.text, follow_up, "first", {"interrupted": True, "messages": []}, None)
+        finally:
+            _close_store_handles(store)
+        if clear == "store-error":
+            assert (ran, opener._gateway_active_turn_token) == ([], token)
+            assert adapter._pending_messages.get(entry.session_key) is follow_up
+        else:
+            assert ran == [True]
+
     def test_event_copy_keeps_the_private_reply_verdict(self, adapter):
         """A copy of an event (a rewrite hook's ``dataclasses.replace``) keeps the runner's
         private-reply verdict instead of falling back to the adapter's answer."""

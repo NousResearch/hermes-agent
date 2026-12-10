@@ -139,7 +139,7 @@ def foreign_systemd_unit_home(system: bool) -> str | None:
 class _ServiceOperation:
     """What one service command learned adopting system units' homes (``service_operation``)."""
     caller_env: str | None  # HERMES_HOME as the operation opened (None: unset), put back at its end if it adopted
-    caller_home: str | None = None  # HERMES_HOME before the operation's first adoption ('' when unset)
+    adopted: bool = False  # True once any sync adopted a unit home during this operation
     foreign_homes: dict[Path, str] = field(default_factory=dict)  # resolved adopted home -> its account
 
 
@@ -167,7 +167,7 @@ def service_operation():
         yield
     finally:
         _operation.reset(token)
-        if operation.caller_home is not None:
+        if operation.adopted:
             if operation.caller_env is None:
                 os.environ.pop("HERMES_HOME", None)
             else:
@@ -212,17 +212,16 @@ def note_adopted_system_home(unit_home: str) -> None:
     ``save_config`` there would then have this account (root under ``sudo``) back up the service
     account's config and build its home skeleton. The unit's account is compared by uid (a name
     that resolves to no account here is another account); when the unit names none, the home counts
-    as another account's unless it is the one this process had before the operation's first adoption
-    (a later sync's prior home is an adopted one) or this account's own default home.
+    as another account's unless it is the ``HERMES_HOME`` the operation opened with (not an adopted
+    home, nor the host scope a ``--all`` verb sets later) or this account's own default home.
     Outside a ``service_operation`` nothing is recorded.
     """
     from hermes_constants import account_default_hermes_home
     operation = _operation.get()
     if operation is None:
         return
-    if operation.caller_home is None:
-        operation.caller_home = os.environ.get("HERMES_HOME", "").strip()
-    prior_home = operation.caller_home
+    operation.adopted = True
+    prior_home = (operation.caller_env or "").strip()
     home = Path(unit_home).expanduser().resolve()
     account = _system_unit_account()
     if account is not None:

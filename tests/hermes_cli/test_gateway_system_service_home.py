@@ -216,6 +216,35 @@ def test_restart_all_in_the_service_homes_skips_the_api_port_wait_without_loadin
     assert service_account.snapshot() == before
 
 
+def test_restart_all_on_a_unit_naming_no_account_judges_by_the_callers_home(service_account, monkeypatch):
+    target = service_account.target_home
+    with (target / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("platforms:\n  api_server:\n    enabled: true\n    port: 18765\n")
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", ""), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.get_default_hermes_root", lambda: target)
+    monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
+    monkeypatch.setattr(gw, "kill_gateway_processes", lambda **k: 0)
+    monkeypatch.setattr(gw, "_wait_for_gateway_exit", lambda **k: True)
+    monkeypatch.setattr(gw, "_discard_dead_host_record", lambda: None)
+    monkeypatch.setattr("gateway.restart_notice.write_planned_restart_marker", lambda *a, **k: None)
+    waited, loads = [], []
+    monkeypatch.setattr(gw, "_wait_for_tcp_port_free", lambda host, port, **k: waited.append(port) or True)
+    real_loader = gw.load_gateway_config
+    monkeypatch.setattr(gw, "load_gateway_config",
+                        lambda **k: loads.append(hermes_constants.get_hermes_home()) or real_loader(**k))
+    before = service_account.snapshot()
+
+    _cli("restart", "--all", "--system", "--yes")
+
+    assert waited == []
+    assert loads == []
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
+    assert service_account.snapshot() == before
+
+
 def _restart_live_service(service_account, monkeypatch, config_text: str, **env: str) -> list[float]:
     """``restart --system`` against a live service gateway whose home holds *config_text*, with *env*
     set after the install; returns the drain budgets the graceful restart waited with."""

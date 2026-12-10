@@ -2252,27 +2252,29 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         the user already sees. Ephemerals don't auto-clear the Assistant status, so clear it here."""
         # Slack's response_url has the same ~40k char limit as chat_postMessage.
         chunks = self._format_chunks(content)
-        budget = self._SLASH_URL_POSTS - slash_ctx["posts"]
-        if 0 < budget < len(chunks):
+        budget = max(self._SLASH_URL_POSTS - slash_ctx["posts"], 0)
+        url_chunks = chunks[:budget]
+        if url_chunks and budget < len(chunks):
             # The response_url has room for part of it: close that part with a notice instead of
             # silently dropping the tail (#19688).
-            dropped = len(chunks) - budget
-            chunks = chunks[:budget]
-            chunks[-1] = (
-                chunks[-1].rstrip() + t("platform.slack.slash.reply_truncated", count=str(dropped)))
+            url_chunks[-1] = url_chunks[-1].rstrip() + t(
+                "platform.slack.slash.reply_truncated", count=str(len(chunks) - budget))
         delivered, error = (
-            await self._send_slash_ephemeral(slash_ctx, chunks) if budget > 0 else (0, ""))
-        if delivered < len(chunks):
+            await self._send_slash_ephemeral(slash_ctx, url_chunks) if url_chunks else (0, ""))
+        done = bool(url_chunks) and delivered == len(url_chunks)
+        if not done:
             if error:
                 logger.warning(
                     "[Slack] response_url slash reply failed (%s); retrying via chat.postEphemeral",
                     error)
+            # Everything the user has not seen, uncut: this lane has no post budget.
             landed, error = await self._post_ephemeral_fallback(
                 chat_id, slash_ctx, chunks[delivered:])
             delivered += landed
+            done = delivered == len(chunks)
         if delivered:
             slash_ctx["replied"] = True
-        if delivered == len(chunks):
+        if done:
             await self._clear_thread_status_quietly(chat_id, metadata)
             return SendResult(success=True, message_id=None)
         # The user still has the ack; the error is returned so the gateway can react.

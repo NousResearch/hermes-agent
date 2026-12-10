@@ -107,6 +107,8 @@ def test_push_config_sent_with_the_message_belongs_to_the_sender(monkeypatch):
     """A push config carried in the message itself is stored for the sender's task: while the task
     is in flight the sender reads it back and another peer gets task-not-found."""
     _named_peers(monkeypatch)
+    # Both waits below poll over HTTP; keep the per-peer limit out of the way of a slow runner.
+    monkeypatch.setenv("A2A_RATE_LIMIT", "100000")
     release = threading.Event()
     adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: release.wait(timeout=10) and "ok")
     hook = {"url": "https://receiver.example/inline"}

@@ -1,0 +1,45 @@
+name: accounts-limits
+title: "Accounts & Limits"
+repo: https://github.com/Eltaweeel/hermes-accounts-limits
+sha: fe050c065887cc10f01dd2c64ba05b9436daf7f5
+subdir: catalog
+version: "5.0.0"
+description: >-
+  Multi-provider account inventory, live subscription limits (5-hour and weekly
+  progress bars with reset countdowns), pool strategy switching, user-configurable
+  weighted pool ratios (50/50 to 90/10 presets or custom 5-95% splits with
+  interleaved schedule preview), and 90-day cost, token, and prompt-cache analytics
+  for Hermes Desktop. Analytics aggregate local read-only numeric usage counters
+  across Hermes Agent (all profiles' state.db), Codex CLI, Claude Code, OpenCode,
+  Pi Agent, Grok Build, and Antigravity with 24h/7d/30d/90d DST-safe IANA timezone
+  charts, API-equivalent USD cost estimation, configurable retention (default 92
+  days up to unlimited), custom per-model pricing overrides, model alias rules, and
+  include/exclude filters. Native Hermes Desktop sidebar page, Command Palette
+  shortcut, and status bar chip adapting to Light and Dark themes. Disclosure —
+  public Hermes APIs only (agent.credential_pool.read_credential_pool,
+  agent.account_usage.fetch_account_usage with read_only=True, and
+  hermes_cli.config.set_config_value); never reads .env, auth.json, browser
+  profiles, keychains, or vendor CLI login tokens directly, and strips secret
+  fields before responding; reads only numeric token/model columns from local
+  usage logs for 90-day analytics (never prompts or message text); writes settings
+  and rollup cache under $HERMES_HOME/account-controls/ and updates
+  credential_pool_strategies.<provider> in config.yaml only on explicit user click;
+  no direct third-party HTTP calls, no shell commands, no background processes,
+  no self-updater, and zero telemetry.
+maintainer: Eltaweeel
+tier: community
+category: desktop
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/Eltaweeel/hermes-accounts-limits/blob/fe050c065887cc10f01dd2c64ba05b9436daf7f5/catalog/README.md
+readme: true
+image: https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/screenshots/limits-and-routing.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/screenshots/analytics-90d.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/screenshots/pricing-and-filters.png
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

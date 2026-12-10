@@ -482,6 +482,47 @@ def test_an_undo_that_may_finish_on_a_second_run_asks_for_the_undo_again_not_the
     assert (dst / "SOUL.md").read_text() == "cloud persona\n" and not (dst / "skills/mine").exists()
 
 
+def test_a_keep_host_import_that_restarted_its_gateway_does_not_say_the_gateway_was_not_started(
+        homes, monkeypatch, capsys, install_memory_provider):
+    """On an s6 host a --keep-host import pauses the gateway and starts it again after the restore,
+    also when the import installed a memory provider plugin and asks for a second run. Its closing
+    lines must not claim the gateway was left stopped; the second run pauses it again and finishes."""
+    from gateway import control_socket
+    from hermes_cli import backup_keep_host as keep_host
+    from hermes_cli import profiles_remove, service_manager
+    src, dst, tmp = homes
+    started = []
+
+    class Manager:
+        def _run_svc(self, *args):
+            pass
+
+        def start(self, slot):
+            started.append(slot)
+
+    monkeypatch.setattr(keep_host, "_s6_slot", lambda home: "gateway-default")
+    monkeypatch.setattr(service_manager, "S6ServiceManager", Manager)
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda home, timeout: {"pausing": True})
+    monkeypatch.setattr(profiles_remove, "wait_profile_unowned", lambda home, timeout: True)
+    install_memory_provider(src, ".memstore")
+    with (src / "config.yaml").open("a") as config:
+        config.write("memory:\n  provider: declaring\n")
+    _write(tmp, ".memstore/peer.json", "peer\n")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    (tmp / ".memstore/peer.json").unlink()
+    capsys.readouterr()
+
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+    out = capsys.readouterr().out
+
+    assert started == ["gateway-default"]
+    assert "was not started" not in out
+    assert out.splitlines()[-1] == "Run the same import again; it may restore them."
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert (tmp / ".memstore/peer.json").read_text() == "peer\n"
+    assert started == ["gateway-default"] * 2
+
+
 @pytest.mark.parametrize("refusal", [errno.EXDEV, errno.EBUSY], ids=["cross-device", "busy"])
 def test_a_second_run_that_cannot_rename_its_extended_undo_point_leaves_it_and_restores_nothing(
         homes, monkeypatch, capsys, install_memory_provider, refusal):

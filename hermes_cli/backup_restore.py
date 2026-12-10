@@ -613,10 +613,12 @@ class ExternalPlan:
             return f"{head} Fix the cause and re-run the import."
         others = skipped - len(self.rerun)
         plugins = ", ".join(f"'{display_text(name)}'" for name in self.arrived)
+        # On an s6 host --keep-host starts the gateway again after each run and pauses it for the next.
+        held = "" if getattr(args, "keep_host", False) else ". The gateway service was not started, so it cannot refuse that run"
         return "\n".join([
             f"{head} This import installed memory provider plugin{'s' if len(self.arrived) > 1 else ''} {plugins}; "
-            f"running the same import again may restore {len(self.rerun)} of them. The gateway service was not "
-            "started, so it cannot refuse that run:", *(f"  {line}" for line in rerun_lines(args, archive)),
+            f"running the same import again may restore {len(self.rerun)} of them{held}:",
+            *(f"  {line}" for line in rerun_lines(args, archive)),
             f"Fix the cause for the other {others}, then run the same import again; it may restore the "
             f"{len(self.rerun)} left out for now." if others else RERUN_LINE])
 

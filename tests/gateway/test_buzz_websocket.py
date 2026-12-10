@@ -13,6 +13,7 @@ import time
 import pytest
 
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
+from tests.waiting import async_wait_until
 
 _buzz_mod = load_plugin_adapter("buzz")
 BuzzAdapter = _buzz_mod.BuzzAdapter
@@ -702,6 +703,58 @@ async def test_restricted_channel_not_readopted_by_discovery():
     assert CHANNEL not in adapter._channel_state, (
         "restricted channel must not be re-adopted by discovery"
     )
+
+
+# ── Rate-limited CLOSED: re-send that one REQ, keep the socket ────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sub_id", "tag", "value"),
+    [("hermes-buzz-1", "#h", "0f0e0d0c-0b0a-4123-8123-cafecafecafe"), (_buzz_mod._WS_MEMBERSHIP_SUB_ID, "#p", SELF_PUBKEY)],
+)
+async def test_rate_limited_closed_resends_only_that_subscription(sub_id, tag, value):
+    """A relay that throttles the subscribe burst answers each suppressed REQ with a
+    rate-limited CLOSED. Reconnecting re-sends every REQ into the same quota, so an agent
+    in enough conversations reconnect-looped forever: the socket must stay up and only
+    the throttled REQ (channel or membership) go out again."""
+    other = "0f0e0d0c-0b0a-4123-8123-cafecafecafe"
+    adapter = _make_adapter()
+    adapter._channel_state = {
+        CHANNEL: {"chat_type": "group", "last_ts": 1_700_000_000, "seen": {}},
+        other: {"chat_type": "group", "last_ts": 1_700_000_000, "seen": {}},
+    }
+    subscriptions = {"hermes-buzz-0": CHANNEL, "hermes-buzz-1": other, _buzz_mod._WS_MEMBERSHIP_SUB_ID: None}
+
+    class _Ws:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+    ws = _Ws()
+    closed = ["CLOSED", sub_id, "rate-limited: quota exceeded; retry in 1s"]  # the shortest wait the adapter keeps
+    await adapter._handle_ws_message(ws, subscriptions, closed)
+    await async_wait_until(lambda: ws.sent, what="the rate-limited REQ to be re-sent")
+
+    assert [frame[:2] for frame in ws.sent] == [["REQ", sub_id]]
+    assert ws.sent[0][2][tag] == [value]
+    assert set(subscriptions) == {"hermes-buzz-0", "hermes-buzz-1", _buzz_mod._WS_MEMBERSHIP_SUB_ID}
+    assert not adapter._restricted_channels
+    # Any other non-membership CLOSED still tears the socket down to reconnect.
+    with pytest.raises(ConnectionError):
+        await adapter._handle_ws_message(ws, subscriptions, ["CLOSED", sub_id, "error: shutting down"])
+
+
+def test_rate_limited_retry_waits_for_the_relay_hint_and_spreads_the_burst():
+    """A re-send never goes out before the relay's "retry in <N>s" (5 s when it gives no
+    hint, never at once), and the rejections of one burst do not come back as one burst."""
+    hinted = [_buzz_mod._rate_limited_retry_delay("rate-limited: quota exceeded; retry in 7s") for _ in range(20)]
+    assert all(7 <= delay <= 14 for delay in hinted)
+    assert len(set(hinted)) > 1
+    assert all(5 <= _buzz_mod._rate_limited_retry_delay("rate-limited: slow down") <= 10 for _ in range(20))
+    assert _buzz_mod._rate_limited_retry_delay("rate-limited: quota exceeded; retry in 0s") >= 1
 
 
 # ── WS periodic discovery (#93557 / #75107) ────────────────────────────────

@@ -855,7 +855,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_BACKGROUND_NOTIFICATIONS` | Background process notification mode in gateway: `concise` (default), `all`, `result`, `error`, `off` |
 | `HERMES_EPHEMERAL_SYSTEM_PROMPT` | Ephemeral system prompt injected at API-call time (never persisted to sessions) |
 | `HERMES_PREFILL_MESSAGES_FILE` | Path to a JSON file of ephemeral prefill messages injected at API-call time. |
-| `HERMES_PROXY_TOKEN` | Pins the caller token [`hermes proxy`](../user-guide/features/subscription-proxy.md) clients must send as their API key. Unset: a token is minted at each start. Secret; keep it in the profile's `.env`. |
+| `HERMES_PROXY_TOKEN` | Pins the caller token [`hermes proxy`](../user-guide/features/subscription-proxy.md) clients must send as their API key. Unset: the token already published in `proxy_token` is reused, or one is minted. Secret; keep it in the profile's `.env`. |
 | `HERMES_ALLOW_PRIVATE_URLS` | `true`/`false` — allow tools to fetch localhost/private-network URLs. Off by default in gateway mode. |
 | `HERMES_REDACT_SECRETS` | `true`/`false` — control secret redaction in tool output, logs, and chat responses (default: `true`). |
 | `HERMES_WRITE_SAFE_ROOT` | Optional directory prefix that **hard-blocks** `write_file`/`patch` writes outside the listed roots (no approval prompt). Supports multiple directories separated by `os.pathsep` (`:` on Unix, `;` on Windows). See [HERMES_WRITE_SAFE_ROOT](#hermes_write_safe_root) below. |

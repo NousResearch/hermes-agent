@@ -47,7 +47,7 @@ DEFAULT_HOST = "127.0.0.1"
 # including chunked bodies.
 MAX_REQUEST_BYTES = 10_000_000
 
-# Lets the operator pin the caller token (from .env) instead of a fresh one per start; it is the
+# Lets the operator pin the caller token (from .env) over the published one; it is the
 # proxy's own token, never the upstream credential, and is never forwarded upstream.
 PROXY_TOKEN_ENV = "HERMES_PROXY_TOKEN"
 

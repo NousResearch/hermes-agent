@@ -7,6 +7,7 @@ import contextlib
 import logging
 import os
 import secrets
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -47,6 +48,26 @@ def _write_token_file(path: Path, token: str) -> None:
         raise
 
 
+def _reusable_token(path: Path) -> str | None:
+    """The token an earlier or still-running listener of this profile published at ``path``, if it
+    can be trusted: a regular file (a link is not followed), owner-only and owned by this account
+    on POSIX, holding a token clients can send. Anything else gets a fresh token published over it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        st = os.fstat(handle.fileno())
+        if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
+            return None
+        raw = handle.read(4096)
+    try:
+        token = raw.decode("utf-8").removesuffix("\n")
+    except UnicodeDecodeError:
+        return None
+    return token if proxy_token_is_sendable(token) else None
+
+
 def cmd_proxy_start(args: Any) -> int:
     """Run the proxy server in the foreground."""
     if not AIOHTTP_AVAILABLE:
@@ -68,24 +89,30 @@ def cmd_proxy_start(args: Any) -> int:
     port = getattr(args, "port", None) or DEFAULT_PORT
     # Any local account can reach a loopback port, so callers must present a token only the
     # operator's account can read: the pinned .env value (read through the profile's secret
-    # scope), else a fresh one per start.
+    # scope), else the one this profile already published (so every listener of the profile
+    # accepts what the file says), else a fresh one.
     pinned = get_env_value(PROXY_TOKEN_ENV) or ""
     if pinned and not proxy_token_is_sendable(pinned):
         _err(f"Error: {PROXY_TOKEN_ENV} has leading or trailing whitespace, is only whitespace, or "
              f"contains a control character (such as a line break); clients could never send it "
              f"as-is. Fix it in {display_hermes_home()}/.env or unset it.")
         return 2
-    proxy_token = pinned or secrets.token_urlsafe(32)
+    token_path = get_hermes_home() / PROXY_TOKEN_FILE
+    shown_path = f"{display_hermes_home()}/{PROXY_TOKEN_FILE}"
+    reused = None if pinned else _reusable_token(token_path)
+    proxy_token = pinned or reused or secrets.token_urlsafe(32)
+    origin = (f"pinned by {PROXY_TOKEN_ENV}; also in {shown_path}" if pinned else
+              f"reused from {shown_path}; delete that file to rotate it" if reused else
+              f"minted; also in {shown_path}, reused until that file is deleted")
 
     def publish() -> None:  # only once bound: a failed start must not replace a running proxy's token
-        _write_token_file(get_hermes_home() / PROXY_TOKEN_FILE, proxy_token)
+        _write_token_file(token_path, proxy_token)  # a reused token is rewritten identically
         _err(
             f"Hermes proxy for {adapter.display_name}\n"
             f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"
             f"  Forwarding to: (resolved per-request from your subscription)\n"
             f"  API key:       {proxy_token}\n"
-            f"                 (also in {display_hermes_home()}/{PROXY_TOKEN_FILE}; "
-            f"set {PROXY_TOKEN_ENV} in .env to keep one across restarts)\n"
+            f"                 ({origin})\n"
             f"\n"
             f"Press Ctrl+C to stop."
         )

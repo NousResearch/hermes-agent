@@ -46,9 +46,12 @@ hermes proxy start
 Hermes proxy for Nous Portal
   Listening on:  http://127.0.0.1:8645/v1
   Forwarding to: (resolved per-request from your subscription)
-  API key:       9f3k...  (printed per start)
-                 (also in ~/.hermes/proxy_token; set HERMES_PROXY_TOKEN in .env to keep one across restarts)
+  API key:       9f3k...
+                 (minted; also in ~/.hermes/proxy_token, reused until that file is deleted)
 ```
+
+A later start in the same profile prints `(reused from ~/.hermes/proxy_token; delete that file to rotate it)`
+instead, so every proxy you run in one profile accepts the same key.
 
 Leave this running in the foreground. Use `tmux`, `nohup`, or a systemd
 unit if you want it to survive logout.
@@ -65,12 +68,15 @@ Model:      Hermes-4-70B    # or Hermes-4.3-36B, Hermes-4-405B
 
 Every other local OS account can reach a loopback port, so the proxy
 answers only callers that send its token as a Bearer token in the `Authorization` header.
-A new token is minted on each start and, once the port is bound, written
+The first start mints a token and, once the port is bound, writes it
 owner-only (0600 on POSIX; on Windows the file inherits its directory's permissions)
 to `proxy_token` in the active profile's home (`~/.hermes/proxy_token`
-for the default profile); to keep one across restarts (for apps whose config
-you don't want to edit each time) set `HERMES_PROXY_TOKEN` in that profile's
-`.env` (no leading or trailing whitespace, no control characters).
+for the default profile). Later starts in that profile, including a second
+proxy on another port or provider, reuse it, so the token persists across
+restarts until you delete the file. A file that is a link, readable by other
+accounts, or not a usable token is replaced with a fresh one. To choose the
+value yourself, set `HERMES_PROXY_TOKEN` in that profile's `.env` (no leading
+or trailing whitespace, no control characters); it wins over the file.
 The token never leaves the proxy: it attaches your real Portal credential to
 the upstream request instead. Refreshes happen automatically when the bearer
 approaches expiry.
@@ -139,8 +145,8 @@ Edit `~/.openviking/ov.conf`:
 ```
 
 Set `api_key` to the token `hermes proxy start` prints (also in
-`~/.hermes/proxy_token`). To keep the same value across restarts, pin it with
-`HERMES_PROXY_TOKEN` as described above.
+`~/.hermes/proxy_token`). It stays the same across restarts until that file is
+deleted or you pin another value with `HERMES_PROXY_TOKEN`.
 
 Then start your proxy in a terminal alongside `openviking-server`:
 

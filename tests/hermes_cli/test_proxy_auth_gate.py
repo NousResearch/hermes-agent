@@ -3,8 +3,8 @@
 The proxy attaches the operator's real upstream credential to every forwarded
 request, and a loopback port is reachable from every local OS account, so each
 ``/v1`` caller must present the proxy's own token before a credential is even
-resolved. ``hermes proxy start`` mints it per start (or takes the pinned
-HERMES_PROXY_TOKEN) and publishes it owner-only under HERMES_HOME. Browser
+resolved. ``hermes proxy start`` takes the pinned HERMES_PROXY_TOKEN, else reuses the profile's
+published token, else mints one, and publishes it owner-only under HERMES_HOME. Browser
 requests are refused separately by the ``local_only`` middleware (test_proxy.py).
 """
 
@@ -195,7 +195,7 @@ def test_start_reports_a_publication_failure_as_such(tmp_path, monkeypatch, caps
     assert "failed to bind" not in err
 
 
-def test_start_mints_a_fresh_token_and_publishes_it_owner_only(tmp_path, monkeypatch):
+def test_start_mints_a_token_once_and_publishes_it_owner_only(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
     first = _start(monkeypatch)
@@ -204,9 +204,94 @@ def test_start_mints_a_fresh_token_and_publishes_it_owner_only(tmp_path, monkeyp
     assert published.read_text().strip() == first
     if os.name == "posix":
         assert stat.S_IMODE(published.stat().st_mode) == 0o600
+    published.unlink()  # deleting the file is how the token is rotated
     second = _start(monkeypatch)
     assert second != first
     assert published.read_text().strip() == second
+
+
+def _start_on(monkeypatch, port: int, capsys) -> tuple[str, str]:
+    """Run ``hermes proxy start --port <port>`` through its bind; return (served token, stderr)."""
+    served: dict[str, Any] = {}
+
+    async def fake_run_server(adapter, **kwargs):
+        served.update(kwargs)
+        kwargs["on_listening"]()
+
+    monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
+    monkeypatch.setattr(proxy_cli, "run_server", fake_run_server)
+    assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host=None, port=port)) == 0
+    assert served["port"] == port
+    return served["proxy_token"], capsys.readouterr().err
+
+
+async def _health_status(listener_token: str, presented: str) -> int:
+    """Status a listener serving ``listener_token`` gives a caller presenting ``presented``."""
+    px_runner, px_base = await _start_runner(create_app(FakeAdapter("http://127.0.0.1:1/v1"), proxy_token=listener_token))
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{px_base}/health", headers={"Authorization": f"Bearer {presented}"}) as resp:
+                return resp.status
+    finally:
+        await px_runner.cleanup()
+
+
+def test_listeners_in_one_profile_share_the_published_token(tmp_path, monkeypatch, capsys):
+    """A second listener (another port or provider) in the same profile reuses the published token,
+    so the file keeps naming a key the first listener, still running, accepts."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    first, first_err = _start_on(monkeypatch, 18645, capsys)
+    second, second_err = _start_on(monkeypatch, 18646, capsys)
+    published = (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text().strip()
+    assert first == second == published
+    assert "minted" in first_err and "reused from" in second_err
+    if os.name == "posix":
+        assert stat.S_IMODE((tmp_path / proxy_cli.PROXY_TOKEN_FILE).stat().st_mode) == 0o600
+    assert asyncio.run(_health_status(first, published)) == 200  # the first listener
+
+
+def _plant_symlink(path, tmp_path):
+    target = tmp_path.parent / f"{tmp_path.name}-other-token"
+    target.write_text("someone-elses-token\n")
+    target.chmod(0o600)
+    path.symlink_to(target)
+
+
+def _plant_group_readable(path, _tmp_path):
+    path.write_text("readable-by-the-group\n")
+    path.chmod(0o640)
+
+
+def _plant_unsendable(path, _tmp_path):
+    path.write_text("two\nlines\n")
+    path.chmod(0o600)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("plant", [_plant_symlink, _plant_group_readable, _plant_unsendable])
+def test_start_replaces_a_token_file_it_cannot_trust(tmp_path, monkeypatch, plant):
+    """Only a regular, owner-only file holding a sendable token is reused; a link, a file others
+    can read, or one no client could send gets a freshly minted token published over it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    published = tmp_path / proxy_cli.PROXY_TOKEN_FILE
+    plant(published, tmp_path)
+    token = _start(monkeypatch)
+    assert token not in {"someone-elses-token", "readable-by-the-group", "two\nlines", "two"}
+    assert len(token) >= 32
+    assert not published.is_symlink()
+    assert published.read_text().strip() == token
+    assert stat.S_IMODE(published.stat().st_mode) == 0o600
+
+
+def test_the_pin_overrides_a_published_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    minted = _start(monkeypatch)
+    monkeypatch.setenv("HERMES_PROXY_TOKEN", "pinned-token")
+    assert _start(monkeypatch) == "pinned-token" != minted
+    assert (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text().strip() == "pinned-token"
 
 
 @pytest.mark.platforms("posix")

@@ -101,8 +101,8 @@ moves is the place it lands:
 | `panes` with `collapsible: true` | Leave the grid below 640px and reveal as an edge overlay. | Leave the grid below 1024px and open as a sheet past the rail; a plugin pane's sheet keeps the `width` it declared (up to the room a sheet may take). |
 | `routes` | A full page in the workspace pane. | A page painted over the kept chat (the chat stays mounted underneath). |
 | Page sizing | The page gets a block box with a definite height. | The same. Size your root with `h-full`; a `flex-1 min-h-0` root collapses to its content in both shells. |
-| `sidebar.nav` | A nav row in the sidebar. | A button on the 60px global rail: your `codicon`, your `label` as its tooltip, lit on your route and its sub-routes; right-click opens your Settings ▸ Plugins page. |
-| `sidebarNav.prefs` | Hide/order the nav rows. | The same ids on the rail (`capabilities`, `artifacts`, `cron`, plugin pages). Chats and Agents lead and Settings stays at the foot; `new-session` and `messaging` have no rail button. |
+| `sidebar.nav` | A nav row in the sidebar. | A row in the collapsible global nav (80px collapsed, 200–240px expanded): your `codicon` and `label` on the row, and the label becomes the row's tooltip while the nav is collapsed; lit on your route and its sub-routes; right-click opens your Settings ▸ Plugins page. |
+| `sidebarNav.prefs` | Hide/order the nav rows. | The same ids in the global nav (`capabilities`, `artifacts`, `cron`, plugin pages). Chats and Agents lead and Settings stays at the foot; `new-session` and `messaging` have no nav row. |
 | `sessionRow.leading` / `.trailing` | After the row's status dot / before its actions. | Inside the row's one button: before the title / before the age. [Keep them decorations](#session-rows--decorations--the-session-list-api). |
 | `sidebar.profileGroup.header` | Top of an expanded profile group (Sessions grouped by profile). | Under each expanded agent's heading in the Agents section; `route.connectionId` is that agent's machine. |
 | `titleBar.left` / `.center` / `.right`, `titleBar.tools.*` | The titlebar's clusters; unmounted while an overlay page (Settings, Agents, …) is open. | The band's clusters; kept mounted (hidden) while Agents, Routines or Settings is open, since those are everyday destinations. |
@@ -284,7 +284,8 @@ Import the area constants from the SDK; each area has its own `data` payload.
 | Full page | `ROUTES_AREA` | `data: { path }` + `render` |
 | Sidebar nav | `SIDEBAR_NAV_AREA` | `data: { path, label, codicon }` |
 | Status bar | `STATUSBAR_AREAS.left` / `.right` | `render` (or `data` as `StatusbarItem`) |
-| Title bar | `TITLEBAR_AREAS.left` / `.center` / `.right` | `data` as `TitlebarTool`, or a mount-scoped `<Contribute>` |
+| Title-bar slot | `TITLEBAR_AREAS.left` / `.center` / `.right` | `render` only (a mount-scoped component) — [not `data`](#status-bar-and-title-bar) |
+| Title-bar tool | `titleBar.tools.left` / `titleBar.tools.right` (no exported constant) | `data` as `TitlebarTool` — the band draws it as one of its own buttons |
 | Page header | `WORKSPACE_PAGE_HEADER_AREA` | `<WorkspacePageHeaderControl>` inside your page (inline in a split tile) |
 | ⌘K palette | `PALETTE_AREA` | `data: PaletteContribution` |
 | Keybind | `KEYBINDS_AREA` | `data: KeybindContribution` |
@@ -379,8 +380,16 @@ ctx.register({
 })
 ```
 
-Title-bar tools live in `TITLEBAR_AREAS.left | .center | .right` as `TitlebarTool`
-data (`{ id, label, icon, active?, onSelect? }`).
+Two different things live at the top of the window, and they take different shapes:
+
+- **A title-bar tool** is `data` as `TitlebarTool` (`{ id, label, icon, active?, onSelect? }`)
+  in the `titleBar.tools.left` / `titleBar.tools.right` area. The band draws it as one of
+  its own buttons — the same pipe a page's own chrome uses (the Kanban board switcher).
+  No area constant covers this one, so write the id out.
+- **A title-bar slot** is `TITLEBAR_AREAS.left | .center | .right`, and a slot renders a
+  contribution's `render` **only**. A `data`-only record there is still counted as "this
+  page owns the title bar": it hides the app's own controls and leaves an empty strip on
+  every route, while painting nothing itself.
 
 Title-bar slots are **permanent mount points**: a component you register there
 stays mounted while the user moves between the chat and full pages (Capabilities,
@@ -2636,6 +2645,9 @@ pipeline as a trust boundary.
 - **One id, one file.** Two folders exporting the same `id` (a standalone install
   beside a unified-package copy) load first-wins in folder-name order; the later
   one shows `duplicate id` on its own row in Capabilities ▸ Plugins.
+- **A `titleBar.left|.center|.right` slot draws `render`, never `data`.** A `data`-only
+  record there claims the band (hiding the app's own controls on every route) and paints
+  nothing. Put tools in `titleBar.tools.left|right` as `TitlebarTool` `data` instead.
 - **`ctx.socket` is a no-op on OAuth remotes.** Always have a polling fallback.
 
 ## Reference

@@ -190,9 +190,18 @@ def _url_digest(url: str) -> str:
     return hashlib.sha256(url.encode("ascii", "replace")).hexdigest()
 
 
-def record_shrunk_image_replacements(agent: Any, replacements: dict[str, str]) -> None:
+def record_shrunk_image_replacements(
+    agent: Any,
+    replacements: dict[str, str],
+    *,
+    active_urls: Optional[Any] = None,
+) -> None:
     """Remember shrunk data URLs per ``(provider, base_url, model)`` so later tool-loop
-    iterations and replayed turns reuse the exact same bytes without mutating canonical history."""
+    iterations and replayed turns reuse the exact same bytes without mutating canonical history.
+
+    Pass ``active_urls`` (e.g. every inline data URL currently in ``api_messages``) so entries
+    still referenced by the active conversation are never evicted while in use.
+    """
     if not replacements:
         return
     cache = getattr(agent, "_shrunk_image_cache", None)
@@ -200,19 +209,39 @@ def record_shrunk_image_replacements(agent: Any, replacements: dict[str, str]) -
         cache = OrderedDict()
         agent._shrunk_image_cache = cache
     rkey = _route_cache_key(agent)
+    protected: set[tuple[tuple[str, str, str], str]] = set()
     for orig_url, shrunk_url in replacements.items():
         if not orig_url or not shrunk_url or orig_url == shrunk_url:
             continue
-        # If pass 2 further shrank a pass-1 result, update the earlier key to point straight to pass 2.
+        # If pass 2 further shrank a pass-1 result, update the original key in place without
+        # inserting a dead intermediate pass-1 key that would consume cache slots and evict live entries.
+        chained = False
         for existing_key, existing_val in list(cache.items()):
             if existing_key[0] == rkey and existing_val == orig_url:
                 cache[existing_key] = shrunk_url
                 cache.move_to_end(existing_key)
-        entry_key = (rkey, _url_digest(orig_url))
-        cache[entry_key] = shrunk_url
-        cache.move_to_end(entry_key)
-        while len(cache) > _SHRUNK_IMAGE_CACHE_MAX:
-            cache.popitem(last=False)
+                protected.add(existing_key)
+                chained = True
+        if not chained:
+            entry_key = (rkey, _url_digest(orig_url))
+            cache[entry_key] = shrunk_url
+            cache.move_to_end(entry_key)
+            protected.add(entry_key)
+    if active_urls:
+        active_set = {u for u in active_urls if isinstance(u, str) and u}
+        active_digests = {_url_digest(u) for u in active_set}
+        for existing_key, existing_val in list(cache.items()):
+            if existing_key[0] == rkey and (existing_key[1] in active_digests or existing_val in active_set):
+                cache.move_to_end(existing_key)
+                protected.add(existing_key)
+    max_entries = max(_SHRUNK_IMAGE_CACHE_MAX, len(protected))
+    if len(cache) <= max_entries:
+        return
+    for candidate_key in list(cache.keys()):
+        if len(cache) <= max_entries:
+            break
+        if candidate_key not in protected:
+            del cache[candidate_key]
 
 
 def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
@@ -235,9 +264,12 @@ def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
             url = _extract_part_data_url(part)
             if url is None:
                 continue
-            shrunk = cache.get((rkey, _url_digest(url)))
+            entry_key = (rkey, _url_digest(url))
+            shrunk = cache.get(entry_key)
             if shrunk is None or shrunk == url:
                 continue
+            if isinstance(cache, OrderedDict):
+                cache.move_to_end(entry_key)
             replacement = _replace_part_data_url(part, shrunk)
             if replacement is not None:
                 if new_content is None:

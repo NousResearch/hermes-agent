@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from tools.file_operations_common import ZeroMatchHint
 from tools.file_tools import search_tool
 
 
@@ -89,6 +90,27 @@ class TestZeroMatchProbe:
         assert r["total_count"] == 0
         assert "warning" not in r
 
+    def test_a_hint_whose_only_hits_are_read_blocked_is_dropped(self, proj):
+        # read_file refuses .env, so the hint must not name it or count its matches:
+        # a count that appears only when a guess matches turns the probe into a regex oracle.
+        d = proj / "proj"
+        (d / ".env").write_text("OPENAI_API_KEY=sk-secret123\n")
+        r = json.loads(search_tool("sk-secret1", path=str(d), task_id="t-zm-blocked-only"))
+        assert r["total_count"] == 0
+        assert "warning" not in r
+
+    @pytest.mark.parametrize("multi_root", [False, True])
+    def test_read_blocked_hits_leave_the_hint_names_and_counts(self, proj, multi_root):
+        d = proj / "proj"
+        (d / ".secretdir").mkdir()
+        (d / ".secretdir" / "conf.cfg").write_text("SHARED_NEEDLE = 1\n")
+        (d / ".env").write_text("SHARED_NEEDLE=a\nSHARED_NEEDLE=b\n")
+        path = f"{d}, {proj / 'extra'}" if multi_root else str(d)
+        r = json.loads(search_tool("SHARED_NEEDLE", path=path, task_id="t-zm-blocked-mixed"))
+        w = r.get("warning", "")
+        assert "1 match(es) in 1 hidden or gitignored file(s)" in w, w
+        assert "conf.cfg" in w
+        assert ".env" not in w
 
     def test_matching_search_unaffected(self, proj):
         r = json.loads(search_tool("TOKEN_ALPHA", path=str(proj / "proj"), task_id="t-zm"))
@@ -171,7 +193,7 @@ class TestZeroMatchProbeEngineParity:
             return _real(cmd)
 
         monkeypatch.setattr(ops, "_has_command", only)
-        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
+        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: ZeroMatchHint("SENTINEL_HINT", ()))
         r = ops.search("token_alpha", path=str(proj / "proj"), target="content")
         assert r.total_count == 0
         assert "SENTINEL_HINT" in (r.warning or ""), (
@@ -182,7 +204,7 @@ class TestZeroMatchProbeEngineParity:
         from tools.file_tools import _get_file_ops
 
         ops = _get_file_ops(task_id="t-parity-hit")
-        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
+        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: ZeroMatchHint("SENTINEL_HINT", ()))
         r = ops.search("TOKEN_ALPHA", path=str(proj / "proj"), target="content")
         assert r.total_count > 0
         assert "SENTINEL_HINT" not in (r.warning or "")

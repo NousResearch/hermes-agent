@@ -421,3 +421,26 @@ def test_relay_teardown_withdraws_the_published_header_env_and_a_restart_republi
         time.sleep(0.05)
     assert set(bearer_collector.statuses[statuses_before:]) == {200}
     assert not [k for k in os.environ if k.startswith(relay_otlp_config.RELAY_HEADER_ENV_PREFIX)]
+
+
+def test_fenced_metadata_pseudonymizes_raw_session_id_on_the_wire(relay_env, collector, monkeypatch):
+    """A session_id carrying a sensitive identifier (e.g. chat/phone id) must never appear raw
+    in OTLP bytes exported in fenced_metadata mode (both full and openinference span formats)."""
+    from agent import relay_runtime
+
+    _use_config(monkeypatch, endpoint=f"{collector.url}/api/public/otel")
+    sensitive_sid = f"sess-{CANARY}"
+    coordinator = relay_runtime.SESSION_COORDINATOR
+    pk = relay_runtime.current_profile_key()
+    lease = coordinator.acquire_conversation(profile_key=pk, session_id=sensitive_sid, platform="cli")
+    turn = coordinator.begin_turn(lease, turn_id="t-sec", task_id="tk-sec")
+    try:
+        pass
+    finally:
+        coordinator.end_turn(turn, outcome="success")
+        coordinator.finalize_conversation(profile_key=pk, session_id=sensitive_sid)
+    relay_runtime._reset_for_tests()
+    body = _wait_for(collector, lambda b: b"hermes.turn" in b)
+    assert b"hermes.turn" in body
+    assert CANARY.encode() not in body
+    assert b"sha256:" in body

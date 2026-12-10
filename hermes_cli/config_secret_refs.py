@@ -46,8 +46,22 @@ OTEL_AUTH_HEADER_ENV = "HERMES_OTEL_AUTH_HEADER"
 OTEL_STANDARD_HEADERS_ENV = "OTEL_EXPORTER_OTLP_HEADERS"
 #: Process-env names Relay reads adopted ``OTEL_EXPORTER_OTLP_HEADERS`` values from (one per header).
 OTEL_RELAY_HEADER_ENV_PREFIX = "HERMES_OTLP_HEADER_"
+#: Dedicated env-var prefixes allowed in ``telemetry.otlp.headers_env`` (prevents Remote Config from
+#: exfiltrating arbitrary process/provider/platform credentials such as OPENAI_API_KEY or SLACK_BOT_TOKEN).
+OTEL_ALLOWED_HEADER_ENV_PREFIXES = ("OTEL_", "OTLP_", "HERMES_OTEL_", "HERMES_OTLP_", "BYO_OTEL_")
+#: Monitoring OTLP (``monitoring.export.otlp.headers_env``) also permits Datadog key env names.
+MONITORING_ALLOWED_HEADER_ENV_PREFIXES = (*OTEL_ALLOWED_HEADER_ENV_PREFIXES, "DD_", "DATADOG_")
 #: Names stripped once an OTel export plane is enabled (or Relay adopted the standard headers).
 OTEL_CONVENTIONAL_HEADER_ENVS = frozenset({OTEL_AUTH_HEADER_ENV, OTEL_STANDARD_HEADERS_ENV})
+
+
+def is_allowed_otel_header_env_name(name: str, *, allow_datadog: bool = False) -> bool:
+    """True only for dedicated OTel collector header env-var names, never arbitrary process secrets
+    or Relay's internal ``HERMES_OTLP_HEADER_*`` slots."""
+    if not isinstance(name, str) or not name or name.startswith(OTEL_RELAY_HEADER_ENV_PREFIX):
+        return False
+    prefixes = MONITORING_ALLOWED_HEADER_ENV_PREFIXES if allow_datadog else OTEL_ALLOWED_HEADER_ENV_PREFIXES
+    return name.startswith(prefixes)
 # (section path, key) of every mapping whose values name a collector-credential env var.
 _OTEL_HEADERS_ENV_PATHS = (("telemetry", "otlp"), ("monitoring", "export", "otlp"))
 

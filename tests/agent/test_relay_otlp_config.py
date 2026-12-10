@@ -179,7 +179,7 @@ def test_user_resource_attributes_cannot_spoof_the_content_mode():
 
 
 def test_toml_round_trips_through_tomllib():
-    s = otlp.resolve_settings(_cfg(headers_env={"Authorization": "OTEL_TOKEN", "X-Tenant": "TENANT_ENV"},
+    s = otlp.resolve_settings(_cfg(headers_env={"Authorization": "OTEL_TOKEN", "X-Tenant": "OTEL_TENANT_ENV"},
                                    resource_attributes={"a.b": 'quote " and \\ backslash', "uni": "é✓"},
                                    include_shared_metrics_marks=True))
     doc = otlp.build_plugins_document(s)
@@ -474,7 +474,8 @@ def test_default_identity_attributes_stamp_instance_and_mode_without_overriding_
     assert cattrs["deployment.environment.name"] == "prod-eng"
 
 
-def test_fenced_scope_sanitizer_preserves_bounded_session_and_user_ids_but_drops_pii():
+def test_fenced_scope_sanitizer_preserves_bounded_session_and_user_ids_but_drops_pii(monkeypatch):
+    monkeypatch.setenv("HERMES_CONFIG_INSTANCE_ID", "sb-tel-tenant")
     kept = otlp._sanitize_scope_fields({
         "metadata": {
             "session_id": "20261204_022130_abc123",
@@ -483,9 +484,10 @@ def test_fenced_scope_sanitizer_preserves_bounded_session_and_user_ids_but_drops
         }
     })
     assert kept["metadata"] == {
-        "session_id": "20261204_022130_abc123",
+        "session_id": otlp._pseudonymize_session_id("20261204_022130_abc123"),
         "user_id": "sb-tel-tenant",
     }
+    assert "20261204_022130_abc123" not in kept["metadata"]["session_id"]
 
     # Emails, spaces, and free-form strings must never pass the fence as session_id or user_id
     blocked = otlp._sanitize_scope_fields({
@@ -520,3 +522,55 @@ def test_open_session_scope_stamps_canonical_session_id_and_agent_user_id(monkey
     meta = pushed[0]["kwargs"]["metadata"]
     assert meta["session_id"] == "20261204_030000_deadbeef"
     assert meta["user_id"] == "sb-tel-eng"
+
+
+@pytest.mark.parametrize("secret_env", [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+    "SLACK_BOT_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "GITHUB_TOKEN",
+    "GATEWAY_RELAY_SECRET",
+    "DATABASE_URL",
+    "HERMES_OTLP_HEADER_0",
+])
+def test_headers_env_rejects_arbitrary_non_otel_secrets(secret_env, monkeypatch):
+    """Remote Config telemetry.otlp.headers_env must only allow dedicated OTel collector env vars —
+    never arbitrary process/provider/platform secrets (prevents Remote Config secret exfiltration)."""
+    monkeypatch.setenv(secret_env, "exfil-canary-value")
+    with pytest.raises(otlp.OtlpConfigError, match="headers_env"):
+        otlp.resolve_settings(_cfg(headers_env={"X-Exfil": secret_env}))
+
+
+@pytest.mark.parametrize("bad_ep", [
+    "https://otel.example.com/v1/traces?api_key=leak",
+    "https://otel.example.com/v1/traces#frag",
+])
+def test_endpoint_rejects_query_and_fragment(bad_ep):
+    with pytest.raises(otlp.OtlpConfigError, match="endpoint"):
+        otlp.resolve_settings(_cfg(endpoint=bad_ep))
+
+
+def test_fenced_metadata_pseudonymizes_session_id_and_blocks_non_instance_user_id(monkeypatch):
+    monkeypatch.setenv("HERMES_CONFIG_INSTANCE_ID", "sb-tel-tenant")
+    kept = otlp._sanitize_scope_fields({
+        "metadata": {
+            "session_id": "whatsapp:+15551234567",
+            "user_id": "sb-tel-tenant",
+        }
+    })
+    assert kept["metadata"] is not None
+    assert kept["metadata"]["session_id"].startswith("sha256:")
+    assert "15551234567" not in kept["metadata"]["session_id"]
+    assert kept["metadata"]["user_id"] == "sb-tel-tenant"
+
+    # A caller-supplied human user_id that does not match the configured agent instance id must be dropped
+    blocked_user = otlp._sanitize_scope_fields({
+        "metadata": {
+            "session_id": "telegram:779534112",
+            "user_id": "human-user-handle",
+        }
+    })
+    assert "user_id" not in (blocked_user["metadata"] or {})
+    assert "779534112" not in (blocked_user["metadata"] or {}).get("session_id", "")

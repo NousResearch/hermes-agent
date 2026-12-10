@@ -36,6 +36,7 @@ hosts. This plane is independent of ``telemetry.shared_metrics`` and never enabl
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import ipaddress
 import json
 import logging
@@ -48,7 +49,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from hermes_cli.config_secret_refs import OTEL_RELAY_HEADER_ENV_PREFIX, OTEL_STANDARD_HEADERS_ENV
+from hermes_cli.config_secret_refs import (
+    OTEL_RELAY_HEADER_ENV_PREFIX,
+    OTEL_STANDARD_HEADERS_ENV,
+    is_allowed_otel_header_env_name,
+)
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
 
 logger = logging.getLogger(__name__)
@@ -131,6 +136,8 @@ def check_endpoint(endpoint: Any) -> str:
             f"telemetry.otlp.endpoint must be an http(s) URL with a host (got {sanitized_endpoint(text)})")
     if parsed.username is not None or parsed.password is not None:
         raise OtlpConfigError("telemetry.otlp.endpoint must not carry credentials; use headers_env")
+    if parsed.query or parsed.fragment:
+        raise OtlpConfigError("telemetry.otlp.endpoint must not carry a query string or fragment")
     if parsed.scheme.lower() == "http" and not _is_loopback_host(parsed.hostname):
         raise OtlpConfigError(
             f"telemetry.otlp.endpoint {sanitized_endpoint(text)} must use HTTPS; plain http is allowed "
@@ -163,7 +170,12 @@ def _headers_env(value: Any) -> dict[str, str]:
         if not isinstance(env_name, str) or not _ENV_NAME_RE.match(env_name.strip()):
             raise OtlpConfigError(
                 f"telemetry.otlp.headers_env[{header!r}] must be an environment variable NAME")
-        headers[header] = env_name.strip()
+        cleaned = env_name.strip()
+        if not is_allowed_otel_header_env_name(cleaned):
+            raise OtlpConfigError(
+                f"telemetry.otlp.headers_env[{header!r}] must name a dedicated OTel header env var "
+                "(OTEL_*, OTLP_*, HERMES_OTEL_*, HERMES_OTLP_*, or BYO_OTEL_*)")
+        headers[header] = cleaned
     return headers
 
 
@@ -558,9 +570,17 @@ def _safe_meta_value(key: str, value: str) -> bool:
     return value in allowed if isinstance(allowed, frozenset) else bool(allowed.match(value))
 
 
+def _pseudonymize_session_id(value: str) -> str:
+    """Deterministic privacy-preserving session token for fenced_metadata mode: preserves
+    session correlation without exporting raw chat/channel/phone identifiers."""
+    return f"sha256:{hashlib.sha256(value.encode('utf-8')).hexdigest()[:24]}"
+
+
 def _sanitize_scope_fields(fields: Any) -> dict[str, Any]:
     """Allowlist-only sanitizer for scope start/end fields: preserves model, numeric token usage,
-    bounded outcome, and closed operational metadata while dropping all payloads & free-text keys."""
+    bounded outcome, and closed operational metadata while dropping all payloads & free-text keys.
+    In fenced_metadata mode, ``session_id`` is pseudonymized (sha256 prefix) and ``user_id`` is
+    kept only when it matches the configured non-PII agent instance id."""
     if not isinstance(fields, Mapping):
         return dict(_CLEARED)
     out_data: dict[str, Any] | None = None
@@ -583,8 +603,21 @@ def _sanitize_scope_fields(fields: Any) -> dict[str, Any]:
     raw_meta = fields.get("metadata")
     if isinstance(raw_meta, Mapping):
         kept_meta: dict[str, Any] = {}
+        configured_instance = _resolved_instance_id()
         for key, val in raw_meta.items():
             if key not in _SAFE_SCOPE_META_KEYS:
+                continue
+            if key == "session_id":
+                if isinstance(val, str):
+                    text = val.strip()
+                    if text and not any(ch.isspace() for ch in text):
+                        kept_meta[key] = _pseudonymize_session_id(text)
+                continue
+            if key == "user_id":
+                if isinstance(val, str):
+                    text = val.strip()
+                    if configured_instance and text == configured_instance and _safe_meta_value(key, text):
+                        kept_meta[key] = text
                 continue
             if isinstance(val, str):
                 text = val.strip()

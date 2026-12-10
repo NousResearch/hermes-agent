@@ -119,10 +119,10 @@ def test_empty_headers_env_uses_the_standard_variable_by_name_only(run_dir, monk
 
 def test_configured_headers_env_wins_and_the_variable_still_leaves_the_env(run_dir, monkeypatch):
     monkeypatch.setenv(otlp.STANDARD_HEADERS_ENV, f"Authorization={ENCODED}")
-    monkeypatch.setenv("BYO_TOKEN", "Bearer configured")
-    result = otlp.synthesize(SimpleNamespace(plugin=_FakePlugin()), _cfg(headers_env={"Authorization": "BYO_TOKEN"}))
+    monkeypatch.setenv("BYO_OTEL_TOKEN", "Bearer configured")
+    result = otlp.synthesize(SimpleNamespace(plugin=_FakePlugin()), _cfg(headers_env={"Authorization": "BYO_OTEL_TOKEN"}))
     try:
-        assert result.settings.headers_env == {"Authorization": "BYO_TOKEN"}
+        assert result.settings.headers_env == {"Authorization": "BYO_OTEL_TOKEN"}
         assert otlp.STANDARD_HEADERS_ENV not in os.environ
         assert not any(name.startswith(otlp.RELAY_HEADER_ENV_PREFIX) for name in os.environ)
     finally:
@@ -170,8 +170,8 @@ def test_gateway_health_configured_headers_env_wins(monkeypatch):
     from agent.monitoring.gateway_health_export import _exporter_kwargs
 
     monkeypatch.setenv(otlp.STANDARD_HEADERS_ENV, f"Authorization={ENCODED}")
-    monkeypatch.setenv("GW_KEY", "configured")
-    assert _exporter_kwargs(_health_cfg(headers_env={"x-api-key": "GW_KEY"}), "metrics")["headers"] == {"x-api-key": "configured"}
+    monkeypatch.setenv("OTEL_GW_KEY", "configured")
+    assert _exporter_kwargs(_health_cfg(headers_env={"x-api-key": "OTEL_GW_KEY"}), "metrics")["headers"] == {"x-api-key": "configured"}
 
 
 def test_gateway_health_without_any_header_sends_none(monkeypatch):

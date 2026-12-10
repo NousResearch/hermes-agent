@@ -10,8 +10,10 @@ import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import daemon, rpc, websocket
 from tests.gateway.test_session_group_peer_daemons import (
-    _create, _invite, _register, _room_link, _send, _wait_rpc, gateways,
+    _create, _invite, _register, _room_link, _send, _wait_rpc, gateways as _gateways,
 )
+
+gateways = _gateways
 
 pytestmark = pytest.mark.live_system_guard_bypass
 

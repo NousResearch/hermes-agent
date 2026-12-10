@@ -58,32 +58,27 @@ async def test_scoped_status_and_recipient_local_result(original, monkeypatch):
     assert await poll() == ordinary
 
 
-@pytest.mark.parametrize("wrong", ["thread", "member", "run", "task", "generation", "session", "cohort", "ancestor", "legacy"])
-def test_followup_cannot_read_an_unrelated_or_unnegotiated_result(original, wrong):
-    f = original
-    f.cohort[0] = ("deleg-a", True, "private child detail")
-    session = "hidden-session"
-    if wrong == "run":
-        f.request.headers["X-Hermes-Room-Parent-Run"] = "other-run"
-    elif wrong == "thread":
-        f.child["thread_id"] = "other-thread"
-    elif wrong == "member":
-        f.child["member_id"] = "other-member"
-    elif wrong == "session":
-        session = "other-session"
-    elif wrong == "cohort":
-        f.child["room_followup"]["delegation_ids"].append("deleg-other")
-    elif wrong == "task":
-        f.child["room_followup"]["task_id"] = "other-task"
-    elif wrong == "generation":
-        f.child["room_followup"]["execution_generation"] += 1
-    elif wrong == "ancestor":
-        f.original["room_followup"] = {"task_id": "earlier", "execution_generation": 1, "delegation_ids": ["deleg-a"]}
-        f.child["room_followup"]["task_id"] = "earlier"  # an ancestor cannot stand in for the actual parent
-    elif wrong == "legacy":
-        del f.original["thread_id"]
+def _point_to_ancestor(f):
+    f.original["room_followup"] = {"task_id": "earlier", "execution_generation": 1, "delegation_ids": ["deleg-a"]}
+    f.child["room_followup"]["task_id"] = "earlier"
+
+
+@pytest.mark.parametrize(("change", "session"), [
+    pytest.param(lambda f: f.request.headers.update({"X-Hermes-Room-Parent-Run": "other-run"}), "hidden-session", id="run"),
+    pytest.param(lambda f: f.child.update(thread_id="other-thread"), "hidden-session", id="thread"),
+    pytest.param(lambda f: f.child.update(member_id="other-member"), "hidden-session", id="member"),
+    pytest.param(lambda f: None, "other-session", id="session"),
+    pytest.param(lambda f: f.child["room_followup"]["delegation_ids"].append("deleg-other"), "hidden-session", id="cohort"),
+    pytest.param(lambda f: f.child["room_followup"].update(task_id="other-task"), "hidden-session", id="task"),
+    pytest.param(lambda f: f.child["room_followup"].update(execution_generation=3), "hidden-session", id="generation"),
+    pytest.param(_point_to_ancestor, "hidden-session", id="ancestor"),
+    pytest.param(lambda f: f.original.pop("thread_id"), "hidden-session", id="legacy"),
+])
+def test_followup_cannot_read_an_unrelated_or_unnegotiated_result(original, change, session):
+    original.cohort[0] = ("deleg-a", True, "private child detail")
+    change(original)
     with pytest.raises(AuthorityRefusal):
-        room.followup_context(f.adapter, f.request, f.child, session_id=session)
+        room.followup_context(original.adapter, original.request, original.child, session_id=session)
 
 
 @pytest.mark.asyncio

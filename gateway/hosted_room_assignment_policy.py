@@ -49,6 +49,32 @@ def reopens(events, source):
     return bool(pair and pair[0].seq > statuses[-1].seq)
 
 
+def _assignment_results(events, source, control):
+    """Return final worker outcomes, or None when this host already took its return turn."""
+    host_id = control.payload["host_member_id"]
+    expected = control.payload["member_ids"]
+    # All intermediate reports that spawned children publish as passes. The barrier publishes one
+    # visible final answer or an explicit terminal failure per worker before the host can return.
+    final = {}
+    for event in events:
+        p = event.payload
+        if (
+            event.kind not in {"turn.settled", "turn.failed", "turn.cancelled"}
+            or p["discussion_event_id"] != source.event_id
+        ):
+            continue
+        turn = policy._TURN_ID_RE.fullmatch(p["turn_id"])
+        if not turn or turn.group("assignment") != str(control.seq):
+            continue
+        if turn.group("phase") == "r" and p["member_id"] == host_id:
+            return None
+        if turn.group("phase") == "m" and p["member_id"] in expected:
+            if event.kind == "turn.settled" and p["passed"]:
+                continue
+            final[p["member_id"]] = event
+    return final
+
+
 def plan_host_assignment(room, source, events, context, max_rounds, max_messages, decide):
     if context.get("routing") != "orchestrator":
         return None
@@ -71,32 +97,14 @@ def plan_host_assignment(room, source, events, context, max_rounds, max_messages
     if not issuer or issuer.group("member") != policy._member_digest(by_id[host_id]):
         return result("settled", "assignment_roster_changed")
 
-    # All intermediate reports that spawned children publish as passes. The barrier publishes one
-    # visible final answer or an explicit terminal failure per worker before the host can return.
-    final = {}
+    final = _assignment_results(events, source, control)
+    if final is None:
+        return result("settled", "host_assignments_complete")
     messages = {
         e.event_id: e
         for e in events
         if e.kind == "message.member" and e.payload["discussion_event_id"] == source.event_id
     }
-    for event in events:
-        p = event.payload
-        if (
-            event.kind not in {"turn.settled", "turn.failed", "turn.cancelled"}
-            or p["discussion_event_id"] != source.event_id
-        ):
-            continue
-        turn = policy._TURN_ID_RE.fullmatch(p["turn_id"])
-        if not turn or turn.group("assignment") != str(control.seq):
-            continue
-        if turn.group("phase") == "r" and p["member_id"] == host_id:
-            # An explicit new dispatch in this answer has its own newer marker, selected above.
-            return result("settled", "host_assignments_complete")
-        if turn.group("phase") == "m" and p["member_id"] in expected:
-            if event.kind == "turn.settled" and p["passed"]:
-                continue
-            final[p["member_id"]] = event
-
     if len(messages) >= max_messages:
         return result("bounded", "max_messages")
     round_index = int(post.payload["round_index"]) + 1

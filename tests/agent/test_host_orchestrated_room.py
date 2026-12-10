@@ -15,8 +15,10 @@ from tests.gateway.test_session_group_peer_daemons import (
     _room_link,
     _send,
     _wait_rpc,
-    gateways,
+    gateways as _gateways,
 )
+
+gateways = _gateways
 
 pytestmark = pytest.mark.live_system_guard_bypass
 

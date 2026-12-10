@@ -415,6 +415,7 @@ def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: s
     program = logon_program(python_exe_path)
     lines = [
         "@echo off",
+        "chcp 65001 >nul",
         f"rem {_TASK_DESCRIPTION}",
         f"cd /d {_quote_cmd_script_arg(working_dir)}",
         f'set "HERMES_HOME={hermes_home}"',

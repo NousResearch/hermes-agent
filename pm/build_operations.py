@@ -14,7 +14,7 @@ from types import MappingProxyType
 from pm.filesystem import long_root, native
 from pm.install import InstalledPackage
 from pm.lock import Lockfile
-from pm.package import InstallError
+from pm.package import InstallError, Package
 
 
 def check_project_lock(
@@ -164,6 +164,47 @@ def _verify_one_tool(package, lock, facts, source_store: Path, target: str) -> t
     )
 
 
+def _install_waves(missing: Sequence[Package], lock: Lockfile, target: str) -> list[list[Package]]:
+    """Partition missing packages into topological waves safe to install concurrently.
+
+    No package in a wave depends on another package in the same wave, and no two
+    packages in a wave share a lockfile artifact sha256 or store entry name.
+    """
+    pending = list(missing)
+    remaining = {pkg.name for pkg in pending}
+    waves: list[list[Package]] = []
+    while pending:
+        wave: list[Package] = []
+        used_shas: set[str] = set()
+        used_entries: set[str] = set()
+        next_pending: list[Package] = []
+        for pkg in pending:
+            unmet = [dep for dep in pkg.deps if dep in remaining]
+            if unmet:
+                next_pending.append(pkg)
+                continue
+            version = lock.version(pkg.name)
+            entry_name = pkg.store_entry(version, target) if version is not None else pkg.name
+            shas = (
+                set()
+                if getattr(pkg, "pin_only", False)
+                else {artifact["sha256"] for artifact in lock.artifacts(pkg.name, target)}
+            )
+            if wave and (entry_name in used_entries or not used_shas.isdisjoint(shas)):
+                next_pending.append(pkg)
+                continue
+            wave.append(pkg)
+            used_entries.add(entry_name)
+            used_shas.update(shas)
+        if not wave:
+            raise ValueError(f"cannot schedule remaining packages: {[pkg.name for pkg in next_pending]}")
+        waves.append(wave)
+        for pkg in wave:
+            remaining.discard(pkg.name)
+        pending = next_pending
+    return waves
+
+
 def prepare_tools(names: Sequence[str], *, out: Path, target: str,
                   cache: Path | None = None) -> Path:
     """Realize an explicit tool closure in a build-owned store, not live state."""
@@ -192,9 +233,24 @@ def prepare_tools(names: Sequence[str], *, out: Path, target: str,
                 ))
         else:
             current = [_is_tool_current(pkg, lock, facts, store, target) for pkg in packages]
-        for package, is_current in zip(packages, current):
-            if not is_current:
-                _install(package, lock, facts, store, target, _lock_held=True)
+        missing = [package for package, is_current in zip(packages, current) if not is_current]
+        commit_lock = threading.Lock()
+        for wave in _install_waves(missing, lock, target):
+            wave_workers = _tool_workers(len(wave))
+            if wave_workers > 1:
+                with ThreadPoolExecutor(max_workers=wave_workers) as pool:
+                    futures = [
+                        pool.submit(
+                            _install, package, lock, facts, store, target,
+                            _lock_held=True, _commit_lock=commit_lock,
+                        )
+                        for package in wave
+                    ]
+                    for future in futures:
+                        future.result()
+            else:
+                for package in wave:
+                    _install(package, lock, facts, store, target, _lock_held=True)
     return out
 
 

@@ -560,3 +560,97 @@ def test_stage_tools_avoids_redundant_tree_digests_and_refresh_digests_updates_a
         assert fact is not None
         entry = destination / fact["entry"]
         assert fact["digest"] == tree_digest(entry)
+
+
+def test_prepare_tools_installs_independent_misses_concurrently_in_dependency_order(
+    tmp_path, client, monkeypatch, served
+):
+    import importlib.util
+    import pm
+    from pm.lock import Facts, Lockfile
+    from pm.registry import _packages
+    from pm.store import current_target, tree_digest
+    from tests.pm._fixtures import make_tar
+
+    target = current_target()
+    out = tmp_path / "cold-tools"
+    lock = Lockfile(tmp_path / "lock.json")
+    barrier_parties = 2 if (os.cpu_count() or 1) >= 2 else 1
+    definition = tmp_path / "parallel_prepare_fixture.py"
+    definition.write_text(
+        "import threading\n"
+        "from pm.lock import Facts\n"
+        "from pm.package import Package\n"
+        f"_BARRIER = threading.Barrier({barrier_parties}, timeout=2.0)\n"
+        "class WaveAlpha(Package):\n"
+        "    name = 'wave-alpha'\n"
+        "    def unpack(self, archive, staged, target):\n"
+        "        _BARRIER.wait()\n"
+        "        super().unpack(archive, staged, target)\n"
+        "    def env(self, entry, target): return {'WAVE_ALPHA': str(entry)}\n"
+        "class WaveBeta(Package):\n"
+        "    name = 'wave-beta'\n"
+        "    def unpack(self, archive, staged, target):\n"
+        "        _BARRIER.wait()\n"
+        "        super().unpack(archive, staged, target)\n"
+        "    def env(self, entry, target): return {'WAVE_BETA': str(entry)}\n"
+        "class WaveGamma(Package):\n"
+        "    name = 'wave-gamma'\n"
+        "    deps = ('wave-alpha',)\n"
+        "    def stage(self, store, staged, version, target):\n"
+        "        facts = Facts(store.root / 'facts.json', strict=True)\n"
+        "        alpha = facts.get('wave-alpha')\n"
+        "        if alpha is None or not (store.root / alpha['entry']).is_dir():\n"
+        "            raise RuntimeError('wave-alpha was not published before wave-gamma')\n"
+        "        super().stage(store, staged, version, target)\n"
+        "    def env(self, entry, target): return {'WAVE_GAMMA': str(entry)}\n"
+        "class WaveShared(Package):\n"
+        "    name = 'wave-shared'\n"
+        "    def env(self, entry, target): return {'WAVE_SHARED': str(entry)}\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("parallel_prepare_fixture", definition)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "parallel_prepare_fixture", module)
+    spec.loader.exec_module(module)
+    directory, base = served
+    beta_pin: dict[str, str] | None = None
+    for package in (module.WaveAlpha(), module.WaveBeta(), module.WaveGamma(), module.WaveShared()):
+        monkeypatch.setitem(_packages, package.name, package)
+        if package.name == "wave-shared":
+            assert beta_pin is not None
+            lock.set_pin(package.name, "1.0", {target: dict(beta_pin)})
+        else:
+            archive, sha = make_tar(directory, package.name + ".tgz", {"payload.txt": package.name})
+            pin = {"url": base + "/" + archive, "sha256": sha}
+            if package.name == "wave-beta":
+                beta_pin = pin
+            lock.set_pin(package.name, "1.0", {target: pin})
+    lock.save()
+
+    pm.prepare_tools(["wave-gamma", "wave-beta", "wave-shared"], out=out, target=target, cache=tmp_path / "cache")
+
+    facts = Facts(out / "facts.json", strict=True)
+    for name in ("wave-alpha", "wave-beta", "wave-gamma", "wave-shared"):
+        fact = facts.get(name)
+        assert fact is not None, name
+        entry = out / fact["entry"]
+        assert entry.is_dir(), name
+        assert fact["digest"] == tree_digest(entry)
+
+
+def test_prepare_tools_accepts_real_pin_only_termux_docker_lock_row(tmp_path, client):
+    import pm
+    from pm.lock import Lockfile
+
+    out = tmp_path / "bionic-tools"
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin(
+        "termux-docker",
+        "sha256:" + "0" * 64,
+        {"linux-arm64-bionic": {"url": "docker://termux/termux-docker@sha256:" + "0" * 64}},
+    )
+    lock.save()
+
+    assert pm.prepare_tools(["termux-docker"], out=out, target="linux-arm64-bionic", cache=tmp_path / "cache") == out.resolve()

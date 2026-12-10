@@ -66,9 +66,11 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     """
     from agent.auxiliary_unavailable import pool_cooldown_message
     from agent.credential_pool import load_pool
+    from agent.credential_pool_model_cooldowns import normalize_pool_model
     from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
     from hermes_cli.runtime_provider import choose_pool_key
 
+    model = normalize_pool_model(provider, model)
     pool = load_pool(provider)
     picked = choose_pool_key(pool, provider, mode=mode, model=model)
     if picked is not None or not refuse or not pool.entries():
@@ -111,12 +113,13 @@ def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], p
     too: two chats on two logins in one process must not share the client built for the first.
     """
     from agent.credential_pool import load_pool
+    from agent.credential_pool_model_cooldowns import normalize_pool_model
     from hermes_cli.auth_plugin_providers import pool_is_per_profile
 
     login = (main_runtime or {}).get("api_key") if (main_runtime or {}).get("provider") == provider else None
     if not isinstance(login, str) or not login.strip() or not pool_is_per_profile(provider):
         return None
-    return runtime_row(pool or load_pool(provider), login, model=model)
+    return runtime_row(pool or load_pool(provider), login, model=normalize_pool_model(provider, model))
 
 
 def main_pool_row(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool], *,

@@ -462,3 +462,101 @@ def test_auxiliary_clients_honor_per_model_cooldowns_on_external_process_logins(
     assert resolve_provider_client("acme-acp", model="model-a", main_runtime=main) == (None, None)
     still_ok, _ = resolve_provider_client("acme-acp", model="model-b", main_runtime=main)
     assert still_ok is not None and still_ok[1]["api_key"] == "acme-login:/logins/work"
+
+
+def test_auxiliary_cache_uses_effective_fallback_model_when_model_is_omitted(fake_cli, monkeypatch):
+    """When an auxiliary call omits ``model``, cache keying, pool peeking and external-process
+    credential resolution must all consult the same effective aux model (provider default aux
+    model, else live/configured main model), never a conservative model-less hint."""
+    import time
+
+    import hermes_yaml as yaml
+    from agent.auxiliary_client import _get_cached_client, shutdown_cached_clients
+    from agent.credential_pool import load_pool
+    from hermes_constants import get_hermes_home
+    from providers import get_provider_profile
+
+    shutdown_cached_clients()
+    try:
+        (get_hermes_home() / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"provider": "acme-acp", "default": "model-b"}})
+        )
+        _two_logins()
+        reset = time.time() + 3600
+        # Cooling work for an unrelated model must not cause a model-less cache hint to name home
+        # while building work, which would later mask a real cooldown on the effective model-b.
+        load_pool("acme-acp").mark_exhausted_and_rotate(
+            status_code=429, credential_id="work01", model="model-c", failure_reason="rate_limit",
+            error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+        )
+        first, first_model = _get_cached_client("acme-acp", task="title_generation")
+        assert first is not None and first[1]["api_key"] == "acme-login:/logins/work"
+        assert first_model == "model-b"
+
+        load_pool("acme-acp").mark_exhausted_and_rotate(
+            status_code=429, credential_id="work01", model="model-b", failure_reason="rate_limit",
+            error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+        )
+        second, second_model = _get_cached_client("acme-acp", task="title_generation")
+        assert second is not None and second[1]["api_key"] == "acme-login:/logins/home"
+        assert second_model == "model-b"
+
+        # Provider default_aux_model takes precedence over main_runtime["model"] in resolution, so
+        # cache keying must track that default aux model rather than main_runtime["model"].
+        profile = get_provider_profile("acme-acp")
+        assert profile is not None
+        monkeypatch.setattr(profile, "default_aux_model", "aux-default")
+        main = {"provider": "acme-acp", "base_url": "acp://acme", "api_key": "acme-login:/logins/work",
+                "api_mode": "chat_completions", "model": "model-b"}
+        aux_first, aux_first_model = _get_cached_client("acme-acp", main_runtime=main, task="title_generation")
+        assert aux_first is not None and aux_first[1]["api_key"] == "acme-login:/logins/work"
+        assert aux_first_model == "aux-default"
+
+        load_pool("acme-acp").mark_exhausted_and_rotate(
+            status_code=429, credential_id="work01", model="aux-default", failure_reason="rate_limit",
+            error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+        )
+        aux_second, aux_second_model = _get_cached_client("acme-acp", main_runtime=main, task="title_generation")
+        assert aux_second is not None and aux_second[1]["api_key"] == "acme-login:/logins/home"
+        assert aux_second_model == "aux-default"
+    finally:
+        shutdown_cached_clients()
+
+
+def test_external_process_model_cooldowns_share_provider_normalized_model_id(fake_cli, monkeypatch):
+    """Provider-normalized model aliases (``ProviderProfile.normalize_model_id``) must match
+    between benching and main runtime selection in both directions."""
+    import time
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE, AuthError
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("acme-acp")
+    assert profile is not None
+    monkeypatch.setattr(
+        profile, "normalize_model_id",
+        lambda model, *, api_key="": "canonical-model" if model == "alias-model" else None,
+    )
+    _two_logins()
+    reset = time.time() + 3600
+
+    # Bench canonical spelling (as recovery does from normalized agent.model), resolve with alias.
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="canonical-model", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert resolve_runtime_provider(requested="acme", target_model="alias-model")["api_key"] == "acme-login:/logins/home"
+    assert resolve_runtime_provider(requested="acme", target_model="other-model")["api_key"] == "acme-login:/logins/work"
+
+    # Bench alias spelling on the remaining login, resolve with either spelling -> rate-limited.
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="home01", model="alias-model", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    for spelling in ("canonical-model", "alias-model"):
+        with pytest.raises(AuthError) as limited:
+            resolve_runtime_provider(requested="acme", target_model=spelling)
+        assert limited.value.code == MODEL_RATE_LIMITED_CODE and not limited.value.relogin_required
+        assert "canonical-model" in str(limited.value)

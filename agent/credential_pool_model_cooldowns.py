@@ -117,6 +117,20 @@ def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], bi
     return reason.value
 
 
+def normalize_pool_model(provider: str, model: Optional[str]) -> Optional[str]:
+    """Canonical model spelling for pool cooldown keys and lookups, matching ``agent.model``."""
+    raw = str(model or "").strip()
+    if not raw:
+        return None
+    try:
+        from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
+    except ImportError:
+        return raw
+    if (provider or "").strip().lower() not in _AGGREGATOR_PROVIDERS:
+        return normalize_model_for_provider(raw, provider) or raw
+    return raw
+
+
 def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now: float) -> bool:
     """Whether *entry*'s cooldown for *model* says the plan lacks the model, not that a window is cooling.
 
@@ -124,7 +138,9 @@ def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now:
     year-long bench would read as a window in its last month. A kindless row (written before kinds were
     recorded) falls back to that reading: further out than any rate window resets.
     """
-    kind = (entry.model_cooldown_kinds or {}).get(model)
+    kinds = entry.model_cooldown_kinds or {}
+    norm = normalize_pool_model(entry.provider, model)
+    kind = kinds.get(model) or (kinds.get(norm) if norm and norm != model else None)
     if kind in COOLDOWN_KINDS:
         return kind == COOLDOWN_KIND_ENTITLEMENT
     return until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
@@ -140,10 +156,17 @@ def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optio
     healthy login as gone (#156377).
     """
     cooldowns = entry.model_cooldowns or {}
+    if not cooldowns:
+        return None
     now = time.time()
-    values = (cooldowns.get(model),) if model else [
-        until for scoped, until in cooldowns.items()
-        if isinstance(until, (int, float)) and not is_entitlement_bench(entry, scoped, until, now)]
+    if model:
+        norm = normalize_pool_model(entry.provider, model)
+        candidates = (model, norm) if norm and norm != model else (model,)
+        values = [cooldowns.get(key) for key in candidates]
+    else:
+        values = [
+            until for scoped, until in cooldowns.items()
+            if isinstance(until, (int, float)) and not is_entitlement_bench(entry, scoped, until, now)]
     active = [float(until) for until in values if isinstance(until, (int, float)) and until > now]
     return max(active) if active else None
 
@@ -268,6 +291,7 @@ class CredentialPoolModelCooldownMixin:
         """
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
+        model = normalize_pool_model(self.provider, model) or model
         now = time.time()
         strike = None
         if failure_reason == "model_entitlement":

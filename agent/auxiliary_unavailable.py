@@ -90,8 +90,10 @@ def pool_cooldown_message(
     count alongside credential-wide benches; model-agnostic callers keep credential-wide checks only.
     """
     from agent.credential_pool import STATUS_DEAD, PooledCredential, _exhausted_until
-    from agent.credential_pool_model_cooldowns import is_entitlement_bench, model_cooldown_until
+    from agent.credential_pool_model_cooldowns import is_entitlement_bench, model_cooldown_until, normalize_pool_model
     from hermes_cli.auth import read_credential_pool
+
+    model = normalize_pool_model(provider_id, model)
 
     entries = []
     with contextlib.suppress(Exception):

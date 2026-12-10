@@ -34,8 +34,8 @@ from agent.error_classifier import (
     is_reasoning_required_rejection,
 )
 from agent.auxiliary_custom_credentials import (
-    _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
-    fast_catalog_provider)
+    _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, effective_aux_model,
+    entry_pool_key, fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
@@ -5071,7 +5071,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
 def _resolve_external_process_branch(req: _ResolveRequest) -> _ResolveResult:
     """PROVIDER_REGISTRY ``external_process`` providers, served via their registered profile."""
     provider = req.provider
-    final_model = _normalize_resolved_model(req.model or (req.main_runtime.get("model") if req.main_runtime else None) or _read_main_model_for_aux(), provider)
+    final_model = _normalize_resolved_model(effective_aux_model(provider, req.model, main_runtime=req.main_runtime, is_vision=req.is_vision, task=req.task), provider)
     if (creds := external_process_client_credentials(provider, _normalize_main_runtime(req.main_runtime), model=final_model or None)) is None:
         return None, None
     # Keyed on the registered profile, not a provider name, so an out-of-tree ACP provider reaches
@@ -5215,7 +5215,7 @@ def resolve_provider_client(
         # here wins over that. The main chat model is routinely text-only (e.g. a ``:free`` chat SKU), so
         # pre-filling it sends the image to a model that cannot accept one and the Portal 404s. Leave
         # ``model`` unset and let the Portal slot through; only an explicit caller model may override it.
-        model = _get_aux_model_for_provider(provider) or _read_main_model_for_aux() or model
+        model = effective_aux_model(provider, model, main_runtime=main_runtime, is_vision=is_vision, task=task)
     req = _ResolveRequest(
         provider, original_provider, model, async_mode, raw_codex,
         explicit_base_url, explicit_api_key, api_mode, main_runtime, is_vision, task, pool_choice,
@@ -5515,7 +5515,7 @@ def _client_cache_key(
     provider: str, *, async_mode: bool, base_url: Optional[str] = None,
     api_key: Optional[str] = None, api_mode: Optional[str] = None,
     main_runtime: Optional[dict[str, Any]] = None, is_vision: bool = False,
-    task: Optional[str] = None, model: Optional[str] = None,
+    task: Optional[str] = None, model: Optional[str] = None, _effective_model: Optional[str] = None,
 ) -> tuple:
     runtime = _normalize_main_runtime(main_runtime)
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
@@ -5523,8 +5523,9 @@ def _client_cache_key(
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
-    model_key = model or runtime.get("model", "")
-    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime, model=model_key or None)
+    eff_model = _effective_model if _effective_model is not None else effective_aux_model(provider, model, main_runtime=runtime, is_vision=is_vision, task=task)
+    model_key = eff_model or runtime.get("model", "")
+    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime, model=eff_model)
     api_key_key = _runtime_cache_discriminator("api_key", api_key or "")
     # Profile home leads the key: callers that omit api_key (pool / Nous auth.json paths) would
     # otherwise share one client across multiplex profiles holding different credentials.
@@ -5761,11 +5762,10 @@ def _get_cached_client(
             return None, None
         base_url, api_key = local
     current_loop = _current_event_loop() if async_mode else None
-    runtime = _normalize_main_runtime(main_runtime)
-    cache_key = _client_cache_key(
-        provider, async_mode=async_mode, base_url=base_url, api_key=api_key, api_mode=api_mode,
-        main_runtime=main_runtime, is_vision=is_vision, task=task, model=model,
-    )
+    runtime, norm_provider = _normalize_main_runtime(main_runtime), _normalize_aux_provider(provider)
+    eff_model = effective_aux_model(provider, model, main_runtime=runtime, is_vision=is_vision, task=task)
+    cache_key = _client_cache_key(provider, async_mode=async_mode, base_url=base_url, api_key=api_key,
+        api_mode=api_mode, main_runtime=main_runtime, is_vision=is_vision, task=task, model=model, _effective_model=eff_model)
     with _client_cache_lock:
         if cache_key in _client_cache:
             cached_client, cached_default, cached_loop = _client_cache[cache_key]
@@ -5782,19 +5782,18 @@ def _get_cached_client(
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
     effective_api_key = api_key
-    if not effective_api_key and _normalize_aux_provider(provider) != "anthropic":  # it picks its own (#154242)
+    if not effective_api_key and norm_provider != "anthropic":  # it picks its own (#154242)
         from hermes_cli.runtime_provider import choose_pool_key
-        _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
+        _pool = pool_for_aux_provider(provider, norm_provider, lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
         with contextlib.suppress(Exception):  # an unreadable pool leaves the resolver's own key, as before
-            _norm_model = _normalize_resolved_model(model, provider) if model else None
-            if (_row := main_pool_row(provider, runtime, _pool, model=_norm_model)) is not None:  # the main turn's row, as the cache key
+            _norm_model = _normalize_resolved_model(eff_model, norm_provider) if eff_model else None
+            if (_row := main_pool_row(norm_provider, runtime, _pool, model=_norm_model)) is not None:  # the main turn's row, as the cache key
                 effective_api_key = _pool_runtime_api_key(_row) or api_key
-            elif (_pk := choose_pool_key(_pool, provider, model=_norm_model, mode="peek")):
+            elif (_pk := choose_pool_key(_pool, norm_provider, model=_norm_model, mode="peek")):
                 effective_api_key = _pk.api_key.strip() or api_key
     client, default_model = resolve_provider_client(
-        provider, model, async_mode, explicit_base_url=base_url, explicit_api_key=effective_api_key,
-        api_mode=api_mode, main_runtime=runtime, is_vision=is_vision, task=task,
-    )
+        provider, model or (eff_model if norm_provider not in {"auto", "moa"} else None), async_mode,
+        explicit_base_url=base_url, explicit_api_key=effective_api_key, api_mode=api_mode, main_runtime=runtime, is_vision=is_vision, task=task)
     if client is not None and _aux_probe_active():
         # Availability probes answer "resolvable?" and must leave the cache untouched: the
         # probe stub (bare, or wrapped in a Codex/Anthropic adapter whose leaf is the stub)

@@ -56,6 +56,7 @@ function fakeGuest() {
 }
 
 let fixture: string
+let linked = false
 const at = (...parts: string[]) => path.join(fixture, ...parts)
 
 function write(rel: string, text = 'x') {
@@ -70,10 +71,24 @@ beforeAll(() => {
     write(rel)
   }
 
-  fs.symlinkSync(at('B', 'canary.txt'), at('A', 'link.txt'))
+  try {
+    fs.symlinkSync(at('B', 'canary.txt'), at('A', 'link.txt'))
+    linked = true
+  } catch (error) {
+    // Windows without Developer Mode or elevation cannot create symlinks; only that row skips.
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+      throw error
+    }
+  }
 })
 
 afterAll(() => fs.rmSync(fixture, { force: true, recursive: true }))
+
+// os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
+function stubHome(home: string) {
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+}
 
 // A guest whose committed document is `file` (the first navigation a real tab makes).
 async function openedAt(file: string) {
@@ -98,10 +113,19 @@ describe('preview file:// gate', () => {
     expect(await load(pathToFileURL(at('B')).href + '/', 'xhr', guest)).toBe(false)
   })
 
-  it('judges a symlink by where it points and refuses sensitive names inside the folder', async () => {
+  it('judges a symlink by where it points', async context => {
+    if (!linked) {
+      context.skip('Windows symlinks require Developer Mode or elevation')
+    }
+
     const { guest, load } = await openedAt(at('A', 'index.html'))
 
     expect(await load(at('A', 'link.txt'), 'xhr', guest)).toBe(false)
+  })
+
+  it('refuses sensitive names and missing files inside the folder', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
     expect(await load(at('A', '.env'), 'xhr', guest)).toBe(false)
     expect(await load(at('A', 'missing.txt'), 'image', guest)).toBe(false)
   })
@@ -222,7 +246,7 @@ describe('pages opened from a shared folder load only themselves', () => {
     ['profile attachment cache', 'home/.hermes/profiles/work/cache/documents', 'mail.html', 'other.txt'],
     ['scratch folder', 'home/.hermes/cache/scratch', 'page.html', 'other.txt']
   ])('%s', async (_label, dir, page, neighbour) => {
-    vi.stubEnv('HOME', home)
+    stubHome(home)
     setSensitiveHermesHome(hermesHome)
     const { guest, load } = await openedAt(path.join(fixture, dir, page))
 
@@ -231,7 +255,7 @@ describe('pages opened from a shared folder load only themselves', () => {
   })
 
   it('home subfolders and the temp folder', async () => {
-    vi.stubEnv('HOME', home)
+    stubHome(home)
     const fromHome = await openedAt(at('home', 'report.html'))
     expect(await fromHome.load(at('home', 'docs', 'a.txt'), 'xhr', fromHome.guest)).toBe(false)
 

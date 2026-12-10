@@ -86,7 +86,8 @@ def test_home_and_hermes_dirs_are_not_bound_into_the_container(docker_run_argv, 
 @pytest.mark.parametrize("below", [
     "profiles", "profiles/other", "profiles/other/sessions", "profiles/work/sessions", "profiles/work/memories",
     "kanban", "kanban/boards/review", "kanban/attachments", "kanban/boards/review/logs", "sandboxes",
-    "profiles/work/sandboxes/docker/t/home"])
+    "profiles/work/sandboxes/docker/t/home",
+    "hermes-agent"])  # the install checkout: a dashboard-started gateway's cwd, and code the host runs
 def test_hermes_state_below_the_hermes_root_is_not_bound(docker_run_argv, layout, below):
     source = layout["root"] / below
     source.mkdir(parents=True, exist_ok=True)
@@ -97,7 +98,7 @@ def test_hermes_state_below_the_hermes_root_is_not_bound(docker_run_argv, layout
 
 
 @pytest.mark.parametrize("below", [
-    "hermes-agent", "kanban/workspaces/t1", "kanban/boards/review/workspaces/t1",
+    "kanban/workspaces/t1", "kanban/boards/review/workspaces/t1",
     "profiles/work/kanban/workspaces/t1", "profiles/work/workspace", "profiles/other/sandboxes/docker/t/workspace"])
 def test_work_trees_hermes_keeps_below_its_home_are_still_bound(docker_run_argv, layout, below):
     source = layout["root"] / below

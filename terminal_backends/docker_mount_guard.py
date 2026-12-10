@@ -4,11 +4,12 @@ The cwd bind (``terminal.docker_mount_cwd_to_workspace``, or a Windows drive pat
 a source that is or contains a user home or a Hermes home would hand the container every profile's
 ``config.yaml``, ``.env`` and ``state.db``. The same holds for anything below a Hermes home
 (``sessions/``, ``memories/``, the kanban board databases, a sibling profile under ``profiles/``)
-except a short list of work trees Hermes itself starts sessions in: the ``hermes-agent`` install
-checkout, a profile's ``workspace/``, kanban task workspaces (the dispatcher starts workers there and
-points ``TERMINAL_CWD`` at them) and a Docker sandbox's ``workspace`` (another profile's shared
-container mounts its creator's sandbox at ``/workspace``). Those are trusted as work trees, not
-checked for content: a checkout-local ``.env`` or a file the user put there is still mounted.
+except a short list of work trees Hermes itself starts sessions in: a profile's ``workspace/``, kanban
+task workspaces (the dispatcher starts workers there and points ``TERMINAL_CWD`` at them) and a Docker
+sandbox's ``workspace`` (another profile's shared container mounts its creator's sandbox at
+``/workspace``). Those are trusted as work trees, not checked for content: a file the user put there
+is still mounted. The ``hermes-agent`` install checkout is not one of them: a gateway the dashboard
+starts runs there, and a writable bind would let the sandbox rewrite code the host runs.
 """
 
 import itertools
@@ -25,8 +26,7 @@ from terminal_backends.config import _host_path_key
 
 # Path prefixes below a Hermes (or profile) home that are work trees; "*" matches one component.
 _WORK_TREES = (
-    ("hermes-agent",), ("workspace",),
-    ("kanban", "workspaces", "*"), ("kanban", "boards", "*", "workspaces", "*"),
+    ("workspace",), ("kanban", "workspaces", "*"), ("kanban", "boards", "*", "workspaces", "*"),
     ("sandboxes", "docker", "*", "workspace"),
 )
 # Docker Desktop reports some bind sources in its VM's namespace. These prefixes map back to a host

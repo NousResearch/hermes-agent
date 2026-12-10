@@ -461,6 +461,23 @@ def test_loopback_proxy_serves_only_local_non_browser_requests(bound, headers, a
     asyncio.run(run())
 
 
+def test_a_browser_request_without_the_token_is_still_refused_as_a_browser():
+    """local_only runs before the token check, so a browser request without the token keeps the
+    403 it got before the token existed."""
+    async def run():
+        proxy_runner, proxy_base = await _start_runner(
+            create_app(FakeAdapter("http://127.0.0.1:1/v1"), proxy_token=PROXY_TOKEN))
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(f"{proxy_base}/v1/chat/completions", json={},
+                                        headers={"Origin": "https://site.example"}) as resp:
+                    return resp.status
+        finally:
+            await proxy_runner.cleanup()
+
+    assert asyncio.run(run()) == 403
+
+
 def _build_sse_upstream(
     frames: list[bytes],
     *,

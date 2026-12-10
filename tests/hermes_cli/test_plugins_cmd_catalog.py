@@ -782,3 +782,16 @@ def test_catalog_sidecar_is_written_inside_the_plugin_dir(world, tmp_path, via):
     sidecar = target / cat.CATALOG_SIDECAR
     assert not sidecar.is_symlink()
     assert json.loads(sidecar.read_text())["sha"] == world["state"]["pin"]
+
+
+@pytest.mark.platforms("posix")
+def test_skipped_example_warning_names_the_entry_verbatim(tmp_path):
+    """The skip warning prints the repo's file names as text, never as console markup."""
+    from rich.console import Console
+
+    (tmp_path / "[bold]cfg.yaml.example").symlink_to(tmp_path / "elsewhere")
+    console = Console(record=True, width=200)
+
+    pc._copy_example_files(tmp_path, console)
+
+    assert "Skipped [bold]cfg.yaml.example: [bold]cfg.yaml or its example" in console.export_text()

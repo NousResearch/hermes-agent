@@ -434,8 +434,9 @@ def _copy_example_files(plugin_dir: Path, console) -> None:
         real_name = example_file.stem
         real_path = plugin_dir / real_name
         if example_file.is_symlink() or real_path.is_symlink():
-            console.print(f"[yellow]Warning:[/yellow] Skipped {example_file.name}: "
-                          f"{real_name} or its example is a symlink")
+            from rich.markup import escape
+            console.print(f"[yellow]Warning:[/yellow] Skipped {escape(example_file.name)}: "
+                          f"{escape(real_name)} or its example is a symlink")
             continue
         if real_path.exists():
             continue

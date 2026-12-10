@@ -27,7 +27,10 @@ const grab = () => card()!.querySelector('header')!
 
 /** jsdom has no real pointer events; PointerEvent falls back to MouseEvent. */
 function pointer(target: Element, type: string, x: number, y: number) {
-  const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })
+  // A real pointer holds the primary button through down/move (buttons = 1) and
+  // releases it on up (buttons = 0); the drag treats a buttonless move as
+  // release, so the synthesis has to carry that state too.
+  const event = new MouseEvent(type, { bubbles: true, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y })
 
   Object.defineProperty(event, 'pointerId', { value: 1 })
 

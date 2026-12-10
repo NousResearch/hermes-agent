@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli._subprocess_compat import WorkspaceGit
+
 logger = logging.getLogger(__name__)
 
 ARCHIVE_PREFIX = "refs/hermes/archive/"
@@ -57,11 +59,12 @@ class Archive:
     staged: str = ""  # staged_state() of exactly the index this archive captured
 
 
-def _env(cwd, index: Optional[str] = None) -> dict:
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+def _env(cwd, index: Optional[str] = None) -> WorkspaceGit:
+    from hermes_cli._subprocess_compat import workspace_git
+    guarded = workspace_git(cwd)
+    if guarded is None:
         raise ArchiveError("git filter discovery failed")
+    env = dict(guarded.env)
     env.update(_IDENTITY)
     start = int(env["GIT_CONFIG_COUNT"])
     for offset, (key, value) in enumerate(_RAW_CONFIG):
@@ -70,11 +73,16 @@ def _env(cwd, index: Optional[str] = None) -> dict:
     env["GIT_CONFIG_COUNT"] = str(start + len(_RAW_CONFIG))
     if index:
         env["GIT_INDEX_FILE"] = index
-    return env
+    return WorkspaceGit(guarded.git, env)
 
 
-def _run(args, cwd, env, timeout: float = 300, stdin_text: Optional[str] = None):
-    return subprocess.run(["git", *args], cwd=str(cwd), env=env, capture_output=True, text=True,  # windows-footgun: ok -- encoding passed on the next line
+def with_env(guarded: WorkspaceGit, **values: str) -> WorkspaceGit:
+    """*guarded* with *values* added to its env; the binary stays the one its discovery ran."""
+    return guarded._replace(env={**guarded.env, **values})
+
+
+def _run(args, cwd, env: WorkspaceGit, timeout: float = 300, stdin_text: Optional[str] = None):
+    return subprocess.run([env.git, *args], cwd=str(cwd), env=env.env, capture_output=True, text=True,  # windows-footgun: ok -- encoding passed on the next line
                           encoding="utf-8", errors="surrogateescape", timeout=timeout,
                           input=stdin_text, stdin=None if stdin_text is not None else subprocess.DEVNULL,
                           check=False)
@@ -98,8 +106,8 @@ def _raw_attrs(args, cwd, env, empty_tree: str, **kw) -> str:
     return result.stdout
 
 
-def _run_bytes(args, cwd, env, data: bytes, timeout: float = 300) -> bytes:
-    result = subprocess.run(["git", *args], cwd=str(cwd), env=env, capture_output=True, input=data,
+def _run_bytes(args, cwd, env: WorkspaceGit, data: bytes, timeout: float = 300) -> bytes:
+    result = subprocess.run([env.git, *args], cwd=str(cwd), env=env.env, capture_output=True, input=data,
                             timeout=timeout, check=False)
     if result.returncode != 0:
         raise ArchiveError(f"git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()[-300:]}")
@@ -189,7 +197,7 @@ def submodule_work(wt_path, *, gitlinks: bool = True) -> Optional[str]:
     is removed at all.
     """
     wt = Path(wt_path)
-    env = {**_env(wt), "GIT_OPTIONAL_LOCKS": "0"}
+    env = with_env(_env(wt), GIT_OPTIONAL_LOCKS="0")
     modules = Path(_ok(["rev-parse", "--absolute-git-dir"], wt, env).strip()) / "modules"
     if modules.is_dir() and any(modules.iterdir()):
         return f"{SUBMODULE_REASON}repository in {modules} would be deleted with the tree"
@@ -209,9 +217,9 @@ def staged_state(wt_path) -> str:
     return _digest_index(wt, _env(wt))
 
 
-def _digest_index(wt: Path, env) -> str:
+def _digest_index(wt: Path, env: WorkspaceGit) -> str:
     import hashlib
-    env = {**env, "GIT_OPTIONAL_LOCKS": "0"}
+    env = with_env(env, GIT_OPTIONAL_LOCKS="0")
     return hashlib.sha256(_ok(["ls-files", "--stage", "-z"], wt, env).encode("utf-8", "surrogateescape")).hexdigest()
 
 
@@ -302,7 +310,8 @@ def snapshot_worktree(repo_root: str, wt_path, *, reason: str, max_untracked_mb:
     finally:
         for leftover in (tmp_index, tmp_index.with_name(tmp_index.name + ".lock"), pathspec):
             leftover.unlink(missing_ok=True)
-    ref = _create_ref(repo_root, wt.name, sha, env)
+    # update-ref runs in repo_root, whose per-worktree config can name hooks the linked tree's does not.
+    ref = _create_ref(repo_root, wt.name, sha, _env(repo_root))
     logger.info("Archived worktree %s -> %s (%s)", wt, ref, reason)
     return Archive(ref=ref, name=ref[len(ARCHIVE_PREFIX):], sha=sha, created=meta["created"], meta=meta,
                    staged=staged)

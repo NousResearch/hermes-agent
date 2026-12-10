@@ -12,9 +12,46 @@
 import type { Contribution } from '@/contrib/types'
 import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
 
+import { resolveRememberedActivePane } from '../../workspace-scope'
 import type { TabStripMode } from '../model'
 
 import { paneChrome } from './track-model'
+
+export interface DisplayedGroupPanesOptions {
+  hiddenPanes: ReadonlySet<string>
+  memoryKey?: string
+  narrow: boolean
+  paneFor: (id: string) => Contribution | undefined
+  revealsHidden?: boolean
+  routeCollapsed?: ReadonlySet<string>
+}
+
+/** Shared displayed-pane and active-pane calculation for `TreeGroup`, `store.ts`,
+ *  and `ShellMenuItems`. Callers pass `routeCollapsed` explicitly when off-route
+ *  collapsed zones should drop out (store / shell menu) and omit it when panes
+ *  must remain mounted inside a hidden zone (`TreeGroup`). */
+export function resolveDisplayedGroupPanes(
+  group: { active?: string; panes: readonly string[] },
+  { hiddenPanes, memoryKey, narrow, paneFor, revealsHidden = false, routeCollapsed }: DisplayedGroupPanesOptions
+): { activeId: string; shown: string[] } {
+  const shown = group.panes.filter(id => {
+    const pane = paneFor(id)
+
+    return (
+      Boolean(pane) &&
+      (revealsHidden || !hiddenPanes.has(id)) &&
+      !routeCollapsed?.has(id) &&
+      !(narrow && paneChrome(pane).collapsible)
+    )
+  })
+
+  const activeId =
+    group.active && shown.includes(group.active)
+      ? group.active
+      : ((memoryKey ? resolveRememberedActivePane(memoryKey, shown) : undefined) ?? shown[0] ?? '')
+
+  return { activeId, shown }
+}
 
 export interface StripPane {
   /** A tool panel (terminal / logs) that collapses rather than closes. */

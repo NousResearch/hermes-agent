@@ -111,7 +111,11 @@ def test_apply_pricing_omits_sale_when_original_not_cheaper(monkeypatch):
 def test_apply_pricing_window_plan_drops_prices_and_stamps_plan_usage(monkeypatch):
     _patch_pricing(
         monkeypatch, free_tier=False,
-        pricing={"nous": {"a/m": {"prompt": "0.000001", "completion": "0.000005", "usage_level": "medium"}}},
+        pricing={"nous": {
+            "a/m": {"prompt": "0.000001", "completion": "0.000005", "usage_multiplier": 3},
+            "base/m": {"prompt": "0.0000003", "completion": "0.0000006", "usage_multiplier": 1},
+            "gift/m:free": {"prompt": "0", "completion": "0"},
+        }},
     )
     monkeypatch.setattr(
         "hermes_cli.model_picker_usage.nous_picker_usage",
@@ -121,14 +125,19 @@ def test_apply_pricing_window_plan_drops_prices_and_stamps_plan_usage(monkeypatc
                                           day_resets_at_ms=1, week_resets_at_ms=2)}
         ),
     )
-    rows = [{"slug": "nous", "models": ["a/m"]}]
+    monkeypatch.setattr("hermes_cli.model_picker_usage.usage_basis",
+                        lambda: {"model_id": "base/m", "name": "Base Model"})
+    rows = [{"slug": "nous", "models": ["a/m", "base/m", "gift/m:free"]}]
     inv._apply_pricing(rows)
     assert "pricing" not in rows[0]
     assert rows[0]["plan_usage"]["kind"] == "usage_window"
     assert rows[0]["plan_usage"]["plan"] == "Window Plan"
-    # The gateway's word, passed through; no prices and no Hermes-side bands.
-    assert rows[0]["usage_levels"] == {"a/m": "medium"}
-    assert "cost_intensity" not in rows[0]
+    # The gateway's multipliers and basis, passed through; no prices and no Hermes-side tiers.
+    assert rows[0]["usage_multipliers"] == {"a/m": 3, "base/m": 1}
+    assert rows[0]["usage_basis"] == "base/m"
+    assert rows[0]["usage_basis_name"] == "Base Model"
+    assert rows[0]["usage_free_models"] == ["gift/m:free"]
+    assert "usage_levels" not in rows[0] and "cost_intensity" not in rows[0]
 
 
 def test_apply_pricing_credit_grant_keeps_prices_and_stamps_plan_usage(monkeypatch):
@@ -160,7 +169,7 @@ def test_model_options_cold_pricing_fetch_runs_off_the_request_path(monkeypatch)
         if cached_only:
             return {}
         fetch_started.set()
-        release_fetch.wait(timeout=5)
+        release_fetch.wait(timeout=30)
         return {}
 
     row = {
@@ -199,13 +208,15 @@ def test_model_options_cold_pricing_fetch_runs_off_the_request_path(monkeypatch)
         elapsed = monotonic() - started_at
         assert payload["providers"][0]["slug"] == "openrouter"
         assert "pricing" not in payload["providers"][0]
-        assert elapsed < 2.0, f"cold picker blocked for {elapsed:.2f}s"
-        assert fetch_started.wait(timeout=1), "pricing should prewarm in the background"
+        # A regression that runs the fetch inline blocks for the fake's full 30s wait, so this
+        # bound keeps its teeth; a loaded CI runner alone took 2.58s past the old 2s bound.
+        assert elapsed < 10.0, f"cold picker blocked for {elapsed:.2f}s"
+        assert fetch_started.wait(timeout=10), "pricing should prewarm in the background"
     finally:
         threads = list(inv._pricing_prewarm_threads.values())
         release_fetch.set()
         for thread in threads:
-            thread.join(timeout=2)
+            thread.join(timeout=10)
 
 
 def test_cold_nous_entitlement_keeps_models_unselectable(monkeypatch):
@@ -251,7 +262,7 @@ def test_prewarm_preserves_context_and_runs_once_per_profile(tmp_path, monkeypat
         label = scope["PROFILE_MARKER"]
         observed[label] = (hermes_home_key(), dict(scope))
         started[label].set()
-        release.wait(timeout=5)
+        release.wait(timeout=30)
 
     monkeypatch.setattr(inv, "_apply_pricing", capture_context)
 
@@ -268,8 +279,8 @@ def test_prewarm_preserves_context_and_runs_once_per_profile(tmp_path, monkeypat
                 reset_hermes_home_override(home_token)
 
         assert threads[0] is not threads[1]
-        assert started["a"].wait(timeout=1)
-        assert started["b"].wait(timeout=1)
+        assert started["a"].wait(timeout=10)
+        assert started["b"].wait(timeout=10)
         assert observed["a"] == (
             hermes_home_key(tmp_path / "a"),
             {"PROFILE_MARKER": "a"},
@@ -282,7 +293,7 @@ def test_prewarm_preserves_context_and_runs_once_per_profile(tmp_path, monkeypat
         release.set()
         for thread in threads:
             if thread is not None:
-                thread.join(timeout=2)
+                thread.join(timeout=10)
 
 
 def test_prewarm_deduplicates_inflight_scope_and_cleans_up(monkeypatch):
@@ -295,26 +306,26 @@ def test_prewarm_deduplicates_inflight_scope_and_cleans_up(monkeypatch):
     def blocked_prewarm(_rows):
         calls.append(None)
         started.set()
-        release.wait(timeout=5)
+        release.wait(timeout=30)
 
     monkeypatch.setattr(inv, "_apply_pricing", blocked_prewarm)
     rows = [{"slug": "openrouter", "models": ["vendor/model"]}]
 
     first = inv._prewarm_pricing_async(rows)
     try:
-        assert started.wait(timeout=1)
+        assert started.wait(timeout=10)
         second = inv._prewarm_pricing_async(rows)
         assert second is first
         assert len(calls) == 1
     finally:
         release.set()
-        first.join(timeout=2)
+        first.join(timeout=10)
 
     assert not first.is_alive()
     assert inv._pricing_prewarm_threads == {}
 
     retry = inv._prewarm_pricing_async(rows)
-    retry.join(timeout=2)
+    retry.join(timeout=10)
     assert retry is not first
     assert len(calls) == 2
     assert inv._pricing_prewarm_threads == {}
@@ -347,7 +358,7 @@ def test_prewarm_endpoint_rotation_starts_a_new_worker(tmp_path, monkeypatch):
     def fetch_pricing(*, base_url, **_kwargs):
         started[base_url].set()
         if base_url == endpoint_a:
-            release_a.wait(timeout=5)
+            release_a.wait(timeout=30)
         return models_pricing._cache_catalog(base_url, expected[base_url])
 
     monkeypatch.setattr(models_pricing, "fetch_models_with_pricing", fetch_pricing)
@@ -367,7 +378,7 @@ def test_prewarm_endpoint_rotation_starts_a_new_worker(tmp_path, monkeypatch):
                 current_base_url=endpoint_a,
             )
         )
-        assert started[endpoint_a].wait(timeout=1)
+        assert started[endpoint_a].wait(timeout=10)
 
         active_endpoint["value"] = endpoint_b
         threads.append(
@@ -379,8 +390,8 @@ def test_prewarm_endpoint_rotation_starts_a_new_worker(tmp_path, monkeypatch):
         )
 
         assert threads[0] is not threads[1]
-        assert started[endpoint_b].wait(timeout=1)
-        threads[1].join(timeout=2)
+        assert started[endpoint_b].wait(timeout=10)
+        threads[1].join(timeout=10)
         assert not threads[1].is_alive()
         assert models_pricing.get_pricing_for_provider(
             "nous", cached_only=True
@@ -389,7 +400,7 @@ def test_prewarm_endpoint_rotation_starts_a_new_worker(tmp_path, monkeypatch):
         release_a.set()
         for thread in threads:
             if thread is not None:
-                thread.join(timeout=2)
+                thread.join(timeout=10)
         reset_hermes_home_override(token)
 
 
@@ -423,7 +434,7 @@ def test_prewarm_nous_rotation_when_another_provider_is_current(tmp_path, monkey
     def fetch_pricing(*, base_url, **_kwargs):
         started[base_url].set()
         if base_url == endpoint_a:
-            release_a.wait(timeout=5)
+            release_a.wait(timeout=30)
         return models_pricing._cache_catalog(base_url, expected[base_url])
 
     monkeypatch.setattr(models_pricing, "fetch_models_with_pricing", fetch_pricing)
@@ -443,7 +454,7 @@ def test_prewarm_nous_rotation_when_another_provider_is_current(tmp_path, monkey
                 current_base_url="https://openrouter.ai/api/v1",
             )
         )
-        assert started[endpoint_a].wait(timeout=1)
+        assert started[endpoint_a].wait(timeout=10)
 
         active_endpoint["value"] = endpoint_b
         threads.append(
@@ -455,8 +466,8 @@ def test_prewarm_nous_rotation_when_another_provider_is_current(tmp_path, monkey
         )
 
         assert threads[0] is not threads[1]
-        assert started[endpoint_b].wait(timeout=1)
-        threads[1].join(timeout=2)
+        assert started[endpoint_b].wait(timeout=10)
+        threads[1].join(timeout=10)
         assert not threads[1].is_alive()
         assert models_pricing.get_pricing_for_provider(
             "nous", cached_only=True
@@ -465,7 +476,7 @@ def test_prewarm_nous_rotation_when_another_provider_is_current(tmp_path, monkey
         release_a.set()
         for thread in threads:
             if thread is not None:
-                thread.join(timeout=2)
+                thread.join(timeout=10)
         reset_hermes_home_override(token)
 
 
@@ -607,7 +618,7 @@ def test_prewarm_cache_scope_uses_custom_row_endpoint_identity(monkeypatch):
     thread = inv._prewarm_pricing_async([
         {"slug": "custom:unrelated-name", "api_url": "https://openrouter.ai/api/v1", "models": ["vendor/model"]},
     ])
-    thread.join(timeout=2)
+    thread.join(timeout=10)
 
     assert observed == [(
         "custom:unrelated-name",

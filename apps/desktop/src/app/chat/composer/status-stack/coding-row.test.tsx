@@ -46,6 +46,17 @@ describe('CodingStatusRow', () => {
     expect(onOpen).toHaveBeenCalledTimes(2)
   })
 
+  it("names the folder whose branch it shows, so the branch never reads as the conversation's", () => {
+    // An agent fanning out across worktrees (one per subagent) leaves this row
+    // describing one folder only: it must say which folder at rest.
+    const { container } = render(
+      <CodingStatusRow onOpen={() => undefined} repoPath="/Users/someone/repo/.worktrees/lane-a" />
+    )
+
+    expect(container.querySelector('[data-slot="coding-status-folder"]')?.textContent).toBe('lane-a')
+    expect(screen.getByRole('button', { name: 'bb/hitbox, checked out in ~/repo/.worktrees/lane-a' })).toBeTruthy()
+  })
+
   it('copies the absolute cwd inline — checkmark feedback, no toast', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })

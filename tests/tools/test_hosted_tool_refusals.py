@@ -1,6 +1,6 @@
 """Hosted scopes keep host-only paths outside tool dispatch closed.
 
-Tool calls meet the deny-by-default allowlist (``tools/hosted_tool_policy.py``, covered by
+Tool calls meet the deny-by-default allowlist (``tools/context.py``, covered by
 ``test_hosted_deny_by_default.py`` and the conformance check ``host_tools_refused``). This file drives
 the paths that run without a tool call (checkpoints, inline skill shell, ``@`` references, the
 workspace probe, cron scripts, MCP stdio spawns, media delivery, transcription, ``/review``
@@ -20,7 +20,7 @@ import pytest
 
 from agent.runtime_scope import bind_state
 from hermes_scope import Principal, Scope
-from tools.hosted_tool_policy import HostedToolRefused
+from tools.context import HostedToolRefused
 
 A = Scope("acme", "agent-a", Principal("u1"), owner=Principal("u1"), can_administer=True)
 
@@ -76,7 +76,7 @@ def test_inline_skill_shell_does_not_run_on_the_host(tmp_path, no_spawn):
 
 def test_context_references_read_nothing_on_the_host(tmp_path, monkeypatch):
     from agent.context_references import preprocess_context_references
-    from tools.environments import sandbox_conformance as conformance
+    from terminal_backends import conformance
 
     planted = tmp_path / "secret.txt"
     planted.write_text("HOST-ONLY")
@@ -104,7 +104,7 @@ def test_a_cron_script_does_not_run_on_the_host(tmp_path, no_spawn):
 
 
 def test_an_mcp_stdio_server_is_not_started_on_the_host(no_spawn):
-    from tools.mcp_tool import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("user-server")
     with bind_state(A), pytest.raises(HostedToolRefused):
@@ -123,8 +123,8 @@ def test_media_delivery_never_attaches_a_host_file(tmp_path):
 
 
 def test_transcription_reads_no_host_audio(tmp_path, no_spawn):
-    from tools.environments import sandbox_conformance as conformance
-    from tools.transcription_tools import transcribe_audio
+    from terminal_backends import conformance
+    from speech.transcription.transcriber import transcribe_audio
 
     audio = tmp_path / "voice.ogg"
     audio.write_bytes(b"OggS")
@@ -135,7 +135,7 @@ def test_transcription_reads_no_host_audio(tmp_path, no_spawn):
 
 
 def test_delegation_spawns_no_child_agent():
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     class Parent:
         def __getattr__(self, name):

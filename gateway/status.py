@@ -18,18 +18,17 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
-from gateway.status_inline_source import (
-    command_line_runs_inline_source,
-    inline_bootstrap_argv,
-    inline_source_flag_index,
-)
+from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
+from gateway.status_launcher import resolve_cli_launcher_names
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
+from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
 
 if sys.platform == "win32":
@@ -37,6 +36,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
+cli_launcher_names = resolve_cli_launcher_names()
 _GATEWAY_KIND = "hermes-gateway"
 _RUNTIME_STATUS_FILE = "gateway_state.json"
 _LOCKS_DIRNAME = "gateway-locks"
@@ -160,11 +160,11 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Lay the canonical snapshot over whatever is on disk right before writing. Out-of-process
-    writers (the migration's compensator clearing multiplex-owned status, container_boot
-    seeding ``desired_state``) stamp this file directly; the gateway's fields win, theirs survive."""
+    """Lay the snapshot over the file; a readable file's ``desired_state`` (operator intent, set out of process) wins."""
     existing = _read_json_file(path)
-    return {**existing, **payload} if isinstance(existing, dict) else payload
+    if not isinstance(existing, dict):
+        return payload
+    return {**existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None
@@ -376,6 +376,10 @@ def normalize_updated_at(value: Any) -> Optional[str]:
 WATCHDOG_EXIT_REASONS = frozenset({"loop_liveness_watchdog", "shutdown_watchdog"})
 
 
+def is_watchdog_exit_reason(reason: Any) -> bool:  # str check first: an unhashable one would raise
+    return isinstance(reason, str) and reason in WATCHDOG_EXIT_REASONS
+
+
 def retained_gateway_state(runtime: Any) -> str:
     """What a NOT-running gateway's retained ``gateway_state.json`` says about it now:
     ``"startup_failed"`` (or a watchdog-stamped ``"degraded"``) only while the operator still
@@ -423,21 +427,7 @@ def terminate_pid(
     if not (force and _IS_WINDOWS):
         os.kill(pid, signal.SIGTERM if not force else getattr(signal, "SIGKILL", signal.SIGTERM))
         return
-    # Hide flags: a bare taskkill spawn from windowless pythonw.exe would flash a conhost window.
-    from hermes_cli._subprocess_compat import windows_hide_flags
-
-    try:
-        result = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=10, creationflags=windows_hide_flags(),
-            check=False,
-        )
-    except FileNotFoundError:
-        os.kill(pid, signal.SIGTERM)
-        return
-    if result.returncode != 0:
-        details = (result.stderr or result.stdout or "").strip()
-        raise OSError(details or f"taskkill failed for PID {pid}")
+    taskkill_tree(pid)
 
 
 def _start_times_agree(current: Any, *recorded: Any) -> bool:
@@ -534,6 +524,7 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
     return None
 
 
+@lru_cache(maxsize=1024)
 def _gateway_command_subcommand(command: str | None) -> str | None:
     """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
     (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a
@@ -584,9 +575,7 @@ def _gateway_command_subcommand(command: str | None) -> str | None:
     if any(b in ("hermes-gateway", "hermes-gateway.exe") for b in basenames):
         return "run"
     joined = " ".join(tokens)
-    if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined and not any(
-        b in ("hermes", "hermes.exe") for b in basenames
-    ):
+    if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined and cli_launcher_names().isdisjoint(basenames):
         return None
     # Drop --profile X / -p X / --profile=X / -p=X (consumes a VALUE of "gateway" too).
     filtered = [t for i, t in enumerate(tokens) if t not in ("--profile", "-p")
@@ -770,8 +759,8 @@ def _record_argv() -> list[str]:
     convention, which is what the ``--run-module`` and store-launcher forms already persist."""
     argv = list(sys.argv)
     entry = sys.modules.get("hermes_cli.main")
-    if argv[:1] == ["-c"] and getattr(entry, "__file__", None):
-        argv[0] = entry.__file__
+    if argv[:1] == ["-c"] and isinstance(entry_file := getattr(entry, "__file__", None), str) and entry_file:
+        argv[0] = entry_file
     return argv
 
 
@@ -865,7 +854,7 @@ def _read_gateway_lock_record(lock_path: Optional[Path] = None) -> Optional[dict
 
 def _pid_from_record(record: Optional[dict[str, Any]], key: str = "pid") -> Optional[int]:
     try:
-        return int(record[key])
+        return int(record[key]) if record is not None else None
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -1394,9 +1383,7 @@ def resolve_gateway_liveness(
         if alive:
             # Display-only PID: it belongs to the remote container.
             remote_pid = health_body.get("pid") if health_body else None
-            return GatewayLiveness(
-                running=True, pid=remote_pid, source="health", health_body=health_body
-            )
+            return GatewayLiveness(running=True, pid=remote_pid, source="health", health_body=health_body)
     if runtime is _UNSET:
         reader_kwargs = {"path": profile_dir / "gateway_state.json"} if scoped else {}
         runtime = guarded(_runtime_reader, **reader_kwargs)
@@ -1406,9 +1393,7 @@ def resolve_gateway_liveness(
     probe_kwargs = {"expected_home": profile_dir} if scoped else {}
     runtime_pid = guarded(_runtime_pid_probe, {} if (scoped and runtime is None) else runtime, **probe_kwargs)
     if runtime_pid is not None:
-        return GatewayLiveness(
-            running=True, pid=runtime_pid, source="runtime_status", health_body=health_body
-        )
+        return GatewayLiveness(running=True, pid=runtime_pid, source="runtime_status", health_body=health_body)
     # (4) A named profile served by the live default multiplexer: no identity files of its own, but
     # the multiplexer IS its gateway (mirrors `hermes -p X status` / `gateway list`). Unscoped, the
     # question is about the process's OWN home — which is a named profile inside a pooled

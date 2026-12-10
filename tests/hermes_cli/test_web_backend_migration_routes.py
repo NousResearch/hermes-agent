@@ -54,6 +54,9 @@ class FakeHost(SystemHost):
     def unit_props(self, unit, scope):
         return {"UnitFileState": "enabled", "ActiveState": "active", "ControlGroup": f"/fake/{unit}"}
 
+    def unit_environment(self, unit, scope):  # not the host's systemctl: macOS has none
+        return {}, None
+
     def process_env(self, pid):
         return {"HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "spike", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": _PASSWORD}
 
@@ -84,6 +87,9 @@ class FakeHost(SystemHost):
 
     def gateway_preflight(self):
         return None
+
+    def legacy_unit_records(self):  # no pre-rename hermes.service
+        return []
 
     def linger(self):
         return False
@@ -288,6 +294,7 @@ def test_a_named_profile_is_planned_moved_and_followed_in_its_own_home(home, wor
     plan = client.get("/api/gateway/migrate/backends/plan", params={"profile": "work"})
     assert plan.status_code == 200, plan.text
     assert plan.json()["profile"] == "work" and plan.json()["run"]["state"] == "none"
+    assert plan.json()["commands"]["webapp"] == "hermes -p work webapp"  # the standard root: no pin
 
     started = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
     assert started.status_code == 200, started.text
@@ -317,6 +324,50 @@ def test_a_profile_this_server_does_not_have_is_404_and_never_another_home(home,
         assert r.status_code == 404, (path, r.text)
         assert r.json()["ok"] is False and r.json()["error"] == "unknown_profile" and r.json()["message"], path
     assert homes == [] and spawned == []
+
+
+def test_a_profile_a_plugin_runs_elsewhere_is_not_moved_from_the_dashboard(home, work, spawned, monkeypatch):
+    """The move would write the profile's ``.env`` and ``config.yaml`` and start a gateway for it on this
+    host, and a plugin runs that profile elsewhere (``hermes_cli.profiles_run_elsewhere``). The button's
+    request is answered with the refusal and starts no run; the plan it shows first carries the same
+    refusal as a blocker."""
+    from hermes_cli import profiles_run_elsewhere as pre
+    pre.mark_profile_run_elsewhere("work", "sandbox-plugin", root=home)
+    refusal = pre.run_elsewhere_refusal(work)
+    assert refusal  # the fixture's profile is the marked one
+    client = _client(home, monkeypatch)
+
+    plan = client.get("/api/gateway/migrate/backends/plan", params={"profile": "work"})
+    assert plan.status_code == 200, plan.text
+    assert any(refusal in blocker for blocker in plan.json()["plan"]["blockers"]), plan.json()["plan"]["blockers"]
+
+    answer = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
+    assert spawned == [], f"a detached migration was started for a marked profile: {spawned}"
+    assert answer.status_code == 409 and answer.json()["error"] == "blocked", answer.text
+    assert any(refusal in blocker for blocker in answer.json()["blockers"])
+
+
+@pytest.mark.parametrize("state", ["done", "failed"])
+def test_a_recorded_move_of_a_profile_a_plugin_runs_elsewhere_is_left_alone_from_the_dashboard(
+        home, work, spawned, monkeypatch, state):
+    """The undo of a finished move stops the gateway, writes the profile's files back and starts the old
+    backend; an unfinished one is answered with the command that rolls it back. For a profile a plugin runs
+    elsewhere both buttons' requests are answered with the refusal, start no run and name no command."""
+    from hermes_cli import profiles_run_elsewhere as pre
+    engine.write_manifest(work, _manifest(state))
+    pre.mark_profile_run_elsewhere("work", "sandbox-plugin", root=home)
+    refusal = pre.run_elsewhere_refusal(work)
+    assert refusal  # the fixture's profile is the marked one
+    client = _client(home, monkeypatch)
+
+    undo = client.post("/api/gateway/migrate/backends/restore", params={"profile": "work"})
+    move = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
+
+    assert spawned == [], f"a detached run was started for a marked profile: {spawned}"
+    for answer in (undo, move):
+        assert answer.status_code == 409 and answer.json()["error"] == "blocked", answer.text
+        assert any(refusal in blocker for blocker in answer.json()["blockers"])
+        assert "command" not in answer.json()
 
 
 def test_status_says_whether_a_running_records_process_is_alive(home, spawned, monkeypatch):
@@ -628,7 +679,8 @@ def test_commands_carry_the_engines_root_pin_for_a_profile_outside_the_standard_
     plan = client.get("/api/gateway/migrate/backends/plan?profile=work").json()
     status = client.get("/api/gateway/migrate/backends/status?profile=work").json()
     want = {"status": f"{pinned} gateway migrate --backends --status",
-            "restore": f"{pinned} gateway migrate --backends --restore"}
+            "restore": f"{pinned} gateway migrate --backends --restore",
+            "webapp": f"{pinned} webapp"}
     assert plan["commands"] == want and status["commands"] == want
     r = client.post("/api/gateway/migrate/backends/apply?profile=work", json={})
     assert r.json()["status_command"] == want["status"]
@@ -1016,3 +1068,46 @@ def test_a_detach_refused_for_a_non_file_config_backend_answers_with_the_engines
     assert len(spawned) == 1 and "--detach" in spawned[0]
     assert not list(home.rglob("detached-refused.json"))
     assert client.get("/api/gateway/migrate/backends/status").json()["state"] == "none"
+
+
+_CLOUD = "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here."
+
+
+@pytest.mark.parametrize("stamp", ["nous_cloud", " NOUS_CLOUD "])
+def test_a_hermes_cloud_agent_is_not_moved_from_the_dashboard(home, spawned, monkeypatch, stamp):
+    """The card's plan lists the backend as one that is not moved here (one sentence, no step, so no Move
+    action), and a request to move it anyway is answered with the same sentence and starts no run."""
+    monkeypatch.setenv("HERMES_HOSTING", stamp)
+    client = _client(home, monkeypatch)
+
+    shown = client.get("/api/gateway/migrate/backends/plan")
+    assert shown.status_code == 200, shown.text
+    plan = shown.json()["plan"]
+    assert shown.json()["exit_code"] == engine.EXIT_UNSUPPORTED and plan["found"] is True
+    assert [(u["instructions"], u["steps"]) for u in plan["unsupported"]] == [(_CLOUD, [])]
+    assert plan["blockers"] == [] and plan["steps"] == [] and "Steps" not in "\n".join(plan["text"])
+
+    for body in ({}, {"force_interrupt": True}):
+        answer = client.post("/api/gateway/migrate/backends/apply", json=body)
+        assert answer.status_code == 409 and answer.json()["error"] == "unsupported", answer.text
+        assert [(u["instructions"], u["steps"]) for u in answer.json()["unsupported"]] == [(_CLOUD, [])]
+    assert spawned == []
+
+
+@pytest.mark.parametrize("stamp", ["self_hosted", "", None])
+def test_any_other_installs_dashboard_plan_is_the_same_as_before(home, spawned, monkeypatch, stamp):
+    monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    reference = _client(home, monkeypatch).get("/api/gateway/migrate/backends/plan").json()["plan"]
+    if stamp is not None:
+        monkeypatch.setenv("HERMES_HOSTING", stamp)
+    plan = _client(home, monkeypatch).get("/api/gateway/migrate/backends/plan").json()["plan"]
+    assert plan == reference and plan["unsupported"] == [] and _CLOUD not in json.dumps(plan)
+
+
+def test_a_hermes_cloud_agents_undo_and_status_routes_are_untouched(home, spawned, monkeypatch):
+    engine.write_manifest(home, _manifest("done"))
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    client = _client(home, monkeypatch)
+    assert client.get("/api/gateway/migrate/backends/status").json()["state"] == "done"
+    undo = client.post("/api/gateway/migrate/backends/restore")
+    assert undo.status_code == 200 and len(spawned) == 1, undo.text

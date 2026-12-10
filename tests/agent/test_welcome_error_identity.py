@@ -51,7 +51,7 @@ def test_named_errors_do_not_offer_anonymous_recovery(api_key, base_url, case):
     assert "welcome_route" not in classified.error_context
     assert "free_tier" not in result
     surface = build_error_surface_from_result(result, provider="nous", model=agent.model)
-    assert surface["code"] == {403: "auth", 429: "rate_limit"}[status]
+    assert surface["code"] == {403: "provider_policy_blocked", 429: "rate_limit"}[status]  # a Nous 403 never judges the sign-in
     assert "without signing in" not in result["final_response"]
 
 
@@ -89,6 +89,62 @@ def test_signing_in_does_not_inherit_anonymous_cooldown(tmp_path, monkeypatch):
     clear_nous_rate_limit()
     assert nous_rate_limit_remaining() is None
     assert nous_rate_limit_remaining(anonymous=True) > 0
+
+
+def _quota_429(agent, *, exhausted=True):
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.turn_recovery import _is_genuine_nous_rate_limit
+
+    error = Exception("rate limit")
+    error.status_code = 429
+    error.response = SimpleNamespace(headers={
+        "x-ratelimit-remaining-tokens-1h": "0" if exhausted else "800",
+        "x-ratelimit-reset-tokens-1h": "600",
+        "x-ratelimit-remaining-requests": "80", "x-ratelimit-reset-requests": "12",
+    })
+    classified = classify_api_error(error, provider=agent.provider, base_url=agent.base_url, api_key=agent.api_key)
+    return _is_genuine_nous_rate_limit(agent, error, extract_api_error_context(error), classified)
+
+
+def test_free_model_limit_pins_the_subscription_and_clears_only_on_its_upgrade(monkeypatch):
+    import time
+    from agent.subscription_view import build_subscription_state
+
+    # An account with no subscription is Free even if the picker only lists paid plans.
+    payload = {"org": {"id": "org_acme"}, "current": None,
+               "tiers": [{"tierId": "plus", "tierOrder": 1, "name": "Plus", "dollarsPerMonthDisplay": "20"}]}
+    monkeypatch.setattr("hermes_cli.nous_billing.get_subscription_state", lambda **_: payload)
+    agent = agent_for(make_jwt(account_tier="free", client_id="hermes-cli", org_id="org_acme"), NAMED)
+    assert not _quota_429(agent, exhausted=False)  # upstream capacity
+    assert guard_for(agent).action == "fallthrough"
+    now = time.time()
+    assert _quota_429(agent)
+    surface = build_error_surface_from_result(guard_for(agent).result)
+    assert surface["code"] == "free_plan_limit"
+    assert surface["resets_at"] == pytest.approx(now + 600, abs=2)
+    assert surface["org_id"] == "org_acme" and surface["billing_url"].endswith("/manage-subscription?org_id=org_acme")
+    # Another key cannot inherit the upgrade offer; returning without purchase cannot clear it.
+    other = agent_for("opaque-key", NAMED)
+    assert build_error_surface_from_result(guard_for(other).result)["code"] == "rate_limit"
+    build_subscription_state()
+    assert guard_for(agent).action == "return"
+    payload["current"] = {"tierId": "plus"}
+    build_subscription_state()
+    assert guard_for(agent).action == "fallthrough"  # the retained agent still has yesterday's JWT
+
+
+@pytest.mark.parametrize("plan,org,model", [
+    ("mid", "org_acme", "model:free"), ("free", "other-org", "model:free"), ("free", "org_acme", "paid-model"),
+])
+def test_other_org_paid_subscription_or_paid_model_keeps_account_limit(plan, org, model, monkeypatch):
+    from agent.subscription_view import build_subscription_state
+
+    monkeypatch.setenv("HERMES_DEV_SUBSCRIPTION_FIXTURE", plan)
+    agent = agent_for(make_jwt(account_tier="free", client_id="hermes-cli", org_id=org), NAMED)
+    agent.model = model
+    assert _quota_429(agent)
+    build_subscription_state()
+    assert build_error_surface_from_result(guard_for(agent).result)["code"] == "rate_limit"
 
 
 def test_auxiliary_anonymous_cooldown_does_not_outlive_signing_in(tmp_path, monkeypatch):

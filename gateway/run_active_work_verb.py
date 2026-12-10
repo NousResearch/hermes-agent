@@ -2,7 +2,7 @@
 
 ``gateway_state.json`` names each unit only while draining and its ``active_agents`` total leaves out
 async delegations, so a CLI asking "may I stop this gateway?" could not see a background subagent
-that ``stop()`` interrupts (``tools.async_delegation.interrupt_all``). The verb answers from the
+that ``stop()`` interrupts (``agent.subagents.background.interrupt_all``). The verb answers from the
 running process instead: the same units the drain report publishes, every live delegation included.
 """
 
@@ -32,7 +32,7 @@ def _profile_units(runner, profile: str, units: list[dict[str, Any]]) -> list[di
             + [{"kind": "side_agent", "pid": pid}] * sides)
 
 
-def active_work_verb(runner, loop) -> Callable[[], dict[str, Any]]:
+def active_work_verb(runner, loop) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Handler for the control socket: runs on its executor thread, reads the runner on the loop."""
 
     def _handler(params: dict[str, Any]) -> dict[str, Any]:
@@ -45,7 +45,8 @@ def active_work_verb(runner, loop) -> Callable[[], dict[str, Any]]:
             # Everything that reads live authority state runs here, on the loop: a read on the socket
             # thread can race a worker being added and raise, and an error reads as "no work".
             try:
-                units = list(runner._describe_active_work())  # delegations included (restart_when_idle)
+                from gateway.session_runtime_workers import annotate_waiting_prompts
+                units = annotate_waiting_prompts(runner, list(runner._describe_active_work()))  # delegations included (restart_when_idle)
                 if scoped:
                     units = _profile_units(runner, profile, units)
                     box.append({"active_agents": len(units), "active_work": units, "profile": profile})

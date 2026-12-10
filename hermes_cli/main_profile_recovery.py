@@ -35,8 +35,12 @@ def session_or_scoped_home_override(
     if profile_name is not None:
         return profile_name, False
     hermes_home_env = environ.get("HERMES_HOME", "")
-    if hermes_home_env != "" and Path(hermes_home_env).parent.name == "profiles":
-        return None, True
+    if hermes_home_env:
+        from hermes_constants import profile_layout_root
+
+        home = Path(hermes_home_env)
+        if profile_layout_root(home) != home:
+            return None, True
     from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
 
     if environ.get(DELEGATED_CHILD_ENV_MARKER, "") != "" and hermes_home_env != "":

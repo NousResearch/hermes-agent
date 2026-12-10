@@ -30,9 +30,9 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.lsp import eventlog, sync_diagnostics
+from agent.lsp import eventlog, noise, sync_diagnostics
 from agent.lsp.client import _diagnostic_key, as_disk_read
-from agent.lsp.servers import language_id_for
+from agent.lsp.servers import ServerDef, language_id_for
 
 if TYPE_CHECKING:
     from agent.lsp.manager import LSPService
@@ -82,15 +82,17 @@ class EditChecks:
         # possibly older, snapshot.
         self.newest: dict[str, str] = {}
 
-    def remember(self, abs_path: str, text: str, diags: _Diags) -> None:
+    # A verdict is keyed by the server that gave it: after a fallback, another checker's reports
+    # would never match this one's, so every old error would read as introduced.
+    def remember(self, abs_path: str, server_id: str, text: str, diags: _Diags) -> None:
         self.verdicts.pop(abs_path, None)
-        self.verdicts[abs_path] = (_digest(text), list(diags))
+        self.verdicts[abs_path] = (f"{server_id}:{_digest(text)}", list(diags))
         while len(self.verdicts) > _VERDICT_CAP:
             self.verdicts.popitem(last=False)
 
-    def recall(self, abs_path: str, text: str) -> Optional[_Diags]:
+    def recall(self, abs_path: str, server_id: str, text: str) -> Optional[_Diags]:
         hit = self.verdicts.get(abs_path)
-        return list(hit[1]) if hit is not None and hit[0] == _digest(text) else None
+        return list(hit[1]) if hit is not None and hit[0] == f"{server_id}:{_digest(text)}" else None
 
 
 def inline_wait(started: Optional[float]) -> float:
@@ -161,14 +163,15 @@ async def _serialized(svc: LSPService, abs_path: str, pre_text: Optional[str], p
             return CheckResult(prev_result.diagnostics if prev_result else None,
                                prev_result.baseline_text if prev_result else baseline_text, True)
         budget = svc._wait_budget(abs_path)
+        used = [svc._server_for(abs_path)]  # the server serving this check: a failure marks it, not a fallback
         try:
-            diags = await asyncio.wait_for(_check(svc, abs_path, baseline_text, post_text, budget),
+            diags = await asyncio.wait_for(_check(svc, abs_path, baseline_text, post_text, budget, used),
                                            timeout=2 * budget + _SPAWN_CEILING)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # timeout / dead server: same treatment as the old blocking path
             logger.debug("LSP edit check failed for %s", abs_path, exc_info=True)
-            await svc._mark_broken_for_file_async(abs_path, e)
+            await svc._mark_broken_for_file_async(abs_path, e, used[0])
             diags = None
         if diags is not None:
             result = CheckResult(diags, baseline_text)
@@ -190,17 +193,17 @@ async def _serialized(svc: LSPService, abs_path: str, pre_text: Optional[str], p
 
 
 async def _check(svc: LSPService, abs_path: str, baseline_text: Optional[str], post_text: Optional[str],
-                 budget: float) -> Optional[_Diags]:
+                 budget: float, used: list[Optional[ServerDef]]) -> Optional[_Diags]:
     """Verdict on ``post_text`` (the bytes this edit wrote) first; only when it has diagnostics, the
     verdict on ``baseline_text`` (cached from an earlier check when that text was checked before) to drop
     the pre-existing ones.  The server is left holding the file's current disk content afterwards.
     A clean edit costs one round trip, and push-only servers answer the baseline fast in the common
     case (errors -> fewer errors is a change they publish)."""
-    client = await svc._get_or_spawn(abs_path)
-    if client is None:
+    client, srv = await svc._client_for(abs_path, used[0])
+    used[0] = srv  # a failure from here on is this server's
+    if client is None or srv is None:
         return None
-    srv = svc._server_for(abs_path)
-    server_id = srv.server_id if srv is not None else "lsp"
+    server_id = srv.server_id
     language_id = language_id_for(abs_path, srv)
     checks: EditChecks = svc._edit_checks
     use_sync = sync_diagnostics.supported(client)
@@ -214,9 +217,9 @@ async def _check(svc: LSPService, abs_path: str, baseline_text: Optional[str], p
         if baseline_text is None:
             await _resync_disk(svc, client, abs_path, language_id)
             svc._touch(client)
-            return _report(server_id, abs_path, seed)
+            return _report(server_id, abs_path, noise.drop_mixin_self_attributes(abs_path, post_text, seed))
         if seed is not None:
-            checks.remember(abs_path, baseline_text, seed)
+            checks.remember(abs_path, server_id, baseline_text, seed)
     version = await client.open_file(abs_path, language_id=language_id, text=post_text)
     await client.save_file(abs_path)
     diags = await _verdict(svc, client, abs_path, version, budget, use_sync)
@@ -230,7 +233,7 @@ async def _check(svc: LSPService, abs_path: str, baseline_text: Optional[str], p
     if diags and baseline_text is not None and synced is not None:
         # Read the cached pre-edit verdict (an earlier check's, or the seed above) BEFORE this edit's
         # verdict replaces the file's cache entry.
-        baseline = checks.recall(abs_path, baseline_text)
+        baseline = checks.recall(abs_path, server_id, baseline_text)
         if baseline is None:
             baseline = []
             base_version = await client.open_file(abs_path, language_id=language_id, text=baseline_text)
@@ -242,9 +245,9 @@ async def _check(svc: LSPService, abs_path: str, baseline_text: Optional[str], p
         seen = {_diagnostic_key(d) for d in shift_baseline(baseline, build_line_shift(baseline_text, synced))}
         diags = [d for d in diags if _diagnostic_key(d) not in seen]
     if synced is not None:
-        checks.remember(abs_path, synced, verdict)  # the next edit's baseline is these bytes
+        checks.remember(abs_path, server_id, synced, verdict)  # the next edit's baseline is these bytes
     await _resync_disk(svc, client, abs_path, language_id)
-    return _report(server_id, abs_path, diags)
+    return _report(server_id, abs_path, noise.drop_mixin_self_attributes(abs_path, synced, diags))
 
 
 async def _resync_disk(svc: LSPService, client: Any, abs_path: str, language_id: str) -> None:

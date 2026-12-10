@@ -239,11 +239,13 @@ def test_start_reads_the_pin_from_the_active_profile_env_file(tmp_path, monkeypa
     assert _start(monkeypatch) == "profile-pinned-token"
 
 
-@pytest.mark.parametrize("pin", [" leading", "trailing ", "   "])
+@pytest.mark.parametrize("pin", [" leading", "trailing ", "   ", "line\nbreak", "carriage\rreturn",
+                                 "nul\x00byte", "tab\tinside", "del\x7fchar"])
 def test_start_refuses_a_pin_clients_could_never_send(tmp_path, monkeypatch, capsys, pin):
-    """Presented tokens are stripped, so a padded or blank pin would lock every client out."""
+    """Presented tokens are stripped and no header can carry a control character, so such a pin
+    (as the .env reader can return it, multiline values included) would lock every client out."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("HERMES_PROXY_TOKEN", pin)
+    monkeypatch.setattr(proxy_cli, "get_env_value", lambda name: pin if name == "HERMES_PROXY_TOKEN" else None)
     monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
 
     async def must_not_serve(*_args, **_kwargs):

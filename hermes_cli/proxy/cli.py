@@ -15,7 +15,8 @@ from typing import Any
 from hermes_cli.config import get_env_value
 from hermes_cli.proxy.adapters import ADAPTERS, get_adapter
 from hermes_cli.proxy.server import (
-    AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, PublicationError, run_server
+    AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, PublicationError,
+    proxy_token_is_sendable, run_server,
 )
 from hermes_constants import display_hermes_home, get_hermes_home
 
@@ -71,9 +72,10 @@ def cmd_proxy_start(args: Any) -> int:
     # operator's account can read: the pinned .env value (read through the profile's secret
     # scope), else a fresh one per start.
     pinned = get_env_value(PROXY_TOKEN_ENV) or ""
-    if pinned and pinned != pinned.strip():
-        _err(f"Error: {PROXY_TOKEN_ENV} has leading or trailing whitespace (or is only whitespace); "
-             f"clients could never send it as-is. Fix it in {display_hermes_home()}/.env or unset it.")
+    if pinned and not proxy_token_is_sendable(pinned):
+        _err(f"Error: {PROXY_TOKEN_ENV} has leading or trailing whitespace, is only whitespace, or "
+             f"contains a control character (such as a line break); clients could never send it "
+             f"as-is. Fix it in {display_hermes_home()}/.env or unset it.")
         return 2
     proxy_token = pinned or secrets.token_urlsafe(32)
 

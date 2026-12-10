@@ -56,6 +56,13 @@ class PublicationError(RuntimeError):
     """The listener bound, but publishing its caller token (``on_listening``) failed."""
 
 
+def proxy_token_is_sendable(token: str) -> bool:
+    """True when a client can present ``token`` verbatim in an ``Authorization`` header: non-empty,
+    no surrounding whitespace (presented values are stripped) and no control characters (CR/LF and
+    the rest of 0x00-0x1f, 0x7f), which no HTTP header value can carry."""
+    return bool(token) and token == token.strip() and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in token)
+
+
 def _request_is_authorized(authorization: str, proxy_token: str) -> bool:
     """Constant-time check of an ``Authorization: Bearer`` value against the proxy token.
 
@@ -231,8 +238,8 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, *, prox
     the single loop and every other in-flight streaming completion.
     """
     _require_aiohttp()
-    if not proxy_token or proxy_token != proxy_token.strip():  # presented values are stripped
-        raise ValueError("the proxy needs a caller token without surrounding whitespace")
+    if not proxy_token_is_sendable(proxy_token):
+        raise ValueError("the proxy needs a caller token without surrounding whitespace or control characters")
     # The bind address is fixed for the app's lifetime, so derive the Host policy once.
     bound = _canonical_host(bound_host.strip("[]"))
     wildcard = _is_wildcard(bound)

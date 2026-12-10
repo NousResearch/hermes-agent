@@ -1855,10 +1855,10 @@ class GatewayInboundMixin(
         return state is not None and self._reply_is_private(state.turn.running_event())
 
     async def _mark_durable_active_turn(
-            self, event: MessageEvent, session_key: str, *, judged: Optional[MessageEvent] = None) -> bool:
-        """Persist the exact resolved routing key for this running turn; *judged* is the in-band turn it
-        runs when that is not *event* (the marker is skipped when that turn's reply is private)."""
-        if self._reply_is_private(judged or event):
+            self, event: MessageEvent, session_key: str, *, private: Optional[bool] = None) -> bool:
+        """Persist the exact resolved routing key for this running turn; *private* is the verdict of the
+        in-band turn it runs when that is not *event* (the marker is skipped when that turn's reply is private)."""
+        if self._reply_is_private(event) if private is None else private:
             return False
         try:
             token = await self.async_session_store.mark_turn_active(session_key)

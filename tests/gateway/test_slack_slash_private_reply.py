@@ -1231,6 +1231,46 @@ class TestSlashInBandTurnRecovery:
         assert wire.out == ([] if uncertain else [("url", "plan", "queued final") if private_running
                                                   else ("public", "queued final")])
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("private_opener", [True, False])
+    async def test_eventless_follow_up_is_judged_by_its_live_reply_lane(self, adapter, monkeypatch, private_opener):
+        """Text the drain returns without an event of its own (a /steer that arrived after the last
+        tool batch) is answered on the reply lane bound in the opener's task: the shutdown check
+        while it runs and the chain's final ledger verdict agree with the lane its final took."""
+        from gateway.config import Platform
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner_type, runner, ctx, _ = _chain_runner_and_ctx(None)
+        runner.adapters = {Platform.SLACK: adapter}
+        runner._intake_adapter_for = runner._delivery_adapter_for = lambda source: adapter
+        running, merged = [], []
+
+        async def in_band_turn(**_kw):
+            running.append(runner._running_turn_reply_is_private(ctx.session_key))
+            return {"final_response": "terminal text", "messages": []}
+
+        async def dispatch(opener):
+            ctx.source, ctx.channel_prompt = opener.source, None
+            ctx.session_key = adapter._event_session_key(opener)
+            runner._session_state(ctx.session_key).turn.event = opener
+            runner._run_agent = in_band_turn
+            first = {"pending_steer": "late steer text", "interrupted": True, "messages": []}
+            event, text = await runner._run_agent_drain_pending(first, adapter, opener.source, ctx.session_key)
+            assert event is None and text == "late steer text"
+            merged.append(await runner_type._run_agent_queued_followup(
+                runner, ctx, adapter, text, event, "", first, None))
+            await adapter.send("C1", merged[0]["final_response"], metadata={"slack_team_id": "T1"})
+
+        adapter._message_handler = dispatch
+        if private_opener:
+            await wire.slash("/plan")
+        else:
+            await adapter.handle_message(wire.message("U1", "hello"))
+        await wire.settle()
+        live_private = wire.out[-1][0] == "url"
+        assert (running, merged[0]["queued_terminal_reply_private"]) == ([live_private], live_private)
+
     def test_event_copy_keeps_the_private_reply_verdict(self, adapter):
         """A copy of an event (a rewrite hook's ``dataclasses.replace``) keeps the runner's
         private-reply verdict instead of falling back to the adapter's answer."""

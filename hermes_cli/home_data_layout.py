@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+from hermes_constants import get_default_hermes_root
+
 # Dependency generations, downloaded tools, and partial transfers belong to this machine.
 PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache"})
 
@@ -127,6 +129,10 @@ def is_proxy_token_under(target: Path, hermes_root: Path) -> bool:
 
 def external_lands_on_proxy_token(home_rel: str, hermes_root: Path) -> bool:
     """True when an ``_external/`` backup member (relative to the user's home) lands on a proxy
-    token under ``hermes_root``. The one decision both import passes use: the integrity check and
-    the restore. Resolution errors propagate."""
-    return bool(home_rel) and is_proxy_token_under(Path.home().resolve() / home_rel, hermes_root)
+    token under ``hermes_root`` or under the installation root holding it: a profile's import must
+    not replace the default profile's or another profile's token either. The one decision both
+    import passes use: the integrity check and the restore. Resolution errors propagate."""
+    if not home_rel:
+        return False
+    target = Path.home().resolve() / home_rel
+    return any(is_proxy_token_under(target, root) for root in {hermes_root, get_default_hermes_root(home=hermes_root)})

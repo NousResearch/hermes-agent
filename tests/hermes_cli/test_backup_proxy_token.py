@@ -166,3 +166,24 @@ def test_a_damaged_external_member_the_restore_writes_still_blocks_it(tmp_path, 
 
     assert status == 1
     assert (hermes_home / "config.yaml").read_text() == "model: live\n"
+
+
+def test_a_profile_import_leaves_the_installation_s_other_proxy_tokens_alone(tmp_path, monkeypatch):
+    """``hermes -p work import`` restores into the work profile, but an ``_external/`` member can
+    still name the default profile's (or another profile's) published token under the same root."""
+    root = tmp_path / ".hermes"
+    (root / "profiles/other").mkdir(parents=True)
+    (root / "proxy_token").write_text("live-default-token\n")
+    (root / "profiles/other/proxy_token").write_text("live-other-token\n")
+    tokens = [".hermes/proxy_token", ".hermes/profiles/other/proxy_token", ".hermes/profiles/work/proxy_token"]
+    members = {f"_external/{rel}": "archived-proxy-token\n" for rel in tokens}
+    members.update({"config.yaml": "model: restored\n", "_external/.hermes/notes.txt": "user\n"})
+    hermes_home, status = _import(tmp_path, monkeypatch, members, active=".hermes/profiles/work")
+
+    assert status is None
+    assert hermes_home == root / "profiles/work"
+    assert (hermes_home / "config.yaml").read_text() == "model: restored\n"  # profile files restore where they did
+    assert (root / "notes.txt").read_text() == "user\n"
+    assert (root / "proxy_token").read_text() == "live-default-token\n"
+    assert (root / "profiles/other/proxy_token").read_text() == "live-other-token\n"
+    assert not (hermes_home / "proxy_token").exists()

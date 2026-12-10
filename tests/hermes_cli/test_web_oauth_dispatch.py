@@ -33,6 +33,7 @@ from fastapi.testclient import TestClient
 from hermes_cli.web_server import _SESSION_TOKEN, app
 import hermes_cli.web_routers.oauth as _rt_oauth
 import hermes_cli.web_server_oauth as _web_server_oauth
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 client = TestClient(app)
 HEADERS = {"X-Hermes-Session-Token": _SESSION_TOKEN}
@@ -374,6 +375,119 @@ def test_oauth_session_cannot_be_polled_or_cancelled_from_another_profile(
 
 
 
+
+
+@pytest.mark.parametrize("existing_model", [None, {"provider": "openrouter", "default": "anthropic/claude-test"}])
+def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch, existing_model):
+    import hermes_cli.web_routers.oauth as ws
+    from hermes_cli.auth import get_active_provider
+    from hermes_cli.config import atomic_config_write, get_config_path, load_config
+    from hermes_cli.models import get_default_model_for_provider
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    access_token = "h.eyJleHAiOjk5OTk5OTk5OTl9.s"
+
+    class _Resp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kwargs):
+            if url.endswith("/deviceauth/usercode"):
+                return _Resp(200, {
+                    "device_auth_id": "device-auth-id",
+                    "interval": 3,
+                    "user_code": "CODEX-1234",
+                })
+            if url.endswith("/deviceauth/token"):
+                return _Resp(200, {
+                    "authorization_code": "authorization-code",
+                    "code_verifier": "code-verifier",
+                })
+            return _Resp(200, {
+                "access_token": access_token,
+                "refresh_token": "codex-refresh",
+            })
+
+    profile_home = _make_profile_home(tmp_path, monkeypatch, profile="coder")
+    monkeypatch.setattr(httpx, "Client", _Client)
+    monkeypatch.setattr(ws.time, "sleep", lambda _: None)
+
+    if existing_model:
+        for profile in (None, "coder"):
+            with ws._profile_scope(profile):
+                atomic_config_write(get_config_path(), {"model": existing_model})
+
+    # A -> B -> A exercises the real profile scope and detects leaked config/auth caches.
+    for profile in (None, "coder", None):
+        sid, _ = _rt_oauth._new_oauth_session("openai-codex", "device_code", profile=profile)
+        try:
+            ws._codex_full_login_worker(sid)
+            assert ws._oauth_sessions[sid]["status"] == "approved"
+            with ws._profile_scope(profile):
+                assert get_active_provider() == "openai-codex"
+                config = load_config()
+                if existing_model:
+                    assert config["model"] == existing_model
+                else:
+                    assert config["model"]["provider"] == "openai-codex"
+                    assert config["model"]["default"] == get_default_model_for_provider("openai-codex")
+                runtime = resolve_runtime_provider(requested="openai-codex" if existing_model else None)
+                assert runtime["provider"] == "openai-codex"
+                assert runtime["api_key"] == access_token
+                assert runtime["api_mode"] == "codex_responses"
+            if not existing_model and profile is None and not (profile_home / "auth.json").exists():
+                assert (profile_home / "config.yaml").read_text() == "{}\n"
+        finally:
+            ws._oauth_sessions.pop(sid, None)
+
+
+@pytest.mark.parametrize("failure", [
+    ValueError("config.yaml cannot be parsed"),
+    ConfigBackendUnavailable("plane down"),
+], ids=["unreadable-config", "backend-unavailable"])
+def test_codex_worker_login_survives_model_config_failure(tmp_path, monkeypatch, failure):
+    """Tokens are saved before the model is initialized, so a config failure
+    (including the SystemExit-based ConfigBackendUnavailable) must not turn a
+    completed login into an error or leave the session pending."""
+    import hermes_cli.auth as auth_mod
+    import hermes_cli.web_routers.oauth as ws
+
+    _make_profile_home(tmp_path, monkeypatch, profile="coder")
+    monkeypatch.setattr(ws, "_codex_request_user_code", lambda _httpx: {
+        "device_auth_id": "device-auth-id", "interval": 3, "user_code": "CODEX-1234"})
+    monkeypatch.setattr(ws, "_codex_poll_authorization", lambda _httpx, _sess, _sid: {"code": "c"})
+    monkeypatch.setattr(ws, "_codex_exchange_tokens", lambda _httpx, _resp: {
+        "access_token": "h.eyJleHAiOjk5OTk5OTk5OTl9.s", "refresh_token": "codex-refresh"})
+    saved = []
+    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens, *a, **k: saved.append(tokens))
+
+    def _boom(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(auth_mod, "_update_config_for_provider", _boom)
+
+    sid, _ = _rt_oauth._new_oauth_session("openai-codex", "device_code", profile="coder")
+    try:
+        ws._codex_full_login_worker(sid)
+        assert saved, "tokens must be saved before model initialization"
+        assert ws._oauth_sessions[sid]["status"] == "approved"
+        assert not ws._oauth_sessions[sid].get("error_message")
+    finally:
+        ws._oauth_sessions.pop(sid, None)
 
 
 def test_codex_dashboard_worker_stops_polling_after_cancel(tmp_path, monkeypatch):

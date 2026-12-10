@@ -247,6 +247,38 @@ def _codex_exchange_tokens(httpx, code_resp: dict[str, Any]) -> dict[str, str]:
     return {"access_token": tokens.get("access_token", ""), "refresh_token": tokens.get("refresh_token", "")}
 
 
+def _init_codex_model_if_unassigned(session_id: str) -> None:
+    """Point an unassigned profile at openai-codex after a successful login.
+
+    An existing assignment belongs to the user; Desktop's manual connect confirms
+    any replacement. Runs before the session is marked approved so Desktop never
+    reads the config ahead of this write, but the tokens are already saved, so a
+    config failure here is logged and never turns the login into an error.
+    """
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    try:
+        from hermes_cli.auth import DEFAULT_CODEX_BASE_URL, _update_config_for_provider
+        from hermes_cli.config import read_raw_config_readonly
+        from hermes_cli.models import get_default_model_for_provider
+
+        model = read_raw_config_readonly().get("model")
+        assigned = (
+            any(model.get(key) for key in ("provider", "default", "base_url"))
+            if isinstance(model, dict) else bool(model)
+        )
+        if not assigned:
+            _update_config_for_provider(
+                "openai-codex", DEFAULT_CODEX_BASE_URL,
+                default_model=get_default_model_for_provider("openai-codex"),
+            )
+    except (Exception, ConfigBackendUnavailable) as e:  # health: allow BLE001 -- tokens are saved; a config failure never fails the login
+        _log.warning(
+            "oauth/device: openai-codex login saved but model config was not initialized (session=%s): %s",
+            session_id, e,
+        )
+
+
 def _codex_full_login_worker(session_id: str) -> None:
     """Run the complete OpenAI Codex device-code flow (see comment above)."""
     try:
@@ -289,6 +321,7 @@ def _codex_full_login_worker(session_id: str) -> None:
             if _codex_cancelled(sess, session_id, " before token save"):
                 return
             _save_codex_tokens(tokens)
+            _init_codex_model_if_unassigned(session_id)
             sess["status"] = "approved"
         _log.info("oauth/device: openai-codex login completed (session=%s)", session_id)
     except Exception as e:

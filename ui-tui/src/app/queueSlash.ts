@@ -1,6 +1,6 @@
 import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
-import { savePendingInput } from '../lib/pendingInputs.js'
+import { pendingInputPublished, savePendingInput } from '../lib/pendingInputs.js'
 
 const LIST_VERBS = new Set(['list', 'ls', 'show'])
 const REMOVE_VERBS = new Set(['rm', 'remove', 'delete', 'del', 'pop'])
@@ -244,13 +244,40 @@ const editItem = (plan: Extract<QueuePlan, { kind: 'edit' }>, surface: QueueSurf
   return t('slashCmd.core.queue.updated', String(plan.index), clip(plan.text))
 }
 
-const restamp = (items: QueueItem[]) => {
+// `written` gets each row whose record this restamp rewrote, including one whose save then threw.
+const restamp = (items: QueueItem[], written: QueueItem[]) => {
   const base = Date.now()
 
-  items.forEach((item, index) => {
+  for (const [index, item] of items.entries()) {
     item.createdAt = base + index
-    savePendingInput(item)
-  })
+
+    try {
+      savePendingInput(item)
+    } catch (error) {
+      if (pendingInputPublished(error)) {
+        written.push(item)
+      }
+
+      throw error
+    }
+
+    written.push(item)
+  }
+}
+
+// Rewrite those records with their restored stamps. False if any rewrite failed.
+const rollBack = (written: QueueItem[]) => {
+  let restored = true
+
+  for (const item of written) {
+    try {
+      savePendingInput(item)
+    } catch {
+      restored = false
+    }
+  }
+
+  return restored
 }
 
 const moveItem = (from: number, to: number, surface: QueueSurface) => {
@@ -273,17 +300,19 @@ const moveItem = (from: number, to: number, surface: QueueSurface) => {
 
   if (from !== to) {
     const previous = surface.items.map(item => ({ createdAt: item.createdAt, item }))
+    const written: QueueItem[] = []
     const [moved] = surface.items.splice(from - 1, 1)
 
     surface.items.splice(to - 1, 0, moved!)
 
     try {
-      restamp(surface.items)
+      restamp(surface.items, written)
     } catch (error) {
       surface.items.splice(0, surface.items.length, ...previous.map(({ item }) => item))
       previous.forEach(({ createdAt, item }) => (item.createdAt = createdAt))
+      const key = rollBack(written) ? 'canonical.queue.notSavedQueueKept' : 'canonical.queue.notSavedOrderNotRestored'
 
-      return t('canonical.queue.notSavedQueueKept', (error as Error).message)
+      return t(key, (error as Error).message)
     }
   }
 

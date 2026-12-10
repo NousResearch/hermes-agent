@@ -423,6 +423,11 @@ _FOREGROUND_GUIDANCE = (
     ),
 )
 
+# The refusal skips the whole command: a re-send of only the flagged launch silently loses the
+# setup steps around it (a symlink, a cleanup, a cd), and the relaunch then fails on their absence.
+_NOTHING_RAN = ("Nothing in this command ran, including any steps before or after the flagged part "
+                "(cd, mkdir, ln, rm, export): re-send those too. ")
+
 
 def _looks_like_help_or_version_command(command: str) -> bool:
     """Return True for informational invocations that should never be blocked."""
@@ -441,7 +446,8 @@ def _foreground_background_guidance(command: str) -> str | None:
     if _looks_like_help_or_version_command(command):
         return None
     unquoted = _strip_quotes(command)
-    return next((msg for hit, msg in _FOREGROUND_GUIDANCE if hit(unquoted)), None)
+    guidance = next((msg for hit, msg in _FOREGROUND_GUIDANCE if hit(unquoted)), None)
+    return _NOTHING_RAN + guidance if guidance else None
 
 
 # `&` spellings that are not backgrounding: and-lists, fd redirects (`2>&1`, `>&2`, `&>`, `&>>`,

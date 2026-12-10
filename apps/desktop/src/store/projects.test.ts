@@ -523,6 +523,15 @@ describe('project ownership of a cwd (#164194)', () => {
     expect(projectIdForCwd('/repos/mono/packages/tools')).toBeNull()
   })
 
+  it('owns nothing when the project declares no folders but has chats filed from outside', () => {
+    // An empty `folders` list is not a missing one: the backend sends `[]` for a
+    // project with no folders, so its filed lanes must not count.
+    $projectTree.set([treeNode({ folders: [], id: 'p_notes', label: 'Notes', repos: [lane('/home/me')] })])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+  })
+
   it('keeps every tree path for a node that carries no folders (auto project or older backend)', () => {
     $projectTree.set([
       treeNode({ id: 'p_old', label: 'Older backend', path: '/repos/old', repos: [lane('/srv/shared')] }),

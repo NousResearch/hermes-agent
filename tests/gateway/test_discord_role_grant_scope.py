@@ -128,3 +128,16 @@ async def test_voice_turn_after_the_speaker_is_dropped_from_the_allowlist(env, s
     await runner._handle_voice_channel_input(_GUILD, speaker, "status?", adapter=adapter)
 
     assert adapter.handle_message.await_count == dispatched
+
+
+@pytest.mark.parametrize("entry", [f"<@{_LISTED}>", f"<@!{_LISTED}>", f"user:{_LISTED}"])
+def test_pasted_user_entry_admits_that_user_until_it_is_removed(env, entry):
+    """The adapter reads a pasted mention or ``user:`` prefix as the bare ID; so does the gateway."""
+    env.setenv("DISCORD_ALLOWED_USERS", entry)
+    adapter, guild, members, runner = _setup()
+    adapter._allowed_user_ids = adapter._get_allowed_users()
+    assert _admit(adapter, members[_LISTED], guild=guild) == (True, False)
+    source = _source(_LISTED, False)
+    assert runner._is_user_authorized(source) is True
+    env.setenv("DISCORD_ALLOWED_USERS", "777")  # out-of-process .env edit
+    assert runner._is_user_authorized(source) is False

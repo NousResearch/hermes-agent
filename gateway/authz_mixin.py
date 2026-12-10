@@ -737,6 +737,18 @@ class GatewayAuthorizationMixin:
             return set()
         return {s for e in resolved_ids if isinstance(e, (str, int)) and (s := str(e).strip())}
 
+    def _adapter_normalized_allowlist_ids(self, source, entries: set[str]) -> set[str]:
+        """*entries* as the adapter spells inbound user IDs (its optional ``normalize_user_id`` hook),
+        so a pasted Discord mention ``<@123>`` or ``user:123`` matches user ``123`` here as it does
+        at the adapter's intake."""
+        adapter = None
+        with contextlib.suppress(Exception):
+            adapter = self._delivery_adapter_for(source)
+        normalize = getattr(adapter, "normalize_user_id", None)
+        if not callable(normalize):
+            return set()
+        return {n for e in entries if isinstance(n := normalize(e), str) and n}
+
     def _chat_scoped_grant(self, source, adapter_profile, is_group: bool, allow_adapter_delegation: bool) -> bool:
         """Grants that need no ``user_id`` (checked before the no-user-id guard)."""
         # Trusted-upstream delegation (relay): the connector authenticates this gateway's WS and
@@ -947,6 +959,7 @@ class GatewayAuthorizationMixin:
         )
         if platform_allowlist:
             allowed_ids |= self._adapter_resolved_allowlist_ids(source)
+            allowed_ids |= self._adapter_normalized_allowlist_ids(source, allowed_ids)
         return "*" in allowed_ids or _principal_matches_allowlist(source, user_id, allowed_ids)
 
     def _get_unauthorized_dm_behavior(self, platform: Optional[Platform], *, profile: Optional[str] = None) -> str:

@@ -25,6 +25,13 @@ class DiscordLiveGatesMixin:
     _gate_csv_set: Callable[[Any], set]
     _snapshot_gate_env: Callable[[], None]
 
+    @staticmethod
+    def normalize_user_id(user_id: str) -> str:
+        """A DISCORD_ALLOWED_USERS entry as a bare ID/username (``<@123>``, ``user:123`` -> ``123``);
+        the gateway's allowlist hook, so its live check reads entries as this adapter's gate does."""
+        from plugins.platforms.discord.adapter import _clean_discord_id
+        return _clean_discord_id(str(user_id))
+
     def _mark_live_gate_baseline(self) -> None:
         mark_live_gate_baseline(self)
 

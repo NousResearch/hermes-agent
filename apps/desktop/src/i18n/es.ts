@@ -3545,6 +3545,7 @@ export const esOverrides = {
     failedDelete: 'No se pudo eliminar el perfil',
     failedCopy: 'No se pudo copiar el comando de configuración',
     failedLoadSoul: 'No se pudo cargar SOUL.md',
+    unfinishedDelete: 'Eliminación sin terminar',
     failedSaveSoul: 'No se pudo guardar SOUL.md',
     failedCreate: 'No se pudo crear el perfil',
     failedRename: 'No se pudo renombrar el perfil'

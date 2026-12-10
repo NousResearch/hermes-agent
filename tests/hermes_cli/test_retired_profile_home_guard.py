@@ -443,11 +443,35 @@ def test_the_steps_after_a_restore_are_still_guarded(root, tmp_path, monkeypatch
     assert errors and not home.exists()
 
 
+@pytest.mark.platforms("any")
+@pytest.mark.parametrize("spelling", ["{p}/live/../worker", "{r}/../{rn}/profiles/worker"])
+def test_a_path_through_dotdot_is_refused(root, spelling):
+    """A ``HERMES_HOME`` may carry ``..`` (#122513), so a writer's path to the retired home may too."""
+    home = _retire("worker", "delete")
+    (home.parent / "live").mkdir()
+    with pytest.raises(FileNotFoundError):
+        os.mkdir(spelling.format(p=home.parent, r=root, rn=root.name))
+    assert not home.exists()
+
+
+@pytest.mark.platforms("posix")
+def test_a_dotdot_mkdir_into_a_live_home_survives_a_removed_cwd(root, tmp_path, monkeypatch):
+    """A long-running process whose cwd was removed still makes dirs through ``..`` in a live home."""
+    _retire("worker", "delete")
+    (root / "profiles" / "live").mkdir()
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    os.mkdir(f"{root}/profiles/live/../live/logs")
+    assert (root / "profiles" / "live" / "logs").is_dir()
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.require_symlinks
-def test_a_dotdot_path_is_left_to_mkdir(root, tmp_path):
+def test_a_dotdot_after_a_symlink_leaves_this_root(root, tmp_path):
     """``mkdir`` resolves ``..`` after the symlink before it: ``profiles/link/../worker`` names a directory
-    in the link's target tree, not the retired home, so the guard does not guess."""
+    in the link's target tree, not the retired home, so it is not refused."""
     home = _retire("worker", "delete")
     (tmp_path / "ws" / "sub").mkdir(parents=True)
     (home.parent / "link").symlink_to(tmp_path / "ws" / "sub", target_is_directory=True)

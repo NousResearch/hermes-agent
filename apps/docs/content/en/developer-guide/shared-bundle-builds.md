@@ -252,12 +252,15 @@ Native payloads contain `hermes-agent`, `tools`, `venv`, `pm-runtime`, `bin`,
 desktop bundles also carry the Webapp at `hermes-agent/apps/desktop/dist-webapp/`,
 which `hermes webapp` serves as shipped and never rebuilds.
 The TUI asset directory contains `entry.js` and module-mode package metadata.
-The `tools` store ships a user install's pinned PM tools, except Chromium:
-desktop bundles on macOS, Windows, and Linux leave Chromium out so the browser
-tool installs it into the writable store on first use. Omitting it trims every
-desktop payload by ~200 MiB per architecture (~420 MiB on the Windows universal
-`.msixbundle`) and keeps the macOS update ZIP below Squirrel.Mac's pre-Electron
-44.7 1 GiB limit (v0.22.0 ships Electron 40).
+The `tools` store ships a user install's pinned PM tools, except Chromium on
+macOS and Linux: those desktop bundles leave it out so the browser tool installs
+it into the writable store on first use. Omitting it trims ~200 MiB per
+architecture and keeps the macOS update ZIP below Squirrel.Mac's pre-Electron
+44.7 1 GiB limit (v0.22.0 ships Electron 40). Windows bundles keep Chromium:
+Smart App Control blocks an unsigned executable unless Microsoft's cloud
+already trusts its exact hash, which a new Chrome for Testing pin may not have
+yet. In the payload, the bundle's signing pass (`batch-sign-binaries.mjs`)
+signs every `.exe` and `.dll` with the app's certificate.
 
 Docker keeps its existing TUI product at `/opt/hermes/ui-tui` and web output
 at `/opt/hermes/hermes_cli/web_dist`. The assembler also plants its shared TUI

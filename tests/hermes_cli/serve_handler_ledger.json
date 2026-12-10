@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 370
+   "undecided": 372
   },
   "rpc": {
    "authority": 121,
@@ -283,6 +283,7 @@
   {"current_path": "hermes_cli.web_routers.status:post_health_retirement", "decision": "undecided", "handler": "POST /api/health/retirement", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:update_hermes", "decision": "undecided", "handler": "POST /api/hermes/update", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:cancel_hermes_update", "decision": "undecided", "handler": "POST /api/hermes/update/cancel", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.actions:set_hermes_update_channel", "decision": "undecided", "handler": "POST /api/hermes/update/channel", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_activate", "decision": "undecided", "handler": "POST /api/local-models/activate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_download", "decision": "undecided", "handler": "POST /api/local-models/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_download_browsed", "decision": "undecided", "handler": "POST /api/local-models/download-browsed", "kind": "http", "ref": ""},
@@ -324,6 +325,7 @@
   {"current_path": "hermes_cli.web_routers.ops:approve_pairing", "decision": "undecided", "handler": "POST /api/pairing/approve", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:clear_pending_pairing", "decision": "undecided", "handler": "POST /api/pairing/clear-pending", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:revoke_pairing", "decision": "undecided", "handler": "POST /api/pairing/revoke", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.pool_claim:claim_pool_instance", "decision": "undecided", "handler": "POST /api/pool/claim", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:create_profile_endpoint", "decision": "keep-host-wide", "handler": "POST /api/profiles", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:set_active_profile_endpoint", "decision": "undecided", "handler": "POST /api/profiles/active", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:import_profile_endpoint", "decision": "undecided", "handler": "POST /api/profiles/import", "kind": "http", "ref": ""},

@@ -814,7 +814,7 @@ def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
         return hostname == domain or hostname.endswith("." + domain)
     return ResponsesRouteFlags(
         is_codex_backend=provider == "openai-codex" or (_host_is("chatgpt.com") and "/backend-api/codex" in lower),
-        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname == "api.x.ai",
+        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname in {"api.x.ai", "cli-chat-proxy.grok.com"},
         endpoint=responses_endpoint_quirks(base_url),
     )
 

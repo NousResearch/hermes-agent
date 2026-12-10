@@ -41,12 +41,25 @@ _DENIED_HOME_RELATIVE = tuple(PurePosixPath(s) for s in _MEDIA_DELIVERY_DENIED_H
     PurePosixPath(".hermes", *PurePosixPath(rel.replace(os.sep, "/")).parts) for rel in _ROOT_CREDENTIAL_PATHS)
 
 
+def _without_profile_dirs(target: PurePosixPath) -> list[PurePosixPath]:
+    """Each ``…/.hermes/profiles/<name>/rest`` reading of ``target`` as ``…/.hermes/rest``: a named
+    profile keeps the same credential files as the root home, as the host side's
+    ``_credential_home_roots`` covers. Every match counts, since an outer one may be the home's own path."""
+    parts = target.parts
+    return [PurePosixPath(*parts[:i + 1], *parts[i + 3:]) for i in range(len(parts) - 3)
+            if parts[i] == ".hermes" and parts[i + 1] == "profiles"]
+
+
 def remote_path_is_denied(path: str, remote_home: Optional[str]) -> bool:
     """Pure string check (the remote fs can't be stat'd from here) applying the host denylist to a
     sandbox path. Unknown home ⇒ home-relative entries match ANY path component (conservative)."""
     target = PurePosixPath(posixpath.normpath(path))
     if not target.is_absolute():
         return True
+    return any(_is_denied(t, remote_home) for t in (target, *_without_profile_dirs(target)))
+
+
+def _is_denied(target: PurePosixPath, remote_home: Optional[str]) -> bool:
     home = PurePosixPath(posixpath.normpath(remote_home)) if remote_home else None
 
     def _under(root: PurePosixPath) -> bool:

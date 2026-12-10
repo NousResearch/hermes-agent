@@ -297,6 +297,31 @@ def test_kanban_complete_corrupting_metadata_stays_structured(worker_env, regist
     assert secret not in json.dumps(metadata)
 
 
+def test_kanban_complete_escaped_registered_value_masked(worker_env, monkeypatch, register_vault_value):
+    """#167124: a registered value needing JSON escaping (quote, backslash) is
+    masked in persisted metadata even with redaction opted out. The registry
+    holds raw values, so matching the serialized form alone would miss it."""
+    from tools import kanban_tools as kt
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect
+
+    monkeypatch.setenv("HERMES_REDACT_SECRETS", "false")
+    secret = register_vault_value('sec"ret\\key')
+    response = json.loads(kt._handle_complete({
+        "summary": "done",
+        "metadata": {"headers": secret, "safe": "keep"},
+    }))
+    assert response["ok"] is True
+    conn = connect()
+    try:
+        metadata = kb.latest_run(conn, worker_env).metadata
+    finally:
+        conn.close()
+    assert metadata["safe"] == "keep"
+    assert secret not in json.dumps(metadata)
+    assert metadata["headers"] == "«redacted-vault-secret»"
+
+
 def test_kanban_request_review_corrupting_metadata_stays_structured(worker_env, monkeypatch, register_vault_value):
     from tools import kanban_tools as kt
     from hermes_cli import kanban_db as kb

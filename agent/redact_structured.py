@@ -117,6 +117,14 @@ def _redact_leaf(value: str, key: Any, *, registered_only: bool = False) -> str:
     # pass never settles and the hard pass masks every sibling field.
     # ensure_ascii=False matches _settled: a \uXXXX escape ending in a letter
     # would hide a token glued to non-ASCII text from the leaf pass.
+    if registered_only:
+        # The registry holds raw values, but json.dumps escapes quotes,
+        # backslashes and control characters, so a registered value containing
+        # them would not match its serialized form. Scrub the decoded leaf
+        # first; the serialized pass below then only sees masked text.
+        from agent.redact import redact_registered_values
+
+        value = redact_registered_values(value)
     prefix = "" if key is None else json.dumps(key, ensure_ascii=False) + ": "
     redacted = prefix + json.dumps(value, ensure_ascii=False)
     # One pass is not always a fixed point: a head/tail mask (sk-abc...wxyz) can be

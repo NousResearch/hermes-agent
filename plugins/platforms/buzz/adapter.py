@@ -529,6 +529,13 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         super().__init__(config=config, platform=Platform("buzz"))
         extra = getattr(config, "extra", {}) or {}
         self._extra = extra
+        try:
+            self.context_message_limit = max(0, min(100, int(_setting_or(
+                "BUZZ_CONTEXT_MESSAGE_LIMIT", extra, "context_message_limit", _THREAD_CONTEXT_MSG_CAP,
+            ))))
+        except (ValueError, TypeError):
+            self.context_message_limit = _THREAD_CONTEXT_MSG_CAP
+        self._context_delivered: OrderedDict[str, None] = OrderedDict()
         # Env overrides config.yaml, except under a secondary profile scope where extra wins (_scoped_platform_setting).
         self.relay_url = _configured_relay(extra)
         hosts = _split_csv(extra.get("attachment_hosts", []))
@@ -1730,20 +1737,35 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         return cleaned_text, media_urls, media_types, message_type
 
     async def _fetch_thread_context(
-        self, chat_id: str, chat_type: str, thread_root: str, message_id: str, created_at: int,
+        self, chat_id: str, chat_type: str, thread_root: str, message_id: str, created_at: int, source,
     ) -> Optional[str]:
         """Give a follow-up the root and recent replies from its own thread."""
         code, stdout, _ = await self._run_cli([
             "messages", "thread", "--channel", chat_id, "--event", thread_root,
-            "--limit", str(_THREAD_CONTEXT_MSG_CAP),
+            "--limit", str(max(self.context_message_limit, 50)),
         ])
         if code != 0:
             return None
+        events = _parse_json_list(stdout)
+        session_id = await asyncio.to_thread(self._thread_session_id, source)
+        incorporated = set()
+        if session_id:
+            store = self._session_store
+            incorporated = await asyncio.to_thread(
+                lambda: {str(ev.get("id")) for ev in events
+                         if ev.get("id") and store.has_platform_message_id(session_id, str(ev["id"]))}
+            )
+        anchors = [ev.get("created_at") for ev in events
+                   if ev.get("id") in incorporated and ev.get("id") in self._context_delivered
+                   and isinstance(ev.get("created_at"), int)]
+        cut = max(anchors) if anchors else None
+        if session_id != await asyncio.to_thread(self._thread_session_id, source):
+            cut, incorporated = None, set()
         seen = set()
         trigger_seen = False
         root_line = ""
         replies: list[tuple[int, str]] = []
-        for event in _parse_json_list(stdout):
+        for event in events:
             event_id = event.get("id")
             if event_id == message_id:
                 trigger_seen = True
@@ -1765,6 +1787,13 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                 or (timestamp == created_at and trigger_seen)
             ):
                 continue
+            if cut is not None and (
+                is_root or timestamp < cut - 60 or event_id in incorporated
+                or (str(event.get("pubkey") or "").lower() == self._self_pubkey
+                    and (chat_type == "dm" or not self._extra.get("thread_sessions_per_user", False)
+                         or not self._extra.get("group_sessions_per_user", True)))
+            ):
+                continue
             line = self._render_thread_context_entry(event, chat_id, chat_type, thread_root)
             if not line:
                 continue
@@ -1780,15 +1809,22 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         if root_line:
             lines.append(root_line)
         remaining = _THREAD_CONTEXT_CHAR_CAP - len("\n".join(lines))
-        reply_limit = _THREAD_CONTEXT_MSG_CAP - bool(root_line)
+        reply_limit = self.context_message_limit - bool(root_line)
         replies.sort(key=lambda reply: reply[0])
         recent: list[str] = []
-        for _, line in reversed(replies[-reply_limit:]):
+        for _, line in reversed(replies[-reply_limit:] if reply_limit else []):
             if len(line) + 1 > remaining:
                 break
             recent.append(line)
             remaining -= len(line) + 1
         return "\n".join([*lines, *reversed(recent)])
+
+    def _thread_session_id(self, source) -> Optional[str]:
+        store = getattr(self, "_session_store", None)
+        if store is None:
+            return None
+        entry = store.lookup_by_session_key(self._source_session_key(source))
+        return entry.session_id if entry is not None and not entry.suspended else None
 
     def _render_thread_context_entry(self, event: dict, chat_id: str, chat_type: str, thread_root: str) -> str:
         from gateway.session import neutralize_untrusted_inline_text
@@ -1842,11 +1878,11 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             user_id=user_id, user_name=user_name, thread_id=thread_id, message_id=message_id,
         )
         channel_context = None
-        if thread_id:
+        if thread_id and self.context_message_limit and not text.lstrip().startswith("/"):
             try:
                 async with asyncio.timeout(_THREAD_CONTEXT_TIMEOUT):
                     channel_context = await self._fetch_thread_context(
-                        chat_id, chat_type, thread_id, message_id, created_at,
+                        chat_id, chat_type, thread_id, message_id, created_at, source,
                     )
             except Exception:
                 logger.debug("Buzz: thread context backfill failed for %s", thread_id[:12], exc_info=True)
@@ -1859,6 +1895,11 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             channel_context=channel_context,
         )
         await self.handle_message(event)
+        if thread_id and getattr(event, "_gateway_accepted", False) and channel_context is not None:
+            self._context_delivered[message_id] = None
+            self._context_delivered.move_to_end(message_id)
+            while len(self._context_delivered) > _SEEN_CAP:
+                self._context_delivered.popitem(last=False)
         # "Seen" reaction: signals the message was received and is being processed.
         try:
             await self.send_reaction(chat_id, message_id, "👀")
@@ -1922,6 +1963,7 @@ _YAML_BRIDGE = (  # (extra key, env var, kind) for apply_yaml_bridge
     ("relay_url", "BUZZ_RELAY_URL", "str"), ("cli_path", "BUZZ_CLI_PATH", "str"),
     ("home_channel", "BUZZ_HOME_CHANNEL", "str"), ("transport", "BUZZ_TRANSPORT", "str"),
     ("poll_interval", "BUZZ_POLL_INTERVAL", "str"),
+    ("context_message_limit", "BUZZ_CONTEXT_MESSAGE_LIMIT", "str"),
     ("channels", "BUZZ_CHANNELS", "csv"), ("allowed_users", "BUZZ_ALLOWED_USERS", "csv"),
     ("reaction_only_users", "BUZZ_REACTION_ONLY_USERS", "csv"), ("allow_all_users", "BUZZ_ALLOW_ALL_USERS", "lower"),
     ("require_mention", "BUZZ_REQUIRE_MENTION", "lower"), ("reply_in_thread", "BUZZ_REPLY_IN_THREAD", "lower"),

@@ -54,6 +54,7 @@ _ENV_VARS = (
     "BUZZ_REACTION_ONLY_USERS",
     "BUZZ_ALLOW_ALL_USERS",
     "BUZZ_POLL_INTERVAL",
+    "BUZZ_CONTEXT_MESSAGE_LIMIT",
     "BUZZ_AUTH_TAG",
     "BUZZ_CLI_PATH",
     "BUZZ_CREDENTIALS_FILE",
@@ -3555,6 +3556,38 @@ class TestChannelCursorPersistence:
 
 
 class TestThreadContextBackfill:
+    @pytest.mark.asyncio
+    async def test_session_deduplicates_seen_turns_and_keeps_intervening_messages(self, inbound):
+        adapter, cli, inbox = inbound
+        root = "a" * 64
+        prior = "b" * 64
+        unseen = "c" * 64
+        adapter._context_delivered[prior] = None
+        store = MagicMock()
+        store.lookup_by_session_key.return_value = SimpleNamespace(session_id="session", suspended=False)
+        store.has_platform_message_id.side_effect = lambda session, event_id: event_id == prior
+        adapter.set_session_store(store)
+        cli.script("messages", "get", [self._trigger(root)])
+        cli.script("messages", "thread", [
+            _tagged_event(root, CHANNEL, content="Original", created_at=100),
+            _tagged_event(prior, CHANNEL, content="Already delivered", created_at=200, root=root),
+            _tagged_event("d" * 64, CHANNEL, content="Our answer", created_at=220, root=root, pubkey=SELF_PUBKEY),
+            _tagged_event(unseen, CHANNEL, content="Intervening", created_at=240, root=root),
+        ])
+        await adapter._poll_channel(CHANNEL)
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        assert event.channel_context.splitlines()[1:] == ["[Reader] Intervening"]
+
+    @pytest.mark.asyncio
+    async def test_zero_limit_disables_thread_lookup(self, inbound):
+        adapter, cli, inbox = inbound
+        adapter.context_message_limit = 0
+        cli.script("messages", "get", [self._trigger("a" * 64)])
+        await adapter._poll_channel(CHANNEL)
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        assert event.channel_context is None
+        assert not any(args[:2] == ["messages", "thread"] for args, _ in cli.calls)
+
     @pytest.fixture
     def inbound(self):
         adapter = _make_adapter()

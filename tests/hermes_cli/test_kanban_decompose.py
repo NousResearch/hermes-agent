@@ -241,6 +241,31 @@ def test_load_routing_falls_back_to_defaults_when_config_unreadable(kanban_home,
     assert routing.default_assignee == "default" and routing.auto_promote is True
 
 
+def test_clean_children_caps_fanout_at_max_children_per_decompose():
+    """A greedy decomposer reply is truncated to ``kanban.max_children_per_decompose``
+    (default 6), keeping the first N in order — 9 children in, 6 out — and no
+    surviving child keeps a parent index past the cut (that would fail
+    ``_validate_children_graph`` and abort the whole fan-out)."""
+    routing = decomp._Routing(
+        orchestrator="orchestrator",
+        default_assignee="default",
+        auto_promote=True,
+        roster=[{"name": "default", "description": "d", "has_description": True}],
+        valid_names={"default"},
+        max_children=6,
+    )
+    raw_tasks = [
+        {"title": f"child {i}", "body": "b", "assignee": "default", "parents": [i - 1] if i else []}
+        for i in range(9)
+    ]
+
+    children, reason = decomp._clean_children("t_root", raw_tasks, routing)
+
+    assert reason == ""
+    assert [c["title"] for c in children] == [f"child {i}" for i in range(6)]
+    assert all(p < 6 for c in children for p in c["parents"])
+
+
 def test_decompose_returns_false_when_task_not_triage(kanban_home):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="x")  # ready, not triage

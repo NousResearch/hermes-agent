@@ -155,21 +155,43 @@ def _resolve_profile_from_cfg(cfg: dict, key: str, *, fallback: Optional[str] = 
 
 def _build_roster() -> tuple[list[dict], set[str]]:
     """``(roster_for_prompt, valid_assignee_names)``; entries are
-    ``{name, description, has_description}``."""
+    ``{name, description, has_description}``.
+
+    Profiles named in ``kanban.excluded_assignees`` are dropped from BOTH the
+    prompt roster and the valid-name set, so the decomposer can neither see nor
+    route work to them (e.g. a costly oversight profile — 488 cards to apollo in
+    one day, 2026-12-10). An unreadable config keeps the legacy behaviour: every
+    installed profile is eligible.
+    """
+    excluded: set[str] = set()
+    try:
+        from hermes_cli.config import load_config
+        kanban_cfg = (load_config() or {}).get("kanban", {})
+        raw_excluded = kanban_cfg.get("excluded_assignees") if isinstance(kanban_cfg, dict) else None
+        excluded = {
+            name.strip() for name in (raw_excluded or []) if isinstance(name, str) and name.strip()
+        }
+    except Exception as exc:
+        logger.warning("decompose: could not read kanban.excluded_assignees: %s", exc)
     try:
         all_profiles = profiles_mod.list_profiles()
     except Exception as exc:
         logger.warning("decompose: failed to list profiles: %s", exc)
         return [], set()
     roster = []
+    valid_names: set[str] = set()
     for p in all_profiles:
+        if p.name in excluded:
+            logger.debug("decompose: profile %r excluded from roster by kanban.excluded_assignees", p.name)
+            continue
         desc = (p.description or "").strip()
         roster.append({
             "name": p.name,
             "description": desc or f"(no description; profile named {p.name!r})",
             "has_description": bool(desc),
         })
-    return roster, {p.name for p in all_profiles}
+        valid_names.add(p.name)
+    return roster, valid_names
 
 
 def _format_roster(roster: list[dict]) -> str:
@@ -199,6 +221,7 @@ class _Routing:
     auto_promote: bool
     roster: list[dict]
     valid_names: set[str]
+    max_children: int = 6
 
 
 def _load_routing(*, root_assignee: Optional[str] = None) -> _Routing:
@@ -208,13 +231,20 @@ def _load_routing(*, root_assignee: Optional[str] = None) -> _Routing:
     except Exception:  # decompose_task promises ok=False, never a raise, on config trouble
         cfg = {}
     kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(kanban_cfg, dict):
+        kanban_cfg = {}
     roster, valid_names = _build_roster()
+    try:
+        max_children = int(kanban_cfg.get("max_children_per_decompose", 6))
+    except (TypeError, ValueError):
+        max_children = 6
     return _Routing(
         orchestrator=_resolve_profile_from_cfg(cfg, "orchestrator_profile", fallback=root_assignee),
         default_assignee=_resolve_profile_from_cfg(cfg, "default_assignee", fallback=root_assignee),
         auto_promote=bool(kanban_cfg.get("auto_promote_children", True)),
         roster=roster,
         valid_names=valid_names,
+        max_children=max(1, max_children),
     )
 
 
@@ -268,6 +298,19 @@ def _clean_children(task_id: str, raw_tasks: list, routing: _Routing) -> tuple[l
             # Drop non-int, out-of-range and self parent indices.
             "parents": [p for p in parents if isinstance(p, int) and 0 <= p < len(raw_tasks) and p != idx],
         })
+    if len(children) > routing.max_children:
+        logger.warning(
+            "decompose: task %s produced %d children; capped to %d by "
+            "kanban.max_children_per_decompose",
+            task_id, len(children), routing.max_children,
+        )
+        kept = routing.max_children
+        children = children[:kept]
+        # Parent indices point into the truncated list now: an index past the
+        # cut would be rejected by _validate_children_graph and abort the whole
+        # fan-out, so drop those edges instead.
+        for child in children:
+            child["parents"] = [p for p in child["parents"] if 0 <= p < kept]
     return children, ""
 
 

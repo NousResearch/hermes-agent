@@ -18,7 +18,7 @@ from agent.lsp.manager import LSPService
 from agent.lsp.workspace import clear_cache
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell stand-ins for go / gopls")
+pytestmark = pytest.mark.platforms("posix")
 
 _MOCK = str(Path(__file__).parent / "_mock_lsp_server.py")
 
@@ -155,3 +155,44 @@ def test_reset_install_cache_forgets_every_profile(tmp_path):
     assert install._install_results
     install.reset_install_cache()
     assert not install._install_results and not install._install_locks
+
+
+def test_missing_preferred_server_falls_through_without_marking_broken(world):
+    """When the preferred server for an extension has no binary, resolve_server falls through
+    to the next runnable candidate and start_edit_check uses it without marking the preferred
+    server permanently broken."""
+    home, repo, configure, _go_calls = world
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n', encoding="utf-8")
+    _executable(
+        home / "lsp" / "bin" / "pyright-langserver",
+        f'exec "{sys.executable}" "{_MOCK}" "$@"\n',
+    )
+    svc = configure(
+        install_strategy="manual",
+        servers={"pyright": {"env": {"MOCK_LSP_SCRIPT": "errors"}}},
+    )
+    src = repo / "app.py"
+    src.write_text("x: int = 1\n", encoding="utf-8")
+    try:
+        resolved = svc.resolve_server(str(src))
+        assert resolved.reason == "" and resolved.server is not None
+        assert resolved.server.server_id == "pyright"
+        result = _settle(svc.start_edit_check(str(src), pre_text=None, post_text="x: int = 1\n"))
+        assert result is not None and result.diagnostics and result.diagnostics[0]["source"] == "mock-lsp"
+        assert "ty" not in svc._broken
+    finally:
+        svc.shutdown()
+
+
+def test_auto_strategy_still_treats_missing_binary_as_runnable(world):
+    """Under install_strategy='auto', a missing binary still resolves as runnable so spawn installs it."""
+    _home, repo, configure, _go_calls = world
+    svc = configure(install_strategy="auto")
+    src = repo / "main.go"
+    src.write_text("package main\n", encoding="utf-8")
+    try:
+        resolved = svc.resolve_server(str(src))
+        assert resolved.reason == "" and resolved.server is not None
+        assert resolved.server.server_id == "gopls"
+    finally:
+        svc.shutdown()

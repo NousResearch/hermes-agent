@@ -565,6 +565,9 @@ hermes kanban block <id> "<reason>" [--ids <id>...]
 hermes kanban unblock <id>...
 hermes kanban archive <id>...
 
+# 单 id 恢复动词 —— archive 的反向操作：
+hermes kanban restore <id>       # archived -> todo（保留分支、运行记录、评论）
+
 hermes kanban request-review <id> [--summary "..."] [--metadata JSON] [--reviewer PROFILE]
 hermes kanban request-changes <id> "<所需修改>"                       # reviewer -> implementer
 hermes kanban reopen-review  <id>... [--reason "..."]                 # 请求修改：'review' -> ready/todo
@@ -831,6 +834,7 @@ hermes kanban runs t_abcd
 | `blocked` | `{reason}` | Worker 或人类将任务翻转为 `blocked`。在带有 `--reason` 的从未认领任务上调用时合成零持续时间运行。 |
 | `unblocked` | — | `blocked → ready`，手动或通过 `/unblock`。`run_id` 为 `NULL`。 |
 | `archived` | — | 从默认看板中隐藏。如果任务仍在运行，携带作为副作用被回收的运行的 `run_id`。 |
+| `restored` | `{prior_status, new_status}` | 通过 `hermes kanban restore` 将 `archived` → `todo`。分支、运行历史、评论和事件全部保留；`completed_at`、认领/工作进程坐标以及重试预算被清除，卡片在父任务闸门上以全新预算重新开始。`run_id` 为 `NULL`。 |
 
 **编辑**（不是转换的人类驱动变更）：
 

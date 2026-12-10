@@ -973,6 +973,9 @@ hermes kanban block <id> "<reason>" [--ids <id>...]
 hermes kanban unblock <id>...
 hermes kanban archive <id>...
 
+# Single-id recovery verb — the inverse of archive:
+hermes kanban restore <id>                             # archived -> todo (keeps branch, runs, comments)
+
 hermes kanban request-review <id> [--summary "..."] [--metadata JSON] [--reviewer PROFILE]
 hermes kanban request-changes <id> "<required changes>"               # active reviewer -> implementer
 hermes kanban reopen-review  <id>... [--reason "..."]                 # changes requested: 'review' -> ready/todo
@@ -1499,6 +1502,7 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `block_loop_detected` | `{reason, kind, recurrences, limit}` | A task was unblocked and re-blocked for the same reason `BLOCK_RECURRENCE_LIMIT` times (default 2). Instead of landing in `blocked` again — where a cron would keep unblocking it — it routes to `triage` for orchestration attention, breaking the unblock↔re-block loop. |
 | `unblocked` | — | `blocked`/`scheduled` → `ready` (or `todo` if parents are still open), either manually, via `/unblock`, or by the dispatcher when a scheduled park's deadline passes (payload `{reason: "scheduled deadline elapsed", status, deadline}`). Resets the dispatcher's `consecutive_failures` but deliberately preserves `block_recurrences` so the loop breaker keeps its memory. `run_id` is `NULL`. |
 | `archived` | — | Hidden from the default board. If the task was still running, carries the `run_id` of the run that was reclaimed as a side effect. |
+| `restored` | `{prior_status, new_status}` | `archived` → `todo` via `hermes kanban restore`. The branch, run history, comments and events are kept; `completed_at`, the claim/worker coordinates and the retry budget are cleared, so the card restarts with a fresh budget on the parent gate. `run_id` is `NULL`. |
 
 **Edits** (human-driven changes that aren't transitions):
 

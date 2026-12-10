@@ -5,7 +5,9 @@ Drives the real ``DockerEnvironment`` constructor and crash recovery with ``subp
 from the fixture.
 """
 import json
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -175,6 +177,26 @@ def test_a_good_candidate_behind_a_skipped_one_is_reused(docker, make_env, layou
 
     assert _reuse(docker, make_env, path) == "good"
     assert not docker.ran("rm") and not docker.ran("run")
+
+
+@pytest.mark.parametrize("listed", ["none", "stopped-own-bind", "shared-replacement"])
+def test_recovery_rejudges_the_cwd_bind_that_now_points_into_the_home(docker, make_env, layout, listed):
+    """Crash recovery checks the saved cwd bind again, while still accepting an eligible replacement."""
+    env = make_env()
+    project = Path(layout["project"])
+    shutil.rmtree(project)
+    project.symlink_to(layout["home"], target_is_directory=True)
+    other = Path(layout["home"]) / "projects" / "other"
+    other.mkdir()
+    docker.containers = {
+        "none": [], "stopped-own-bind": [("stopped", "exited", [(layout["project"], "/workspace")])],
+        "shared-replacement": [("replacement", "running", [(str(other), "/workspace")])]}[listed]
+    docker.calls.clear()
+
+    recovered = env._recreate_container()
+
+    assert not docker.ran("start") and not docker.ran("run")
+    assert (recovered, env._container_id) == ((True, "replacement") if listed == "shared-replacement" else (False, None))
 
 
 def test_running_candidates_are_tried_first_and_at_most_five(docker, make_env, layout):

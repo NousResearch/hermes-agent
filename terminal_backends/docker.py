@@ -937,6 +937,8 @@ class DockerEnvironment(BaseEnvironment):
             self.host_cwd = None
             self.host_cwd_mount = None
             bind_target = None
+        # The automatic bind is judged now; crash recovery replays it later and judges it again.
+        self._auto_cwd_bind_source = host_cwd_abs if bind_target else None
 
         bind_at_workspace = bind_target == "/workspace"
         mount_workspace = not bind_at_workspace and not workspace_explicitly_mounted
@@ -1217,6 +1219,12 @@ class DockerEnvironment(BaseEnvironment):
             if not self._image:
                 logger.error("Recovery: no saved image name, cannot recreate container")
                 return False
+            source = getattr(self, "_auto_cwd_bind_source", None)
+            if source and (refusal := host_cwd_mount_refusal(source)):
+                # The path may have been swapped for a link into a home since the env was built.
+                logger.error("Recovery: not recreating the container: its cwd bind %s is now refused (%s)",
+                             source, refusal)
+                return False
             try:
                 new_name = f"hermes-{uuid.uuid4().hex[:8]}"
                 result = run_capture(
@@ -1299,8 +1307,12 @@ class DockerEnvironment(BaseEnvironment):
             [self._docker_exe, "inspect", "--format", "{{json .Mounts}}", container_id], timeout=10,
             fail="docker inspect Mounts failed: %s", nonzero="docker inspect Mounts returned %d: %s")
         requested: dict[tuple[str, str], bool] = {}
+        # The automatic cwd bind is no user request: judge it like any bind, so a path swapped for a
+        # link into a home since the env was built is refused on recovery too.
+        auto = getattr(self, "_auto_cwd_bind_source", None)
+        auto_spec = f"{auto}:{self.host_cwd_mount}" if auto else None
         for flag, value in pairwise(self._all_run_args):
-            if flag == "-v" and (match := _VOLUME_SPEC_RE.match(value.strip())):
+            if flag == "-v" and value != auto_spec and (match := _VOLUME_SPEC_RE.match(value.strip())):
                 writable = "ro" not in (match.group("mode") or "").split(",")
                 requested[(_host_path_key(match.group("host")), match.group("container").rstrip("/"))] = writable
         return cwd_bind_refusal(

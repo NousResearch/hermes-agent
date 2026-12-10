@@ -1,0 +1,17 @@
+name: hermes-reply-resume
+repo: https://github.com/hamsahmedansari/hermes-reply-resume
+sha: 31912b64ef2daa522d1aa9b0dacd33d2a4a185d5
+description: Reply to an earlier chat message (WhatsApp swipe-reply, Telegram reply) and Hermes
+  resumes the session it came from, through the gateway's own /resume funnel. Pairs with
+  hermes-session-reset-policy. No timers, no network, no background writes.
+maintainer: hamsahmedansari
+tier: community
+category: automation
+docs_url: https://github.com/hamsahmedansari/hermes-reply-resume#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_gateway_dispatch]
+  provides_middleware: []
+  requires_env: []

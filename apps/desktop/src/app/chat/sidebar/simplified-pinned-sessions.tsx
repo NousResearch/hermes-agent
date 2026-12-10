@@ -1,27 +1,295 @@
 import { useStore } from '@nanostores/react'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { FadeScroll } from '@/components/ui/fade-scroll'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
+import { browserUiScale } from '@/lib/browser-zoom'
+import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
+import { rafCoalesce } from '@/lib/raf-coalesce'
+import { $portalPinnedSectionHeight, $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
 import { recordIaAction } from '@/store/ia-metrics'
 
 import { FocusedSessionList } from './focused-session-list'
 import { PortalSectionHeader } from './portal/portal-section-header'
+
+const KEY_STEP_PX = 16
+// Before the first layout (or in a renderer without one) Pinned still keeps a caption and a row.
+const FALLBACK_MIN_PX = 72
+
+interface PinnedBounds {
+  max: number
+  min: number
+  now: number
+}
+
+/** Where Pinned's bottom edge can actually go, in layout pixels: from its caption plus the first
+ *  row, down to its own content or to where Agents reaches its CSS floor, whichever comes first.
+ *  Agents' floor is read from the stylesheet, so the stop on screen and the stop stored agree. */
+function pinnedBounds(section: HTMLElement): PinnedBounds {
+  const now = section.offsetHeight
+  const caption = section.querySelector<HTMLElement>('.portal-section-header')?.offsetHeight ?? 0
+  const firstRow = section.querySelector<HTMLElement>('.portal-section-scroll .portal-session-row')?.offsetHeight ?? 0
+  const scroller = section.querySelector<HTMLElement>('.portal-section-scroll')
+  const content = scroller?.scrollHeight ? caption + scroller.scrollHeight : Number.POSITIVE_INFINITY
+  const agents = section.parentElement?.querySelector<HTMLElement>("[data-slot='agent-section']")
+
+  const room = agents
+    ? Math.max(0, agents.offsetHeight - (Number.parseFloat(getComputedStyle(agents).minHeight) || 0))
+    : Number.POSITIVE_INFINITY
+
+  const min = Math.min(now, caption + firstRow || FALLBACK_MIN_PX)
+
+  return { max: Math.max(min, Math.min(content, now + room)), min, now }
+}
+
+const clampTo = ({ max, min }: PinnedBounds, height: number) => Math.round(Math.min(max, Math.max(min, height)))
+
+/** Bounds as they are once Pinned has been sized by hand: Agents' resized floor applies, so the
+ *  first End from the stock split reaches the same stop a drag does. */
+function resizedBounds(section: HTMLElement): PinnedBounds {
+  if (section.hasAttribute('data-resizing')) {
+    return pinnedBounds(section)
+  }
+
+  section.setAttribute('data-resizing', '')
+
+  try {
+    return pinnedBounds(section)
+  } finally {
+    section.removeAttribute('data-resizing')
+  }
+}
+
+const KEY_TARGETS: Partial<Record<string, (range: PinnedBounds) => number>> = {
+  ArrowDown: range => range.now + KEY_STEP_PX,
+  ArrowUp: range => range.now - KEY_STEP_PX,
+  End: range => range.max,
+  Home: range => range.min
+}
+
+interface ResizeHandleProps {
+  label: string
+  sectionId: string
+  sectionRef: { current: HTMLElement | null }
+}
+
+/** The drag strip on Pinned's bottom edge, centred in the gap above Agents. A drag previews on the
+ *  section itself, once per frame, and is saved on release; Escape or a cancelled pointer puts the
+ *  edge back. Arrow keys nudge, Home/End go to the ends, Delete or a double-click returns to the
+ *  stock cap. */
+function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps) {
+  const [bounds, setBounds] = useState<null | PinnedBounds>(null)
+  const endDragRef = useRef<(() => void) | null>(null)
+  const settleFrameRef = useRef(0)
+
+  const measure = useCallback(() => {
+    const section = sectionRef.current
+
+    if (!section) {
+      return null
+    }
+
+    const next = resizedBounds(section)
+    setBounds(next)
+
+    return next
+  }, [sectionRef])
+
+  // The separator's values follow the section as the window or the list changes size.
+  useEffect(() => {
+    const section = sectionRef.current
+
+    measure()
+
+    const observer =
+      section && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => !endDragRef.current && measure())
+        : null
+
+    if (section) {
+      observer?.observe(section)
+    }
+
+    return () => {
+      observer?.disconnect()
+      cancelAnimationFrame(settleFrameRef.current)
+      endDragRef.current?.()
+    }
+  }, [measure, sectionRef])
+
+  const start = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const section = sectionRef.current
+
+      if (event.button !== 0 || !section || endDragRef.current) {
+        return
+      }
+
+      event.preventDefault()
+      // A gesture that ended in the last frame must not strip this one's floor.
+      cancelAnimationFrame(settleFrameRef.current)
+
+      const handle = event.currentTarget
+      const pointerId = event.pointerId
+      const startY = event.clientY
+      const startCap = section.style.maxHeight
+      // Agents' resized floor applies from the press, so the stop is measured against it.
+      section.setAttribute('data-resizing', '')
+      const range = pinnedBounds(section)
+      // Pointer travel is in screen pixels; under the Webapp's UI scale the CSS height is not.
+      const scale = browserUiScale(section) || 1
+      const previousCursor = document.body.style.cursor
+      const previousUserSelect = document.body.style.userSelect
+      let latest: null | number = null
+
+      const paint = rafCoalesce<number>(next => {
+        section.style.maxHeight = `${next}px`
+      })
+
+      handle.setPointerCapture?.(pointerId)
+      document.body.style.cursor = 'row-resize'
+      document.body.style.userSelect = 'none'
+      const releaseEscape = pushEscapeLayer(ESCAPE_PRIORITY.drag)
+
+      const move = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) {
+          return
+        }
+
+        latest = clampTo(range, range.now + (moveEvent.clientY - startY) / scale)
+        paint.push(latest)
+      }
+
+      const end = (commit: boolean) => {
+        endDragRef.current = null
+        window.removeEventListener('pointermove', move, true)
+        window.removeEventListener('pointerup', onUp, true)
+        window.removeEventListener('pointercancel', onCancel, true)
+        window.removeEventListener('keydown', onKey, true)
+        window.removeEventListener('blur', onBlur)
+        handle.removeEventListener('lostpointercapture', onBlur)
+        releaseEscape()
+        paint.finish()
+        document.body.style.cursor = previousCursor
+        document.body.style.userSelect = previousUserSelect
+
+        if (handle.hasPointerCapture?.(pointerId)) {
+          handle.releasePointerCapture(pointerId)
+        }
+
+        if (commit && latest !== null) {
+          $portalPinnedSectionHeight.set(latest)
+        } else {
+          section.style.maxHeight = startCap
+        }
+
+        // Agents' resized floor hands over from the gesture to the saved height after React has
+        // marked the section, and the strip's values are read from that settled layout.
+        settleFrameRef.current = requestAnimationFrame(() => {
+          section.removeAttribute('data-resizing')
+          measure()
+        })
+      }
+
+      const onUp = (upEvent: PointerEvent) => upEvent.pointerId === pointerId && end(true)
+      const onCancel = (cancelEvent: PointerEvent) => cancelEvent.pointerId === pointerId && end(false)
+      const onBlur = () => end(true)
+
+      const onKey = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key !== 'Escape' || keyEvent.defaultPrevented || !isTopEscapeLayer(ESCAPE_PRIORITY.drag)) {
+          return
+        }
+
+        keyEvent.preventDefault()
+        keyEvent.stopPropagation()
+        end(false)
+      }
+
+      endDragRef.current = () => end(false)
+      window.addEventListener('pointermove', move, true)
+      window.addEventListener('pointerup', onUp, true)
+      window.addEventListener('pointercancel', onCancel, true)
+      window.addEventListener('keydown', onKey, true)
+      window.addEventListener('blur', onBlur)
+      handle.addEventListener('lostpointercapture', onBlur)
+    },
+    [measure, sectionRef]
+  )
+
+  const onKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault()
+        event.stopPropagation()
+        $portalPinnedSectionHeight.set(null)
+        requestAnimationFrame(measure)
+
+        return
+      }
+
+      const toTarget = KEY_TARGETS[event.key]
+      const range = toTarget ? measure() : null
+
+      if (!toTarget || !range) {
+        return
+      }
+
+      event.preventDefault()
+      event.stopPropagation()
+      $portalPinnedSectionHeight.set(clampTo(range, toTarget(range)))
+      requestAnimationFrame(measure)
+    },
+    [measure]
+  )
+
+  return (
+    <Tip label={label}>
+      <div
+        aria-controls={sectionId}
+        aria-keyshortcuts="Delete"
+        aria-label={label}
+        aria-orientation="horizontal"
+        aria-valuemax={bounds?.max}
+        aria-valuemin={bounds?.min}
+        aria-valuenow={bounds ? clampTo(bounds, bounds.now) : undefined}
+        className="portal-pinned-resize"
+        data-testid="portal-pinned-resize"
+        onDoubleClick={() => $portalPinnedSectionHeight.set(null)}
+        onFocus={measure}
+        onKeyDown={onKeyDown}
+        onPointerDown={start}
+        role="separator"
+        tabIndex={0}
+      />
+    </Tip>
+  )
+}
 
 /** Pinned is drawn only while it holds rows (HADESK-132); an empty one is the sidebar's own drop
  *  shelf (see PortalPinnedShelf). */
 export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSessionList>) {
   const { t } = useI18n()
   const pinsOpen = useStore($portalPinnedSectionOpen)
+  const height = useStore($portalPinnedSectionHeight)
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const sectionId = useId()
+  const resized = pinsOpen && height !== null
 
   return (
     <section
       aria-label={t.sidebar.pinned}
       className="portal-section"
       data-open={pinsOpen}
+      data-resized={resized ? '' : undefined}
       data-session-pin-drop=""
       data-slot="pinned-section"
+      id={sectionId}
+      ref={sectionRef}
+      // A dragged height replaces the stock 45% cap; the column's flexbox still shrinks it when
+      // the window gets shorter than what was dragged.
+      style={resized ? { maxHeight: height } : undefined}
     >
       <PortalSectionHeader
         label={t.sidebar.pinned}
@@ -36,6 +304,7 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSes
           <FocusedSessionList {...props} showAgent />
         </FadeScroll>
       )}
+      {pinsOpen && <PinnedResizeHandle label={t.sidebar.resizePinned} sectionId={sectionId} sectionRef={sectionRef} />}
     </section>
   )
 }

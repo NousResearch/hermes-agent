@@ -3930,6 +3930,7 @@ export const deOverrides = {
     noMatch: query => `Keine Sessions passen zu “${query}”.`,
     results: 'Ergebnisse',
     pinned: 'Angepinnt',
+    resizePinned: 'Größe von Angepinnt ändern (Doppelklick zum Zurücksetzen)',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Dateien',

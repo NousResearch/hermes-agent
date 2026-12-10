@@ -301,18 +301,23 @@ def test_owner_survives_an_undecodable_line_in_a_short_log(monkeypatch):
     assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_COMPLETED]
 
 
-_ALICE_LINE = b'{"ts": 0, "owner": "alice", "context_id": "bad-ctx"}\n'
+_ALICE_LINE = protocol._owner_line("alice", "bad-ctx").encode()
 _UNREADABLE_OWNER_LOGS = {
-    "undecodable owner value": b'{"ts": 0, "owner": "al\xffice", "context_id": "bad-ctx"}\n',
+    "undecodable owner value": _ALICE_LINE.replace(b"alice", b"al\xffice"),
     "only undecodable bytes": b"\xff\n",
     "undecodable bytes before an owner line": b"\xff\n" + _ALICE_LINE,
+    "truncated owner record": _ALICE_LINE[:-8],
+    "owner that is not a string": _ALICE_LINE.replace(b'"alice"', b"5"),
+    "owner that is null": _ALICE_LINE.replace(b'"alice"', b"null"),
+    "owner that is an object": _ALICE_LINE.replace(b'"alice"', b'{"name": "alice"}'),
 }
 
 
 @pytest.mark.parametrize("log", _UNREADABLE_OWNER_LOGS.values(), ids=_UNREADABLE_OWNER_LOGS.keys())
 def test_a_log_whose_owner_cannot_be_read_is_refused(monkeypatch, log):
     """When the log cannot show who owns the context (bytes that do not decode before any owner
-    line, or an owner line that does not decode) the owner is unknown: every send is refused."""
+    line, an owner line that does not decode, an owner line cut off mid-record, or an owner that
+    is not a string) the owner is unknown: every send is refused."""
     _named_peers(monkeypatch)
     dispatched: list = []
     adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
@@ -326,6 +331,39 @@ def test_a_log_whose_owner_cannot_be_read_is_refused(monkeypatch, log):
 
     assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_REJECTED]
     assert dispatched == []
+
+
+def _raw_line(line: bytes):
+    return lambda: (get_hermes_home() / "a2a_conversations" / "msg-ctx.jsonl").write_bytes(line)
+
+
+_MESSAGE_ONLY_LOGS = {
+    "message text owner": lambda: protocol.persist_message("msg-ctx", "user", "owner"),
+    'message text "owner"': lambda: protocol.persist_message("msg-ctx", "user", '"owner"'),
+    "owner record inside message text": lambda: protocol.persist_message(
+        "msg-ctx", "user", json.dumps({"owner": "bob", "context_id": "msg-ctx"})),
+    "nested owner field": _raw_line(b'{"ts": 0, "role": "user", "text": "hi", "meta": {"owner": "bob"}}\n'),
+    "JSON line that is not an object": _raw_line(b'["owner", "bob"]\n'),
+    "cut-off message line": _raw_line(b'{"ts": 0, "role": "user", "text": "the owner'),
+}
+
+
+@pytest.mark.parametrize("write_log", _MESSAGE_ONLY_LOGS.values(), ids=_MESSAGE_ONLY_LOGS.keys())
+def test_message_lines_that_mention_an_owner_leave_the_context_unowned(monkeypatch, write_log):
+    """Only an owner record decides ownership: a message whose text, content or nested fields say
+    "owner" is an ordinary message, so the unowned context stays usable and the first named
+    client to send to it claims it."""
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    (get_hermes_home() / "a2a_conversations").mkdir(parents=True, exist_ok=True)
+    write_log()
+
+    def scenario():
+        return [_rpc(base, headers, "SendMessage", _send_body("hi", ctx="msg-ctx")["params"])["result"]["task"]["status"]["state"]
+                for headers in (_ALICE, _BOB)]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_COMPLETED, protocol.STATE_REJECTED]
+    assert protocol.context_owner("msg-ctx") == "alice"
 
 
 def test_context_with_an_unreadable_log_is_refused(monkeypatch):

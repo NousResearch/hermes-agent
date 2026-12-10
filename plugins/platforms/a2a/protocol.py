@@ -476,13 +476,23 @@ def persist_message(context_id: str, role: str, text: str, task_id: str = "", in
         pass
 
 
+def _owner_line(owner: str, context_id: str) -> str:
+    """The owner record as ``stamp_owner`` writes it: ``owner`` first, so the line's opening bytes
+    tell it apart from a message line (which opens with ``ts``) even when it is cut off."""
+    return json.dumps({"owner": owner, "context_id": context_id, "ts": time.time()}, ensure_ascii=False) + "\n"
+
+
+# Opening of every owner line: what is left of an owner record before its owner value.
+_OWNER_LINE_PREFIX = _owner_line("", "").split('""', 1)[0]
+
+
 def stamp_owner(context_id: str, owner: str) -> None:
     """Record ``owner`` (``TaskStore`` owner key) as the context's owner in its log, synced to disk.
     Raises OSError when it cannot be written: admission must not proceed without it. The stamp
     carries the exact ``context_id`` because ``_conv_path`` folds some ids onto one file."""
     path = _conv_path(context_id)
     mkdir_under_hermes_home(path.parent)
-    line = (json.dumps({"ts": time.time(), "owner": owner, "context_id": context_id}, ensure_ascii=False) + "\n").encode("utf-8")
+    line = _owner_line(owner, context_id).encode("utf-8")
     with path.open("a+b") as fh:
         # A log cut off mid-record would otherwise swallow the owner line into that record.
         if fh.seek(0, os.SEEK_END):
@@ -509,16 +519,23 @@ def context_owner(context_id: str) -> Optional[str]:
     with fh:
         for raw in fh:
             line = raw.decode("utf-8-sig")
-            if '"owner"' not in line:
-                continue
+            # An owner record is a line that parses as an object with a top-level "owner" key, or
+            # one that opens like the writer's owner line but is cut off. Any other line, whatever
+            # its text says, is a message. A recognised owner record that is cut off or whose owner
+            # is not a string leaves the owner unknown, the same as one that does not decode.
             try:
                 entry = json.loads(line)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as exc:
+                if line.startswith(_OWNER_LINE_PREFIX):
+                    raise ValueError(f"owner line in the log for {context_id!r} does not parse") from exc
                 continue
-            if isinstance(entry, dict) and isinstance(entry.get("owner"), str):
-                if entry.get("context_id") != context_id:
-                    raise ValueError(f"conversation log for {context_id!r} belongs to {entry.get('context_id')!r}")
-                return entry["owner"]
+            if not (isinstance(entry, dict) and "owner" in entry):
+                continue
+            if not isinstance(entry["owner"], str):
+                raise ValueError(f"owner line in the log for {context_id!r} is not an owner record")
+            if entry.get("context_id") != context_id:
+                raise ValueError(f"conversation log for {context_id!r} belongs to {entry.get('context_id')!r}")
+            return entry["owner"]
     return None
 
 

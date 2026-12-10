@@ -9,6 +9,7 @@ category: tools
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/Santrionlinecom/hermes-android-pilot#readme
 version: "0.2.2"
+image: https://raw.githubusercontent.com/Santrionlinecom/hermes-android-pilot/4db17a023470e9a60a571e2a673bdde2ebe2c9ef/docs/assets/cover.png
 platforms: [linux, macos]
 known_issues:
   - "Needs Android SDK Platform-Tools (adb) and a physical device with USB debugging; emulators are refused by design. Recordings longer than 180 s also need ffmpeg on the host."

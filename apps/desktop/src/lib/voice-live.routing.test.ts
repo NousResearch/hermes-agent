@@ -35,6 +35,7 @@ function installWebRTC() {
 
   const PeerConnection = class {
     addEventListener = () => undefined
+    close = vi.fn()
     connectionState = 'new'
     createDataChannel = () => channel
     createOffer = async () => ({})

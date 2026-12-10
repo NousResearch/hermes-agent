@@ -711,6 +711,60 @@ export function useVoiceLiveConversation({
     voiceCopy
   ])
 
+  // Runs BEFORE the reply effect: a render that both switches chats and settles the new chat's
+  // turn must drop ownership first, or that chat's reply would be delivered into this call.
+  // Leaving the chat the call was serving ends its ownership of the turns it
+  // submitted. A brand-new chat getting its first id is the same chat; whether
+  // an accepted turn really landed there is the submit path's verdict (the
+  // chat guard reports a turn admitted elsewhere as not accepted).
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-value tracker for chat-change edge, not an atom mirror
+  useEffect(() => {
+    // A fresh chat getting its first id is the same chat only when that id is
+    // the one the gateway admitted the turn into (or its receipt is pending).
+    const adoptsFreshChat = (previousId: null | string | undefined, nextId: null | string | undefined) => {
+      if (previousId != null || (submittingRef.current === null && ownedTurnRef.current === null)) {
+        return false
+      }
+
+      const admitted = admittedRef.current
+
+      return !admitted || (nextId != null && admitted.has(nextId))
+    }
+
+    const previous = chatRef.current
+    const next = { connectionId: ownerConnectionId, profile: ownerProfile, sessionId }
+    chatRef.current = next
+
+    const sameChat =
+      previous.connectionId === next.connectionId &&
+      previous.profile === next.profile &&
+      (previous.sessionId === next.sessionId || adoptsFreshChat(previous.sessionId, next.sessionId))
+
+    if (sameChat) {
+      return
+    }
+
+    chatEpochRef.current += 1
+    const session = sessionRef.current
+    const delegationId = delegationRef.current
+    const answered = delegationId !== null && ackedDelegationRef.current === delegationId
+    ownedTurnRef.current = null
+    ackedDelegationRef.current = null
+
+    // An accepted call can no longer be answered from the chat it left; calls
+    // still queued or submitting withdraw themselves on the epoch.
+    if (session && delegationId && answered) {
+      if (session.streamsReplies) {
+        session.think(delegationId, NO_SPOKEN_RESULT)
+      } else {
+        deliverOnce(session, delegationId, CHAT_SWITCHED_RESULT)
+      }
+
+      setDelegation(null)
+      refreshStatus()
+    }
+  }, [deliverOnce, ownerConnectionId, ownerProfile, refreshStatus, sessionId, setDelegation])
+
   // Drive the reply back into the voice. A streaming transport gets commentary
   // as Hermes writes it (sentence-chunked); either kind gets quiet tool progress
   // as thinking appends, and the delegation clears when the turn settles.
@@ -839,58 +893,6 @@ export function useVoiceLiveConversation({
 
     return () => window.clearInterval(timer)
   }, [activeDelegation, busy, deliverOnce, refreshStatus, setDelegation, status])
-
-  // Leaving the chat the call was serving ends its ownership of the turns it
-  // submitted. A brand-new chat getting its first id is the same chat; whether
-  // an accepted turn really landed there is the submit path's verdict (the
-  // chat guard reports a turn admitted elsewhere as not accepted).
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-value tracker for chat-change edge, not an atom mirror
-  useEffect(() => {
-    // A fresh chat getting its first id is the same chat only when that id is
-    // the one the gateway admitted the turn into (or its receipt is pending).
-    const adoptsFreshChat = (previousId: null | string | undefined, nextId: null | string | undefined) => {
-      if (previousId != null || (submittingRef.current === null && ownedTurnRef.current === null)) {
-        return false
-      }
-
-      const admitted = admittedRef.current
-
-      return !admitted || (nextId != null && admitted.has(nextId))
-    }
-
-    const previous = chatRef.current
-    const next = { connectionId: ownerConnectionId, profile: ownerProfile, sessionId }
-    chatRef.current = next
-
-    const sameChat =
-      previous.connectionId === next.connectionId &&
-      previous.profile === next.profile &&
-      (previous.sessionId === next.sessionId || adoptsFreshChat(previous.sessionId, next.sessionId))
-
-    if (sameChat) {
-      return
-    }
-
-    chatEpochRef.current += 1
-    const session = sessionRef.current
-    const delegationId = delegationRef.current
-    const answered = delegationId !== null && ackedDelegationRef.current === delegationId
-    ownedTurnRef.current = null
-    ackedDelegationRef.current = null
-
-    // An accepted call can no longer be answered from the chat it left; calls
-    // still queued or submitting withdraw themselves on the epoch.
-    if (session && delegationId && answered) {
-      if (session.streamsReplies) {
-        session.think(delegationId, NO_SPOKEN_RESULT)
-      } else {
-        deliverOnce(session, delegationId, CHAT_SWITCHED_RESULT)
-      }
-
-      setDelegation(null)
-      refreshStatus()
-    }
-  }, [deliverOnce, ownerConnectionId, ownerProfile, refreshStatus, sessionId, setDelegation])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

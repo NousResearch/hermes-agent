@@ -1042,4 +1042,73 @@ describe('Gemini Live conversation: fresh chat switched mid-submit', () => {
     expect(session.transport.deliverResult).not.toHaveBeenCalledWith('d1', expect.stringContaining('existing-b'))
     expect(haltRun).not.toHaveBeenCalled()
   })
+
+  it("drops chat B's reply when one render switches to B and settles its turn", async () => {
+    live.streams = false
+    live.interruptible = true
+    const haltRun = vi.fn()
+    let admit: (accepted: boolean) => void = () => {}
+    let admittedOptions: SubmitTextOptions | undefined
+    const turn = { response: null as null | TurnResponse }
+
+    const rawSubmit = vi.fn(
+      (_text: string, options?: SubmitTextOptions) =>
+        new Promise<boolean>(done => {
+          admittedOptions = options
+          admit = done
+        })
+    )
+
+    const hook = renderHook(
+      (props: { busy: boolean; sessionId: null | string }) => {
+        const sessionIdRef = useRef<null | string>(props.sessionId)
+        sessionIdRef.current = props.sessionId
+        const guard = useVoiceLiveChatGuard({ haltRun, onSubmit: rawSubmit, sessionIdRef })
+
+        return useVoiceLiveConversation({
+          busy: props.busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          engine: 'gemini-live',
+          onInterrupt: guard.interruptFromVoice,
+          onSubmit: (text, voiceContext, onAccepted) =>
+            guard.submitFromVoice(text, { onAccepted, surface: 'voice-live', voiceContext }),
+          pendingResponse: () => turn.response,
+          seedHistory: () => [],
+          sessionId: props.sessionId
+        })
+      },
+      { initialProps: { busy: false, sessionId: null as null | string } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    const session = live.created.at(-1) as CreatedTransport
+
+    await act(async () => {
+      session.handlers.onDelegation('d1', fragments(WEATHER))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // A's receipt resolves while the composer still shows no id.
+    await act(async () => {
+      admittedOptions?.onAccepted?.({ runtimeSessionId: 'chat-new', storedSessionId: null })
+      admit(true)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // Only then does the composer commit existing chat B, which answers on its own.
+    hook.rerender({ busy: true, sessionId: null })
+    await advance(0)
+
+    // ONE render both commits existing chat B and settles its turn with B's reply already there.
+    turn.response = { id: 'b1', pending: false, text: 'Reply from existing-b' }
+    hook.rerender({ busy: false, sessionId: 'existing-b' })
+    await advance(6_000)
+
+    expect(session.transport.deliverResult).not.toHaveBeenCalledWith('d1', expect.stringContaining('existing-b'))
+    expect(haltRun).not.toHaveBeenCalled()
+  })
 })

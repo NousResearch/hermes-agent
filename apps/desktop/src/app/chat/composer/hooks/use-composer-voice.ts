@@ -522,6 +522,7 @@ export function useComposerVoice({
 
   // A call belongs to the owner Start captured. If the composer moves to another agent while the
   // microphone prompt or startup is pending, end the attempt rather than finish it for either owner.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- monotonic attempt-cancellation counter on owner change, not an atom mirror
   useEffect(() => {
     if (voiceConversationActive && liveStart && !sameOwner(liveStart.owner, owner)) {
       startAttemptRef.current += 1

@@ -184,16 +184,18 @@ export async function setVoiceChatMode(mode: VoiceChatMode, owner?: null | Owner
  * starts so they join it rather than a pre-write GET. Never rejects.
  */
 export function refreshVoiceLiveOwner(owner: OwnerScope): Promise<null | VoiceLiveStatus> {
-  bumpWriteEpoch(owner)
+  const target = resolveVoiceLiveOwner(owner)
+
+  bumpWriteEpoch(target)
 
   // Always the exact written owner: an ambient GET would target the displayed
   // owner, which differs from the written one on a shared socket.
   const read =
-    voiceLiveOwnerKey(owner) === voiceLiveOwnerKey(resolveVoiceLiveOwner())
-      ? readActiveStatus(owner, true)
-      : fetchVoiceLiveStatus(owner, { fresh: true })
+    voiceLiveOwnerKey(target) === voiceLiveOwnerKey(resolveVoiceLiveOwner())
+      ? readActiveStatus(target, true)
+      : fetchVoiceLiveStatus(target, { fresh: true })
 
-  bumpCredentialEpoch(owner)
+  bumpCredentialEpoch(target)
 
   return read
 }

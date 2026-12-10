@@ -88,10 +88,14 @@ describe('hermes:user-device:set-mode', () => {
   it('a save that fails leaves the mode where the renderer shows it; an older Off reads as on', async () => {
     electron.userData = dir
     // An older build saved a machine-wide `mode` (Off by default): the setting is per agent and on now.
-    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'off' }))
+    fs.writeFileSync(
+      path.join(dir, USER_DEVICE_SETTINGS_FILE),
+      JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'off' })
+    )
 
     const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
-    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
     const authorize = { device_id: 'device-aaaa-1111', session_id: 's1', summary: 'ls', tool: 'terminal' }
 
     // The settings path is now a directory: writing the file fails.
@@ -126,7 +130,8 @@ describe('a removed connection', () => {
       rememberLog: () => undefined
     })
 
-    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
     const agent = { connectionId: 'spark', profile: 'coder' }
     const exec = (grant: string, command: string) =>
       call('exec', { command, device_id: DEVICE, exec_id: command, grant, profile: 'coder', session_id: 's1' }, agent)
@@ -137,7 +142,10 @@ describe('a removed connection', () => {
 
     evictConnectionCaches('spark')
 
-    expect(await running).toMatchObject({ ok: true, result: { output: expect.stringContaining('[Command cancelled]') } })
+    expect(await running).toMatchObject({
+      ok: true,
+      result: { output: expect.stringContaining('[Command cancelled]') }
+    })
     expect(await exec(result.grant, 'echo after')).toMatchObject({ code: 4403, ok: false })
 
     api.dispose()

@@ -76,7 +76,10 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     // A grant minted for one agent's chat never runs another agent's command under the same chat id.
     const grant = mintedGrant(subject)
 
-    expect(await subject.exec(ex(grant), { ...MINE, profile: 'other' })).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(await subject.exec(ex(grant), { ...MINE, profile: 'other' })).toMatchObject({
+      code: DEVICE_REFUSED,
+      ok: false
+    })
     expect(await subject.exec(ex(grant), MINE)).toMatchObject({ ok: true })
   })
 
@@ -159,7 +162,10 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
 
     await new Promise(resolve => setTimeout(resolve, 100))
 
-    expect(await subject.exec(ex(grant, 's1', { exec_id: 'dup' }), MINE)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(await subject.exec(ex(grant, 's1', { exec_id: 'dup' }), MINE)).toMatchObject({
+      code: DEVICE_REFUSED,
+      ok: false
+    })
     expect(subject.cancel({ device_id: DEVICE, exec_id: 'dup', session_id: 's2' }, MINE)).toEqual({
       ok: true,
       result: { cancelled: false }

@@ -622,9 +622,7 @@ it('brings a hidden sidebar back in Simple mode from its own header button, not 
     setSidebarOpen(false)
     $narrowViewport.set(true)
   })
-  expect(screen.getByRole('button', { name: 'Show chats' }).getAttribute('data-slot')).toBe(
-    'portal-chats-toggle'
-  )
+  expect(screen.getByRole('button', { name: 'Show chats' }).getAttribute('data-slot')).toBe('portal-chats-toggle')
   expect(screen.queryAllByRole('button', { name: 'Show chats' })).toHaveLength(1)
 
   act(() => $narrowViewport.set(false))

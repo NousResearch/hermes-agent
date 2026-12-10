@@ -1802,7 +1802,22 @@ class TestConcurrentApprovalCoalescing:
             "pattern_keys": ["dangerous"],
         }
 
-    def _spawn_waits(self, mod, monkeypatch, notified, n=2, command="rm -rf .git"):
+    @pytest.fixture
+    def workers(self):
+        """Approval worker threads, settled even when the test fails before its own joins: a worker left
+        blocked on its 30 s wait would outlive the test and run under the next test's state."""
+        from approval import gate as mod
+        threads = []
+        yield threads
+
+        def _settled():
+            # Deny every pending entry each pass: a worker may enqueue (or re-prompt) after a pass.
+            mod.resolve_gateway_approval(self.SESSION_KEY, "deny", resolve_all=True)
+            return not any(t.is_alive() for t in threads)
+
+        wait_until(_settled, what="the approval workers to exit")
+
+    def _spawn_waits(self, mod, monkeypatch, workers, notified, n=2, command="rm -rf .git"):
         # A follower announces itself with a coalesced pre_approval_request only after it found the
         # leader under the queue lock, so an answer given from then on reaches it. Answering any
         # earlier lets a slow follower miss the leader and enqueue a prompt of its own.
@@ -1823,6 +1838,7 @@ class TestConcurrentApprovalCoalescing:
                     self.SESSION_KEY, notified.append, self._data(command)
                 )
             t = threading.Thread(target=_run)
+            workers.append(t)
             t.start()
             threads.append(t)
             if i == 0:
@@ -1834,12 +1850,12 @@ class TestConcurrentApprovalCoalescing:
                 wait_until(lambda: len(coalesced) == i, what=f"follower {i} to coalesce on the leader")
         return results, threads
 
-    def test_identical_concurrent_approvals_send_one_prompt(self, monkeypatch):
+    def test_identical_concurrent_approvals_send_one_prompt(self, monkeypatch, workers):
         from approval import gate as mod
         monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: 30)
 
         notified = []
-        results, threads = self._spawn_waits(mod, monkeypatch, notified, n=3)
+        results, threads = self._spawn_waits(mod, monkeypatch, workers, notified, n=3)
 
         # Only the leader is in the queue; only one notify fired.
         assert len(mod._gateway_queues.get(self.SESSION_KEY, [])) == 1
@@ -1854,12 +1870,12 @@ class TestConcurrentApprovalCoalescing:
         # Followers are marked as coalesced adoptions.
         assert sum(1 for r in results if r.get("coalesced")) == 2
 
-    def test_deny_propagates_to_followers(self, monkeypatch):
+    def test_deny_propagates_to_followers(self, monkeypatch, workers):
         from approval import gate as mod
         monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: 30)
 
         notified = []
-        results, threads = self._spawn_waits(mod, monkeypatch, notified, n=2)
+        results, threads = self._spawn_waits(mod, monkeypatch, workers, notified, n=2)
         assert len(notified) == 1
 
         mod.resolve_gateway_approval(self.SESSION_KEY, "deny", reason="nope")
@@ -1870,12 +1886,12 @@ class TestConcurrentApprovalCoalescing:
         follower = next(r for r in results if r.get("coalesced"))
         assert follower["reason"] == "nope"
 
-    def test_once_makes_follower_reprompt(self, monkeypatch):
+    def test_once_makes_follower_reprompt(self, monkeypatch, workers):
         from approval import gate as mod
         monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: 30)
 
         notified = []
-        results, threads = self._spawn_waits(mod, monkeypatch, notified, n=2)
+        results, threads = self._spawn_waits(mod, monkeypatch, workers, notified, n=2)
         assert len(notified) == 1
 
         # "once" covers only the leader — the follower must re-prompt.
@@ -1887,10 +1903,9 @@ class TestConcurrentApprovalCoalescing:
             t.join(timeout=5)
         assert all(r is not None and r["choice"] == "once" for r in results)
 
-    def test_different_commands_are_not_coalesced(self, monkeypatch):
+    def test_different_commands_are_not_coalesced(self, monkeypatch, workers):
         from approval import gate as mod
         monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: 30)
-        import threading
 
         notified = []
         results = [None, None]
@@ -1901,9 +1916,10 @@ class TestConcurrentApprovalCoalescing:
             )
 
         t1 = threading.Thread(target=_run, args=(0, "rm -rf .git"))
+        t2 = threading.Thread(target=_run, args=(1, "rm -rf /tmp/x"))
+        workers.extend((t1, t2))
         t1.start()
         wait_until(lambda: mod._gateway_queues.get(self.SESSION_KEY), what="the first command's prompt")
-        t2 = threading.Thread(target=_run, args=(1, "rm -rf /tmp/x"))
         t2.start()
         # notify_cb fires after the queue append (hook dispatch runs in
         # between and can be slow on first call) — wait for both prompts.

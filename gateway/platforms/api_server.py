@@ -113,7 +113,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
     api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
-from gateway.platforms import api_server_drain as _api_drain
+from gateway.platforms import api_server_drain as _api_drain, api_server_running_sessions as _api_running
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner
@@ -2565,7 +2565,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # Back-filled pins arrive PAST the limit: counting them would report a page that doesn't exist.
         windowed = sum(1 for s in sessions if not s.get("pinned"))
         return web.json_response({
-            "object": "list", "data": [self._session_response(s) for s in sessions],
+            "object": "list", "data": _api_running.flag_all(self, [self._session_response(s) for s in sessions]),
             "limit": limit, "offset": offset, "has_more": windowed >= limit})
 
     @_require_auth
@@ -2627,7 +2627,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session, err = await self._get_existing_session_or_404(request.match_info["session_id"])
         if err:
             return err
-        return web.json_response({"object": "hermes.session", "session": self._session_response(session)})
+        return web.json_response({"object": "hermes.session", "session": _api_running.flag(self, self._session_response(session))})
 
     @_require_auth
     async def _handle_patch_session(self, request: web.Request) -> web.Response:

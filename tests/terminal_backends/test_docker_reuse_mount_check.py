@@ -80,6 +80,8 @@ def layout(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("HERMES_REAL_HOME", raising=False)
+    # The guard also protects the OS account's root, read from the password database, not HOME.
+    monkeypatch.setattr("hermes_constants._account_home", lambda: home)
     monkeypatch.setenv("HERMES_HOME", str(profile))
     return {"home": str(home), "project": str(project)}
 

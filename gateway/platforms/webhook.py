@@ -830,8 +830,10 @@ class WebhookAdapter(BasePlatformAdapter):
         self._delivery_info_order.append((now, session_chat_id))
         self._prune_delivery_info(now)
         source = self._admission_source(route_name, profile, delivery_id)
+        # The prompt renders the provider's fields: a leading "/" is text for the agent, never a command.
         event = MessageEvent(text=prompt, message_type=MessageType.TEXT, source=source, raw_message=payload,
-                             message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC))
+                             message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC),
+                             allow_gateway_control=False)
         event.set_webhook_delivery_platforms(route_config.get("deliver", "log"))
         from gateway.platforms.webhook_ingress import admit_producer
         try:

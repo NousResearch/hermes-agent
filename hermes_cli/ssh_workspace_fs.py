@@ -573,6 +573,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
     from hermes_cli.home_data_layout import (
         HERMES_PROTECTED_SUBPATHS,
         HOME_ENV_FILES,
+        PROXY_TOKEN_FILE,
         SECRET_CACHE_STORES,
     )
     from hermes_cli.web_routers.files import (
@@ -600,6 +601,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         "auth/google_oauth.json",
         *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         *SECRET_CACHE_STORES,
+        PROXY_TOKEN_FILE,
     ]
     return json.dumps(
         {

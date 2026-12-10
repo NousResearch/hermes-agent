@@ -848,7 +848,9 @@ class CLIStreamMixin:
         from cli import logger
         try:
             from agent.display import capture_local_edit_snapshot
-            snapshot = capture_local_edit_snapshot(function_name, function_args)
+            # The turn's task id names its terminal backend; without one, no host snapshot.
+            task_id = getattr(getattr(self, "agent", None), "_current_task_id", None)
+            snapshot = capture_local_edit_snapshot(function_name, function_args, task_id=task_id)
             if snapshot is not None:
                 self._pending_edit_snapshots[tool_call_id] = snapshot
         except Exception:

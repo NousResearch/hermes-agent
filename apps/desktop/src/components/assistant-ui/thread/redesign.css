@@ -1504,40 +1504,38 @@
   color: var(--ui-text-primary);
 }
 
-/* Streaming / working indicator: the brand pixel beside caption ink. The line is dim but never
-   thin (design review 2026-11-17): its words are regular weight in full ink and the whole row takes
-   one opacity, the ladder's floor, where the shared scaffold stacked a pale ink under a 67% fade
-   (about 43% ink, under the floor). Pointer or keyboard focus still lifts it, as every scaffold
-   line. */
+/* Live wait / activity indicator (HADESK-654): Portal arc spinner (orbit when
+   prolonged) beside dynamic truthful status text and a readable tabular clock. */
+@keyframes aui-wait-label-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 :root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) {
   --conversation-scaffold-text: var(--portal-text-primary);
+  min-height: 1.5rem;
   align-items: center;
   gap: 0.5rem;
   font-weight: var(--portal-weight-regular);
 }
 
-/* The live row is the last line of the work above it, not another block. The
-   adjacency rhythm in styles.css hands a status line that follows a tool card
-   the generic scaffold gap — 4px, because `--scaffold-block-gap` resolves at
-   `:root` against the classic 0.75rem `--turn-block-gap` before this column
-   retunes the latter to 1.25rem. Four pixels under a 12px card corner reads
-   as attached to the border. The indicator owns the paragraph gap instead, the
-   same 12px it gets between two paragraphs of prose. An idle row stays
-   `sr-only` (absolute, empty) so this never reserves space for it. */
+/* Keep direct-sibling paragraph rhythm under prose or tool cards. */
 :root[data-shell='portal']
   [data-slot='aui_assistant-message-content']
   > :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']):not(.sr-only):not(:first-child) {
   margin-top: var(--paragraph-gap);
 }
 
-/* Seated under a rounded tool card, both the brand pixel and the label take the
-   card's own icon column: the card pads 1rem inline (standalone row and group
-   summary alike) and its 16px glyph cell starts there, with the label 8px
-   later. So the row pads 1rem, and the 12px `dither` gets 2px inline margins:
-   a 16px flex outer box whose centre (24px) is the glyph cell's centre and
-   whose right edge puts the label at 40px — the tool title's exact x. Flush at
-   0 everywhere else, so a standalone or post-prose indicator still starts with
-   the prose. */
+/* Seated under a rounded tool card, align the 16px glyph cell with the card's
+   own 1rem inline padding + 16px icon cell so the status text shares the tool
+   title's exact x. Flush at 0 everywhere else. */
 :root[data-shell='portal']
   [data-slot='aui_assistant-message-content']
   > :is([data-tool-group], [data-tool-row])
@@ -1545,14 +1543,8 @@
   padding-inline-start: 1rem;
 }
 
-:root[data-shell='portal']
-  [data-slot='aui_assistant-message-content']
-  > :is([data-tool-group], [data-tool-row])
-  + :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']):not(.sr-only)
-  .dither {
-  margin-inline: 0.125rem;
-}
-
+/* Match the Redesign scaffold ink floor (design review 2026-11-17): full ink
+   under one resting quiet opacity that lifts cleanly on hover/focus. */
 :root[data-shell='portal']
   :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])[data-conversation-scaffold]:not(
     :hover,
@@ -1561,13 +1553,46 @@
   opacity: var(--portal-text-quiet-opacity);
 }
 
-:root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) .dither,
 :root[data-shell='portal']
   :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
-  [data-slot='activity-timer'] {
+  .aui-wait-glyph-cell {
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+  .aui-wait-glyph {
+  width: 0.875rem;
+  height: 0.875rem;
   color: var(--portal-text-brand);
 }
 
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+  .aui-wait-label {
+  animation: aui-wait-label-enter var(--portal-motion-base) var(--portal-ease) both;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+  [data-slot='activity-timer'] {
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-meta-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--portal-text-brand);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell='portal']
+    :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+    .aui-wait-label {
+    animation: none;
+  }
+}
 /* Approval and clarify cards (card language of 491:42439): an opaque 6px
    plate on the full column. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='tool-approval-stack'] {

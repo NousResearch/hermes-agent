@@ -231,7 +231,7 @@ test('Webapp About page switches remote backend between Every commit, Canary, an
       })
 
       await openAboutPage(page, webappLaunchLink(sandbox))
-      await expect(page.getByText('Update channel')).toBeVisible({ timeout: 60_000 })
+      await expect(page.getByText('Update channel', { exact: true })).toBeVisible({ timeout: 60_000 })
       await expect(page.getByRole('button', { name: 'Every commit' })).toHaveAttribute('aria-pressed', 'true')
 
       // Switch to Canary — applies directly with no confirmation modal.

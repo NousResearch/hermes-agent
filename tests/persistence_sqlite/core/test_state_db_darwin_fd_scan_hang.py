@@ -261,6 +261,37 @@ def test_holder_seen_mid_walk_refuses_without_waiting_for_the_next_walk(monkeypa
         _join_walk()
 
 
+def test_holder_found_before_the_budget_runs_out_still_refuses(monkeypatch, tmp_path):
+    """A walk that finds the holder and then hangs on a later descriptor must not turn into a fail-open."""
+    db, orphan = _orphan_wal(tmp_path, "p")
+    release = threading.Event()
+
+    def walk():
+        yield 4242, 7, orphan, (0xDEAD, 0xBEEF)
+        release.wait()  # a later descriptor blocks in the kernel
+
+    monkeypatch.setattr(darwinfds, "iter_darwin_fd_targets", walk)
+    try:
+        started = time.monotonic()
+        assert _iter_darwin_sidecar_holders(db) == [(4242, orphan)]
+        assert time.monotonic() - started < BUDGET + FAST
+    finally:
+        release.set()
+        _join_walk()
+
+
+def test_holder_found_before_the_walk_fails_still_refuses(monkeypatch, tmp_path):
+    """A walk that finds the holder and then fails on a later descriptor must not turn into a fail-open."""
+    db, orphan = _orphan_wal(tmp_path, "p")
+
+    def walk():
+        yield 4242, 7, orphan, (0xDEAD, 0xBEEF)
+        raise OSError("a later descriptor failed")
+
+    monkeypatch.setattr(darwinfds, "iter_darwin_fd_targets", walk)
+    assert _iter_darwin_sidecar_holders(db) == [(4242, orphan)]
+
+
 def test_blocked_judgement_stays_inside_the_budget(monkeypatch, tmp_path, caplog):
     """The identity check runs on the walk thread: a judgement that blocks cannot hang the caller."""
     db, orphan = _orphan_wal(tmp_path, "p")
@@ -358,6 +389,23 @@ def test_walk_that_cannot_start_does_not_disable_the_guard(monkeypatch, tmp_path
     monkeypatch.setattr(darwinfds, "_ScanPass", real_pass)
     assert _iter_darwin_sidecar_holders(tmp_path / "state.db") == []
     assert walks == [True], "the next caller must walk normally"
+
+
+def test_caller_timing_out_behind_a_slow_walk_does_not_disable_the_fresh_one():
+    """A caller that gives up while its walk is younger than the budget (it spent its budget queued behind a
+    slow walk) leaves without marking that walk overrun; one that gives up on a walk older than the budget
+    does mark it, so later opens skip it."""
+    scan = darwinfds._SCAN
+    for age, overrun in ((BUDGET - FAST, False), (BUDGET + FAST, True)):
+        request = darwinfds._ScanRequest({}, lambda identity, literal: False)
+        walk = darwinfds._ScanPass(scan, [])
+        walk.started = time.monotonic() - age
+        scan.current, scan.queued, scan.next_retry = walk, [request], 0.0
+        assert scan._give_up(request) is False
+        assert scan.queued == [], "a caller that gives up leaves the queue"
+        assert walk.expired is overrun, f"a walk {age:.0f} s old marked overrun={walk.expired}"
+        assert (scan.next_retry > 0.0) is overrun
+    scan.current = None
 
 
 def test_fork_child_starts_without_the_parents_walk():

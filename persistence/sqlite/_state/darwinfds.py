@@ -120,7 +120,8 @@ class _DarwinHolderScan:
     def holders(self, db_path, watched: dict[str, str], judge) -> list[tuple[int, str]]:
         _register_fork_reset()
         request = _ScanRequest(watched, judge)
-        deadline = time.monotonic() + _DARWIN_FD_SCAN_TIMEOUT_SECONDS
+        arrived = time.monotonic()
+        deadline = arrived + _DARWIN_FD_SCAN_TIMEOUT_SECONDS
         skip, loud = None, True
         with self.lock:
             running = self.current if self.current is not None and not self.current.done.is_set() else None
@@ -132,7 +133,7 @@ class _DarwinHolderScan:
                 running.requests = running.requests + (request,)
                 self.queued.append(request)  # its clean verdict comes from the next walk
             else:
-                self._start([request])
+                self._start([request], arrived)
             if skip is not None and self.current is not None:
                 loud = not self.current.skip_logged
                 self.current.skip_logged = True
@@ -142,34 +143,43 @@ class _DarwinHolderScan:
             log("deleted-WAL holder scan skipped for %s: %s; continuing fail-open", db_path, skip)
             return []
         if not request.done.wait(max(0.0, deadline - time.monotonic())):
-            with self.lock:
-                finished = request.done.is_set()  # its walk may have ended between the wait and the lock
-                if not finished:
-                    if request in self.queued:
-                        self.queued.remove(request)
-                    walk = self.current
-                    # The walk overran if it owed this caller a verdict, or has run a whole budget:
-                    # a caller queued behind a slow walk times out without blaming the next one.
-                    if walk is not None and not walk.done.is_set() and (
-                            request in walk.full
-                            or time.monotonic() - walk.started >= _DARWIN_FD_SCAN_TIMEOUT_SECONDS):
-                        walk.expired = True
-                        self.next_retry = time.monotonic() + _DARWIN_FD_SCAN_RETRY_DELAY_SECONDS
+            finished = self._give_up(request)
             if not finished:
+                found = list(request.holders)  # judged as the walk read them, so real even if it never ends
+                if found:
+                    return found
                 logger.warning(
                     "deleted-WAL holder scan timed out after %.1fs for %s; continuing fail-open",
                     _DARWIN_FD_SCAN_TIMEOUT_SECONDS,
                     db_path,
                 )
                 return []
-        if request.error is not None:
+        if request.error is not None and not request.holders:
             raise request.error
-        return request.holders
+        return request.holders  # a holder judged before the walk failed is still real
 
-    def _start(self, requests: list[_ScanRequest]) -> None:
-        # Under the lock. A walk whose thread cannot start owes its requests an error, not a hang.
+    def _give_up(self, request: _ScanRequest) -> bool:
+        """A caller's budget ran out: leave the queue, and back off only if the walk in flight overran.
+        Returns whether the request finished after all (its walk ended between the wait and the lock)."""
+        with self.lock:
+            if request.done.is_set():
+                return True
+            if request in self.queued:
+                self.queued.remove(request)
+            walk = self.current
+            # Only a walk that has run a whole budget counts as overrun: a caller queued behind a slow
+            # walk times out without blaming the fresh walk it was waiting for.
+            if (walk is not None and not walk.done.is_set()
+                    and time.monotonic() - walk.started >= _DARWIN_FD_SCAN_TIMEOUT_SECONDS):
+                walk.expired = True
+                self.next_retry = time.monotonic() + _DARWIN_FD_SCAN_RETRY_DELAY_SECONDS
+            return False
+
+    def _start(self, requests: list[_ScanRequest], started: Optional[float] = None) -> None:
+        # Under the lock. A walk whose thread cannot start owes its requests an error, not a hang. A walk
+        # started for one caller is timed from that caller's arrival, so its budget and the caller's match.
         scan_pass = _ScanPass(self, requests)
-        scan_pass.started = time.monotonic()
+        scan_pass.started = time.monotonic() if started is None else started
         try:
             scan_pass.thread.start()
         except Exception as exc:

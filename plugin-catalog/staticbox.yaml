@@ -1,0 +1,26 @@
+name: staticbox
+title: StaticBox
+repo: https://github.com/staticbox-co/staticbox
+sha: "c3a03a28a51240a70c7b17fabec57bcdc7b5893a"
+subdir: integrations/hermes
+description: >-
+  Check a deployment in hosted Chrome and list the same tabs from a later Hermes
+  session. The check reports page status, console errors, broken images and layout
+  overflow. Sends the Hermes-scoped STATICBOX_API_KEY as a bearer token to
+  staticbox.co. Browser requests run in StaticBox. The plugin starts no local
+  processes, accesses no files and sends no telemetry. StaticBox is free for seven
+  days, then costs $5 per month if the user keeps the box.
+maintainer: staticbox-co
+tier: community
+category: web
+docs_url: https://github.com/staticbox-co/staticbox/tree/c3a03a28a51240a70c7b17fabec57bcdc7b5893a/integrations/hermes
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+capabilities:
+  provides_tools:
+    - staticbox_check_page
+    - staticbox_list_tabs
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - STATICBOX_API_KEY

@@ -15,39 +15,72 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function fixture({ details = true, available = true, statusOverride } = {}) {
+function fixture({
+  details = true,
+  available = true,
+  statusOverride,
+  checkLabel = 'Check now',
+  detailsLabel = "See what's new",
+  alwaysShowDetails = false,
+} = {}) {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(0)
   const { window } = new JSDOM('<body></body>', { runScripts: 'outside-only' })
   windows.push(window)
   const { document } = window
   const clicks = []
-  const addButton = (text, onClick) => {
+  const addButton = (text, onClick, attrs = {}) => {
     const button = document.createElement('button')
     button.textContent = text
+    for (const [k, v] of Object.entries(attrs)) button.setAttribute(k, v)
     button.onclick = () => { clicks.push(text); onClick?.() }
     document.body.append(button)
     return button
   }
   const revealUpdate = () => addButton('Update now')
-  const check = addButton('Check now', () => {
+  const check = addButton(checkLabel, () => {
     check.disabled = true
     if (!available) return
     if (details) {
-      const more = addButton("See what's new", () => { more.remove(); revealUpdate() })
+      const more = addButton(detailsLabel, () => { more.remove(); revealUpdate() })
     } else {
       revealUpdate()
     }
   })
+  if (alwaysShowDetails) {
+    addButton(detailsLabel, () => {})
+  }
   const status = statusOverride || { supported: true, behind: available ? 1 : 0 }
   window.hermesDesktop = { updates: { check: async () => status } }
+  let currentUrl = 'file:///app/index.html#/'
+  // Playwright waits poll until ready or timeout. Poll the fake clock the same way,
+  // so one wait can win while another is still pending.
+  const waitUntil = async (ready, timeout, what) => {
+    const deadline = Date.now() + timeout
+    while (!ready()) {
+      if (Date.now() >= deadline) throw new Error(`Timeout ${timeout}ms exceeded waiting for ${what}`)
+      await Promise.resolve()
+      vi.setSystemTime(Date.now() + 100)
+    }
+  }
   const page = {
     getByRole(role, { name }) {
-      expect(role).toBe('button')
-      const selected = () => [...document.querySelectorAll('button')].find(button => name.test(button.textContent))
+      const selected = () => {
+        return [...document.querySelectorAll('button, [role]')].find(el => {
+          const explicitRole = el.getAttribute('role')
+          const implicitRole = el.tagName === 'BUTTON' ? 'button' : null
+          const elRole = explicitRole || implicitRole
+          const accessibleName = el.getAttribute('aria-label') || el.textContent || ''
+          // data-visible-at: the element paints only once the fake clock reaches it.
+          const painted = !(Number(el.dataset.visibleAt) > Date.now())
+          return elRole === role && name.test(accessibleName) && painted
+        }) || null
+      }
       const locator = {
         first: () => locator,
         isVisible: async () => Boolean(selected()),
+        waitFor: ({ state = 'visible', timeout = 4_000 } = {}) =>
+          waitUntil(() => Boolean(selected()) === (state === 'visible'), timeout, `role=${role} state=${state}`),
         click: async () => {
           const button = selected()
           if (!button || button.disabled) throw new Error('button not actionable')
@@ -56,10 +89,51 @@ function fixture({ details = true, available = true, statusOverride } = {}) {
       }
       return locator
     },
+    url: () => currentUrl,
+    waitForURL: (pattern, { timeout = 4_000 } = {}) => waitUntil(() => pattern.test(currentUrl), timeout, `URL ${pattern}`),
+    getByLabel: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
+    getByText: () => ({ first: () => ({ isVisible: async () => false, click: async () => { throw new Error('not found') } }) }),
+    locator: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     waitForTimeout: async ms => vi.setSystemTime(Date.now() + ms),
     evaluate: async fn => window.eval(`(${fn.toString()})()`),
   }
-  return { page, clicks, log: vi.fn(), shot: vi.fn() }
+  return {
+    page,
+    clicks,
+    document,
+    addButton,
+    getUrl: () => currentUrl,
+    setUrl: url => { currentUrl = url },
+    log: vi.fn(),
+    shot: vi.fn(),
+  }
+}
+
+// PortalSettingsMenu: the Settings trigger toggles a menu whose About & Updates
+// menuitem navigates to #/settings?tab=about. A dropped click is one a hydration
+// remount lost, and the remount also closes the menu (it unmounts with its open
+// state); paintMs delays the menu's first paint after the trigger click.
+function portalSettingsMenu(f, { open = false, dropSettings = 0, dropAbout = 0, paintMs = 0 } = {}) {
+  f.document.body.innerHTML = ''
+  let items = []
+  const close = () => { items.forEach(el => el.remove()); items = [] }
+  const show = () => {
+    const attrs = { role: 'menuitem', 'data-visible-at': String(Date.now() + paintMs) }
+    items = [
+      f.addButton('Account & Plan', () => {}, attrs),
+      f.addButton('About & Updates', () => {
+        if (dropAbout-- > 0) return close()
+        close()
+        f.setUrl('file:///app/index.html#/settings?tab=about')
+      }, attrs),
+    ]
+  }
+  f.addButton('Settings', () => {
+    if (dropSettings-- > 0) return close()
+    if (items.length) close()
+    else show()
+  }, { 'aria-haspopup': 'menu', 'aria-label': 'Settings' })
+  if (open) show()
 }
 
 test.each([true, false])('reveals the actual update button without applying (details=%s)', async details => {
@@ -68,6 +142,91 @@ test.each([true, false])('reveals the actual update button without applying (det
   expect(await update.isVisible()).toBe(true)
   expect(f.clicks).toEqual(details ? ['Check now', "See what's new"] : ['Check now'])
   expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
+})
+
+test('redesigned About & Updates triggers Check for updates directly without clicking What’s new', async () => {
+  const f = fixture({
+    details: false,
+    checkLabel: 'Check for updates',
+    detailsLabel: 'What’s new',
+    alwaysShowDetails: true,
+  })
+  const update = await updateUi.waitForUpdate(f.page, f)
+  expect(await update.isVisible()).toBe(true)
+  expect(f.clicks).toEqual(['Check for updates'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
+})
+
+test('openAbout prefers exact Settings over Agent settings and opens About & Updates', async () => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  f.addButton('Agent settings', () => {})
+  f.addButton('Settings', () => {
+    f.addButton('Account & Plan', () => {})
+    f.addButton('About & Updates', () => {})
+  })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot })
+  expect(f.clicks).toEqual(['Settings', 'About & Updates'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([true, false])('openAbout opens PortalSettingsMenu (role=menuitem) and navigates to #/settings?tab=about (confirmSettings=%s)', async confirmSettings => {
+  const f = fixture()
+  portalSettingsMenu(f)
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(['Settings', 'About & Updates'])
+  expect(f.getUrl()).toContain('#/settings?tab=about')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '02-settings-open')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([
+  ['a lost Settings click', { dropSettings: 1 }, ['Settings', 'Settings', 'About & Updates']],
+  ['a lost About & Updates click', { dropAbout: 1 }, ['Settings', 'About & Updates', 'Settings', 'About & Updates']],
+  ['a menu that paints 2s after the click', { paintMs: 2_000 }, ['Settings', 'About & Updates']],
+])('openAbout with confirmSettings reaches About through %s', async (_, menu, clicks) => {
+  const f = fixture()
+  portalSettingsMenu(f, menu)
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings: true })
+  expect(f.clicks).toEqual(clicks)
+  expect(f.getUrl()).toContain('#/settings?tab=about')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([
+  ['on Classic #/settings with confirmSettings', true, f => f.addButton('Open settings', () => {
+    f.setUrl('file:///app/index.html#/settings')
+    f.addButton('About', () => {}, { role: 'tab', 'data-visible-at': String(Date.now() + 10_000) })
+  }), ['Open settings', 'About']],
+  ['off any settings route without confirmSettings', false, f => f.addButton('Settings', () => {
+    f.addButton('About & Updates', () => {}, { 'data-visible-at': String(Date.now() + 10_000) })
+  }), ['Settings', 'About & Updates']],
+])('openAbout waits for a slow About section %s instead of clicking Settings again', async (_, confirmSettings, build, clicks) => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  build(f)
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(clicks)
+})
+
+test.each([true, false])('openAbout uses an already-open Portal menu instead of toggling it closed (confirmSettings=%s)', async confirmSettings => {
+  const f = fixture()
+  portalSettingsMenu(f, { open: true })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(['About & Updates'])
+  expect(f.getUrl()).toContain('#/settings?tab=about')
+})
+
+test('openAbout still confirms Classic direct #/settings navigation when confirmSettings=true', async () => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  f.addButton('Open settings', () => {
+    f.setUrl('file:///app/index.html#/settings')
+    f.addButton('About', () => {}, { role: 'tab' })
+  })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings: true })
+  expect(f.clicks).toEqual(['Open settings', 'About'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
 })
 
 test('checks the live Desktop bridge against the staged target before opening About', async () => {

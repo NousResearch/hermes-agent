@@ -1033,7 +1033,7 @@ class CLISessionMixin:
                     # Persist the new handoff from offset 0 so resume can recover it after exit.
                     self.agent._flush_messages_to_session_db(self.conversation_history, None)
                 finalize_context_engine_compression_notification(self.agent, committed=True)
-                summary = result.summary
+                summary = result.summary or {}
                 if summary.get("aborted") or summary.get("fallback_used") or summary.get("refused_would_grow"):
                     icon = "⚠️"
                 else:

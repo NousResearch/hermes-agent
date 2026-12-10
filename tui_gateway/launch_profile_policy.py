@@ -322,10 +322,14 @@ def launch_profile_runtime_scope(launch_home: str | Path, *, prepared: Optional[
     (``gateway/run.py::_profile_runtime_scope``); the launch profile is a tenant like any other.
 
     *prepared* is ``(secrets, terminal policy)`` from :func:`_prepare_launch_profile_runtime_scope`,
-    built in a worker so this bind reads no profile file; without it both are read here."""
+    built in a worker so this bind reads no profile file; without it, what the enclosing async body
+    prepared for the launch home (``agent.prepared_scopes``, event loop only), else both are read here."""
+    from agent.prepared_scopes import prepared_for
     from agent.runtime_scope import bind_state, scope_for_profile
 
     home = Path(launch_home)
+    if prepared is None:
+        prepared = prepared_for(home, "launch")
     secrets, policy = prepared if prepared is not None else (launch_secret_scope(home), None)
     # Own home: secrets unstamped (no foreign-home stamp), terminal policy over the frozen overlay.
     tokens = bind_state(scope_for_profile(home), secrets=secrets, stamp_home=False,
@@ -398,18 +402,35 @@ def _prepare_launch_profile_runtime_scope(launch_home: Path) -> tuple:
         return current_secret_scope(), get_terminal_scope()
 
 
+async def prepare_launch_profile_scope() -> Optional[tuple]:
+    """``(launch home, (secrets, terminal policy), scope generation)`` once this process multiplexes,
+    built in a worker thread unless the enclosing body already prepared it; ``None`` before."""
+    from agent.prepared_scopes import prepared_for, scope_generation
+    from agent.secret_scope import is_multiplex_active
+    if not is_multiplex_active():
+        return None
+    from hermes_constants import get_process_hermes_home
+    home = Path(get_process_hermes_home())
+    generation = scope_generation()
+    prepared = prepared_for(home, "launch")
+    if prepared is None:
+        prepared = await asyncio.to_thread(_prepare_launch_profile_runtime_scope, home)
+    return home, prepared, generation
+
+
 @contextlib.asynccontextmanager
 async def async_launch_profile_scope_if_multiplexed():
     """``async with`` twin of :func:`launch_profile_scope_if_multiplexed`. Building the launch scope
     reads the launch home's ``.env`` and ``config.yaml``; those reads run in a worker thread and the
     loop binds the prepared values, so they cannot hold the loop past the liveness watchdog
-    (#144883). Single-profile hosts bind nothing, as before."""
-    from agent.secret_scope import is_multiplex_active
-    if not is_multiplex_active():
+    (#144883). Single-profile hosts bind nothing, as before. The prepared values are recorded for
+    the body, so a synchronous launch-scope bind inside it on the loop reads nothing either."""
+    from agent.prepared_scopes import remember_prepared
+    launch = await prepare_launch_profile_scope()
+    if launch is None:
         yield
         return
-    from hermes_constants import get_process_hermes_home
-    home = Path(get_process_hermes_home())
-    prepared = await asyncio.to_thread(_prepare_launch_profile_runtime_scope, home)
-    with launch_profile_runtime_scope(home, prepared=prepared):
+    home, prepared, generation = launch
+    with launch_profile_runtime_scope(home, prepared=prepared), \
+            remember_prepared(home, prepared, generation, "launch"):
         yield

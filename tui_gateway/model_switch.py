@@ -155,6 +155,7 @@ def _restart_completed_failed_agent_build(sid: str, session: dict, failed_ready:
                 resume_overrides.pop("provider_override", None)
             session["resume_runtime_overrides"] = resume_overrides
         session["agent_error"] = None
+        session["agent_error_surface"] = None
         session["agent_ready"] = threading.Event()
         session.pop("agent_build_started", None)
         session.pop("_agent_build_thread", None)

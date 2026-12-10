@@ -3,7 +3,7 @@ import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from 
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
-import { prepareDefaultNewSession } from '@/app/session/new-session-route'
+import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
@@ -30,8 +30,9 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
+import { beginProfilePick } from '@/store/default-profile'
 import { applyGoalStatusText } from '@/store/goals'
-import { dismissNotification, notify, notifyError } from '@/store/notifications'
+import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -56,6 +57,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -74,6 +76,7 @@ import type {
   SessionTitleResponse,
   SlashExecResponse
 } from '../../../types'
+import type { BranchTarget } from '../use-session-actions/options'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
@@ -101,6 +104,9 @@ import {
 // host is still compressing (#97948).
 export const SESSION_COMPRESS_TIMEOUT_MS = 660_000
 const WAKE_START_TIMEOUT_MS = 180_000
+
+const compressNoticeAction = (summary: NonNullable<SessionCompressResponse['summary']>) =>
+  summary.blocked_by_data_policy ? { action: RECOVERY_ACTIONS.openCompressionModel() } : {}
 
 const wakeDeviceLabel = (device?: WakeInputDeviceStatus): string => {
   if (!device) {
@@ -155,7 +161,8 @@ interface SlashCommandDeps {
     text: string,
     storedSessionId?: string | null
   ) => void
-  branchCurrentSession: () => Promise<boolean>
+  // Forks the chat the command resolved against, never the foreground one.
+  branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
   createBackendSessionForSend: (preview?: string | null) => Promise<string | null>
@@ -171,7 +178,7 @@ interface SlashCommandDeps {
   requestGateway: GatewayRequest
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
   selectedStoredSessionIdRef: MutableRefObject<string | null>
-  startFreshSessionDraft: () => void
+  startFreshSessionDraft: (options?: { title?: string }) => void
   submitPromptText: (rawText: string, options?: SubmitTextOptions) => Promise<boolean>
   updateSessionState: (
     sessionId: string,
@@ -666,12 +673,33 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           withSlashOutput
         }),
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
-        new: async () => {
-          prepareDefaultNewSession()
-          startFreshSessionDraft()
+        // `/new <name>` titles the new chat, as in the CLI and TUI.
+        new: async ({ arg }) => {
+          // `/new` typed in a chat starts the next chat with that chat's agent,
+          // like the sidebar's New chat on a viewed chat; only an ownerless
+          // composer (a blank draft) falls back to the generic default.
+          const owner = destination.owner
+
+          if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {
+            prepareNewSessionFor(
+              typeof owner === 'string' ? { profile: owner, route: null } : { profile: owner.profile, route: owner },
+              beginProfilePick()
+            )
+          } else {
+            prepareDefaultNewSession()
+          }
+
+          startFreshSessionDraft({ title: arg })
         },
-        branch: async () => {
-          await branchCurrentSession()
+        // Same target ladder as every other session command: a split tile's
+        // `/branch` forks the tile's chat on the tile's machine and profile, not
+        // the foreground's. Never mints a session: a bare draft has nothing to fork.
+        branch: async ({ sessionHint }) => {
+          await branchCurrentSession(
+            sessionHint
+              ? { owner: destination.owner, runtimeId: sessionHint, storedSessionId: initialStoredId }
+              : undefined
+          )
         },
         // Desktop owns the active turn, while the historical slash worker
         // only stops background terminal processes. Interrupt the exact chat
@@ -971,6 +999,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               }
 
               notify({
+                ...compressNoticeAction(result.summary),
                 durationMs: 5_000,
                 id: noticeId,
                 kind: aborted ? 'error' : 'success',
@@ -1212,6 +1241,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
+            const commitPick = beginProfilePick()
             const key = pinNewChatProfile(match.name)
             intent = currentNewChatIntent()
             await ensureGatewayProfile(key)
@@ -1219,6 +1249,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             if (intent !== currentNewChatIntent()) {
               return
             }
+
+            commitPick()
 
             // Capture the source the swap landed on (null on the v1 profile path)
             // so the draft's owner matches the socket that will mint it.
@@ -1280,8 +1312,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             await refreshSessions().catch(() => undefined)
             renderSlashOutput(
               finalTitle
-                ? `Session title set: ${finalTitle}${queued ? ' (queued while session initializes)' : ''}`
-                : 'Session title cleared.'
+                ? translateNow('promptNotices.sessionCommands.titleSet', finalTitle, queued)
+                : translateNow('promptNotices.sessionCommands.titleCleared')
             )
           } catch (err) {
             renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)

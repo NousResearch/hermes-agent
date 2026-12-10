@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
 import { $confirmRequest } from '@/store/confirm'
-import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
+import { $shellChoice } from '@/store/shell-variant'
+import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
 
 const listOAuthProviders = vi.fn()
 const disconnectOAuthProvider = vi.fn()
+const deleteEnvVar = vi.fn()
 const getEnvVars = vi.fn()
 const revealEnvVar = vi.fn()
 const setEnvVar = vi.fn()
@@ -16,22 +18,23 @@ const startManualProviderOAuth = vi.fn()
 const startManualLocalEndpoint = vi.fn()
 const onboarding = atom({ manual: false })
 
-vi.mock('@/store/profile', () => ({
+vi.mock(import('@/store/profile'), async importOriginal => ({
+  ...(await importOriginal()),
   $activeGatewayProfile: atom('alpha'),
-  $profiles: atom([]),
-  refreshProfiles: async () => {},
-  normalizeProfileKey: (p: string | null) => p || 'default',
-  profileLabel: (p: { display_name?: string; name: string }) => p.display_name || p.name
+  $profiles: atom<ProfileInfo[]>([]),
+  refreshProfiles: async () => []
 }))
 
-vi.mock('@/hermes', () => ({
+vi.mock(import('@/hermes'), async importOriginal => ({
+  ...(await importOriginal()),
   setApiRequestProfile: vi.fn(),
   getProfiles: async () => ({ profiles: (await import('@/store/profile')).$profiles.get() }),
+  deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
-  revealEnvVar: (key: string, profile?: string) => revealEnvVar(key, profile),
-  setEnvVar: (key: string, value: string, profile?: string) => setEnvVar(key, value, profile)
+  revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
+  setEnvVar: (...args: unknown[]) => setEnvVar(...args)
 }))
 
 vi.mock('@/store/onboarding', () => ({
@@ -40,10 +43,18 @@ vi.mock('@/store/onboarding', () => ({
   startManualLocalEndpoint: (reason: null | string) => startManualLocalEndpoint(reason)
 }))
 
+// Local Models has its own pane and store coverage; here it only has to prove the tab reaches it
+// instead of falling back to the API-keys view.
+vi.mock('./local-models-settings', () => ({
+  LocalModelsSettings: () => <div data-testid="local-models-pane" />
+}))
+
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $localModelsEnabled } = await import('@/store/local-models-flag')
+const { SettingsOwnerContext } = await import('./profile-scope')
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
 
 function provider(id: string, loggedIn: boolean, patch: Partial<OAuthProvider> = {}): OAuthProvider {
@@ -81,8 +92,11 @@ function keyVar(patch: Partial<EnvVarInfo> = {}): EnvVarInfo {
 }
 
 beforeEach(() => {
+  // The classic page; the redesign's key list is covered in its own test.
+  $shellChoice.set(false)
   onboarding.set({ manual: false })
   getEnvVars.mockResolvedValue({})
+  deleteEnvVar.mockResolvedValue({ ok: true })
   disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'nous' })
   revealEnvVar.mockResolvedValue({ value: 'old-secret' })
   setEnvVar.mockResolvedValue({ ok: true })
@@ -93,6 +107,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   $confirmRequest.set(null)
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -165,6 +180,166 @@ describe('ProvidersSettings', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
       fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))
       await waitFor(() => expect(disconnectOAuthProvider).toHaveBeenCalledWith('nous', 'beta'))
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('keeps an agent-owned provider read, sign-in and removal on that agent', async () => {
+    $shellChoice.set(true)
+    const owner = { connectionId: 'local', profile: 'research' }
+
+    await act(async () => {
+      render(
+        <SettingsOwnerContext.Provider value={owner}>
+          <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+          <ConfirmHost />
+        </SettingsOwnerContext.Provider>
+      )
+    })
+
+    expect(getEnvVars).toHaveBeenCalledWith(owner)
+    expect(listOAuthProviders).toHaveBeenCalledWith(owner)
+
+    fireEvent.click(await screen.findByText('Nous Portal'))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
+    // The agent page draws the same account rows on the redesign's card as global Settings.
+    expect(screen.getByText('Nous Portal').closest('.global-settings-card')).toBeTruthy()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(disconnectOAuthProvider).toHaveBeenCalledWith('nous', owner))
+  })
+
+  it('opens a provider key card configured only on a non-default profile and removes that key there', async () => {
+    $settingsScopeOverride.set('beta')
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({ is_set: true, provider: 'widget', provider_label: 'Widget', redacted_value: '...1234' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    try {
+      await act(async () => {
+        render(
+          <>
+            <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+            <ConfirmHost />
+          </>
+        )
+      })
+
+      const label = await screen.findByText('Widget')
+      const card = label.closest('[role="button"]')!
+      // The row is a real configuration target even without catalog description/
+      // docs metadata — the inert case on a non-default profile.
+      fireEvent.click(label)
+      expect(card.getAttribute('aria-expanded')).toBe('true')
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove Widget' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+      await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('WIDGET_API_KEY', 'beta'))
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('says an inherited login belongs to the default profile and signs in here instead of deleting it', async () => {
+    $settingsScopeOverride.set('beta')
+    const hint = 'Signed in through the default profile; disconnect it there.'
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('nous', true, {
+          disconnect_hint: hint,
+          disconnectable: false,
+          status: { inherited: true, logged_in: true }
+        })
+      ]
+    })
+
+    try {
+      await renderProvidersSettings()
+
+      expect((await screen.findAllByText(hint)).length).toBeGreaterThan(0)
+      // The default profile owns that login: no destructive action may be offered here.
+      expect(screen.queryByRole('button', { name: 'Remove Nous Portal' })).toBeNull()
+
+      fireEvent.click(screen.getByText('Nous Portal'))
+      expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'beta')
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('cards the accounts and offers every provider sub-view on the standalone redesign page', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    const onViewChange = vi.fn()
+
+    try {
+      const { container } = await act(async () =>
+        render(
+          <ProvidersSettings
+            onClose={vi.fn()}
+            onViewChange={onViewChange}
+            showViewSwitcher
+            view="accounts"
+          />
+        )
+      )
+
+      expect(await screen.findByText('Nous Portal')).toBeTruthy()
+      const card = container.querySelector('.global-settings-card')!
+      expect(card.textContent).toContain('Nous Portal')
+
+      const tabs = screen.getAllByRole('tab').map(tab => tab.textContent)
+      expect(tabs).toEqual(['Accounts', 'API keys', 'Custom Endpoints', 'Local Models'])
+      fireEvent.click(screen.getByRole('tab', { name: 'API keys' }))
+      expect(onViewChange).toHaveBeenCalledWith('keys')
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it('keeps the Local Models tab out of the API-keys fallback when no OAuth providers exist', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+    getEnvVars.mockResolvedValue({})
+
+    try {
+      const { container } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="local" />)
+
+      expect(await screen.findByTestId('local-models-pane')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Add key' })).toBeNull()
+      expect(container.querySelector('.provider-keys-card')).toBeNull()
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it('opens the Keys view for an API-key-configured account instead of starting sign-in', async () => {
+    $settingsScopeOverride.set('beta')
+    const onViewChange = vi.fn()
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('anthropic', true, {
+          disconnect_hint: 'Remove the API key from Settings → Keys instead.',
+          disconnectable: false,
+          flow: 'external',
+          name: 'Anthropic Account',
+          status: { logged_in: true, source: 'env_var' }
+        })
+      ]
+    })
+
+    try {
+      await act(async () => {
+        render(<ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} view="accounts" />)
+      })
+
+      fireEvent.click(await screen.findByText('Anthropic Account'))
+      expect(onViewChange).toHaveBeenCalledWith('keys')
+      expect(startManualProviderOAuth).not.toHaveBeenCalled()
     } finally {
       $settingsScopeOverride.set(null)
     }
@@ -424,6 +599,27 @@ describe('ProvidersSettings', () => {
     // A non-matching query shows the empty-state copy.
     await act(async () => {
       fireEvent.change(search, { target: { value: 'nonesuch-xyz' } })
+    })
+    expect(await screen.findByText('No providers match your search.')).toBeTruthy()
+  })
+
+  it('lists only providers with a key in the redesign; Add key opens the searchable rest', async () => {
+    $shellChoice.set(true)
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ is_set: true, provider: 'acme', provider_label: 'Acme', redacted_value: '...1234' }),
+      ZEBRA_API_KEY: keyVar({ provider: 'zebra', provider_label: 'Zebra' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    await screen.findByText('Acme')
+    expect(screen.queryByText('Zebra')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add key' }))
+    expect(await screen.findByText('Zebra')).toBeTruthy()
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('Search providers…'), { target: { value: 'nonesuch-xyz' } })
     })
     expect(await screen.findByText('No providers match your search.')).toBeTruthy()
   })

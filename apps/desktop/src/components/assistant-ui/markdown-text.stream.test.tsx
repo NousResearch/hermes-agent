@@ -62,6 +62,12 @@ import type * as RemarkSoftBreaks from '@/lib/remark-soft-breaks'
 
 import { MarkdownTextContent } from './markdown-text'
 
+// jsdom delivers no intersections. With no observer the highlight gate opens
+// immediately, so settled fences reach the same highlighted DOM these
+// streaming-equality assertions compared before the viewport gate existed
+// (same seam as diff-lines.test.tsx).
+vi.stubGlobal('IntersectionObserver', undefined)
+
 type ActGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 
 const preprocessSpy = vi.mocked(preprocessMarkdown)

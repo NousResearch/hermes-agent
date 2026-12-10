@@ -58,10 +58,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def has_plugin(self, plugin_id: str) -> bool:
         """Return True when another plugin is loaded and enabled (runtime probe for advisory
-        ``requires_plugins``, #64165). Matches on registry key or manifest name."""
+        ``requires_plugins``, #64165). Matches on registry key or manifest name.
+
+        Iterates a snapshot: ``register()`` bodies run on worker threads
+        (``run_with_load_deadline``) that insert into ``_plugins`` concurrently,
+        and a bare ``.items()`` walk raises ``RuntimeError: dictionary changed
+        size during iteration`` under that contention."""
         return any(
             loaded.enabled and (key == plugin_id or loaded.manifest.name == plugin_id)
-            for key, loaded in self._manager._plugins.items()
+            for key, loaded in list(self._manager._plugins.items())
         )
 
     def _segments(self, key: str) -> tuple[str, ...]:
@@ -231,6 +236,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         calling hook's context."""
         from cron.plugin_api import delivery_platforms
         return delivery_platforms(job_id)
+
+    def cron_agent_scheduling_allowed(self) -> bool:
+        """Whether this plugin's profile lets cron runs schedule jobs (``cron.allow_agent_scheduling``,
+        ``cron.plugin_api.agent_scheduling_allowed``); ``False`` when unset or unreadable. It reads the
+        profile that owns this plugin's manager, never the calling thread's ambient home, so a named
+        profile's plugin answers from its own config in both isolation modes (under
+        ``plugins.isolation: host`` this runs in the gateway). ``False`` when that profile's home can no
+        longer be found."""
+        from cron.plugin_api import agent_scheduling_allowed
+        from hermes_cli.plugins_loader import PluginHomeMoved
+        try:
+            home = getattr(self._manager, "owner_home", None)
+        except PluginHomeMoved:  # no profile name leads to this manager's home any more
+            return False
+        return agent_scheduling_allowed(home=home)
 
     def on_unload(self, callback: Callable[[], None]) -> PluginRegistration:
         """Register a cleanup callback for unload: runs in reverse acquisition order interleaved
@@ -441,6 +461,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugin_session import turn_origin
         return turn_origin()
 
+    def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
+        """The targets the running webhook turn delivers to, ``()`` for a log-only route, ``None``
+        for any other turn (``plugin_session.webhook_delivery_platforms``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import webhook_delivery_platforms
+        return webhook_delivery_platforms()
+
     def session_viewers(self) -> list[dict]:
         """The clients attached to the calling session (``plugin_session.session_viewers``).
         Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
@@ -538,7 +565,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return self._register_entry("command", clean, self._manager._plugin_commands, entry,
                                     "Plugin %s registered command: /%s", clean)
 
-    def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> str:
+    def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> Any:
         """Dispatch a tool call through the registry with the parent agent (when available)
         resolved automatically; returns the handler's JSON string. ``kwargs`` forward to dispatch."""
         from tools.registry import registry

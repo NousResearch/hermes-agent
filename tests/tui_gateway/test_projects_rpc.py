@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -306,6 +307,89 @@ def test_remote_scan_missing_root_does_not_wipe_cache(tmp_path):
     assert seed in joined
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory mode bits")
+def test_remote_scan_unreadable_root_does_not_wipe_cache(tmp_path):
+    """A configured root that exists but can't be listed must merge, never wipe.
+
+    ``os.walk`` swallows the listing error and yields nothing, so without an error hook
+    the scan looks like an authoritative empty result and DELETE-replaces the cache. An
+    unreadable directory the policy excludes stays out of the verdict.
+    """
+    from hermes_cli import projects_db as pdb
+
+    seed = tmp_path / "elsewhere" / "seed-repo"
+    seed.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=seed, check=True)
+    locked = tmp_path / "locked-root"
+    scanned = tmp_path / "scanned"
+    excluded = scanned / "excluded"
+    for path in (locked, excluded):
+        path.mkdir(parents=True)
+    with pdb.connect_closing() as conn:
+        pdb.record_discovered_repos(conn, [(str(seed), "seed-repo")])
+
+    locked.chmod(0)
+    excluded.chmod(0)
+    try:
+        with pdb.connect_closing() as conn:
+            unreadable = server._scan_discovered_repos_remote(
+                conn, {"enabled": True, "roots": [str(locked)], "exclude_paths": []})
+            kept = [r["root"] for r in pdb.list_discovered_repos(conn)]
+            excluded_only = server._scan_discovered_repos_remote(
+                conn, {"enabled": True, "roots": [str(scanned)], "exclude_paths": [str(excluded)]})
+    finally:
+        locked.chmod(0o755)
+        excluded.chmod(0o755)
+
+    assert not unreadable
+    assert str(seed) in kept
+    assert excluded_only
+
+
+@pytest.mark.parametrize("lands", ["before_walk", "mid_walk"])
+def test_remote_scan_does_not_overwrite_a_newer_policy(tmp_path, monkeypatch, lands):
+    """A scan whose policy was replaced after its request reconciled must leave the newer rows.
+
+    Settings saves new roots while a warm-up scan of the old roots is in flight; the new policy's
+    request reconciles and records first. The old scan's late write would replace those rows and
+    stamp the old policy key, so the next tree read reconciles them away.
+    """
+    from hermes_cli import projects_db as pdb
+    from tui_gateway import methods_projects
+
+    old_repo, new_repo = tmp_path / "old" / "old-repo", tmp_path / "new" / "new-repo"
+    for repo in (old_repo, new_repo):
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    old_policy = {"enabled": True, "roots": [str(tmp_path / "old")], "exclude_paths": []}
+    new_policy = {"enabled": True, "roots": [str(tmp_path / "new")], "exclude_paths": []}
+    real_walk = os.walk
+
+    def settings_change():
+        monkeypatch.setattr(server.os, "walk", real_walk)
+        with pdb.connect_closing() as other:
+            methods_projects.reconcile_repo_discovery_policy(other, new_policy)
+            server._scan_discovered_repos_remote(other, new_policy)
+
+    def walk_while_settings_change(top, *a, **k):
+        settings_change()
+        yield from real_walk(top, *a, **k)
+
+    with pdb.connect_closing() as conn:
+        methods_projects.reconcile_repo_discovery_policy(conn, old_policy)
+        if lands == "before_walk":
+            settings_change()
+        else:
+            monkeypatch.setattr(server.os, "walk", walk_while_settings_change)
+        stale = server._scan_discovered_repos_remote(conn, old_policy)
+        methods_projects.reconcile_repo_discovery_policy(conn, new_policy)
+        roots = [r["root"] for r in pdb.list_discovered_repos(conn)]
+
+    assert not stale
+    assert roots == [str(new_repo)]
+
+
 def test_remote_scan_full_authoritative_replaces_cache(tmp_path):
     """Only a fully-walked scan may replace the stale cache."""
     from hermes_cli import projects_db as pdb
@@ -338,6 +422,41 @@ def test_remote_scan_full_authoritative_replaces_cache(tmp_path):
     # A full, authoritative scan replaced the stale cache: the old repo the
     # scan no longer saw is gone from the authoritative set.
     assert stale not in joined
+
+
+def test_remote_scan_expands_tilde_and_clears_when_authoritative_scan_empty(tmp_path, monkeypatch):
+    """Remote scan expands ``~`` in roots/exclusions and clears stale cache when an
+    authoritative scan of configured roots finds zero repositories."""
+    from hermes_cli import projects_db as pdb
+    from tui_gateway import server
+
+    fake_home = tmp_path / "home"
+    scan_root = fake_home / "repos"
+    kept = scan_root / "kept-repo"
+    excluded = scan_root / "skip" / "ignored-repo"
+    for path in (kept, excluded):
+        path.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))  # what expanduser reads on Windows
+    policy = {"enabled": True, "roots": ["~/repos/"], "exclude_paths": ["~/repos/skip"]}
+
+    with pdb.connect_closing() as conn:
+        authoritative = server._scan_discovered_repos_remote(conn, policy)
+        rows = pdb.list_discovered_repos(conn)
+
+    assert authoritative
+    assert [(r["root"], r["label"]) for r in rows] == [(str(kept), "kept-repo")]
+
+    # The repo is deleted from disk; the next scan of the same roots finds nothing.
+    shutil.rmtree(kept)
+    with pdb.connect_closing() as conn:
+        authoritative_empty = server._scan_discovered_repos_remote(conn, policy)
+        remaining = pdb.list_discovered_repos(conn)
+
+    assert authoritative_empty
+    assert remaining == []
 
 
 def test_terminal_session_persists_its_launch_cwd():

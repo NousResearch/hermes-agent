@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none (مُعطّل)"
     scope_session: "تجاوز الجلسة"
     scope_global: "الإعدادات العامة"
-    status: "🧠 **إعدادات التفكير**\n\n**الجهد:** `{level}`\n**النطاق:** {scope}\n**العرض:** {display}\n\n_الاستخدام:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **إعدادات التفكير**\n\n**الجهد:** `{level}`\n**النطاق:** {scope}\n**العرض:** {display}\n\n_الاستخدام:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "مُفعّل ✓"
     display_off: "مُعطّل"
     display_set_on: "🧠 ✓ عرض التفكير: **مُفعّل**\nسيُعرض تفكير النموذج قبل كل رد على **{platform}**."
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ وضع YOLO **مُعطّل** لهذه الجلسة — ستتطلّب الأوامر الخطيرة موافقة."
     enabled: "⚡ وضع YOLO **مُفعّل** لهذه الجلسة — كل الأوامر مُوافق عليها تلقائيًا. استخدمه بحذر."
+    admin_only: "يمكن لمسؤولي البوابة فقط تشغيل وضع YOLO."
+    shared_refused: "لا يمكن تشغيل وضع YOLO في محادثة أو سلسلة مشتركة — سيرثه الأعضاء الآخرون. استخدم رسالة مباشرة."
   shared:
     fallback_model_suffix: " — بديل عن `{primary}`"
     session_db_unavailable: "قاعدة بيانات الجلسات غير متاحة."
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ تعذّر الاتصال بخدمة نموذج الذكاء الاصطناعي، لذا لم تُعالج هذه الرسالة. استخدم /login لتسجيل الدخول مجددًا، أو /model لاختيار نموذج آخر. إن استمرّ الفشل، شغّل `hermes doctor` على المضيف."
     cron_session_read_only: "⚠️ هذه المحادثة تابعة لمهمة مجدولة ولا تشغّل سوى تلك المهمة، لذا لم تُنفَّذ رسالتك. ابدأ محادثة جديدة لإرسالها."
     workspace_unavailable: "⚠️ لم يعد مجلد عمل هذه المحادثة موجوداً ({path})، لذا لم تُنفَّذ رسالتك. أعد إنشاء المجلد، أو انقل المحادثة إلى مجلد آخر (`/worktree new` في واجهة سطر الأوامر، أو «Move to project» في تطبيق سطح المكتب)، ثم أرسل رسالتك مجدداً."
+    workspace_recreated: "⚠️ لم تعد شجرة العمل (worktree) لهذه المحادثة موجودة، لذا أنشأ Hermes واحدة جديدة في {path}. التغييرات غير المُثبَّتة من الشجرة القديمة ليست فيها."
     launch_credentials_unavailable: "⚠️ لم تعد هذه المحادثة قادرة على استخدام مفتاح API الذي بدأت به{detail}، لذلك لا يمكن تشغيل أي شيء فيها. المحادثة المفتوحة لا تنتقل أبدًا إلى مفتاح مختلف من تلقاء نفسها، لذا سيفشل /retry بالطريقة نفسها. استخدم /new لبدء محادثة جديدة بمفتاحك الحالي."
   skills:
     disabled: "مهارة **{name}** مثبّتة لكنها معطّلة.\nفعّلها بـ: `hermes skills config`"
@@ -2709,10 +2712,10 @@ cli:
       full_state_clamped: "مقتصر على 10 أسطر"
       effort_line: "جهد الاستدلال:  {level}"
       display_line: "عرض الاستدلال: {display} ({full})"
-      usage: "الاستخدام: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "الاستخدام: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ عرض الاستدلال: {headline} (حُفظ)"
       display_off_note: "ملاحظة: عرض الاستدلال معطّل — شغّل /reasoning show لرؤيته."
-      valid_levels: "المستويات الصالحة: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "المستويات الصالحة: {levels}"
       valid_display: "العرض:      show, hide"
       valid_scope: "النطاق:       على مستوى الجلسة افتراضيًا، --global للحفظ الدائم"
       effort_set: "✓ تم ضبط جهد الاستدلال على '{effort}' {scope}"
@@ -3735,9 +3738,9 @@ tips:
   t181: "أصبح Camofox (Firefox مضاد للكشف) إضافة الآن: hermes plugins install camofox."
   t182: "يشغّل browser_exec عدة خطوات متصفح في استدعاء Python واحد — التنقل والاستخراج والنقر معًا."
   t183: "يحدد browser.dialog_policy طريقة التعامل مع مربعات الحوار الأصلية في الصفحة: must_respond (يرد الوكيل عبر browser_dialog) أو auto_dismiss أو auto_accept."
-  t184: "يفتح hermes mcp منتقيًا تفاعليًا لخوادم MCP المعتمدة من Nous يمكنك تثبيتها بضغطة مفتاح واحدة."
-  t185: "يعرض hermes mcp catalog خوادم MCP المعتمدة من Nous والمرفقة مع المستودع."
-  t186: "يثبّت hermes mcp install <name> مدخلًا من الفهرس، ويطلب بيانات الاعتماد، ويتيح لك اختيار الأدوات المفعّلة منه."
+  t184: "يربط hermes mcp add <name> --url <url> --auth oauth خادم MCP بعيدًا ويسجّل دخولك عبر OAuth."
+  t185: "يفتح hermes mcp configure <name> قائمة تحقق لتختار أي أدوات الخادم يراها الوكيل."
+  t186: "يتصل hermes mcp test <name> بخادم MCP مُعدّ ويعرض أدواته, فحص سريع بعد إضافة خادم."
   t187: "تُضبط خوادم MCP في config.yaml — مع دعم وسيلتي النقل stdio وHTTP."
   t188: "تصفية الأدوات لكل خادم: tools.include يسمح بأدوات محددة، وtools.exclude يحظرها."
   t189: "تولّد خوادم MCP مجموعات أدوات تلقائيًا وقت التشغيل — ويمكن لـ hermes tools تبديلها لكل منصة."
@@ -3958,6 +3961,9 @@ plan_usage:
   then_wait: "النماذج المجانية فقط حتى ذلك الحين"
   then_wait_large: "النماذج الكبيرة متوقفة مؤقتًا حتى ذلك الحين"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "لم يُضبط مزوّد نموذج للملف الشخصي '{profile}'. اختيار المزوّد يتم لكل ملف شخصي على حدة: شغّل `hermes -p {profile} model` أو اضبط model.provider في {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ الملفات التي تغيّرت في الأدوار التي تم التراجع عنها: {files}. شغّل /rollback لعرض نقاط الحفظ واستعادة إحداها."

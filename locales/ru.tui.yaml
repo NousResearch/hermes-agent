@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "Переформулируй�
 userMessages.turn.code.contentPolicyBlocked.title: "Провайдер модели отказал в запросе (политика контента)"
 userMessages.turn.code.contextOverflow.hint: "Выполните /compress, затем /retry."
 userMessages.turn.code.contextOverflow.title: "Беседа слишком длинная для этой модели"
+userMessages.turn.code.dataPolicyDenied.hint: "Переключитесь на модель без обучения через /model или начните новый чат через /new."
+userMessages.turn.code.dataPolicyDenied.title: "Эта модель может обучаться на ваших данных, а в этом чате есть результат из подключённого приложения"
 userMessages.turn.code.formatError.hint: "Попробуйте /retry; если повторяется, переключитесь через /model."
 userMessages.turn.code.formatError.hintNoRetry: "Выберите другую модель через /model; если повторяется, переключитесь через /model."
 userMessages.turn.code.formatError.title: "Провайдер модели отклонил формат запроса"

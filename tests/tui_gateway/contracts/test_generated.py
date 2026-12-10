@@ -41,6 +41,9 @@ _EMIT_HELPERS = ("_emit", "_broadcast_global_event", "_voice_emit", "_pet_emit",
 _LITERAL_EMIT = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|".join(_EMIT_HELPERS)))
 _REQUEST_HELPERS = ("server_requests\\.send", "server_requests\\.send_async", "_ask", "_read_block")
 _LITERAL_REQUEST = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|".join(_REQUEST_HELPERS)))
+# The user-device requests go to the one declaring connection through its route (tools/user_device).
+_DEVICE_REQUEST = re.compile(r"\broute\.request\(\s*\"(device\.[a-z_]+)\"")
+_DEVICE_REQUEST_SENDERS = ("tools/user_device/dispatch.py", "terminal_backends/device.py")
 _LITERAL_FRAME = re.compile(r"\"method\":\s*\"event\".{0,120}?\"type\":\s*\"([a-z_][a-z0-9_.]*)\"", re.DOTALL)
 _SIDE_AGENT = re.compile(r"_spawn_side_agent\((?:[^()]|\([^()]*\))*?\"([a-z_][a-z0-9_.]*\.complete)\"", re.DOTALL)
 _SUBAGENT_RELAY = re.compile(r"\"(subagent\.[a-z_]+)\"")
@@ -86,6 +89,8 @@ def sent_server_requests() -> set[str]:
     names: set[str] = set()
     for src in (REPO / current_path("tui_gateway")).glob("*.py"):
         names.update(_LITERAL_REQUEST.findall(_read(src)))
+    for sender in _DEVICE_REQUEST_SENDERS:
+        names.update(_DEVICE_REQUEST.findall(_read(REPO / current_path(sender))))
     return names
 
 

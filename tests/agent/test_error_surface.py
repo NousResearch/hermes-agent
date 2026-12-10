@@ -131,6 +131,14 @@ def test_result_prefers_classifier_retry_verdict():
     assert surface["retryable"] is True
 
 
+def test_data_policy_denied_marks_only_a_free_model():
+    refused = _failed_result("data_policy_denied", failure_retryable=False)
+    free = build_error_surface_from_result(refused, provider="nous", model="stepfun/step-3.7-flash:free")
+    paid = build_error_surface_from_result(refused, provider="nous", model="moonshotai/kimi-k3")
+    assert (free["code"], free["retryable"], free.get("free_model")) == ("data_policy_denied", False, True)
+    assert "free_model" not in paid
+
+
 def test_result_stamps_failing_session_identity():
     surface = build_error_surface_from_result(
         _failed_result("rate_limit"), provider="openrouter", model="test/m1"
@@ -235,6 +243,48 @@ def test_exception_auth_status_routes_to_auth_layer():
     assert surface["layer"] == LAYER_AUTH
 
 
+def test_exception_auth_error_marks_provider_and_auth_kind():
+    from hermes_cli.auth import AuthError
+
+    direct = AuthError("Hermes is not logged into Nous Portal.", provider="nous",
+                       code="nous_auth_missing", relogin_required=True)
+    surface = build_error_surface_from_exception(direct, model="google/gemini-4-neon")
+    assert surface == {
+        "layer": LAYER_AUTH,
+        "code": "auth_permanent",
+        "retryable": False,
+        "provider": "nous",
+        "model": "google/gemini-4-neon",
+        "provider_label": "Nous Portal",
+        "auth_kind": "oauth",
+    }
+
+    try:
+        raise RuntimeError("wrapped auth failure") from direct
+    except RuntimeError as wrapped:
+        wrapped_surface = build_error_surface_from_exception(wrapped)
+    assert wrapped_surface["layer"] == LAYER_AUTH
+    assert wrapped_surface["provider"] == "nous"
+    assert wrapped_surface["auth_kind"] == "oauth"
+
+    api_key_err = AuthError("No usable credentials found for provider 'zai'.",
+                            provider="zai", code="missing_api_key")
+    key_surface = build_error_surface_from_exception(api_key_err)
+    assert (key_surface["layer"], key_surface["auth_kind"], key_surface["provider"]) == (LAYER_AUTH, "api_key", "zai")
+
+    unconfigured = AuthError("No LLM provider configured", code="no_provider_configured")
+    bare_surface = build_error_surface_from_exception(unconfigured, provider="nous")
+    assert (bare_surface["layer"], bare_surface["code"]) == (LAYER_AUTH, "auth_permanent")
+    assert "provider" not in bare_surface and "auth_kind" not in bare_surface
+
+    removed = AuthError("Unknown provider 'sohuplus'", provider="sohuplus", code="invalid_provider")
+    removed_surface = build_error_surface_from_exception(removed)
+    assert (removed_surface["layer"], removed_surface["code"], removed_surface["retryable"]) == (
+        LAYER_PROVIDER, "invalid_provider", False)
+    assert removed_surface["message"] == "Unknown provider 'sohuplus'"
+    assert "auth_kind" not in removed_surface
+
+
 def test_exception_never_raises_on_weird_input():
     class Hostile(Exception):
         @property
@@ -301,3 +351,88 @@ def test_rate_limit_reset_rides_the_surface():
 
     bare = _rate_limit({}, {"error": {"message": "Rate limit exceeded"}})
     assert "resets_at" not in build_error_surface_from_exception(bare, provider="openai", model="gpt-5")
+
+
+def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentials():
+    import time
+    import types
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE, MODEL_RATE_LIMITED_CODE
+
+    before = time.time()
+    cooling = AuthError(
+        "All Anthropic credentials are cooling down after 429.",
+        provider="anthropic",
+        code=MODEL_RATE_LIMITED_CODE,
+        retry_after=120,
+    )
+    surface = build_error_surface_from_exception(cooling, model="claude-sonnet-4-6")
+    assert surface["layer"] == LAYER_PROVIDER
+    assert surface["code"] == "rate_limit"
+    assert surface["retryable"] is True
+    assert surface["provider"] == "anthropic"
+    assert "auth_kind" not in surface and "api_key_env" not in surface
+    assert before + 115 <= surface["resets_at"] <= time.time() + 125
+
+    codex_429 = AuthError(
+        "Codex usage limit reached.",
+        provider="openai-codex",
+        code=CODEX_RATE_LIMITED_CODE,
+    )
+    codex_surface = build_error_surface_from_exception(codex_429)
+    assert (codex_surface["layer"], codex_surface["code"], codex_surface["retryable"]) == (
+        LAYER_PROVIDER, "rate_limit", True
+    )
+    assert codex_surface["provider"] == "openai-codex" and "auth_kind" not in codex_surface
+    assert "resets_at" not in codex_surface
+
+    outage = AuthError(
+        "Nous Portal is temporarily unavailable.",
+        provider="nous",
+        code="temporarily_unavailable",
+        retryable=True,
+    )
+    outage_surface = build_error_surface_from_exception(outage)
+    assert (outage_surface["layer"], outage_surface["code"], outage_surface["retryable"]) == (
+        LAYER_PROVIDER, "overloaded", True
+    )
+    assert outage_surface["provider"] == "nous" and "auth_kind" not in outage_surface
+
+    edge_challenge = AuthError(
+        "Nous Portal's edge firewall challenged the token refresh (HTTP 429, x-vercel-mitigated=challenge).",
+        provider="nous",
+        code="upstream_blocked",
+        retryable=True,
+    )
+    challenge_surface = build_error_surface_from_exception(edge_challenge)
+    assert (challenge_surface["layer"], challenge_surface["code"], challenge_surface["retryable"]) == (
+        LAYER_PROVIDER, "overloaded", True
+    )
+    assert challenge_surface["provider"] == "nous" and "auth_kind" not in challenge_surface
+
+    # Real Nous token-refresh HTTP 429 boundary (plain 429 without x-vercel-mitigated).
+    from hermes_cli.auth import _refresh_access_token
+
+    class _RateLimitedRefreshClient:
+        def post(self, *args, **kwargs):
+            return types.SimpleNamespace(
+                status_code=429,
+                headers={"Retry-After": "45"},
+                json=lambda: {"code": "429", "message": "rate limited"},
+            )
+
+    with pytest.raises(AuthError) as exc_info:
+        _refresh_access_token(
+            client=_RateLimitedRefreshClient(),
+            portal_base_url="https://portal.nousresearch.com",
+            client_id="hermes-cli",
+            refresh_token="refresh-still-valid",
+        )
+    nous_429_surface = build_error_surface_from_exception(exc_info.value)
+    assert (nous_429_surface["layer"], nous_429_surface["code"], nous_429_surface["retryable"]) == (
+        LAYER_PROVIDER, "rate_limit", True
+    )
+    assert nous_429_surface["provider"] == "nous" and "auth_kind" not in nous_429_surface
+    assert before + 40 <= nous_429_surface["resets_at"] <= time.time() + 50
+
+

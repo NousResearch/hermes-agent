@@ -17,7 +17,9 @@ import { isLayoutNode, normalize } from '@/components/pane-shell/tree/model'
 import { $layoutTree, markActivePreset, persistTree } from '@/components/pane-shell/tree/store'
 import { exportProfileArchive, importProfileArchive } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { UnsupportedProfileExportRouteError } from '@/lib/browser-profile'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
+import { BrowserApiError } from '@/lib/browser-transport'
 import { modePref, skinPref, type ThemeMode } from '@/themes/context'
 import { BUILTIN_THEMES } from '@/themes/presets'
 import type { DesktopTheme } from '@/themes/types'
@@ -158,18 +160,71 @@ export function activeProfileKey(): string {
 
 const ARCHIVE_FILTERS = [{ extensions: ['tar.gz', 'tgz'], name: 'Hermes profile' }]
 
+// Older gateways without `/api/profiles/{name}/export/download` answer 405
+// (from the SPA GET catch-all), a bare 404 Not Found, or an HTML SPA fallback.
+// A 404 carrying a profile- or connection-specific detail is a real error.
+function isUnsupportedDownloadRouteError(error: unknown): boolean {
+  if (error instanceof UnsupportedProfileExportRouteError) {
+    return true
+  }
+
+  if (!(error instanceof BrowserApiError)) {
+    return false
+  }
+
+  if (error.status === 405) {
+    return true
+  }
+
+  if (error.status !== 404) {
+    return false
+  }
+
+  try {
+    const parsed = JSON.parse(error.body) as { detail?: unknown }
+
+    return typeof parsed.detail === 'string' && parsed.detail.trim().toLowerCase() === 'not found'
+  } catch {
+    return true
+  }
+}
+
 /** Pick a save location and export `profile` (default: the active one).
- *  Returns the archive path, or null when the user cancelled. */
-export async function runExportProfileFlow(profile?: string): Promise<null | string> {
+ *  Returns the archive path (or downloaded filename in the browser), or null when cancelled. */
+export async function runExportProfileFlow(
+  profile?: string,
+  options?: { connectionId?: null | string }
+): Promise<null | string> {
   const target = normalizeProfileKey(profile ?? activeProfileKey())
   const pick = window.hermesDesktop?.selectSavePath
 
-  // The browser Webapp has no save dialog for a host-side archive. Say how to
-  // export there instead of doing nothing.
   if (!pick) {
-    notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'))
+    const download = window.hermesDesktop?.profile?.downloadArchive
 
-    return null
+    if (!download) {
+      notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'))
+
+      return null
+    }
+
+    try {
+      const overlay = buildDesktopOverlay(target)
+      const { filename } = await download(target, {
+        ...(options?.connectionId ? { connectionId: options.connectionId } : {}),
+        extraFiles: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(overlay, null, 2) }
+      })
+      notify({ kind: 'success', title: translateNow('profiles.exported'), message: filename })
+
+      return filename
+    } catch (error) {
+      if (isUnsupportedDownloadRouteError(error)) {
+        notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'))
+      } else {
+        notifyError(error, translateNow('profiles.failedExport'))
+      }
+
+      return null
+    }
   }
 
   const output = await pick({

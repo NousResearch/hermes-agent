@@ -20,7 +20,6 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Optional
-from xml.etree import ElementTree
 
 _TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
 _TASK_HEADER = re.compile(r"<!--\s*(\\[^>]*?)\s*-->")
@@ -116,13 +115,16 @@ def tasks_running(xml_text: str, argv: list[str]) -> list[tuple[str, bool]]:
     want, install = _hermes_args(argv), _install(argv)
     if not want or install is None:  # a task of another install with the same arguments is not this one's
         return []
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
+
     found: list[tuple[str, bool]] = []
     parts = _TASK_HEADER.split(xml_text or "")
     for path, body in zip(parts[1::2], parts[2::2]):
         body = body[:body.rfind("</Task>") + len("</Task>")]  # the dump's closing </Tasks> follows the last one
         try:
-            root = ElementTree.fromstring(_XML_DECL.sub("", body, count=1).strip())
-        except ElementTree.ParseError:
+            root = SafeET.fromstring(_XML_DECL.sub("", body, count=1).strip())
+        except (SafeET.ParseError, DefusedXmlException):
             continue
         enabled = (root.findtext(f"{_TASK_NS}Settings/{_TASK_NS}Enabled") or "true").strip().lower() != "false"
         for action in root.iter(f"{_TASK_NS}Exec"):

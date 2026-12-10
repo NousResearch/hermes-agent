@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+// HADESK-57: the owner holds its queue after a person's Stop (`session.interrupt` `hold_queue`). The
+// panel's "paused" state and Resume must follow that hold exactly, or held work is either shown
+// paused while it runs, or held with no Resume to release it.
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { stopInterruptParams } from '@/app/session/hooks/use-prompt-actions/stop-turn'
+import {
+  $queuedPromptsBySession,
+  isQueueParked,
+  reconcileOwnerQueueHold,
+  unparkQueuedPrompts
+} from '@/store/composer-queue'
+import { reconcilePendingSubmissions } from '@/store/pending-submissions'
+import { $sessions } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
+
+import { resumeParkedQueue } from './discard-lost-prompt'
+
+const held = [{ admission_id: 'adm-1', input_id: 'in-1', status: 'queued', user: 'next' }]
+
+afterEach(() => {
+  for (const key of Object.keys($queuedPromptsBySession.get())) {
+    unparkQueuedPrompts(key)
+  }
+
+  $queuedPromptsBySession.set({})
+  $sessions.set([])
+})
+
+it('keeps the queue paused, with Resume, when the owner refuses to release its hold', async () => {
+  reconcilePendingSubmissions('resume-refused', held, { epoch: 'e', sequence: 1 }, true)
+  expect(isQueueParked('resume-refused')).toBe(true)
+
+  const request = vi.fn(async () => {
+    throw new Error('gateway unreachable')
+  })
+
+  await expect(resumeParkedQueue('resume-refused', 'resume-refused', request as never)).rejects.toThrow()
+  expect(request).toHaveBeenCalledWith('prompt.resume_queue', { session_id: 'resume-refused' })
+  expect(isQueueParked('resume-refused')).toBe(true)
+
+  request.mockResolvedValueOnce({} as never)
+  await resumeParkedQueue('resume-refused', 'resume-refused', request as never)
+  expect(isQueueParked('resume-refused')).toBe(false)
+})
+
+it('lets no older snapshot lift the hold a newer one reported', () => {
+  reconcilePendingSubmissions('fenced', held, { epoch: 'e', sequence: 10 }, true)
+  // A delayed answer read before the Stop arrives after the newer, held snapshot.
+  reconcilePendingSubmissions('fenced', held, { epoch: 'e', sequence: 5 }, false)
+
+  expect(isQueueParked('fenced')).toBe(true)
+
+  reconcilePendingSubmissions('fenced', held, { epoch: 'e', sequence: 11 }, false)
+  expect(isQueueParked('fenced')).toBe(false)
+})
+
+it('asks the owner to hold a compressed chat’s queue, parked under its lineage root', () => {
+  const tip = { _lineage_root_id: 'root', id: 'tip' } as SessionInfo
+
+  $sessions.set([tip])
+  $queuedPromptsBySession.set({
+    root: [{ attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }]
+  })
+  reconcileOwnerQueueHold('root', true)
+
+  expect(stopInterruptParams('runtime', ['tip', 'runtime'])).toEqual({ session_id: 'runtime', hold_queue: true })
+})

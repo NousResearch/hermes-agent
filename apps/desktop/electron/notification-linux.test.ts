@@ -177,7 +177,7 @@ function setup(alreadyRunning = false, activatable = !alreadyRunning) {
 
   const supported = () =>
     Promise.resolve(
-      (host.handle.mock.calls.find(([channel]) => channel === 'hermes:notify:supported')?.[1] as () => unknown)()
+      (host.handle.mock.calls.find(([channel]) => channel === 'hermes:notify:supported')?.[1] as (() => unknown) | undefined)?.()
     )
 
   const signal = (member: string, body: unknown[], sender = owner) =>

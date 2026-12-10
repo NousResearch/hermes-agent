@@ -179,7 +179,7 @@ def tree_fingerprint(plugin_dir: Path) -> str:
                 except OSError:
                     continue
                 entries.append(f"{os.path.relpath(path, plugin_dir)}:{st.st_size}:{st.st_mtime_ns}")
-    return hashlib.sha1("\n".join(entries).encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1("\n".join(entries).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:

@@ -3587,11 +3587,10 @@ def _launch_external_cron_worker(job: dict) -> bool:
 
     _note_restart_safe_waiter(job_id, restart_safe=external_worker_is_restart_safe(job, dispatch.mode))
 
-    # Same window the dead-owner recovery ledger grants a pending handoff: a cold
-    # worker start (imports + secret hydration) measures ~10-12s in the field, and
-    # a dispatch deadline shorter than the adoption grace made the two guards
-    # around one handoff disagree.
-    deadline = time.monotonic() + HANDOFF_ADOPTION_GRACE_SECONDS
+    # Match the dead-owner recovery grace: a shorter window makes the two guards
+    # disagree on a slow handoff.
+    handoff_started = time.monotonic()
+    deadline = handoff_started + HANDOFF_ADOPTION_GRACE_SECONDS
     while time.monotonic() < deadline:
         if ack_path.exists():
             try:
@@ -3628,12 +3627,14 @@ def _launch_external_cron_worker(job: dict) -> bool:
                     stderr_path=stderr_path,
                 )
             logger.info(
-                "Cron job '%s' handed to external worker pid=%s execution=%s dispatch=%s work=%s",
+                "Cron job '%s' handed to external worker pid=%s execution=%s "
+                "dispatch=%s work=%s ack_observed_ms=%.0f",
                 job_id,
                 acknowledgement.get("pid"),
                 execution_id,
                 dispatch.mode,
                 external_worker_work_label(job),
+                (time.monotonic() - handoff_started) * 1000.0,
             )
             _record_external_cron_worker(
                 job_id,
@@ -3671,15 +3672,14 @@ def _launch_external_cron_worker(job: dict) -> bool:
             )
         time.sleep(0.05)
 
-    # The child may have adopted the durable row just before publishing its
-    # acknowledgement.  Never fall back to in-process execution on an uncertain
-    # handoff: that could duplicate side effects.  The execution owner/dead-owner
-    # recovery ledger remains the authority.
-    logger.warning(
+    # An elapsed acknowledgement window is not proof of failed adoption.
+    # The ledger remains authoritative; in-process fallback could duplicate effects.
+    logger.info(
         "Cron external worker for job '%s' did not acknowledge within %.0fs; "
+        "handoff pending confirmation (execution=%s dispatch=%s); "
         "leaving the durable execution claim untouched",
-        job_id,
-        HANDOFF_ADOPTION_GRACE_SECONDS,
+        job_id, HANDOFF_ADOPTION_GRACE_SECONDS,
+        execution_id, dispatch.mode,
     )
     return _wait_for_external_cron_worker(
         process,

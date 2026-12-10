@@ -111,9 +111,11 @@ def _rewriting_hook():
 @pytest.mark.parametrize('rewritten', [False, True])
 async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_retry(rewritten):
     """Upgrade: a delivery committed before webhook prompts were admitted as text stores the flag on.
-    The provider's unchanged retry after the upgrade gets the duplicate receipt; a retry with changed
-    input under the same delivery id still conflicts; the committed row restores as text. ``rewritten``
-    covers a row a ``pre_gateway_dispatch`` hook rewrote (compared by its ingress fingerprint)."""
+    The provider's unchanged retry after the upgrade gets the duplicate receipt; the same signed body
+    rendered differently (the route's prompt was edited) still conflicts; the committed row restores as
+    text. A GitHub delivery is identified by its signed body, so changed text is a new delivery.
+    ``rewritten`` covers a row a ``pre_gateway_dispatch`` hook rewrote (compared by its ingress
+    fingerprint)."""
     if rewritten:
         _rewriting_hook()
     adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
@@ -132,7 +134,8 @@ async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_ret
             assert (await post('ordinary text')).status == 202
         retry = await post('ordinary text')
         assert (retry.status, (await retry.json())['status']) == (200, 'duplicate')
-        assert (await post('changed text')).status == 503
+        adapter._routes['fixture']['prompt'] = 'edited {text}'
+        assert (await post('ordinary text')).status == 503
         runner = adapter._message_handler.__self__
         [row] = raw_holder(runner.session_authority.persistence)._read_all(
             'SELECT payload_json FROM session_admissions')

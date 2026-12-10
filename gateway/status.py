@@ -902,11 +902,11 @@ def _cleanup_invalid_pid_path(
             path.unlink(missing_ok=True)
 
 
-def _try_acquire_file_lock(handle) -> bool:
-    try:
+def _try_acquire_file_lock(handle, initialize: bool = True) -> bool:
+    try:  # initialize: a Windows lock owner's empty file gets its one byte; a probe writes nothing
         if _IS_WINDOWS:
             handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
+            if initialize and handle.tell() == 0:
                 handle.write("\n")
                 handle.flush()
             handle.seek(_WINDOWS_LOCK_OFFSET)
@@ -983,7 +983,7 @@ def owns_gateway_runtime_lock() -> bool:
 def _probe_lock_file(handle) -> bool:
     """True when another process holds the lock (a won probe is released); closes ``handle``."""
     try:
-        held = not _try_acquire_file_lock(handle)
+        held = not _try_acquire_file_lock(handle, initialize=False)
         if not held:
             _release_file_lock(handle)
         return held
@@ -997,10 +997,10 @@ def is_gateway_runtime_lock_active(lock_path: Optional[Path] = None) -> bool:
     resolved_lock_path = lock_path or _get_gateway_lock_path()
     if owns_gateway_runtime_lock() and resolved_lock_path == _get_gateway_lock_path():
         return True
-    if not resolved_lock_path.exists():
-        return False
     try:
-        handle = open(resolved_lock_path, "a+", encoding="utf-8")
+        handle = open(resolved_lock_path, "r+", encoding="utf-8")  # never creates it, unlike "a+"
+    except FileNotFoundError:
+        return False
     except PermissionError:
         # Unknown ownership is not permission to delete a potentially held inode.
         return True

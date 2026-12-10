@@ -67,6 +67,47 @@ class TestClassifyPressure:
         # 1 GiB available, unknown total: passes both absolute floors → ok.
         assert classify_pressure(1024 * 1024, None) == "ok"
 
+    # ── swap-awareness ────────────────────────────────────────────────────
+
+    def test_saturated_swap_floors_ok_at_elevated(self) -> None:
+        # MemAvailable looks comfortable (1 GiB of 2 GiB), but the host has paged
+        # out essentially everything (8 GiB swap, 100 MiB free ≈ 1.2%).
+        assert classify_pressure(1024 * 1024, 2048 * 1024,
+                                 swap_total_kib=8 * 1024 * 1024, swap_free_kib=100 * 1024) == "elevated"
+
+    def test_saturated_swap_keeps_critical_critical(self) -> None:
+        # Memory already classifies critical; swap saturation cannot demote it.
+        assert classify_pressure(32 * 1024, 8 * 1024 * 1024,
+                                 swap_total_kib=8 * 1024 * 1024, swap_free_kib=0) == "critical"
+
+    def test_saturated_swap_keeps_elevated_elevated(self) -> None:
+        assert classify_pressure(100 * 1024, 1024 * 1024,
+                                 swap_total_kib=4 * 1024 * 1024, swap_free_kib=4 * 1024) == "elevated"
+
+    def test_swap_saturation_boundary(self) -> None:
+        swap_total = 10 * 1024 * 1024  # 10 GiB swap; 10% = exactly 1 GiB
+        # Exactly 10% free: not saturated (strictly-below threshold).
+        assert classify_pressure(1024 * 1024, 2048 * 1024,
+                                 swap_total_kib=swap_total, swap_free_kib=swap_total // 10) == "ok"
+        # Just under 10%: saturated.
+        assert classify_pressure(1024 * 1024, 2048 * 1024,
+                                 swap_total_kib=swap_total, swap_free_kib=swap_total // 10 - 1) == "elevated"
+
+    def test_swap_absent_or_unreadable_changes_nothing(self) -> None:
+        # No swap configured (SwapTotal 0), old heartbeats without the fields,
+        # and unreadable values all keep the memory-only classification.
+        assert classify_pressure(1024 * 1024, 2048 * 1024,
+                                 swap_total_kib=0, swap_free_kib=0) == "ok"
+        assert classify_pressure(1024 * 1024, 2048 * 1024,
+                                 swap_total_kib=None, swap_free_kib=None) == "ok"
+        assert classify_pressure(1024 * 1024, 2048 * 1024,
+                                 swap_total_kib=8 * 1024 * 1024, swap_free_kib=None) == "ok"
+        assert classify_pressure(32 * 1024, 8 * 1024 * 1024) == "critical"
+
+    def test_swap_zero_free_is_saturated(self) -> None:
+        assert classify_pressure(1024 * 1024, 2048 * 1024,
+                                 swap_total_kib=2 * 1024 * 1024, swap_free_kib=0) == "elevated"
+
 
 class TestCollectMemoryStatus:
     def test_no_files_yields_unknown(self, tmp_path: Path) -> None:
@@ -96,6 +137,30 @@ class TestCollectMemoryStatus:
         assert status["system_available_mb"] == 50
         assert status["swap_used_mb"] == 200
         assert status["sampled_at"] is not None
+
+    def test_saturated_swap_in_heartbeat_surfaces_and_elevates(
+        self, tmp_path: Path
+    ) -> None:
+        # Olympus-style failure: MemAvailable still above every floor, but swap
+        # is 100% full — the status must read elevated, not ok, and expose the
+        # swap numbers so a dashboard can show why.
+        _write_heartbeat(
+            tmp_path,
+            updated_at=_NOW - timedelta(seconds=30),
+            mem={
+                "rss_kib": 400 * 1024,
+                "mem_total_kib": 8 * 1024 * 1024,
+                "mem_available_kib": 2048 * 1024,
+                "swap_used_kib": 8 * 1024 * 1024,
+                "swap_total_kib": 8 * 1024 * 1024,
+                "swap_free_kib": 0,
+            },
+        )
+        status = collect_memory_status(tmp_path, now=_NOW)
+        assert status["pressure"] == "elevated"
+        assert status["swap_total_mb"] == 8192
+        assert status["swap_free_mb"] == 0
+        assert status["swap_used_mb"] == 8192
 
     def test_stale_heartbeat_keeps_numbers_but_unknown_pressure(
         self, tmp_path: Path

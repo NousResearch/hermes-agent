@@ -75,6 +75,17 @@ def test_sample_memory_has_expected_keys_on_linux() -> None:
     assert "mem_available_kib" in sample
 
 
+@pytest.mark.platforms("linux")  # /proc is Linux-only
+def test_sample_memory_exposes_swap_total_and_free_on_linux() -> None:
+    # The derived swap_used_kib is only half the story: classify_pressure needs
+    # total + free to detect saturation (swap_free/swap_total under the floor).
+    sample = sample_memory()
+    assert "swap_total_kib" in sample
+    assert "swap_free_kib" in sample
+    if {"swap_total_kib", "swap_free_kib", "swap_used_kib"} <= sample.keys():
+        assert sample["swap_used_kib"] == sample["swap_total_kib"] - sample["swap_free_kib"]
+
+
 # ---------------------------------------------------------------------------
 # First boot / clean lifecycle
 # ---------------------------------------------------------------------------

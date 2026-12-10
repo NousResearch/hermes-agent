@@ -234,7 +234,9 @@ def _liveness_memory_snapshot(out: dict[str, Any]) -> None:
     try:
         mem = sample_memory()
         psi = sample_pressure_stall()
-        pressure = classify_pressure(mem.get("mem_available_kib"), mem.get("mem_total_kib"))
+        pressure = classify_pressure(
+            mem.get("mem_available_kib"), mem.get("mem_total_kib"),
+            swap_total_kib=mem.get("swap_total_kib"), swap_free_kib=mem.get("swap_free_kib"))
         out["snapshot"] = {"mem": mem, "psi": psi, "host_memory_pressure": pressure}
         if pressure != PRESSURE_CRITICAL:
             return

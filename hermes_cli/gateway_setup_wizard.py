@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+from hermes_cli.gateway_service_owner import separate_service_operations
+
 
 def _gw():
     from hermes_cli import gateway  # late: the facade imports this module
@@ -584,6 +586,9 @@ def _wizard_post_setup() -> None:
         _gw()._print_info_lines(*(line.format(home=home) for line in _WIZARD_NO_SERVICE_LINES[reason]))
 
 
+# A system unit's start/install adopts its HERMES_HOME; the platform loop and post-setup checks after
+# it must run for this home, so each service call restores it on return, not at the dispatcher's end.
+@separate_service_operations()
 def gateway_setup():
     """Interactive setup for messaging platforms + gateway service."""
     if _gw().is_managed():

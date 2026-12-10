@@ -174,6 +174,19 @@ def service_operation():
                 os.environ["HERMES_HOME"] = operation.caller_env
 
 
+@contextmanager
+def separate_service_operations():
+    """Run a block whose service calls each end their own ``service_operation``, even inside an open one.
+    For an interactive flow (the gateway setup wizard) that reads and saves its own home between
+    service calls: each call puts ``HERMES_HOME`` back as it returns, not when the dispatcher's
+    operation ends. Usable as a decorator."""
+    token = _operation.set(None)
+    try:
+        yield
+    finally:
+        _operation.reset(token)
+
+
 def _system_unit_account() -> tuple[str, int | None] | None:
     """``(User=, uid)`` of the system unit: the manager's value (drop-ins included), else the unit
     file's. None when neither names an account; uid None when the name does not resolve here."""

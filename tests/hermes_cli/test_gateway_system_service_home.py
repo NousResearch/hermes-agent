@@ -399,6 +399,53 @@ def test_setup_gateway_saves_the_callers_config_in_the_callers_home(service_acco
     assert "HERMES_HOME" not in os.environ
 
 
+@pytest.mark.parametrize("running", [False, True], ids=["starts-stopped-service", "restarts-running-service"])
+def test_gateway_setup_wizard_runs_for_the_callers_home_after_a_named_profiles_service_call(
+        service_account, monkeypatch, running):
+    """``hermes gateway setup`` under sudo where the system unit runs another account's named profile,
+    with the remote config backend: the platform loop and post-setup checks after the wizard's
+    start/restart run for the caller's home, and nothing is created in the service account's tree."""
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    named = service_account.target_home / "profiles" / "named"
+    named.mkdir(parents=True)
+    (named / "config.yaml").write_text("model: {default: x}\n", encoding="utf-8")
+    unit.write_text(unit.read_text().replace(f"HERMES_HOME={service_account.target_home}",
+                                             f"HERMES_HOME={named}"))
+    for name, value in _select_remote_config_backend(monkeypatch).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("HERMES_HOME")  # sudo strips it
+    systemctl, active, homes = gw._run_systemctl, [running], []
+
+    def ctl(args, **kwargs):
+        if args[0] == "is-active":
+            return subprocess.CompletedProcess(args, 0 if active[0] else 3, "active\n" if active[0] else "inactive\n", "")
+        if args[0] in ("start", "restart"):
+            active[0] = True
+            homes.append((args[0], hermes_constants.get_hermes_home()))
+        return systemctl(args, **kwargs)
+
+    real_served_check = gw._served_profile_needs_no_service
+    monkeypatch.setattr(gw, "_served_profile_needs_no_service",
+                        lambda: homes.append(("post-setup", hermes_constants.get_hermes_home())) or real_served_check())
+    monkeypatch.setattr(gw, "_run_systemctl", ctl)
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: None)
+    monkeypatch.setattr(gw, "_system_scope_wizard_would_need_root", lambda: False)
+    monkeypatch.setattr(gw, "_all_platforms", lambda **k: [{"key": "demo", "emoji": "", "label": "Demo"}])
+    monkeypatch.setattr(gw, "_platform_status", lambda *a, **k: "configured")
+    monkeypatch.setattr(gw, "prompt_choice", lambda question, items, default: len(items) - 1)  # "Done"
+    monkeypatch.setattr(gw, "prompt_yes_no", lambda *a, **k: True)
+    before = service_account.snapshot()
+
+    _cli("setup")
+
+    caller = service_account.caller_home
+    assert homes == ([("post-setup", caller), ("restart", named)] if running
+                     else [("start", named), ("post-setup", caller), ("restart", named)])
+    assert "HERMES_HOME" not in os.environ
+    assert service_account.snapshot() == before  # no auth.lock in the named profile's home
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="as root the removal would run the real systemctl")
 def test_uninstall_leaves_the_callers_home_after_checking_the_system_unit(service_account, monkeypatch):
     from hermes_cli import uninstall

@@ -34,8 +34,10 @@ def _write_token_file(path: Path, token: str) -> None:
 
     ``mkstemp`` creates the temp file 0600 with O_EXCL beside ``path``; ``os.replace`` then swaps
     the directory entry itself, so a symlink planted at ``path`` is replaced, never written through.
+    The ``.tmp`` suffix is what profile export and clone already skip, so a staging file left by a
+    kill never ships.
     """
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(token + "\n")

@@ -97,6 +97,29 @@ class TestCredentialExclusion:
         assert not any("auth.json" in n for n in names), "auth.json must NOT be in export"
         assert not any(".env" in n for n in names), ".env must NOT be in export"
 
+    def test_named_export_skips_a_leftover_proxy_token_staging_file(self, tmp_path, monkeypatch):
+        """``hermes proxy start`` stages its token beside ``proxy_token`` before the rename; a
+        staging file left by a kill (or caught mid-publish) must not ship either."""
+        import os
+
+        from hermes_cli.proxy import cli as proxy_cli
+
+        profiles_root = tmp_path / "profiles"
+        profile_dir = profiles_root / "testprofile"
+        profile_dir.mkdir(parents=True)
+        (profile_dir / "config.yaml").write_text("model: gpt-4\n")
+        with monkeypatch.context() as m:
+            m.setattr(os, "replace", lambda *_args: None)  # killed before the rename
+            proxy_cli._write_token_file(profile_dir / proxy_cli.PROXY_TOKEN_FILE, "staged-proxy-token")
+        staged = [p.name for p in profile_dir.iterdir() if p.name != "config.yaml"]
+        assert len(staged) == 1, staged
+        _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+
+        with tarfile.open(export_profile("testprofile", str(tmp_path / "export.tar.gz")), "r:gz") as tf:
+            names = tf.getnames()
+        assert "testprofile/config.yaml" in names
+        assert f"testprofile/{staged[0]}" not in names, names
+
     def test_named_export_ships_no_credential_store_or_copy_of_one(self, tmp_path, monkeypatch):
         """No credential store (any case spelling) and no copy Hermes' own writers leave of one
         (pre-update zip, update snapshot, config backup, migration .bak, corrupt auth.json) reaches a

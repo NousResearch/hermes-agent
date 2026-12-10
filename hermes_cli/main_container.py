@@ -132,17 +132,25 @@ def _reaches(path: str, real_scope: str) -> bool:
 
 
 def _launch_home() -> Path | None:
-    """The default home the launch environment names (``HOME``, ``HERMES_DATA_DIR_SUFFIX``) when it set no
-    ``HERMES_HOME``: the home's ``.env``, loaded before routing, may set those two and so move the live
-    default elsewhere. With ``HERMES_HOME`` set at launch the live home already is the launch one (no
-    ``.env`` may set it). Started without ``HOME`` (``env -i``, a unit without one), the account's home from
-    the password database stands in, as it does for the live default."""
+    """The home the launch environment names, expanded from that environment alone: the home's ``.env``,
+    loaded before routing, may set ``HOME``, ``HERMES_DATA_DIR_SUFFIX`` or any variable a launch
+    ``HERMES_HOME`` spells with ``~`` or ``$NAME`` (expanded again on every read), and so move the live home
+    elsewhere (no ``.env`` may set ``HERMES_HOME`` itself). Started without ``HOME`` (``env -i``, a unit
+    without one), the account's home from the password database stands in, as it does for the live home."""
     launch_env = environ_before_dotenv_all()
-    if launch_env.get("HERMES_HOME", "").strip():
-        return None
     if not launch_env.get("HOME", "").strip():
         launch_env["HOME"] = str(_account_home())
-    return hermes_root_for_environment(launch_env)
+    raw = launch_env.get("HERMES_HOME", "").strip()
+    return _expand_in(raw, launch_env) if raw else hermes_root_for_environment(launch_env)
+
+
+def _expand_in(raw: str, environ: dict[str, str]) -> Path:
+    """``hermes_constants._expand_hermes_home`` (``expandvars``, then a leading ``~``) against *environ*."""
+    expanded = re.sub(r"\$(\w+|\{[^}]*\})", lambda m: environ.get(m.group(1).strip("{}"), m.group(0)), raw,
+                      flags=re.ASCII)
+    if expanded == "~" or expanded.startswith("~/"):
+        return Path(environ["HOME"] + expanded[1:])
+    return Path(os.path.expanduser(expanded))  # ``~user`` comes from the password database, not HOME
 
 
 def read_root_copy() -> dict | None:
@@ -173,11 +181,11 @@ def read_root_copy() -> dict | None:
     if not os.path.isabs(module_home):  # the scope is unknown, so no home can be judged out of it
         _refuse_root_copy(path, f"has no absolute hermes_home= line (found {module_home!r})")
     module_profile = _module_profile(get_hermes_home(), module_home)
-    if module_profile is None:
+    if module_profile is None:  # dotenv may have moved the live home; judge the launch-named one
         launch_home = _launch_home()
-        if launch_home is None or _module_profile(launch_home, module_home) is None:
+        module_profile = None if launch_home is None else _module_profile(launch_home, module_home)
+        if module_profile is None:
             return None
-        module_profile = ""  # dotenv moved the live home; route the launch-named root
     return {**parse_container_mode(lines), "source": path, "module_profile": module_profile}
 
 

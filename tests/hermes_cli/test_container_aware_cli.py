@@ -647,6 +647,37 @@ def test_a_link_left_at_the_module_home_keeps_its_aliases_in_scope(entry, tmp_pa
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("spelling", ["~/.hermes", "$HOME/.hermes", "${HOME}/.hermes", "~/.hermes/profiles/ops",
+                                      "~svc/.hermes${HERMES_DATA_DIR_SUFFIX}"])
+def test_a_launch_hermes_home_spelled_from_home_is_not_moved_out_by_the_dotenv(entry, tmp_path, monkeypatch, capsys,
+                                                                               spelling):
+    """A launch ``HERMES_HOME`` spelled with ``~`` or ``$NAME`` is expanded again on every read, after the home's
+    ``.env`` is loaded. A ``HOME=`` or ``HERMES_DATA_DIR_SUFFIX=`` line there must not move a home that names the
+    module's home out of scope."""
+    import pwd
+    from types import SimpleNamespace
+
+    user_home = tmp_path / "user"
+    user_home.mkdir()
+    (user_home / ".hermes").symlink_to(tmp_path / ".hermes")
+    (tmp_path / ".hermes" / "profiles" / "ops").mkdir(parents=True)
+    (tmp_path / "other").mkdir()
+    _root_copy(tmp_path, monkeypatch)
+    launch_docker, _ran = _stand_in(tmp_path / "bin", "docker")
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("HERMES_HOME", spelling)
+    monkeypatch.setenv("HERMES_DATA_DIR_SUFFIX", "")
+    real_getpwnam = pwd.getpwnam
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir=str(user_home)) if name == "svc"
+                        else real_getpwnam(name))
+    dotenv = "HERMES_DATA_DIR_SUFFIX=-x\n" if spelling.startswith("~svc") else f"HOME={tmp_path / 'other'}\n"
+    _code, handed_over, _err = entry(None, capsys, dotenv=dotenv)
+    _routed_to_the_module_container(handed_over, launch_docker)
+    profile_home = [arg for arg in handed_over[0][0] if arg.startswith("HERMES_HOME=")]
+    assert profile_home == (["HERMES_HOME=/data/.hermes/profiles/ops"] if "profiles" in spelling else [])
+
+
+@pytest.mark.platforms("posix")
 def test_outside_the_module_home_its_own_copy_and_markers_decide_as_before(entry, tmp_path, monkeypatch, capsys):
     """Outside the module's home the home's own ``.container-mode`` decides (it routes here) and a
     run-elsewhere marker keeps the command on the host, as before the root copy existed."""

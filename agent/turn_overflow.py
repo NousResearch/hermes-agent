@@ -242,7 +242,7 @@ def _megabytes(n: int) -> str:
 def _fit_request_bytes(st: _Recovery, error_msg: str) -> Optional[OverflowVerdict]:
     """A byte error gets a byte remedy first: fit this turn's uploads locally, before any
     summary. ``None`` when the fit does not settle it and text compaction runs next."""
-    from agent.conversation_compression_image_shrink import fit_turn_uploads
+    from agent.conversation_compression_image_shrink import fit_turn_uploads, strip_turn_uploads
     from agent.turn.decide.request_bytes import Fit
 
     agent = st.agent
@@ -256,6 +256,7 @@ def _fit_request_bytes(st: _Recovery, error_msg: str) -> Optional[OverflowVerdic
             f"({_megabytes(fit.before)} → {_megabytes(fit.after)}), retrying..."
         )
         return st.done("continue")
+    strip_turn_uploads(st.messages, model=agent.model)
     return st.fail_turn(
         site_copy("attachments_too_large", model=agent.model),
         notices=("❌ This message's images do not fit the provider's request size limit, even shrunk.",),

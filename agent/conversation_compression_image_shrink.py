@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import logging
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -224,10 +225,15 @@ class UploadFit:
     limit: Optional[int]
 
 
+def _url_digest(url: str) -> str:
+    """Stable SHA-256 hex key for a data URL so the session latch never pins multi-MB original strings."""
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
 def fitted_renditions(agent: Any) -> dict[str, str]:
-    """The session's latch of original image URL → fitted rendition. A later request in the same
-    session sends the rendition (``apply_fitted_renditions``), so an upload is re-encoded once,
-    never per API call. Keyed on ``agent.session_id`` like ``outbound_retired_image_ids``."""
+    """The session's latch of SHA-256(original image URL) → fitted rendition. A later request in
+    the same session sends the rendition (``apply_fitted_renditions``), so an upload is re-encoded
+    once, never per API call. Keyed on ``agent.session_id`` like ``outbound_retired_image_ids``."""
     session_id = getattr(agent, "session_id", None)
     held = getattr(agent, "_fitted_image_renditions", None)
     if held is None or held[0] != session_id:
@@ -247,15 +253,46 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             continue
-        replacements = {i: renditions[url] for i, part in enumerate(content)
-                        if (url := _part_image_url(part)) and url in renditions}
+        replacements: dict[int, str] = {}
+        for i, part in enumerate(content):
+            url = _part_image_url(part)
+            if url and (fitted := renditions.get(_url_digest(url))):
+                replacements[i] = fitted
         if replacements:
             _replace_parts(msg, replacements)
             swapped += len(replacements)
     return swapped
 
 
-def _turn_uploads(api_messages: list, latched: set[str]) -> list[tuple[int, int, str]]:
+def strip_turn_uploads(messages: list, *, model: str = "") -> int:
+    """Replace rejected inline image uploads on this turn's last user message with a text stub.
+
+    Called only on ``Fit.TURN_TOO_LARGE`` (the provider never accepted the uploads), so a
+    follow-up turn in the same session does not replay the rejected batch and trigger wasted
+    text compaction. Returns the number of image parts removed from ``content``.
+    """
+    for msg_idx in range(len(messages) - 1, -1, -1):
+        msg = messages[msg_idx]
+        if not (isinstance(msg, dict) and msg.get("role") == "user"):
+            continue
+        removed = 0
+        for field in ("content", "api_content"):
+            parts = msg.get(field)
+            if not isinstance(parts, list):
+                continue
+            kept = [p for p in parts if not ((u := _part_image_url(p)) and u.startswith("data:"))]
+            dropped = len(parts) - len(kept)
+            if dropped:
+                target = f" for {model}" if model else ""
+                kept.append({"type": "text", "text": f"[{dropped} image(s) not sent: exceeded request size limit{target}]"})
+                msg[field] = kept
+                if field == "content":
+                    removed = dropped
+        return removed
+    return 0
+
+
+def _turn_uploads(api_messages: list, latched_digests: set[str]) -> list[tuple[int, int, str]]:
     """``(message index, part index, data URL)`` of each inline image the user attached this turn
     (the last user message) that is not already a fitted rendition."""
     for msg_idx in range(len(api_messages) - 1, -1, -1):
@@ -264,7 +301,7 @@ def _turn_uploads(api_messages: list, latched: set[str]) -> list[tuple[int, int,
             content = msg.get("content")
             parts = content if isinstance(content, list) else ()
             return [(msg_idx, i, url) for i, part in enumerate(parts)
-                    if (url := _part_image_url(part)) and url.startswith("data:") and url not in latched]
+                    if (url := _part_image_url(part)) and url.startswith("data:") and _url_digest(url) not in latched_digests]
     return []
 
 
@@ -276,7 +313,7 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     from agent.message_sanitization import serialized_messages_bytes
 
     renditions = fitted_renditions(agent)
-    uploads = _turn_uploads(api_messages, set(renditions.values()))
+    uploads = _turn_uploads(api_messages, {_url_digest(v) for v in renditions.values()})
     if not uploads:
         return None
     before = serialized_messages_bytes(api_messages)
@@ -307,7 +344,7 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     by_message: dict[int, dict[int, str]] = {}
     for (msg_idx, part_idx, url), new_url in zip(uploads, fitted):
         if new_url:
-            renditions[url] = new_url
+            renditions[_url_digest(url)] = new_url
             by_message.setdefault(msg_idx, {})[part_idx] = new_url
     for msg_idx, replacements in by_message.items():
         _replace_parts(api_messages[msg_idx], replacements)

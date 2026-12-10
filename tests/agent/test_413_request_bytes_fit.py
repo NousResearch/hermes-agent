@@ -128,6 +128,10 @@ def test_six_screenshots_fit_locally_with_one_resend(shots):
     assert len(shrink_lines) == 1 and "Shrank 6 image(s)" in shrink_lines[0]
     # Canonical history keeps the originals; only the wire copy carries renditions.
     assert _image_urls(result["messages"], "user") == shots
+    # Session latch is keyed by SHA-256 hex digest, never pinning raw multi-MB original data URLs.
+    from agent.conversation_compression_image_shrink import fitted_renditions
+    renditions = fitted_renditions(agent)
+    assert len(renditions) == _SHOT_COUNT and all(len(k) == 64 and not k.startswith("data:") for k in renditions)
 
     # Next turn of the same session: the latched renditions go out first, so no second 413.
     calls.clear()
@@ -149,6 +153,12 @@ def test_uploads_that_cannot_shrink_end_the_turn_with_the_session_intact(shots):
     assert result["failed"] is True and result["failure_reason"] == "payload_too_large"
     assert not result.get("compression_exhausted")
     assert "images attached to this message are too large" in result["final_response"]
+    # Rejected uploads are stripped from persisted history so a follow-up turn does not replay them.
+    assert _image_urls(result["messages"], "user") == []
+    calls.clear()
+    next_result, next_compress = _run(agent, "ok, let's just talk about text", result["messages"], _capped_provider(calls), [])
+    assert next_result["completed"] is True and len(calls) == 1
+    next_compress.assert_not_called()
 
 
 def test_fewer_messages_with_no_fewer_bytes_is_not_413_progress():

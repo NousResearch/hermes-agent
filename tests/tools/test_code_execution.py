@@ -1200,7 +1200,7 @@ class TestRpcSessionIdForwarding(unittest.TestCase):
             stop_event.set()
             return result
 
-        with patch("model_tools.handle_function_call",
+        with patch("tools.calls.handle_function_call",
                    side_effect=fake_handle_and_stop):
             _rpc_poll_loop(
                 env, "/rpc", "test-task", [], [0], 100,
@@ -1223,11 +1223,11 @@ class TestRpcSessionIdForwarding(unittest.TestCase):
 
         with patch("tools.code_kernel.execute_in_session_kernel",
                    side_effect=fake_kernel), \
-             patch("tools.approval.check_execute_code_guard",
+             patch("approval.gate.check_execute_code_guard",
                    return_value={"approved": True}), \
              patch("tools.terminal_tool._get_env_config",
                    return_value={"env_type": "local"}), \
-             patch("tools.process_registry._is_supervised_gateway_process",
+             patch("terminal_backends.process_registry._is_supervised_gateway_process",
                    return_value=False):
             raw = execute_code(
                 "print('hi')",
@@ -1249,11 +1249,11 @@ class TestRpcSessionIdForwarding(unittest.TestCase):
 
         with patch("tools.code_kernel.execute_in_session_kernel",
                    side_effect=fake_kernel), \
-             patch("tools.approval.check_execute_code_guard",
+             patch("approval.gate.check_execute_code_guard",
                    return_value={"approved": True}), \
              patch("tools.terminal_tool._get_env_config",
                    return_value={"env_type": "local"}), \
-             patch("tools.process_registry._is_supervised_gateway_process",
+             patch("terminal_backends.process_registry._is_supervised_gateway_process",
                    return_value=False), \
              patch("tools.code_execution_tool.get_session_env",
                    return_value="context-session"):

@@ -20,7 +20,7 @@ def test_nested_tool_hooks_receive_each_cell_session(tmp_path, monkeypatch):
     monkeypatch.setattr(plugins, "_plugin_managers_by_home", {})
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setattr("tools.code_execution_tool._load_config", lambda: {"mode": "strict", "timeout": 30})
-    monkeypatch.setattr("tools.process_registry._is_supervised_gateway_process", lambda: False)
+    monkeypatch.setattr("terminal_backends.process_registry._is_supervised_gateway_process", lambda: False)
     shutdown_all_kernels()
     try:
         for session in ("session-one", "session-two"):

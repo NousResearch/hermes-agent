@@ -618,7 +618,7 @@ class TestPerCellRpcAuthority(unittest.TestCase):
             seen.append((tool_name, task_id, session_id))
             return json.dumps({"ok": True})
 
-        with _kernel_config(), patch("model_tools.handle_function_call", new=record_call):
+        with _kernel_config(), patch("tools.calls.handle_function_call", new=record_call):
             first = _run(cell, session_id="session-one")
             second = _run(cell, session_id="session-two")
 

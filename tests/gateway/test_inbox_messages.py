@@ -27,7 +27,7 @@ def _bot_chat(owner, text):
     store.messages.append('bot-chat', NewMessage.from_live({'role': 'user', 'content': 'hi'}))
     row_id = store.messages.append('bot-chat', NewMessage.from_live({'role': 'assistant', 'content': text}))
     record_message(store.scope.profile_dir, chat_title='Bot Chat', session_id='bot-chat', anchor_text=text,
-                   headline='Dana needs your signature by 5pm', source='Watching gmail')
+                   headline='Dana needs your signature by 5pm', source='From Gmail')
     return int(row_id)
 
 
@@ -42,7 +42,7 @@ async def test_an_older_client_sees_only_runs_and_a_new_one_gets_the_message_at_
     [item] = listed['items']
     assert listed['unread_count'] == 1
     assert (item['kind'], item['session_id'], item['message_id'], item['headline'], item['source'], item['unread']) == (
-        'message', 'bot-chat', row_id, 'Dana needs your signature by 5pm', 'Watching gmail', True)
+        'message', 'bot-chat', row_id, 'Dana needs your signature by 5pm', 'From Gmail', True)
 
     read = await mark_read(connection, None, {'session_id': 'bot-chat', 'kind': 'message', 'record_id': item['record_id']})
     assert read == {'session_id': 'bot-chat', 'unread': False, 'record_id': item['record_id']}

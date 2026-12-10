@@ -126,7 +126,7 @@ def test_a_home_channel_added_after_creation_receives_the_next_wake(monkeypatch)
     assert tick is not None and tick["deliver"] == "local"  # no Inbox client, no home channel yet
 
     monkeypatch.setattr(pipeline, "_ration_and_wake",
-                        lambda store, session_id, now: pipeline._Post("Dana needs your OK.", "Dana", "Watching gmail"))
+                        lambda store, session_id, now: pipeline._Post("Dana needs your OK.", "Dana", "From Gmail"))
     monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
     runner = builtin_runner(tick["script"])
     assert runner is not None

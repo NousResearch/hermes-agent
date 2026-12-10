@@ -254,13 +254,13 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[_Po
     return _Post(text, result.headline or headline_of(result.reply.split("\n", 1)[0]), _source_of(plan.wake))
 
 
-def _source_of(items: Sequence[QueuedChange]) -> str:
-    """The Inbox row's source line: the watched accounts the message is about."""
-    from awareness.consent import account_labels
+_APP_NAMES = {"gmail": "Gmail", "googlecalendar": "Google Calendar", "outlook": "Outlook", "slack": "Slack"}
 
-    labels = account_labels()
-    names = sorted({labels.get(i.account, i.account) for i in items})
-    return "Watching " + ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+
+def _source_of(items: Sequence[QueuedChange]) -> str:
+    """The Inbox row's source line, like a mail client's: the apps the message is about ("From Gmail")."""
+    names = sorted({_APP_NAMES.get(i.app.lower(), i.app.capitalize()) for i in items if i.app})
+    return "From " + ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "") if names else "From your watches"
 
 
 def _save_notes(store: Any, notes: Sequence[str]) -> None:

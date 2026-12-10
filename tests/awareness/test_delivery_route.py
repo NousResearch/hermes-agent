@@ -16,7 +16,7 @@ from awareness import pipeline, queue
 from awareness.session import AWARENESS_DATA_KEY, open_store
 
 WAKE = "Hey, Dana needs your OK on the contract."
-POST = pipeline._Post(WAKE, "Dana needs your OK on the contract", "Watching gmail")
+POST = pipeline._Post(WAKE, "Dana needs your OK on the contract", "From Gmail")
 
 
 def _session(store, session_id: str, source: str, title: str = "") -> None:
@@ -134,7 +134,7 @@ def test_a_wake_is_a_message_in_the_hermes_chat_else_the_home_channel(monkeypatc
     chat_id = main_chat.posts[0][0]
     rows = _rows()
     assert [(r.chat_title, r.headline, r.source, r.unread) for r in rows] == [
-        ("Bot Chat", "Dana needs your OK on the contract", "Watching gmail", True)]
+        ("Bot Chat", "Dana needs your OK on the contract", "From Gmail", True)]
     # The reply there is a turn over that mail: the chat now carries awareness data.
     assert _chat_marked(chat_id)
 

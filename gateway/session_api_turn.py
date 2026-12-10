@@ -21,6 +21,15 @@ from persistence.core.errors import AuthorityRefusal
 
 api_execution: ContextVar[dict | None] = ContextVar('api_execution', default=None)
 _SETTINGS_PREFIX = 'gateway.api.settings.v1.'
+# Session sources this install creates for itself and may therefore drive through the API door.
+# `api_server` and `bot_room` are the hosted surfaces; the rest are the local owner's own entry
+# points (desktop shell, CLI, TUI, cron, subagents, one-shot runs) plus the messaging platform
+# this machine hosts. A session created elsewhere — a handed-over room, a foreign bot chat — is
+# not here and stays refused.
+_LOCAL_WRITABLE_SOURCES = frozenset({
+    'api_server', 'bot_room',
+    'cli', 'cron', 'desktop', 'local', 'oneshot', 'subagent', 'tui', 'wecom',
+})
 # Request-owned sinks an API observer may register for its admission's execution.
 _OBSERVER_KEYS = ('stream_delta_callback', 'tool_start_callback', 'tool_complete_callback',
                   'reasoning_callback', 'status_callback', 'interim_assistant_callback')
@@ -179,8 +188,12 @@ def admit_api_steps(adapter, **kwargs):
         payload['api_turn_v1']['run_owner_scope'] = run_owner_scope
     # Refuse a foreign-surface target before committing any media for it (a refused
     # admission otherwise retains its image bytes under native-inputs/ forever).
+    # Local owner, single-user install: the desktop shell and the CLI also drive
+    # their own sessions through this door, so the surfaces this machine creates
+    # for itself are admitted too. Anything this install did not create (a room
+    # the platform handed over, a foreign bot chat) is still refused.
     existing = store.sessions.get(sid)
-    if existing is not None and existing.source not in ('api_server', 'bot_room'):
+    if existing is not None and existing.source not in _LOCAL_WRITABLE_SOURCES:
         raise AuthorityRefusal('permission_denied')
     if kwargs.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author

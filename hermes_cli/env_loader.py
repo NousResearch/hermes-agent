@@ -1093,7 +1093,10 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
     """Re-assert config.yaml's explicit ``terminal.*`` keys over reloaded .env via the single shared bridge
     ``apply_terminal_config_to_env`` (also used by terminal_tool and the TUI/dashboard launchers) so the
     semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
-    config.yaml's ``${VAR}`` refs then read it too."""
+    config.yaml's ``${VAR}`` refs then read it too. Outside a gateway process its ``TERMINAL_CWD`` is kept:
+    there it is the folder the CLI selected (its launch dir for a local backend, ``-w``, ``/resume``) or a
+    ``.env`` line, not a config.yaml mirror (``cli_config_load._mirror_config_to_env``'s ownership rule)."""
+    cwd = None if env is None or "gateway.run" in sys.modules else env.get("TERMINAL_CWD")
     try:
         if Path(home_path).resolve() != _process_hermes_home().resolve():
             return
@@ -1103,6 +1106,8 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
             apply_terminal_config_to_env(env=env)
     except Exception:
         pass
+    if env is not None and cwd is not None:
+        env["TERMINAL_CWD"] = cwd
 
 
 def _apply_managed_env(*, load_pass: int | None = None) -> None:

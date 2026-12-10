@@ -7,6 +7,8 @@ startup dotenv load does, or the backend silently falls back to ``local``.
 """
 
 import os
+import sys
+import types
 
 import pytest
 
@@ -54,6 +56,36 @@ def test_reload_env_keeps_config_backend_over_a_stale_dotenv_value():
     reload_env()
 
     assert terminal_tool._get_env_config()["env_type"] == "ssh"
+
+
+@pytest.mark.parametrize(("gateway_process", "expected"), [(False, "/home/me/project"), (True, "/srv/workdir")])
+def test_reload_env_leaves_terminal_cwd_to_its_owner(monkeypatch, gateway_process, expected):
+    """Outside a gateway, TERMINAL_CWD is the folder the CLI selected (its launch dir for a local backend, ``-w``,
+    ``/resume``): ``/reload`` must not move it, or the next ``/new`` session, to ``terminal.cwd``. Inside one the
+    config bridge owns it, as ``cli_config_load._mirror_config_to_env`` decides."""
+    if gateway_process:
+        monkeypatch.setitem(sys.modules, "gateway.run", sys.modules.get("gateway.run") or types.ModuleType("gateway.run"))
+    else:
+        monkeypatch.delitem(sys.modules, "gateway.run", raising=False)
+    env_path = get_env_path()
+    (env_path.parent / "config.yaml").write_text("terminal:\n  backend: local\n  cwd: /srv/workdir\n", encoding="utf-8")
+    env_path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_CWD", "/home/me/project")
+
+    reload_env()
+
+    assert os.environ["TERMINAL_CWD"] == expected
+
+
+def test_reload_env_still_applies_a_terminal_cwd_line_in_dotenv(monkeypatch):
+    env_path = get_env_path()
+    (env_path.parent / "config.yaml").write_text("terminal:\n  backend: local\n", encoding="utf-8")
+    env_path.write_text("TERMINAL_CWD=/srv/from-dotenv\n", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_CWD", "/home/me/project")
+
+    reload_env()
+
+    assert os.environ["TERMINAL_CWD"] == "/srv/from-dotenv"
 
 
 def test_reload_env_under_a_routed_home_does_not_bridge_that_profile_into_process_env(tmp_path):

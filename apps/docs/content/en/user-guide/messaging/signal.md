@@ -102,6 +102,9 @@ existing client for that number, and recovering a numberless account as
 primary (`signal-cli -a ACI register --recovery-key RECOVERY_KEY`) unregisters
 the phone app.
 
+A numberless account has no phone number to configure. Use its ACI (Account ID)
+for `--account` in Step 2 and for `SIGNAL_ACCOUNT` in Step 3.
+
 ---
 
 ## Step 2: Start the signal-cli Daemon
@@ -290,8 +293,8 @@ The adapter monitors the SSE connection and automatically reconnects if:
 | **`UnsupportedClassVersionError` on startup** | Install Java 25+ and set `JAVA_HOME` for the signal-cli daemon. |
 | **`Verify error: StatusCode: 499` / `DeprecatedVersionException`** | Upgrade to signal-cli 0.14.x or newer. Older clients are rejected by Signal's servers. |
 | **`409 AlreadyVerifiedException` during registration** | Complete and delete the Signal account once in the mobile app to clear the server-side registration state, then retry `signal-cli register --captcha`. |
-| **`RATE_LIMIT_EXCEEDED` during registration** | Wait and retry later; the rate limit is reported before any CAPTCHA challenge, so no CAPTCHA appears until registration is allowed again. |
-| **Allowlist updates seem ignored** | Verify with `signal-cli` account info that the registered account is the number in `SIGNAL_ALLOWED_USERS`; an `updateAccount` on a mismatched account (wrong number or ACI) changes nothing Hermes will ever match. |
+| **`RATE_LIMIT_FAILURE` on the first message to a new recipient** | Signal can rate-limit a new account that starts conversations, with `retryAfterSeconds` as high as `86400` (24 hours). Let the recipient message the bot first, or wait out `retryAfterSeconds` and retry once. |
+| **`updateAccount`, `updateProfile` or `listDevices` hangs** | The running daemon holds the account lock, so a second `signal-cli` process waits for it. Stop the daemon, run the command, then start the daemon again. |
 | **Connection keeps dropping** | Check signal-cli logs for errors. Ensure Java 25+ is installed. |
 | **Gateway starts before signal-cli after reboot** | Add a systemd drop-in that waits for `http://127.0.0.1:8080/api/v1/check`, or rely on the gateway reconnect watcher to recover after startup. |
 | **Group messages ignored** | Configure `SIGNAL_GROUP_ALLOWED_USERS` with specific group IDs, or `*` to allow all groups. |

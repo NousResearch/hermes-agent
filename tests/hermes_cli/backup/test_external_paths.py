@@ -193,6 +193,8 @@ class TestMemoryProviderExternalPaths:
         dst_hermes.mkdir(parents=True)
         monkeypatch.setattr(Path, "home", lambda: dst_home)
         monkeypatch.setenv("HERMES_HOME", str(dst_hermes))
+        revived = []
+        monkeypatch.setattr(backup_mod, "_revive_gateway_after_import", revived.append)
         restored = dst_home / ".memstore" / "peer.json"
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
         assert not restored.exists()
@@ -201,9 +203,12 @@ class TestMemoryProviderExternalPaths:
                 "import started declares this path; this import installed memory provider 'declaring'") in out
         assert "install the provider" not in out
         assert out.rstrip().endswith(f"hermes import {zip_path} --force")
+        assert revived == []  # a gateway started now would refuse the run that restores the rest
+        assert "the gateway service was not started" in out
 
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) is None
         assert restored.read_text() == '{"peer":"bob"}'
+        assert revived == [dst_hermes]
 
     def test_a_skipped_file_names_the_memory_provider_this_import_installed(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
@@ -234,7 +239,7 @@ class TestMemoryProviderExternalPaths:
                 "when this import started; this import installed it, so run the same import again") in out
         assert "this import installed memory providers 'alpha', 'honcho', so run the same import again" in out
         assert "tools_only" not in out and "'zeta'" not in out and "install the provider" not in out
-        assert "2 of them belong to memory providers this import installed" in out
+        assert "2 file(s) wait for memory providers this import installed" in out
         assert not (dst_home / ".honcho").exists()
 
     @pytest.mark.platforms("posix")

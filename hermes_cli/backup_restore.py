@@ -578,6 +578,11 @@ class ExternalPlan:
     refused: Mapping[str, str]  # member -> why it is not restored
     rerun: frozenset[str] = frozenset()  # refused members the same import run again restores
 
+    def unless_rerun(self, step: Callable[..., None], *args: Any) -> None:
+        """Run ``step`` unless the import has to run again; that run does it."""
+        if not self.rerun:
+            step(*args)
+
     def incomplete(self, skipped: int, args: Any) -> str:
         """The closing line of an import that did not restore ``skipped`` members: the command that
         finishes it when some of them wait for a provider this import installed."""
@@ -585,7 +590,8 @@ class ExternalPlan:
         if not self.rerun:
             return f"{head} Fix the cause and re-run the import."
         others = skipped - len(self.rerun)
-        return (f"{head} {len(self.rerun)} of them belong to memory providers this import installed.\n"
+        return (f"{head} {len(self.rerun)} file(s) wait for memory providers this import installed; the "
+                "gateway service was not started, so it cannot refuse the next run.\n"
                 f"{f'Fix the cause for the other {others}, then run' if others else 'Run'} the same import "
                 f"again to restore them:\n  {rerun_command(args)}")
 

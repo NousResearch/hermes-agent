@@ -128,7 +128,7 @@ describe('preview file:// gate', () => {
     expect(await load(at('A', 'settings.txt'), 'xhr', guest)).toBe(false)
   })
 
-  it.each(['xhr', 'mainFrame'])('refuses a credential name linked to an innocuous one (%s)', async (resourceType, context) => {
+  it.for(['xhr', 'mainFrame'])('refuses a credential name linked to an innocuous one (%s)', async (resourceType, context) => {
     if (!linked) {
       context.skip('Windows symlinks require Developer Mode or elevation')
     }

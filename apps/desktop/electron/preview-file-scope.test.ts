@@ -73,6 +73,9 @@ beforeAll(() => {
 
   try {
     fs.symlinkSync(at('B', 'canary.txt'), at('A', 'link.txt'))
+    write('C/index.html')
+    write('C/config/local-secrets')
+    fs.symlinkSync(path.join('config', 'local-secrets'), at('C', '.env'))
     linked = true
   } catch (error) {
     // Windows without Developer Mode or elevation cannot create symlinks; only that row skips.
@@ -121,6 +124,17 @@ describe('preview file:// gate', () => {
     const { guest, load } = await openedAt(at('A', 'index.html'))
 
     expect(await load(at('A', 'link.txt'), 'xhr', guest)).toBe(false)
+  })
+
+  it.each(['xhr', 'mainFrame'])('refuses a credential name linked to an innocuous one (%s)', async (resourceType, context) => {
+    if (!linked) {
+      context.skip('Windows symlinks require Developer Mode or elevation')
+    }
+
+    const { guest, load } = await openedAt(at('C', 'index.html'))
+
+    expect(await load(at('C', 'config', 'local-secrets'), resourceType, guest)).toBe(true)
+    expect(await load(at('C', '.env'), resourceType, guest)).toBe(false)
   })
 
   it('refuses sensitive names and missing files inside the folder', async () => {

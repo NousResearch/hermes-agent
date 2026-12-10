@@ -15,7 +15,7 @@ export interface PreviewFilePin {
 
 /**
  * Whether a preview guest may load the local file at `target` (already realpath'd, null when it
- * does not resolve). Top-level loads may open any non-sensitive file; everything else the page
+ * does not resolve or was requested by a credential name). Top-level loads may open any non-sensitive file; everything else the page
  * pulls in (subresources, subframes, fetch/XHR) must sit inside the folder of the document the
  * tab committed, or be that very document when the folder is a shared one (`fileOnly`).
  */
@@ -48,9 +48,13 @@ function pathIsWithin(target: string, root: string, platform: NodeJS.Platform): 
   return target === root || target.startsWith(root.endsWith(separator) ? root : root + separator)
 }
 
+// The requested name is checked as well as the real path (the IPC reader does both): a
+// `.env` symlink pointing at an innocuously named file must not lose its name.
 function realLocalPath(value: string): null | string {
   try {
-    return fs.realpathSync.native(resolveRequestedPathForIpc(value, { purpose: 'Preview file load' }))
+    const requested = resolveRequestedPathForIpc(value, { purpose: 'Preview file load' })
+
+    return sensitiveFileBlockReason(requested) ? null : fs.realpathSync.native(requested)
   } catch {
     return null
   }

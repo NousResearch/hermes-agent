@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -41,9 +42,10 @@ const published = new WeakSet<object>()
 // write lands in between. Reads alone take no lock: a record is published whole by rename, so a
 // reader sees the old file, the new one, or none. The lock is a file holding its owner's host, pid,
 // start time and a unique token, published whole (see createLock). A waiter takes it over once
-// its owner is gone: on this host, a pid that no longer runs (or now runs a process started after
-// the lock, on Linux), or this very process when it does not hold it (a lock its release could
-// not remove). A live owner on this host keeps it however long it takes. Only a lock whose owner
+// its owner is gone: on this host, a pid that no longer runs, a pid now running a process started
+// after the lock (checked once the lock is older than `stale` ms, see reusedPid), or this very
+// process when it does not hold it (a lock its release could not remove). A live owner on this
+// host keeps it however long it takes. Only a lock whose owner
 // cannot be checked (another host, or no readable owner) is taken over by age, once older than
 // `stale` ms. A waiter gives up after `wait` ms: the write then throws like any failed save.
 // Every journal write first checks the lock still holds its owner (see fenceJournal), so an owner
@@ -75,32 +77,112 @@ const isAlive = (pid: number) => {
   }
 }
 
-// Linux only: whether the process now running `pid` started after `at` (ms since the epoch), so
-// it reused the pid of a lock owner that has gone. False when that cannot be read.
-function startedAfter(pid: number, at: number): boolean {
-  if (process.platform !== 'linux') {
-    return false
-  }
+// When the process now running `pid` started, in ms since the epoch; undefined when that cannot be
+// read. Linux reads /proc; macOS asks ps, Windows PowerShell (CIM), within `budget` ms at most;
+// other platforms are never checked. Exported for tests only.
+export function processStartedAt(pid: number, budget = Infinity): number | undefined {
+  const timeout = (ms: number) => Math.max(1, Math.floor(Math.min(ms, budget)))
 
   try {
-    // Field 22 of /proc/<pid>/stat, in clock ticks (USER_HZ, 100 on Linux) since boot; fields
-    // count from after the command name's closing parenthesis, the line's last ')', since the
-    // name itself may hold spaces and parentheses.
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-    const ticks = Number(fields[19])
-    const boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1])
+    if (process.platform === 'linux') {
+      // Field 22 of /proc/<pid>/stat, in clock ticks (USER_HZ, 100 on Linux) since boot; fields
+      // count from after the command name's closing parenthesis, the line's last ')', since the
+      // name itself may hold spaces and parentheses.
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      const ticks = Number(fields[19])
+      const boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1])
+      const started = (boot + ticks / 100) * 1000
 
-    // Whole seconds of boot time, and some slack for clock adjustments.
-    return Number.isFinite(ticks) && Number.isFinite(boot) && (boot + ticks / 100) * 1000 > at + 2_000
+      return Number.isFinite(started) ? started : undefined
+    }
+
+    let text: string | undefined
+
+    if (process.platform === 'darwin') {
+      // "Thu Dec 10 23:37:14 2026": whole seconds, in UTC and English under this environment.
+      const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+        timeout: timeout(1_000)
+      })
+
+      text = ps.status === 0 && ps.stdout?.trim() ? `${ps.stdout.trim()} GMT` : undefined
+    } else if (process.platform === 'win32') {
+      // Win32_Process's CreationDate, unlike Get-Process's StartTime, reads without elevation for
+      // other users' and service processes too. The timeout allows for WMI's cold start. Empty
+      // when no process has the pid.
+      const powershell = spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate.ToUniversalTime().ToString('o')`
+        ],
+        { encoding: 'utf8', timeout: timeout(5_000), windowsHide: true }
+      )
+
+      text = powershell.status === 0 && powershell.stdout?.trim() ? powershell.stdout.trim() : undefined
+    }
+
+    const started = text === undefined ? NaN : Date.parse(text)
+
+    return Number.isFinite(started) ? started : undefined
   } catch {
-    return false
+    return undefined
   }
 }
 
+// The start time last read for each lock's owner, with the lock content it was read for: a waiter
+// polls every few ms, and on macOS and Windows each read starts a process. Read again for another
+// content, or once `stale` ms old, in case the owner has gone and its pid been reused meanwhile; a
+// read that failed (a timeout, say) is tried again `startRetry` ms after it returned. Exported for
+// tests only.
+export const startRetry = { ms: 1_000 }
+// A query is not started with less of the waiter's time left than this: it could not finish.
+const startQueryFloor = 50
+const ownerStarts = new Map<string, { content: string; read: number; started: number | undefined }>()
+
+// Whether the live process running the owner's `pid` started after the lock was taken at `at`, so
+// it reused the pid of an owner that has gone. Asked only of a lock older than `stale` ms: a live
+// owner rarely holds it that long, and the answer may cost a process. False when the start time
+// cannot be read: the owner is then taken as live. The query gets at most what is left of the
+// waiter's time (until `deadline`, a performance.now() time), so it never stretches the wait.
+function reusedPid(lock: string, content: string, pid: number, at: number, deadline: number): boolean {
+  const now = Date.now()
+
+  if (now - at <= journalLockTiming.stale) {
+    return false
+  }
+
+  let known = ownerStarts.get(lock)
+
+  if (
+    known?.content !== content ||
+    now - known.read > (known.started === undefined ? startRetry.ms : journalLockTiming.stale)
+  ) {
+    const remaining = deadline - performance.now()
+
+    // Off Linux the query starts a process; Linux reads /proc.
+    if (process.platform !== 'linux' && remaining < startQueryFloor) {
+      return false // asked by the next waiter
+    }
+
+    const started = processStartedAt(pid, remaining)
+    // Stamped when the answer is in: a query that ran into its timeout is not started again at once.
+    known = { content, read: Date.now(), started }
+    ownerStarts.set(lock, known)
+  }
+
+  // Slack for start times in whole seconds (boot time on Linux, ps on macOS) and clock adjustments.
+  return known.started !== undefined && known.started > at + 2_000
+}
+
 // The lock's content when it is stale, else undefined: its owner is gone (see journalLockTiming),
-// or it cannot be checked and the lock is older than `stale` ms.
-function staleLock(lock: string): string | undefined {
+// or it cannot be checked and the lock is older than `stale` ms. `deadline` bounds a start-time
+// query (see reusedPid).
+function staleLock(lock: string, deadline: number): string | undefined {
   const content = readText(lock)
 
   if (content === undefined) {
@@ -124,7 +206,7 @@ function staleLock(lock: string): string | undefined {
 
   if (owner.host === hostname() && typeof owner.pid === 'number') {
     const mine = owner.pid === process.pid && owner.thread === threadId
-    const gone = mine ? !heldLocks.has(lock) : !isAlive(owner.pid) || startedAfter(owner.pid, at)
+    const gone = mine ? !heldLocks.has(lock) : !isAlive(owner.pid) || reusedPid(lock, content, owner.pid, at, deadline)
 
     return gone ? content : undefined
   }
@@ -134,7 +216,7 @@ function staleLock(lock: string): string | undefined {
 
 // Removes `lock` if it still holds `content`. Breakers take turns under a guard so that one cannot
 // remove the lock another has just taken over. False if another breaker holds the guard.
-function breakLock(lock: string, content: string): boolean {
+function breakLock(lock: string, content: string, deadline: number): boolean {
   const guard = `${lock}.break`
   let fd: number
 
@@ -158,7 +240,7 @@ function breakLock(lock: string, content: string): boolean {
   try {
     // Still the lock judged stale, and still stale: a lock that replaced it meanwhile (another
     // breaker's, or a fresh empty one from the fallback) has another token or a fresh age.
-    if (staleLock(lock) === content) {
+    if (staleLock(lock, deadline) === content) {
       rmSync(lock, { force: true })
     }
   } finally {
@@ -250,9 +332,9 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
       break
     }
 
-    const stale = staleLock(lock)
+    const stale = staleLock(lock, deadline)
 
-    if (stale !== undefined && breakLock(lock, stale)) {
+    if (stale !== undefined && breakLock(lock, stale, deadline)) {
       continue
     }
 
@@ -267,16 +349,15 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
 
   // Only our own lock: one taken over from us is another's now. A release that fails leaves ours
   // behind, and it does not change what `run` did: a write that landed is reported as landed. The
-  // lock left is taken over once this process exits, or at once by its own next write.
+  // lock left is taken over once this process exits, or at once by its own next write; until then
+  // this process keeps removing it in the background (retryRelease).
   const release = () => {
     heldLocks.delete(lock)
 
     try {
-      if (readText(lock) === owner) {
-        rmSync(lock, { force: true })
-      }
+      removeOwnLock(lock, owner)
     } catch {
-      // Left for that takeover.
+      retryRelease(lock, owner)
     }
   }
 
@@ -285,6 +366,27 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
   } finally {
     release()
   }
+}
+
+// Removes `lock` if it still holds `owner`: a lock taken over from it is another client's now.
+function removeOwnLock(lock: string, owner: string): void {
+  if (readText(lock) === owner) {
+    rmSync(lock, { force: true })
+  }
+}
+
+// A lock left by a failed release keeps every other client on this host out while this process
+// lives, even when it writes nothing more: remove it off the write path, backing off, until it is
+// gone or no longer this `owner`'s. A lock that stays unreadable is retried every 30 s for as long
+// as this process lives; the timer never keeps it alive.
+function retryRelease(lock: string, owner: string, delay = 100): void {
+  setTimeout(() => {
+    try {
+      removeOwnLock(lock, owner)
+    } catch {
+      retryRelease(lock, owner, Math.min(delay * 2, 30_000))
+    }
+  }, delay).unref()
 }
 
 /**

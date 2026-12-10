@@ -1,3 +1,4 @@
+import type * as ChildProcess from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import type * as Fs from 'node:fs'
 import { existsSync, fsyncSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs'
@@ -5,7 +6,7 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { threadId } from 'node:worker_threads'
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { applyQueuePlan, planQueueSlash } from '../app/queueSlash.js'
 import type { SubmissionDestination } from '../app/submissionDestination.js'
@@ -16,6 +17,7 @@ import {
   loadPendingInputs,
   markPendingInputUnsaved,
   migratePendingInputs,
+  processStartedAt,
   removePendingInput,
   savePendingInput,
   withPendingInputLock
@@ -37,7 +39,16 @@ vi.mock('node:fs', async importOriginal => {
   }
 })
 
+// Lets a test answer the start-time query of macOS (ps) and Windows (PowerShell).
+vi.mock('node:child_process', async importOriginal => {
+  const childProcess = await importOriginal<typeof ChildProcess>()
+
+  return { ...childProcess, spawnSync: vi.fn(childProcess.spawnSync) }
+})
+
 const real = await vi.importActual<typeof Fs>('node:fs')
+const realChild = await vi.importActual<typeof ChildProcess>('node:child_process')
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
 let destination: SubmissionDestination
 
 beforeEach(() => {
@@ -46,6 +57,8 @@ beforeEach(() => {
 })
 
 const timing = { ...journalLockTiming }
+// Start-time queries answered by answerStartTime since the last answer or test.
+let answered = 0
 
 afterEach(() => {
   vi.mocked(renameSync).mockReset().mockImplementation(real.renameSync)
@@ -53,6 +66,10 @@ afterEach(() => {
   vi.mocked(linkSync).mockReset().mockImplementation(real.linkSync)
   vi.mocked(readFileSync).mockReset().mockImplementation(real.readFileSync)
   vi.mocked(unlinkSync).mockReset().mockImplementation(real.unlinkSync)
+  vi.mocked(spawnSync).mockReset().mockImplementation(realChild.spawnSync)
+  answered = 0
+  vi.restoreAllMocks() // process.kill
+  Object.defineProperty(process, 'platform', platform)
   Object.assign(journalLockTiming, timing)
   rmSync(destination.profileHome, { force: true, recursive: true })
 })
@@ -407,6 +424,25 @@ it('a resume migration carries over an edit another client saves after its load'
   expect(onDisk()).toEqual([])
 }, 60_000)
 
+it('a resume migration leaves a row another client migrated after its load with that client', () => {
+  const items = saved('A', 'B', 'C')
+
+  afterRead(items[2]!, 1, () => {
+    // Another client resumed the same session first and moved C to its own successor.
+    const record = JSON.parse(real.readFileSync(recordPath(items[2]!), 'utf8'))
+    const theirs = { ...destination, sid: 'theirs' }
+    real.writeFileSync(
+      recordPath(items[2]!),
+      JSON.stringify({ ...record, destination: theirs, ownerDestination: theirs })
+    )
+  })
+
+  migratePendingInputs(destination, 'next')
+
+  expect(loadPendingInputs({ ...destination, sid: 'next' }).map(item => item.text)).toEqual(['A', 'B'])
+  expect(loadPendingInputs({ ...destination, sid: 'theirs' }).map(item => item.text)).toEqual(['C'])
+})
+
 it('a move does not overwrite an edit another client saves after the move read the record', async () => {
   const items = saved('A', 'B', 'C')
   let other: ReturnType<typeof otherClient> | undefined
@@ -419,10 +455,14 @@ it('a move does not overwrite an edit another client saves after the move read t
   expect(other?.finishedMeanwhile).toBe(false) // it waited for this client's lock
 }, 60_000)
 
-// Another live client's lock by default: pid 1 runs on every host, and is never this process.
+// Another live client's lock by default: this process's pid, live on every platform, under a
+// thread id that is not this one, so it is not this process's own leftover either.
 const holdLock = (owner: { at?: number; host?: string; pid?: number; thread?: number; token?: string }) => {
   real.mkdirSync(journal(), { recursive: true })
-  real.writeFileSync(lockFile(), JSON.stringify({ at: Date.now(), host: hostname(), pid: 1, token: 'other', ...owner }))
+  real.writeFileSync(
+    lockFile(),
+    JSON.stringify({ at: Date.now(), host: hostname(), pid: process.pid, thread: threadId + 1000, token: 'other', ...owner })
+  )
 }
 
 it('releases the lock after every write and leaves it out of a load', () => {
@@ -477,10 +517,13 @@ it('takes over a lock whose owner process is gone', () => {
   expect(existsSync(lockFile())).toBe(false)
 })
 
-it('never takes over a lock from a live owner on this host, however old', () => {
+it.skipIf(process.platform !== 'linux')('never takes over a lock from a live owner on this host, however old', () => {
   const [a] = saved('A')
   journalLockTiming.wait = 50
-  holdLock({ at: Date.now() - journalLockTiming.stale - 1 })
+  // Past the stale bound (zero here: this process may be younger than the real one), taken once
+  // the holder (this process) had started, so its start time shows the pid was not reused.
+  journalLockTiming.stale = 0
+  holdLock({ at: performance.timeOrigin })
   const lock = lockText()
 
   expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
@@ -522,12 +565,12 @@ it.skipIf(process.platform !== 'linux')('takes over a lock whose pid now runs a 
 it.skipIf(process.platform !== 'linux')('reads the start time past a command name holding ") "', () => {
   const [a] = saved('A')
   const boot = Number(/^btime (\d+)$/m.exec(real.readFileSync('/proc/stat', 'utf8'))?.[1])
-  // Started now, after the lock below: pid 1 has been reused.
+  // Started now, after the lock below: the holder's pid has been reused.
   const ticks = Math.round((Date.now() / 1000 - boot) * 100)
-  const stat = `1 (x) 1 2 3) S ${Array(18).fill(0).join(' ')} ${ticks} 0 0\n`
+  const stat = `${process.pid} (x) 1 2 3) S ${Array(18).fill(0).join(' ')} ${ticks} 0 0\n`
 
   vi.mocked(readFileSync).mockImplementation(((...args: Parameters<typeof real.readFileSync>) =>
-    args[0] === '/proc/1/stat' ? stat : real.readFileSync(...args)) as never)
+    args[0] === `/proc/${process.pid}/stat` ? stat : real.readFileSync(...args)) as never)
   journalLockTiming.wait = 50
   holdLock({ at: Date.now() - 60_000 })
 
@@ -535,6 +578,245 @@ it.skipIf(process.platform !== 'linux')('reads the start time past a command nam
 
   expect(onDisk()).toEqual(['A2'])
   expect(existsSync(lockFile())).toBe(false)
+})
+
+const asPlatform = (name: NodeJS.Platform) => Object.defineProperty(process, 'platform', { ...platform, value: name })
+const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// What `ps -o lstart=` (LC_ALL=C, TZ=UTC) or PowerShell's CreationDate.ToString('o') prints for `ms`.
+const startOutput = (name: 'darwin' | 'win32', ms: number) => {
+  const d = new Date(ms)
+
+  return name === 'win32'
+    ? `${d.toISOString().slice(0, -1)}0000Z\r\n`
+    : `${days[d.getUTCDay()]} ${months[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2)} ${d.toISOString().slice(11, 19)} ${d.getUTCFullYear()}\n`
+}
+
+const startCommand = { darwin: 'ps', win32: 'powershell.exe' } as const
+
+// Answers the start-time command with `stdout` (or fails it); every other spawnSync runs for real.
+// `answered` counts the answers (see afterEach), so a test can check no start-time query ran for real.
+const answerStartTime = (name: 'darwin' | 'win32', stdout: string | Error) => {
+  answered = 0
+  vi.mocked(spawnSync).mockImplementation(((command: string, ...rest: unknown[]) => {
+    if (command !== startCommand[name]) {
+      return (realChild.spawnSync as (...a: unknown[]) => unknown)(command, ...rest)
+    }
+
+    answered += 1
+
+    return stdout instanceof Error
+      ? { error: stdout, output: [], pid: 0, signal: null, status: null, stderr: '', stdout: '' }
+      : { output: [], pid: 4242, signal: null, status: 0, stderr: '', stdout }
+  }) as never)
+}
+
+const startQueries = (name: 'darwin' | 'win32') =>
+  vi.mocked(spawnSync).mock.calls.filter(([command]) => command === startCommand[name])
+
+it('parses the start time ps (macOS) and PowerShell (Windows) print', () => {
+  asPlatform('darwin')
+  answerStartTime('darwin', 'Thu Dec 10 23:37:14 2026\n')
+  expect(processStartedAt(4242)).toBe(Date.UTC(2026, 11, 10, 23, 37, 14))
+  expect(startQueries('darwin')[0]).toEqual([
+    'ps',
+    ['-o', 'lstart=', '-p', '4242'],
+    expect.objectContaining({ env: expect.objectContaining({ LC_ALL: 'C', TZ: 'UTC' }) })
+  ])
+  answerStartTime('darwin', 'Thu Dec  3 01:02:03 2026\n')
+  expect(processStartedAt(4242)).toBe(Date.UTC(2026, 11, 3, 1, 2, 3))
+  answerStartTime('darwin', '')
+  expect(processStartedAt(4242)).toBeUndefined()
+
+  asPlatform('win32')
+  answerStartTime('win32', '2026-12-10T23:37:14.1234567Z\r\n')
+  expect(processStartedAt(4242)).toBe(Date.UTC(2026, 11, 10, 23, 37, 14, 123))
+  expect(startQueries('win32')[0]?.[1]).toEqual([
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    "(Get-CimInstance Win32_Process -Filter 'ProcessId=4242').CreationDate.ToUniversalTime().ToString('o')"
+  ])
+  expect(startQueries('win32')[0]?.[2]).toEqual(expect.objectContaining({ timeout: 5_000 }))
+  // No process with that pid: PowerShell prints nothing.
+  answerStartTime('win32', '')
+  expect(processStartedAt(4242)).toBeUndefined()
+  answerStartTime('win32', new Error('spawnSync powershell.exe ENOENT'))
+  expect(processStartedAt(4242)).toBeUndefined()
+
+  asPlatform('freebsd')
+  expect(processStartedAt(4242)).toBeUndefined()
+})
+
+describe.each(['darwin', 'win32'] as const)('on %s, a live owner pid', name => {
+  beforeEach(() => {
+    asPlatform(name)
+    journalLockTiming.wait = 200
+  })
+
+  it('that now runs a process started after the lock is taken over', () => {
+    const [a] = saved('A')
+    holdLock({ at: Date.now() - 60_000 })
+    answerStartTime(name, startOutput(name, Date.now()))
+
+    savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+    expect(onDisk()).toEqual(['A2'])
+    expect(existsSync(lockFile())).toBe(false)
+  })
+
+  it.each([
+    ['still runs the owner', () => startOutput(name, Date.now() - 120_000)],
+    ['cannot be checked', () => new Error(`spawnSync ${startCommand[name]} ENOENT`)]
+  ])('keeps its lock while it %s, and is asked its start time once', (_, answer) => {
+    const [a] = saved('A')
+    holdLock({ at: Date.now() - 60_000 })
+    const lock = lockText()
+    answerStartTime(name, answer())
+
+    expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+    expect(() => savePendingInput({ ...a!, text: 'A3', display: 'A3' })).toThrow(/another TUI client is still writing/)
+    expect(onDisk()).toEqual(['A'])
+    expect(lockText()).toBe(lock)
+    // Two writes of 200 ms each, polling every 5 ms: one query for this lock.
+    expect(startQueries(name)).toHaveLength(1)
+  })
+
+  // Off Linux, with the start time answered: no real ps or PowerShell runs on macOS or Windows CI.
+  it('never loses its lock however old, while it started before the lock', () => {
+    const [a] = saved('A')
+    journalLockTiming.wait = 100
+    const at = Date.now() - 86_400_000
+    holdLock({ at })
+    const lock = lockText()
+    answerStartTime(name, startOutput(name, at - 1_000))
+
+    expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+    expect(onDisk()).toEqual(['A'])
+    expect(lockText()).toBe(lock)
+    expect(answered).toBe(1)
+    expect(startQueries(name)).toHaveLength(answered)
+  })
+
+  it.each([
+    ['a failed read is tried again after 1 s', () => new Error(`spawnSync ${startCommand[name]} ETIMEDOUT`), [1, 2, 2, 3]],
+    ['a read start time is kept for 10 s', () => startOutput(name, Date.now() - 120_000), [1, 1, 1, 2]]
+  ])('%s', (_, answer, counts) => {
+    const [a] = saved('A')
+    journalLockTiming.wait = 100
+    holdLock({ at: Date.now() - 60_000 })
+    answerStartTime(name, answer())
+    const now = Date.now.bind(Date)
+    let shift = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + shift)
+    const seen: number[] = []
+
+    // Writes at 0 s, 1.1 s, 1.2 s and 11.2 s, each polling for 100 ms.
+    for (const step of [0, 1_100, 100, 10_000]) {
+      shift += step
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+      seen.push(startQueries(name).length)
+    }
+
+    expect(seen).toEqual(counts)
+    expect(onDisk()).toEqual(['A'])
+  })
+
+  // A start-time query that runs into its timeout (WMI or ps slow to answer), on a clock that also
+  // moves by each query's timeout; returns the timeouts asked for, and a way to move the clock on.
+  const slowStartTime = () => {
+    let shift = 0
+    const now = Date.now.bind(Date)
+    const perfNow = performance.now.bind(performance)
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + shift)
+    vi.spyOn(performance, 'now').mockImplementation(() => perfNow() + shift)
+    const timeouts: number[] = []
+    vi.mocked(spawnSync).mockImplementation(((command: string, ...rest: unknown[]) => {
+      if (command !== startCommand[name]) {
+        return (realChild.spawnSync as (...a: unknown[]) => unknown)(command, ...rest)
+      }
+
+      const timeout = (rest[1] as { timeout: number }).timeout
+      timeouts.push(timeout)
+      shift += timeout
+      const error = Object.assign(new Error(`spawnSync ${command} ETIMEDOUT`), { code: 'ETIMEDOUT' })
+
+      return { error, output: [], pid: 4242, signal: 'SIGTERM', status: null, stderr: '', stdout: '' }
+    }) as never)
+
+    return { advance: (ms: number) => void (shift += ms), timeouts }
+  }
+
+  it('is asked its start time within what is left of the wait, so a slow answer never stretches it', () => {
+    const [a] = saved('A')
+    holdLock({ at: Date.now() - 60_000 })
+    const slow = slowStartTime()
+    const started = performance.now()
+
+    expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+
+    expect(performance.now() - started).toBeLessThan(journalLockTiming.wait + 50)
+    expect(slow.timeouts).toHaveLength(1)
+    expect(slow.timeouts[0]).toBeLessThanOrEqual(journalLockTiming.wait)
+    expect(onDisk()).toEqual(['A'])
+  })
+
+  it('is not asked again within 1 s of a query that timed out returning', () => {
+    const [a] = saved('A')
+    holdLock({ at: Date.now() - 60_000 })
+    const slow = slowStartTime()
+    const seen: number[] = []
+
+    // A write whose query takes its whole 1 s wait, then writes 0.5 s and 1.1 s after it returned.
+    for (const [step, wait] of [[0, 1_000], [500, 200], [600, 200]] as const) {
+      slow.advance(step)
+      journalLockTiming.wait = wait
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+      seen.push(slow.timeouts.length)
+    }
+
+    expect(seen).toEqual([1, 1, 2])
+    expect(onDisk()).toEqual(['A'])
+  })
+
+  it('is not asked its start time with under 50 ms of the wait left', () => {
+    const [a] = saved('A')
+    journalLockTiming.wait = 40
+    holdLock({ at: Date.now() - 60_000 })
+    // Asked, it would answer a process started after the lock, and the lock would be taken over.
+    answerStartTime(name, startOutput(name, Date.now()))
+
+    expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+    expect(startQueries(name)).toHaveLength(0)
+  })
+
+  it('is not asked its start time while the lock is younger than the stale bound', () => {
+    const [a] = saved('A')
+    holdLock({})
+    answerStartTime(name, startOutput(name, Date.now() + 60_000))
+
+    expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+    expect(startQueries(name)).toHaveLength(0)
+  })
+
+  // Windows has no process with pid 1, as here: the default holder must still be a live client.
+  it('of the default test holder keeps its lock where pid 1 does not run', () => {
+    const kill = process.kill.bind(process)
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: number | string) => {
+      if (pid === 1) {
+        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+      }
+
+      return kill(pid, signal)
+    }) as never)
+    const [a] = saved('A')
+    journalLockTiming.wait = 50
+    holdLock({})
+
+    expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+    expect(onDisk()).toEqual(['A'])
+  })
 })
 
 it.each([
@@ -619,6 +901,56 @@ it('reports a write that landed as landed when the release after it fails, and t
 
   expect(onDisk()).toEqual(['A3'])
   expect(existsSync(lockFile())).toBe(false)
+})
+
+// A save whose release cannot read its lock back (EACCES): the record lands and the lock is left.
+const saveFailingRelease = (item: QueueItem) => {
+  withPendingInputLock(destination.profileHome, () => {
+    savePendingInput(item)
+
+    vi.mocked(readFileSync).mockImplementation(((...args: Parameters<typeof real.readFileSync>) => {
+      if (args[0] === lockFile()) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+      }
+
+      return real.readFileSync(...args)
+    }) as never)
+  })
+
+  vi.mocked(readFileSync).mockImplementation(real.readFileSync)
+}
+
+it('lets another client in after its release fails, while it writes nothing more', async () => {
+  const [a] = saved('A', 'B')
+  saveFailingRelease({ ...a!, text: 'A2', display: 'A2' })
+  expect(existsSync(lockFile())).toBe(true) // left behind
+
+  expect(await otherClient('remove', 'B', 0).exited).toBe('ok')
+  expect(onDisk()).toEqual(['A2'])
+  expect(existsSync(lockFile())).toBe(false)
+}, 60_000)
+
+it('retries a failed release on a timer that does not keep the process alive', () => {
+  const [a] = saved('A')
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  saveFailingRelease({ ...a!, text: 'A2', display: 'A2' })
+
+  expect(timers).toHaveBeenCalledTimes(1)
+  expect(timers.mock.calls[0]?.[1]).toBe(100)
+  expect((timers.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(false)
+})
+
+it('leaves a lock another client took over in place when it retries a failed release', async () => {
+  const [a] = saved('A')
+  saveFailingRelease({ ...a!, text: 'A2', display: 'A2' })
+  // A client on another host judged the lock left behind stale by its age and took it over.
+  real.rmSync(lockFile())
+  holdLock({ host: `not-${hostname()}`, token: 'theirs' })
+  const theirs = lockText()
+
+  await new Promise(resolve => setTimeout(resolve, 500))
+
+  expect(lockText()).toBe(theirs)
 })
 
 const lockText = () => real.readFileSync(lockFile(), 'utf8')

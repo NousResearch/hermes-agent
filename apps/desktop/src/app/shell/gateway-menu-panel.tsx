@@ -24,7 +24,7 @@ interface GatewayMenuPanelProps {
   inferenceStatus: RuntimeReadinessResult | null
   onClose: () => void
   onOpenSystem: () => void
-  statusSnapshot: StatusResponse | null
+  statusSnapshot: Pick<StatusResponse, 'gateway_platforms'> | null
 }
 
 const LOG_TAIL = 120
@@ -264,7 +264,7 @@ export function GatewayMenuPanel({
                 <span className="truncate capitalize">{name}</span>
                 <span className="flex items-center gap-1.5 text-[0.66rem] text-muted-foreground">
                   <StatusDot tone={platformStatusTone({ state: platform.state })} />
-                  {prettyState(platform.state)}
+                  {platform.state ? prettyState(platform.state) : t.messaging.unknown}
                 </span>
               </li>
             ))}

@@ -20,7 +20,7 @@ export interface GatewayHealthPillCopy {
 }
 
 export interface GatewayHealthPlatform {
-  state: string
+  state?: null | string
 }
 
 export interface GatewayHealthPillInput {

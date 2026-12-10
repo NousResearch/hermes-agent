@@ -1,6 +1,7 @@
 """Receipt-only adapter ingress: the authority, not an HTTP/WS task, owns execution."""
 import asyncio
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import asdict
 
 from gateway.platforms.api_server_store import authority_store
@@ -271,7 +272,8 @@ async def _webhook_retry(authority, event, payload, rows):
     retained = row['payload']['native_text_v1']
     if 'ingress_sha256' in retained:
         # Committed rewritten: the provider resends the delivery as received.
-        same = retained['ingress_sha256'] == ingress_fingerprint(payload, event.raw_message)
+        same = retained['ingress_sha256'] in {ingress_fingerprint(received, event.raw_message)
+                                              for received in _received_forms(payload)}
     else:
         if 'webhook_delivery' not in retained and 'webhook_route' not in retained:
             # A pre-destination receipt is still a receipt, not permission to infer
@@ -280,13 +282,21 @@ async def _webhook_retry(authority, event, payload, rows):
             payload['native_text_v1'].pop('webhook_route')
             if 'provenance' not in retained:
                 payload['native_text_v1'].pop('provenance', None)
-        same = row['payload'] == payload
+        same = row['payload'] in _received_forms(payload)
     if len(rows) != 1 or not same:
         raise AuthorityRefusal('admission_conflict')
     event._webhook_duplicate = True
     receipt = authority._receipt(row)
     finalize_webhook(authority, receipt)
     return receipt
+
+
+def _received_forms(payload):
+    """This delivery as committed now, and as a build that left the event's control flag on committed
+    it: an unchanged provider retry across that upgrade is the same delivery."""
+    earlier = deepcopy(payload)
+    earlier['native_text_v1']['event']['allow_gateway_control'] = True
+    return payload, earlier
 
 
 def finalize_webhook(authority, receipt):

@@ -10,12 +10,15 @@ import hashlib
 import hmac
 import json
 from dataclasses import asdict
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
+from gateway.platforms import webhook
+from gateway.platforms.event import MessageEvent
 from gateway.platforms.webhook import WebhookAdapter
 from gateway.session_envelope import restore_native
 from tests.fixtures.storage_holder import raw_holder
@@ -88,3 +91,52 @@ async def test_webhook_prompt_with_leading_slash_runs_as_text(coalesce):
         executed = restore_native(json.loads(row['payload_json']))
     assert executed.text.startswith('/marker-text')
     assert executed.get_command() is None
+
+
+def _flag_on_event(*args, **kwargs):
+    """The webhook event an earlier build committed: the control flag left at its default."""
+    kwargs['allow_gateway_control'] = True
+    return MessageEvent(*args, **kwargs)
+
+
+def _rewriting_hook():
+    from hermes_cli.plugins import get_plugin_manager
+    manager = get_plugin_manager()
+    manager._discovered = True
+    manager._hooks.setdefault('pre_gateway_dispatch', []).append(
+        lambda event, **_kwargs: {'action': 'rewrite', 'text': 'rewritten ' + event.text})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('rewritten', [False, True])
+async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_retry(rewritten):
+    """Upgrade: a delivery committed before webhook prompts were admitted as text stores the flag on.
+    The provider's unchanged retry after the upgrade gets the duplicate receipt; a retry with changed
+    input under the same delivery id still conflicts; the committed row restores as text. ``rewritten``
+    covers a row a ``pre_gateway_dispatch`` hook rewrote (compared by its ingress fingerprint)."""
+    if rewritten:
+        _rewriting_hook()
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
+        'secret': 'owned-secret', 'routes': {'fixture': {'prompt': '{text}'}}}))
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        async def post(text):
+            body = json.dumps({'text': text}).encode()
+            return await client.post('/webhooks/fixture', data=body, headers={
+                'X-GitHub-Delivery': 'd-old', 'X-Hub-Signature-256':
+                'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()})
+
+        with patch.object(webhook, 'MessageEvent', _flag_on_event):
+            assert (await post('ordinary text')).status == 202
+        retry = await post('ordinary text')
+        assert (retry.status, (await retry.json())['status']) == (200, 'duplicate')
+        assert (await post('changed text')).status == 503
+        runner = adapter._message_handler.__self__
+        [row] = raw_holder(runner.session_authority.persistence)._read_all(
+            'SELECT payload_json FROM session_admissions')
+    payload = json.loads(row['payload_json'])
+    assert payload['native_text_v1']['event']['allow_gateway_control'] is True
+    assert ('ingress_sha256' in payload['native_text_v1']) is rewritten
+    assert restore_native(payload).allow_gateway_control is False

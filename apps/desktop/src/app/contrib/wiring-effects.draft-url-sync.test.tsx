@@ -1001,4 +1001,81 @@ describe('useBrowserDraftUrlSync', () => {
     }
   })
 
+  it('clears pendingDraftPickIntent when an agent pick is aborted by opening a saved session', async () => {
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+    const { rerender } = render(
+      <HashRouter>
+        <RouteAndDraftSyncHarness gatewayState="connecting" />
+      </HashRouter>
+    )
+
+    const pickB = deferred<boolean>()
+    ensureGatewayForAgent.mockImplementationOnce(async () => pickB.promise)
+
+    try {
+      act(() => {
+        newSessionInAgent({ connectionId: 'hosted-b', profile: 'beta' })
+      })
+      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('hosted-b', 'beta', expect.anything()))
+
+      // Opening a saved session aborts B's activation without advancing newChatIntent.
+      await act(async () => {
+        setSelectedStoredSessionId('sess-1')
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // Returning to the preserved draft and reconnecting must still adopt hosted-a/alpha.
+      setSelectedStoredSessionId(null)
+      ensureGatewayForAgent.mockImplementationOnce(async (connectionId: string, profile: string) => {
+        activeConnection.current = connectionId
+        activeProfile.current = profile
+
+        return true
+      })
+      rerender(
+        <HashRouter>
+          <RouteAndDraftSyncHarness gatewayState="open" />
+        </HashRouter>
+      )
+
+      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything()))
+      expect($activeGatewayProfile.get()).toBe('alpha')
+    } finally {
+      pickB.resolve(false)
+    }
+  })
+
+  it('does not restore preserved draft owner when an aborted profile pick rejects', async () => {
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+    render(
+      <HashRouter>
+        <RouteAndDraftSyncHarness gatewayState="open" />
+      </HashRouter>
+    )
+
+    const pickBeta = deferred<void>()
+    ensureGatewayForProfile.mockImplementationOnce(async () => pickBeta.promise)
+
+    try {
+      act(() => {
+        newSessionInProfile('beta')
+      })
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta'))
+
+      act(() => {
+        setSelectedStoredSessionId('sess-1')
+      })
+
+      await act(async () => {
+        pickBeta.reject(new Error('beta offline'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(resolveNewChatOwnerRoute()).toBeNull()
+    } finally {
+      pickBeta.resolve()
+    }
+  })
 })

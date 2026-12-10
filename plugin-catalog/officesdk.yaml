@@ -1,9 +1,9 @@
 name: officesdk
 title: OfficeSDK
 repo: https://github.com/officesdk/officesdk-plugin
-sha: ce1dc2f2807a2bf6cb4c8cba6a42ee7a720300ad
+sha: 60fd7c73bec23d98196dfa32f689821463b7335d
 subdir: catalog/hermes
-version: "1.0.5"
+version: "1.0.6"
 description: >-
   Create, edit, and save Word, Excel, and PowerPoint files beside a Hermes Desktop conversation. On first use, OfficeSDK downloads its native document engine from the OfficeSDK Core GitHub release and editor resources from npm. It verifies the pinned packages and starts a local Node.js service that runs the engine on your Mac. The service listens on loopback and stores its local access credential in the Hermes profile. To link saved files to chat cards, the plugin reads messages and tool results from the active Hermes conversation. File names and selected document content used in AI edits can be sent to your configured model provider.
 maintainer: OfficeSDK
@@ -11,9 +11,9 @@ tier: community
 category: desktop
 platforms: [macos]
 requires_hermes: ">=0.22.0"
-docs_url: https://github.com/officesdk/officesdk-plugin/blob/ce1dc2f2807a2bf6cb4c8cba6a42ee7a720300ad/catalog/hermes/README.md
+docs_url: https://github.com/officesdk/officesdk-plugin/blob/60fd7c73bec23d98196dfa32f689821463b7335d/catalog/hermes/README.md
 screenshots:
-  - https://raw.githubusercontent.com/officesdk/officesdk-plugin/ce1dc2f2807a2bf6cb4c8cba6a42ee7a720300ad/catalog/hermes/docs/presentation-editor.png
+  - https://raw.githubusercontent.com/officesdk/officesdk-plugin/60fd7c73bec23d98196dfa32f689821463b7335d/catalog/hermes/docs/presentation-editor.png
 known_issues:
   - "Requires an Apple silicon Mac and Node.js 22.19 or later. First use needs access to GitHub Releases and npm for OfficeSDK Core 0.3.0-rc.1. The background editor service may continue running between conversations. Its credentials, cached resources and recovery state are stored under the Hermes profile's officesdk-data directory."
 capabilities:

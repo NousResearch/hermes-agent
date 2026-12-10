@@ -952,4 +952,53 @@ describe('useBrowserDraftUrlSync', () => {
       recoverAlpha.resolve(false)
     }
   })
+
+  it('cancels an in-flight pick on Back traversal to bare /#/ so late resolution does not overwrite /#/', async () => {
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+    render(
+      <HashRouter>
+        <RouteAndDraftSyncHarness gatewayState="connecting" />
+      </HashRouter>
+    )
+
+    const pickB = deferred<boolean>()
+    ensureGatewayForAgent.mockImplementationOnce(
+      async (connectionId: string, profile: string, options?: { signal?: AbortSignal }) => {
+        const ok = await pickB.promise
+
+        if (ok && !options?.signal?.aborted) {
+          activeConnection.current = connectionId
+          activeProfile.current = profile
+        }
+
+        return ok
+      }
+    )
+
+    try {
+      act(() => {
+        newSessionInAgent({ connectionId: 'hosted-b', profile: 'beta' })
+      })
+      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('hosted-b', 'beta', expect.anything()))
+
+      act(() => {
+        window.history.replaceState(null, '', '/#/')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+
+      await act(async () => {
+        pickB.resolve(true)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(window.location.hash).toBe('#/')
+      expect(window.location.search).toBe('')
+      expect($activeGatewayProfile.get()).toBe('default')
+      expect(activeConnection.current).toBe('local')
+    } finally {
+      pickB.resolve(false)
+    }
+  })
+
 })

@@ -23,7 +23,7 @@ import {
 } from '@/lib/browser-session-url'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-url-sync'
-import { currentNewChatIntent, pinNewChatRoute } from '@/store/profile'
+import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
@@ -443,6 +443,9 @@ export function useRouteResume({
       if (explicitOwner) {
         clearPendingDraftPick()
         pinNewChatRoute(explicitOwner)
+      } else if (supportsBrowserDraftUrl()) {
+        clearPendingDraftPick()
+        invalidateNewChatIntent()
       }
 
       popstateTargetRef.current = { intent: currentNewChatIntent(), locationKey: browserLocationKey() }

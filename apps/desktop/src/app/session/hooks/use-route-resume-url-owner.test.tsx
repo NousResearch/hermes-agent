@@ -2,6 +2,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { beginPendingDraftPick, hasPendingDraftPick } from '@/store/draft-url-sync'
+import { currentNewChatIntent } from '@/store/profile'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 
 const adoptRoutedNewChatOwner = vi.hoisted(() => vi.fn((..._args: unknown[]) => undefined))
@@ -674,5 +676,45 @@ describe('useRouteResume URL owner routing', () => {
       connectionId: 'hosted-a',
       profile: 'alpha'
     })
+  })
+
+  it('revokes a pending draft pick on browser popstate to a bare local draft /#/', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+
+    render(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="connecting"
+        locationPathname="/"
+        locationSearch="?connection=hosted-a&profile=alpha"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    const intentBefore = currentNewChatIntent()
+    beginPendingDraftPick(intentBefore)
+
+    act(() => {
+      window.history.replaceState(null, '', '/#/')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    expect(currentNewChatIntent()).not.toBe(intentBefore)
+    expect(hasPendingDraftPick(intentBefore)).toBe(false)
   })
 })

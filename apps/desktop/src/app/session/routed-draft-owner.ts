@@ -19,7 +19,8 @@ import {
   currentNewChatIntent,
   ensureGatewayAgent,
   normalizeProfileKey,
-  pinNewChatRoute
+  pinNewChatRoute,
+  subscribeNewChatIntent
 } from '@/store/profile'
 import { $profileSwitchPending } from '@/store/profile-switch-state'
 import { exitProjectScope } from '@/store/project-scope'
@@ -98,6 +99,11 @@ export function adoptRoutedNewChatOwner(
     (!preserveFailureRetry || (!hasPendingDraftPick(intent) && !$profileSwitchPending.get()))
   const stopDraft = $freshDraftKey.listen(abort)
   const stopFreshRequest = $freshSessionRequest.listen(abort)
+  const stopIntent = subscribeNewChatIntent(revision => {
+    if (revision !== intent) {
+      activation.abort()
+    }
+  })
   const stopRoute = $newChatRoute.listen(abort)
   const stopProfile = $newChatProfile.listen(abort)
   const stopPendingPick = preserveFailureRetry
@@ -152,6 +158,7 @@ export function adoptRoutedNewChatOwner(
     .finally(() => {
       stopDraft()
       stopFreshRequest()
+      stopIntent()
       stopRoute()
       stopProfile()
       stopPendingPick?.()

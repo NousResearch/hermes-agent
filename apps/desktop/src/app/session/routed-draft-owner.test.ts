@@ -29,7 +29,7 @@ vi.mock('@/store/notifications', () => ({
   notifyError: (...args: unknown[]) => notifyError(...args)
 }))
 
-import { currentNewChatIntent, pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
+import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
 import { $profileSwitchFailure, $profileSwitchPending } from '@/store/profile-switch-state'
 
 import { adoptRoutedNewChatOwner, isRoutedDraftSupersededByPick } from './routed-draft-owner'
@@ -179,6 +179,30 @@ describe('adoptRoutedNewChatOwner', () => {
     // Starting a Retry immediately aborts recovery without emitting an error toast.
     $profileSwitchPending.set('beta')
     expect(capturedOptions?.signal?.aborted).toBe(true)
+
+    dial.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect($committedDraftOwner.get()).toBeNull()
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it('aborts an in-flight routed adoption when invalidateNewChatIntent fires (e.g. Back to bare /#/)', async () => {
+    const dial = deferred<void>()
+    let capturedSignal: AbortSignal | undefined
+    ensureGatewayAgent.mockImplementationOnce(
+      async (_conn: string, _profile: string, options?: { signal?: AbortSignal }) => {
+        capturedSignal = options?.signal
+        await dial.promise
+      }
+    )
+
+    adoptRoutedNewChatOwner({ connectionId: 'hosted-a', profile: 'alpha' })
+    expect(capturedSignal?.aborted).toBe(false)
+
+    invalidateNewChatIntent()
+    expect(capturedSignal?.aborted).toBe(true)
 
     dial.resolve()
     await Promise.resolve()

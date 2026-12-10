@@ -185,3 +185,13 @@ def test_doctor_still_checks_the_plugin_under_in_process_isolation(home, tmp_pat
     out = capsys.readouterr().out
     assert "1 tool(s)" in out and "ERROR" not in out
     assert len(_ran(marker)) == 1
+
+
+def test_doctor_still_checks_a_bundled_plugin_under_host_isolation(home, tmp_path, monkeypatch, capsys):
+    directory, marker = _plugin(tmp_path, "tool")
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(directory.parent))
+    _config(home, "host")
+    cmd_plugin_doctor(str(directory))
+    out = capsys.readouterr().out
+    assert "1 tool(s)" in out and "ERROR" not in out
+    assert len(_ran(marker)) == 1

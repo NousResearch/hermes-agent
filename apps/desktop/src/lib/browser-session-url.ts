@@ -1,58 +1,24 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import type { ParsedSessionRouteOwner, SessionRouteOwner } from '@/app/routes'
 import { hostHas } from '@/lib/host-capabilities'
+import {
+  NEW_CHAT_ROUTE,
+  normalizedRouteOwner,
+  type ParsedSessionRouteOwner,
+  routePathname,
+  type SessionRouteOwner,
+  sessionRouteOwner
+} from '@/lib/route-owner'
 import { windowConnectionOverride, windowProfileOverride } from '@/store/windows'
 
-const NEW_CHAT_PATH = '/'
-
-function normalizedOwner(owner?: SessionRouteOwner | null): { connectionId: string; profile: string } | null {
-  if (!owner) {
-    return null
-  }
-
-  const connectionId = owner.connectionId?.trim() || LOCAL_CONNECTION_ID
-  const profile = (owner.targetProfile ?? owner.profile ?? '').trim() || 'default'
-
-  return { connectionId, profile }
-}
-
-function parseRouteOwnerSearch(search: string): ParsedSessionRouteOwner | null {
-  const query = search.startsWith('?') ? search.slice(1) : search
-
-  if (!query) {
-    return null
-  }
-
-  const params = new URLSearchParams(query)
-  const connectionId = params.get('connection')?.trim() || ''
-  const profile = params.get('profile')?.trim() || ''
-
-  if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
-    return { connectionId, profile: profile || 'default' }
-  }
-
-  if (profile) {
-    return { connectionId: LOCAL_CONNECTION_ID, profile }
-  }
-
-  return null
-}
-
-function hashPathname(raw: string): string {
-  const cut = raw.search(/[?#]/)
-
-  return cut === -1 ? raw : raw.slice(0, cut)
-}
-
 export function newChatRoute(owner?: SessionRouteOwner | null): string {
-  const target = normalizedOwner(owner)
+  const target = normalizedRouteOwner(owner)
 
   if (!target || target.connectionId === LOCAL_CONNECTION_ID) {
-    return NEW_CHAT_PATH
+    return NEW_CHAT_ROUTE
   }
 
-  return `${NEW_CHAT_PATH}?${new URLSearchParams({ connection: target.connectionId, profile: target.profile }).toString()}`
+  return `${NEW_CHAT_ROUTE}?${new URLSearchParams({ connection: target.connectionId, profile: target.profile }).toString()}`
 }
 
 export function routeNewChatOwnerFromHash(
@@ -60,13 +26,13 @@ export function routeNewChatOwnerFromHash(
 ): ParsedSessionRouteOwner | null {
   const raw = hash.replace(/^#/, '')
 
-  if (hashPathname(raw) !== NEW_CHAT_PATH) {
+  if (routePathname(raw) !== NEW_CHAT_ROUTE) {
     return null
   }
 
   const queryIndex = raw.indexOf('?')
 
-  return queryIndex === -1 ? null : parseRouteOwnerSearch(raw.slice(queryIndex))
+  return queryIndex === -1 ? null : sessionRouteOwner(raw.slice(queryIndex))
 }
 
 function windowSearchOwner(search: string): { connectionId: string; profile: string } | null {
@@ -89,7 +55,7 @@ export function sessionRouteOwnerForWindow(
   owner?: SessionRouteOwner | null,
   search = typeof window === 'undefined' ? '' : window.location.search
 ): SessionRouteOwner | undefined {
-  const target = normalizedOwner(owner)
+  const target = normalizedRouteOwner(owner)
 
   if (!target) {
     return undefined
@@ -120,7 +86,7 @@ export function clearStaleBrowserProfileSearch(owner?: SessionRouteOwner | null)
     return false
   }
 
-  const target = normalizedOwner(owner)
+  const target = normalizedRouteOwner(owner)
 
   if (!target) {
     return false
@@ -179,7 +145,7 @@ export function syncBrowserNewChatUrl(
     return false
   }
 
-  const target = normalizedOwner(owner)
+  const target = normalizedRouteOwner(owner)
 
   if (!target) {
     return false
@@ -190,7 +156,7 @@ export function syncBrowserNewChatUrl(
     const hasPeerParams =
       url.searchParams.has('connectionId') || url.searchParams.has('peer') || url.searchParams.has('profileWindow')
     const rawHash = url.hash.replace(/^#/, '')
-    const hashNeedsReset = hashPathname(rawHash) === NEW_CHAT_PATH && rawHash !== NEW_CHAT_PATH
+    const hashNeedsReset = routePathname(rawHash) === NEW_CHAT_ROUTE && rawHash !== NEW_CHAT_ROUTE
     let changed = false
 
     if (currentProfile !== target.profile || hasPeerParams) {
@@ -203,7 +169,7 @@ export function syncBrowserNewChatUrl(
     }
 
     if (hashNeedsReset) {
-      replaceNewChatHashRoute(NEW_CHAT_PATH, navigate)
+      replaceNewChatHashRoute(NEW_CHAT_ROUTE, navigate)
       changed = true
     }
 
@@ -212,7 +178,7 @@ export function syncBrowserNewChatUrl(
 
   const cleared = clearStaleBrowserProfileSearch(target)
   const nextRoute = newChatRoute(sessionRouteOwnerForWindow(target))
-  const currentHashRoute = window.location.hash.replace(/^#/, '') || NEW_CHAT_PATH
+  const currentHashRoute = window.location.hash.replace(/^#/, '') || NEW_CHAT_ROUTE
 
   if (currentHashRoute !== nextRoute) {
     replaceNewChatHashRoute(nextRoute, navigate)

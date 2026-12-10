@@ -123,3 +123,10 @@ def is_proxy_token_under(target: Path, hermes_root: Path) -> bool:
     except ValueError:
         parts = _home_relative_by_identity(dest, hermes_root.resolve())
     return parts is not None and is_proxy_token_path(parts)
+
+
+def external_lands_on_proxy_token(home_rel: str, hermes_root: Path) -> bool:
+    """True when an ``_external/`` backup member (relative to the user's home) lands on a proxy
+    token under ``hermes_root``. The one decision both import passes use: the integrity check and
+    the restore. Resolution errors propagate."""
+    return bool(home_rel) and is_proxy_token_under(Path.home().resolve() / home_rel, hermes_root)

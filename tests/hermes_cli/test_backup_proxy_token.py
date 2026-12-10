@@ -42,24 +42,31 @@ def test_full_backup_leaves_the_proxy_token_and_its_staging_file_out(tmp_path):
     assert set(_KEPT) <= selected
 
 
-def _import(tmp_path, monkeypatch, members: dict[str, str], user_home: Path | None = None) -> tuple[Path, int | None]:
-    """Run a real ``hermes import`` of a ZIP holding ``members`` into ``<tmp>/.hermes``, with
-    ``user_home`` (default ``tmp_path``) as the user's home; return the Hermes home and the
-    command's exit status."""
+def _import(tmp_path, monkeypatch, members: dict[str, str], user_home: Path | None = None, *,
+            active: str = ".hermes", damaged: str | None = None) -> tuple[Path, int | None]:
+    """Run a real ``hermes import`` of a ZIP holding ``members`` into ``<tmp>/<active>``, with
+    ``user_home`` (default ``tmp_path``) as the user's home; the ``damaged`` member fails its CRC.
+    Return the Hermes home and the command's exit status."""
     import hermes_cli.gateway as gateway_mod
     from hermes_cli.backup import run_import
 
     monkeypatch.setattr(service_setup, "ensure_gateway_service", lambda **kw: False)
     monkeypatch.setattr(gateway_mod, "_is_service_running", lambda: False)
-    hermes_home = tmp_path / ".hermes"
-    hermes_home.mkdir()
+    hermes_home = tmp_path / active
+    hermes_home.mkdir(parents=True)
     (hermes_home / "config.yaml").write_text("model: live\n")
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(Path, "home", lambda: user_home or tmp_path)
     zip_path = tmp_path / "backup.zip"
-    with zipfile.ZipFile(zip_path, "w") as zf:
+    with zipfile.ZipFile(zip_path, "w") as zf:  # stored: a flipped data byte fails the CRC
         for name, content in members.items():
             zf.writestr(name, content)
+    if damaged:
+        with zipfile.ZipFile(zip_path) as zf:
+            info = zf.getinfo(damaged)
+        raw = bytearray(zip_path.read_bytes())
+        raw[info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)] ^= 0xFF
+        zip_path.write_bytes(bytes(raw))
     status = run_import(Namespace(zipfile=str(zip_path), force=True))
     return hermes_home, status
 
@@ -138,3 +145,24 @@ def test_an_unresolvable_external_destination_is_reported_and_the_import_continu
     assert not (tmp_path / ".cache-x/locked/notes.json").exists()
     assert (tmp_path / ".honcho/config.json").read_text() == "{}\n"
     assert (hermes_home / "config.yaml").read_text() == "model: restored\n"
+
+
+def test_a_damaged_external_proxy_token_member_does_not_block_the_restore(tmp_path, monkeypatch):
+    """The integrity pre-flight checks only members the restore writes; an ``_external/`` member
+    that lands on the proxy token is never written, so its damage cannot refuse the archive."""
+    members = {"_external/.hermes/proxy_token": "archived-proxy-token\n", "_external/.honcho/config.json": "{}\n",
+               "config.yaml": "model: restored\n"}
+    hermes_home, status = _import(tmp_path, monkeypatch, members, damaged="_external/.hermes/proxy_token")
+
+    assert status is None
+    assert (hermes_home / "config.yaml").read_text() == "model: restored\n"
+    assert (tmp_path / ".honcho/config.json").read_text() == "{}\n"
+    assert not (hermes_home / "proxy_token").exists()
+
+
+def test_a_damaged_external_member_the_restore_writes_still_blocks_it(tmp_path, monkeypatch):
+    members = {"_external/.honcho/config.json": "{}\n", "config.yaml": "model: restored\n"}
+    hermes_home, status = _import(tmp_path, monkeypatch, members, damaged="_external/.honcho/config.json")
+
+    assert status == 1
+    assert (hermes_home / "config.yaml").read_text() == "model: live\n"

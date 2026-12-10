@@ -32,7 +32,7 @@ from hermes_cli.config_backend import drop_other_access, require_file_tooling, s
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    is_proxy_token_path, is_proxy_token_under, profile_root_entry)
+    external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -632,14 +632,15 @@ def _import_skipped(rel: str) -> bool:
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
 
 
-def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
-    """Classify an archive member exactly as the restore does: return ``(rel, skipped)``.
-
-    ``_external/`` members are home-relative and never skipped; every other member is
-    HERMES_HOME-relative after stripping the archive ``prefix``. Shared by the integrity
-    pre-flight and ``_import_members`` so the two cannot disagree on what gets restored."""
+def _import_member_rel(member: str, prefix: str, hermes_root: Path) -> tuple[str, bool]:
+    """Classify a member exactly as the restore does, for the integrity pre-flight: ``(rel, skipped)``. ``_external/``
+    members are home-relative, skipped only on a proxy token; the rest are HERMES_HOME-relative after ``prefix``."""
     if member.startswith(_EXTERNAL_PREFIX):
-        return member[len(_EXTERNAL_PREFIX):], False
+        rel = member[len(_EXTERNAL_PREFIX):]
+        try:
+            return rel, external_lands_on_proxy_token(rel, hermes_root)
+        except OSError:
+            return rel, False  # checked like a kept member; the restore reports it
     rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
     return rel, _import_skipped(rel)
 
@@ -708,7 +709,7 @@ def run_import(args) -> Optional[int]:
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
         live_records = _records_of_live_profiles(members, prefix, hermes_root)
-        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]
+        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix, hermes_root)[1]
                                              and _archived_record_name(m, prefix) not in live_records])
         if corrupt:
             _print_capped(f"Error: backup archive is damaged ({len(corrupt)} member(s) fail to "
@@ -854,7 +855,7 @@ def _import_external_member(
         errors.append(f"  {member}: path traversal blocked")
         return False
     try:
-        if is_proxy_token_under(target, hermes_root):
+        if external_lands_on_proxy_token(member[len(_EXTERNAL_PREFIX):], hermes_root):
             return False
         target.parent.mkdir(parents=True, exist_ok=True)
         _extract_member_atomically(zf, member, target, new_file_mode)
@@ -892,8 +893,7 @@ def _import_members_exclusive(
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     for member in members:
-        # External memory-provider state under the reserved ``_external/`` arc prefix restores to its
-        # original home-relative location (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
+        # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
                 continue

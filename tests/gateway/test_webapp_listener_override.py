@@ -396,3 +396,41 @@ def test_loopback_provisioned_token_mints_redeemable_socket_and_file_tickets(tmp
             await run_api.stop_gateway_api(handle)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("captured_argv", "profile", "expected_listen"), [
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--listen", "127.0.0.1:9119"], "default", "127.0.0.1:9119"),
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--listen=127.0.0.1:9119"], "default", "127.0.0.1:9119"),
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--listen=[::1]:9119"], "default", "[::1]:9119"),
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--listen", "127.0.0.1:9119", "--listen=127.0.0.1:9222"],
+     "worker", "127.0.0.1:9222"),
+    (["python", "-m", "hermes_cli.main", "gateway", "run"], "default", None),
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--listen"], "default", None),
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--listen="], "default", None),
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--listen", "127.0.0.1:99999"], "default", None),
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--", "--listen", "127.0.0.1:9119"], "default", None),
+    (None, "default", None),
+])
+def test_detached_update_restart_preserves_listen_flag(monkeypatch, captured_argv, profile, expected_listen):
+    """``launch_detached_profile_gateway_restart`` forwards valid ``--listen`` flags (both space
+    and ``=`` forms) into the replacement argv and ignores absent or malformed values safely."""
+    from hermes_cli import gateway as gw
+
+    spawned: list[tuple[int, list[str], bool]] = []
+    monkeypatch.setattr(gw, "_capture_gateway_argv", lambda _pid: captured_argv)
+    monkeypatch.setattr(
+        gw,
+        "_spawn_gateway_restart_watcher",
+        lambda old_pid, run_argv, *, host=None, home=None: (spawned.append((old_pid, list(run_argv), host)), True)[1],
+    )
+
+    assert gw.launch_detached_profile_gateway_restart(profile, 4242) is True
+    assert len(spawned) == 1
+    old_pid, run_argv, host = spawned[0]
+    assert old_pid == 4242
+    assert host is (profile == "default")
+    if expected_listen is None:
+        assert "--listen" not in run_argv
+    else:
+        idx = run_argv.index("--listen")
+        assert run_argv[idx + 1] == expected_listen

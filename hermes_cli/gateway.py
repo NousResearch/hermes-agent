@@ -930,13 +930,31 @@ def find_windows_gateway_services(
     return [found[name] for name in sorted(found)]
 
 
-def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False, sessions_only: bool = False) -> list[str]:
+def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False, sessions_only: bool = False,
+                                  listen: str | None = None) -> list[str]:
     """Restart command outside a service; *idle_exit*: it replaces an on-demand gateway, so it is one too."""
     from hermes_cli._launchers import runtime_command
     from hermes_cli.gateway_runtime_start import on_demand_run_flags
     selector = ["--profile", profile] if profile != "default" else []
-    return runtime_command(PROJECT_ROOT, [*selector, "gateway", "run", "--replace",
-                                          *(on_demand_run_flags(sessions_only) if idle_exit else ())])
+    extra = [*(on_demand_run_flags(sessions_only) if idle_exit else ()), *(("--listen", listen) if listen else ())]
+    return runtime_command(PROJECT_ROOT, [*selector, "gateway", "run", "--replace", *extra])
+
+
+def _extract_listen_arg(argv) -> str | None:
+    """Validated ``--listen`` value from a captured gateway argv, or None when absent/invalid."""
+    raw, it = None, iter(argv)
+    for token in it:
+        if token == "--":
+            break
+        raw = next(it, None) if token == "--listen" else token[9:] if token.startswith("--listen=") else raw
+    if not raw:
+        return None
+    from gateway.webapp_listener import ListenAddressError, parse_listen_address
+    try:
+        host, port = parse_listen_address(raw)
+        return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    except ListenAddressError:
+        return None
 
 
 def _capture_gateway_argv(pid: int) -> list[str] | None:
@@ -946,11 +964,8 @@ def _capture_gateway_argv(pid: int) -> list[str] | None:
         return None
     try:
         import psutil  # type: ignore
-    except ImportError:
-        return None
-    try:
         argv = list(psutil.Process(pid).cmdline() or [])
-    except Exception:  # NoSuchProcess / AccessDenied / ZombieProcess included
+    except Exception:  # ImportError / NoSuchProcess / AccessDenied / ZombieProcess
         return None
     if not argv:
         return None
@@ -965,17 +980,9 @@ def _capture_gateway_argv(pid: int) -> list[str] | None:
 
 
 def _prepare_profile_gateway_update_restart(profile: str, pid: int) -> str | None:
-    """Choose who relaunches a profile gateway after ``hermes update``: ``--external-supervisor`` gateways
-    exit back to their manager (a detached watcher would race its replacement); otherwise arm the
-    profile-derived detached watcher, falling back to replaying the captured command line.
-
-    When the profile-derived relaunch cannot be armed -- typically because ``_gateway_run_args_for_profile``
-    cannot rebuild a run argv for this profile -- fall back to replaying the process's own captured command
-    line, which is what ``launch_detached_gateway_restart_by_cmdline`` exists for and what the Windows
-    post-update path already does for its unmapped gateways. Without this the caller has no way to relaunch
-    the process and (before #88654) silently left it running pre-update modules against post-update code on
-    disk. ``argv`` is already captured above, so the fallback costs nothing extra.
-    """
+    """Choose who relaunches a profile gateway after ``hermes update``: ``--external-supervisor`` exits
+    back to its manager; otherwise arm the profile-derived detached watcher, falling back to replaying
+    the captured command line if that cannot be armed (#88654)."""
     argv = _capture_gateway_argv(pid)
     if argv and "--external-supervisor" in argv:
         return "external-supervisor"
@@ -992,10 +999,11 @@ def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str]
 
 
 def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
-    """Relaunch a manually-run profile gateway after its current PID exits (on demand if it ran on demand)."""
+    """Relaunch a manually-run profile gateway after its current PID exits (preserving on-demand and ``--listen`` flags)."""
     argv = (_capture_gateway_argv(old_pid) or ()) if old_pid > 0 else ()
     return old_pid > 0 and _spawn_gateway_restart_watcher(old_pid, _gateway_run_args_for_profile(
-        profile, idle_exit="--idle-exit" in argv, sessions_only="--sessions-only" in argv), host=profile == "default")
+        profile, idle_exit="--idle-exit" in argv, sessions_only="--sessions-only" in argv,
+        listen=_extract_listen_arg(argv)), host=profile == "default")
 
 
 GATEWAY_RESTART_WATCHER_TIMEOUT_S = 120

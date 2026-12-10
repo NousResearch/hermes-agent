@@ -99,6 +99,7 @@ export const zhHantChrome = {
     noMatch: query => `沒有工作階段符合「${query}」。`,
     results: '結果',
     pinned: '已釘選',
+    resizePinned: '調整釘選區大小（按兩下重設）',
     sessions: '工作階段',
     terminal: '終端機',
     files: '檔案',

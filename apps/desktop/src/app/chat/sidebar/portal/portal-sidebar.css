@@ -404,8 +404,75 @@
 }
 
 .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+  position: relative;
   flex: 0 1 auto;
   max-height: 45%;
+}
+
+/* Pinned ↔ Agents sash: an 8px strip centred in the section gap under Pinned. The hairline only
+   shows on hover, focus or drag, so the resting sidebar looks unchanged. */
+.portal-sidebar .portal-pinned-resize {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  bottom: calc(-0.5 * var(--portal-sidebar-section-gap) - 0.25rem);
+  height: 0.5rem;
+  cursor: row-resize;
+  /* A vertical touch drag belongs to the strip, not to the page's pan. */
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.portal-sidebar .portal-pinned-resize::after {
+  position: absolute;
+  inset-inline: var(--portal-sidebar-bleed, 0.75rem);
+  top: 50%;
+  height: 1px;
+  background: var(--ui-stroke-tertiary);
+  content: '';
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .portal-sidebar .portal-pinned-resize::after {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
+.portal-sidebar .portal-pinned-resize:is(:hover, :active)::after {
+  opacity: 1;
+}
+
+.portal-sidebar .portal-pinned-resize:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
+}
+
+/* Once Pinned has been sized by hand (or while it is), Agents keeps only its caption and a peek of
+   its list, so a short window can hand nearly the whole column to Pinned. The strip reads this
+   floor from here, so where it stops on screen is where it saves. Touch keeps the stock floor,
+   which its taller caption needs. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-sidebar [data-slot='pinned-section']:is([data-resized], [data-resizing]) ~ [data-slot='agent-section'] {
+    min-height: 3rem;
+  }
+}
+
+/* Touch: the strip shows its line at rest and takes a full touch target around it. */
+@media (hover: none), (pointer: coarse) {
+  .portal-sidebar .portal-pinned-resize::before {
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: var(--portal-touch-target);
+    content: '';
+    transform: translateY(-50%);
+  }
+
+  .portal-sidebar .portal-pinned-resize::after {
+    opacity: 1;
+  }
 }
 
 /* An empty Pinned (HADESK-132): the section stands down, but its drop target stays mounted — out of

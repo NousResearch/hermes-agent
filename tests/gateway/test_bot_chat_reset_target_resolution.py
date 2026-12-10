@@ -373,3 +373,17 @@ def test_untracked_compression_after_reset_resolves_to_deepest_tip(reset_bot_cha
         msgs = client.get(f"/api/sessions/{reset_bot_chat.owner}/messages").json()
         assert msgs["session_id"] == reset_bot_chat.owner
         assert msgs["messages"][-1]["content"] == "post-compression reply"
+
+
+def test_ws_resume_of_reset_bot_chat_follows_local_receipt_to_live_segment(reset_bot_chat):
+    """session.resume on the logical owner rebinds to the live post-reset segment, not the dead root."""
+    from tui_gateway import server
+
+    ctx = server._Resume("req-resume", {}, reset_bot_chat.owner)
+    ctx.persistence = reset_bot_chat.store
+    ctx.found = {"id": reset_bot_chat.owner, "title": "Bot Chat"}
+
+    server._resume_follow_tip(ctx)
+
+    assert ctx.target == reset_bot_chat.child
+    assert ctx.found["id"] == reset_bot_chat.child

@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 
-import { sourceUpdateChannel, sourceUpdateTrack } from './updates'
-import { packagedUpdateChannel } from './updates-channel'
+import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from './updates-channel'
 
 const status = (fields: Partial<DesktopUpdateStatus>): DesktopUpdateStatus => ({
   supported: true,

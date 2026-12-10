@@ -20,7 +20,8 @@ import { resolveUpdateCopy, rollbackRelease, type UpdateTarget } from '@/lib/upd
 import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseTag } from '@/lib/update-notes'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { retryBackendUpdatePreflight, setUpdateOverlayOpen, sourceUpdateChannel } from '@/store/updates'
+import { retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import { sourceUpdateChannel } from '@/store/updates-channel'
 
 import { BackendUpdatePreflightNotice } from './backend-update-wait-panel'
 import { PortalUpdatePitch } from './updates-portal-views'

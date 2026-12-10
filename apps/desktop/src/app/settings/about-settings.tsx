@@ -29,12 +29,10 @@ import {
   refreshDesktopVersion,
   refreshPrestagePreference,
   setPrestagePreference,
-  sourceUpdateChannel,
-  sourceUpdateTrack,
   startActiveUpdate,
   type UpdateTarget
 } from '@/store/updates'
-import { packagedUpdateChannel } from '@/store/updates-channel'
+import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {

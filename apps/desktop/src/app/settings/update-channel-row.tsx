@@ -21,11 +21,14 @@ import {
   checkUpdates,
   setBackendUpdateChannel,
   setUpdateChannel,
-  type SourceUpdateChannel,
-  sourceUpdateChannel,
   type UpdateTarget
 } from '@/store/updates'
-import { type PackagedUpdateChannel, packagedUpdateChannel } from '@/store/updates-channel'
+import {
+  type PackagedUpdateChannel,
+  packagedUpdateChannel,
+  type SourceUpdateChannel,
+  sourceUpdateChannel
+} from '@/store/updates-channel'
 
 import { ListRow, Pill } from './primitives'
 

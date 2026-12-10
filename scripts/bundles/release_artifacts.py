@@ -1251,9 +1251,9 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
     """Verify versioned uploads and stage APT content-addressed files, not indexes."""
     from scripts.releases.r2 import put
 
+    channel = release_channel(manifest["tag"])
     validate_candidates(manifest, manifest["tag"], manifest["commit"], public_base,
                         archive=manifest["archive"])
-    channel = release_channel(manifest["tag"])
     files = manifest.get("files", [])
     if not files or len({item["path"] for item in files}) != len(files):
         raise ValueError("Missing or duplicate candidate file receipts")

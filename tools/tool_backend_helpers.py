@@ -196,6 +196,7 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
         if (
             (key_env := str(entry.get("key_env") or entry.get("api_key_env") or "").strip())
             and not _env_source_suppressed(provider_id, key_env)
+            and not _env_source_suppressed(f"custom:{provider_id}", key_env)
         ):
             return resolve_provider_secret(key_env, "", env_getter=env_getter)
     except Exception as exc:

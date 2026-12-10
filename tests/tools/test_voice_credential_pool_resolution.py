@@ -37,12 +37,15 @@ def _clean_env(monkeypatch):
     yield
 
 
+import hermes_cli.config as _config_mod
+
+_REAL_LOAD_ENV = _config_mod.load_env
+
+
 @pytest.fixture(autouse=True)
 def _no_dotenv(monkeypatch):
     """Keep the developer's real ~/.hermes/.env out of these tests."""
-    import hermes_cli.config as config_mod
-
-    monkeypatch.setattr(config_mod, "load_env", dict)
+    monkeypatch.setattr(_config_mod, "load_env", dict)
     yield
 
 
@@ -265,6 +268,32 @@ class TestNamedProviderKeyEnv:
         monkeypatch.setenv(self.KEY_ENV, "gsk-proxy-only")
         assert self._resolve(extra={"base_url": "https://proxy.internal/v1"}) == ""
         assert self._resolve(extra={"base_url": "https://api.groq.com/openai/v1"}) == "gsk-proxy-only"
+
+    def test_real_hermes_home_resolves_suppresses_and_checks_origin(self, tmp_path, monkeypatch):
+        """End-to-end against real config.yaml, .env, and auth.json (no mocked readers)."""
+        from hermes_cli.auth import suppress_credential_source, unsuppress_credential_source
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr(_config_mod, "load_env", _REAL_LOAD_ENV)
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+        monkeypatch.delenv(self.KEY_ENV, raising=False)
+        (tmp_path / ".env").write_text(f"{self.KEY_ENV}=gsk-real-file\n", encoding="utf-8")
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text(
+            f"providers:\n  groq:\n    base_url: https://api.groq.com/openai/v1\n    key_env: {self.KEY_ENV}\n",
+            encoding="utf-8",
+        )
+        assert resolve_provider_secret("GROQ_API_KEY", "groq") == "gsk-real-file"
+
+        suppress_credential_source("groq", f"env:{self.KEY_ENV}")
+        assert resolve_provider_secret("GROQ_API_KEY", "groq") == ""
+
+        unsuppress_credential_source("groq", f"env:{self.KEY_ENV}")
+        cfg.write_text(
+            f"providers:\n  groq:\n    base_url: https://proxy.internal/v1\n    key_env: {self.KEY_ENV}\n",
+            encoding="utf-8",
+        )
+        assert resolve_provider_secret("GROQ_API_KEY", "groq") == ""
 
     @pytest.mark.parametrize("scope,expected", [({"HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY": "mine"}, "mine"), ({}, "")])
     def test_multiplexed_reads_only_the_active_profile_scope(self, monkeypatch, tmp_path, scope, expected):

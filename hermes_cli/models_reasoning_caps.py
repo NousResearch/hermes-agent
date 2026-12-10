@@ -316,6 +316,24 @@ _FLEX_DISK_TTL_SECONDS = 24 * 3600
 _FLEX_FAILURE_TTL_SECONDS = 60
 _flex_memo: dict[str, bool] = {}
 _flex_failed_at: dict[str, float] = {}
+_flex_unknown_logged: set[str] = set()
+
+
+def openrouter_flex_overrides(model_id: Optional[str], provider: Optional[str], base_url: Optional[str], normalize_provider) -> Optional[dict[str, str]]:
+    """``service_tier: "flex"`` for an explicit OpenRouter route only; None elsewhere (first-party
+    OpenAI flex is not wired). A model OpenRouter lists no flex endpoint for is not sent it; when
+    the endpoints document is unreachable flex is sent anyway (OpenRouter routes at standard price
+    if the model has none) and that is logged once per model."""
+    host = (urllib.parse.urlparse(str(base_url or "")).hostname or "").lower()
+    if not provider or normalize_provider(provider) != "openrouter" or host not in ("", "openrouter.ai"):
+        return None
+    has_flex = openrouter_model_has_flex(model_id)
+    if has_flex is False:
+        return None
+    if has_flex is None and model_id not in _flex_unknown_logged:
+        _flex_unknown_logged.add(str(model_id))
+        logger.info("OpenRouter flex endpoints for %s unknown (offline?); sending service_tier=flex anyway", model_id)
+    return {"service_tier": "flex"}
 
 
 def _flex_disk_path() -> Path:
@@ -356,7 +374,7 @@ def openrouter_model_has_flex(model_id: Optional[str], *, timeout: float = 4.0) 
             raise ValueError("endpoints is not a list")
         flex = any(isinstance(e, dict) and e.get("service_tier") == "flex" for e in endpoints)
     except Exception as exc:
-        logger.debug("OpenRouter endpoints lookup for %s failed: %s", model, exc)
+        logger.debug("OpenRouter endpoints lookup for %s failed: %s", model, exc, exc_info=True)
         _flex_failed_at[model] = time.monotonic()
         return None
     _flex_memo[model] = flex
@@ -365,7 +383,7 @@ def openrouter_model_has_flex(model_id: Optional[str], *, timeout: float = 4.0) 
         data[model] = {"ts": time.time(), "flex": flex}
         m._write_json_cache(_flex_disk_path(), data, indent=0, separators=(",", ":"))
     except Exception as exc:
-        logger.debug("Failed to save flex-endpoints disk cache: %s", exc)
+        logger.debug("Failed to save flex-endpoints disk cache: %s", exc, exc_info=True)
     return flex
 
 

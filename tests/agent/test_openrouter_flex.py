@@ -35,7 +35,7 @@ def endpoints_http(monkeypatch):
     monkeypatch.setattr(models, "_urlopen_model_catalog_request", opener)
     monkeypatch.setattr(caps, "_flex_memo", {})
     monkeypatch.setattr(caps, "_flex_failed_at", {})
-    monkeypatch.setattr(models, "_flex_unknown_logged", set())
+    monkeypatch.setattr(caps, "_flex_unknown_logged", set())
     return state
 
 

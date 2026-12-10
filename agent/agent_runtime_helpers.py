@@ -2052,8 +2052,7 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
-            if engine_defs := context_engine_tool_defs(agent):
-                dispatch_kwargs["engine_tool_defs"] = engine_defs
+            if (engine_defs := context_engine_tool_defs(agent)): dispatch_kwargs["engine_tool_defs"] = engine_defs
             if skip_tool_execution_middleware:
                 dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
@@ -3184,28 +3183,12 @@ def force_close_tcp_sockets(client: Any) -> int:
 
 
 __all__ = [
-    "_iter_pool_sockets",
-    "anthropic_prompt_cache_policy",
-    "apply_pending_steer_to_tool_results",
-    "blank_cache_policy_stub",
-    "convert_to_trajectory_format",
-    "copy_reasoning_content_for_api",
-    "create_openai_client",
-    "drop_thinking_only_and_merge_users",
-    "dump_api_request_debug",
-    "extract_api_error_context",
-    "extract_reasoning",
-    "force_close_tcp_sockets",
-    "invoke_tool",
-    "looks_like_codex_intermediate_ack",
-    "plan_cache_sections_for_destination",
-    "prompt_caching_disabled_from_config",
-    "recover_with_credential_pool",
-    "repair_tool_call",
-    "restore_primary_runtime",
-    "sanitize_api_messages",
-    "sanitize_tool_call_arguments",
-    "strip_think_blocks",
-    "switch_model",
-    "try_recover_primary_transport",
+    "_iter_pool_sockets", "anthropic_prompt_cache_policy", "apply_pending_steer_to_tool_results",
+    "blank_cache_policy_stub", "convert_to_trajectory_format", "copy_reasoning_content_for_api",
+    "create_openai_client", "drop_thinking_only_and_merge_users", "dump_api_request_debug",
+    "extract_api_error_context", "extract_reasoning", "force_close_tcp_sockets",
+    "invoke_tool", "looks_like_codex_intermediate_ack", "plan_cache_sections_for_destination",
+    "prompt_caching_disabled_from_config", "recover_with_credential_pool", "repair_tool_call",
+    "restore_primary_runtime", "sanitize_api_messages", "sanitize_tool_call_arguments",
+    "strip_think_blocks", "switch_model", "try_recover_primary_transport",
 ]

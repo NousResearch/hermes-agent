@@ -575,6 +575,7 @@ def _memory_parts(agent: Any) -> list[str]:
         try:
             _engine_block = agent.context_compressor.system_prompt_block()
         except Exception:
+            logger.debug("Context engine system_prompt_block failed", exc_info=True)
             _engine_block = None
         if isinstance(_engine_block, str) and _engine_block.strip():
             parts.append(_engine_block.strip())

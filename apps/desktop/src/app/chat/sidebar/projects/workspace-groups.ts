@@ -67,6 +67,8 @@ export interface SidebarProjectTree {
   // claimed. It has no folder, so no repo/worktree structure — its one lane
   // exists only to carry the rows.
   isNoProject?: boolean
+  // An explicit project's declared folder paths. Absent on auto/Home nodes and from older backends.
+  folders?: null | string[]
   // Set only on a project that exists on another gateway (`withGatewayProjectRows`), with the
   // profile there that a new session in it starts on.
   connectionId?: string

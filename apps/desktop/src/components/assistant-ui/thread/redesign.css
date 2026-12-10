@@ -1519,7 +1519,7 @@
 }
 
 :root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) {
-  --conversation-scaffold-text: var(--portal-text-secondary);
+  --conversation-scaffold-text: var(--portal-text-primary);
   min-height: 1.5rem;
   align-items: center;
   gap: 0.5rem;
@@ -1543,6 +1543,16 @@
   padding-inline-start: 1rem;
 }
 
+/* Match the Redesign scaffold ink floor (design review 2026-11-17): full ink
+   under one resting quiet opacity that lifts cleanly on hover/focus. */
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])[data-conversation-scaffold]:not(
+    :hover,
+    :has(:focus-visible)
+  ) {
+  opacity: var(--portal-text-quiet-opacity);
+}
+
 :root[data-shell='portal']
   :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
   .aui-wait-glyph-cell {
@@ -1564,7 +1574,6 @@
 :root[data-shell='portal']
   :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
   .aui-wait-label {
-  color: var(--portal-text-secondary);
   animation: aui-wait-label-enter var(--portal-motion-base) var(--portal-ease) both;
 }
 
@@ -1574,8 +1583,9 @@
   font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-variant-numeric: tabular-nums;
-  color: var(--portal-text-tertiary);
+  color: var(--portal-text-brand);
 }
+
 @media (prefers-reduced-motion: reduce) {
   :root[data-shell='portal']
     :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])

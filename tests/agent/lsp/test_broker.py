@@ -549,6 +549,41 @@ async def test_stop_of_a_hung_server_is_bounded(tmp_path: Path, monkeypatch, wed
             await srv.proc.wait()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["unexpected_error", "cancelled"])
+async def test_stop_always_reaches_the_kill(tmp_path: Path, monkeypatch, interrupt: str) -> None:
+    """Neither an unexpected handshake error nor cancelling the stop task may skip the kill."""
+    from agent.lsp import broker as broker_mod
+
+    monkeypatch.setattr(broker_mod, "SHUTDOWN_GRACE", 0.3)
+    broker = LSPBroker(socket_path=tmp_path / "broker.sock", state_path=tmp_path / "state.json")
+    srv = await broker._spawn_server(
+        "hung", {"command": [sys.executable, "-c", _HUNG_SERVER], "cwd": str(tmp_path)}
+    )
+    assert srv is not None
+    try:
+        await asyncio.sleep(0.2)  # let it install the SIGTERM handler
+        if interrupt == "unexpected_error":
+            async def boom(*_args, **_kwargs):
+                raise RuntimeError("unexpected")
+
+            monkeypatch.setattr(broker, "_send_upstream", boom)
+            with pytest.raises(RuntimeError):
+                await asyncio.wait_for(broker._stop_server(srv), timeout=10)
+        else:
+            task = asyncio.create_task(broker._stop_server(srv))
+            await asyncio.sleep(0.1)  # inside the handshake, waiting for a shutdown reply that never comes
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=10)
+        assert srv.dead
+        assert srv.proc.returncode == -9
+    finally:
+        if srv.proc.returncode is None:
+            srv.proc.kill()
+            await srv.proc.wait()
+
+
 def test_document_pruning_forgets_only_disconnected_holders(tmp_path: Path) -> None:
     """One pruning policy for crash and reap: holders no longer in ``clients`` are dropped, a closing
     holder (``_disconnect`` not run yet) is kept, and a document nobody holds is forgotten."""

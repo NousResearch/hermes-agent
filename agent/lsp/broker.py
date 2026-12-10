@@ -896,15 +896,14 @@ class LSPBroker:
             logger.info("%s: no clean shutdown within %.1fs, terminating", srv.server_id, SHUTDOWN_GRACE)
         except (LSPProtocolError, OSError):
             pass
-        srv.dead = True
-        if srv.proc.returncode is None:
-            self._kill_group(srv.proc, signal.SIGTERM)
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(srv.proc.wait(), timeout=SHUTDOWN_GRACE)
-        if srv.proc.returncode is None:
-            self._kill_group(srv.proc, signal.SIGKILL)
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(srv.proc.wait(), timeout=SHUTDOWN_GRACE)
+        finally:
+            # Any other error, or cancellation of this task, still ends the process; each wait is bounded.
+            srv.dead = True
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                if srv.proc.returncode is None:
+                    self._kill_group(srv.proc, sig)
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(srv.proc.wait(), timeout=SHUTDOWN_GRACE)
         for task in (srv.reader_task, srv.stderr_task):
             if task is not None and not task.done():
                 task.cancel()

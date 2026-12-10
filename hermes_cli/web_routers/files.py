@@ -495,9 +495,11 @@ _HOST_MEDIA_CACHES = (
 def _is_host_file(path: str, profile: Optional[str]) -> bool:
     """Whether *path* is a file the profile keeps on this host even when its workspace is an SSH
     machine, read back to be previewed and sent: a browser paste or gateway media in its image,
-    audio, video, document or screenshot cache, or a file the browser's picker staged in its
-    uploads folder. Only a file directly in one of those folders counts, after resolving symlinks
-    and ``..``, so an SSH profile reads no other host file here.
+    audio, video, document or screenshot cache, a retained native input
+    (``<native_inputs_root>/<sha256>/<name>``), or a file the browser's picker staged in its
+    uploads folder. Only a file directly in one of those folders (or exactly one level under a
+    sha256 directory of the native inputs store) counts, after resolving symlinks and ``..``, so
+    an SSH profile reads no other host file here.
     A ``file:`` URL counts by the native path it names, decoded once as ``_fs_path`` decodes it."""
     if path.lower().startswith("file:"):
         try:
@@ -510,11 +512,15 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
         target = Path(path).resolve(strict=True)
     except (OSError, RuntimeError, ValueError):  # ValueError: a decoded NUL (``%00``)
         return False  # not on this host: the workspace's to answer
+    from gateway.session_ingress_media import native_inputs_root
     from hermes_constants import get_hermes_dir
 
     with _profile_scope(profile):
         home = get_hermes_home()
         caches = [_chat_image_dir(home)] + [get_hermes_dir(new, old, home=home) for new, old in _HOST_MEDIA_CACHES]
+        # Same identity rule as agent.image_replay._retained_data_url.
+        if target.parent.parent == native_inputs_root() and re.fullmatch(r"[0-9a-f]{64}", target.parent.name):
+            return True
     for cache in caches:
         try:
             if target.parent == cache.resolve(strict=True):

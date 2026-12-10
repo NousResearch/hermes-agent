@@ -977,3 +977,78 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+
+class TestCJKRetrieval:
+    """A Chinese query must reach a Chinese-described tool.
+
+    Regression for the ASCII-only tokenizer: ``_TOKEN_RE.findall("估值")`` used to be
+    ``[]``, so the query path produced no tokens at all and ``search_catalog`` returned
+    ``[]`` against a catalog whose tools describe themselves in Chinese.
+    """
+
+    def _catalog(self):
+        from tools.deferral import build_catalog
+        return build_catalog([
+            _td("ffd_index_valuation",
+                "指数估值标准聚合工具。适合查询指数 PE/PB、市值加权估值。",
+                {"query": {"type": "string"}}),
+            _td("ffd_stock_shareholders",
+                "A 股股本与股东结构工具。前十大股东按报告期返回持股比例。",
+                {"code": {"type": "string"}}),
+            _td("ffd_capabilities", "查看 FFD 能力地图、工具分组、适用场景、典型问法。", {}),
+            _td("get_stock_quote", "Live price quote for a ticker.", {"ticker": {"type": "string"}}),
+        ])
+
+    def test_cjk_runs_become_bigrams(self):
+        from tools.tool_search_catalog import _tokenize
+        assert _tokenize("估值") == ["估值"]
+        assert _tokenize("股东结构") == ["股东", "东结", "结构"]
+        assert _tokenize("ffd 估值") == ["ffd", "估值"]
+        assert _tokenize("大") == ["大"]
+
+    def test_ascii_stemming_is_unchanged(self):
+        """The English path is the existing contract and must not move."""
+        from tools.tool_search_catalog import _tokenize
+        assert _tokenize("issues") == _tokenize("issue")
+        assert _tokenize("creating messages") == _tokenize("create message")
+
+    def test_chinese_query_finds_chinese_described_tool(self):
+        from tools.deferral import search_catalog
+        names = [h.name for h in search_catalog(self._catalog(), "估值", limit=3)]
+        assert names == ["ffd_index_valuation"]
+
+    def test_chinese_intent_word_gates_out_the_vendor_prefix(self):
+        """The Chinese intent word, not the shared 'ffd' prefix, decides admission — the
+        same rarest-token gate that stops an English query from matching on a common word."""
+        from tools.deferral import search_catalog
+        names = [h.name for h in search_catalog(self._catalog(), "ffd 股东结构", limit=5)]
+        assert names == ["ffd_stock_shareholders"]
+    def test_cjk_query_gates_on_a_present_bigram(self):
+        """A bigram no document carries is a phrasing difference, not a different intent.
+
+        期权链 segments into 期权/权链 and no description carries 权链, so the rarest-token
+        gate would pick an absent bigram and admit nothing — the measured cause of 3 of 10
+        empty Chinese results on the real MCP catalog. The gate falls back to the rarest
+        PRESENT bigram when the query contains CJK; English keeps the strict gate.
+        """
+        from tools.deferral import build_catalog, search_catalog
+        catalog = build_catalog([
+            _td("ffd_options", "期权报价与希腊值工具。", {"code": {"type": "string"}}),
+            _td("ffd_announcements", "上市公司公告查询。", {"code": {"type": "string"}}),
+            _td("get_stock_quote", "Live price quote for a ticker.", {"ticker": {"type": "string"}}),
+        ])
+        names = [h.name for h in search_catalog(catalog, "期权链", limit=3)]
+        assert names == ["ffd_options"]
+
+    def test_absent_english_word_still_gates_everything_out(self):
+        """The CJK fallback must not leak into English: a word no document carries keeps
+        rejecting the whole query (the contract pinned above)."""
+        from tools.deferral import build_catalog, search_catalog
+        catalog = build_catalog([
+            _td("mq_slack_post_message", "Post a message into a Slack channel",
+                {"channel": {"type": "string"}}),
+            _td("mq_linear_create_issue", "Open a new issue", {"title": {"type": "string"}}),
+        ])
+        assert search_catalog(catalog, "post gmail message", limit=5) == []
+

@@ -218,8 +218,9 @@ than your own. A home whose link points elsewhere than when it was first checked
 confirmed to be yours, and stays so for the rest of the command.
 
 An installed system unit without `User=` is compared and refreshed as root's only when its
-`[Service]` section holds nothing but keys Hermes writes. A hand-added key (`PrivateUsers=`,
-`ProtectSystem=`, ...), `DynamicUser=` other than `no`, or a `User=` line Hermes cannot read leaves the
+`[Service]` section holds nothing but keys Hermes writes, with `PrivateUsers=` and `DynamicUser=`
+absent or set to `0`, `no`, `false` or `off` (any case). Another key (`ProtectSystem=`, ...), any other
+`PrivateUsers=` or `DynamicUser=` value, or a `User=` line Hermes cannot read leaves the
 unit untouched: `install --system` exits 1 and prints the repair,
 `sudo hermes gateway install --system --force --run-as-user <account>`.
 

@@ -85,7 +85,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
   const hasClientChannel =
     !cloudOwned.client &&
     (sourceUpdateChannel(clientStatus, 'client') !== null || packagedUpdateChannel(clientStatus, version) !== null)
-  const detailsTarget: UpdateTarget = !sourceUpdateTrack(clientStatus, 'client') && showBackend ? 'backend' : 'client'
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
 
   // Refresh the running version when About opens or the active gateway changes.
   useEffect((): void => {
@@ -154,8 +154,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
   const pages = useSettingsPagesCopy()
   const clientStatus = useStore($updateStatus)
   const backendStatus = useStore($backendUpdateStatus)
-  const clientTrack = sourceUpdateTrack(clientStatus, 'client')
-  const detailsTarget: UpdateTarget = !clientTrack && showBackend ? 'backend' : 'client'
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
   const track = sourceUpdateTrack(detailsTarget === 'backend' ? backendStatus : clientStatus, detailsTarget)
   const hasClientChannel =
     !clientOwned &&

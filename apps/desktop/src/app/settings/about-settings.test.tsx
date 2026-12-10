@@ -766,6 +766,7 @@ describe('AboutSettings', (): void => {
       $connection.set(connection('remote'))
       $desktopVersion.set({
         ...$desktopVersion.get()!,
+        commit: 'd233b6d7a9c5b79288e48dfb3b29e2ead106ac73',
         payload: 'bundled',
         updateMechanism: 'electron-updater',
         channel: 'stable'
@@ -784,6 +785,10 @@ describe('AboutSettings', (): void => {
       expect(screen.getByRole('link', { name: about.downloadCanary })).toBeTruthy()
       expect(screen.getByText('Machine update channel')).toBeTruthy()
       expect(screen.getByRole('button', { name: en.updates.channels.canary }).getAttribute('aria-pressed')).toBe('true')
+
+      // Advanced build details describe the local packaged Desktop only — never mix the remote host's channel in.
+      expect(screen.getByText('d233b6d7a9c5b7')).toBeTruthy()
+      expect(screen.queryByText(about.detailsLabel)).toBeNull()
     })
   })
 })

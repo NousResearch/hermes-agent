@@ -1726,17 +1726,33 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # A same-tick drain often carries several completions for the SAME originating session (a
                 # fan-out of background subagents finishing together). Events for different sessions never
                 # coalesce. See #70300.
-                groups: dict[tuple[str, ...], list[dict]] = {}
-                # Dequeued but not yet admitted: a restart waiting for idle still counts these.
-                self._async_notices_in_delivery = list(async_events)
-                try:
+                # Delivery runs as one retained task so a ledger claim stuck behind a held SQLite lock
+                # (#160366) holds only its own batch: later ticks keep draining pattern notices, and
+                # completions that arrive meanwhile wait on the queue for the next batch.
+                delivery = getattr(self, "_async_delivery_task", None)
+                if delivery is not None and not delivery.done():
                     for evt in async_events:
-                        self._enrich_async_delegation_routing(evt)
-                        groups.setdefault(self._event_route_key(evt, self._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
-                    await self._deliver_async_delegation_groups(groups, _pr)
-                finally:
-                    self._async_notices_in_delivery = []
+                        _pr.completion_queue.put(evt)
+                elif async_events:
+                    delivery = asyncio.create_task(self._deliver_async_events(async_events, _pr))
+                    delivery._hermes_supervised_watcher = True  # type: ignore[attr-defined]
+                    self._async_delivery_task = self._retain_background_task(delivery)
+                    await asyncio.wait({delivery}, timeout=1.0)
             await asyncio.sleep(interval)
+
+    async def _deliver_async_events(self, async_events: list[dict], _pr) -> None:
+        """Group one drained batch of async completions by route and deliver each group."""
+        groups: dict[tuple[str, ...], list[dict]] = {}
+        # Dequeued but not yet admitted: a restart waiting for idle still counts these.
+        self._async_notices_in_delivery = list(async_events)
+        try:
+            with _log_suppressed(logging.DEBUG, "Async delegation delivery error: %s"):
+                for evt in async_events:
+                    self._enrich_async_delegation_routing(evt)
+                    groups.setdefault(self._event_route_key(evt, self._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
+                await self._deliver_async_delegation_groups(groups, _pr)
+        finally:
+            self._async_notices_in_delivery = []
 
     async def _deliver_async_delegation_groups(self, groups: dict, _pr) -> None:
         """Deliver each route group as one turn; a refused or failed group goes back on the queue."""

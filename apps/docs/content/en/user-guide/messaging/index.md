@@ -187,9 +187,10 @@ hermes gateway status --system         # Linux only: inspect the system service 
 ```
 
 When the system service runs as another account than the one running the command (for example
-`sudo hermes gateway status --system` for a service that runs as you), status skips the
-duplicate-credential check, which reads that account's config; run `hermes gateway status` as that
-account for it. Installing such a unit does not record `gateway.service_install_choice` in that
+`sudo hermes gateway status --system` for a service that runs as you), status skips the checks
+that read that account's profile configs (duplicate credentials, other profiles' gateways,
+standalone profiles); run `hermes gateway status` as that account for them. Installing such a
+unit, or `uninstall --decline`, does not record `gateway.service_install_choice` in that
 account's config either.
 
 ### Stack dump on demand (`SIGUSR2`)

@@ -8,6 +8,7 @@ gone, and scanning every ``*_ws_*`` directory would serve another session's file
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -143,6 +144,21 @@ def _shared_cwd_mount_guess(workspace_key: str) -> list[Path]:
     return _mounted_workspace_cwd()
 
 
+def _workspace_volume_taken() -> bool:
+    """True when a ``docker_volumes`` entry owns ``/workspace``, judged by the terminal's own
+    destination parser. A named volume there has no host path, so nothing on the host stands in
+    for that ``/workspace``: neither the cwd nor a sandbox directory the container never mounted."""
+    from terminal_backends.docker import _container_mount_taken
+
+    tenv, _persistent = _scope()
+    try:
+        volumes = json.loads(tenv("TERMINAL_DOCKER_VOLUMES", "") or "[]")
+    except ValueError:
+        return False
+    specs = [v for v in volumes if isinstance(v, str)] if isinstance(volumes, list) else []
+    return _container_mount_taken(specs, "/workspace")
+
+
 def _default_docker_workspace_host_roots(
     session_key: str = "", workspace_key: str = "", workspace_cwd: str = "",
 ) -> list[Path]:
@@ -157,16 +173,20 @@ def _default_docker_workspace_host_roots(
     shared one (``_shared_cwd_mount_guess``), then tries that session's
     sandbox: the container key can be ``default:ws:<digest>`` while
     ``/workspace`` is still the sandbox directory, because the host cwd was
-    not bind-mounted when the container was created.
+    not bind-mounted when the container was created. A user volume that owns
+    ``/workspace`` but has no host path (a named volume) leaves no host root.
     """
     tenv, persistent = _scope()
-    if not persistent():
+    if not persistent() or _workspace_volume_taken():
         return []
     roots: list[Path] = []
     if _cwd_mount_enabled():
         if not _WORKSPACE_KEY_RE.fullmatch(workspace_key or ""):
             if mounted := _mounted_workspace_cwd():
                 return mounted
+            # Refused cwd: the profile container's own sandbox. The legacy per-session layout
+            # predates the refusal, so it is not this container's /workspace.
+            session_key = ""
         elif tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
             roots.extend(_shared_cwd_mount_guess(workspace_key))
         else:

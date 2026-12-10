@@ -130,3 +130,37 @@ def test_a_shared_container_never_guesses_a_refused_launch_dir(docker_media, mon
 
     assert translate("/workspace/out.txt") == (shared / "out.txt").resolve()
     assert translate("/workspace/notes/marker.txt") is None
+
+
+@pytest.mark.parametrize("launch,mount_cwd", [("home", "true"), ("project", "true"), ("project", "false")])
+def test_a_named_volume_at_workspace_leaves_no_host_root(docker_media, monkeypatch, launch, mount_cwd):
+    """A named volume owns /workspace (the terminal binds nothing there): the stale profile sandbox
+    copy and the launch dir are both other directories than the container's /workspace."""
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media[launch]))
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", mount_cwd)
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(["review-cache:/workspace"]))
+    (docker_media["project"] / "out.txt").write_text("project copy\n")
+
+    assert _deliver("/workspace/out.txt") is None
+
+
+def test_a_named_volume_elsewhere_does_not_block_the_sandbox(docker_media, monkeypatch):
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["home"]))
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(["review-cache:/workspace-cache"]))
+
+    assert _deliver("/workspace/out.txt") == str((docker_media["workspace"] / "out.txt").resolve())
+
+
+def test_a_refused_launch_dir_does_not_reach_a_legacy_session_sandbox(docker_media, monkeypatch):
+    """With a session key but no workspace digest, the refused container is the profile container;
+    the older per-session sandbox layout is not its /workspace."""
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["home"]))
+    legacy = docker_media["sandbox"] / "docker" / _docker_sandbox_dir_candidates("review-session")[-1] / "workspace"
+    legacy.mkdir(parents=True)
+    (legacy / "old.txt").write_text("legacy session copy\n")
+
+    def translate(path):
+        return _translate_docker_container_media_path(Path(path), session_key="review-session", quiet=True)
+
+    assert translate("/workspace/old.txt") is None
+    assert translate("/workspace/out.txt") == (docker_media["workspace"] / "out.txt").resolve()

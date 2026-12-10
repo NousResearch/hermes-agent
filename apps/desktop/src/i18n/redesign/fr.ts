@@ -268,6 +268,8 @@ export const frRedesign: RedesignOverlay = {
         'Chaque machine reste connectée. Les agents, discussions, messageries et routines restent sur leur machine, et Discussions peut toutes les afficher à la fois.',
       launchModeTitle: 'Au démarrage, revenir aux discussions de la dernière machine utilisée',
       launchModeDesc: 'Si cette option est désactivée, les discussions s’ouvrent sur la machine principale.',
+      localStartupDesc:
+        'Si cette option est désactivée et qu’une autre machine est principale, Hermes sur cet ordinateur ne démarre que lorsque vous ouvrez Cet appareil.',
       searchPlaceholder: 'Rechercher des machines…',
       noSearchResults: 'Aucune machine ne correspond à votre recherche.',
       kindRemote: 'Machine distante',

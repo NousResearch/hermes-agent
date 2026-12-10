@@ -1347,6 +1347,9 @@ export const en: Translations = {
         'Every gateway stays connected. Profiles, chats, messaging, and cron jobs stay with their gateway, and Sessions can show all of them at once.',
       launchModeTitle: 'At startup, return to Sessions on the last-used gateway',
       launchModeDesc: 'When off, Sessions opens on the Primary gateway.',
+      localStartupTitle: 'Connect This device at startup',
+      localStartupDesc:
+        'When off and another gateway is Primary, the gateway on this computer starts only when you open This device.',
       searchPlaceholder: 'Search gateways…',
       noSearchResults: 'No gateways match your search.',
       loadFailed: 'Could not load connections',

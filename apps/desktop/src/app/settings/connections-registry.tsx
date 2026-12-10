@@ -23,6 +23,7 @@ import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
+import { $localDeviceOnDemand, setLocalDeviceOnDemand } from '@/store/local-device-on-demand'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -886,7 +887,7 @@ export function ConnectionsRegistrySection({
       </SettingsGroup>
       {afterMachines}
       <SettingsDisclosure
-        count={advancedCount + 1 + (updateAllRow ? 1 : 0)}
+        count={advancedCount + 2 + (updateAllRow ? 1 : 0)}
         description={pages.gateway.advancedDesc}
         title={t.settings.sections.advanced}
       >
@@ -914,6 +915,7 @@ function ConnectionLaunchPolicy({
 }) {
   const { t } = useI18n()
   const s = t.settings.connections
+  const localOnDemand = useStore($localDeviceOnDemand)
 
   // A registry reduced to local-only still needs its launch policy editable (#90174).
   if (loading || !registry) {
@@ -928,6 +930,12 @@ function ConnectionLaunchPolicy({
         disabled={busy || !available}
         label={s.launchModeTitle}
         onChange={enabled => void onChange(enabled ? 'last-used' : 'primary')}
+      />
+      <ToggleRow
+        checked={!localOnDemand}
+        description={s.localStartupDesc}
+        label={s.localStartupTitle}
+        onChange={enabled => setLocalDeviceOnDemand(!enabled)}
       />
     </SettingsCard>
   )

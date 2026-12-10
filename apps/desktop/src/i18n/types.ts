@@ -1129,6 +1129,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stagedNote: string
       launchModeTitle: string
       launchModeDesc: string
+      localStartupTitle: string
+      localStartupDesc: string
       searchPlaceholder: string
       noSearchResults: string
       loadFailed: string

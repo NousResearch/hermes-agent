@@ -1713,6 +1713,9 @@ export const esOverrides = {
         'Todos los gateways permanecen conectados. Los perfiles, chats, mensajería y tareas cron se quedan con su gateway, y Sesiones puede mostrarlos todos a la vez.',
       launchModeTitle: 'Al iniciar, volver a Sesiones en el último gateway usado',
       launchModeDesc: 'Si está desactivado, Sesiones se abre en el gateway principal.',
+      localStartupTitle: 'Conectar Este dispositivo al iniciar',
+      localStartupDesc:
+        'Si está desactivado y otro gateway es el principal, el gateway de este equipo solo se inicia cuando abres Este dispositivo.',
       searchPlaceholder: 'Buscar gateways…',
       noSearchResults: 'Ningún gateway coincide con tu búsqueda.',
       loadFailed: 'No se pudieron cargar las conexiones',

@@ -1718,6 +1718,9 @@ export const frOverrides = {
         'Chaque gateway reste connectée. Les profils, conversations, messageries et tâches cron restent sur leur gateway, et Sessions peut toutes les afficher à la fois.',
       launchModeTitle: 'Au démarrage, revenir aux sessions de la dernière gateway utilisée',
       launchModeDesc: "Si cette option est désactivée, les sessions s'ouvrent sur la gateway principale.",
+      localStartupTitle: 'Connecter Cet appareil au démarrage',
+      localStartupDesc:
+        'Si cette option est désactivée et qu’une autre gateway est principale, la gateway de cet ordinateur ne démarre que lorsque vous ouvrez Cet appareil.',
       searchPlaceholder: 'Rechercher des gateways…',
       noSearchResults: 'Aucune gateway ne correspond à votre recherche.',
       loadFailed: 'Impossible de charger les connexions',

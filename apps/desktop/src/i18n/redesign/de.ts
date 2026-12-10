@@ -233,6 +233,8 @@ export const deRedesign: RedesignOverlay = {
         'Jeder Rechner bleibt verbunden. Agenten, Chats, Nachrichten und Routinen bleiben auf ihrem Rechner, und Chats kann alle gleichzeitig anzeigen.',
       launchModeTitle: 'Beim Start zu Chats auf dem zuletzt verwendeten Rechner zurückkehren',
       launchModeDesc: 'Wenn deaktiviert, öffnet Chats auf dem primären Rechner.',
+      localStartupDesc:
+        'Wenn deaktiviert und ein anderer Rechner primär ist, startet Hermes auf diesem Computer erst, wenn du Dieses Gerät öffnest.',
       searchPlaceholder: 'Rechner durchsuchen…',
       noSearchResults: 'Keine Rechner entsprechen Ihrer Suche.',
       kindRemote: 'Remote-Rechner',

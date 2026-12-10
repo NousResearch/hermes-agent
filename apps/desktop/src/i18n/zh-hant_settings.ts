@@ -19,6 +19,9 @@ export const zhHantSettings = {
 
   settings: {
     connections: {
+      localStartupTitle: '啟動時連線此裝置',
+      localStartupDesc:
+        '關閉後，若另一個閘道是主要閘道，這台電腦上的閘道只會在你開啟此裝置時啟動。',
       updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
       updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',
       updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同'

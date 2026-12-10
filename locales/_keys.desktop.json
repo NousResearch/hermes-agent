@@ -3573,6 +3573,8 @@
     "settings.connections.launchModeTitle",
     "settings.connections.loadFailed",
     "settings.connections.localAddHint",
+    "settings.connections.localStartupDesc",
+    "settings.connections.localStartupTitle",
     "settings.connections.makePrimary",
     "settings.connections.managedPill",
     "settings.connections.noSearchResults",

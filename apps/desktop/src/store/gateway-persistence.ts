@@ -8,6 +8,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import { gatewayRouteState, openGatewayForAgent } from '@/store/gateway'
 import { keepRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $localDeviceOnDemand } from '@/store/local-device-on-demand'
 
 // Every registered gateway stays connected for as long as the window lives: its
 // home socket is dialed at startup, kept against the idle pruner, and redialed
@@ -31,11 +32,18 @@ function servedByPrimary(connection: DesktopRegistryConnection, primary: Primary
 }
 
 /** The registry connections that need their own kept socket. */
-function persistentGatewayIds(registry: DesktopConnectionsRegistry | null, primary: PrimaryGatewayRoute): string[] {
+function persistentGatewayIds(
+  registry: DesktopConnectionsRegistry | null,
+  primary: PrimaryGatewayRoute,
+  localOnDemand: boolean
+): string[] {
   // A synced Hermes Cloud machine is kept only once the roster found it awake: a kept socket to a
   // sleeping one redials it every tick and wakes it. Opening it from the UI still dials it.
+  // This device set to connect on demand is left alone the same way: keeping it would start its
+  // gateway at every launch.
   return (registry?.connections ?? [])
     .filter(c => !servedByPrimary(c, primary) && !cloudMachineAsleep(c.id))
+    .filter(c => !(localOnDemand && c.id === LOCAL_CONNECTION_ID))
     .map(c => c.id)
 }
 
@@ -125,7 +133,7 @@ export function startPersistentGateways(): () => void {
       return
     }
 
-    const wanted = new Set(persistentGatewayIds($connectionsRegistry.get(), primary))
+    const wanted = new Set(persistentGatewayIds($connectionsRegistry.get(), primary, $localDeviceOnDemand.get()))
     const generation = localGeneration
 
     for (const [connectionId, release] of pins) {
@@ -172,6 +180,7 @@ export function startPersistentGateways(): () => void {
   const offRegistry = $connectionsRegistry.subscribe(recheckLocalAndReconcile)
   const offPrimary = $primaryGatewayRoute.listen(onPrimaryRoute)
   const offRoster = $fleetRoster.listen(reconcile)
+  const offLocalOnDemand = $localDeviceOnDemand.listen(recheckLocalAndReconcile)
   const timer = setInterval(reconcile, REDIAL_INTERVAL_MS)
 
   return () => {
@@ -179,6 +188,7 @@ export function startPersistentGateways(): () => void {
     offRegistry()
     offPrimary()
     offRoster()
+    offLocalOnDemand()
 
     for (const release of pins.values()) {
       release()

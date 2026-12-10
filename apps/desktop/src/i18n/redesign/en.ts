@@ -296,6 +296,8 @@ export const enRedesign: RedesignOverlay = {
         'Every machine stays connected. Agents, chats, messaging, and routines stay with their machine, and Chats can show all of them at once.',
       launchModeTitle: 'At startup, return to Chats on the last-used machine',
       launchModeDesc: 'When off, Chats opens on the primary machine.',
+      localStartupDesc:
+        'When off and another machine is primary, Hermes on this computer starts only when you open This device.',
       searchPlaceholder: 'Search machines…',
       noSearchResults: 'No machines match your search.',
       addConnection: 'Add machine',

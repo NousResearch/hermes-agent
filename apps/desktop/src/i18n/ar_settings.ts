@@ -16,6 +16,9 @@ export const arSettings = {
   },
   settings: {
     connections: {
+      localStartupTitle: 'الاتصال بـ«هذا الجهاز» عند بدء التشغيل',
+      localStartupDesc:
+        'عند إيقافه وكون بوابة أخرى هي الأساسية، لا تبدأ البوابة على هذا الحاسوب إلا عندما تفتح «هذا الجهاز».',
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
       updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'

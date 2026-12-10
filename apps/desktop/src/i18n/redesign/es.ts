@@ -226,6 +226,8 @@ export const esRedesign: RedesignOverlay = {
         'Todas las máquinas permanecen conectadas. Los agentes, chats, mensajería y rutinas se quedan en su máquina, y Chats puede mostrarlos todos a la vez.',
       launchModeTitle: 'Al iniciar, volver a Chats en la última máquina usada',
       launchModeDesc: 'Si está desactivado, Chats se abre en la máquina principal.',
+      localStartupDesc:
+        'Si está desactivado y otra máquina es la principal, Hermes en este equipo solo se inicia cuando abres Este dispositivo.',
       searchPlaceholder: 'Buscar máquinas…',
       noSearchResults: 'Ninguna máquina coincide con tu búsqueda.',
       kindRemote: 'Máquina remota',

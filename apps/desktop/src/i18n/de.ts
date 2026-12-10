@@ -1713,6 +1713,9 @@ export const deOverrides = {
         'Jedes Gateway bleibt verbunden. Profile, Chats, Nachrichten und Cron-Jobs bleiben bei ihrem Gateway, und Sessions kann alle gleichzeitig anzeigen.',
       launchModeTitle: 'Beim Start zu Sessions auf dem zuletzt verwendeten Gateway zurückkehren',
       launchModeDesc: 'Wenn deaktiviert, öffnet Sessions auf dem primären Gateway.',
+      localStartupTitle: 'Dieses Gerät beim Start verbinden',
+      localStartupDesc:
+        'Wenn deaktiviert und ein anderes Gateway primär ist, startet das Gateway auf diesem Computer erst, wenn du Dieses Gerät öffnest.',
       searchPlaceholder: 'Gateways durchsuchen…',
       noSearchResults: 'Keine Gateways entsprechen Ihrer Suche.',
       loadFailed: 'Verbindungen konnten nicht geladen werden',

@@ -1425,6 +1425,9 @@ export const zhOverrides = {
       stagedNote: '所有网关都保持连接。配置档案、聊天、消息和定时任务归属于各自网关，“会话”可以同时显示全部网关。',
       launchModeTitle: '启动时返回上次使用网关的会话视图',
       launchModeDesc: '关闭时，会话将在主网关上打开。',
+      localStartupTitle: '启动时连接此设备',
+      localStartupDesc:
+        '关闭后，如果另一个网关是主网关，这台电脑上的网关只会在你打开此设备时启动。',
       searchPlaceholder: '搜索网关…',
       noSearchResults: '没有与搜索匹配的网关。',
       loadFailed: '无法加载连接',

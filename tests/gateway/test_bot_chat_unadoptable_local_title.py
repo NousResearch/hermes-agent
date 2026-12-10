@@ -246,3 +246,21 @@ async def test_the_owners_bot_chat_open_keeps_a_desktop_row_a_login_stamped(head
         assert db.sessions.get_by_title('Bot Chat').session_id == old and len(_session_ids(db)) == 1
     finally:
         await owner.close()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_bot_chat_create_leaves_the_unadoptable_holder_in_place(headless, monkeypatch):
+    # The replacement is validated before the holder moves: a refused create renames nothing.
+    import gateway.session_worker_reservation as reservation
+    monkeypatch.setattr(reservation, 'owner_worker_subject', lambda: 'uid:1000')
+    db = headless.authority.persistence
+    old = _squatter(db, 'old_bot_chat', column='user_id', value='nous:acct')
+    owner = _local_owner(headless.authority)
+    try:
+        reply = await owner.dispatch({'id': 1, 'method': 'session.create', 'params': {
+            'title': 'Bot Chat', 'hidden': True, 'cwd': '/nonexistent/stale-workspace'}})
+        assert reply['error']['message'] == 'invalid_params', reply
+        assert db.sessions.get_by_title('Bot Chat').session_id == old and len(_session_ids(db)) == 1
+        assert session_row(db, old)['title'] == 'Bot Chat'
+    finally:
+        await owner.close()

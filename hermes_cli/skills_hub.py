@@ -1556,7 +1556,7 @@ def do_snapshot_import(input_path: str, force: bool = False,
     """Re-install skills from a snapshot file. Returns whether every identified skill is
     installed afterwards; a cancelled prompt (unattended stdin answers "no"), a blocked scan or
     a fetch failure leaves the snapshot unrestored and must not read as success (#107640)."""
-    from tools.skills_hub import HubLockFile, TapsManager
+    from tools.skills_hub import SKILLS_DIR, HubLockFile, TapsManager
     from tools.skills_sync_bundled_ops import bundled_skill_for_install
     c = console or _console
     inp = Path(input_path)
@@ -1592,15 +1592,22 @@ def do_snapshot_import(input_path: str, force: bool = False,
         identified += 1
         c.print(f"[bold]--- {entry.get('name', identifier)} ---[/]")
         restored = do_install(identifier, category=entry.get("category", ""), force=force, console=c)
-        if restored is None:
-            # Already there, or declined. Built-ins never prompt; a hub skill must match by its exact
-            # identifier, because a skill from another source can own the name.
-            restored = bool(bundled_skill_for_install(identifier)) or identifier in HubLockFile().by_identifier()
+        # None: already there, or declined. Built-ins never prompt; a hub skill must match by its exact
+        # identifier, because a skill from another source can own the name, and its files must be there.
+        if restored is None and bundled_skill_for_install(identifier):
+            restored = True
+        elif restored is None and (installed := HubLockFile().by_identifier().get(identifier)):
+            skill_md = SKILLS_DIR / installed["install_path"] / "SKILL.md"
+            restored = skill_md.is_file()
+            if not restored:
+                c.print(f"[yellow]Files missing:[/] '{installed['name']}' is recorded as installed, but {skill_md} "
+                        f"does not exist. Put the skill back there, or run `hermes skills uninstall "
+                        f"{installed['name']}` and import again.\n")
         if not restored:
             not_restored.append(identifier)
     if not_restored:
         c.print(f"[bold red]Snapshot import failed:[/] {identified - len(not_restored)} of {identified} "
-                f"skill(s) restored. Not installed (cancelled, blocked, unavailable or name already taken): "
+                f"skill(s) restored. Not installed (cancelled, blocked, unavailable, files missing or name already taken): "
                 f"{', '.join(not_restored)}\n"
                 "[dim]An unattended import answers every install prompt with no; run it from an "
                 "interactive terminal to confirm each skill.[/]\n")

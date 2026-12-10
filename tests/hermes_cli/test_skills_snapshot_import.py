@@ -62,7 +62,7 @@ def test_snapshot_import_reports_unrestored_skills_and_the_cli_exits_nonzero(
     text = out.getvalue()
     assert f"{int(first_present)} of 2" in text
     missing = ", ".join(identifier for identifier, restored in present.items() if not restored)
-    assert f"Not installed (cancelled, blocked, unavailable or name already taken): {missing}" in text
+    assert f"Not installed (cancelled, blocked, unavailable, files missing or name already taken): {missing}" in text
     assert "Snapshot import complete" not in text
 
     assert _import_exit_code(snapshot) == 1
@@ -110,13 +110,15 @@ def test_snapshot_import_counts_an_available_built_in_skill_as_restored(monkeypa
     assert "1 skill(s) restored" in out.getvalue()
 
 
-@pytest.mark.parametrize("registry, installed, wanted, restored", [
-    pytest.param("github", "owner/repo/gamma", "owner/repo/gamma", True, id="same-skill"),
-    pytest.param("github", "other/repo/gamma", "owner/repo/gamma", False, id="other-source"),
-    pytest.param("clawhub", "@bob/gamma", "@alice/gamma", False, id="other-clawhub-owner"),
+@pytest.mark.parametrize("registry, installed, files_at, wanted, restored", [
+    pytest.param("github", "owner/repo/gamma", "gamma", "owner/repo/gamma", True, id="same-skill"),
+    pytest.param("github", "owner/repo/gamma", None, "owner/repo/gamma", False, id="files-deleted"),
+    pytest.param("github", "owner/repo/gamma", "mine/gamma", "owner/repo/gamma", False, id="files-deleted-namesake-left"),
+    pytest.param("github", "other/repo/gamma", "gamma", "owner/repo/gamma", False, id="other-source"),
+    pytest.param("clawhub", "@bob/gamma", "gamma", "@alice/gamma", False, id="other-clawhub-owner"),
 ])
 def test_snapshot_import_counts_only_the_same_installed_hub_skill_as_restored(
-    monkeypatch, tmp_path, registry, installed, wanted, restored
+    monkeypatch, tmp_path, registry, installed, files_at, wanted, restored
 ):
     import tools.skills_hub as hub
     import tools.skills_hub_search as hub_search
@@ -137,12 +139,20 @@ def test_snapshot_import_counts_only_the_same_installed_hub_skill_as_restored(
     hub.HubLockFile().record_install(
         name="gamma", source=registry, identifier=installed, trust_level="community", scan_verdict="safe",
         skill_hash="hash", install_path="gamma", files=["SKILL.md"])
+    if files_at:
+        (hub.SKILLS_DIR / files_at).mkdir(parents=True)
+        (hub.SKILLS_DIR / files_at / "SKILL.md").write_text("---\nname: gamma\n---\n", encoding="utf-8")
     before = hub.HubLockFile().list_installed()
-    console, out = _console()
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, width=1000)
 
     assert do_snapshot_import(str(_snapshot(tmp_path, [wanted])), console=console) is restored
     assert "already installed" in out.getvalue()
     assert ("1 skill(s) restored" if restored else "0 of 1 skill(s) restored") in out.getvalue()
+    # Uninstalling frees the name of a skill whose files are gone, but would delete another skill that owns it.
+    files_missing = installed == wanted and not restored
+    assert (f"{hub.SKILLS_DIR / 'gamma' / 'SKILL.md'} does not exist" in out.getvalue()) is files_missing
+    assert ("hermes skills uninstall gamma" in out.getvalue()) is files_missing
     assert hub.HubLockFile().list_installed() == before
 
 

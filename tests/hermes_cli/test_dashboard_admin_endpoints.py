@@ -71,6 +71,62 @@ class TestMcpEndpoints:
         assert "Bearer ${MCP_BEARER_SERVER_API_KEY}" in config_text
         assert f"MCP_BEARER_SERVER_API_KEY={secret}" in env_text
 
+    def _whole_map_with_plugin_owner(self, monkeypatch, plugin_reports: dict[str, str]):
+        """Stub the merged-view helper the whole-map PUT consults for plugin ownership."""
+        import tui_gateway.mcp_rpc_helpers as helpers
+
+        monkeypatch.setattr(
+            helpers,
+            "server_configs_with_sources",
+            lambda config_servers: (dict(config_servers), plugin_reports),
+        )
+
+    def test_whole_map_save_allows_a_config_entry_that_shadows_a_plugin_server(
+        self, monkeypatch
+    ):
+        """A user's own ``mcp_servers`` entry outranks a plugin server of the same
+        name, so the editor's whole-map save must accept writing it back instead of
+        refusing the entire map (which broke "add a server" on every such profile)."""
+        from hermes_cli.mcp_config import _get_mcp_servers
+
+        self.client.post(
+            "/api/mcp/servers",
+            json={"name": "rea", "command": "npx", "args": ["-y", "rea-agents", "mcp"]},
+        )
+        servers = dict(_get_mcp_servers())
+        assert "rea" in servers
+
+        # The rea plugin ships a server of the same name; the config entry shadows it.
+        self._whole_map_with_plugin_owner(monkeypatch, {"rea": "rea"})
+
+        response = self.client.put(
+            "/api/mcp/servers",
+            json={
+                "servers": {
+                    **servers,
+                    "new-one": {"command": "npx", "args": ["-y", "pkg"]},
+                }
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        saved = _get_mcp_servers()
+        assert saved["new-one"]["command"] == "npx"
+        assert saved["rea"]["command"] == "npx"
+
+    def test_whole_map_save_still_refuses_a_name_only_a_plugin_owns(
+        self, monkeypatch
+    ):
+        self._whole_map_with_plugin_owner(monkeypatch, {"rea": "rea"})
+
+        response = self.client.put(
+            "/api/mcp/servers",
+            json={"servers": {"rea": {"command": "npx", "args": ["-y", "pkg"]}}},
+        )
+
+        assert response.status_code == 400
+        assert "provided by plugin 'rea'" in response.json()["detail"]
+
     def test_http_oauth_mode_is_persisted_for_existing_auth_flow(self):
         response = self.client.post(
             "/api/mcp/servers",

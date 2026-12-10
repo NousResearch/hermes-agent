@@ -150,10 +150,20 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
 
     def _run():
         with config_write_scope(body.profile or profile):
+            from hermes_cli.mcp_config import _get_mcp_servers
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
+            # A name the user's own ``mcp_servers`` already defines shadows any plugin server of
+            # the same name (``server_configs_with_sources`` keeps the config entry and reports no
+            # plugin owner), so the editor may write it back. Refusing the whole map because the
+            # profile also has a plugin installed made "add a server" fail on every profile whose
+            # config still carries a shadow entry (e.g. a plugin-native server added by hand before
+            # the plugin shipped). Only names the plugin owns ALONE stay read-only.
+            owned = set(_get_mcp_servers())
             _servers, plugins = server_configs_with_sources({})
             for name in body.servers:
+                if name in owned:
+                    continue
                 if plugin := plugins.get(name):
                     return False, [f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified"]
             return _replace_mcp_servers(body.servers)

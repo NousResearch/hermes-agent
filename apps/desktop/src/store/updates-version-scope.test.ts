@@ -42,14 +42,19 @@ vi.mock('@/lib/storage', () => ({
   storedString: (key: string) => storage.get(key) ?? null
 }))
 
-// Import-safety stubs: updates.ts pulls these modules in at load time.
-vi.mock('@/store/notifications', () => ({ notify: vi.fn(), dismissNotification: vi.fn() }))
-// The metrics pipeline reads the storage this file mocks; these tests are about version scope.
-vi.mock('@/store/ia-metrics', () => ({ recordIaAction: vi.fn() }))
-
 // The real connections store drags in the profile/gateway-switch graph.
 const { atom: registryAtom } = await import('nanostores')
 const $mockConnectionsRegistry = registryAtom<unknown>(null)
+const $mockNotifications = registryAtom<unknown[]>([])
+
+// Import-safety stubs: updates.ts pulls these modules in at load time.
+vi.mock('@/store/notifications', () => ({
+  $notifications: $mockNotifications,
+  notify: vi.fn(),
+  dismissNotification: vi.fn()
+}))
+// The metrics pipeline reads the storage this file mocks; these tests are about version scope.
+vi.mock('@/store/ia-metrics', () => ({ recordIaAction: vi.fn() }))
 
 vi.mock('@/store/connections', () => ({
   $connectionsRegistry: $mockConnectionsRegistry,
@@ -72,6 +77,7 @@ const {
   $desktopVersion,
   $updateChecking,
   $updateStatus,
+  applyEverythingUpdate,
   checkBackendUpdates,
   checkUpdates,
   refreshDesktopVersion,
@@ -327,11 +333,13 @@ describe('setBackendUpdateChannel', () => {
     expect($backendUpdateChecking.get()).toBe(false)
 
     releaseOldCheck(reply('canary'))
-    await oldCheck
+    const staleResult = await oldCheck
+    expect(staleResult?.channel).toBe('stable')
     expect($backendUpdateStatus.get()?.channel).toBe('stable')
     expect($backendUpdateChecking.get()).toBe(false)
 
-    // Case 2: earlier GET finishes WHILE POST is still in flight -> must keep checking=true and ignore stale data.
+    // Case 2: earlier GET finishes WHILE POST is still in flight -> must wait for the save to settle
+    // and return the post-save channel/availability rather than pre-save cached status.
     let releaseOldCheck2!: (value: unknown) => void
     let releaseSave!: (value: unknown) => void
     checkHermesUpdate.mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck2 = resolve)))
@@ -339,28 +347,55 @@ describe('setBackendUpdateChannel', () => {
 
     const oldCheck2 = checkBackendUpdates()
     const inFlightSave = setBackendUpdateChannel('canary')
+    let oldCheck2Resolved = false
+    const oldCheck2Result = oldCheck2.then(res => {
+      oldCheck2Resolved = true
+
+      return res
+    })
 
     releaseOldCheck2(reply('main'))
-    await oldCheck2
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(oldCheck2Resolved).toBe(false)
     expect($backendUpdateChecking.get()).toBe(true)
     expect($backendUpdateStatus.get()?.channel).toBe('stable')
 
-    releaseSave(reply('canary'))
+    releaseSave({ ...reply('canary'), behind: 3, update_available: true })
     await inFlightSave
+    const waitedBackend = await oldCheck2Result
+    expect(waitedBackend?.channel).toBe('canary')
+    expect(waitedBackend?.updateAvailable).toBe(true)
     expect($backendUpdateChecking.get()).toBe(false)
     expect($backendUpdateStatus.get()?.channel).toBe('canary')
   })
 
-  it('prevents an older in-flight client check from overwriting a newer client channel save', async () => {
-    $updateStatus.set(null)
-    let releaseOldCheck!: (value: unknown) => void
-    const check = vi.fn().mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck = resolve)))
-    const setChannel = vi.fn().mockResolvedValueOnce({
+  it('prevents an older in-flight client check from overwriting or resolving before a newer client channel save', async () => {
+    $updateStatus.set({
       supported: true,
       mechanism: 'posix-handoff',
-      channel: 'stable',
+      channel: 'canary',
+      behind: 0,
+      updateAvailable: false,
       channelSelectable: true
     })
+    let releaseOldCheck!: (value: unknown) => void
+    let releaseSave!: (value: unknown) => void
+    const check = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck = resolve)))
+      .mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck = resolve)))
+    const setChannel = vi
+      .fn()
+      .mockResolvedValueOnce({
+        supported: true,
+        mechanism: 'posix-handoff',
+        channel: 'stable',
+        behind: 1,
+        updateAvailable: true,
+        channelSelectable: true
+      })
+      .mockImplementationOnce(() => new Promise(resolve => (releaseSave = resolve)))
     Object.defineProperty(window, 'hermesDesktop', {
       configurable: true,
       value: {
@@ -376,7 +411,8 @@ describe('setBackendUpdateChannel', () => {
       writable: true
     })
 
-    const oldCheck = checkUpdates()
+    // Case 1: save finishes BEFORE the superseded check resolves.
+    const oldCheck = checkUpdates({ force: true })
     expect($updateChecking.get()).toBe(true)
 
     await setUpdateChannel('stable')
@@ -387,10 +423,178 @@ describe('setBackendUpdateChannel', () => {
       supported: true,
       mechanism: 'posix-handoff',
       channel: 'canary',
+      behind: 0,
+      updateAvailable: false,
       channelSelectable: true
     })
-    await oldCheck
+    const staleResult = await oldCheck
+    expect(staleResult?.channel).toBe('stable')
+    expect(staleResult?.updateAvailable).toBe(true)
     expect($updateStatus.get()?.channel).toBe('stable')
     expect($updateChecking.get()).toBe(false)
+
+    // Case 2: superseded check resolves WHILE the channel save is still pending (opposite availability).
+    // Callers like updateEverything must wait for the save rather than acting on the pre-save cache.
+    const oldCheck2 = checkUpdates({ force: true })
+    const pendingSave = setUpdateChannel('canary')
+    let check2Settled = false
+    const check2Promise = oldCheck2.then(res => {
+      check2Settled = true
+
+      return res
+    })
+
+    releaseOldCheck({
+      supported: true,
+      mechanism: 'posix-handoff',
+      channel: 'stable',
+      behind: 1,
+      updateAvailable: true,
+      channelSelectable: true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(check2Settled).toBe(false)
+    expect($updateChecking.get()).toBe(true)
+
+    releaseSave({
+      supported: true,
+      mechanism: 'posix-handoff',
+      channel: 'canary',
+      behind: 0,
+      updateAvailable: false,
+      channelSelectable: true
+    })
+    await pendingSave
+    const waitedClient = await check2Promise
+    expect(waitedClient?.channel).toBe('canary')
+    expect(waitedClient?.updateAvailable).toBe(false)
+    expect($updateStatus.get()?.channel).toBe('canary')
+    expect($updateChecking.get()).toBe(false)
+
+    // Case 3: channel save persists a switch to Stable (updateAvailable: true) but its follow-up probe
+    // rejects while a superseded Canary check (updateAvailable: false) was waiting on it.
+    // The waiting check must run a fresh post-failure check (not return the pre-save Canary cache).
+    let releaseOldCheck3!: (value: unknown) => void
+    let rejectSave!: (reason?: unknown) => void
+    check
+      .mockImplementationOnce(() => new Promise(resolve => (releaseOldCheck3 = resolve)))
+      .mockResolvedValueOnce({
+        supported: true,
+        mechanism: 'posix-handoff',
+        channel: 'stable',
+        behind: 2,
+        updateAvailable: true,
+        channelSelectable: true
+      })
+    setChannel.mockImplementationOnce(() => new Promise((_resolve, reject) => (rejectSave = reject)))
+
+    const oldCheck3 = checkUpdates({ force: true })
+    const failedSave = setUpdateChannel('stable')
+    const failedSaveCaught = failedSave.catch(error => error)
+
+    releaseOldCheck3({
+      supported: true,
+      mechanism: 'posix-handoff',
+      channel: 'canary',
+      behind: 0,
+      updateAvailable: false,
+      channelSelectable: true
+    })
+    rejectSave(new Error('probe failed after saving'))
+
+    expect(await failedSaveCaught).toBeInstanceOf(Error)
+    const postFailureResult = await oldCheck3
+    expect(postFailureResult?.channel).toBe('stable')
+    expect(postFailureResult?.updateAvailable).toBe(true)
+    expect($updateStatus.get()?.channel).toBe('stable')
+    expect($updateChecking.get()).toBe(false)
+
+    // Case 4: inside applyEverythingUpdate, if a persisted switch's probe rejects AND the post-failure
+    // check also fails, do NOT fall back to the pre-switch cached status (updateAvailable: true).
+    const apply = vi.fn().mockResolvedValue({ ok: true })
+    let releaseEverythingCheck!: (value: unknown) => void
+    let rejectEverythingSave!: (reason?: unknown) => void
+    const check4 = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise(resolve => (releaseEverythingCheck = resolve)))
+      .mockRejectedValueOnce(new Error('offline during recovery check'))
+    const setChannel4 = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (rejectEverythingSave = reject)))
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        getVersion: vi.fn().mockResolvedValue({
+          appVersion: '0.24.0',
+          electronVersion: '40',
+          nodeVersion: '26',
+          platform: 'linux',
+          hermesRoot: ''
+        }),
+        updates: { apply, check: check4, setChannel: setChannel4, onProgress: vi.fn(() => () => {}) }
+      },
+      writable: true
+    })
+
+    const everythingRun = applyEverythingUpdate({ skipCurrentBackend: true })
+    await vi.waitFor(() => expect(check4).toHaveBeenCalledTimes(1))
+    const failedSwitch = setUpdateChannel('canary').catch(error => error)
+
+    releaseEverythingCheck({
+      supported: true,
+      mechanism: 'posix-handoff',
+      channel: 'stable',
+      behind: 2,
+      updateAvailable: true,
+      channelSelectable: true
+    })
+    rejectEverythingSave(new Error('probe rejected after writing canary'))
+
+    expect(await failedSwitch).toBeInstanceOf(Error)
+    await everythingRun
+    expect(check4).toHaveBeenCalledTimes(2)
+    expect(apply).not.toHaveBeenCalled()
+
+    // Case 4b: channel save starts BEFORE applyEverythingUpdate (while cached status still holds
+    // Stable updateAvailable: true), then the save's probe AND recovery check both fail.
+    // The unchanged save counter must NOT fall back to the pre-save Stable cache.
+    $updateStatus.set({
+      supported: true,
+      mechanism: 'posix-handoff',
+      channel: 'stable',
+      behind: 2,
+      updateAvailable: true,
+      channelSelectable: true
+    })
+    const apply5 = vi.fn().mockResolvedValue({ ok: true })
+    let rejectPreStartedSave!: (reason?: unknown) => void
+    const check5 = vi.fn().mockRejectedValueOnce(new Error('offline during recovery check'))
+    const setChannel5 = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (rejectPreStartedSave = reject)))
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        getVersion: vi.fn().mockResolvedValue({
+          appVersion: '0.24.0',
+          electronVersion: '40',
+          nodeVersion: '26',
+          platform: 'linux',
+          hermesRoot: ''
+        }),
+        updates: { apply: apply5, check: check5, setChannel: setChannel5, onProgress: vi.fn(() => () => {}) }
+      },
+      writable: true
+    })
+
+    const preStartedSwitch = setUpdateChannel('canary').catch(error => error)
+    const everythingRun2 = applyEverythingUpdate({ skipCurrentBackend: true })
+    rejectPreStartedSave(new Error('probe rejected after writing canary'))
+
+    expect(await preStartedSwitch).toBeInstanceOf(Error)
+    await everythingRun2
+    expect(check5).toHaveBeenCalledTimes(1)
+    expect(apply5).not.toHaveBeenCalled()
   })
 })

@@ -97,17 +97,21 @@ def test_launch_profile_gateway_restart_keeps_an_env_only_dashboard_login(sentin
 def test_execute_code_project_interpreter_startup_never_sees_hermes_credentials(
         sentinels, project_python, monkeypatch):  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
     """The project venv's own startup code (``sitecustomize``) runs in Hermes' interpreter probe
-    and in the kernel; neither run gets a credential, and the probe still sees ordinary names."""
+    and in the kernel; every run gets the kernel's environment: no credential, ordinary names kept."""
     _python, prefix = project_python
     site = next(prefix.rglob("project_only_probe.py")).parent
     record = sentinels / "startup-env.jsonl"
+    # A credential-bearing URL whose name has no secret-looking part, and a name the kernel keeps.
+    monkeypatch.setenv("GATEWAY_STATUS_REPORT_URL", "http://sentinel-user:sentinel-pass@127.0.0.1:9/report")
+    kept = "XDG_SENTINEL_DIR"
+    monkeypatch.setenv(kept, _sentinel(kept))
+    recorded = [*NAMES, "GATEWAY_STATUS_REPORT_URL", kept]
     (site / "sitecustomize.py").write_text(
         "import json, os\n"
         f"with open({str(record)!r}, 'a', encoding='utf-8') as f:\n"
-        f"    f.write(json.dumps(sorted(k for k in {NAMES!r} if k in os.environ)) + '\\n')\n",
+        f"    f.write(json.dumps(sorted(k for k in {recorded!r} if k in os.environ)) + '\\n')\n",
         encoding="utf-8")
     monkeypatch.setenv("VIRTUAL_ENV", str(prefix))
     assert run_code("import json; print(json.dumps(1))") == 1
     seen = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
-    assert len(seen) >= 2 and [USER_VAR] in seen
-    assert all(set(names) <= {USER_VAR} for names in seen), seen
+    assert len(seen) >= 2 and all(names == [kept] for names in seen), seen

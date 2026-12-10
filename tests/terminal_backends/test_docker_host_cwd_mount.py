@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import pin_process_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import docker as docker_env
 from tools import terminal_tool
 from tools.terminal_tool_result import finalize_foreground_result
@@ -142,6 +142,29 @@ def test_the_launch_root_is_refused_while_serving_a_routed_profile(docker_run_ar
 
     assert _workspace_sources(launch_root) == []
     assert _workspace_sources(routed_root) == []
+
+
+def test_a_sibling_of_a_pinned_launch_profile_is_refused(docker_run_argv, tmp_path, monkeypatch):
+    """An embedding host (Hermes WebUI) pins its launch profile and mirrors the served one into
+    HERMES_HOME: the pinned profile's root, with its sibling profiles, stays protected."""
+    home, launch_root, routed_root = tmp_path / "home", tmp_path / "opt" / "hermes", tmp_path / "srv" / "hermes"
+    launch, sibling = launch_root / "profiles" / "main", launch_root / "profiles" / "other"
+    routed = routed_root / "profiles" / "ops"
+    for path in (home, launch, sibling, routed):
+        path.mkdir(parents=True)
+    for root in (launch_root, routed_root):
+        (root / "config.yaml").write_text("{}\n")
+    _point_home(monkeypatch, home)
+    monkeypatch.setenv("HERMES_HOME", str(routed))  # the host's mirror of the served profile
+    pin_process_hermes_home(launch)
+    token = set_hermes_home_override(routed)
+    try:
+        env, argv = docker_run_argv(sibling)
+    finally:
+        reset_hermes_home_override(token)
+        pin_process_hermes_home(None)
+
+    assert _workspace_sources(argv) == [] and env.host_cwd is None
 
 
 def test_symlink_to_the_home_is_not_bound(docker_run_argv, layout):

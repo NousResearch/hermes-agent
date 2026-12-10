@@ -42,11 +42,11 @@ def _distinct(paths) -> list[Path]:
 
 
 def _hermes_homes() -> list[Path]:
-    """Active (possibly routed) profile home, the launch home, and the roots holding them."""
-    active = get_hermes_home()
+    """Active (possibly routed) profile home, the launch home (pinned or not), and the roots holding them."""
+    active, launch = get_hermes_home(), get_routing_process_hermes_home()
     return _distinct((
-        active, get_process_hermes_home(), get_routing_process_hermes_home(),
-        get_default_hermes_root(), get_default_hermes_root(home=active), account_default_hermes_home()))
+        active, get_process_hermes_home(), launch, get_default_hermes_root(), get_default_hermes_root(home=active),
+        get_default_hermes_root(home=launch), account_default_hermes_home()))
 
 
 def _is_work_tree(parts: tuple[str, ...]) -> bool:

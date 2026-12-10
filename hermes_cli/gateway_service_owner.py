@@ -138,8 +138,8 @@ def foreign_systemd_unit_home(system: bool) -> str | None:
 @dataclass
 class _ServiceOperation:
     """What one service command learned adopting system units' homes (``service_operation``)."""
+    caller_env: str | None  # HERMES_HOME as the operation opened (None: unset), put back at its end if it adopted
     caller_home: str | None = None  # HERMES_HOME before the operation's first adoption ('' when unset)
-    caller_env: str | None = None  # its exact os.environ value (None: unset), put back when the operation ends
     foreign_homes: dict[Path, str] = field(default_factory=dict)  # resolved adopted home -> its account
 
 
@@ -153,11 +153,15 @@ def service_operation():
     live here and end with it, so a later command, or another profile's, starts clean; so does the
     adoption itself: ``HERMES_HOME`` goes back to the caller's value, and code after the service call
     (the wizard's config save) runs for the caller's home. Re-entering an open operation keeps it: the
-    wrapper's post-uninstall choice must see what the uninstall adopted. Usable as a decorator."""
+    wrapper's post-uninstall choice must see what the uninstall adopted. Usable as a decorator.
+
+    The value put back is the one the outermost operation opened with, not the one the first adoption
+    replaced: ``--all`` adopts inside its temporary host scope, whose own restore must stand. The
+    restore is process-wide (``os.environ``), so it serves synchronous callers only."""
     if _operation.get() is not None:
         yield
         return
-    operation = _ServiceOperation()
+    operation = _ServiceOperation(caller_env=os.environ.get("HERMES_HOME"))
     token = _operation.set(operation)
     try:
         yield
@@ -204,8 +208,7 @@ def note_adopted_system_home(unit_home: str) -> None:
     if operation is None:
         return
     if operation.caller_home is None:
-        operation.caller_env = os.environ.get("HERMES_HOME")
-        operation.caller_home = (operation.caller_env or "").strip()
+        operation.caller_home = os.environ.get("HERMES_HOME", "").strip()
     prior_home = operation.caller_home
     home = Path(unit_home).expanduser().resolve()
     account = _system_unit_account()

@@ -213,6 +213,25 @@ def test_restart_all_waits_on_the_service_homes_api_port_without_loading_its_con
     assert service_account.snapshot() == before
 
 
+@pytest.mark.parametrize("argv", [("start", "--all", "--system"), ("stop", "--all", "--system"),
+                                  ("restart", "--all", "--system", "--yes")], ids=["start", "stop", "restart"])
+def test_all_verbs_return_with_the_callers_home_not_the_host_scopes(service_account, monkeypatch, argv):
+    target = service_account.target_home
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.get_default_hermes_root", lambda: target)
+    monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
+    monkeypatch.setattr(gw, "kill_gateway_processes", lambda **k: 0)
+    monkeypatch.setattr(gw, "_wait_for_gateway_exit", lambda **k: True)
+    monkeypatch.setattr(gw, "_discard_dead_host_record", lambda: None)
+    monkeypatch.setattr("gateway.restart_notice.write_planned_restart_marker", lambda *a, **k: None)
+
+    _cli(*argv)
+
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
+    assert hermes_constants.get_hermes_home_override() is None
+
+
 def test_a_later_user_unit_command_at_a_once_adopted_home_records_and_checks(service_account, monkeypatch):
     _install(False)
     monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))

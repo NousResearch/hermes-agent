@@ -18,6 +18,7 @@ import pytest
 
 import gateway.run as gateway_run
 from gateway.config import Platform, PlatformConfig, load_gateway_config
+from gateway.config_loader import load_gateway_config_file
 from gateway.session import SessionSource
 from plugins.platforms.discord.adapter import DiscordAdapter
 
@@ -161,15 +162,19 @@ def test_only_a_listed_id_or_a_bare_wildcard_admits(env, platform_list, global_l
     assert runner._is_user_authorized(_source(_MEMBER, False)) is False
 
 
-@pytest.mark.parametrize("entry", ["user:*", "<@*>", f"<@{_LISTED}>"])
-def test_adapter_config_list_is_read_as_written(env, entry):
-    """With no env list, ``allow_from`` in the adapter's config is compared entry for entry."""
+@pytest.mark.parametrize("entry, expected", [("user:*", False), ("<@*>", False), (f"<@{_LISTED}>", True)])
+def test_custom_config_list_admits_only_the_named_user(env, tmp_path, entry, expected):
     for var in ("DISCORD_ALLOWED_USERS", "DISCORD_ALLOWED_ROLES"):
         env.delenv(var)
-    _adapter, _guild, _members, runner = _setup()
-    runner.adapters[Platform.DISCORD].config = PlatformConfig(enabled=True, token="fake",
-                                                              extra={"allow_from": [entry]})
-    assert runner._is_user_authorized(_source(_LISTED, False, chat_type="dm")) is False
+    custom = tmp_path / "custom.yaml"
+    extra = {"allow_from": [entry], "allowed_roles": [str(_ROLE)]}
+    custom.write_text(yaml.safe_dump({"platforms": {"discord": {"enabled": True, "extra": extra}}}))
+    adapter, guild, members, runner = _setup()
+    adapter.config = load_gateway_config_file(str(custom)).platforms[Platform.DISCORD]
+    adapter._derive_connect_gates()
+    admitted, grant = _admit(adapter, members[_LISTED], guild=guild)
+    assert not grant
+    assert (admitted and runner._is_user_authorized(_source(_LISTED, grant))) is expected
 
 
 @pytest.mark.parametrize("platform_list", ["*", f"user:{_MEMBER}, *"])

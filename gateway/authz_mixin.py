@@ -704,6 +704,7 @@ class GatewayAuthorizationMixin:
             if not adapter_allow:
                 return False
             allowed = _coerce_allow_set(adapter_allow)
+            allowed |= self._adapter_allowlist_aliases(source, allowed)
             normalize = getattr(adapter, "normalize_user_id", None)
             if callable(normalize):
                 # Ids and entries may spell the same principal differently (Buzz hex vs npub).

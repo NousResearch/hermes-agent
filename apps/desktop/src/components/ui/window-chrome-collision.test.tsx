@@ -87,6 +87,24 @@ describe('menus keep clear of the window controls (HADESK-636)', () => {
     uninstall()
   })
 
+  it('stops below the redesign\'s self-drawn Windows/Linux buttons, which span the 48px chat bar', async () => {
+    stageGeometry()
+    $connection.set({
+      customWindowControls: true,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 0,
+      windowButtonPosition: null
+    } as unknown as HermesConnection)
+    const uninstall = installTitlebarBandProperty()
+
+    const menu = renderOpenMenu()
+
+    await waitFor(() => expect(menu.side()).toBe('top'))
+    // The cluster sits on the workspace card's 6px inset + 1px stroke and is 48px tall: 55px.
+    await waitFor(() => expect(menu.availableHeight()).toBe(TRIGGER.top - 4 - 55))
+    uninstall()
+  })
+
   it('keeps the plain 8px edge in fullscreen and on the browser host, where no window controls sit', async () => {
     stageGeometry()
     $connection.set({ nativeChrome: { end: 0, start: 0, top: 0 }, nativeOverlayWidth: 0 } as unknown as HermesConnection)

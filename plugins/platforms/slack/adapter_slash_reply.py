@@ -1,9 +1,10 @@
 """Private-reply owner of a native Slack slash invocation, kept out of the adapter facade.
 
 The owner rides on the invocation's own event (its raw slash command dict, which rewrite copies
-of the event share) and is bound to a ContextVar for every event the adapter handles or a drain
-task runs. So a reply reaches only the invocation it answers: never one a task inherited from the
-turn before it, and never none (a queued or replayed slash). It is process-local, never persisted.
+of the event share) and is bound to a ContextVar for every event the adapter handles and every
+turn that starts (its processing hook, also for a follow-up the runner drains in-band). So a reply
+reaches only the invocation it answers: never one a task inherited from the turn before it, and
+never none (a queued or replayed slash). It is process-local, never persisted.
 """
 
 from __future__ import annotations
@@ -37,11 +38,21 @@ def slash_reply_owner(chat_id: str, team_id: str = "") -> Optional[dict[str, Any
     return ctx
 
 
+def _owner_of(event: Any) -> Optional[dict[str, Any]]:
+    raw = getattr(event, "raw_message", None)
+    return raw.get(REPLY_OWNER_KEY) if isinstance(raw, dict) else None
+
+
+def bind_reply_owner(event: Any) -> None:
+    """Bind *event*'s owner (or none) for the rest of the current task: a follow-up the runner
+    drains in-band is answered by the task that opened the chain, after this event's turn."""
+    _slash_reply_context.set(_owner_of(event))
+
+
 @contextlib.contextmanager
 def reply_owner_bound(event: Any) -> Iterator[None]:
     """Bind *event*'s owner (or none) for the duration of its handling."""
-    raw = getattr(event, "raw_message", None)
-    token = _slash_reply_context.set(raw.get(REPLY_OWNER_KEY) if isinstance(raw, dict) else None)
+    token = _slash_reply_context.set(_owner_of(event))
     try:
         yield
     finally:

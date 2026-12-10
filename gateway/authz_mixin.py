@@ -739,9 +739,10 @@ class GatewayAuthorizationMixin:
         return {s for e in resolved_ids if isinstance(e, (str, int)) and (s := str(e).strip())}
 
     def _adapter_allowlist_aliases(self, source, entries: set[str]) -> set[str]:
-        """User IDs the adapter's optional ``allowlist_user_id_alias`` hook reads out of pasted
-        *entries* (Discord ``<@123>`` / ``user:123`` -> ``123``), as its intake does. Added beside
-        the raw entries: a wildcard grant stays a raw ``*``, never one read out of a wrapper."""
+        """User IDs the adapter's optional ``allowlist_user_id_alias`` hook reads out of *entries*
+        (Discord ``<@123>``, ``user:123`` or a connect-resolved username -> ``123``), as its intake
+        does. Added beside the raw entries: a wildcard grant stays a raw ``*``, never one read out of
+        a wrapper."""
         adapter = None
         with contextlib.suppress(Exception):
             adapter = self._delivery_adapter_for(source)

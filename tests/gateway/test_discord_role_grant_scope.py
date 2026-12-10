@@ -226,3 +226,34 @@ async def test_voice_turn_follows_a_role_edit_made_during_transcription(
     await runner._handle_voice_channel_input(_GUILD, _MEMBER, "status?", adapter=adapter)
 
     assert adapter.handle_message.await_count == dispatched
+
+
+def _resolved(adapter, allow_from):
+    """The adapter after connect() resolved ``alice`` to _LISTED, with *allow_from* as its config list."""
+    adapter.config = PlatformConfig(enabled=True, token="fake", extra={"allow_from": allow_from})
+    adapter._derive_connect_gates()
+    adapter._username_to_id = {"alice": str(_LISTED)}  # what connect()'s username resolution records
+    adapter._rederive_live_gates()
+
+
+def test_profile_config_username_matches_until_it_is_removed(env):
+    """No env user list (a multiplexed profile's allow_from never reaches the env): the gateway reads the
+    adapter's config list, where a username connect() resolved must match its holder, as on the env path."""
+    env.delenv("DISCORD_ALLOWED_USERS")
+    adapter, guild, members, runner = _setup()
+    _resolved(adapter, ["alice"])
+    assert _admit(adapter, members[_LISTED], guild=guild) == (True, False)
+    assert runner._is_user_authorized(_source(_LISTED, False)) is True
+    adapter.config.extra["allow_from"] = ["bob"]  # the operator drops alice
+    assert runner._is_user_authorized(_source(_LISTED, False)) is False
+
+
+def test_username_only_the_cleared_env_list_named_gets_no_config_grant(env):
+    """The env list named alice at connect; once it is cleared the gateway reads the config list, which
+    names someone else, so alice's resolved ID must not carry over."""
+    env.setenv("DISCORD_ALLOWED_USERS", "alice")
+    adapter, _guild, _members, runner = _setup()
+    _resolved(adapter, ["bob"])
+    assert runner._is_user_authorized(_source(_LISTED, False)) is True
+    env.delenv("DISCORD_ALLOWED_USERS")  # out-of-process .env edit; config.yaml unchanged
+    assert runner._is_user_authorized(_source(_LISTED, False)) is False

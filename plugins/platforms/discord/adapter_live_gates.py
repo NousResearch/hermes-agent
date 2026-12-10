@@ -28,12 +28,14 @@ class DiscordLiveGatesMixin:
     _gate_csv_set: Callable[[Any], set]
     _snapshot_gate_env: Callable[[], None]
 
-    @staticmethod
-    def allowlist_user_id_alias(entry: str) -> str | None:
-        """The user ID a pasted DISCORD_ALLOWED_USERS entry names (``<@123>``, ``<@!123>``,
-        ``user:123`` -> ``123``), else None; the gateway adds it beside the raw entry."""
-        match = _PASTED_USER_ENTRY.fullmatch(str(entry).strip())
-        return (match.group(1) or match.group(2)) if match else None
+    def allowlist_user_id_alias(self, entry: str) -> str | None:
+        """The user ID a DISCORD_ALLOWED_USERS / ``allow_from`` entry names: a pasted ``<@123>``,
+        ``<@!123>`` or ``user:123``, or a username connect() resolved; else None. The gateway adds it
+        beside the raw entry, so only names still in the list it reads keep their ID."""
+        text = str(entry).strip()
+        if match := _PASTED_USER_ENTRY.fullmatch(text):
+            return match.group(1) or match.group(2)
+        return (getattr(self, "_username_to_id", None) or {}).get(text.lower())
 
     def _mark_live_gate_baseline(self) -> None:
         mark_live_gate_baseline(self)

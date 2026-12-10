@@ -1219,6 +1219,7 @@ class TestVoiceReception:
         vc.user = SimpleNamespace(id=bot_id)
         vc.channel = MagicMock()
         vc.channel.members = members or []
+        vc.channel.voice_states = {m.id: MagicMock() for m in members or []}
         receiver = VoiceReceiver(vc, allowed_user_ids=allowed_ids)
         return receiver
 

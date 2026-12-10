@@ -1061,25 +1061,12 @@ class VoiceReceiver:
 
     def _infer_user_for_ssrc(self, ssrc: int) -> int:
         """Infer user_id for an unmapped SSRC (SPEAKING may not be resent after a
-        rejoin): only when the channel holds exactly one human, who is allowed."""
-        try:
-            channel = self._vc.channel
-            if not channel:
-                return 0
-            bot_id = self._vc.user.id if self._vc.user else 0
-            allowed = self._allowed_user_ids
-            humans = [
-                m.id for m in channel.members
-                if m.id != bot_id and not getattr(m, "bot", False)
-            ]
-            if len(humans) == 1 and (not allowed or str(humans[0]) in allowed):
-                uid = humans[0]
-                self._ssrc_to_user[ssrc] = uid
-                logger.info("Auto-mapped ssrc=%d -> user=%d (sole allowed member)", ssrc, uid)
-                return uid
-        except Exception:
-            pass
-        return 0
+        rejoin): only when the channel's sole other participant is an allowed human."""
+        uid = sole_allowed_speaker(self._vc, self._allowed_user_ids)
+        if uid:
+            self._ssrc_to_user[ssrc] = uid
+            logger.info("Auto-mapped ssrc=%d -> user=%d (sole allowed member)", ssrc, uid)
+        return uid
 
     def check_silence(self) -> list:
         """Return list of (user_id, pcm_bytes) for completed utterances."""
@@ -1180,6 +1167,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
+from plugins.platforms.discord.adapter_voice_speaker import sole_allowed_speaker
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 

@@ -54,7 +54,9 @@ def _make_conn(
 
 
 def _make_vc(conn, members=()):
-    channel = SimpleNamespace(members=list(members))
+    channel = SimpleNamespace(
+        members=list(members), voice_states={m.id: SimpleNamespace() for m in members}
+    )
     return SimpleNamespace(_connection=conn, channel=channel, user=SimpleNamespace(id=1))
 
 

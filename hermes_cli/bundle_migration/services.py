@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,13 +70,103 @@ def _allowed_home_keys(hermes_home: Path) -> set[str]:
     return keys
 
 
+def _native_default_home() -> Path:
+    return Path.home() / ".hermes"  # health: allow HX001 -- default home fallback for service unit without HERMES_HOME
+
+
 def _service_belongs_to_home(service_home: Path | None, hermes_home: Path) -> bool:
     """True only when a service targets *hermes_home* (or one of its live profiles)."""
     allowed = _allowed_home_keys(hermes_home)
     if service_home is not None:
         return _norm_path_key(service_home) in allowed
     # When a service omits HERMES_HOME, the OS launches it against the user's default ~/.hermes root.
-    return _norm_path_key(Path.home() / ".hermes") in allowed  # health: allow HX001 -- default home fallback for service unit without HERMES_HOME
+    return _norm_path_key(_native_default_home()) in allowed
+
+
+def _target_service_suffix(expected_home: Path, profile: str) -> str:
+    if profile and profile != "default":
+        return profile
+    if _norm_path_key(expected_home) == _norm_path_key(_native_default_home()):
+        return ""
+    try:
+        resolved = expected_home.resolve()
+    except OSError:
+        resolved = expected_home
+    return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+
+
+def _check_pinned_owner(service_path: Path, pinned: Path | None, expected_key: str) -> tuple[Path, Path] | None:
+    if pinned is not None:
+        return (service_path, pinned) if _norm_path_key(pinned) != expected_key else None
+    native_default = _native_default_home()
+    return (service_path, native_default) if _norm_path_key(native_default) != expected_key else None
+
+
+def find_foreign_target_service(
+    profile: str,
+    *,
+    system: bool,
+    home: Path,
+    platform: str,
+) -> tuple[Path, Path] | None:
+    """Return ``(service_path, foreign_home)`` if the target gateway unit/plist belongs to another home."""
+    expected_home = home if (not profile or profile == "default") else (home / "profiles" / profile)
+    expected_key = _norm_path_key(expected_home)
+    suffix = _target_service_suffix(expected_home, profile)
+
+    if platform == "linux":
+        if system:
+            unit_dir = Path("/etc/systemd/system")
+        else:
+            xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+            unit_dir = (Path(xdg) if xdg else Path.home() / ".config") / "systemd" / "user"
+        unit_path = unit_dir / (f"hermes-gateway-{suffix}.service" if suffix else "hermes-gateway.service")
+        if not (unit_path.exists() or unit_path.is_symlink()):
+            return None
+        try:
+            pinned = _parse_systemd_hermes_home(unit_path.read_text(encoding="utf-8-sig"))
+        except OSError:
+            return (unit_path, Path("<unreadable>"))
+        return _check_pinned_owner(unit_path, pinned, expected_key)
+
+    if platform == "darwin":
+        plist_path = (
+            Path.home()
+            / "Library"
+            / "LaunchAgents"
+            / (f"ai.hermes.gateway-{suffix}.plist" if suffix else "ai.hermes.gateway.plist")
+        )
+        if not (plist_path.exists() or plist_path.is_symlink()):
+            return None
+        try:
+            with plist_path.open("rb") as fh:
+                data = plistlib.load(fh)
+        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+            return (plist_path, Path("<unreadable>"))
+        pinned = _parse_launchd_hermes_home(data) if isinstance(data, dict) else None
+        return _check_pinned_owner(plist_path, pinned, expected_key)
+
+    if platform == "win32":
+        task_name = f"Hermes_Gateway_{suffix}" if suffix else "Hermes_Gateway"
+        appdata = os.environ.get("APPDATA", "").strip()
+        candidates: list[Path] = [
+            expected_home / "gateway-service" / f"{task_name}.vbs",
+            expected_home / "gateway-service" / f"{task_name}.cmd",
+        ]
+        if appdata:
+            startup = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+            candidates.extend((startup / f"{task_name}.vbs", startup / f"{task_name}.cmd"))
+        for script_path in candidates:
+            if not (script_path.exists() or script_path.is_symlink()):
+                continue
+            try:
+                pinned = _parse_windows_script_hermes_home(script_path.read_text(encoding="utf-8-sig"))
+            except OSError:
+                return (script_path, Path("<unreadable>"))
+            owner_conflict = _check_pinned_owner(script_path, pinned, expected_key)
+            if owner_conflict is not None:
+                return owner_conflict
+    return None
 
 
 def _parse_systemd_hermes_home(unit_text: str) -> Path | None:

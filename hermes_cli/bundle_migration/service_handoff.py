@@ -15,6 +15,7 @@ from hermes_cli.bundle_migration.launchers import _process_argv, _process_cmdlin
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
 from hermes_cli.bundle_migration.services import (
     clear_pending_reregister_service,
+    find_foreign_target_service,
     record_pending_reregister_service,
 )
 
@@ -284,14 +285,19 @@ def _stop_source_gateway_pids(
 
 
 def _default_reregister_service(profile: str, *, system: bool, hermes_home: Path) -> bool:
-    """Re-register a gateway service using the currently running bundled runtime."""
+    """Re-register a gateway service using the currently running bundled runtime.
+
+    Uses ``--force`` (never ``--force-unit-path``) so gateway install still enforces
+    ``gateway_service_owner`` and refuses to overwrite a service pinned to another ``HERMES_HOME``.
+    """
     cmd = [sys.executable, "-P", "-m", "hermes_cli.main"]
     if profile and profile != "default":
         cmd.extend(["--profile", profile])
-    cmd.extend(["gateway", "install", "--no-start-now", "--force-unit-path"])
+    cmd.extend(["gateway", "install", "--no-start-now", "--force"])
     if system:
         cmd.append("--system")
     env = dict(os.environ, HERMES_HOME=str(hermes_home))
+    env.pop("HERMES_PROFILE", None)
     try:
         proc = subprocess.run(
             cmd,
@@ -357,6 +363,7 @@ def _reregister_bundled_services(
     services_to_reregister: list[tuple[str, bool]],
     *,
     home: Path,
+    platform: str | None = None,
     re_register_service: bool,
     reregister_service_fn: Callable[[str, bool, Path], bool] | None,
     warnings: list[str],
@@ -371,11 +378,20 @@ def _reregister_bundled_services(
         return [], clear_failures
     if not services_to_reregister:
         return [], clear_failures
+    plat = platform or sys.platform
     rereg = reregister_service_fn or (
         lambda prof, is_sys, h: _default_reregister_service(prof, system=is_sys, hermes_home=h)
     )
     reregistered: list[str] = []
     for profile, is_system in services_to_reregister:
+        foreign = find_foreign_target_service(profile, system=is_system, home=home, platform=plat)
+        if foreign is not None:
+            svc_path, foreign_home = foreign
+            warnings.append(
+                f"Refusing to overwrite {svc_path}: it belongs to another Hermes home ({foreign_home}); "
+                f"keeping pending registration for profile '{profile}'."
+            )
+            continue
         if rereg(profile, is_system, home):
             reregistered.append(f"{profile}{':system' if is_system else ''}")
             if not clear_pending_reregister_service(home, (profile, is_system)):

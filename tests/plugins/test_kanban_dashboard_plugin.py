@@ -506,19 +506,15 @@ def test_comment_author_is_verified_login_not_client_claim(kanban_home_env):
     assert comments[0]["author"] == "Mani"
 
 
-def test_comment_author_falls_back_to_email_then_user_id(kanban_home_env):
-    from types import SimpleNamespace
-    email_only = _client_with_session(SimpleNamespace(
-        display_name="  ", email="mani@example.com", user_id="u-1", provider="nous", issuer=""))
-    t = email_only.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
-    email_only.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "b"})
-    c = email_only.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"][0]
-    assert c["author"] == "mani@example.com"
-
-    id_only = _client_with_session(SimpleNamespace(
-        display_name="", email="", user_id="u-42", provider="nous", issuer=""))
-    t2 = id_only.post("/api/plugins/kanban/tasks", json={"title": "y"}).json()["task"]
-    assert t2["created_by"] == "u-42"
+def test_unnamed_loopback_comment_is_the_host_user_not_an_app_label(client):
+    """A loopback client that names nobody (the desktop app, the dashboard bundle) gets the
+    person signed in to the host, so a human's note never reads as ``dashboard``/``desktop``."""
+    import getpass
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    r = client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "note"})
+    assert r.status_code == 200
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert comments[0]["author"] == getpass.getuser()
 
 
 def test_attachment_uploader_is_verified_login(kanban_home_env):

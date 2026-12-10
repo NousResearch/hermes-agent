@@ -945,11 +945,11 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
 
 
 def restore_primary_runtime(agent) -> bool:
-    """Restore the primary runtime at the start of a new turn so fallback stays turn-scoped
-    (long-lived CLI agents and the gateway's cached agents)."""
+    """Restore the primary on a new CLI/gateway turn unless a cooldown holds it."""
+    if (holds := getattr(agent, "_route_cooldowns", None)) is not None and holds.prepare(agent):
+        return False
     if not agent._fallback_activated:
-        # Reset the index even without activation: a failed _try_activate_fallback() can strand
-        # _fallback_index past the chain end and silently block future fallbacks (#20465).
+        # A failed activation can strand the index past the chain end (#20465).
         agent._fallback_index = 0
         from agent.agent_runtime_credentials import _revert_credential_rotation
         _revert_credential_rotation(agent)
@@ -963,8 +963,7 @@ def restore_primary_runtime(agent) -> bool:
         _is_entitlement_rejected(agent, primary_provider, primary_model)
         or is_known_non_chat_model(primary_model)
     ):
-        # Unentitled (#106475) or already known non-chat: restoring would announce a recovery
-        # that was never verified and re-fail every turn. Stay on the fallback.
+        # Unentitled/non-chat: don't announce an unverified recovery (#106475).
         return False
     primary_runtime_base_url = str((rt or {}).get("base_url") or "")
 
@@ -996,6 +995,7 @@ def restore_primary_runtime(agent) -> bool:
         reinstall_primary_runtime(
             agent, rt, primary_provider, primary_model, _matches_primary, _load_primary_pool, prefetched_pool, prefetched,
         )
+        agent._cooldown_entry_id = None
         logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
         agent._provider_fallback_active = False
         agent._provider_fallback_route = None

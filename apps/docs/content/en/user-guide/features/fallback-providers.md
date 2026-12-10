@@ -59,6 +59,60 @@ OpenAI-compatible base URL continues to use the compatible client instead.
 `fallback_providers` (plural, list) is the current config shape and supports multiple fallbacks tried in order. `fallback_model` (singular) is the legacy single-fallback key — Hermes still honors it for back-compat, but `hermes fallback` writes the current `fallback_providers` key and migrates legacy config on write. When both are set, `fallback_providers` takes priority.
 :::
 
+### Gateway rate-limit holds
+
+Gateway turns with configured alternatives persist HTTP 429 holds in the active
+profile's existing state store only when recovery leaves an entry for the fallback
+walk (including chain exhaustion). Successful same-entry recovery records no hold.
+A valid absolute reset (epoch seconds) survives cached-agent eviction and process
+restart. Missing, malformed, non-finite or expired reset hints use a five-minute
+hold on this durable path, not the CLI's exponential cooldown. At expiry the next
+ordinary turn may probe; there is no background retry or guarantee of recovery.
+
+Held entries are skipped in configured order. Removing fallback permission takes
+effect on the next turn, even if an old cached agent was serving a fallback.
+If no permitted entry is eligible, the turn ends without a provider request and
+reports the next eligibility time. A new hold recorded after request assembly
+also blocks sending that request; it does not silently swap its destination.
+
+Timers are profile-isolated and keyed by opaque hashes of provider/config labels
+and model names, never keys or endpoint URLs. Use distinct named custom providers
+when routes otherwise share provider/model labels: ambiguous duplicates are
+skipped individually rather than assigning a held entry's timer to a different
+route on reorder. They do not prevent a healthy primary or distinct fallback
+from responding; an exhausted chain returns a normal terminal result.
+Account changes hidden behind one configured entry are not separate timer IDs.
+Concurrent updates retain the latest deadline; expired records are pruned on read.
+An unreadable, corrupt or saturated timer store is not treated as an open route.
+
+Durable holds take precedence over `fallback.min_switch_reset_seconds` in gateway
+turns: a held entry is not retried before reset. Other surfaces keep their existing
+cooldown behavior. With fallback OFF from the start, a transient 429 creates no
+new durable hold and retains ordinary retry/recovery. Disabling fallback later
+does **not** revoke an already-recorded hold (including the bounded five-minute
+unknown-reset hold). A held primary with no eligible alternative sends nothing
+and explains its local reset date/time, timezone and lack of fallback.
+
+To explicitly retry before that time, run `hermes auth reset <provider>` in the
+owning profile (`hermes -p <profile> auth reset <provider>` for a named profile).
+The provider-wide command also clears this profile's durable route holds for
+the typed runtime provider label and its resolved provider ID, including cached
+agents' holds. This includes legacy named `custom_providers` as well as keyed
+`providers` entries. The command reports the number of active holds removed;
+other providers and profiles are unchanged when the timer state is readable.
+A targeted credential reset with an additional target argument retains the
+entry-level route hold. Reset does not guarantee that the provider has recovered:
+another 429 may limit it again. The timer store contains non-secret provider
+labels as well as opaque entry IDs so this clear is scoped.
+
+If the timer state is unreadable, refusal names the same recovery command. An
+explicit provider-wide reset then atomically replaces that profile's corrupt timer
+value with empty version-2 state and invalidates all its cached holds. The command
+reports this broader recovery and that the discarded count is unknown: provider
+scoping cannot be reconstructed from corrupt data. Other profiles are untouched.
+Ordinary reads and turns never perform this destructive recovery. A concurrent
+valid update is re-read rather than overwritten by a stale recovery snapshot.
+
 ### Checking the chain
 
 `hermes fallback check` reports whether each entry would work if the fallback switch reached it, without starting an agent session:

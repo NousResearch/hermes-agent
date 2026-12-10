@@ -409,13 +409,20 @@ class GatewayTurnPrepareMixin:
             return
         from hermes_cli.runtime_provider_custom import session_provider_identity
         from persistence.conversation.sessions import ReplaceSessionConfig
+        # A serving fallback is billing history, not the next session's preferred
+        # route. Durable gateway holds must reopen the configured primary after
+        # reset, including when a fresh process resumes this session row.
+        preferred = (getattr(agent, "_primary_runtime", None) or {}) if (
+            getattr(agent, "_route_cooldowns", None) is not None
+            and getattr(agent, "_fallback_activated", False)) else {}
         runtime = {
-            "provider": session_provider_identity(getattr(agent, "provider", None),
-                                                  getattr(agent, "requested_provider", None),
-                                                  getattr(agent, "base_url", None), model),
-            "base_url": getattr(agent, "base_url", None),
-            "api_mode": getattr(agent, "api_mode", None),
-            "model": model,
+            "provider": session_provider_identity(preferred.get("provider", getattr(agent, "provider", None)),
+                                                  preferred.get("requested_provider", getattr(agent, "requested_provider", None)),
+                                                  preferred.get("base_url", getattr(agent, "base_url", None)),
+                                                  preferred.get("model", model)),
+            "base_url": preferred.get("base_url", getattr(agent, "base_url", None)),
+            "api_mode": preferred.get("api_mode", getattr(agent, "api_mode", None)),
+            "model": preferred.get("model", model),
         }
         runtime["fallback_active"] = bool(getattr(agent, "_fallback_activated", False))
         runtime = {k: v for k, v in runtime.items() if v not in (None, "")}

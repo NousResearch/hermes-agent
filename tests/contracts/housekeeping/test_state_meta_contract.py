@@ -147,3 +147,11 @@ def test_replace_writes_only_over_the_expected_value(backend, scope_a):
     assert store_a.state_meta.get("claim:one") == "b"
     with pytest.raises(ValueError):
         store_a.state_meta.replace("", "a", "b")
+
+
+def test_replace_absent_initializes_without_overwriting(backend, scope_a):
+    repo = backend.open(scope_a).state_meta
+    assert repo.replace("hold:first", None, "later") is True
+    assert repo.replace("hold:first", None, "earlier") is False
+    assert repo.get("hold:first") == "later"
+    assert repo.replace("hold:first", "later", "latest") is True

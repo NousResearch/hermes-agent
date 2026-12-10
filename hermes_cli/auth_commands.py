@@ -21,6 +21,7 @@ from agent.credential_pool import (
     _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
     load_pool)
 from agent.credential_pool_admin import CredentialNotSavedError
+from agent.fallback.holds import EntryHolds
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
@@ -28,6 +29,7 @@ from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.secret_prompt import masked_secret_prompt
+from persistence_assembly import open_persistence, profile_scope
 
 
 # Providers that support OAuth login in addition to API keys.
@@ -719,6 +721,19 @@ def auth_reset_command(args) -> None:
     if target is None or not str(target).strip():
         count = pool.reset_statuses()
         print(f"Reset status on {count} {provider} credentials")
+        store = open_persistence(profile_scope())
+        try:
+            # Runtime route labels can retain the typed legacy custom-provider
+            # name even when this command resolves its pool to custom:<name>.
+            typed = str(getattr(args, "provider", "")).strip().lower()
+            cleared = EntryHolds(store.state_meta).clear_provider(provider, typed)
+        finally:
+            store.close()
+        if cleared is None:
+            print("Recovered unreadable durable route timer state in this profile; "
+                  "discarded all holds (count unavailable)")
+        else:
+            print(f"Cleared durable route holds for {typed} in this profile: {cleared}")
         return
     index, matched, error = pool.resolve_target(target)
     if matched is None or index is None:

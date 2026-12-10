@@ -1568,8 +1568,12 @@ class StoreHolder:
         else:
             self._write_sql(sql, (key, value))
 
-    def replace_meta(self, key: str, expected: str, value: str) -> bool:
-        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
+    def replace_meta(self, key: str, expected: Optional[str], value: str) -> bool:
+        """Compare-and-set, including atomic creation when the expected value is absent."""
+        if expected is None:
+            return self._write_rowcount(
+                "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                (key, value)) == 1
         return self._write_rowcount(
             "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
 

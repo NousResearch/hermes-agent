@@ -770,7 +770,8 @@ class GatewayConfigLoadersMixin:
             return
         new_chain = list(chain or [])
         rate_limited_until = getattr(agent, "_rate_limited_until", 0) or 0
-        if getattr(agent, "_fallback_activated", False) and rate_limited_until > hermes_time.deadline_clock():
+        if (getattr(agent, "_route_cooldowns", None) is None
+                and getattr(agent, "_fallback_activated", False) and rate_limited_until > hermes_time.deadline_clock()):
             return
         old_chain = list(getattr(agent, "_fallback_chain", []) or [])
         agent._fallback_chain = new_chain

@@ -1,10 +1,6 @@
-"""API-call helpers extracted from :class:`AIAgent`: non-streaming and streaming
-request drivers, request kwargs builder, assistant-message materializer,
-provider-fallback activator, max-iterations handler, per-turn resource cleanup.
-
-Each function takes the parent ``AIAgent`` as ``agent``; AIAgent keeps thin
-forwarders. Symbols tests patch on ``run_agent`` (``cleanup_vm`` /
-``cleanup_browser``) are resolved through :func:`_ra` at call time.
+"""AIAgent request drivers/builders, message materialization, fallback and cleanup.
+Functions take ``agent``; facade forwarders remain thin. Symbols patched on
+``run_agent`` (cleanup_vm/browser) resolve through :func:`_ra` at call time.
 """
 
 from __future__ import annotations
@@ -1967,21 +1963,26 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
 
 
 def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=None) -> bool:
-    """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
-    model slug and provider in place so the retry loop continues on the new backend; client
-    construction goes through resolve_provider_client (no duplicated provider→key mappings)."""
+    """Switch client/model/provider via the existing resolver; False when exhausted."""
     from agent.fallback_cooldown import (
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
     from agent.fallback_notice import announce_fallback_switch, fallback_trigger_text
-    if switch_deferred_by_reset(agent, reason, reset_at):
+    holds = getattr(agent, "_route_cooldowns", None)
+    durable_seconds = holds.leaving(agent) if holds is not None else None
+    durable_seconds = durable_seconds or None
+    if switch_deferred_by_reset(agent, reason, reset_at) and durable_seconds is None:
         return False
-    cooldown_seconds = _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at)
+    cooldown_seconds = (math.ceil(durable_seconds) if durable_seconds is not None
+                        else _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at))
     while True:
         if agent._fallback_index >= len(agent._fallback_chain):
             return _fallback_chain_exhausted(agent, reason)
         fb = agent._fallback_chain[agent._fallback_index]
         agent._fallback_index += 1
+        candidate_id = holds.candidates(agent)[agent._fallback_index - 1] if holds is not None else None
+        if holds is not None and (candidate_id is None or holds.holds.remaining(candidate_id) > 0):
+            continue
         fb_key = _fallback_entry_key(fb)
         if getattr(agent, "_unavailable_fallback_keys", None) is None:
             agent._unavailable_fallback_keys = set()
@@ -1999,6 +2000,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
                 unavailable.add(fb_key)
                 continue
             old_model, old_provider = bound
+            agent._cooldown_entry_id = candidate_id
             fb_model = agent.model  # normalized by the binder
             rewrite_prompt_model_identity(agent, fb_model, fb_provider)
 
@@ -2009,15 +2011,13 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
                 remaining = max(0, math.ceil(agent._rate_limited_until - hermes_time.deadline_clock()))
                 notice += f" Primary retry eligible in ~{remaining} s; recovery is not guaranteed."
             announce_fallback_switch(agent, notice)
-            # ``_fallback_activated`` is also reused by `/model --once` restoration; separate
-            # provenance so the restore path only emits a recovery notice after a real fallback.
+            # Separate real fallback provenance from `/model --once` restoration.
             agent._provider_fallback_active = True
             agent._provider_fallback_route = (str(fb_model), str(fb_provider))
             _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
             from hermes_cli.observability.shared_metrics_events import record_fallback
             record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)
-            # The stale-call streak measured the OLD provider; carrying it over would
-            # short-circuit the fresh fallback before its first stream attempt.
+            # The old provider's stale streak must not short-circuit the new one.
             _reset_stale_streak(agent)
             from agent.native_compaction import resolve_native_compaction_capabilities
             agent.runtime_capabilities = resolve_native_compaction_capabilities(

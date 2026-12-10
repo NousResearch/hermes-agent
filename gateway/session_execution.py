@@ -199,6 +199,12 @@ class GatewaySessionAgentMixin:
             from persistence.core.errors import AuthorityRefusal
             with suppress(AuthorityRefusal):  # revoked by restart: the route no longer runs on it
                 agent._launch_api_key = launch_key(active_authority(runner), policy)
+        if runner.persistence is not None:
+            from agent.fallback.holds import RouteCooldowns
+            agent._route_cooldowns = RouteCooldowns(
+                runner.persistence, {"provider": agent.provider,
+                                     "requested_provider": agent.requested_provider,
+                                     "model": agent.model})
         return agent
 
     def _resolve_turn_agent(self, turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr):

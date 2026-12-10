@@ -91,6 +91,9 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        holds = getattr(agent, "_route_cooldowns", None)
+        if holds is not None:
+            holds.before_send(agent)
         if agent.api_mode == "codex_responses":
             from agent.codex_responses_adapter import drops_replay_item_ids
 

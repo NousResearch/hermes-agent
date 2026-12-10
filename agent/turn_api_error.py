@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.fallback.holds import RouteUnavailable
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
@@ -81,6 +82,12 @@ def handle_api_error(
     if agent.thinking_callback:
         agent.thinking_callback("")
 
+    if isinstance(api_error, RouteUnavailable):
+        return _verdict("return", {
+            "final_response": str(api_error), "messages": messages,
+            "completed": False, "failed": True, "error": str(api_error),
+            "failure_reason": FailoverReason.rate_limit.value, "failure_retryable": False,
+        })
     _recovered, active_system_prompt = recover_before_classification(
         agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,
         active_system_prompt=active_system_prompt,
@@ -90,6 +97,9 @@ def handle_api_error(
 
     status_code = getattr(api_error, "status_code", None)
     error_context = agent._extract_api_error_context(api_error)
+    holds = getattr(agent, "_route_cooldowns", None)
+    if holds is not None:
+        holds.pending = None
 
     # A Nous 402/403 carries the same x-nous-credits-* headers as a success, and a usage-window plan's
     # "ran out for this model" / "payment paused" state is only visible on the blocking response itself
@@ -154,6 +164,11 @@ def handle_api_error(
     )
     if _recovered:
         return _verdict("continue")
+
+    if holds is not None and status_code == 429:
+        # Stage the actual status (an unknown-reset 429 may classify as billing),
+        # but persist only if recovery leaves this entry via the fallback walk.
+        holds.stage(agent, error_context.get("reset_at") if isinstance(error_context, dict) else None)
 
     retry_count += 1
     elapsed_time = time.time() - api_start_time
@@ -223,6 +238,11 @@ def handle_api_error(
     if _ov.action != "fallthrough":
         return _verdict(_ov.action, _ov.result)
 
+    if (holds is not None and status_code == 429 and agent._fallback_chain
+            and holds.holds.remaining(holds.current(agent)) > 0):
+        # The fallback walk has actually left/benched this entry. Do not wait
+        # through ordinary retries on it; staged or recovered errors have no hold.
+        retry_count = max_retries
     _ue = settle_unrecovered_error(
         agent, api_error=api_error, classified=classified, _retry=_retry, status_code=status_code,
         error_msg=error_msg, error_context=error_context,

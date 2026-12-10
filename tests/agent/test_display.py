@@ -483,6 +483,14 @@ class TestEditSnapshotNeedsAKnownLocalBackend:
     def test_call_without_a_task_id_takes_no_snapshot(self, host_file):
         assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}) is None
 
+    def test_hosted_scope_takes_no_snapshot_even_under_a_local_config(self, host_file):
+        from agent.runtime_scope import bind_state
+        from terminal_backends.conformance import hosted_scope_for
+
+        # Every other check reads this as local; the file is the hosting server's, not the agent's.
+        with bind_state(hosted_scope_for("agent-1")):
+            assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn") is None
+
     def test_local_backend_with_a_task_id_is_snapshotted(self, host_file):
         snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
 

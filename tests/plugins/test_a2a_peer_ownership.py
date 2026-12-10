@@ -4,7 +4,6 @@ peer never reads, lists, cancels or continues another peer's work."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import threading
 
@@ -106,26 +105,31 @@ def test_two_peers_naming_one_new_context_at_once_get_one_owner(monkeypatch):
     _named_peers(monkeypatch)
     dispatched: list = []
     adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
-    both_arrived, both_looking = threading.Event(), threading.Barrier(2)
-    arrivals: list = []
-    real_extract, real_owner = protocol.extract_context_id, protocol.context_owner
+    # Each sender reads the log, then waits until the other is also checking: either queued on the
+    # ownership lock or done reading the log beside it. No step waits on a timeout to proceed.
+    both_checking, entries, readers = threading.Event(), [], []
+    real_lock, real_owner = adapter._context_owners_lock, protocol.context_owner
 
-    def note_arrival(params):
-        arrivals.append(1)
-        if len(arrivals) == 2:
-            both_arrived.set()
-        return real_extract(params)
+    class CountingLock:
+        def __enter__(self):
+            entries.append(1)
+            if len(entries) == 2:
+                both_checking.set()
+            return real_lock.__enter__()
 
-    def owner_once_both_arrived(context_id):
-        # Both requests are in flight; unless one is held back, both read the log before either goes on.
-        both_arrived.wait(timeout=10)
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+
+    def owner_once_both_checking(context_id):
         owner = real_owner(context_id)
-        with contextlib.suppress(threading.BrokenBarrierError):
-            both_looking.wait(timeout=1)
+        readers.append(1)
+        if len(readers) == 2:
+            both_checking.set()
+        assert both_checking.wait(timeout=10)
         return owner
 
-    monkeypatch.setattr(protocol, "extract_context_id", note_arrival)
-    monkeypatch.setattr(protocol, "context_owner", owner_once_both_arrived)
+    adapter._context_owners_lock = CountingLock()
+    monkeypatch.setattr(protocol, "context_owner", owner_once_both_checking)
 
     def scenario():
         states: dict = {}

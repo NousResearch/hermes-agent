@@ -53,18 +53,36 @@ def standalone_host(tmp_path, monkeypatch):
 
 async def _rescan(home, runner):
     """The creator's ``rescan-profiles`` ask. The verb waits 5 s for the reconcile, so on a loaded host it
-    can answer ``pending`` while the reconcile it started still finishes: wait for the served set to move,
-    then answer with what that reconcile did (the shape of a finished answer)."""
+    can answer ``pending`` while the reconcile it started still runs (an added profile's startup work
+    included): then await that reconcile's own result, or its error, instead of the 5 s snapshot."""
     from gateway import control_socket
     from tests.waiting import async_wait_until
-    before = runner.served_profile_names()
-    answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
-    if not answer.get("pending"):
-        return answer
-    after = await async_wait_until(lambda: (now := runner.served_profile_names()) != before and now,
-                                   what="the pending rescan's reconcile to change the served set")
-    return {**answer, "multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), "served_profiles": after, "added": [n for n in after if n not in before],
-            "removed": [n for n in before if n not in after]}
+    real_reconcile = runner.reconcile_served_profiles
+    finished = []
+
+    async def recorded(**kwargs):
+        ours = kwargs.get("reason") == "control-socket"  # not the 30 s watcher's
+        try:
+            result = await real_reconcile(**kwargs)
+        except Exception as exc:
+            if ours:
+                finished.append(exc)
+            raise
+        if ours:
+            finished.append(result)
+        return result
+
+    runner.reconcile_served_profiles = recorded
+    try:
+        answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
+        if answer.get("pending"):
+            await async_wait_until(lambda: finished, what="the pending rescan's reconcile to finish")
+            if isinstance(finished[0], Exception):
+                raise finished[0]
+            answer = {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **finished[0]}
+    finally:
+        del runner.reconcile_served_profiles
+    return answer
 
 
 def _mkprofile(home, name):

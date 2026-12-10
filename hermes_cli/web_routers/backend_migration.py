@@ -168,13 +168,11 @@ async def _off_loop(target: Target, fn: Callable[[], Any]) -> Any:
 
 
 def _secret_values(home: Path) -> list[str]:
-    """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first).
-
-    Collects the home's own ``.env`` values and the managed ones each, so a home password the managed
-    ``.env`` overrides still gets scrubbed from migration logs.
+    """Values of ``HERMES_DASHBOARD_*`` in this process, this home's ``.env`` and the managed ``.env``
+    (longest first). Both layers count, so a home password the managed ``.env`` overrides is scrubbed too.
     """
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
-    from hermes_cli.env_loader import resolve_home_dotenv_layers  # health: allow PLC0415 -- env_loader adds ~100 modules (30-55 ms) to an import that loads without it
+    from hermes_cli.env_loader import resolve_home_dotenv_layers  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     try:
         for layer in resolve_home_dotenv_layers(home):
             values |= {v for k, v in layer.items() if k.startswith(_SECRET_PREFIX) and v}

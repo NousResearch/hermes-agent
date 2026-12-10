@@ -309,7 +309,7 @@ def _expand_choice_from_dotenv(raw: dict) -> dict:
         return raw
     env_path = get_env_path()
     try:
-        from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader adds ~100 modules (30-55 ms) to an import that loads without it
+        from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
         dotenv_map = resolve_home_dotenv(env_path.parent)
     except (ImportError, OSError):
         dotenv_map = {}

@@ -217,8 +217,8 @@ class TestLaunchAndRoutedParity:
         assert env_loader.resolve_home_dotenv(routed_home) == {"MANAGED_KEY": "admin-val"}
 
     def test_a_served_homes_templates_never_read_the_launch_environment(self, tmp_path, monkeypatch):
-        """``${VAR}`` in another profile's ``.env`` falls back to process-global names only, by default, for every
-        reader of that home's layers: the launch profile's exported secret is not the served profile's value."""
+        """A served profile's ``${VAR}`` falls back to process-global names only, by default: the launch
+        profile's exported secret is not the served profile's value."""
         launch_home = tmp_path / "launch"
         routed_home = launch_home / "profiles" / "sat"
         routed_home.mkdir(parents=True)
@@ -231,6 +231,8 @@ class TestLaunchAndRoutedParity:
         assert env_loader.resolve_home_dotenv(routed_home) == {"SAT_TOKEN": "sat-default"}
         assert build_profile_secret_scope(routed_home)["SAT_TOKEN"] == "sat-default"
         assert env_loader.resolve_home_dotenv(launch_home) == {"OWN_TOKEN": "launch-secret"}
+        # A caller that owns the served home by its own rule (the plugin host's launcher) gets the live env.
+        assert build_profile_secret_scope(routed_home, process_home=True)["SAT_TOKEN"] == "launch-secret"
 
     def test_utf16_dotenv_parity_across_routed_readers(self, tmp_path, monkeypatch):
         """UTF-16 BOM .env decodes identically in secret_scope and profile_channels."""

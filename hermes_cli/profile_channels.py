@@ -270,7 +270,7 @@ def _env_values(env_path: Path, wanted: Optional[dict[str, str]] = None) -> dict
     values: dict[str, str] = {}
     if not env_path.is_file():
         return values
-    from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader adds ~100 modules (30-55 ms) to an import that loads without it
+    from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     with contextlib.suppress(Exception):
         resolved = resolve_home_dotenv(env_path.parent, include_managed=False)
         for key, value in resolved.items():

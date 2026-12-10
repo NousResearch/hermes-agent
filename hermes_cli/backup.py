@@ -726,7 +726,7 @@ def run_import(args) -> Optional[int]:
         from gateway.runtime_ownership import OwnershipConflict
         from hermes_cli.backup_keep_host import KeepHostRefused, keep_host_import
         try:  # the restore writes into a retired home as before the guard; the steps after it are guarded
-            with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root, external.targets) as keep_host:
+            with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root, external.undo_names()) as keep_host:
                 hermes_root.mkdir(parents=True, exist_ok=True)
                 restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
                     zf, listed, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records, external=external)

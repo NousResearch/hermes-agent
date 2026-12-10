@@ -377,6 +377,30 @@ def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monk
 
 
 @pytest.mark.platforms("posix")
+def test_undo_brings_back_a_file_under_a_linked_provider_folder_whose_real_name_has_a_backslash(
+        homes, monkeypatch, install_memory_provider):
+    """A provider folder declared as a link to a folder named ``provider\\data``: the undo point names
+    the replaced file so that undoing writes its bytes back to that same file."""
+    src, dst, tmp = homes
+    store = tmp / "provider\\data"
+    store.mkdir()
+    (tmp / "provider-state").symlink_to(store, target_is_directory=True)
+    marker = store / "marker.txt"
+    marker.write_text("original\n")
+    for home in (src, dst):
+        install_memory_provider(home, "provider-state")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/provider-state/marker.txt", "replacement\n")
+
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert marker.read_text() == "replacement\n"
+
+    assert _run(monkeypatch, dst, _undo_point(dst), keep_host=True) is None
+    assert marker.read_text() == "original\n"
+
+
+@pytest.mark.platforms("posix")
 def test_keep_host_leaves_out_external_files_no_installed_provider_declares(homes, monkeypatch, capsys):
     """Members the restore does not write are neither backed up into the undo point nor able to
     refuse the import (here: a linked file they would otherwise replace)."""

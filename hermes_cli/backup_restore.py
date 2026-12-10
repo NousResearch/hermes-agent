@@ -527,6 +527,22 @@ class ExternalPlan:
             raise ValueError("its folder changed after the import checked it")
         return planned
 
+    def undo_names(self) -> dict[str, Path]:
+        """Each planned path under the name an undo point stores its current bytes as: its path
+        relative to the home when that name restores to this same path, else the member's own name
+        (which the plan resolved to it), e.g. under a declared link to a folder named ``a\\b``."""
+        names: dict[str, Path] = {}
+        for member, target in self.targets.items():
+            name = target.relative_to(self.roots.home).as_posix()
+            try:
+                same = self.roots.target(name) == target
+            except ValueError:
+                same = False
+            if not same:
+                name = "/".join(normalize_archive_parts(member[len(self.prefix):]))
+            names.setdefault(self.prefix + name, target)
+        return names
+
 
 def _declared_roots(declared: Any, home: Path) -> set[Path]:
     """A provider's ``backup_paths()`` resolved: each absolute path strictly under ``home`` (never home

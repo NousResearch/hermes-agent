@@ -58,7 +58,7 @@ import json
 import logging
 import secrets
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
@@ -312,19 +312,19 @@ def kept_summary(root: Path) -> list[str]:
             f"  auth.json: {'its Nous Portal sign-in' if signed_in else '(not signed in to Nous Portal)'}"]
 
 
-def create_undo_point(root: Path, external_targets: Iterable[Path] = ()) -> Optional[Path]:
+def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
     """A full backup of ``root`` as ``hermes backup`` collects it (the memory provider's files outside
     the home included), plus the existing files at ``external_targets``, the paths the archive's
-    ``_external/`` members are written to. None when it could not be written whole."""
+    ``_external/`` members are written to, each under the name it maps from (one that restores to it).
+    None when it could not be written whole."""
     from hermes_cli.backup import _collect_external_entries, _write_full_zip_backup
     entries = {arcname: path for path, arcname in _collect_external_entries()[0]}
-    home = Path.home().resolve()
-    for target in external_targets:
+    for name, target in external_targets.items():
         if target.is_symlink():
             logger.warning("Undo point cannot include linked external state: %s", target)
             return None
         if target.is_file():
-            entries.setdefault(_EXTERNAL + target.relative_to(home).as_posix(), target)
+            entries.setdefault(name, target)
     from utils import atomic_write_text
     backups = root / "backups"
     backups.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -375,7 +375,7 @@ class KeepHostImport:
         self.paused: dict[str, list[str]] = {}
         self.rels: set[str] = set()
         self.profiles: set[str] = set()
-        self.external = tuple(external.values())  # where the import's ``_external/`` members are written
+        self.external = dict(external)  # undo name -> where an ``_external/`` member is written
         self.undo: Optional[Path] = None
         # The restore's error list (shared with ``run_import``) and the profiles to remove after it.
         self.errors: list[str] = []
@@ -394,7 +394,7 @@ class KeepHostImport:
         self.created = (_profile_names(root) - had_profiles - self.profiles) if had_profiles is not None else set()
         # Where HOME is the Hermes home (the Cloud image), external files land inside it.
         base = root.resolve()
-        for target in self.external:
+        for target in self.external.values():
             if target.is_relative_to(base):
                 self.rels.add(target.relative_to(base).as_posix())
 

@@ -117,7 +117,7 @@ def test_multiplexed_scope_without_gemini_keys_never_borrows_foreign_environ(mon
     from agent import secret_scope as ss
 
     monkeypatch.setenv("GEMINI_API_KEY", "AIza-foreign-profile")
-    monkeypatch.setattr("agent.credential_pool._load_auth_store", lambda: {})
+    monkeypatch.setattr("agent.credential_pool._load_auth_store", dict)
     ss.set_multiplex_active(True)
     token = ss.set_secret_scope({"UNRELATED_TOKEN": "x"})
     try:

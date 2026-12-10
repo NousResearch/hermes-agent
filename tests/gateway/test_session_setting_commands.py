@@ -185,3 +185,14 @@ def test_config_set_serves_the_settings_desktop_and_ink_write_through_the_same_h
     assert saved['display']['in_app_tips'] is False and saved['voice']['voice_chat_mode'] == 'gpt-live'
     assert out['gemini engine'] == {'key': 'voice.voice_chat_mode', 'value': 'gemini-live'}, out['gemini engine']
     assert out['bad engine'] == 'ERR:invalid_params', out['bad engine']
+
+
+@pytest.mark.platforms("linux")
+def test_gemini_live_api_key_is_refused_and_never_written_to_config(tmp_path):
+    # The owner config.set refuses the key in _set_display (invalid_params) before any write.
+    steps = [_set('api key', 'voice.gemini_live.api_key', 'AIzaSECRET0123456789')]
+    out, home, _ = _run(tmp_path, steps)
+    assert out['api key'] == 'ERR:invalid_params', out['api key']
+    assert 'AIzaSECRET0123456789' not in str(out)
+    assert 'gemini_live' not in (home / 'config.yaml').read_text()
+    assert 'gemini_live' not in (_yaml(home).get('voice') or {})

@@ -14,8 +14,10 @@ import threading
 import asyncio
 import json
 import os
+import time
 import urllib.parse
 import urllib.request
+from collections import deque
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from hermes_cli.dashboard_auth.native_http import grant_home_scope
@@ -25,6 +27,7 @@ from hermes_cli.web_server_chat import _ws_auth_ok, _ws_request_is_allowed
 from hermes_cli.web_server_gateway import _read_dashboard_json_response, _split_text_for_speak_stream
 from hermes_cli.web_server_surface import policy
 from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET
+from hermes_constants import get_hermes_home
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from hermes_cli.web_models import (
     AudioTranscriptionRequest,
@@ -217,6 +220,38 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     return {"ok": True, **result}
 
 
+# Ephemeral tokens are credentials: no response of the mint route may be cached anywhere.
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+class _MintRateLimited(Exception):
+    """The profile started more Gemini Live sessions than the sliding window allows."""
+
+
+class _SlidingWindowLimiter:
+    """At most ``limit`` events per ``window`` seconds per key, in this process. Each mint spends
+    the profile's Gemini quota, so a runaway client (or a stolen dashboard token) is capped."""
+
+    def __init__(self, limit: int, window: float, clock=time.monotonic) -> None:
+        self._limit, self._window, self._clock = limit, window, clock
+        self._events: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = self._clock()
+        with self._lock:
+            events = self._events.setdefault(key, deque())
+            while events and now - events[0] >= self._window:
+                events.popleft()
+            if len(events) >= self._limit:
+                return False
+            events.append(now)
+            return True
+
+
+_GEMINI_MINT_LIMITER = _SlidingWindowLimiter(limit=20, window=60.0)
+
+
 @router.post("/api/audio/voice-live/gemini/token")
 async def create_gemini_live_token(payload: GeminiLiveTokenRequest, profile: Optional[str] = None):
     """Mint a locked, short-lived Gemini Live ephemeral token for the renderer.
@@ -227,15 +262,24 @@ async def create_gemini_live_token(payload: GeminiLiveTokenRequest, profile: Opt
     vendor failure must not reach the log with its detail.
     """
     from speech.voice.gemini_live import create_ephemeral_token
+    history = [item.model_dump() for item in payload.history] if payload.history else None
+
+    def mint() -> dict[str, Any]:
+        # Keyed by the resolved home, so ?profile=a and the launch profile never share a window.
+        if not _GEMINI_MINT_LIMITER.allow(str(get_hermes_home())):
+            raise _MintRateLimited
+        return create_ephemeral_token(history, payload.resume_handle)
+
     try:
-        result = await _run_config_scoped(
-            profile, lambda: create_ephemeral_token(payload.history, payload.resume_handle)
-        )
+        result = await _run_config_scoped(profile, mint)
+    except _MintRateLimited:
+        raise HTTPException(status_code=429, detail="Too many Gemini Live sessions started; wait a minute",
+                            headers=_NO_STORE)
     except ValueError as exc:
-        raise HTTPException(status_code=503, detail=client_error(exc))
+        raise HTTPException(status_code=503, detail=client_error(exc), headers=_NO_STORE)
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=client_error(exc))
-    return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+        raise HTTPException(status_code=502, detail=client_error(exc), headers=_NO_STORE)
+    return JSONResponse({"ok": True, **result}, headers=_NO_STORE)
 
 
 def _elevenlabs_voice_label(voice: dict[str, Any]) -> str:

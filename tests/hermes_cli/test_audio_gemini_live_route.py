@@ -216,9 +216,52 @@ def test_put_config_raw_rejects_gemini_key_in_yaml(client, config_path):
 
 
 def test_put_config_raw_saves_valid_voice_block(client, config_path):
+    # Non-default values: save_config strips defaults (Kore, auto), which would hide a lost edit.
     resp = _put_raw(
-        client, "voice:\n  voice_chat_mode: gemini-live\n  gemini_live:\n    voice: Kore\n    thinking_level: low\n")
+        client, "voice:\n  voice_chat_mode: gemini-live\n  gemini_live:\n    voice: Puck\n    thinking_level: low\n")
     assert resp.status_code == 200, resp.text
     saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert saved["voice"]["voice_chat_mode"] == "gemini-live"
-    assert saved["voice"]["gemini_live"]["voice"] == "Kore"
+    assert saved["voice"]["gemini_live"]["voice"] == "Puck"
+    assert saved["voice"]["gemini_live"]["thinking_level"] == "low"
+
+
+# --- A key already on disk is never served back and never re-saved --------------------------------
+
+_DISK_KEY = "fake-gemini-disk-key-for-tests"
+_DISK_KEY_CONFIG = _BASE_CONFIG + f"voice:\n  gemini_live:\n    api_key: {_DISK_KEY}\n"
+
+
+def test_get_config_does_not_serve_an_api_key_written_into_config_yaml(client, config_path):
+    config_path.write_text(_DISK_KEY_CONFIG, encoding="utf-8")
+    resp = client.get("/api/config")
+    assert resp.status_code == 200
+    assert "api_key" not in resp.json()["voice"]["gemini_live"]
+    assert _DISK_KEY not in resp.text
+
+
+def test_put_config_refuses_to_resend_an_unchanged_on_disk_api_key(client, config_path):
+    config_path.write_text(_DISK_KEY_CONFIG, encoding="utf-8")
+    resp = _put_voice(client, {"gemini_live": {"api_key": _DISK_KEY}})
+    assert resp.status_code == 400
+    assert "GEMINI_LIVE_API_KEY" in resp.json()["detail"]
+    assert _DISK_KEY not in resp.text
+    assert config_path.read_text(encoding="utf-8") == _DISK_KEY_CONFIG
+
+
+def test_put_config_raw_refuses_yaml_carrying_the_on_disk_api_key(client, config_path):
+    config_path.write_text(_DISK_KEY_CONFIG, encoding="utf-8")
+    resp = _put_raw(client, _DISK_KEY_CONFIG)
+    assert resp.status_code == 400
+    assert "GEMINI_LIVE_API_KEY" in resp.json()["detail"]
+    assert _DISK_KEY not in resp.text
+    assert config_path.read_text(encoding="utf-8") == _DISK_KEY_CONFIG
+
+
+@pytest.mark.parametrize("base_url", ["https://[::1", "https://user:pass@h.example"])
+def test_put_config_rejects_an_untrusted_or_malformed_base_url(client, config_path, base_url):
+    resp = _put_voice(client, {"gemini_live": {"base_url": base_url}})
+    assert resp.status_code == 400
+    assert "base_url" in resp.json()["detail"]
+    assert "user:pass" not in resp.text
+    assert config_path.read_text(encoding="utf-8") == _BASE_CONFIG

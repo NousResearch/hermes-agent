@@ -80,14 +80,12 @@ class TestSessionCreation:
         assert "sk-test" not in json.dumps(result)
 
     def test_missing_key_refuses_before_any_network(self, monkeypatch):
-        monkeypatch.setattr(voice_live, "_voice_section", lambda: {})
         monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("", voice_live.DEFAULT_LIVE_BASE_URL))
-        monkeypatch.setattr("speech.voice.gemini_live.resolve_gemini_live_api_key", lambda: "")
         monkeypatch.setattr(voice_live, "open_credentialed_url", lambda *a, **k: pytest.fail("must not call the vendor"))
 
         with pytest.raises(ValueError):
             voice_live.create_webrtc_session("v=0 offer")
-        assert voice_live.resolve_voice_live_status()["available"] is False
+        assert voice_live.resolve_gpt_live_status()["available"] is False
 
 
 class TestVoiceLiveTurnNote:

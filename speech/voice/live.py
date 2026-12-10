@@ -123,6 +123,13 @@ def _gpt_live_engine_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def resolve_gpt_live_status() -> dict[str, Any]:
+    """Deprecated: ``resolve_voice_live_status`` reports every engine. Kept for importers of the
+    GPT-Live-only verdict (mode + GPT-Live readiness); never returns the key."""
+    voice = _voice_section()
+    return {"mode": voice_chat_mode(voice), **_gpt_live_engine_status(voice)}
+
+
 def resolve_voice_live_status() -> dict[str, Any]:
     """Readiness for every live engine plus the selected ``mode``.
 

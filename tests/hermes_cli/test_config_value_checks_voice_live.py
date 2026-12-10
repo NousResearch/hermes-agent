@@ -105,6 +105,7 @@ class TestGeminiLiveFields:
 
     @pytest.mark.parametrize("base_url", [
         "",
+        "https://h.example/v1",
         "https://proxy.example/v",
         "https://x.example/v",
         "http://localhost:8080",
@@ -120,6 +121,26 @@ class TestGeminiLiveFields:
         errors = voice_live_config_errors(_gemini(base_url=base_url))
         assert len(errors) == 1
         assert "base_url" in errors[0]
+
+    @pytest.mark.parametrize("base_url", [
+        "https://[::1",
+        "https://u:p@h.example",
+        "https://h.example/?a=1",
+        "https://h.example/#f",
+        "https://h.example/ x",
+        "https://h.example/\x07",
+    ])
+    def test_base_url_with_malformed_authority_credentials_query_fragment_or_blanks_is_one_error(self, base_url):
+        # The permanent key rides every mint to this origin, so anything that could smuggle
+        # credentials or a path/query override is refused even over https.
+        errors = voice_live_config_errors(_gemini(base_url=base_url))
+        assert len(errors) == 1
+        assert "base_url" in errors[0]
+
+    def test_base_url_userinfo_password_is_never_echoed(self):
+        errors = voice_live_config_errors(_gemini(base_url="https://u:hunter2@h.example"))
+        assert len(errors) == 1
+        assert "hunter2" not in errors[0]
 
 
 class TestGeminiLiveSectionShape:
@@ -137,11 +158,19 @@ class TestGeminiLiveSectionShape:
 class TestPreviousExemption:
     """``previous`` is the voice mapping already saved. The Settings page PUTs its whole defaulted
     record, so a value that is unchanged is not judged again: a bad value already on disk must not
-    block an unrelated save (doctor keeps reporting it)."""
+    block an unrelated save (doctor keeps reporting it). ``gemini_live.api_key`` is the one field
+    that is never exempt, so it is never judged as unchanged."""
 
-    def test_api_key_already_saved_and_unchanged_passes(self):
+    def test_api_key_already_saved_and_unchanged_is_still_one_error_not_echoed(self):
         saved = _gemini(api_key="sk-live-secret")
-        assert voice_live_config_errors(_gemini(api_key="sk-live-secret"), saved) == []
+        errors = voice_live_config_errors(_gemini(api_key="sk-live-secret"), saved)
+        assert len(errors) == 1
+        assert "GEMINI_LIVE_API_KEY" in errors[0]
+        assert "sk-live-secret" not in errors[0]
+
+    def test_bad_base_url_already_saved_and_unchanged_passes(self):
+        saved = _gemini(base_url="https://h.example/?a=1")
+        assert voice_live_config_errors(_gemini(base_url="https://h.example/?a=1"), saved) == []
 
     def test_api_key_newly_added_is_one_error_not_echoed(self):
         errors = voice_live_config_errors(_gemini(api_key="sk-live-secret"), _gemini())

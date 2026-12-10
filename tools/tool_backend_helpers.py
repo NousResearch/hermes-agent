@@ -195,8 +195,9 @@ def _pool_tier_secret(provider_id: str, env_var: str, env_getter=None) -> str:
             and not _env_source_suppressed(f"custom:{provider_id}", key_env)
         ):
             return resolve_provider_secret(key_env, "", env_getter=env_getter)
-    except Exception as exc:
-        logger.debug("Could not read %s credential pool for %s: %s", provider_id, env_var, exc)
+    except Exception as exc:  # health: allow BLE001 -- a corrupt auth store or pool plugin must not break voice: this tier is best-effort and the resolver promises never to raise
+        # Type only: the exception text may quote the stored credential.
+        logger.debug("Could not read %s credential pool for %s (%s)", provider_id, env_var, type(exc).__name__)
     return ""
 
 

@@ -281,13 +281,26 @@ class VoiceLiveSessionRequest(BaseModel):
     sdp: str
     history: Optional[list[dict[str, Any]]] = None
 
+class LiveHistoryPart(BaseModel):
+    """One text part of a seeded live-voice turn (Desktop's ``toLiveHistory`` caps a turn at 1,200 chars)."""
+    type: str = Field("input_text", max_length=32)
+    text: str = Field("", max_length=4000)
+
+
+class LiveHistoryMessage(BaseModel):
+    """One prior text turn ``{"type":"message","role":..,"content":[..]}`` seeding a live voice session."""
+    type: Literal["message"] = "message"
+    role: Literal["user", "assistant", "developer"]
+    content: list[LiveHistoryPart] = Field(default_factory=list, max_length=8)
+
+
 class GeminiLiveTokenRequest(BaseModel):
-    """POST /api/audio/voice-live/gemini/token: optional prior text turns
-    (``{"type":"message","role":..,"content":[..]}``) to seed the Gemini Live session and the
-    ``resume_handle`` of a session being resumed. Nothing else: model, voice and persona come
-    from ``voice.gemini_live`` and are locked into the minted token."""
+    """POST /api/audio/voice-live/gemini/token: optional prior text turns to seed the Gemini Live
+    session and the ``resume_handle`` of a session being resumed. Nothing else: model, voice and
+    persona come from ``voice.gemini_live`` and are locked into the minted token. Bounded here so
+    an oversized or malformed body is a 422, never a 500 or a huge locked instruction."""
     model_config = ConfigDict(extra="forbid")
-    history: Optional[list[dict[str, Any]]] = None
+    history: Optional[list[LiveHistoryMessage]] = Field(None, max_length=64)
     resume_handle: Optional[str] = Field(None, max_length=4096)
 
 class TTSLeaseRequest(BaseModel):

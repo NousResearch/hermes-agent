@@ -9,14 +9,14 @@ import io
 import json
 import logging
 import urllib.error
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from speech.voice import gemini_live
 
 KEY = "fake-gemini-live-key-for-tests"
-NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 RESULT_KEYS = {
     "token", "ws_url", "model", "voice", "thinking_level", "expires_at",
     "new_session_expires_at", "scheduling_supported", "capabilities",
@@ -59,9 +59,11 @@ class _Opener:
     def __init__(self, outcome):
         self.outcome = outcome
         self.requests = []
+        self.follow_redirects = []
 
-    def __call__(self, req, timeout=None):
+    def __call__(self, req, timeout=None, follow_redirects=True):
         self.requests.append(req)
+        self.follow_redirects.append(follow_redirects)
         if isinstance(self.outcome, BaseException):
             raise self.outcome
         if isinstance(self.outcome, _ReadFails):
@@ -110,6 +112,7 @@ def test_mint_request_shape_and_locked_setup(mint):
     (req,) = opener.requests
     assert req.full_url == "https://generativelanguage.googleapis.com/v1beta/auth_tokens"
     assert req.get_method() == "POST"
+    assert opener.follow_redirects == [False]
     assert req.get_header("X-goog-api-key") == KEY
     body = opener.body
     assert body["uses"] == 1
@@ -169,7 +172,7 @@ def test_base_url_override_moves_request_and_socket(mint):
     assert result["ws_url"].endswith("BidiGenerateContentConstrained")
 
 
-def test_rejection_is_reported_without_key_or_vendor_text_in_logs(mint, caplog):
+def test_rejection_is_reported_with_fixed_text_and_no_vendor_content(mint, caplog):
     vendor_text = f"API key not valid {KEY} contact vendor-secret-detail"
     mint(outcome=_http_error(403, vendor_text))
     caplog.set_level(logging.WARNING, logger="speech.voice.gemini_live")
@@ -177,8 +180,15 @@ def test_rejection_is_reported_without_key_or_vendor_text_in_logs(mint, caplog):
     with pytest.raises(RuntimeError) as excinfo:
         gemini_live.create_ephemeral_token(now=NOW)
 
-    assert "403" in str(excinfo.value)
-    assert KEY not in str(excinfo.value)
+    message = str(excinfo.value)
+    assert message == f"Gemini Live token request failed (403): {gemini_live._VENDOR_STATUS_MESSAGES[403]}"
+    assert "403" in message
+    assert "API key not valid" not in message
+    assert "vendor-secret-detail" not in message
+    assert KEY not in message
+    # The vendor HTTPError (whose body holds the vendor text) is not chained to the client error.
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__ is True
     assert caplog.records
     logged = caplog.text + "".join(r.getMessage() for r in caplog.records)
     assert KEY not in logged
@@ -186,11 +196,28 @@ def test_rejection_is_reported_without_key_or_vendor_text_in_logs(mint, caplog):
     assert "API key not valid" not in logged
 
 
+def test_redirect_is_refused_with_a_redirect_message(mint):
+    mint(outcome=_http_error(302, "moved"))
+    with pytest.raises(RuntimeError) as excinfo:
+        gemini_live.create_ephemeral_token(now=NOW)
+    assert "302" in str(excinfo.value)
+    assert "redirect" in str(excinfo.value)
+    assert KEY not in str(excinfo.value)
+
+
+def test_unmapped_vendor_status_gets_the_generic_text(mint):
+    mint(outcome=_http_error(500, f"internal vendor-secret-detail {KEY}"))
+    with pytest.raises(RuntimeError) as excinfo:
+        gemini_live.create_ephemeral_token(now=NOW)
+    assert str(excinfo.value) == "Gemini Live token request failed (500): Gemini API error"
+
+
 def test_vendor_error_is_truncated(mint):
     mint(outcome=_http_error(400, "x" * 2000))
     with pytest.raises(RuntimeError) as excinfo:
         gemini_live.create_ephemeral_token(now=NOW)
     assert len(str(excinfo.value)) < 500
+    assert "xxxx" not in str(excinfo.value)
 
 
 def test_transport_failure_is_runtime_error(mint):
@@ -205,6 +232,31 @@ def test_malformed_response_is_runtime_error(mint, body):
     mint(outcome=body)
     with pytest.raises(RuntimeError):
         gemini_live.create_ephemeral_token(now=NOW)
+
+
+@pytest.mark.parametrize("name", ["auth_tokens/a b", "auth\x00x", "auth_tokens/\u00e9"])
+def test_token_name_with_whitespace_or_control_characters_is_malformed(mint, name):
+    mint(outcome=_token_body(name))
+    with pytest.raises(RuntimeError, match="malformed"):
+        gemini_live.create_ephemeral_token(now=NOW)
+
+
+def test_vendor_expiry_times_are_preferred(mint):
+    mint(outcome=json.dumps({
+        "name": "auth_tokens/abc123",
+        "expireTime": "2026-12-10T12:10:00Z",
+        "newSessionExpireTime": "2026-12-10T12:01:00Z",
+    }).encode())
+    result = gemini_live.create_ephemeral_token(now=NOW)
+    assert result["expires_at"] == "2026-12-10T12:10:00Z"
+    assert result["new_session_expires_at"] == "2026-12-10T12:01:00Z"
+
+
+def test_local_expiry_times_are_used_when_the_vendor_omits_them(mint):
+    mint(outcome=_token_body())
+    result = gemini_live.create_ephemeral_token(now=NOW)
+    assert result["expires_at"] == "2026-12-10T12:30:00Z"
+    assert result["new_session_expires_at"] == "2026-12-10T12:02:00Z"
 
 
 def test_oversized_response_is_runtime_error(mint):

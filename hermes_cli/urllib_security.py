@@ -99,7 +99,7 @@ def _resolved_https_context() -> ssl.SSLContext | None:
     return None
 
 
-def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None):
+def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None, follow_redirects: bool = True):
     """Clone the installed opener's handlers, replacing redirect policy only.
 
     When ``ssl_context`` is provided, the cloned HTTPS handler is replaced with
@@ -123,7 +123,7 @@ def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None)
     ]
     if replace_https:
         handlers.append(_https_handler_cls(context=ssl_context))
-    handlers.append(SafeCredentialRedirectHandler(original_url))
+    handlers.append(SafeCredentialRedirectHandler(original_url) if follow_redirects else NoRedirectHandler())
     handlers.append(_CrossOriginRequestSanitizer(original_url))
     secured = urllib.request.build_opener(*handlers)
     # OpenerDirector injects addheaders after request processors (bypassing the
@@ -139,6 +139,7 @@ def open_credentialed_url(
     timeout: float,
     opener_factory: Callable[..., Any] | None = None,
     ssl_context=None,
+    follow_redirects: bool = True,
 ):
     """Open a request without forwarding credentials across origins.
 
@@ -152,14 +153,19 @@ def open_credentialed_url(
     ``ssl_ca_cert`` / ``ssl_verify`` on the ``/models`` discovery path, which
     otherwise falls back to the process-wide platform trust store
     (``agent.ssl_verify.install_truststore``).
+
+    ``follow_redirects=False`` refuses every redirect (the 3xx surfaces as ``HTTPError``) for a
+    request whose credential must reach exactly the URL it was built for, same origin included.
     """
     if opener_factory is None:
-        opener = _secure_opener_from_installed_policy(request.full_url, ssl_context=ssl_context)
+        opener = _secure_opener_from_installed_policy(
+            request.full_url, ssl_context=ssl_context, follow_redirects=follow_redirects)
         for name, value in getattr(opener, "_hermes_initial_addheaders", ()):
             if not request.has_header(name):
                 request.add_header(name, value)
     else:
-        opener = opener_factory(SafeCredentialRedirectHandler(request.full_url))
+        opener = opener_factory(
+            SafeCredentialRedirectHandler(request.full_url) if follow_redirects else NoRedirectHandler())
     return opener.open(request, timeout=timeout)
 
 

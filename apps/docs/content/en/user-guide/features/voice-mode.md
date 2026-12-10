@@ -225,7 +225,7 @@ Client-direct wire support: OpenAI (incl. Nous-managed audio), Groq, Mistral, an
 
 ### Desktop: GPT-Live voice chat mode (full duplex, delegates to Hermes)
 
-The chained loop above is one of two voice chat modes in the desktop app. The other replaces the whole STT → turn → TTS chain with **one full-duplex voice model**, OpenAI's `gpt-live-1`: it listens while it speaks, handles interruptions, backchannels and background noise itself, and has **no tools of its own**. Whenever you ask for real work it *delegates* to Hermes, which answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals — and the voice paraphrases the answer aloud.
+The chained loop above is one of three voice chat modes in the desktop app. GPT-Live replaces the whole STT → turn → TTS chain with **one full-duplex voice model**, OpenAI's `gpt-live-1`: it listens while it speaks, handles interruptions, backchannels and background noise itself, and has **no tools of its own**. Whenever you ask for real work it *delegates* to Hermes, which answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals — and the voice paraphrases the answer aloud.
 
 ```yaml
 voice:
@@ -256,7 +256,7 @@ voice:
     # base_url: https://...     # optional API root override (proxy)
 ```
 
-Requirements: a Gemini API key, set in Settings → Tools & Keys. Hermes reads it from the profile `.env` only, in this order: `GEMINI_LIVE_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and then a `gemini` entry in the credential pool, which is used only when none of the three is set. The key is never stored in `config.yaml`.
+Requirements: a Gemini API key, set in Settings → Tools & Keys. Hermes looks for `GEMINI_LIVE_API_KEY`, then `GEMINI_API_KEY`, then `GOOGLE_API_KEY` in the profile's environment (its `.env` or process environment, scoped to the profile), and only when none is set falls back to a `gemini` entry in the credential pool. The key is never read from `config.yaml`: settings saves that carry `voice.gemini_live.api_key` are refused, and the settings API never returns one.
 
 How it works: the host mints a single-use ephemeral token (`POST /api/audio/voice-live/gemini/token`, the v1beta `auth_tokens` endpoint) with the whole session setup locked server-side, so neither the key nor the persona leaves the host. The desktop receives only the token, the socket URL and the session settings, and it sends a minimal setup naming the model before the session starts. Each delegation becomes a normal turn on the open chat, and the final answer is spoken back. The mode is also in Settings → Voice → *Voice Chat Mode*; without a resolving key, its status reports it unavailable with the reason.
 

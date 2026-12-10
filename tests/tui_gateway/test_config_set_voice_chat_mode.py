@@ -44,3 +44,12 @@ def test_unknown_engine_is_refused_rather_than_written(config_home):
 
     assert answer["error"]["code"] == 4002
     assert not config_home.exists()
+
+
+def test_gemini_live_api_key_is_refused_and_never_written(config_home):
+    # The Gemini key is a secret: it lives in .env, never config.yaml, so no config.set may take it.
+    answer = server._methods["config.set"](1, {"key": "voice.gemini_live.api_key", "value": "AIzaSECRET0123456789"})
+
+    assert answer["error"]["code"] == 4002
+    assert "AIzaSECRET0123456789" not in str(answer)
+    assert not config_home.exists()

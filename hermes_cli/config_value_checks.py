@@ -21,14 +21,22 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _is_trusted_api_root(value: Any) -> bool:
-    """Empty, an https URL, or plain http on loopback: the permanent key rides every mint."""
+    """Empty, a plain https URL, or http on loopback: the permanent key rides every mint, so no
+    userinfo, query, fragment, whitespace or control characters either."""
     if not isinstance(value, str):
         return False
     if not value:
         return True
-    parsed = urlparse(value)
-    return bool(parsed.hostname) and (
-        parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in _LOOPBACK_HOSTS))
+    if not (value.isascii() and value.isprintable()) or any(ch.isspace() for ch in value):
+        return False
+    try:
+        parsed = urlparse(value)
+        host = parsed.hostname
+    except ValueError:  # malformed authority, e.g. an unclosed "[::1"
+        return False
+    if not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return False
+    return parsed.scheme == "https" or (parsed.scheme == "http" and host in _LOOPBACK_HOSTS)
 
 
 def _matches(pattern: re.Pattern[str]) -> Callable[[Any], bool]:
@@ -48,7 +56,7 @@ _GEMINI_LIVE_FIELD_CHECKS: dict[str, tuple[Callable[[Any], bool], str]] = {
         lambda v: isinstance(v, str) and len(v) <= _GEMINI_LIVE_INSTRUCTIONS_MAX,
         f"text of at most {_GEMINI_LIVE_INSTRUCTIONS_MAX} characters",
     ),
-    "base_url": (_is_trusted_api_root, "empty, an https URL, or plain http on loopback"),
+    "base_url": (_is_trusted_api_root, "empty, a plain https URL, or http on loopback"),
 }
 
 
@@ -71,7 +79,8 @@ def voice_live_config_errors(voice: Any, previous: Any = None) -> list[str]:
     Only present keys are checked, so a sparse config passes. ``previous`` (the ``voice``
     mapping already saved) exempts values that did not change: the Settings page PUTs its whole
     defaulted record, so a bad value already on disk must not block every other save — doctor
-    keeps reporting it.
+    keeps reporting it. ``gemini_live.api_key`` is never exempt: a key in config.yaml is served
+    back by ``GET /api/config``, so any write that still carries one is refused.
     """
     if not isinstance(voice, dict):
         return []
@@ -79,13 +88,13 @@ def voice_live_config_errors(voice: Any, previous: Any = None) -> list[str]:
     errors: list[str] = []
     if _changed(voice, old, "voice_chat_mode") and not _valid_mode(voice["voice_chat_mode"]):
         errors.append("voice.voice_chat_mode must be one of chained, gpt-live, gemini-live")
-    if not _changed(voice, old, "gemini_live"):
+    if "gemini_live" not in voice:
         return errors
     section = voice["gemini_live"]
     if not isinstance(section, dict):
-        return [*errors, "voice.gemini_live must be a mapping"]
+        return errors if section == old.get("gemini_live") else [*errors, "voice.gemini_live must be a mapping"]
     old_section = _mapping(old.get("gemini_live"))
-    if _changed(section, old_section, "api_key"):
+    if "api_key" in section:
         errors.append("voice.gemini_live.api_key: store the Gemini key in .env (GEMINI_LIVE_API_KEY), not config.yaml")
     errors.extend(
         f"voice.gemini_live.{key} must be {requirement}"

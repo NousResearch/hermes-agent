@@ -5,10 +5,13 @@ A leaf module so both engines import it at top without importing each other."""
 # Persona for the voice layer. Short on purpose: the live model has a small context window and
 # the vendor guide asks for role + style + a labelled delegation policy, nothing more. The
 # backend (Hermes) carries the real instructions, tools and memory.
-LIVE_PERSONA = (
+LIVE_PERSONA_STYLE = (
     "You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. "
     "Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly "
-    "and focus on the next helpful step.\n\n"
+    "and focus on the next helpful step."
+)
+LIVE_PERSONA = (
+    LIVE_PERSONA_STYLE + "\n\n"
     "Backchannel policy: Use moderate backchannels. Acknowledge naturally without competing with "
     "the main response.\n\n"
     "Interruption policy: Stop speaking when the user interrupts. Listen to what they say.\n\n"

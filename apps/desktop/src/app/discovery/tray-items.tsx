@@ -8,11 +8,14 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { openExternalLink } from '@/lib/external-link'
 import { X } from '@/lib/icons'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import { $trayFreeTierNotice, dismissFreeTierNotice, sanitizePortalNoticeUrl } from '@/store/free-tier-notices'
+import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
@@ -59,16 +62,19 @@ interface TrayCardViewProps {
   /** What the row's × does and says, for an item that has its own way out (it answers a question,
    *  say). Every other row's × clears it from the tray until it has news again. */
   clear?: { label: string; run: () => void }
+  /** False keeps the row's × off: an item its provider says cannot be put away here. */
+  dismissible?: boolean
   unseen: boolean
 }
 
 /** The tray's one row shape (Figma E6 18677:29931): a glyph, the title and its line, the action at
  *  the end with its chevron, in the welcome card's row language. Items compose it so every entry
  *  reads alike; an item that needs a different shape renders its own. */
-export function TrayCard({ action, clear: ownClear, description, glyph, title, unseen }: TrayCardViewProps) {
+export function TrayCard({ action, clear: ownClear, description, dismissible, glyph, title, unseen }: TrayCardViewProps) {
   const copy = useDiscoveryCopy()
   const clearFromTray = use(TrayItemClearContext)
-  const clear = ownClear ?? (clearFromTray && { label: copy.tray.dismiss, run: clearFromTray })
+  const clear =
+    dismissible === false ? undefined : (ownClear ?? (clearFromTray && { label: copy.tray.dismiss, run: clearFromTray }))
 
   return (
     <article className="discovery-tray-card" data-slot="tray-card" data-unseen={unseen || undefined}>
@@ -301,6 +307,56 @@ function UsageStatsCard({ close, dismiss, unseen }: TrayCardProps) {
   )
 }
 
+/** An optional free-tier notice the backend attached to its status read. The row is news while
+ *  the notice is active; dismissing it records the notice as dismissed everywhere. */
+const $freeTierNoticeItem = computed($trayFreeTierNotice, notice => (notice ? { news: notice.id } : null))
+
+function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
+  const notice = useStore($trayFreeTierNotice)
+  const copy = useDiscoveryCopy()
+  const { t } = useI18n()
+
+  if (!notice) {
+    return null
+  }
+
+  const ctaUrl = sanitizePortalNoticeUrl(notice.ctaUrl)
+
+  return (
+    <TrayCard
+      action={{
+        label: notice.ctaLabel ?? t.common.continue,
+        run: () => {
+          close()
+          if (ctaUrl) {
+            openExternalLink(ctaUrl)
+
+            return
+          }
+
+          openFreeTierSignIn()
+        }
+      }}
+      clear={
+        notice.dismissible !== false
+          ? {
+              label: copy.tray.dismiss,
+              run: () => {
+                dismissFreeTierNotice(notice.id)
+                dismiss()
+              }
+            }
+          : undefined
+      }
+      description={notice.body}
+      dismissible={notice.dismissible}
+      glyph="sparkle"
+      title={notice.title}
+      unseen={unseen}
+    />
+  )
+}
+
 /** The newest routine run with a result to show (routine-model.ts): silent ticks never reach it. */
 const $routineResult = computed($cronJobs, jobs => latestRoutineResult(jobs))
 
@@ -348,6 +404,7 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'app-update', $state: $pendingUpdate, Card: AppUpdateCard },
   { id: 'backend-update-wait', $state: $backendUpdateWaitItem, Card: BackendUpdateWaitCard },
   { id: 'usage-stats', $state: $usageStatsItem, Card: UsageStatsCard },
+  { id: 'free-tier-notice', $state: $freeTierNoticeItem, Card: FreePlanNoticeCard },
   {
     id: 'new-version',
     $state: computed($newVersionReady, ready => (ready ? { news: 'ready' } : null)),

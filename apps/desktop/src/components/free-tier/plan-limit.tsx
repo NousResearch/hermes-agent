@@ -1,5 +1,6 @@
 import './plan-limit.css'
 
+import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { useFreePlanLimitCard, useFreePlanLimitStrip } from '@/components/assistant-ui/thread/use-free-plan-limit'
@@ -14,6 +15,7 @@ import { freePlanPlansUrl, recordFreePlanLimitShown, recordFreePlanPlansClick } 
 import { CreditCard, ExternalLink as ExternalLinkGlyph } from '@/lib/icons'
 import { fmtClock } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $limitCardFreeTierNotice, sanitizePortalNoticeUrl } from '@/store/free-tier-notices'
 
 function resetClock(surface: ErrorSurface): string | null {
   const date = surface.resetsAt ? new Date(surface.resetsAt * 1000) : null
@@ -23,15 +25,21 @@ function resetClock(surface: ErrorSurface): string | null {
 
 interface ViewPlansLinkProps {
   checkActiveOwner: () => boolean
+  /** Overrides the default plans destination, from an already validated notice. */
+  href?: string
+  /** Overrides the default "View plans" label. */
+  label?: string
   strip?: boolean
   surface: ErrorSurface
+  /** Off when the link leaves for a notice's own destination instead of plans. */
+  track?: boolean
 }
 
-function ViewPlansLink({ checkActiveOwner, strip, surface }: ViewPlansLinkProps) {
+function ViewPlansLink({ checkActiveOwner, href, label, strip, surface, track = true }: ViewPlansLinkProps) {
   const { t } = useI18n()
 
   const recordClick = () => {
-    if (checkActiveOwner()) {
+    if (track && checkActiveOwner()) {
       recordFreePlanPlansClick()
     }
   }
@@ -44,7 +52,7 @@ function ViewPlansLink({ checkActiveOwner, strip, surface }: ViewPlansLinkProps)
       variant={strip ? 'link' : 'default'}
     >
       <ExternalLink
-        href={freePlanPlansUrl(surface)}
+        href={href ?? freePlanPlansUrl(surface)}
         native
         onAuxClickCapture={event => {
           if (event.button === 1) {
@@ -53,7 +61,7 @@ function ViewPlansLink({ checkActiveOwner, strip, surface }: ViewPlansLinkProps)
         }}
         onClick={recordClick}
       >
-        {t.freePlanLimit.viewPlans}
+        {label ?? t.freePlanLimit.viewPlans}
         {strip && <ExternalLinkGlyph aria-hidden className="size-4" />}
       </ExternalLink>
     </Button>
@@ -63,6 +71,8 @@ function ViewPlansLink({ checkActiveOwner, strip, surface }: ViewPlansLinkProps)
 export function FreePlanLimitCard({ surface }: { surface: ErrorSurface }) {
   const { t } = useI18n()
   const copy = t.freePlanLimit
+  const notice = useStore($limitCardFreeTierNotice)
+  const noticeUrl = sanitizePortalNoticeUrl(notice?.ctaUrl)
   const { phase, canQueue, isActiveOwner, checkActiveOwner, queue, cancel, retry } = useFreePlanLimitCard(surface)
   const visible = usePaneVisible()
   const blocked = phase === 'blocked' || phase === 'queued'
@@ -102,14 +112,20 @@ export function FreePlanLimitCard({ surface }: { surface: ErrorSurface }) {
       <div className="aui-error-card-head">
         <SquareAlertIcon className="aui-error-card-icon" />
         <div className="aui-error-card-text">
-          <div className="aui-error-card-title">{copy.title}</div>
-          <p className="aui-error-card-body">{copy.body(time)}</p>
+          <div className="aui-error-card-title">{notice?.title ?? copy.title}</div>
+          <p className="aui-error-card-body">{notice?.body ?? copy.body(time)}</p>
         </div>
       </div>
       {blocked && (
         <div className="aui-error-card-row">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
-            <ViewPlansLink checkActiveOwner={checkActiveOwner} surface={surface} />
+            <ViewPlansLink
+              checkActiveOwner={checkActiveOwner}
+              href={noticeUrl ?? undefined}
+              label={notice?.ctaLabel}
+              surface={surface}
+              track={!noticeUrl}
+            />
             {phase === 'queued' && time ? (
               <span className="font-medium text-(--ui-text-secondary)">
                 <span role="status">{copy.sendsAt(time)}</span>

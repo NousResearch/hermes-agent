@@ -15,8 +15,6 @@ import logging
 import os
 import re
 import shlex
-import stat
-from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
@@ -524,26 +522,14 @@ def trailing_amp_background_command(command: str) -> str | None:
     return stripped
 
 
-def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes: int) -> Optional[str]:
-    """Best-effort script read: host filesystem first, then a bounded
-    ``env.execute('head -c ... < path')`` for remote backends. Binary content
-    (NUL byte) is not a script: feeding it to the guard tokenizes machine code
+def _read_script_for_guard(env: Any, script_path: str, max_bytes: int) -> Optional[str]:
+    """Remote-backend script read through a bounded ``env.execute('head -c ... < path')``.
+    Local backends never get this callback: the native scanner owns their reads. Binary
+    content (NUL byte) is not a script: feeding it to the guard tokenizes machine code
     into bogus paths and crashes the scanner, so it yields None."""
     if env is None:
         return None
-    try:
-        local_path = Path(script_path).expanduser()
-        if not local_path.is_absolute():
-            local_path = Path(guard_cwd) / local_path
-        if local_path.is_file():
-            metadata = local_path.stat()
-            if stat.S_ISREG(metadata.st_mode) and metadata.st_size <= max_bytes:
-                data = local_path.read_bytes()
-                if len(data) <= max_bytes:
-                    return None if b"\x00" in data else data.decode("utf-8", errors="replace")
-    except Exception:
-        pass
-    # Remote backend: bound the read at the source with `head -c` so an
+    # Bound the read at the source with `head -c` so an
     # oversized binary never crosses the wire (an unbounded `cat` once
     # pinned the gateway's tool thread for 30+ min on a shlex scan). One
     # byte over budget is enough for lifecycle_guard to fail closed. The
@@ -617,13 +603,20 @@ def gateway_lifecycle_block(
         mounted_host=getattr(env, "host_cwd", None),
         env=env,
     )
+    local_backend = env_type == "local"
     unsafe, refusal = scan_gateway_lifecycle(
         command,
         cwd=guard_cwd,
         # Local backend only: the command shares this process's PID namespace, and the probe above
         # proved this process IS the supervised gateway (#149944).
-        gateway_pid=os.getpid() if env_type == "local" else None,
-        read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
+        gateway_pid=os.getpid() if local_backend else None,
+        # Locally the native walk already read, or deliberately skipped, every path with its bounded
+        # reader, so no callback reopens it. It still scans NUL-free text that starts with a binary
+        # magic (bash runs it); remote backends keep the bounded `head -c` callback.
+        allow_nul_free_magic_text=local_backend,
+        read_remote_script=None if local_backend else (
+            lambda p: _read_script_for_guard(env, p, _MAX_REFERENCED_SCRIPT_BYTES)
+        ),
     )
     if unsafe and refusal:
         # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,

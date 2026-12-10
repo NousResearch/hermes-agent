@@ -127,9 +127,13 @@ function trackPreviewGuest(guest: WebContents): void {
 /**
  * Gate every `file://` load on a preview-family session. Install before the guest's first
  * request (at `will-attach-webview`); idempotent per session. Electron keeps a single
- * `onBeforeRequest` listener per session and nothing else registers one on the preview
- * family, so a future hook there must be folded into this one. A request no tab owns is
- * refused, top-level or not.
+ * `onBeforeRequest` and `onHeadersReceived` listener per session and nothing else registers
+ * one on the preview family, so a future hook there must be folded into these. A request no
+ * tab owns is refused, top-level or not.
+ *
+ * Worker scripts and every load a worker makes skip `onBeforeRequest` (and a `file`
+ * protocol handler) entirely on Electron 44, so a local document may not start workers:
+ * `worker-src 'none'` on each `file://` response, which about:blank and data: frames inherit.
  */
 export function installPreviewFileScope(session: Session): Session {
   if (gatedSessions.has(session)) {
@@ -147,6 +151,9 @@ export function installPreviewFileScope(session: Session): Session {
     trackPreviewGuest(guest)
     callback({ cancel: !previewFileVerdict(realLocalPath(details.url), details.resourceType, pins.get(guest.id)) })
   })
+  session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) =>
+    callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': ["worker-src 'none'"] } })
+  )
 
   return session
 }

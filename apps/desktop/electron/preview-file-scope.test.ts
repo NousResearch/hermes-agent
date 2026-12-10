@@ -16,12 +16,27 @@ type Listener = (
   callback: (response: { cancel: boolean }) => void
 ) => void
 
+type HeadersListener = (
+  details: { responseHeaders?: Record<string, string[]>; url: string },
+  callback: (response: { responseHeaders?: Record<string, string[]> }) => void
+) => void
+
 function fakeSession() {
   let listener: Listener | undefined
+  let headersListener: HeadersListener | undefined
   const onBeforeRequest = vi.fn((_filter: { urls: string[] }, next: Listener) => {
     listener = next
   })
-  const session = { webRequest: { onBeforeRequest } } as unknown as Session
+  const onHeadersReceived = vi.fn((_filter: { urls: string[] }, next: HeadersListener) => {
+    headersListener = next
+  })
+  const session = { webRequest: { onBeforeRequest, onHeadersReceived } } as unknown as Session
+
+  // The response headers a file:// response leaves the gate with.
+  const respond = (url: string, responseHeaders: Record<string, string[]>) =>
+    new Promise<Record<string, string[]>>(resolve =>
+      headersListener!({ responseHeaders, url }, r => resolve(r.responseHeaders ?? responseHeaders))
+    )
 
   // Resolves true when the gate lets the load through.
   const load = (file: string, resourceType: string, guest?: WebContents) =>
@@ -31,7 +46,7 @@ function fakeSession() {
       )
     )
 
-  return { load, onBeforeRequest, session }
+  return { load, onBeforeRequest, onHeadersReceived, respond, session }
 }
 
 let nextGuestId = 1000
@@ -141,6 +156,16 @@ describe('preview file:// gate', () => {
 
     expect(await load(at('A', 'index.html'), 'mainFrame')).toBe(false)
     expect(await load(at('A', 'index.html'), 'mainFrame', fakeGuest())).toBe(true)
+  })
+
+  it('tells every local document it may not start workers, whose loads skip this gate', async () => {
+    const { respond, session } = fakeSession()
+    installPreviewFileScope(session)
+
+    const headers = await respond(pathToFileURL(at('A', 'index.html')).href, { 'Content-Type': ['text/html'] })
+
+    expect(headers['Content-Type']).toEqual(['text/html'])
+    expect(headers['Content-Security-Policy']).toEqual(["worker-src 'none'"])
   })
 
   // Trailing spaces are legal in POSIX names (not on Windows); a name is never trimmed or folded.
@@ -280,7 +305,9 @@ describe('installPreviewFileScope wiring', () => {
     attach(PREVIEW_GUEST_PARTITION, preview)
 
     expect(other.onBeforeRequest).not.toHaveBeenCalled()
+    expect(other.onHeadersReceived).not.toHaveBeenCalled()
     expect(preview.onBeforeRequest).toHaveBeenCalledTimes(1)
+    expect(preview.onHeadersReceived).toHaveBeenCalledTimes(1)
     expect(preview.onBeforeRequest.mock.calls[0][0]).toEqual({ urls: ['file://*/*'] })
 
     const sibling = fakeSession()

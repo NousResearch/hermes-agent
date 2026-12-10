@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\nما زالت بعض المحادثات على المستوى المجاني؛ استخدم /model في تلك المحادثات للتبديل."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ مطلوب موافقة"
+      resolved_once: "✅ تمت الموافقة مرة واحدة بواسطة {user}"
+      resolved_session: "✅ تمت الموافقة لهذه الجلسة بواسطة {user}"
+      resolved_always: "✅ تمت الموافقة بشكل دائم بواسطة {user}"
+      resolved_deny: "❌ رفضه {user}. لم يتم تنفيذ الأمر."
+      stale_card: "⌛ هذه البطاقة من إصدار أقدم ولا يمكنها تحديد الطلب الذي تجيب عنه. اكتب /approve أو /deny بدلاً من ذلك."
+      deny_only: "⛔ لا يمكن رفض هذا الطلب إلا من بطاقته، لأنه تعذر عرض الأمر كاملاً."
+      answered_elsewhere: "✅ تمت الإجابة عن هذه الموافقة في مكان آخر، لذلك أُوقفت أزرارها."
+      withdrawn: "سُحبت هذه الموافقة قبل الإجابة عنها. لم يتم تنفيذ الأمر."
+      invalid_action: "⚠️ إجراء موافقة غير معروف."
+      ntfy_title: "يحتاج Hermes إلى موافقتك"
+      ntfy_default: "أمر مُعلَّم ينتظر موافقتك."
+      ntfy_open: "فتح في Mattermost"
   whatsapp:
     clarify_other_title: "✏️ أخرى"
     clarify_other_description: "اكتب إجابتك بنفسك"

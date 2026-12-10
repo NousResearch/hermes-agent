@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\n일부 채팅은 아직 무료 등급을 사용 중이에요. 해당 채팅에서 /model로 전환하세요."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ 승인 필요"
+      resolved_once: "✅ {user}님이 한 번 승인함"
+      resolved_session: "✅ {user}님이 이 세션에 대해 승인함"
+      resolved_always: "✅ {user}님이 영구 승인함"
+      resolved_deny: "❌ {user}님이 거부함. 명령이 실행되지 않았습니다."
+      stale_card: "⌛ 이 카드는 이전 버전에서 만들어져 어떤 요청에 대한 응답인지 알 수 없습니다. 대신 /approve 또는 /deny를 입력하세요."
+      deny_only: "⛔ 전체 명령을 표시할 수 없어 이 요청은 카드에서 거부만 할 수 있습니다."
+      answered_elsewhere: "✅ 이 승인은 다른 곳에서 응답되어 버튼이 비활성화되었습니다."
+      withdrawn: "이 승인은 응답 전에 철회되었습니다. 명령이 실행되지 않았습니다."
+      invalid_action: "⚠️ 알 수 없는 승인 동작입니다."
+      ntfy_title: "Hermes가 승인을 요청합니다"
+      ntfy_default: "플래그가 지정된 명령이 승인을 기다리고 있습니다."
+      ntfy_open: "Mattermost에서 열기"
   whatsapp:
     clarify_other_title: "✏️ 기타"
     clarify_other_description: "직접 답변 입력"

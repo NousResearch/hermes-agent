@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\nEinige Chats sind noch auf der kostenlosen Stufe; verwenden Sie /model in diesen Chats zum Wechseln."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Freigabe erforderlich"
+      resolved_once: "✅ Einmal freigegeben von {user}"
+      resolved_session: "✅ Für diese Sitzung freigegeben von {user}"
+      resolved_always: "✅ Dauerhaft freigegeben von {user}"
+      resolved_deny: "❌ Abgelehnt von {user}. Der Befehl wurde nicht ausgeführt."
+      stale_card: "⌛ Diese Karte stammt aus einer älteren Version und kann nicht sagen, welche Anfrage sie beantwortet. Tippe stattdessen /approve oder /deny."
+      deny_only: "⛔ Diese Anfrage kann über ihre Karte nur abgelehnt werden, weil der vollständige Befehl nicht angezeigt werden konnte."
+      answered_elsewhere: "✅ Diese Freigabe wurde an anderer Stelle beantwortet, ihre Schaltflächen sind daher deaktiviert."
+      withdrawn: "Diese Freigabe wurde zurückgezogen, bevor sie beantwortet wurde. Der Befehl wurde nicht ausgeführt."
+      invalid_action: "⚠️ Unbekannte Freigabeaktion."
+      ntfy_title: "Hermes braucht deine Freigabe"
+      ntfy_default: "Ein markierter Befehl wartet auf dein OK."
+      ntfy_open: "In Mattermost öffnen"
   whatsapp:
     clarify_other_title: "✏️ Sonstiges"
     clarify_other_description: "Eigene Antwort eingeben"

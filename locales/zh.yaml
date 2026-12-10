@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\n部分聊天仍在使用免费套餐；请在那些聊天中用 /model 切换。"
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ 需要审批"
+      resolved_once: "✅ {user} 已批准一次"
+      resolved_session: "✅ {user} 已批准本次会话"
+      resolved_always: "✅ {user} 已永久批准"
+      resolved_deny: "❌ {user} 已拒绝。命令未执行。"
+      stale_card: "⌛ 此卡片来自旧版本，无法判断它对应哪个请求。请改为输入 /approve 或 /deny。"
+      deny_only: "⛔ 由于无法显示完整命令，此请求只能通过卡片拒绝。"
+      answered_elsewhere: "✅ 此审批已在其他地方答复，其按钮已停用。"
+      withdrawn: "此审批在答复前已被撤回。命令未执行。"
+      invalid_action: "⚠️ 无法识别的审批操作。"
+      ntfy_title: "Hermes 需要你的审批"
+      ntfy_default: "一条被标记的命令正在等待你的确认。"
+      ntfy_open: "在 Mattermost 中打开"
   whatsapp:
     clarify_other_title: "✏️ 其他"
     clarify_other_description: "输入你自己的答案"

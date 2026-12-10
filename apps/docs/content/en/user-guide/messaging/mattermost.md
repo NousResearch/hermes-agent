@@ -347,7 +347,7 @@ For more information on securing your Hermes Agent deployment, see the [Security
 
 ## Approval buttons
 
-When a dangerous command needs your OK, the adapter can render Approve Once / Approve Session / Always Approve / Deny **buttons** on a card in the chat (instead of the plain-text `/approve` prompt). A press follows the same rules as every other button adapter: it answers only the request its card was rendered for (a card whose request already settled resolves nothing — never the next one queued in the session), the presser must be allowed to answer it (the requester, anyone in `approvals.approvers`, or a chat admin — exactly as for typed `/approve`), and a card that could not show the whole command offers Deny only. A settled press rewrites the card with the decision and the buttons disappear; a refused press answers the presser alone and leaves the card live for whoever may answer.
+When a dangerous command needs your OK, the adapter can render Approve Once / Approve Session / Always Approve / Deny **buttons** on a card in the chat (instead of the plain-text `/approve` prompt). A press follows the same rules as every other button adapter: it answers only the request its card was rendered for (a card whose request already settled resolves nothing — never the next one queued in the session), the presser must be allowed to answer it (the requester, anyone in `approvals.approvers`, or a chat admin — exactly as for typed `/approve`), and a card that could not show the whole command offers Deny only. A press is also checked against `MATTERMOST_ALLOWED_USERS` (and the other gateway allowlists), the gate a typed `/approve` passes on the way in: under the default `approvals.approvers: ["*"]`, someone the bot otherwise ignores cannot answer another user's request from the card. A settled press swaps the buttons for the decision and keeps the command and reason on the card as a record; a refused press answers the presser alone and leaves the card live for whoever may answer.
 
 The buttons need a small HTTP endpoint the Mattermost *server* can call back. Configure under `platforms.mattermost` in `config.yaml`:
 
@@ -359,6 +359,8 @@ platforms:
     approval_actions_port: 8647                       # local bind (default 8647, 0 = ephemeral)
     approval_escalate_after: 300                      # optional ntfy nudge after N seconds
 ```
+
+Every Mattermost bot in one gateway process (several profiles under `multiplex_profiles`) that names the same `approval_actions_port` shares one listener, so the bots can carry identical settings; a press is routed back to the bot that posted the card and checked against that bot's allowlist. If the port is held by another process the buttons stay off and the text prompt is used (the port is not stepped past, because the card URL names it).
 
 With `approval_actions_url` + `approval_actions_secret` unset (the default), the adapter reports buttons unsupported and the runner falls back to the plain-text `/approve` prompt — nothing changes for existing installs.
 

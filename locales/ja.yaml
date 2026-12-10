@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\n一部のチャットはまだ無料プランのままです。それらのチャットでは /model で切り替えてください。"
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ 承認が必要です"
+      resolved_once: "✅ {user} が今回のみ承認しました"
+      resolved_session: "✅ {user} がこのセッションで承認しました"
+      resolved_always: "✅ {user} が恒久的に承認しました"
+      resolved_deny: "❌ {user} が拒否しました。コマンドは実行されませんでした。"
+      stale_card: "⌛ このカードは古いバージョンのもので、どのリクエストへの回答か判別できません。代わりに /approve または /deny を入力してください。"
+      deny_only: "⛔ コマンド全体を表示できなかったため、このリクエストはカードからは拒否のみ可能です。"
+      answered_elsewhere: "✅ この承認は別の場所で回答されたため、ボタンは無効になりました。"
+      withdrawn: "この承認は回答される前に取り下げられました。コマンドは実行されませんでした。"
+      invalid_action: "⚠️ 不明な承認アクションです。"
+      ntfy_title: "Hermes があなたの承認を必要としています"
+      ntfy_default: "フラグ付きのコマンドがあなたの承認を待っています。"
+      ntfy_open: "Mattermost で開く"
   whatsapp:
     clarify_other_title: "✏️ その他"
     clarify_other_description: "自分で回答を入力"

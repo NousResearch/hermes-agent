@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\nTá roinnt comhráite fós ar an bplean saor in aisce; úsáid /model sna comhráite sin chun athrú."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Ceadú ag teastáil"
+      resolved_once: "✅ Ceadaithe uair amháin ag {user}"
+      resolved_session: "✅ Ceadaithe don seisiún seo ag {user}"
+      resolved_always: "✅ Ceadaithe go buan ag {user}"
+      resolved_deny: "❌ Diúltaithe ag {user}. Níor ritheadh an t-ordú."
+      stale_card: "⌛ Is ó leagan níos sine an cárta seo agus ní féidir leis a rá cén t-iarratas a fhreagraíonn sé. Clóscríobh /approve nó /deny ina ionad."
+      deny_only: "⛔ Ní féidir an t-iarratas seo a dhiúltú ach óna chárta, mar níorbh fhéidir an t-ordú iomlán a thaispeáint."
+      answered_elsewhere: "✅ Freagraíodh an ceadú seo in áit eile, mar sin tá a chnaipí scortha."
+      withdrawn: "Tarraingíodh siar an ceadú seo sular freagraíodh é. Níor ritheadh an t-ordú."
+      invalid_action: "⚠️ Gníomh ceadaithe anaithnid."
+      ntfy_title: "Tá do cheadú ag teastáil ó Hermes"
+      ntfy_default: "Tá ordú marcáilte ag fanacht le do chead."
+      ntfy_open: "Oscail in Mattermost"
   whatsapp:
     clarify_other_title: "✏️ Eile"
     clarify_other_description: "Clóscríobh do fhreagra féin"

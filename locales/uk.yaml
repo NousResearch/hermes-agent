@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\nДеякі чати все ще на безкоштовному тарифі; використайте /model у тих чатах, щоб перемкнутися."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Потрібне схвалення"
+      resolved_once: "✅ Схвалено один раз: {user}"
+      resolved_session: "✅ Схвалено на цей сеанс: {user}"
+      resolved_always: "✅ Схвалено назавжди: {user}"
+      resolved_deny: "❌ Відхилено: {user}. Команду не було виконано."
+      stale_card: "⌛ Ця картка зі старішої версії і не може визначити, на який запит вона відповідає. Введіть /approve або /deny."
+      deny_only: "⛔ Цей запит можна лише відхилити з його картки, бо повну команду не вдалося показати."
+      answered_elsewhere: "✅ На це схвалення відповіли деінде, тому його кнопки вимкнено."
+      withdrawn: "Це схвалення відкликали до відповіді. Команду не було виконано."
+      invalid_action: "⚠️ Невідома дія схвалення."
+      ntfy_title: "Hermes потребує вашого схвалення"
+      ntfy_default: "Позначена команда чекає на вашу згоду."
+      ntfy_open: "Відкрити в Mattermost"
   whatsapp:
     clarify_other_title: "✏️ Інше"
     clarify_other_description: "Введіть свою відповідь"

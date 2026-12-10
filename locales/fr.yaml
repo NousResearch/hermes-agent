@@ -1180,6 +1180,21 @@ gateway:
 
       Certaines discussions sont encore sur l'offre gratuite ; utilisez /model dans ces discussions pour changer de modèle.
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Approbation requise"
+      resolved_once: "✅ Approuvé une fois par {user}"
+      resolved_session: "✅ Approuvé pour cette session par {user}"
+      resolved_always: "✅ Approuvé définitivement par {user}"
+      resolved_deny: "❌ Refusé par {user}. La commande n'a pas été exécutée."
+      stale_card: "⌛ Cette carte provient d'une ancienne version et ne peut pas indiquer à quelle demande elle répond. Tapez plutôt /approve ou /deny."
+      deny_only: "⛔ Cette demande ne peut être que refusée depuis sa carte, car la commande complète n'a pas pu être affichée."
+      answered_elsewhere: "✅ Cette approbation a reçu une réponse ailleurs, ses boutons sont donc retirés."
+      withdrawn: "Cette approbation a été retirée avant d'avoir reçu une réponse. La commande n'a pas été exécutée."
+      invalid_action: "⚠️ Action d'approbation non reconnue."
+      ntfy_title: "Hermes a besoin de votre approbation"
+      ntfy_default: "Une commande signalée attend votre accord."
+      ntfy_open: "Ouvrir dans Mattermost"
   whatsapp:
     clarify_other_title: "✏️ Autre"
     clarify_other_description: "Saisissez votre propre réponse"

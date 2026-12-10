@@ -1010,6 +1010,21 @@ gateway:
   login:
     free_tier_remaining: "\nNéhány csevegés még az ingyenes szinten van; ott a /model paranccsal válthatsz."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Jóváhagyás szükséges"
+      resolved_once: "✅ Egyszer jóváhagyta: {user}"
+      resolved_session: "✅ Erre a munkamenetre jóváhagyta: {user}"
+      resolved_always: "✅ Véglegesen jóváhagyta: {user}"
+      resolved_deny: "❌ Elutasította: {user}. A parancs nem futott le."
+      stale_card: "⌛ Ez a kártya egy régebbi verzióból származik, és nem tudja megmondani, melyik kérésre válaszol. Írd be inkább: /approve vagy /deny."
+      deny_only: "⛔ Ez a kérés a kártyájáról csak elutasítható, mert a teljes parancsot nem lehetett megjeleníteni."
+      answered_elsewhere: "✅ Erre a jóváhagyásra máshol válaszoltak, ezért a gombjai megszűntek."
+      withdrawn: "Ezt a jóváhagyást visszavonták, mielőtt válasz érkezett volna. A parancs nem futott le."
+      invalid_action: "⚠️ Ismeretlen jóváhagyási művelet."
+      ntfy_title: "A Hermesnek szüksége van a jóváhagyásodra"
+      ntfy_default: "Egy megjelölt parancs a jóváhagyásodra vár."
+      ntfy_open: "Megnyitás a Mattermostban"
   whatsapp:
     clarify_other_title: "✏️ Egyéb"
     clarify_other_description: "Írd be a saját válaszod"

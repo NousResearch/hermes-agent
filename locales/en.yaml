@@ -1039,6 +1039,21 @@ gateway:
     free_tier_remaining: "\nSome chats are still on the free tier; use /model in those chats to switch."
 
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Approval needed"
+      resolved_once: "✅ Approved once by {user}"
+      resolved_session: "✅ Approved for this session by {user}"
+      resolved_always: "✅ Approved permanently by {user}"
+      resolved_deny: "❌ Denied by {user}. The command was not run."
+      stale_card: "⌛ This card is from an older version and can't tell which request it answers. Type /approve or /deny instead."
+      deny_only: "⛔ This request can only be denied from its card, because the full command could not be shown."
+      answered_elsewhere: "✅ This approval was answered elsewhere, so its buttons are retired."
+      withdrawn: "This approval was withdrawn before it was answered. The command was not run."
+      invalid_action: "⚠️ Unrecognized approval action."
+      ntfy_title: "Hermes needs your approval"
+      ntfy_default: "A flagged command is waiting for your OK."
+      ntfy_open: "Open in Mattermost"
   whatsapp:
     clarify_other_title: "✏️ Other"
     clarify_other_description: "Type your own answer"

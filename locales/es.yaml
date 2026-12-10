@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\nAlgunos chats siguen en el nivel gratuito; usa /model en esos chats para cambiar."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Se necesita aprobación"
+      resolved_once: "✅ Aprobado una vez por {user}"
+      resolved_session: "✅ Aprobado para esta sesión por {user}"
+      resolved_always: "✅ Aprobado permanentemente por {user}"
+      resolved_deny: "❌ Denegado por {user}. El comando no se ejecutó."
+      stale_card: "⌛ Esta tarjeta es de una versión anterior y no puede indicar a qué solicitud responde. Escribe /approve o /deny en su lugar."
+      deny_only: "⛔ Esta solicitud solo se puede denegar desde su tarjeta, porque no se pudo mostrar el comando completo."
+      answered_elsewhere: "✅ Esta aprobación se respondió en otro lugar, así que sus botones se han retirado."
+      withdrawn: "Esta aprobación se retiró antes de ser respondida. El comando no se ejecutó."
+      invalid_action: "⚠️ Acción de aprobación no reconocida."
+      ntfy_title: "Hermes necesita tu aprobación"
+      ntfy_default: "Un comando marcado está esperando tu visto bueno."
+      ntfy_open: "Abrir en Mattermost"
   whatsapp:
     clarify_other_title: "✏️ Otra"
     clarify_other_description: "Escribe tu propia respuesta"

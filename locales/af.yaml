@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\nSommige geselsies is nog op die gratis vlak; gebruik /model in daardie geselsies om oor te skakel."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Goedkeuring nodig"
+      resolved_once: "✅ Een keer goedgekeur deur {user}"
+      resolved_session: "✅ Goedgekeur vir hierdie sessie deur {user}"
+      resolved_always: "✅ Permanent goedgekeur deur {user}"
+      resolved_deny: "❌ Geweier deur {user}. Die opdrag is nie uitgevoer nie."
+      stale_card: "⌛ Hierdie kaart is van 'n ouer weergawe en kan nie sê watter versoek dit beantwoord nie. Tik eerder /approve of /deny."
+      deny_only: "⛔ Hierdie versoek kan slegs vanaf sy kaart geweier word, omdat die volledige opdrag nie gewys kon word nie."
+      answered_elsewhere: "✅ Hierdie goedkeuring is elders beantwoord, dus is sy knoppies uitgetree."
+      withdrawn: "Hierdie goedkeuring is teruggetrek voordat dit beantwoord is. Die opdrag is nie uitgevoer nie."
+      invalid_action: "⚠️ Onbekende goedkeuringsaksie."
+      ntfy_title: "Hermes het jou goedkeuring nodig"
+      ntfy_default: "'n Gemerkte opdrag wag vir jou toestemming."
+      ntfy_open: "Maak oop in Mattermost"
   whatsapp:
     clarify_other_title: "✏️ Ander"
     clarify_other_description: "Tik jou eie antwoord"

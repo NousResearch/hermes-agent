@@ -996,6 +996,21 @@ gateway:
   login:
     free_tier_remaining: "\nBazı sohbetler hâlâ ücretsiz katmanda; o sohbetlerde geçiş yapmak için /model kullanın."
 platform:
+  mattermost:
+    approval:
+      header: "⚠️ Onay gerekiyor"
+      resolved_once: "✅ {user} tarafından bir kez onaylandı"
+      resolved_session: "✅ {user} tarafından bu oturum için onaylandı"
+      resolved_always: "✅ {user} tarafından kalıcı olarak onaylandı"
+      resolved_deny: "❌ {user} tarafından reddedildi. Komut çalıştırılmadı."
+      stale_card: "⌛ Bu kart eski bir sürüme ait ve hangi isteği yanıtladığını belirleyemiyor. Bunun yerine /approve veya /deny yazın."
+      deny_only: "⛔ Komutun tamamı gösterilemediği için bu istek kartından yalnızca reddedilebilir."
+      answered_elsewhere: "✅ Bu onay başka bir yerde yanıtlandı, bu yüzden düğmeleri devre dışı bırakıldı."
+      withdrawn: "Bu onay yanıtlanmadan önce geri çekildi. Komut çalıştırılmadı."
+      invalid_action: "⚠️ Tanınmayan onay eylemi."
+      ntfy_title: "Hermes onayınıza ihtiyaç duyuyor"
+      ntfy_default: "İşaretlenmiş bir komut onayınızı bekliyor."
+      ntfy_open: "Mattermost'ta aç"
   whatsapp:
     clarify_other_title: "✏️ Diğer"
     clarify_other_description: "Kendi yanıtınızı yazın"

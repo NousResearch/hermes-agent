@@ -33,11 +33,13 @@ from gateway.platforms._shared import (
 )
 
 # Exec-approval cards: Mattermost Blocks buttons + action callbacks + ntfy escalation.
+from plugins.platforms.mattermost import approval_server as _approval_server
 from plugins.platforms.mattermost.exec_approval import (
     action_response as _action_response, approval_actions_config as _approval_actions_config,
     build_approval_props as _build_approval_props, build_ntfy_escalation as _build_ntfy_escalation,
-    callback_path as _approval_callback_path, parse_action_payload as _parse_action_payload,
-    DENY_ONLY_NOTICE as _DENY_ONLY_NOTICE,
+    callback_path as _approval_callback_path, deny_only_notice as _deny_only_notice,
+    header as _approval_header, parse_action_payload as _parse_action_payload,
+    retired_notice as _retired_notice, settled_post as _settled_post,
 )
 
 logger = logging.getLogger(__name__)
@@ -145,9 +147,8 @@ class MattermostAdapter(BasePlatformAdapter):
         # Exec-approval cards: config, tracked cards, HTTP endpoint lifecycle.
         self._approval_cfg = _approval_actions_config(getattr(config, "extra", {}) or {})
         self._approval_cards: dict[str, dict[str, Any]] = {}  # post_id → card state
-        self._approval_runner: Any = None  # aiohttp web.AppRunner for action callbacks
-        self._approval_site: Any = None
-        self._approval_team_names: dict[str, str] = {}  # channel_id → team name (permalink cache)
+        self._approval_registered = False  # joined the process-wide callback listener
+        self._approval_channels: dict[str, dict[str, str]] = {}  # channel_id → {type, team} (bounded)
 
     # --- Exec-approval cards (Mattermost Blocks buttons) ---
 
@@ -167,12 +168,12 @@ class MattermostAdapter(BasePlatformAdapter):
         escalate_after = timeout_s / 2 if escalate_after is None else float(escalate_after)
 
         props = _build_approval_props(
-            prompt, cfg["url"] + _approval_callback_path(cfg["secret"]))
+            prompt, cfg["url"] + _approval_callback_path(cfg["secret"]), self._bot_user_id or "")
         # Short post message + full wording inside the attachment: clients render both, so
         # the message must not duplicate the attachment text.
         payload: dict[str, Any] = {
             "channel_id": prompt.chat_id,
-            "message": "⚠️ Approval needed",
+            "message": _approval_header(),
             "props": {**props, **_MATTERMOST_DISABLE_MENTIONS_PROPS},
         }
         if self._reply_mode == "thread":
@@ -187,7 +188,8 @@ class MattermostAdapter(BasePlatformAdapter):
 
         card: dict[str, Any] = {
             "post_id": post_id, "chat_id": prompt.chat_id, "session_key": prompt.session_key,
-            "message": prompt.text,  # full wording — the ntfy escalation message body
+            "root_id": payload.get("root_id"),
+            "message": prompt.text,  # full wording: ntfy body, and kept on the post once settled
             "request_id": getattr(prompt, "request_id", None),  # the ONE request this card answers
             "resolved": False,
             "escalate_task": None, "expire_task": None,
@@ -206,7 +208,7 @@ class MattermostAdapter(BasePlatformAdapter):
         request_id = card.get("request_id")
         if not request_id:
             return  # legacy prompt without a request id: the timers' session-wide fallback applies
-        from tools.approval import observe_gateway_settle
+        from approval.gate import observe_gateway_settle
         loop = asyncio.get_running_loop()
 
         def settled(reason):
@@ -224,86 +226,113 @@ class MattermostAdapter(BasePlatformAdapter):
             from gateway.platforms.base_exec_approval import (approval_timeout_seconds,
                                                               format_approval_timed_out_notice)
             notice = format_approval_timed_out_notice(int(approval_timeout_seconds()))
-        elif reason == "resolved":
-            notice = "✅ This approval was answered elsewhere; these buttons are retired."
         else:
-            notice = "This approval was withdrawn before it was answered; the command was not run."
-        payload = _with_mentions_disabled({"message": f"⚠️ Approval needed\n\n{notice}", "props": {}})
+            notice = _retired_notice(reason)
+        payload = _with_mentions_disabled(_settled_post(card.get("message") or "", notice))
         task = asyncio.ensure_future(self._api("PUT", f"posts/{card['post_id']}/patch", payload))
         task.add_done_callback(lambda t: t.cancelled() or t.exception())  # never an unretrieved error
 
     @staticmethod
     def _card_request_pending(card: dict[str, Any]) -> bool:
         """Whether THIS card's request is still pending (not merely any request in its session)."""
-        from tools.approval import has_blocking_approval, list_gateway_approvals
+        from approval.gate import has_blocking_approval, list_gateway_approvals
         request_id = card.get("request_id")
         if not request_id:
             return has_blocking_approval(card["session_key"])
         return any(a.get("request_id") == request_id for a in list_gateway_approvals(card["session_key"]))
 
     async def _ensure_approval_actions_server(self) -> bool:
-        """Lazily bind the action-callback HTTP endpoint (idempotent)."""
-        if self._approval_site is not None:
+        """Join the process-wide action-callback listener for the configured port (idempotent).
+        Every bot in the process that names the same port shares it (``approval_server``)."""
+        if self._approval_registered:
             return True
         cfg = self._approval_cfg
         if not cfg:
             return False
-        import aiohttp.web
-        app = aiohttp.web.Application()
-        app.router.add_post(_approval_callback_path(cfg["secret"]),
-                            self._handle_approval_action)
-        runner = aiohttp.web.AppRunner(app, access_log=None)
-        await runner.setup()
-        site = aiohttp.web.TCPSite(runner, host="0.0.0.0", port=cfg["port"])
-        try:
-            await site.start()
-        except Exception as exc:
-            logger.error("Mattermost: approval actions endpoint failed to bind port %s: %s",
-                         cfg["port"], exc)
-            await runner.cleanup()
+        self._approval_registered = await _approval_server.register(self, cfg["port"], cfg["secret"])
+        return self._approval_registered
+
+    async def _channel_info(self, chat_id: str) -> dict[str, str]:
+        """``{"type": chat_type, "team": team name}`` for a channel, cached; '' parts when unknown.
+        Only successful lookups are cached, so a transient API failure is retried next time."""
+        cached = self._approval_channels.get(chat_id)
+        if cached is not None:
+            return cached
+        info = {"type": "", "team": ""}
+        channel = await self._api_get(f"channels/{chat_id}") if chat_id else None
+        if channel:
+            info["type"] = _CHANNEL_TYPE_MAP.get(str(channel.get("type") or ""), "")
+            if channel.get("team_id"):
+                team = await self._api_get(f"teams/{channel['team_id']}")
+                info["team"] = (team or {}).get("name", "")
+            bounded_put(self._approval_channels, chat_id, info, _APPROVAL_CARDS_MAX)
+        return info
+
+    async def _presser_admitted(self, user_id: str, chat_id: str, root_id: Optional[str]) -> bool:
+        """Whether the platform allowlist admits the presser in the card's chat: the gate a typed
+        ``/approve`` passes before it reaches the approval rule (``MATTERMOST_ALLOWED_USERS``,
+        ``GATEWAY_ALLOWED_USERS``, pairing, allow-all flags, via the runner's auth callback).
+        Fails closed: no answer from the check (none registered, or it raised) is not admitted."""
+        if not chat_id:
             return False
-        self._approval_runner, self._approval_site = runner, site
-        logger.info("Mattermost: approval actions endpoint listening on port %s",
-                    cfg["port"])
-        return True
+        chat_type = (await self._channel_info(chat_id))["type"] or None
+        return self._is_sender_authorized(user_id, chat_type, chat_id, thread_id=root_id or None) is True
 
     async def _handle_approval_action(self, request):
-        """Post-action callback from the Mattermost server: check the presser's authority over the
-        request the card was rendered for, resolve that request only, and answer with a card
-        update that clears the buttons (or, when refused, a note to the presser alone)."""
+        """aiohttp entry for a post-action callback (the shared listener calls
+        :meth:`_handle_approval_payload` with the already-parsed body)."""
         import aiohttp.web
         try:
             payload = await request.json()
         except Exception:
             return aiohttp.web.json_response({}, status=400)
+        return await self._handle_approval_payload(payload)
+
+    async def _handle_approval_payload(self, payload: Any):
+        """Post-action callback from the Mattermost server: check the presser against the platform
+        allowlist and their authority over the request the card was rendered for, resolve that
+        request only, and answer with a card update that swaps the buttons for the outcome (or,
+        when refused, a note to the presser alone)."""
+        import aiohttp.web
         verdict, fields = _parse_action_payload(payload)
         refusal = ""
+        card = self._approval_cards.get((fields or {}).get("post_id") or "") or {}
+        card_text = card.get("message") or ""
         if verdict == "ok" and fields:
             from gateway.approval_actor import approval_refusal, refusal_text
-            from tools.approval import list_gateway_approvals, resolve_gateway_approval_card
+            from approval.gate import list_gateway_approvals, resolve_gateway_approval_card
             session_key, choice, request_id = fields["session_key"], fields["choice"], fields["request_id"]
+            chat_id = card.get("chat_id") or fields.get("channel_id") or ""
             extra = self.config.extra
+            # Same rule as Telegram's callback gate: a press by someone the allowlist does not admit
+            # is not an admitted answer, so under ``approvers: ["*"]`` only the requester (or an
+            # admin / listed approver) may still answer it. Typed /approve never gets this far.
+            admitted = await self._presser_admitted(fields["user_id"], chat_id, card.get("root_id"))
             requester = approval_refusal(session_key, fields["user_id"], extra=extra,
-                                         request_id=request_id, choice=choice)
+                                         request_id=request_id, choice=choice, admitted=admitted)
             if requester:
                 verdict, refusal = "refused", refusal_text(requester)
             else:
                 try:
                     count = resolve_gateway_approval_card(session_key, choice, request_id,
-                                                          actor_id=fields["user_id"], extra=extra)
+                                                          actor_id=fields["user_id"], extra=extra,
+                                                          admitted=admitted)
                 except Exception as exc:
                     logger.error("Mattermost: resolve_gateway_approval_card failed for session %s: %s",
                                  session_key, exc)
                     count = 0
                 if count > 0:
                     self._mark_approval_card_resolved(fields.get("post_id") or "")
+                    if chat_id:
+                        # Typing was paused when the card went out; typed /approve resumes it too.
+                        self.resume_typing_for_chat(chat_id)
                 elif any(a.get("request_id") == request_id for a in list_gateway_approvals(session_key)):
                     # Still pending yet unresolved: a choice this card never offered (Deny-only).
                     # Answer the presser alone; the card's Deny button stays live.
-                    verdict, refusal = "refused", _DENY_ONLY_NOTICE
+                    verdict, refusal = "refused", _deny_only_notice()
                 else:
                     verdict = "already"
-        body = _action_response(verdict, fields, fields.get("choice", "") if fields else "", refusal)
+        body = _action_response(verdict, fields, fields.get("choice", "") if fields else "", refusal, card_text)
         return aiohttp.web.json_response(body)
 
     def _mark_approval_card_resolved(self, post_id: str) -> None:
@@ -319,15 +348,7 @@ class MattermostAdapter(BasePlatformAdapter):
 
     async def _team_name_for_channel(self, chat_id: str) -> str:
         """Team name for a permalink (``/<team>/pl/<post_id>``); '' when lookup fails."""
-        if chat_id in self._approval_team_names:
-            return self._approval_team_names[chat_id]
-        team_name = ""
-        channel = await self._api_get(f"channels/{chat_id}")
-        if channel and channel.get("team_id"):
-            team = await self._api_get(f"teams/{channel['team_id']}")
-            team_name = (team or {}).get("name", "")
-        self._approval_team_names[chat_id] = team_name
-        return team_name
+        return (await self._channel_info(chat_id))["team"]
 
     async def _escalate_approval(self, card: dict[str, Any], delay_s: float) -> None:
         """After ``delay_s`` with no answer, publish an ntfy doorbell deep-linking to the card."""
@@ -388,8 +409,7 @@ class MattermostAdapter(BasePlatformAdapter):
         card["resolved"] = True
         from gateway.platforms.base_exec_approval import format_approval_timed_out_notice
         notice = format_approval_timed_out_notice(int(timeout_s))
-        payload = _with_mentions_disabled({
-            "message": f"⚠️ Approval needed\n\n{notice}", "props": {}})
+        payload = _with_mentions_disabled(_settled_post(card.get("message") or "", notice))
         await self._api("PUT", f"posts/{card['post_id']}/patch", payload)
         self._approval_cards.pop(card["post_id"], None)
 
@@ -551,9 +571,9 @@ class MattermostAdapter(BasePlatformAdapter):
         await cancel_task(self._ws_task)
         for card in list(self._approval_cards.values()):  # snapshot: resolving pops the entry
             self._mark_approval_card_resolved(card.get("post_id") or "")
-        if self._approval_runner is not None:
-            await self._approval_runner.cleanup()
-            self._approval_runner, self._approval_site = None, None
+        if self._approval_registered:
+            await _approval_server.unregister(self)
+            self._approval_registered = False
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()
         if self._ws:

@@ -21,9 +21,8 @@ from agent.conversation_compression import (
     compression_skipped_due_to_lock, context_compression_timed_out,
 )
 from agent.conversation_compression_image_shrink import (
-    apply_cached_image_shrinks, collect_image_url_replacements,
-    compute_payload_image_target_bytes, parse_payload_limit_bytes,
-    record_shrunk_image_replacements, snapshot_image_urls,
+    apply_cached_image_shrinks, compute_payload_image_target_bytes,
+    parse_payload_limit_bytes, shrink_and_cache_image_parts,
 )
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
@@ -301,8 +300,7 @@ def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState, error_msg: str
     """Shrink inline image data URLs before touching history compression on HTTP 413."""
     if _retry.payload_image_shrink_attempts >= _MAX_413_IMAGE_SHRINK_ATTEMPTS:
         return None
-    shrink_fn = getattr(st.agent, "_try_shrink_image_parts_in_messages", None)
-    if not callable(shrink_fn):
+    if not callable(getattr(st.agent, "_try_shrink_image_parts_in_messages", None)):
         return None
     total_api_bytes = serialized_messages_bytes(st.api_messages)
     target_bytes = compute_payload_image_target_bytes(
@@ -314,19 +312,14 @@ def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState, error_msg: str
     if target_bytes is None:
         return None
     _retry.payload_image_shrink_attempts += 1
-    before_urls = snapshot_image_urls(st.api_messages)
-    if not shrink_fn(
+    if not shrink_and_cache_image_parts(
+        st.agent,
         st.api_messages,
         target_bytes=target_bytes,
         force_jpeg=True,
         allow_partial=True,
     ):
         return None
-    record_shrunk_image_replacements(
-        st.agent,
-        collect_image_url_replacements(before_urls, st.api_messages),
-        active_urls=before_urls.values(),
-    )
     new_api_bytes = serialized_messages_bytes(st.api_messages)
     st.agent._buffer_diagnostic_status(
         f"📐 Request payload too large — shrank inline images "
@@ -384,12 +377,15 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
     if deferred is not None:
         return deferred
 
-    # Re-measure: require a real byte drop (>= 5%) on 413. Dropping small prior turns while an
-    # unshrinkable current payload keeps bytes flat must not loop compression and wipe the chat.
+    # Re-measure: require a real byte drop (>= 5%) on 413, or a compaction that actually moves
+    # a borderline request below the provider's declared byte cap. Dropping small prior turns
+    # while an unshrinkable current payload stays over the cap must not loop and wipe the chat.
     messages = st.messages
     st.approx_tokens = estimate_messages_tokens_rough(messages)
     new_bytes = _wire_equivalent_bytes(agent, messages)
-    if new_bytes > 0 and new_bytes < original_bytes * 0.95:
+    limit_bytes = parse_payload_limit_bytes(error_msg)
+    fits_declared_cap = limit_bytes is not None and 0 < new_bytes < original_bytes and new_bytes < limit_bytes
+    if fits_declared_cap or (0 < new_bytes < original_bytes * 0.95):
         if len(messages) < original_len:
             agent._buffer_diagnostic_status(COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE.format(before=original_len, after=len(messages)))
         else:

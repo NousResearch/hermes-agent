@@ -148,12 +148,21 @@ def compute_payload_image_target_bytes(
     ):
         return None
     limit_bytes = parse_payload_limit_bytes(error_msg)
-    if limit_bytes is not None and not aggressive:
+    if limit_bytes is not None:
         non_image = max(0, total_serialized_bytes - total_img)
         # Reserve 30% of the declared body limit for system prompt, tool schemas and JSON framing.
         safe_body = int(limit_bytes * 0.70)
-        budget_from_cap = max(_MIN_413_PER_IMAGE_BYTES * len(lengths), safe_body - non_image)
-        total_budget = min(budget_from_cap, int(total_img * 0.65))
+        # Text alone already exceeds the safe body while images fit comfortably on their own:
+        # shrinking images cannot rescue the request and would unnecessarily degrade them before
+        # history compaction brings the text down. (Hybrid turns where total_img >= safe_body
+        # still shrink images first.)
+        if non_image >= safe_body and total_img < safe_body:
+            return None
+        if not aggressive:
+            budget_from_cap = max(_MIN_413_PER_IMAGE_BYTES * len(lengths), safe_body - non_image)
+            total_budget = min(budget_from_cap, int(total_img * 0.65))
+        else:
+            total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))
     elif aggressive:
         total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))
     else:
@@ -234,14 +243,11 @@ def record_shrunk_image_replacements(
             if existing_key[0] == rkey and (existing_key[1] in active_digests or existing_val in active_set):
                 cache.move_to_end(existing_key)
                 protected.add(existing_key)
+    # Every protected entry was moved to the MRU end above, so popping from the LRU front
+    # never evicts an entry in ``protected`` while keeping size bounded at ``max_entries``.
     max_entries = max(_SHRUNK_IMAGE_CACHE_MAX, len(protected))
-    if len(cache) <= max_entries:
-        return
-    for candidate_key in list(cache.keys()):
-        if len(cache) <= max_entries:
-            break
-        if candidate_key not in protected:
-            del cache[candidate_key]
+    while len(cache) > max_entries:
+        cache.popitem(last=False)
 
 
 def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
@@ -279,6 +285,22 @@ def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
         if new_content is not None:
             msg["content"] = new_content
     return replaced
+
+
+def shrink_and_cache_image_parts(agent: Any, api_messages: list, **shrink_kwargs: Any) -> bool:
+    """Invoke ``agent._try_shrink_image_parts_in_messages`` and record replacements per route."""
+    shrink_fn = getattr(agent, "_try_shrink_image_parts_in_messages", None)
+    if not callable(shrink_fn):
+        return False
+    before_urls = snapshot_image_urls(api_messages)
+    if not shrink_fn(api_messages, **shrink_kwargs):
+        return False
+    record_shrunk_image_replacements(
+        agent,
+        collect_image_url_replacements(before_urls, api_messages),
+        active_urls=before_urls.values(),
+    )
+    return True
 
 
 def _data_url_mime(header: str, default: str = "image/jpeg") -> str:

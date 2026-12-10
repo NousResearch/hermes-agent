@@ -461,6 +461,115 @@ class TestEndToEnd413ImageShrinkRecovery:
         assert apply_cached_image_shrinks(agent, all_55) == 55
         assert [p["image_url"]["url"] for p in all_55[0]["content"]] == [*big_shrunk, *more_shrunk]
 
+    def test_custom_context_engine_select_context_preserves_cached_image_shrinks(self):
+        """Regression for review M1: a custom ContextEngine overriding select_context can
+        replace api_messages with fresh clones of canonical conversation_messages; cached
+        route-scoped image shrinks must still be re-applied before send."""
+        import logging
+        from agent.context_compressor import ContextCompressor
+        from agent.conversation_compression_image_shrink import record_shrunk_image_replacements
+        from agent.turn_request_assembly import assemble_api_request
+
+        class _CloneSelectingEngine(ContextCompressor):
+            def select_context(self, request_messages, *, conversation_messages=None, incoming_message=None, budget_tokens=0):
+                src = conversation_messages or []
+                return [
+                    dict(m, content=list(m["content"]) if isinstance(m.get("content"), list) else m.get("content"))
+                    for m in src
+                ]
+
+        agent = _new_test_agent()
+        agent._current_turn_timestamp = 1.0
+        agent.context_compressor = _CloneSelectingEngine(model=agent.model)
+        orig = "data:image/png;base64," + "P" * 2000
+        shrunk = "data:image/jpeg;base64," + "J" * 300
+        record_shrunk_image_replacements(agent, {orig: shrunk})
+
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "inspect this"},
+                    {"type": "image_url", "image_url": {"url": orig}},
+                ],
+            }
+        ]
+        assembled = assemble_api_request(
+            agent,
+            messages=messages,
+            current_turn_user_idx=0,
+            _ext_prefetch_cache={},
+            _plugin_user_context=None,
+            active_system_prompt="You are helpful.",
+            pending_moa_prepared_request=None,
+            request_logger=logging.getLogger("test"),
+        )
+        user_msg = [m for m in assembled.api_messages if m.get("role") == "user"][-1]
+        img_part = next(p for p in user_msg["content"] if isinstance(p, dict) and p.get("type") == "image_url")
+        assert img_part["image_url"]["url"] == shrunk
+        # Canonical messages stays untouched.
+        assert messages[0]["content"][1]["image_url"]["url"] == orig
+
+    def test_text_dominated_413_defers_to_compaction_without_degrading_modest_image(self):
+        """Regression for review F2: when non-image text alone exceeds the safe cap while
+        inline images already fit comfortably below it (e.g. 12 MB text + 1.32 MB PNG vs
+        10 MB cap), defer straight to history compaction and keep the original PNG intact."""
+        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+
+        agent = _new_test_agent()
+        modest_png = _make_noisy_png_data_url(640, 500, seed=55)
+        assert 1_000_000 <= len(modest_png) <= 2_000_000
+
+        prefill = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "T" * 2_000_000}
+            for i in range(6)  # ~12 MB of prior text history
+        ]
+        user_msg = [
+            {"type": "text", "text": "describe this screenshot"},
+            {"type": "image_url", "image_url": {"url": modest_png}},
+        ]
+        probe_msgs = [*prefill, {"role": "user", "content": user_msg}]
+        assert (
+            compute_payload_image_target_bytes(
+                probe_msgs,
+                total_serialized_bytes=serialized_messages_bytes(probe_msgs),
+                error_msg="Request in excess of 10MB. That's too big.",
+            )
+            is None
+        )
+
+        sent_payloads = []
+
+        def _fake_create(**kwargs):
+            sent_payloads.append(
+                [dict(m, content=list(m["content"]) if isinstance(m.get("content"), list) else m.get("content")) for m in kwargs["messages"]]
+            )
+            if serialized_messages_bytes(kwargs["messages"]) > 10 * 1024 * 1024:
+                raise _make_413()
+            return _mock_response(content="Original PNG analyzed cleanly")
+
+        agent.client.chat.completions.create.side_effect = _fake_create
+        with (
+            patch.object(
+                agent,
+                "_compress_context",
+                side_effect=lambda msgs, *a, **kw: ([{"role": "user", "content": "summary"}, msgs[-1]], "prompt"),
+            ) as mock_compress,
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation(user_msg, conversation_history=prefill)
+
+        mock_compress.assert_called_once()
+        assert result["completed"] is True
+        # Call 1: 413 -> compact (no doomed image-shrink retry). Call 2: succeeds with original PNG.
+        assert len(sent_payloads) == 2
+        retried_user = [m for m in sent_payloads[1] if m.get("role") == "user"][-1]
+        img_part = next(p for p in retried_user["content"] if isinstance(p, dict) and p.get("type") == "image_url")
+        assert img_part["image_url"]["url"] == modest_png
+        assert not getattr(agent, "_shrunk_image_cache", None)
+
     def test_two_pass_shrink_then_bounded_fallthrough_to_compression(self):
         """If 413 persists after two image-shrink passes, recovery stops shrinking
         and falls through to history compression instead of looping."""
@@ -569,6 +678,33 @@ class Test413ByteProgressAndNoSessionWipe:
         assert result["failed"] is True
         assert not result.get("compression_exhausted")
         assert result["failure_reason"] == FailoverReason.payload_too_large.value
+
+    def test_small_compaction_that_crosses_declared_cap_retries(self):
+        """Regression for review F1/M1: a borderline 413 where compaction trims <5% yet brings
+        the request under the declared byte cap must retry instead of failing or resetting."""
+        agent = _new_test_agent()
+        cap = 1024 * 1024
+        sent = []
+
+        def _reply(**kwargs):
+            sent.append(serialized_messages_bytes(kwargs["messages"]))
+            if sent[-1] > cap:
+                raise _make_413("Request body exceeds 1 MiB")
+            return _mock_response(content="Recovered below cap")
+
+        agent.client.chat.completions.create.side_effect = _reply
+        history = [{"role": "user", "content": "old"}, {"role": "assistant", "content": "A" * 32_000}]
+        with (
+            patch.object(agent, "_compress_context", side_effect=lambda msgs, *a, **kw: ([msgs[-1]], "prompt")),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("X" * 1_030_000, conversation_history=history)
+
+        assert result["completed"] is True, sent
+        assert result["final_response"] == "Recovered below cap"
+        assert len(sent) == 2 and sent[0] > cap >= sent[1] > sent[0] * 0.95
 
     def test_message_count_drop_without_byte_drop_does_not_loop_or_wipe_session(self):
         """Regression: dropping 19 tiny prior messages while an unshrinkable current

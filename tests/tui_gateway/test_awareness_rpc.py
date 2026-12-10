@@ -1,6 +1,6 @@
 """The Desktop's watch switch and Awareness panel answer from the CLI's own consent and status code.
 
-``awareness.watch.set`` must write the calling profile's ``tools.connectors.watch`` (and only that
+``awareness.watch.set`` must write main Hermes's ``tools.connectors.watch`` (and only that
 profile's) and create the same watcher job ``hermes connectors watch`` creates; ``awareness.status``
 must list it with what Hermes learned and fixed (nothing in the panel is a setting).
 """
@@ -22,6 +22,8 @@ def _read(home: Path) -> dict:
 
 @pytest.fixture
 def homes(tmp_path, monkeypatch):
+    """The gateway serves main Hermes (the launch home, the default profile) and a named profile
+    ``worker`` (a bot). Only main Hermes watches; a bot's switch is refused."""
     from tui_gateway import launch_profile_policy
 
     launch = tmp_path / "launch"
@@ -39,24 +41,24 @@ def homes(tmp_path, monkeypatch):
     return launch, worker
 
 
-def _call(method: str, **params):
-    """The Desktop routes a named profile by its ``profile`` param."""
-    return server._methods[method]("rid", {"profile": "worker", **params})
+def _call(method: str, profile: str | None = None, **params):
+    """The Desktop routes a named profile by its ``profile`` param; main Hermes is the launch home."""
+    return server._methods[method]("rid", {**({"profile": profile} if profile else {}), **params})
 
 
 def _watched(home: Path) -> list:
     return ((_read(home).get("tools") or {}).get("connectors") or {}).get("watch") or []
 
 
-def test_watch_switch_writes_the_calling_profile_and_status_lists_it(homes):
+def test_watch_switch_writes_main_hermes_and_status_lists_it(homes):
     launch, worker = homes
 
     answer = _call("awareness.watch.set", account="mcp:mailfeed", on=True)
 
     assert answer["result"] == {"key": "mcp:mailfeed", "label": "mcp:mailfeed", "watching": True,
                                 "changed": True, "warning": None}
-    assert _watched(worker) == ["mcp:mailfeed"]
-    assert _watched(launch) == []
+    assert _watched(launch) == ["mcp:mailfeed"]
+    assert _watched(worker) == []
     status = _call("awareness.status")["result"]
     assert [a["key"] for a in status["accounts"]] == ["mcp:mailfeed"]
     assert status["held_by_cap_today"] == 0 and status["wakes_today"] == 0
@@ -67,17 +69,27 @@ def test_watch_switch_writes_the_calling_profile_and_status_lists_it(homes):
 
     off = _call("awareness.watch.set", account="mcp:mailfeed", on=False)["result"]
     assert off["watching"] is False and off["changed"] is True
-    assert _watched(worker) == []
+    assert _watched(launch) == []
     assert _call("awareness.status")["result"]["accounts"] == []
 
 
+def test_a_named_profile_is_refused_and_nothing_is_written(homes):
+    """Only main Hermes watches: the switch in a bot's profile is refused with one line."""
+    launch, worker = homes
+
+    answer = _call("awareness.watch.set", profile="worker", account="mcp:mailfeed", on=True)
+
+    assert "error" in answer and "Only your main Hermes" in answer["error"]["message"], answer
+    assert _watched(launch) == [] and _watched(worker) == []
+
+
 def test_an_unknown_app_is_refused_and_nothing_is_written(homes):
-    _launch, worker = homes
+    launch, _worker = homes
 
     answer = _call("awareness.watch.set", account="notanapp", on=True)
 
     assert answer["error"]["code"] == 4000 and "no watcher" in answer["error"]["message"]
-    assert _watched(worker) == []
+    assert _watched(launch) == []
 
 
 def test_nothing_in_the_panel_is_a_setting_and_status_shows_what_was_learned(homes):
@@ -105,7 +117,7 @@ def test_status_carries_the_model_the_people_and_how_quiet_hours_were_decided(ho
                         choice="", reasons=("reply_hour",), sent=14)
     monkeypatch.setattr("awareness.status.people_status", lambda **_: [dana])
     with monkeypatch.context() as patch:
-        patch.setenv("HERMES_HOME", str(homes[1]))
+        patch.setenv("HERMES_HOME", str(homes[0]))
         queue.write_state(queue.STATE_TRIAGE_MODEL, "anthropic/claude-haiku-5.5")
 
     status = _call("awareness.status")["result"]
@@ -128,7 +140,7 @@ def test_the_panel_shows_the_learned_digest_time_and_counts_mail_sorted_in_code(
     _call("awareness.watch.set", account="mcp:mailfeed", on=True)
     day = hermes_now().replace(hour=0, minute=15, second=0, microsecond=0) - timedelta(days=20)
     with monkeypatch.context() as patch:
-        patch.setenv("HERMES_HOME", str(homes[1]))
+        patch.setenv("HERMES_HOME", str(homes[0]))
         add_activity([(day + timedelta(days=d, hours=h), "mail") for d in range(14) for h in range(7, 22)])  # up at 7
         queue.record_event(queue.EVENT_SORTED_IN_CODE, account="mcp:mailfeed", items=3)
     status = _call("awareness.status")["result"]

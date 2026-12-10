@@ -47,12 +47,40 @@ Activation is stored per project (the nearest directory with `.git`, `pyproject.
 |---|---|
 | `/memagent` or `/memagent on` | Wake the sub-agent for this project |
 | `/memagent off` | Stop injecting and curating memory here |
-| `/memagent status` | Activation, routed model, entry counts, store path |
-| `/memagent show [query]` | Preview the packet the next turn would receive; the query defaults to the task goal |
+| `/memagent status` | Activation, routed model, entry counts, store path, next steps |
+| `/memagent show [query]` | The numbered packet the next turn would receive; the query defaults to the task goal |
+| `/memagent list [global]` | Every entry, numbered from 1 |
 | `/memagent distill` | Promote reinforced project entries into the shared book now |
-| `/memagent forget <id>` | Delete one project-book entry |
-| `/memagent forget global <id>` | Delete one shared-book entry |
+| `/memagent forget <number>` | Delete entry `#number` from this project's book |
+| `/memagent forget global <number>` | Delete entry `#number` from the shared book |
 | `/memagent path` | Print the project key and store locations |
+| `/memagent help` | Print the command list and the delete workflow |
+
+### Deleting an entry
+
+Entries are numbered from 1, and `/memagent show` prints the same numbers, so you never have to
+look an id up:
+
+```
+/memagent list
+# 3 project entries (delete one with /memagent forget <number>):
+#   1.  [fact] hits=2 conf=0.70  run_tests uses .venv-test
+#   2.  [convention] hits=0 conf=0.60  commit messages are english
+#   3.  [convention] hits=1 conf=0.65  the deploy script reads .env.production
+
+/memagent forget 1
+# forgot 1 project entry
+#   /memagent list renumbers the rest
+```
+
+`show` numbers the entries inside the packet itself (`1. [fact] ...`), so an entry you spot there
+can be removed with its number immediately. Numbers are positions in the current book: after a
+delete the remaining entries shift down, and both `list` and `show` print the new numbers. An
+out-of-range number is refused with the valid range instead of doing nothing.
+
+A full id, a unique id prefix, or a unique text fragment also work as the target, and a fragment
+that matches several entries is refused with the candidates and their numbers printed — so
+`/memagent forget commit` can never delete two entries at once.
 
 Commands run while a turn is in flight, so `/memagent status` is safe to use during a long task.
 
@@ -263,5 +291,6 @@ recall, `memagent` handles task-aligned memory and project scoping.
 - **Wrong project.** Run `/memagent path` and compare `project root` with your expectation; the
   root is the nearest ancestor carrying a project marker.
 - **A weak model writes bad entries.** `/memagent show` prints exactly what the next turn will
-  read and `/memagent forget <id>` removes one entry. A model that over-promotes into the shared
+  read, `/memagent list` prints the removable entries with their ids, and `/memagent forget <id>`
+  (or a unique text fragment) removes one. A model that over-promotes into the shared
   book can be contained with `include_global: false` until it is cleaned up.

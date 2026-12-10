@@ -90,10 +90,11 @@ def bump_hits(entries: Sequence[dict], chosen_ids: Sequence[str]) -> None:
             entry["hits"] = min(99, int(entry.get("hits") or 0) + 1)
 
 
-def _entry_line(entry: Mapping[str, Any], *, max_chars: int) -> str:
+def _entry_line(entry: Mapping[str, Any], *, max_chars: int, index: int | None = None) -> str:
     kind = str(entry.get("kind") or "fact")
     text = str(entry.get("text") or "")
-    return f"- [{kind}] {text}"[:max_chars]
+    prefix = f"{index}. " if index is not None else ""
+    return f"- {prefix}[{kind}] {text}"[:max_chars]
 
 
 def _section(title: str, lines: Sequence[str], budget: int) -> list[str]:
@@ -130,8 +131,14 @@ def build_packet(
     query: str,
     budget_chars: int,
     now: float | None = None,
+    numbered: bool = False,
 ) -> Packet:
-    """Render the memory packet; empty text when there is nothing worth injecting."""
+    """Render the memory packet; empty text when there is nothing worth injecting.
+
+    ``numbered`` prefixes each project entry with its 1-based position in the project book, so
+    ``/memagent show`` and ``/memagent list`` refer to entries by the same index ``forget`` takes.
+    The injected packet stays unnumbered: the model does not need the bookkeeping.
+    """
     now = now if now is not None else time.time()
     budget_chars = max(200, budget_chars)
     head = HEADER.format(project=project or "workspace")
@@ -147,7 +154,14 @@ def build_packet(
         project_entries, query=query, now=now, max_chars=int(body_budget * 0.42))
     chosen_global = select_entries(
         global_entries, query=query, now=now, max_chars=int(body_budget * 0.18))
-    project_lines = [_entry_line(entry, max_chars=240) for entry in chosen_project]
+    position = {id(entry): index for index, entry in enumerate(project_entries, start=1)}
+    project_lines = [
+        _entry_line(
+            entry, max_chars=240,
+            index=position.get(id(entry)) if numbered else None,
+        )
+        for entry in chosen_project
+    ]
     global_lines = [_entry_line(entry, max_chars=200) for entry in chosen_global]
 
     sections: list[str] = []

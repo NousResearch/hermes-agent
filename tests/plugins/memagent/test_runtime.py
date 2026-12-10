@@ -301,6 +301,76 @@ def test_command_surface_status_show_and_forget(setup) -> None:
     assert "forgot 1 project entry" in commands(f"forget {entry_id}", session_id="s1")
 
 
+def test_list_surfaces_ids_and_forget_accepts_text(setup) -> None:
+    runtime, _ = runtime_for(setup, reply=curation_reply())
+    commands = Commands(runtime)
+    runtime.activate(True)
+    project, home = setup
+
+    from plugins.memagent.workspace import find_project_root, project_key
+
+    key = project_key(find_project_root(project))
+    path = project_book_path(home, key)
+    book = store.load_book(path, root=str(project))
+    store.add_entries(
+        book,
+        [
+            {"kind": "fact", "text": "run_tests uses the venv at .venv-test"},
+            {"kind": "convention", "text": "commit messages are english"},
+        ],
+        now=store.now_epoch(), max_chars=4000, limit=60,
+    )
+    store.save_book(path, book, char_limit=6000)
+
+    listing = commands("list", session_id="s1")
+    assert "1.  [fact]" in listing
+    assert "2.  [convention]" in listing
+    assert "run_tests uses the venv" in listing
+    assert "commit messages are english" in listing
+
+    # show() refers to the same numbers, so an entry seen there can be deleted straight away.
+    assert "1. [fact] run_tests uses the venv" in commands("show", session_id="s1")
+    assert "/memagent forget <number>" in commands("show", session_id="s1")
+
+    # A number deletes exactly that entry.
+    assert "forgot 1 project entry" in commands("forget 1", session_id="s1")
+    left = store.load_book(path, root=str(project))["entries"]
+    assert [item["text"] for item in left] == ["commit messages are english"]
+
+    assert "no project entry number 9" in commands("forget 9", session_id="s1")
+
+    # A fragment of the text also resolves to exactly one entry.
+    book = store.load_book(path, root=str(project))
+    store.add_entries(
+        book,
+        [{"kind": "fact", "text": "run_tests uses the venv at .venv-test"}],
+        now=store.now_epoch(), max_chars=4000, limit=60,
+    )
+    store.save_book(path, book, char_limit=6000)
+    assert "forgot 1 project entry" in commands("forget venv at .venv-test", session_id="s1")
+
+    # An ambiguous fragment deletes nothing and points at the numbers.
+    book = store.load_book(path, root=str(project))
+    store.add_entries(
+        book, [{"kind": "fact", "text": "commit hook runs ruff"}],
+        now=store.now_epoch(), max_chars=4000, limit=60,
+    )
+    store.save_book(path, book, char_limit=6000)
+    refused = commands("forget commit", session_id="s1")
+    assert "2 project entries match" in refused
+    assert "use the number instead" in refused
+    assert len(store.load_book(path, root=str(project))["entries"]) == 2
+
+    assert "no project entry matches" in commands("forget nothing-like-this", session_id="s1")
+
+
+def test_forget_reports_unknown_id_instead_of_silently_succeeding(setup) -> None:
+    runtime, _ = runtime_for(setup)
+    commands = Commands(runtime)
+
+    assert "no shared entry matches" in commands("forget global p-0000000000", session_id="s1")
+
+
 def test_budget_setting_reaches_the_packet(setup) -> None:
     runtime, _ = runtime_for(setup, reply=curation_reply(), settings={"budget_chars": 260})
     project, home = setup

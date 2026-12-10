@@ -57,6 +57,24 @@ def text_of(value: Any) -> str:
     return ""
 
 
+def _match_entries(entries: Sequence[Mapping[str, Any]], target: str) -> list[Mapping[str, Any]]:
+    """Entries matching an id, a unique id prefix, or a case-insensitive text fragment."""
+    wanted = (target or "").strip().casefold()
+    if not wanted:
+        return []
+    exact = [item for item in entries if str(item.get("id") or "") == wanted]
+    if exact:
+        return exact
+    prefix = [item for item in entries if str(item.get("id") or "").startswith(wanted)]
+    if len(prefix) == 1:
+        return prefix
+    text = [
+        item for item in (prefix if prefix else entries)
+        if wanted in str(item.get("text") or "").casefold()
+    ]
+    return text
+
+
 class MemAgentRuntime:
     """One instance per loaded plugin; hooks and the slash command share it."""
 
@@ -441,7 +459,15 @@ class MemAgentRuntime:
             store.save_book(path, book, char_limit=self.settings().project_char_limit,
                             limit=self.settings().max_project_entries)
         state = "enabled" if enabled else "disabled"
-        return f"memagent {state} for project {key}\n  root:  {root}"
+        tail = (
+            "  next:  /memagent status   what it knows so far\n"
+            "         /memagent show     the packet the next turn will read\n"
+            "         /memagent list     all entries, numbered\n"
+            "         /memagent help     every command"
+            if enabled else
+            "  memory stays on disk; /memagent on brings it back"
+        )
+        return f"memagent {state} for project {key}\n  root:  {root}\n{tail}"
 
     def status(self, session_id: str) -> str:
         settings = self.settings()
@@ -460,7 +486,33 @@ class MemAgentRuntime:
             f"  task:      {total} thoughts ({open_count} open), turn {task.get('turn', 0)}",
             f"  project:   {len(book.get('entries') or [])} entries",
             f"  shared:    {len(global_book.get('entries') or [])} entries",
+            "  next:      /memagent show  (what the next turn reads)",
+            "             /memagent list  (entries, numbered; forget <number>)",
         ])
+
+    def list_entries(self, *, shared: bool = False) -> str:
+        """Print every entry with the 1-based number ``forget`` and ``show`` refer to."""
+        root, key = self._workspace()
+        home = self._home()
+        if shared:
+            book = store.load_book(global_book_path(home), kind="global")
+        else:
+            book = store.load_book(project_book_path(home, key), root=str(root))
+        entries = book.get("entries") or []
+        where = "shared" if shared else "project"
+        flag = " global" if shared else ""
+        if not entries:
+            return f"no {where} entries yet; they appear after a few curated turns"
+        lines = [f"{len(entries)} {where} entr{'y' if len(entries) == 1 else 'ies'} "
+                 f"(delete one with /memagent forget{flag} <number>):"]
+        for number, entry in enumerate(entries, start=1):
+            text = str(entry.get("text") or "").replace("\n", " ")
+            lines.append(
+                f"  {number:>2}.  [{entry.get('kind') or 'fact'}] "
+                f"hits={entry.get('hits') or 0} conf={float(entry.get('confidence') or 0.0):.2f}  "
+                f"{text[:160]}"
+            )
+        return "\n".join(lines)
 
     def preview(self, session_id: str, query: str = "") -> str:
         settings = self.settings()
@@ -473,8 +525,13 @@ class MemAgentRuntime:
             project_entries=book.get("entries") or [],
             global_entries=(self._global_book().get("entries") or []) if settings.include_global else [],
             query=query or str(task.get("goal") or ""), budget_chars=settings.budget_chars,
+            numbered=True,
         )
-        return packet.text or "(no memory to inject yet)"
+        if not packet.text:
+            return "(no memory to inject yet)"
+        footer = ("\n\nNumbers are this project's /memagent list positions; "
+                  "delete one with /memagent forget <number>.")
+        return packet.text + footer
 
     def distill(self) -> str:
         root, key = self._workspace()
@@ -494,13 +551,20 @@ class MemAgentRuntime:
                             limit=settings.max_project_entries)
             store.save_book(global_path, global_book, char_limit=settings.global_char_limit,
                             limit=settings.max_global_entries)
-        return f"promoted {promoted} entr{'y' if promoted == 1 else 'ies'} into the shared book"
+        if not promoted:
+            return ("promoted 0 entries: the shared book only takes entries seen at least twice "
+                    "or marked global\n  /memagent list  shows hits for each entry")
+        return (f"promoted {promoted} entr{'y' if promoted == 1 else 'ies'} into the shared book\n"
+                f"  /memagent list global  shows the numbered shared entries")
 
-    def forget(self, entry_id: str, *, shared: bool = False) -> str:
+    def forget(self, target: str, *, shared: bool = False) -> str:
+        """Delete one entry by its ``list`` number, full id, unique id prefix, or unique text fragment."""
         root, key = self._workspace()
         home = self._home()
         settings = self.settings()
         path = global_book_path(home) if shared else project_book_path(home, key)
+        where = "shared" if shared else "project"
+        flag = " global" if shared else ""
         with self._lock_for(f"book:{path}"):
             if shared:
                 book = store.load_book(path, kind="global")
@@ -508,12 +572,31 @@ class MemAgentRuntime:
             else:
                 book = store.load_book(path, root=str(root))
                 char_limit, limit = settings.project_char_limit, settings.max_project_entries
-            before = len(book.get("entries") or [])
-            book["entries"] = [item for item in book.get("entries") or [] if item.get("id") != entry_id]
+            entries = book.get("entries") or []
+            wanted = (target or "").strip()
+            if wanted.isdigit():
+                number = int(wanted)
+                if not 1 <= number <= len(entries):
+                    return (f"no {where} entry number {number}; "
+                            f"/memagent list{flag} shows 1-{len(entries)}")
+                matches = [entries[number - 1]]
+            else:
+                matches = _match_entries(entries, wanted)
+            if not matches:
+                return (f"no {where} entry matches {target!r}\n"
+                        f"  /memagent list{flag} shows the numbered entries")
+            if len(matches) > 1:
+                positions = {id(entry): index for index, entry in enumerate(entries, start=1)}
+                listed = "\n".join(
+                    f"  {positions.get(id(entry))}.  {str(entry.get('text') or '')[:80]}"
+                    for entry in matches[:8])
+                more = f"\n  ... and {len(matches) - 8} more" if len(matches) > 8 else ""
+                return (f"{len(matches)} {where} entries match {target!r}; "
+                        f"use the number instead:\n{listed}{more}")
+            match_id = str(matches[0].get("id") or "")
+            book["entries"] = [item for item in entries if item.get("id") != match_id]
             store.save_book(path, book, char_limit=char_limit, limit=limit)
-        removed = before - len(book.get("entries") or [])
-        where = "shared" if shared else "project"
-        return f"forgot {removed} {where} entr{'y' if removed == 1 else 'ies'} {entry_id}"
+        return f"forgot 1 {where} entry {match_id}\n  /memagent list renumbers the rest"
 
     def paths(self) -> str:
         settings = self.settings()
@@ -526,6 +609,7 @@ class MemAgentRuntime:
             f"project book: {project_book_path(home, key)}",
             f"shared book:  {global_book_path(home)}",
             f"budget:       {settings.budget_chars} chars per turn",
+            "books are plain JSON; edit or delete entries by hand only while Hermes is idle",
         ])
 
     def _model_summary(self) -> str:

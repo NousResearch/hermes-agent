@@ -11,12 +11,23 @@ from typing import Any, Callable
 USAGE = """\
 /memagent                     wake the memory sub-agent for this project
 /memagent off                 stop injecting and curating memory here
-/memagent status              activation, sub-agent model, counts and paths
-/memagent show [query]        preview the packet the next turn would receive
-/memagent distill             promote reinforced project entries into the shared book
-/memagent forget <id>         delete one project-book entry
-/memagent forget global <id>  delete one shared-book entry
-/memagent path                print the project key and store locations
+/memagent status              activation, sub-agent model, counts and store path
+/memagent show [query]        the numbered packet the next turn would receive
+/memagent list [global]       every entry, numbered from 1
+/memagent forget <number>     delete entry #number from this project's book
+/memagent forget global <number>  delete entry #number from the shared book
+/memagent distill             promote reinforced project entries into the shared book now
+/memagent path                project key and store locations
+/memagent help                this text
+
+Deleting an entry is two steps:
+  /memagent list            ->  3 project entries (delete one with /memagent forget <number>):
+                                   1.  [fact] hits=2 conf=0.70  run_tests uses .venv-test
+                                   2.  [convention] hits=0 conf=0.60  commit messages are english
+  /memagent forget 1        ->  forgot 1 project entry
+
+`/memagent show` prints the same numbers, so an entry you only see there can be deleted
+directly. A full id, a unique id prefix, or a unique text fragment also work as the target.
 
 Configuration (config.yaml):
   auxiliary:
@@ -42,6 +53,8 @@ class Commands:
             "status": self._status,
             "show": self._show,
             "preview": self._show,
+            "list": self._list,
+            "ls": self._list,
             "distill": self._distill,
             "forget": self._forget,
             "path": self._path,
@@ -87,11 +100,15 @@ class Commands:
     def _help(self, _args: list[str], _session_id: str) -> str:
         return USAGE
 
+    def _list(self, args: list[str], _session_id: str) -> str:
+        shared = bool(args) and args[0].lower() == "global"
+        return self._runtime.list_entries(shared=shared)
+
     def _forget(self, args: list[str], _session_id: str) -> str:
-        if not args:
-            return "usage: /memagent forget [global] <entry-id>"
-        shared = args[0].lower() == "global"
-        entry_id = args[1] if shared and len(args) > 1 else args[0]
-        if not entry_id:
-            return "usage: /memagent forget [global] <entry-id>"
-        return self._runtime.forget(entry_id, shared=shared)
+        shared = bool(args) and args[0].lower() == "global"
+        target = " ".join(args[1:] if shared else args)
+        if not target:
+            flag = " global" if shared else ""
+            return (f"usage: /memagent forget{flag} <number>\n"
+                    f"  /memagent list{flag} prints the numbered entries first")
+        return self._runtime.forget(target, shared=shared)

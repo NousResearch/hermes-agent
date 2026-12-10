@@ -3015,6 +3015,8 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
         if (checked := gateway_service_owner.launcher_root(root, owner)) is None:
             return gateway_service_owner.keep_account_launcher(root, owner[1])
         root, local = checked  # publish into the real checkout and output directory just walked
+        if owner is not None and owner[0] != os.geteuid():  # windows-footgun: ok — another account's stays root's
+            gateway_service_owner.open_launcher_dirs(root, local, owner)
         paths = ensure_install_launchers(root, local)
         if len(paths) != len(ENTRY_POINTS):
             raise RuntimeError("Could not publish the gateway installation launcher")

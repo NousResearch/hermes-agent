@@ -321,6 +321,25 @@ def launcher_root(root: Path, owner: tuple[int, str] | None) -> tuple[Path, Path
     return (real, out) if out is not None else None
 
 
+def open_launcher_dirs(real: Path, out: Path, owner: tuple[int, str]) -> None:
+    """Make ``<real>/.hermes`` and *out* for *owner* ``(uid, name)``'s service to reach its launcher while
+    they stay this process's: a missing one is created 0755 explicitly (not through the umask); an
+    existing one the account cannot search raises RuntimeError with the fix, and is left as it is."""
+    import pwd  # windows-footgun: ok — system units are Linux systemd only
+    groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
+    for path in dict.fromkeys((real / ".hermes", out)):
+        if not path.exists():
+            path.mkdir()
+            os.chmod(path, 0o755)
+            continue
+        info = path.stat()
+        search = 0o100 if info.st_uid == owner[0] else 0o010 if info.st_gid in groups else 0o001
+        if not info.st_mode & search:
+            raise RuntimeError(f"Not publishing the gateway launcher: {owner[1]} cannot enter {path} "
+                               f"(mode {stat.S_IMODE(info.st_mode):o}). Allow it (for example "
+                               f"`{shlex.join(('chmod', 'o+x', str(path)))}`), then retry.")
+
+
 def _checked_route(path: Path, groups: set[int], *, create: bool) -> Path | None:
     """*path*'s real path, walked as the kernel does (one component at a time, a link's target spliced in,
     ``..`` taken from the directory reached), or None when an entry on the way is not root's or this

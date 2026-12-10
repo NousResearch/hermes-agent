@@ -1802,3 +1802,42 @@ def test_live_stop_names_a_reinstall_that_keeps_a_custom_home_unit_selected(serv
     home = str(service_account.target_home.resolve())
     expected = shlex.join(("sudo", "env", f"HERMES_HOME={home}", "hermes", "gateway", "install", "--system", "--force"))
     assert f"`{expected}` adds it" in capsys.readouterr().out
+
+
+
+def test_launcher_directories_made_for_another_account_are_searchable_under_a_restrictive_umask(
+        service_account, monkeypatch, tmp_path):
+    """Root publishing into a shared checkout under ``umask 077`` keeps the directories its own, but
+    makes them 0755 explicitly, so the service account (another uid) can reach its launcher."""
+    import stat
+
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    repo, chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    repo.chmod(0o755)
+    old = os.umask(0o077)
+    try:
+        _install(False)
+    finally:
+        os.umask(old)
+
+    bin_dir = repo / ".hermes" / "bin"
+    assert [stat.S_IMODE(p.stat().st_mode) for p in (repo / ".hermes", bin_dir)] == [0o755, 0o755]
+    assert all(stat.S_IMODE(p.stat().st_mode) & 0o005 == 0o005 for p in bin_dir.iterdir())
+    assert chowns == []
+
+
+def test_an_existing_launcher_directory_the_account_cannot_enter_is_refused_not_changed(
+        service_account, monkeypatch, tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    repo, chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    repo.chmod(0o755)
+    (repo / ".hermes").mkdir(mode=0o700)
+    (repo / ".hermes").chmod(0o700)
+
+    with pytest.raises(RuntimeError, match="cannot enter .*chmod o\\+x"):
+        _install(False)
+
+    assert oct((repo / ".hermes").stat().st_mode & 0o777) == oct(0o700)
+    assert not (repo / ".hermes" / "bin").exists() and chowns == []

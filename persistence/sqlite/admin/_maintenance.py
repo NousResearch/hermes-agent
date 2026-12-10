@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable, Optional
 
+from persistence.core.errors import PersistenceError
 from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders
 from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
 
@@ -724,7 +725,7 @@ class MaintenanceAdmin(AdminFile):
                     if reclaimed < batch_pages:
                         break
                     time.sleep(pause_s)  # let a queued writer take the lock between batches
-        except (sqlite3.Error, RuntimeError) as exc:  # busy past patience, closed/fenced handle
+        except (PersistenceError, sqlite3.Error, RuntimeError) as exc:  # translated write failure or closed/fenced handle
             logger.debug("state.db incremental vacuum stopped: %s", exc)
             result["error"] = str(exc)
         if result["reclaimed_pages"]:

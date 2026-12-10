@@ -11,6 +11,8 @@ from __future__ import annotations
 import sqlite3
 import threading
 
+import pytest
+
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.state_growth import (
     MEDIA_ROOT, admin, new_store, create, append, prune, auto_prune, admit, claim, age, flush,
@@ -118,6 +120,44 @@ def test_a_writer_lands_between_batches(tmp_path):
         assert "error" not in result and result["batches"] > 1
         assert db.state_meta.get("probe") == "x"
     finally:
+        db.close()
+
+
+@pytest.mark.parametrize('completed_batches', [0, 1], ids=['before-first', 'after-first'])
+def test_contended_reclaim_returns_error_with_completed_counts(tmp_path, monkeypatch, completed_batches):
+    path = tmp_path / 'state.db'
+    db = new_store(path)
+    other = sqlite3.connect(path)
+    try:
+        _fill_and_prune(db)
+        holder = raw_holder(db)
+        holder._WRITE_PATIENCE_S = 0.25
+        holder._conn.execute('PRAGMA busy_timeout=100')
+        real_execute_write = holder._execute_write
+        reclaimed = []
+
+        def execute_write(fn, *args, **kwargs):
+            count = real_execute_write(fn, *args, **kwargs)
+            reclaimed.append(count)
+            if len(reclaimed) == completed_batches:
+                other.execute('BEGIN IMMEDIATE')
+            return count
+
+        monkeypatch.setattr(holder, '_execute_write', execute_write)
+        if completed_batches == 0:
+            other.execute('BEGIN IMMEDIATE')
+        result = admin(db).reclaim_free_pages_incrementally(batch_pages=8, pause_s=0)
+
+        assert result['incremental'] is True
+        assert 'locked' in result['error']
+        assert result['batches'] == len(reclaimed) == completed_batches
+        assert result['reclaimed_pages'] == sum(reclaimed)
+        if completed_batches:
+            assert result['reclaimed_pages'] > 0
+        other.rollback()
+        assert _pragma(db, 'integrity_check') == 'ok'
+    finally:
+        other.close()
         db.close()
 
 

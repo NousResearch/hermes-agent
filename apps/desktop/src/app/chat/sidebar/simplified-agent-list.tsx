@@ -10,7 +10,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Plus } from '@/lib/icons'
-import { $hiddenSidebarAgents, $portalAgentsSectionOpen, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -267,7 +267,6 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   const { t } = useI18n()
   const { openAgent, pending } = useOpenAgent(props.agents.owner)
   const scroll = useAgentScroll(props)
-  const open = useStore($portalAgentsSectionOpen)
   const hidden = useStore($hiddenSidebarAgents)
   // The New agent dialog's owner: an agent of the machine whose "+" opened it.
   const [creating, setCreating] = useState<AgentSettingsOwner | null>(null)
@@ -291,15 +290,12 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   // A status/archive filter keeps each non-hidden agent's machine row (with its empty-filter hint),
   // so only a search needs a match to draw one.
   const rowsShown =
-    open &&
-    (emptyMachine ||
-      (query ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query)) : listed > 0))
+    emptyMachine || (query ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query)) : listed > 0)
 
   return (
     <section
       aria-label={t.simplifiedAgents.agents}
       className="portal-section"
-      data-open={open}
       // Every non-pinned chat list of the redesigned sidebar lives here, so the section is the
       // classic sections' own unpin target (sessions-section.tsx): a chat carried out of Pinned
       // and let go on it is unpinned by the pinned list's own drag (HADESK-58, HADESK-167).
@@ -315,11 +311,8 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
         }
         count={listed}
         label={t.simplifiedAgents.agents}
-        onToggle={() => $portalAgentsSectionOpen.set(!open)}
-        open={open}
       />
-      {/* Hidden, not unmounted: the scroller owns restored position and reveal listeners. */}
-      <div className="portal-section-body" hidden={!open}>
+      <div className="portal-section-body">
         <RevealRowContext.Provider value={props.revealSession ?? null}>
           <PortalAgentGroups
             {...props}

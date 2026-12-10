@@ -74,9 +74,14 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     # Hermes' own secrets read in code: the anonymous-inference secret, dashboard auth
     # (basic, OIDC, drain) and the Google Meet realtime key.
     "HERMES_ANON_API_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
-    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
-    "HERMES_DASHBOARD_DRAIN_SECRET",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH",
+    "HERMES_DASHBOARD_BASIC_AUTH_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_MEET_REALTIME_KEY",
+    # Keys read in code that no registry row declares: the Hugging Face token aliases trace upload
+    # accepts beside HF_TOKEN (``agent.trace_upload._TOKEN_ENV_VARS``), the Azure Foundry Claude key
+    # (``runtime_provider``) and the custom endpoint's fallback key (``auth_declared_providers``).
+    "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_TOKEN",
+    "AZURE_ANTHROPIC_KEY", "CUSTOM_API_KEY",
     # Keys of the ByteRover/RetainDB providers (now Hermes Labs plugins): a profile's .env still loads
     # them, and no OPTIONAL_ENV_VARS row declares them any more.
     "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",
@@ -592,7 +597,7 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
 
     def consumed(name: str) -> bool:
         upper = name.upper()
-        return name in declared or _is_hermes_internal_secret(name) or any(
+        return name in declared or upper in _ALWAYS_STRIP_FOLDED or _is_hermes_internal_secret(name) or any(
             _is_provider_env_blocklisted(candidate, registered) or candidate in adapter_keys
             for candidate in (upper, _NUMBERED_SIBLING_RE.sub("", upper)))
 
@@ -729,9 +734,10 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     # Dashboard auth: the basic-auth password and session-signing secret, the OIDC client
     # secret and the drain bearer. They let a holder mint or forge dashboard sessions, and no
     # child (credentialed CLIs included) consumes them. The basic-auth username goes with its
-    # password: alone it makes every plugin-loading child warn of a half-configured login.
+    # password: alone it makes every plugin-loading child warn of a half-configured login. The
+    # password's scrypt verifier goes with it: a holder can guess the password offline.
     "HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
-    "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     # Remote-compute / infrastructure secrets
     "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY",

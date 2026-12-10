@@ -342,6 +342,10 @@ def _filter_secret_env(
         if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
             continue
         first_party = _is_terminal_first_party_env(key)
+        # Tier 1 is stripped here as in hermes_subprocess_env; only the context-gated BUZZ_* carve-out
+        # outranks it, never an env_passthrough registration.
+        if key.upper() in _ALWAYS_STRIP_FOLDED and not first_party:
+            continue
         passthrough = is_env_passthrough(key)
         if _is_provider_env_blocklisted(key, registered) and not (passthrough or first_party):
             continue

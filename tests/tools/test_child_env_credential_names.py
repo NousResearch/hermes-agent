@@ -1,0 +1,78 @@
+"""Credentials Hermes itself consumes never reach the children it spawns: each child-env builder is
+driven with sentinel values and the child (or the env handed to it) is observed."""
+
+import os
+
+import pytest
+
+from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal
+from terminal_backends import local
+
+# Hermes' own non-provider secrets: no child gets them, credentialed CLIs included.
+ALWAYS_WITHHELD = ["SLACK_SIGNING_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH"]
+# Inference / upload keys Hermes reads in code: withheld unless the child runs with the profile's
+# provider credentials (``inherit_credentials=True``).
+PROVIDER_KEYS = ["HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_TOKEN",
+                 "AZURE_ANTHROPIC_KEY", "CUSTOM_API_KEY"]
+USER_VAR = "MY_TOOL_SETTING"
+NAMES = [*ALWAYS_WITHHELD, *PROVIDER_KEYS, USER_VAR]
+
+
+def _sentinel(name):
+    return "sentinel-" + name
+
+
+@pytest.fixture
+def sentinels(child_env, monkeypatch):  # health: allow F811 -- pytest injects the imported child_env fixture by parameter name
+    for name in NAMES:
+        monkeypatch.setenv(name, _sentinel(name))
+    return child_env
+
+
+def test_terminal_foreground_child_never_sees_hermes_credentials(sentinels):
+    env = local.LocalEnvironment(cwd=str(sentinels), timeout=30)
+    try:
+        observed = observe_terminal(env, NAMES)
+    finally:
+        env.cleanup()
+    assert observed == {**dict.fromkeys(ALWAYS_WITHHELD + PROVIDER_KEYS), USER_VAR: _sentinel(USER_VAR)}
+
+
+@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal", "credentialed"])
+def test_child_env_builders_withhold_hermes_credentials(sentinels, builder):
+    factories = {
+        "foreground": lambda: local._make_run_env({}),
+        "background": lambda: local._sanitize_subprocess_env(dict(os.environ)),
+        "nonterminal": local.hermes_subprocess_env,
+        "credentialed": lambda: local.hermes_subprocess_env(inherit_credentials=True),
+    }
+    observed = observe_child(factories[builder](), NAMES)
+    provider = {k: _sentinel(k) for k in PROVIDER_KEYS} if builder == "credentialed" else dict.fromkeys(PROVIDER_KEYS)
+    assert observed == {**dict.fromkeys(ALWAYS_WITHHELD), **provider, USER_VAR: _sentinel(USER_VAR)}
+
+
+def test_env_passthrough_cannot_forward_always_withheld_names(sentinels):
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
+    from terminal_backends.remote_common import resolve_passthrough_env
+    from tools.code_execution_env import _scrub_child_env
+
+    refused = register_env_passthrough([*ALWAYS_WITHHELD, USER_VAR])
+    assert sorted(refused) == sorted(ALWAYS_WITHHELD)
+    assert is_env_passthrough(USER_VAR) and not any(is_env_passthrough(n) for n in ALWAYS_WITHHELD)
+    expected = {**dict.fromkeys(ALWAYS_WITHHELD), USER_VAR: _sentinel(USER_VAR)}
+    for child in (local._make_run_env({}), local._sanitize_subprocess_env(dict(os.environ)),
+                  _scrub_child_env(dict(os.environ))):
+        assert {k: child.get(k) for k in expected} == expected
+    forwarded, _unset = resolve_passthrough_env(hermes_env_loader=dict)
+    assert {k: forwarded.get(k) for k in expected} == expected
+
+
+def test_mcp_stdio_child_withholds_source_supplied_hermes_credentials(sentinels, monkeypatch):
+    from hermes_cli import env_loader
+    from tools.mcp.transport import _build_safe_env
+
+    for name in NAMES:
+        monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
+    env = _build_safe_env(None)
+    assert {k: env.get(k) for k in NAMES} == {
+        **dict.fromkeys(ALWAYS_WITHHELD + PROVIDER_KEYS), USER_VAR: _sentinel(USER_VAR)}

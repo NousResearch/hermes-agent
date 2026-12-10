@@ -32,6 +32,7 @@ def _parse_codex_final_response(
     # and goes through the normalizer's own phase/completion gates (no clear, no WARNING).
     message, finish_reason = _normalize_codex_response(
         normalized_final, issuer_kind=issuer_kind, issuer_model=issuer_model, recover_leaked_tool_call=False,
+        keep_filtered_partial=True,
     )
     # Aux consumers speak Chat Completions: "length" activates their existing
     # partial-summary rejection/fallback, whereas Codex's "incomplete" does not.

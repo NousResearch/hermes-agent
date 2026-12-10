@@ -1304,6 +1304,7 @@ class _OutputScan:
 
     def __init__(self, response_status: Optional[str]) -> None:
         self.content_parts, self.reasoning_parts, self.tool_calls = [], [], []
+        self.refusal_parts = []  # explicit provider refusals: explanation, not filtered output
         self.reasoning_items_raw, self.message_items_raw = [], []
         self.has_incomplete_items = response_status in _INCOMPLETE_STATUSES
         self.saw_streaming_or_item_incomplete = response_status in {"queued", "in_progress"}
@@ -1347,6 +1348,17 @@ class _OutputScan:
         parts = _responses_message_parts(item)
         if not any(part["text"] for part in parts):
             return
+        # A refusal part is the model's own explanation, not a filtered output fragment: keep it
+        # apart so a content-filtered response can still speak it (sibling of chat_completions
+        # ``message.refusal``).
+        refusals = [
+            text for part in _as_list(_field(item, "content"))
+            if _field(part, "type") == "refusal"
+            for text in [_field(part, "refusal")]
+            if isinstance(text, str) and text.strip()
+        ]
+        if refusals:
+            self.refusal_parts.append("".join(refusals))
         # commentary/analysis text is mid-turn narration, never the final answer: route it
         # to the reasoning channel; the exact item is still preserved for replay/cache.
         if message_text := "".join(part["text"] for part in parts).strip():
@@ -1371,12 +1383,15 @@ def _untrusted_completed_issuers() -> frozenset:
 
 def _normalize_codex_response(
     response: Any, *, issuer_kind: Optional[str] = None, issuer_model: Optional[str] = None,
-    recover_leaked_tool_call: bool = True,
+    recover_leaked_tool_call: bool = True, keep_filtered_partial: bool = False,
 ) -> tuple[Any, str]:
     """Normalize a Responses API object to ``(assistant_message, finish_reason)``.
     ``issuer_kind`` / ``issuer_model`` are stamped onto captured reasoning items for provenance replay drops.
     ``recover_leaked_tool_call=False`` is for callers with no continuation (aux): tool-call-shaped text is
-    then kept as ordinary content and judged by the same phase/completion gates as any other answer."""
+    then kept as ordinary content and judged by the same phase/completion gates as any other answer.
+    ``keep_filtered_partial=True`` is for those aux callers too: a content-filtered partial stays content and
+    its ``finish_reason`` maps to "length" in the aux adapter, so the partial is rejected/fallback-handled
+    rather than mistaken for an answer. The main loop keeps the default (drop it, #167096)."""
     response_status = _lower_or_none(getattr(response, "status", None))
     incomplete_reason = str(_field(getattr(response, "incomplete_details", None), "reason", "") or "").strip().lower()
     response_incomplete_content_filter = response_status == "incomplete" and incomplete_reason == "content_filter"
@@ -1402,7 +1417,15 @@ def _normalize_codex_response(
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts
     final_text = "\n".join(scan.content_parts).strip()
-    if not final_text and (scan.saw_final_answer_phase or not scan.saw_commentary_phase):
+    dropped_filtered_partial = response_incomplete_content_filter and not keep_filtered_partial
+    if dropped_filtered_partial:
+        # #167096: the text of a safety-filtered incomplete stream is the fragment the filter cut
+        # off, not a partial answer. Do not keep it (the refusal path would echo it back as
+        # ``Provider said: ...``) and do not fall back to output_text below. An explicit refusal
+        # part is different: the provider's own explanation, which stays visible.
+        final_text = "\n".join(scan.refusal_parts).strip()
+    if not final_text and not dropped_filtered_partial and (
+            scan.saw_final_answer_phase or not scan.saw_commentary_phase):
         out_text = getattr(response, "output_text", "")
         final_text = out_text.strip() if isinstance(out_text, str) else final_text
     # Tool-call leak recovery: gpt-5.x sometimes emits the intended ``function_call`` as plain Harmony text

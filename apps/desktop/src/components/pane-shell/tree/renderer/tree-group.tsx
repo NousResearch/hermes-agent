@@ -105,7 +105,7 @@ import {
 } from '../tab-selection'
 
 import { CompactTabPicker } from './compact-tab-picker'
-import { startPaneDrag } from './drag-session'
+import { movingPanes, startPaneDrag, zoneAcceptsDrop } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
 import { usePanelTitlebar } from './panel-titlebar'
@@ -1356,6 +1356,11 @@ const REGION: Record<DropPosition, CSSProperties> = {
  * ONE dashed sheet per zone (DROP_SHEET_CLASS — the composer drop and the zone
  * targets speak identically): a quiet outline over every eligible zone,
  * accent-lit over the target, morphing to the hovered half for an edge split.
+ *
+ * A pane drag's SOURCE zone paints an idle outline only while it can still
+ * receive the block: a zone holding nothing but the dragged panes is skipped
+ * on BOTH sides of the drag via the one shared `zoneAcceptsDrop` predicate
+ * (drag-session), so a lit zone and a committed drop cannot disagree.
  */
 function ZoneDropOverlay({ node }: { node: GroupNode }) {
   const dragging = useStore($treeDragging)
@@ -1385,10 +1390,9 @@ function ZoneDropOverlay({ node }: { node: GroupNode }) {
     return null
   }
 
-  const isDragSource = node.panes.includes(dragging)
-
-  // The source zone, when it holds only the dragged pane, has nothing to drop.
-  if (isDragSource && node.panes.length === 1) {
+  // A zone holding only the moving block has nothing to receive it: the
+  // resolver never targets it, so its sheet must not paint either.
+  if (!sessionDrag && !zoneAcceptsDrop(node.panes, movingPanes(node.id, node.panes, dragging))) {
     return null
   }
 

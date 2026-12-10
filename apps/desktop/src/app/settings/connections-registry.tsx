@@ -33,6 +33,7 @@ import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { disconnectSavedConnection } from './disconnect-connection'
+import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
@@ -261,6 +262,9 @@ interface ConnectionsRegistrySectionProps {
   advanced?: ReactNode
   /** How many settings `advanced` holds, for the disclosure's count badge. */
   advancedCount?: number
+  /** Redesign-only: sections the page files under the saved-connections card, above Advanced
+   *  (This computer, the Web access link), so Advanced stays the page's last section. */
+  afterMachines?: ReactNode
   /** Only a new-connection form of this kind, kept open (the Webapp's Remote and SSH cards). */
   compose?: 'remote' | 'ssh'
 }
@@ -268,6 +272,7 @@ interface ConnectionsRegistrySectionProps {
 export function ConnectionsRegistrySection({
   advanced,
   advancedCount = 0,
+  afterMachines,
   compose
 }: ConnectionsRegistrySectionProps = {}) {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
@@ -854,35 +859,40 @@ export function ConnectionsRegistrySection({
     </SettingsAddRow>
   )
 
-  // Redesign (856:5142): Saved connections as one list card that ends in "+ Add connection", the
-  // editor as its own card under it, and the launch policy plus page extras under Advanced.
+  // Redesign (856:5142): the saved connections as one list card, the editor as its own card under
+  // it, and the launch policy plus page extras under Advanced. Adding machine is the page header's
+  // action (HADESK-627), and the fleet-wide restart rides inside Advanced with the other machine
+  // chores instead of a footer bar on the list.
   return (
     <>
-      <SettingsGroup description={pages.gateway.savedDesc} title={pages.gateway.saved}>
+      <SettingsPageHeaderActions>
+        <Button
+          disabled={editor !== null}
+          onClick={() => {
+            triggerHaptic('selection')
+            openEditor(emptyEditor('remote'))
+          }}
+          type="button"
+          variant="secondary"
+        >
+          <Plus className="size-4" />
+          {s.addConnection}
+        </Button>
+      </SettingsPageHeaderActions>
+      <SettingsGroup>
         {searchField}
-        <SettingsCard className="gateway-connections-card">
-          {connectionRows}
-          {!editor && (
-            <SettingsAddRow
-              onClick={() => {
-                triggerHaptic('selection')
-                openEditor(emptyEditor('remote'))
-              }}
-            >
-              {s.addConnection}
-            </SettingsAddRow>
-          )}
-          {!editor && updateAllRow}
-        </SettingsCard>
+        <SettingsCard>{connectionRows}</SettingsCard>
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
+      {afterMachines}
       <SettingsDisclosure
-        count={advancedCount + 1}
+        count={advancedCount + 1 + (updateAllRow ? 1 : 0)}
         description={pages.gateway.advancedDesc}
         title={t.settings.sections.advanced}
       >
         {advanced}
         {launchPolicy}
+        {updateAllRow && <SettingsCard>{updateAllRow}</SettingsCard>}
       </SettingsDisclosure>
       {dialogs}
     </>

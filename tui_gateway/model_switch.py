@@ -453,7 +453,12 @@ def _sync_bot_capabilities(sid: str, session: dict) -> None:
     except Exception:
         return
     try:
-        tokens = _set_session_context(sid, cwd=_session_cwd(session))
+        from gateway.session_context import get_session_env
+        # Turn preparation already owns this scope when the session key is bound. clear_session_vars()
+        # is deliberately non-nestable, so opening and clearing another scope would erase the outer
+        # routing context from the remainder of the first post-capability-change turn.
+        tokens = [] if get_session_env("HERMES_SESSION_KEY", "") == session["session_key"] else (
+            _set_session_context(session["session_key"], cwd=_session_cwd(session), ui_session_id=sid))
         try:
             new_agent = _rebuild_session_agent(sid, session, session_id=session["session_key"],
                                                platform_override=_session_source(session))

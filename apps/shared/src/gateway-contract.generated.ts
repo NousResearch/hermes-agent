@@ -1156,6 +1156,12 @@ export interface ConnectionOperationTarget {
   required_env?: ConnectionTargetEnvField[] | null
   launch?: ConnectionTargetLaunch | null
   tools?: string[] | null
+  tool_count?: number | null
+  tools_listing?: string | null
+  server_instructions?: string | null
+  update?: boolean | null
+  disabled?: boolean | null
+  removed?: boolean | null
   hint?: string | null
   display?: string | null
   description?: string | null
@@ -1179,7 +1185,7 @@ export interface ConnectionOperationTarget {
   upstream_repo?: string | null
 }
 export type ConnectionTargetKind = 'connector' | 'mcp' | 'plugin' | 'skill'
-export type ConnectionTargetAction = 'authorize' | 'connect' | 'enable' | 'install' | 'reconnect'
+export type ConnectionTargetAction = 'authorize' | 'connect' | 'disable' | 'enable' | 'install' | 'reconnect' | 'remove'
 /** ``tools/connectors/contract.py::TargetState``. */
 export type ConnectionTargetState = 'pending' | 'initiated' | 'connected' | 'skipped' | 'failed' | 'expired' | 'not_connected'
 /** One credential an MCP install still needs; the card renders a field per entry and sends the values back with the approval. */
@@ -1196,6 +1202,7 @@ export interface ConnectionTargetLaunch {
   target: string
   env?: string[] | null
   cwd?: string | null
+  previous_target?: string | null
 }
 export type ConnectionTargetLaunchKind = 'remote' | 'stdio'
 export type CatalogTier = 'official' | 'verified' | 'community'
@@ -2118,6 +2125,8 @@ export interface UserDeviceDescriptor {
   temp_dir: string
   computer_use?: boolean
   app_version?: string
+  off_profiles?: string[]
+  connection_id?: string
 }
 /** The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
 export interface UserDeviceOff {
@@ -2132,6 +2141,8 @@ export interface ClientCapabilitiesResult {
   client_activity_connection?: boolean
   project_sessions_paging?: boolean
   device_bridge?: boolean
+  device_bridge_profiles?: boolean
+  device_bridge_connections?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -4737,11 +4748,16 @@ export interface PluginsManageParams {
   force?: boolean | null
   ref?: string | null
   inspected_sha?: string | null
+  capability_consent?: PluginCapabilityConsent | null
   accept_capabilities?: boolean | null
   values?: Record<string, unknown> | null
   names?: string[] | null
 }
 export type PluginsAction = 'list' | 'toggle' | 'install' | 'inspect' | 'install_desktop' | 'remove_desktop' | 'update' | 'remove' | 'settings' | 'onboarding' | 'presence' | 'update_all' | 'auto_update' | 'check'
+export interface PluginCapabilityConsent {
+  sha: string
+  hash: string
+}
 /** ``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name`` (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the client retries with ``accept_capabilities`` — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` / ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``. */
 export interface PluginsManageResult {
   plugins?: AgentPluginRow[] | null
@@ -4759,6 +4775,7 @@ export interface PluginsManageResult {
   warnings?: string[] | null
   missing_env?: string[] | null
   python_dependencies?: string[] | null
+  capabilities?: PluginCapabilityDisclosure | null
   known_issues?: string[] | null
   after_install_path?: string | null
   enabled?: boolean | null
@@ -4859,6 +4876,11 @@ export interface PluginLiveSkill {
   description?: string
 }
 export type PluginRestartTarget = 'gateway' | 'backend'
+export interface PluginCapabilityDisclosure {
+  declared: string[]
+  hash: string
+  descriptions: Record<string, string>
+}
 /** One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked. */
 export interface PluginScanFinding {
   pattern_id: string
@@ -5523,6 +5545,7 @@ export interface CanonicalSnapshotInfo {
   profile_id?: string | null
   profile_name?: string | null
   cwd?: string | null
+  terminal_backend?: string | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
   launch_request?: Record<string, unknown> | null
   client?: CanonicalClientLabel | null
@@ -6126,6 +6149,7 @@ export interface ThemeValues {
 export interface DeviceAuthorizeRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   tool: string
   summary: string
   detail?: string | null
@@ -6143,6 +6167,7 @@ export interface DeviceAuthorizeResult {
 export interface DeviceExecRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   exec_id: string
   grant: string
   command: string
@@ -6159,6 +6184,7 @@ export interface DeviceExecResult {
 export interface DeviceCancelRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   exec_id: string
 }
 export interface DeviceCancelResult {
@@ -6167,6 +6193,7 @@ export interface DeviceCancelResult {
 export interface DeviceReleaseRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   grant: string
 }
 export interface DeviceReleaseResult {

@@ -265,22 +265,6 @@
   transform: rotate(180deg);
 }
 
-/* Figma's agent chip (623:1612): identity in three letters instead of a saturated avatar. */
-.new-session-tag {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  height: 0.9375rem;
-  padding-inline: 0.3125rem;
-  border-radius: var(--portal-radius-control);
-  background: var(--portal-raw-ink-10);
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-type-chip-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-caption);
-  line-height: 1;
-}
-
 /* Picker rows; the floating surface itself belongs to the shared menu styling. */
 :root[data-shell='portal'] .new-session-picker {
   min-width: 15rem;
@@ -348,8 +332,9 @@
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 1.5rem;
-  height: 1.5rem;
+  /* Matches the 22px AgentOrb the agent rows lead with, so names and glyph centers line up. */
+  width: 1.375rem;
+  height: 1.375rem;
   border-radius: var(--portal-radius-card);
   background: var(--portal-surface-control-hover);
 }
@@ -452,7 +437,7 @@
   min-height: 0;
 }
 
-.portal-sidebar [data-slot='agent-section'][data-open='true'] {
+.portal-sidebar [data-slot='agent-section'] {
   flex: 1 1 0%;
   min-height: 6rem;
 }
@@ -1103,7 +1088,11 @@ button.portal-section-title:hover {
     [data-state='open'],
     :has(.portal-row-action[data-state='open'])
   ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
-  :is(.portal-session-meta > :not(.portal-session-source-badge), [data-slot='canonical-group-meta']) {
+  :is(
+    .portal-session-meta > :not(.portal-session-source-badge),
+    [data-slot='canonical-group-meta'],
+    [data-slot='group-chat-meta']
+  ) {
   opacity: 0;
 }
 
@@ -1118,7 +1107,7 @@ button.portal-section-title:hover {
     padding-inline-end: 2.5rem;
   }
 
-  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
+  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta'], [data-slot='group-chat-meta']) {
     opacity: 1;
   }
 }
@@ -1689,6 +1678,100 @@ button.portal-section-title:hover {
   .portal-sidebar .portal-agent-new {
     display: none;
   }
+}
+
+/* Slim and rows (store/portal-sidebar-style.ts, tokens/sidebar.css): the card's name and its bare chat
+   count share one line, the count right-aligned so every card's ends on one edge (the designer's "if
+   really dense, these must align"). A card with no disclosure keeps the disclosure's slot for that. */
+:root[data-portal-sidebar] [data-slot='agent-heading'] .portal-agent-text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+:root[data-portal-sidebar] [data-slot='agent-heading'] .portal-agent-text > :first-child {
+  min-width: 0;
+}
+
+:root[data-portal-sidebar] [data-slot='agent-heading'] .portal-agent-subtitle {
+  min-width: 0;
+  flex: 1 1 0;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+:root[data-portal-sidebar] .portal-sidebar [data-slot='agent-heading']:not(:has(.portal-agent-collapse)) {
+  padding-inline-end: calc(
+    var(--portal-sidebar-agent-pad-end) - 0.5rem + var(--portal-target-min) + var(--portal-sidebar-agent-action-gap) +
+      0.125rem
+  );
+}
+
+/* With a pointer, the menu and new chat stand over the count's end instead of taking room from it,
+   the way a chat row's actions replace its age; the name gives way to them only while they show. */
+@media (hover: hover) and (pointer: fine) {
+  :root[data-portal-sidebar] .portal-sidebar [data-slot='agent-heading'] :is(.portal-agent-new, .portal-agent-menu-trigger) {
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    margin: 0;
+    translate: 0 -50%;
+  }
+
+  :root[data-portal-sidebar] .portal-sidebar [data-slot='agent-heading'] .portal-agent-new {
+    inset-inline-end: calc(
+      var(--portal-sidebar-agent-pad-end) - 0.5rem + var(--portal-target-min) + var(--portal-sidebar-agent-action-gap) +
+        0.125rem
+    );
+  }
+
+  :root[data-portal-sidebar] .portal-sidebar [data-slot='agent-heading'] .portal-agent-menu-trigger {
+    inset-inline-end: calc(
+      var(--portal-sidebar-agent-pad-end) - 0.5rem + 2 * (var(--portal-target-min) + var(--portal-sidebar-agent-action-gap)) +
+        0.125rem
+    );
+  }
+
+  :root[data-portal-sidebar]
+    .portal-sidebar
+    [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
+    .portal-agent-subtitle {
+    opacity: 0;
+  }
+
+  :root[data-portal-sidebar]
+    .portal-sidebar
+    [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
+    .portal-agent-text {
+    padding-inline-end: calc(2 * (var(--portal-target-min) + var(--portal-sidebar-agent-action-gap)));
+  }
+}
+
+/* Slim and rows fold away chrome that repeats what the sidebar already shows: an online machine's
+   "Connected" (its dot says it; Connecting and Offline keep their words), New chat's keycaps and the
+   agent picker until the row is pointed at or focused. The filter folds into search
+   (portal-sidebar-head.tsx). */
+:root[data-portal-sidebar] [data-slot='gateway-heading'][data-tone='online'] .portal-machine-status {
+  width: 1.75rem;
+}
+
+:root[data-portal-sidebar] [data-slot='gateway-heading'][data-tone='online'] .portal-status-value {
+  opacity: 0;
+  pointer-events: none;
+}
+
+:root[data-portal-sidebar]
+  .portal-sidebar
+  [data-slot='new-session-split']:not(:hover, :has(:focus-visible))
+  [data-slot='new-session-shortcut'] {
+  opacity: 0;
+}
+
+:root[data-portal-sidebar]
+  .portal-sidebar
+  [data-slot='new-session-split']:not(:hover, :has(:focus-visible))
+  .portal-new-session-picker:not([data-state='open']) {
+  opacity: var(--portal-text-quiet-opacity);
 }
 
 /* Plugin chrome for one agent (`sidebar.profileGroup.header`): under the agent's card, on the chats'

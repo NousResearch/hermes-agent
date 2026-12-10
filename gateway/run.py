@@ -44,7 +44,8 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
-from hermes_cli.config import _is_ssh_remote_tilde_cwd, config_exists
+from hermes_cli.config import config_exists
+from hermes_cli.terminal_env import apply_terminal_env
 from gateway.run_common import _csv_or_list_to_set
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
@@ -1832,59 +1833,6 @@ def _bridge_max_turns_to_env(agent_cfg: Any) -> None:
         del os.environ["HERMES_MAX_ITERATIONS"]
 
 
-def _bridge_terminal_config_to_env(_terminal_cfg: dict) -> None:
-    """Bridge nested ``terminal.*`` config to TERMINAL_* env vars (config.yaml overrides .env here)."""
-    _terminal_backend = str(
-        _terminal_cfg.get("backend") or os.environ.get("TERMINAL_ENV") or "").strip().lower()
-    _terminal_env_map = {
-        "backend": "TERMINAL_ENV",
-        "degraded_mode": "TERMINAL_DEGRADED_MODE",
-        "cwd": "TERMINAL_CWD",
-        "timeout": "TERMINAL_TIMEOUT",
-        "home_mode": "TERMINAL_HOME_MODE",
-        "lifetime_seconds": "TERMINAL_LIFETIME_SECONDS",
-        "docker_image": "TERMINAL_DOCKER_IMAGE",
-        "docker_forward_env": "TERMINAL_DOCKER_FORWARD_ENV",
-        "modal_image": "TERMINAL_MODAL_IMAGE",
-        "daytona_image": "TERMINAL_DAYTONA_IMAGE",
-        "vercel_runtime": "TERMINAL_VERCEL_RUNTIME",
-        "vercel_image": "TERMINAL_VERCEL_IMAGE",
-        "ssh_host": "TERMINAL_SSH_HOST",
-        "ssh_user": "TERMINAL_SSH_USER",
-        "ssh_port": "TERMINAL_SSH_PORT",
-        "ssh_key": "TERMINAL_SSH_KEY",
-        "container_cpu": "TERMINAL_CONTAINER_CPU",
-        "container_memory": "TERMINAL_CONTAINER_MEMORY",
-        "container_disk": "TERMINAL_CONTAINER_DISK",
-        "container_persistent": "TERMINAL_CONTAINER_PERSISTENT",
-        "docker_volumes": "TERMINAL_DOCKER_VOLUMES",
-        "docker_env": "TERMINAL_DOCKER_ENV",
-        "docker_extra_args": "TERMINAL_DOCKER_EXTRA_ARGS",
-        "docker_shm_size": "TERMINAL_DOCKER_SHM_SIZE",
-        "docker_mount_cwd_to_workspace": "TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE",
-        "docker_network": "TERMINAL_DOCKER_NETWORK",
-        "docker_run_as_host_user": "TERMINAL_DOCKER_RUN_AS_HOST_USER",
-        "docker_snap_compat": "TERMINAL_DOCKER_SNAP_COMPAT",
-        "docker_persist_across_processes": "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES",
-        "docker_shared_container_key": "TERMINAL_DOCKER_SHARED_CONTAINER_KEY",
-        "docker_orphan_reaper": "TERMINAL_DOCKER_ORPHAN_REAPER",
-        "sandbox_dir": "TERMINAL_SANDBOX_DIR",
-        "persistent_shell": "TERMINAL_PERSISTENT_SHELL"}
-    for _cfg_key, _env_var in _terminal_env_map.items():
-        if _cfg_key not in _terminal_cfg:
-            continue
-        _val = _terminal_cfg[_cfg_key]
-        if _cfg_key == "cwd":
-            # Placeholders (".", "auto", "cwd") resolve to Path.home() later; only explicit paths bridge.
-            if str(_val) in {".", "auto", "cwd"}:
-                continue
-            # Expand "~" for local/container cwd so Popen never gets a literal "~/" (kernel rejects it);
-            # SSH cwd is interpreted by the remote shell: keep "~". Predicate shared w/ terminal_tool.
-            if isinstance(_val, str) and not _is_ssh_remote_tilde_cwd(_terminal_backend, _val.strip()):
-                _val = os.path.expanduser(_val)
-        os.environ[_env_var] = json.dumps(_val) if isinstance(_val, (list, dict)) else str(_val)
-
-
 def _bridge_auxiliary_config_to_env(_auxiliary_cfg: dict) -> None:
     """Bridge auxiliary model/endpoint overrides (vision, approval, plugins); compression reads yaml."""
     _aux_bridged_keys = {"vision", "approval"}
@@ -1913,7 +1861,9 @@ def _bridge_config_to_env(_cfg: dict) -> None:
     bridge_config_scalars(_cfg, os.environ)  # top-level scalars: fallback only, never override .env
     _terminal_cfg = _cfg.get("terminal", {})
     if _terminal_cfg and isinstance(_terminal_cfg, dict):
-        _bridge_terminal_config_to_env(_terminal_cfg)
+        apply_terminal_env(
+            target=os.environ, raw_terminal=_terminal_cfg, default_terminal={}, should_override=True,
+        )
     _auxiliary_cfg = _cfg.get("auxiliary", {})
     if _auxiliary_cfg and isinstance(_auxiliary_cfg, dict):
         _bridge_auxiliary_config_to_env(_auxiliary_cfg)
@@ -4245,11 +4195,11 @@ def _start_gateway_housekeeping(
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
-        chores.append((5, "Misfire catch-up sweep", lambda: _housekeeping_misfire_catch_up(cron_provider, adapters, loop)))
+        chores.append((5, "Misfire catch-up sweep", lambda: _housekeeping_misfire_catch_up(getattr(runner, "_cron_provider", cron_provider), adapters, loop)))
     if cron_thread is not None:
         # The ticker's own guards keep its loop alive; this is the outer layer for a thread that has
         # already ended (#111010). Runs every tick so the outage is bounded by one housekeeping interval.
-        chores.append((1, "Cron ticker supervisor", cron_thread.restart_if_dead))
+        chores.append((1, "Cron ticker supervisor", lambda: getattr(runner, "_cron_thread", cron_thread).restart_if_dead()))
     chores += [
         # Per served profile: each has its own skills tree, curator state, Nous login and state.db.
         (60, "Curator tick", profile_scoped_chore(runner, lambda: _housekeeping_curator(idle_fence))),
@@ -4269,8 +4219,8 @@ def _start_gateway_housekeeping(
         # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
         # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
         (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
-        # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
-        (1, "Checkpoint prune tick", _housekeeping_checkpoint_prune)]
+        # Last: a real prune can hold this thread; per served profile, as store and marker are (#145267).
+        (1, "Checkpoint prune tick", profile_scoped_chore(runner, _housekeeping_checkpoint_prune))]
 
     # Between ticks the queue file is watched so a worker's send goes out when it is queued,
     # not up to ``interval`` later (#117307); the tick's drain above remains the fallback.

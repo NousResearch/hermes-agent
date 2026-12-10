@@ -7,6 +7,9 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
+from .resume import child_history as _resume_child_history
+from .resume import read_with_retry as _resume_read_with_retry
+from .resume import read_history as _resume_read_history
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -118,7 +121,6 @@ def _row_of(record) -> dict | None:
 
 from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
 
-
 # Hidden from human listings (kanban workers, tool integrations, one-shot runs); see INTERNAL_LISTING_SOURCES.
 _LISTING_DENY_SOURCES = frozenset(INTERNAL_LISTING_SOURCES)
 
@@ -133,15 +135,16 @@ def _auto_resume_denied_source(row: dict) -> bool:
     message rows lack a ``sessions`` row, and such a placeholder can outrank the session
     the user actually opened. Human-facing listings keep showing them (they may be a
     real session awaiting repair); only the pick-a-session-for-me paths skip them."""
-    source = (row.get("source") or "").strip().lower()
-    return source in _LISTING_DENY_SOURCES or source == "unknown"
+    return _denied_source(row) or (row.get("source") or "").strip().lower() == "unknown"
 
 
 def _listing_rows(persistence, limit: int, **kwargs) -> list:
-    """Human-facing listing rows (most recent first), deny-list applied."""
+    """Human-facing listing rows (most recent first), deny-list applied; scanned through ``open_long_read``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    entries = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
-                                                 SessionWindow(limit=limit), compact_rows=True)
+    from persistence_assembly import open_long_read
+    with open_long_read(persistence) as reader:
+        entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
+                                                SessionWindow(limit=limit), compact_rows=True)
     return [row for row in (entry.as_list_row() for entry in entries) if not _denied_source(row)]
 
 
@@ -557,9 +560,10 @@ class _Resume:
         return None if live is None else _resume_reuse_live(self, *live)
 
     def restore(self):
-        """``(sanitized model history, display history, raw history)`` for a cold/eager resume."""
-        raw, display = self.read_history()
-        return canonicalize_replay_history(raw), display, raw
+        """``(sanitized model history, display history, raw history, ancestor display prefix)`` for a
+        cold/eager resume, read as one retryable unit."""
+        raw, display, prefix = self.read_history()
+        return canonicalize_replay_history(raw), display, raw, prefix
 
     def info(self, cwd: str, overrides: dict) -> dict:
         return _lazy_resume_info(cwd, model=(overrides.get("model_override") or {}).get("model") or "",
@@ -567,9 +571,7 @@ class _Resume:
 
     def child_history(self, repair: bool) -> list:
         """The child's OWN conversation (no ancestors), row ids included."""
-        from persistence.conversation.messages import ConversationRequest
-        return [m.as_openai_message() for m in self.persistence.messages.read_conversation(
-            self.target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
+        return _resume_child_history(self.persistence, self.target, repair=repair)
 
     def messages(self, display: list) -> list:
         return [] if self.omit_messages else _history_to_messages(
@@ -577,7 +579,8 @@ class _Resume:
 
     def read_history(self) -> tuple:
         """One lineage SELECT, two projections: model-fed copy alternation-repaired (healed once
-        here instead of every turn's pre-request repair), display copy verbatim.
+        here instead of every turn's pre-request repair), display copy verbatim; then the ancestor
+        display prefix, all inside one retry.
 
         Read-only mount: an ended row stays ended — resume must not clear ``ended_at``/``end_reason``
         with no new activity, or the DB-derived liveness paints a finalized session live the moment
@@ -586,16 +589,7 @@ class _Resume:
         necessary also discarded the busy-queue, so retire never-drained accept rows (#125577)
         here — with #128508 the reopen no longer runs on this path and the marked row would stay
         active and visible until the next send."""
-        self.persistence.sessions.retire_undrained_queue_rows(self.target)
-        if self.omit_messages:
-            return self.child_history(repair=True), []
-        resume = self.persistence.messages.read_resume_conversations(self.target)
-        return [m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display]
-
-    def display_prefix(self) -> list:
-        """Ancestor display rows (model-fed history drops a dangling tool-call tail — display keeps it)."""
-        return [] if self.omit_messages else [
-            m.as_openai_message() for m in self.persistence.lineage.ancestor_display_prefix(self.target)]
+        return _resume_read_history(self.persistence, self.target, omit_messages=self.omit_messages)
 
 
 def _find_live_unpersisted(needle: str, home) -> str:
@@ -816,9 +810,11 @@ def _resume_lazy(ctx: _Resume) -> dict:
         # Read-only mount (#85303): an ended row stays ended; the first real turn reopens it.
         # But a restart discarded the busy-queue — retire never-drained accept rows (#125577)
         # or the marked row stays active and visible until the next send.
-        ctx.persistence.sessions.retire_undrained_queue_rows(ctx.target)
-        # repair_alternation heals a durable ``user;user`` once here.
-        history = ctx.child_history(repair=True)
+        def read():
+            ctx.persistence.sessions.retire_undrained_queue_rows(ctx.target)
+            # repair_alternation heals a durable ``user;user`` once here.
+            return ctx.child_history(repair=True)
+        history = _resume_read_with_retry(read)
     except Exception as e:
         return _err(ctx.rid, 5000, resume_failed_message(e))
     record = ctx.record(source, cwd, history, lazy=True, todo_state=_todo_state_from_history(history))
@@ -864,12 +860,12 @@ def _resume_cold(ctx: _Resume) -> dict:
     prompt beats it. Unlike lazy, restores full ancestor history + persisted runtime identity."""
     sid, source, cwd = ctx.mint()
     try:
-        history, display_history, raw_history = ctx.restore()
+        history, display_history, raw_history, display_prefix = ctx.restore()
     except Exception as e:
         return _err(ctx.rid, 5000, resume_failed_message(e))
     with _profile_build_scope(ctx.profile_home):
         overrides = _stored_session_runtime_overrides(ctx.found)
-    record = ctx.record(source, cwd, history, overrides, display_history_prefix=ctx.display_prefix(),
+    record = ctx.record(source, cwd, history, overrides, display_history_prefix=display_prefix,
                         todo_state=_todo_state_from_history(history))
     if (reused := ctx.claim(sid, record)) is not None:
         return reused
@@ -885,8 +881,7 @@ def _resume_eager(ctx: _Resume) -> dict:
     sid, source, _cwd = ctx.mint()
     with _profile_build_scope(ctx.profile_home):
         try:
-            history, display_history, raw_history = ctx.restore()
-            display_history_prefix = ctx.display_prefix()
+            history, display_history, raw_history, display_history_prefix = ctx.restore()
             # Profile db so turns persist to the right state.db; stored runtime identity so switching chats does
             # not inherit another chat's global model.
             stored_runtime_overrides = _stored_session_runtime_overrides(ctx.found)

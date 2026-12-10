@@ -470,6 +470,10 @@ async def test_restart_wait_admits_gateway_only_ticket_batches_without_query_sel
         assert by_query_default.status_code == 200, by_query_default.text
         assert [t["socket"] for t in by_query_default.json()["tickets"]] == ["gateway"] * 2
 
+        empty_object = await client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                         headers=_SESSION, json={})
+        assert empty_object.status_code == 200 and "ticket" in empty_object.json(), empty_object.text
+
         # Admission only passes the drain refusal; the auth gate still rejects unauthenticated callers.
         unauth = await client.post("/api/webapp/socket-ticket", json={"sockets": ["gateway"]})
         assert unauth.status_code == 401, unauth.text

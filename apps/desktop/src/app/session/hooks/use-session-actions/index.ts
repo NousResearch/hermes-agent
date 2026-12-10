@@ -155,7 +155,7 @@ import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion
 import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
-import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
+import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -496,7 +496,7 @@ export function useSessionActions({
       // is hidden, not closed: it keeps its PTYs and the overlay stops
       // painting on the pane-hidden marker, which is what actually cleared the
       // chat.
-      revealTreePane('workspace')
+      revealWorkspaceOnFreshDraft(draftOptions)
       // Clear the durable route intent synchronously, before React Router
       // publishes /new. Submit uses that intent to heal an existing-session
       // rebind race, so leaving the old id here could revive it on a very fast

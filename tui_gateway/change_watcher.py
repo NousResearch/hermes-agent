@@ -751,6 +751,7 @@ def _bot_relay_outbox_sig():
     """
     global _bot_relay_outbox_seen
     home = _watcher_home()
+    # Kept as text: the outbox is the sender's own folder, and profile_layout_root would move a `..` home off it.
     root = home.parent.parent if home.parent.name == "profiles" else home
     with contextlib.suppress(OSError):
         for entry in (root / "bot_relay" / "outbox").iterdir():
@@ -1008,6 +1009,9 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         return
     _finish(changed=True)
     _change_broadcast_at[event] = finished
+    if event == "skills.changed":
+        from tui_gateway.command_discovery import note_skills_changed
+        note_skills_changed()
     with contextlib.suppress(Exception):
         _broadcast_global_event(event, payload)
 

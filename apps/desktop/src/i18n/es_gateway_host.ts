@@ -67,7 +67,7 @@ export const esGatewayHost: GatewayHostTranslations = {
     section: 'Tu ordenador',
     title: 'Ejecución en este ordenador',
     description:
-      'Permite que los agentes de tus otras máquinas y de Hermes Cloud ejecuten comandos, lean y editen archivos y usen apps en este ordenador. Las aprobaciones de comandos de Hermes siguen aplicándose.',
+      'Permite que este agente, que se ejecuta en otra máquina, ejecute comandos, lea y edite archivos y use apps en este ordenador. Cada agente tiene su propio ajuste. Las aprobaciones de comandos de Hermes siguen aplicándose.',
     modes: { off: 'Desactivado', ask: 'Preguntar siempre', always: 'Permitir siempre' },
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:

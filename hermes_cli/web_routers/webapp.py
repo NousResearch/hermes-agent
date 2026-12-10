@@ -4,7 +4,6 @@ one-use ticket each browser socket dial mints (``/api/webapp/socket-ticket?socke
 handoffs (child window, auto-opened launch tab) for the private, loopback Webapp session."""
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import os
@@ -12,10 +11,12 @@ import secrets
 import sys
 import threading
 import time
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from gateway.platforms._shared import loopback_peer_uid
 from hermes_cli.dashboard_auth.request_utils import _http_origin
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
@@ -85,50 +86,25 @@ def mint_launch_ticket(state) -> str:
     return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=True)
 
 
+def launch_link(origin: str, ticket: str, query: str = "") -> str:
+    """The launch page at *origin* that spends *ticket* and opens the app at *query*: both ride the
+    fragment, which the browser never sends to a server."""
+    fragment = urlencode({"ticket": ticket, **({"query": query} if query else {})})
+    return f"{origin}/webapp/launch#{fragment}"
+
+
+def launch_url(state, origin: str, query: str = "", *, checked: bool) -> str:
+    """*origin*'s one-use launch link: a launch ticket (``checked``) for a browser launcher, else one the
+    user opens by hand (``mint_printed_launch_ticket``), opening the page at *query*."""
+    ticket = mint_launch_ticket(state) if checked else mint_printed_launch_ticket(state)
+    return launch_link(origin, ticket, query)
+
+
 def mint_printed_launch_ticket(state) -> str:
     """Ticket for a launch link the user opens by hand where nothing identifies the redeeming
     connection's owner (macOS, the BSDs, WSL): it spends without that check, as a window ticket does, so
     ``hermes webapp`` prints it and never passes it to a browser launcher."""
     return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=False)
-
-
-def _loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int | None:
-    """Owner UID of the client end of a local TCP connection, from Linux ``/proc/net/tcp*``.
-
-    Both ends of a loopback connection are listed with their socket owner; the client's is
-    the row whose local address is *client* and remote address is *server*. None when absent
-    (another network namespace, a closed connection) or unreadable.
-    """
-    def _normal(host: str | bytes, port: int):
-        address = ipaddress.ip_address(host)
-        return getattr(address, "ipv4_mapped", None) or address, port
-
-    def _row_address(field: str):
-        host_hex, port_hex = field.split(":")
-        raw = bytes.fromhex(host_hex)
-        # The kernel prints each 32-bit word of the address in host byte order.
-        packed = b"".join(int.from_bytes(raw[i:i + 4], "big").to_bytes(4, sys.byteorder)
-                          for i in range(0, len(raw), 4))
-        return _normal(packed, int(port_hex, 16))
-
-    try:
-        wanted = (_normal(*client), _normal(*server))
-    except ValueError:
-        return None
-    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with open(table, encoding="ascii") as stream:
-                rows = stream.read().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            fields = row.split()
-            try:
-                if (_row_address(fields[1]), _row_address(fields[2])) == wanted:
-                    return int(fields[7])
-            except (IndexError, ValueError):
-                continue
-    return None
 
 
 def _peer_is_server_user(request: Request, platform: str = sys.platform) -> bool:
@@ -151,7 +127,7 @@ def _peer_is_server_user(request: Request, platform: str = sys.platform) -> bool
     client, server = request.client, request.scope.get("server")
     if client is None or not server:
         return False
-    return _loopback_peer_uid((client.host, client.port), (server[0], server[1])) == os.getuid()  # windows-footgun: ok — Linux-only branch
+    return loopback_peer_uid((client.host, client.port), (server[0], server[1])) == os.getuid()  # windows-footgun: ok — Linux-only branch
 
 
 @router.post("/api/webapp/window-ticket")
@@ -184,7 +160,7 @@ def _ticket_principal(request: Request) -> tuple[dict, str | None]:
 def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None = None,
                        sign_in: str | None = None, profile_home: str | None = None,
                        plugin: str | None = None, remote_profile: str | None = None,
-                       connection_id: str | None = None) -> str:
+                       connection_id: str | None = None, portal_token: str | None = None) -> str:
     """A one-use ticket that opens only *socket* (``web_session_sockets.GATEWAY_SOCKET``,
     ``HOST_TERMINAL_SOCKET``, ``PLUGIN_SOCKET``, ``RELAY_SOCKET`` or one of ``AUDIO_SOCKETS``) as
     *identity*. Minted with *session_token*, or by a login whose sign-in binding was checked against
@@ -194,7 +170,9 @@ def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None
     *profile_home* the socket it opens answers for that profile (``chat_ws.gateway_ws`` /
     ``PluginApiWebSocketGate``). With *plugin* it opens only that plugin's namespace; with
     *connection_id* and *remote_profile* a plugin-scoped relay ticket binds both the saved gateway
-    and its remote profile selector."""
+    and its remote profile selector. *portal_token* (a relay ticket on a Hermes Cloud machine: the
+    viewer's Portal sign-in, ``passes.actor_of``) stays server-side with the ticket, so the relayed
+    socket mints its machine pass for that viewer."""
     from hermes_cli.browser_credential import generation_of
     from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
 
@@ -211,8 +189,18 @@ def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None
         extra["remote_profile"] = remote_profile
     if connection_id is not None:
         extra["connection_id"] = connection_id
+    if portal_token:
+        extra["portal_token"] = portal_token
     return mint_ticket(user_id=identity["user_id"], provider=identity["provider"],
                        issuer=identity.get("issuer", ""), extra=extra)
+
+
+def _relay_portal_token(request: Request, socket: str) -> str | None:
+    """The viewer's Portal sign-in a relay ticket keeps (``passes.actor_of``); None for any other
+    socket, or off a Hermes Cloud machine."""
+    from hermes_cli.cloud_agents.passes import actor_of
+
+    return (actor_of(getattr(request.state, "session", None)) or None) if socket == RELAY_SOCKET else None
 
 
 def _socket_ticket_response(request: Request, identity: dict, socket: str, session_token: str | None,
@@ -224,7 +212,7 @@ def _socket_ticket_response(request: Request, identity: dict, socket: str, sessi
 
     ticket = mint_socket_ticket(identity, socket, session_token=session_token, sign_in=sign_in_of(request),
                                 profile_home=profile_home, plugin=plugin, remote_profile=remote_profile,
-                                connection_id=connection_id)
+                                connection_id=connection_id, portal_token=_relay_portal_token(request, socket))
     payload: dict[str, object] = {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
     if plugin is not None:
         payload["plugin"] = plugin
@@ -383,7 +371,8 @@ def _batch_ticket_response(request: Request, identity: dict, session_token: str 
 
     sign_in = sign_in_of(request)
     tickets = [{"socket": name, "ticket": mint_socket_ticket(identity, name, session_token=session_token,
-                                                              sign_in=sign_in, **scopes[name]),
+                                                              sign_in=sign_in, portal_token=_relay_portal_token(request, name),
+                                                              **scopes[name]),
                 "ttl_seconds": TTL_SECONDS} for name in names]
     return JSONResponse({"tickets": tickets, "ttl_seconds": TTL_SECONDS}, headers={"Cache-Control": "no-store"})
 
@@ -430,19 +419,20 @@ const params = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, '', location.pathname);
 const ticket = params.get('ticket') || '';
 const show = message => { document.getElementById('status').textContent = message; };
-const fail = () => show('This launch link was already used or has expired. Run hermes webapp again for a new one.');
+const fail = () => show('This launch link was already used or has expired. Run __COMMAND__ again for a new one.');
 if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
   fail();
 } else {
   fetch(`${basePath}/webapp/window-session`, {
     method: 'POST', credentials: 'same-origin', headers: {'X-Hermes-Window-Ticket': ticket}
   }).then(response => response.ok ? response.json() : Promise.reject()).then(({token}) => {
-    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error();
+    // Any value the backend accepts: a provisioned token (HERMES_DASHBOARD_SESSION_TOKEN) has no fixed form.
+    if (typeof token !== 'string' || !token) throw new Error();
     try {
       sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token);
     } catch {
-      show('This browser does not let the Webapp keep its sign-in in this tab. Allow site data for this '
-        + 'address, then run hermes webapp again.');
+      show('This browser does not let Hermes keep its sign-in in this tab. Allow site data for this '
+        + 'address, then run __COMMAND__ again.');
       return;
     }
     const target = new URL(`${basePath}/`, location.origin);
@@ -477,8 +467,11 @@ async def launch_page(request: Request):
     """Where the server's own browser-open lands: spends the one-use launch ticket from the
     fragment (never sent to the server), keeps the credential it receives in this tab's
     sessionStorage and enters the Webapp at an address that carries neither."""
+    from hermes_cli.web_server_surface import surface
+
     _require_private_webapp(request)
-    return _handoff_page(request, "Opening Hermes", "Opening Hermes Webapp…", _LAUNCH_SCRIPT)
+    command = "hermes webapp" if surface(request.app.state) == "webapp" else "hermes dashboard"
+    return _handoff_page(request, "Opening Hermes", "Opening Hermes…", _LAUNCH_SCRIPT.replace("__COMMAND__", command))
 
 
 # No credential appears in this public page or in its URL. The fragment
@@ -520,7 +513,7 @@ if (!/^[a-f0-9-]{36}$/.test(id)) {
       if (!response.ok) throw new Error('Window authorization expired. Open a new window from the original tab.');
       const {token} = await response.json();
       if (finished) return;
-      if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid window authorization.');
+      if (typeof token !== 'string' || !token) throw new Error('Invalid window authorization.');
       sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token);
       const target = new URL(`${basePath}/`, location.origin);
       target.search = params.get('query') || '';

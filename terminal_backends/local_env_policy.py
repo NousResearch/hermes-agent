@@ -28,7 +28,9 @@ _AWS_SDK_CREDENTIAL_ENV_VARS = frozenset({"AWS_BEARER_TOKEN_BEDROCK"})
 # the status report URL and the brokered sleep URL. Tier 1, so the scrub drops them (the terminal
 # tool, credentialed CLIs) and ``served_profile_child_env`` drops them whatever its base; the
 # gateway launch builders (``gateway_child_env``) put them back.
-DEPLOYMENT_STAMP_ENV: frozenset[str] = frozenset({"GATEWAY_STATUS_REPORT_URL", "GATEWAY_RELAY_SLEEP_URL"})
+DEPLOYMENT_STAMP_ENV: frozenset[str] = frozenset({
+    "GATEWAY_STATUS_REPORT_URL", "GATEWAY_RELAY_SLEEP_URL", "HERMES_POOL_CLAIM_SECRET",
+})
 
 # The dashboard basic-auth login's username: Tier 1 with its password (alone it makes every
 # plugin-loading child warn of a half-configured login), kept only for the launch profile's own

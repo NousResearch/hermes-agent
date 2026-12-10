@@ -98,7 +98,7 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
-      revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
+      revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
         options?: { signal?: AbortSignal; wake?: boolean }
@@ -767,6 +767,9 @@ declare global {
         insecure?: boolean
         /** The commit that was inspected; an install of this source is held to it. */
         sha?: string
+        /** The agent manifest's `capabilities:` ids as written, `[]` when it declares none (Electron's probe);
+         *  which of them the host supports is the host's disclosure (`capabilities`). Absent when unknown. */
+        declaredCapabilities?: string[]
         /** The backend read the catalog entry at its pin (`inspectAgentPlugin`); never set by Electron's probe. */
         catalogPin?: boolean
         /** Inspection itself is missing here (not a failed read): Retry cannot help. */
@@ -846,7 +849,7 @@ declare global {
         check: (opts?: { force?: boolean }) => Promise<DesktopUpdateStatus>
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>
         /** Persist this source install's update channel and return the fresh check. */
-        setChannel?: (name: 'main' | 'stable') => Promise<DesktopUpdateStatus>
+        setChannel?: (name: 'stable' | 'canary' | 'main') => Promise<DesktopUpdateStatus>
         getPrestage?: () => Promise<DesktopUpdatePrestagePreference>
         setPrestage?: (enabled: boolean) => Promise<DesktopUpdatePrestagePreference>
         onStatus?: (callback: (patch: DesktopUpdateStatusPatch) => void) => () => void

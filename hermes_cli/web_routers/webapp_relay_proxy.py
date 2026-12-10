@@ -106,10 +106,19 @@ def _background(request: Request) -> bool:
 
 
 async def _resolve(state, connection_id: str, rejected: Optional[reach.Target] = None,
-                   background: bool = False) -> Optional[reach.Target]:
+                   background: bool = False, actor_token: str = "") -> Optional[reach.Target]:
+    """*actor_token*: the viewer a Hermes Cloud machine's pass is minted for (``passes.actor_of``):
+    the request's own sign-in, or the one its socket ticket recorded."""
     if not _available(state):
         return None
-    return await reach.resolve_target(connection_id, rejected=rejected, background=background)
+    return await reach.resolve_target(connection_id, rejected=rejected, background=background,
+                                      actor_token=actor_token)
+
+
+def _actor(request: Request) -> str:
+    from hermes_cli.cloud_agents.passes import actor_of
+
+    return actor_of(getattr(request.state, "session", None))
 
 
 def _target(scope, gateway_id: str, *, drop_query: frozenset[str] = frozenset()) -> Optional[str]:
@@ -189,7 +198,8 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     if response.status_code != 401 or not row.bearer or has_body:
         return row, response
     await response.aclose()
-    rotated = await _resolve(request.app.state, row.connection_id, rejected=row, background=_background(request))
+    rotated = await _resolve(request.app.state, row.connection_id, rejected=row, background=_background(request),
+                             actor_token=row.actor_token)
     if rotated is None or rotated.bearer == row.bearer:
         return row, await once(row)
     return rotated, await once(rotated)
@@ -213,7 +223,7 @@ async def relay_http(request: Request, connection_id: str, path: str):
     state = request.app.state
     _signed_in(request)
     try:
-        row = await _resolve(state, connection_id, background=_background(request))
+        row = await _resolve(state, connection_id, background=_background(request), actor_token=_actor(request))
     except reach.Asleep as exc:
         return _refusal("machine_asleep", connection_id, str(exc), 409)
     except reach.SignInRequired as exc:
@@ -407,7 +417,8 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
         if admitted is not None and path == "api/host-terminal":
             if await serve_ssh_terminal(ws, connection_id, admitted):
                 return
-        row = await _resolve(ws.app.state, connection_id) if admitted is not None else None
+        actor = str((getattr(ws, "_hermes_auth_identity", None) or {}).get("portal_token") or "")
+        row = await _resolve(ws.app.state, connection_id, actor_token=actor) if admitted is not None else None
         target = raw_target if row else None
         if not target or row is None:
             credential = None

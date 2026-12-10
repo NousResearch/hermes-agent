@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from hermes_cli import gateway_connections as store
 
@@ -92,12 +92,13 @@ def set_primary(connection_id: str) -> dict:
 
 
 @router.post("/api/gateway-connections/{connection_id}/test")
-async def test_connection(connection_id: str) -> dict:
+async def test_connection(connection_id: str, request: Request) -> dict:
+    from hermes_cli.cloud_agents.passes import actor_of
     from hermes_cli.gateway_connections_probe import probe_connection
     from hermes_cli.web_routers.gateway_connections_reach import http_error
 
     try:
-        return await probe_connection(connection_id)
+        return await probe_connection(connection_id, actor_of(getattr(request.state, "session", None)))
     except Exception as exc:
         mapped = http_error(exc)
         if mapped is None:

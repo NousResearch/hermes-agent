@@ -166,10 +166,10 @@ describe('GatewaySettings', () => {
     try {
       const { container } = render(<GatewaySettings />)
 
-      expect(await screen.findByText('Saved connections')).toBeTruthy()
+      expect(await screen.findByText('Saved gateway')).toBeTruthy()
       const overview = container.querySelector('.global-settings-overview')
       expect(overview).toBeTruthy()
-      expect(within(overview as HTMLElement).getByText('Saved connections')).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Saved gateway')).toBeTruthy()
       expect(within(overview as HTMLElement).getByText('Advanced')).toBeTruthy()
       expect(within(overview as HTMLElement).getAllByText('Web access').length).toBeGreaterThan(0)
     } finally {

@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
-import type { DesktopAgentRoster, DesktopRosterAgent } from '@/global'
+import type { DesktopAgentRoster, DesktopConnectionsRegistry, DesktopRosterAgent } from '@/global'
+import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
 
 // The union agent roster — every profile on every registered gateway — as
 // Electron enumerates it over REST/SSH (`hermes:agents:roster`). Bot Mode and
@@ -9,6 +10,26 @@ import type { DesktopAgentRoster, DesktopRosterAgent } from '@/global'
 // change), never on a timer: the multi-connection docs rule out periodic
 // fleet polling from the sidebar.
 export const $fleetRoster = atom<DesktopAgentRoster | null>(null)
+
+/**
+ * The profile an agent is on its backend, the name that backend reports for it (requests, `off_profiles`):
+ * a managed SSH connection's `remoteProfile` (the connection's own route), else the roster's target for
+ * that row, else the Desktop name. Null while neither the connection registry nor a roster row knows.
+ */
+export function agentBackendProfile(
+  owner: { connectionId: null | string; profile: string },
+  roster: DesktopAgentRoster | null = $fleetRoster.get(),
+  registry: DesktopConnectionsRegistry | null = $connectionsRegistry.get()
+): null | string {
+  if (!owner.connectionId || owner.connectionId === 'local') {
+    return owner.profile
+  }
+
+  const pinned = sshRemoteProfile(owner.connectionId, registry)
+  const row = roster?.agents.find(agent => agent.connectionId === owner.connectionId && agent.profile === owner.profile)
+
+  return pinned || row?.targetProfile || (pinned === undefined ? null : owner.profile)
+}
 
 const FLEET_ROSTER_STALE_MS = 60_000
 // Focus/mount may retry a partial result sooner, but never on every event.

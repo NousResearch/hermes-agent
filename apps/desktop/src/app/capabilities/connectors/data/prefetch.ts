@@ -9,9 +9,10 @@ import { connectorToolsQueryOptions } from './queries'
 
 const PREFETCH_LIMIT = 3
 
-// Only a connected hosted account has tools to list; an unconnected card's read is a wasted gateway call.
+// Only a connected hosted account has tools to list; an unconnected card's read is a wasted gateway call, and a
+// model provider's app has none.
 export function hasConnectedTools(card: ConnectorCardModel): boolean {
-  return card.ways.hosted?.state === 'connected'
+  return card.provider === undefined && card.ways.hosted?.state === 'connected'
 }
 
 export function prefetchConnectorTools(scope: ProfileScope, card: ConnectorCardModel): void {

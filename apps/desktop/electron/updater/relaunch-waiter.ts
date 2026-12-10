@@ -42,6 +42,10 @@ export interface RelaunchWaiterOptions {
   /** Absolute path to the waiter script shipped in the app's resources. */
   scriptPath: string
   timeoutSeconds?: number
+  /** Pre-staged MSIX package full name for zero-WAN registration after parent exit. */
+  stagedPackageFullName?: string
+  /** Downloaded .appinstaller descriptor to open if staged registration fails. */
+  fallbackInstallerFile?: string
 }
 
 export interface WaiterStaging {
@@ -113,7 +117,7 @@ export function waiterLogTail(
 
 /** Pure: the exact argv the waiter is spawned with. */
 export function buildRelaunchWaiterArgs(options: RelaunchWaiterOptions, readyFile: string): string[] {
-  return [
+  const args = [
     '-NoProfile',
     '-NonInteractive',
     '-ExecutionPolicy',
@@ -131,6 +135,16 @@ export function buildRelaunchWaiterArgs(options: RelaunchWaiterOptions, readyFil
     '-TimeoutSeconds',
     String(options.timeoutSeconds ?? DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS)
   ]
+
+  if (options.stagedPackageFullName) {
+    args.push('-StagedPackageFullName', options.stagedPackageFullName)
+  }
+
+  if (options.fallbackInstallerFile) {
+    args.push('-FallbackInstallerFile', options.fallbackInstallerFile)
+  }
+
+  return args
 }
 
 /** Stage outside the package so its replacement does not invalidate the waiter. */
@@ -347,12 +361,18 @@ export async function startRelaunchWaiter(
   return { cancel }
 }
 
+export interface UpdateRelaunchWaiterExtra {
+  stagedPackageFullName?: string
+  fallbackInstallerFile?: string
+}
+
 /** The MSIX update paths all hand off to this waiter; `log` is where a failed start explains itself. */
 export function startUpdateRelaunchWaiter(
   identityName: string,
   resourcesPath: string,
   log: (message: string) => void,
-  timeoutSeconds?: number
+  timeoutSeconds?: number,
+  extra?: UpdateRelaunchWaiterExtra
 ): Promise<RelaunchWaiterHandle | undefined> {
   return startRelaunchWaiter(
     {
@@ -360,7 +380,9 @@ export function startUpdateRelaunchWaiter(
       processStartTimeMs: Math.round(Date.now() - process.uptime() * 1000),
       identityName,
       scriptPath: relaunchWaiterScript(resourcesPath),
-      timeoutSeconds
+      timeoutSeconds,
+      stagedPackageFullName: extra?.stagedPackageFullName,
+      fallbackInstallerFile: extra?.fallbackInstallerFile
     },
     { log }
   )

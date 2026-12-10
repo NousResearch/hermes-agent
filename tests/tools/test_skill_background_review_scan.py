@@ -97,7 +97,7 @@ def test_background_review_scan_error_fails_closed(skills, monkeypatch):
 
 def test_approving_staged_background_write_still_scans(skills, monkeypatch):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval
+    from approval import write_approval
 
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
         "skills": {"guard_agent_created": False, "write_approval": True}})

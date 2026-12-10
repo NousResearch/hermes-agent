@@ -100,11 +100,11 @@ def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> s
     transcript_ref = str(session.get("session_key") or "")
     if transcript_ref:
         try:
-            with _session_db(session) as db:
-                if db is not None:
-                    snapshot = db.get_messages_as_conversation(
-                        transcript_ref, include_ancestors=True
-                    )
+            from persistence.conversation.messages import ConversationRequest
+            with _session_db(session) as db, _persistence_for(db) as persistence:
+                if persistence is not None:
+                    snapshot = [message.as_openai_message() for message in persistence.messages.read_conversation(
+                        transcript_ref, ConversationRequest(include_lineage=True))]
         except Exception:
             logger.debug("failed to load persisted /refine transcript", exc_info=True)
     if not snapshot:
@@ -145,13 +145,13 @@ def _usage_route(session: dict) -> dict:
 
 
 def _usage_on_nous_route(route: dict) -> bool:
-    """The /topup CTA applies to a Nous route only; another provider's session sees the balance alone."""
+    """The /billing topup CTA applies to a Nous route only; another provider's session sees the balance alone."""
     from agent.billing_links import is_nous_inference_route
     return is_nous_inference_route(route.get("provider") or "", route.get("base_url") or "")
 
 
 def _usage_nous_fields(session: dict) -> dict:
-    """``session.usage``'s Nous fields: ``nous_route`` (the /topup CTA applies), plus the balance lines
+    """``session.usage``'s Nous fields: ``nous_route`` (the /billing topup CTA applies), plus the balance lines
     whenever Nous is signed in (``nous_credits_usage_fields``, which never raises), in the session's scope."""
     from agent.account_usage_nous import nous_credits_usage_fields
     with _session_profile_runtime_scope(session):
@@ -220,11 +220,12 @@ def _live_session_messages(session: dict) -> Optional[list]:
     """Session-scoped transcript read; None when no db/key or the read fails. Uses
     ``_session_db`` (not ``_get_db()``): a profile session's rows live in its own
     profile's state.db, and through the launch handle this read comes back empty."""
-    with _session_db(session) as db:
-        if db is not None and session.get("session_key"):
+    from persistence.conversation.messages import ConversationRequest
+    with _session_db(session) as db, _persistence_for(db) as persistence:
+        if persistence is not None and session.get("session_key"):
             with contextlib.suppress(Exception):
-                return db.get_messages_as_conversation(
-                    session["session_key"], include_ancestors=True, include_row_ids=True)
+                return [message.as_openai_message() for message in persistence.messages.read_conversation(
+                    session["session_key"], ConversationRequest(include_lineage=True, include_row_ids=True))]
     return None
 
 
@@ -483,12 +484,12 @@ def _mirror_fast(sid, session, agent, arg) -> None:
 
 
 def _mirror_reload_mcp(sid, session, agent, arg) -> None:
-    if agent and hasattr(agent, "reload_mcp_tools"):
+    if arg.split()[:1] == ["mcp"] and agent and hasattr(agent, "reload_mcp_tools"):
         agent.reload_mcp_tools()
 
 
 def _mirror_stop(sid, session, agent, arg) -> None:
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     # Deliberate user stop: an explicit source keeps it reaching
     # persist_on_release jobs (#41225).
     process_registry.kill_all(source="slash.stop")
@@ -513,7 +514,7 @@ _SLASH_MIRRORS = {
     "compress": lambda sid, session, agent, arg: (
         _compress_live_with_feedback(sid, session, agent, arg, snapshot_kwargs=False) if agent else ""),
     "fast": _mirror_fast,
-    "reload-mcp": _mirror_reload_mcp, "stop": _mirror_stop,
+    "reload": _mirror_reload_mcp, "stop": _mirror_stop,
     "autoprune": _mirror_autoprune}
 
 
@@ -552,6 +553,9 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
     name, arg, agent = parts[0], (parts[1].strip() if len(parts) > 1 else ""), session.get("agent")
     if name == "compact":  # /compact aliases /compress; the compute-host control forwards the raw alias
         name = "compress"
+    from hermes_cli.codex_runtime_switch import runtime_flag_args
+    if name == "model" and runtime_flag_args(arg) is not None:
+        return ""  # `/model --runtime`: a config write the worker made, nothing live to mirror
     if name in _MUTATES_WHILE_RUNNING:
         if _session_uses_compute_host(session):
             return _compute_host_slash(sid, session, name, command)[1]

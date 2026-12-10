@@ -16,8 +16,9 @@ These tests pin the due-scan grace gate:
   - re-triggered  -> due again (the Run button still works)
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from datetime import datetime, timedelta, timezone, UTC
 
 from cron.jobs import (
     get_due_jobs,
@@ -30,13 +31,11 @@ FIXED_NOW = datetime(2026, 6, 22, 12, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture()
-def cron_store(tmp_path, monkeypatch):
-    """Redirect cron storage to a temp dir and pin the clock."""
-    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
-    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
-    monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
-    monkeypatch.setattr("cron.jobs._hermes_now", lambda: FIXED_NOW)
-    return tmp_path
+def cron_store(hermes_home, fake_clock):
+    """Isolate cron storage via HERMES_HOME and pin the clock."""
+    hermes_home.set_timezone("UTC")
+    fake_clock.freeze(FIXED_NOW)
+    return hermes_home
 
 
 def _oneshot(jid, run_at_dt, *, completed=0, run_claim=None, fire_claim=None):

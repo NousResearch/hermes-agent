@@ -10,13 +10,13 @@ from hermes_constants import (
     reset_hermes_home_override,
     set_hermes_home_override,
 )
-from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
 
 
 @pytest.mark.parametrize("configured", [False, True])
 def test_prompt_names_the_custom_terminal_temp_directory(tmp_path, monkeypatch, configured):
     from agent.prompt_builder import _local_host_hints
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     custom = tmp_path / "custom temp"
     custom.mkdir()
@@ -94,7 +94,7 @@ def test_prompt_names_native_temp_when_tmpdir_is_unset(tmp_path, monkeypatch, te
 def test_explicit_terminal_temp_can_select_launch_scratch(tmp_path, monkeypatch):
     """An explicit scoped override wins even when it equals the boot marker."""
     from agent.prompt_builder import _local_temp_hint
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     launch = tmp_path / "launch" / "cache" / "scratch"
     launch.mkdir(parents=True)

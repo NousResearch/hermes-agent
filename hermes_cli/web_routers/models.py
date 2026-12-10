@@ -6,6 +6,7 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import concurrent.futures
+import contextvars
 import logging
 from typing import Optional
 
@@ -20,6 +21,7 @@ from agent.process_transport import is_local_server
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.config_worker_save import merge_partial_save
 from hermes_cli.web_routers._common import config_write_scope, http_failure
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -53,6 +55,16 @@ def _load_config_scoped(profile: Optional[str]) -> dict:
         return load_config()
 
 
+def _free_tier_pins_main_model(profile: Optional[str]) -> bool:
+    """On the free tier's route the agent build pins ``nous/welcome`` whatever ``model.default``
+    says (``anon_auth.pin_model_for_route``). A fresh install keeps the example config's
+    ``model.default``, so reporting that name painted a model no new session runs on."""
+    from hermes_cli.anon_auth import free_tier_route
+
+    with _config_profile_scope(profile):
+        return free_tier_route()
+
+
 # Blocking budget for /api/model/info's context-length resolution. The resolver
 # chain (agent.model_metadata.get_model_context_length) runs several sequential
 # provider probes, each with its own multi-second timeout, so an unreachable or
@@ -61,20 +73,41 @@ def _load_config_scoped(profile: Optional[str]) -> dict:
 _MODEL_INFO_PROBE_BUDGET_S = 5.0
 
 
-def _bounded_context_length_probe(model: str, base_url: str, provider: str) -> int:
-    """``get_model_context_length`` with the route's blocking budget.
+def _context_length_with_endpoint_key(model: str, model_cfg, base_url: str, provider: str,
+                                      profile: Optional[str]) -> int:
+    """The auto context length, probed with the key the runtime sends to ``model.base_url``.
+
+    Runs on the probe worker, so it binds the request's profile itself: ``key_env`` reads that
+    profile's secrets and the credential pools live in its ``auth.json``.
+    """
+    from agent.model_metadata import get_model_context_length
+    from hermes_cli.runtime_provider_custom import main_endpoint_key_for
+
+    with _config_profile_scope(profile):
+        api_key = main_endpoint_key_for(model_cfg, base_url)
+        return get_model_context_length(model=model, base_url=base_url, provider=provider, api_key=api_key,
+                                        config_context_length=None)
+
+
+def _bounded_context_length_probe(model: str, model_cfg, base_url: str, provider: str,
+                                  profile: Optional[str]) -> int:
+    """:func:`_context_length_with_endpoint_key` with the route's blocking budget.
+
+    The key lookup is inside the budget: loading a credential pool can persist ``auth.json``
+    and wait up to ``AUTH_LOCK_TIMEOUT_SECONDS`` for its lock, which an OAuth refresh holds
+    across its network call.
 
     On timeout the abandoned probe keeps running in its worker thread (bounded
     by its own per-request timeouts) while the response degrades to
     ``auto_context_length = 0`` ("auto-detected: unknown").
     """
-    from agent.model_metadata import get_model_context_length
-
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-info-probe")
     try:
+        # copy_context: an unnamed profile is the request's effective home, which may be a
+        # task-local override the bare worker thread would not see.
         return pool.submit(
-            get_model_context_length, model=model, base_url=base_url, provider=provider,
-            config_context_length=None
+            contextvars.copy_context().run, _context_length_with_endpoint_key, model, model_cfg, base_url,
+            provider, profile,
         ).result(timeout=_MODEL_INFO_PROBE_BUDGET_S)
     except concurrent.futures.TimeoutError:
         _log.warning(
@@ -90,13 +123,16 @@ def _bounded_context_length_probe(model: str, base_url: str, provider: str) -> i
 
 @router.get("/api/model/info")
 def get_model_info(profile: Optional[str] = None):
-    """Resolved metadata for the configured model: auto-detected vs configured
+    """Resolved metadata for the model a new session runs on: auto-detected vs configured
     context length (so the UI can show "Auto-detected: 200K" beside the
     override) plus models.dev capabilities when available."""
     try:
         model_cfg = _load_config_scoped(profile).get("model", "")
         model_name, provider = _main_model_fields(model_cfg)
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
+        if _free_tier_pins_main_model(profile):
+            from hermes_cli.anon_auth import GUEST_MODEL
+            model_name, provider, base_url = GUEST_MODEL, "nous", ""
         config_ctx = model_cfg.get("context_length") if isinstance(model_cfg, dict) else None
 
         if not model_name:
@@ -106,7 +142,7 @@ def get_model_info(profile: Optional[str] = None):
             # config_context_length=None: ignore the override — we want the auto value.
             # Bounded: the resolver's provider probes can hang for tens of seconds
             # when model.base_url is unreachable (#63214).
-            auto_ctx = _bounded_context_length_probe(model_name, base_url, provider)
+            auto_ctx = _bounded_context_length_probe(model_name, model_cfg, base_url, provider, profile)
         except Exception:
             auto_ctx = 0
 
@@ -363,9 +399,9 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
                     existing_active = existing_moa.get("active_preset")
                     if isinstance(existing_active, str) and existing_active in existing_presets:
                         normalized["active_preset"] = existing_active
-            updated = config_mod._merge_partial_save(raw_cfg, {"moa": normalized})
+            updated = merge_partial_save(raw_cfg, {"moa": normalized})
             if not legacy_flat_update:
-                # ``_merge_partial_save`` retains undeclared metadata on surviving presets;
+                # ``merge_partial_save`` retains undeclared metadata on surviving presets;
                 # filter after that merge so omitted names are authoritative deletions.
                 merged_presets = updated["moa"]["presets"]
                 updated["moa"]["presets"] = {

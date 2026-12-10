@@ -194,6 +194,53 @@ describe('visible time ownership', () => {
     }
   )
 
+  it('never resends a day withdrawn while an older backend was refusing desktop_os', async () => {
+    const afterWithdrawal: [string, Record<string, unknown>][] = []
+    let withdrawn = false
+
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+    bindDesktopMetrics(vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push([method, params ?? {}])
+
+      if (withdrawn) {
+        afterWithdrawal.push([method, params ?? {}])
+      }
+
+      if (method === 'shared_metrics.desktop_long_frames' && params && 'desktop_os' in params) {
+        if (!withdrawn) {
+          await setMetricsGate(captureDesktopMetricsGate, 'off')
+          await setMetricsGate(captureDesktopMetricsGate, 'on')
+          withdrawn = true
+        }
+
+        throw new JsonRpcGatewayError(
+          'invalid params for shared_metrics.desktop_long_frames: desktop_os: Extra inputs are not permitted',
+          { code: 4000 }
+        )
+      }
+
+      return { recorded: true } as never
+    }))
+
+    try {
+      await setMetricsGate(captureDesktopMetricsGate, 'on')
+      trackDesktopVisibleTime(11 * MINUTE)
+      recordLongFrames([120])
+      vi.setSystemTime(NOON + MINUTE)
+      tickDesktopMetrics()
+      vi.setSystemTime(NOON + DAY)
+      tickDesktopMetrics()
+      await flush()
+      tickDesktopMetrics()
+      await flush()
+    } finally {
+      Reflect.deleteProperty(navigator, 'platform')
+    }
+
+    expect(withdrawn).toBe(true)
+    expect(afterWithdrawal.filter(([, params]) => params.day === '2026-09-27')).toEqual([])
+  })
+
   it('credits visible spans but neither hidden time nor time after tracking stops', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'on')
     const stop = trackDesktopVisibleTime(11 * MINUTE)

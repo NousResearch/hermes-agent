@@ -16,8 +16,10 @@ const DESKTOP_OS_ADMISSION_REFUSAL = 'invalid params for shared_metrics.desktop_
 
 /** One finished day's histogram plus the OS this window runs on. A backend predating `desktop_os`
  *  (native Desktop on an older SSH/URL/Cloud runtime) refuses the whole call at admission (code 4000,
- *  handler never ran), so the day goes again without it. Delete once no supported backend predates it. */
-async function sendLongFrames(requester: SharedMetricsRequester, report: FrameReport) {
+ *  handler never ran), so the day goes again without it, but only while `stillCurrent()` holds: a
+ *  withdrawal while the refused call was pending purged this report, and it must never be resent.
+ *  Delete once no supported backend predates the field. */
+async function sendLongFrames(requester: SharedMetricsRequester, report: FrameReport, stillCurrent: () => boolean) {
   const params = {
     day: report.day,
     frames: BUCKETS.filter(bucket => (report.frames[bucket] ?? 0) > 0)
@@ -36,7 +38,7 @@ async function sendLongFrames(requester: SharedMetricsRequester, report: FrameRe
     return await send({ ...params, desktop_os: desktopOs })
   } catch (error) {
     if (error instanceof JsonRpcGatewayError && error.code === 4000 && error.message.startsWith(DESKTOP_OS_ADMISSION_REFUSAL)) {
-      return send(params)
+      return stillCurrent() ? send(params) : undefined
     }
 
     throw error
@@ -986,7 +988,7 @@ export class DesktopFrameMetrics {
 
         if (report.visibleMs > 0 || Object.values(report.frames).some(count => (count ?? 0) > 0)) {
           try {
-            const result = await sendLongFrames(requester, report)
+            const result = await sendLongFrames(requester, report, () => this.settlement() !== null && current())
 
             if (result?.recorded !== true) {
               return

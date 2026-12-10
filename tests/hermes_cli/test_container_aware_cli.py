@@ -155,7 +155,11 @@ def entry(tmp_path, monkeypatch):
         (hermes_home / ".env").write_text(dotenv, encoding="utf-8")
         for line in dotenv.splitlines():  # whatever the load sets is put back at teardown (PATH: above)
             if not line.startswith("PATH="):
-                monkeypatch.delenv(line.partition("=")[0], raising=False)
+                # delenv(raising=False) of an unset name records nothing to undo, so a value the load
+                # publishes (TERMUX_VERSION) outlived the test: set it first, so teardown removes it.
+                name = line.partition("=")[0]
+                monkeypatch.setenv(name, "")
+                monkeypatch.delenv(name)
         env_loader.load_hermes_dotenv(hermes_home=hermes_home)  # what importing hermes_cli.main does first
         monkeypatch.setattr(sys, "argv", ["hermes", *argv])
         try:

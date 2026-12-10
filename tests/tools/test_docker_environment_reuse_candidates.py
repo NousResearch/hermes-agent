@@ -24,7 +24,7 @@ def _teardowns_finish_under_the_fakes(monkeypatch):
     assert docker_env.DockerEnvironment.wait_for_all_teardowns(timeout=10)
 
 
-def _stateful_docker(monkeypatch, fail_start: bool = False, *, long_ids: bool = False):
+def _stateful_docker(monkeypatch, fail_start: bool = False, *, long_ids: bool = False, fail_rm: bool = False):
     """Fake docker boundary with per-container state, labels, image and network."""
     containers: dict[str, dict] = {}
     calls: list[list[str]] = []
@@ -102,7 +102,7 @@ def _stateful_docker(monkeypatch, fail_start: bool = False, *, long_ids: bool = 
         cid = _resolve(cmd[-1])
         if cid is None:
             return "", 0
-        if "-f" in cmd or containers[cid]["state"] != "running":
+        if not fail_rm and ("-f" in cmd or containers[cid]["state"] != "running"):
             del containers[cid]
             return "", 0
         return "", 1  # plain rm refuses a running container, like the daemon
@@ -137,15 +137,15 @@ def _stateful_docker(monkeypatch, fail_start: bool = False, *, long_ids: bool = 
 
 
 def test_stopped_compatible_candidate_is_not_masked_by_running_drifted_sibling(monkeypatch):
-    """Shared key + pinned image drift: the running old-image box cannot be rm'ed,
-    so the stopped box on the requested image must win instead of a fresh create."""
-    containers, _calls = _stateful_docker(monkeypatch)
+    """Shared key + pinned image drift: when the daemon could not remove the running old-image
+    box, the stopped box on the requested image must win instead of a fresh create."""
+    containers, _calls = _stateful_docker(monkeypatch, fail_rm=True)
     shared = {"shared_container_key": "trusted-team", "persistent_filesystem": True,
               "task_id": "shared-img"}
     first = _make_dummy_env(image="python:3.11", image_pinned=True, **shared)
     second = _make_dummy_env(image="python:3.12", image_pinned=True, **shared)
     assert second._container_id != first._container_id
-    assert first._container_id in containers  # drifted box preserved, never killed
+    assert first._container_id in containers  # the refused removal left the drifted box running
 
     containers[second._container_id]["state"] = "exited"  # idle-stopped later
     third = _make_dummy_env(image="python:3.12", image_pinned=True, **shared)
@@ -154,9 +154,9 @@ def test_stopped_compatible_candidate_is_not_masked_by_running_drifted_sibling(m
 
 
 def test_stopped_airgapped_candidate_is_not_masked_by_running_bridge_sibling(monkeypatch):
-    """Shared key + docker_network=false: a running bridge box is not removable, so
-    the stopped ``--network=none`` sibling must be selected."""
-    containers, _calls = _stateful_docker(monkeypatch)
+    """Shared key + docker_network=false: when the daemon could not remove the running bridge
+    box, the stopped ``--network=none`` sibling must be selected."""
+    containers, _calls = _stateful_docker(monkeypatch, fail_rm=True)
     shared = {"shared_container_key": "trusted-team", "persistent_filesystem": True,
               "task_id": "shared-net"}
     first = _make_dummy_env(network=True, **shared)
@@ -171,7 +171,7 @@ def test_stopped_airgapped_candidate_is_not_masked_by_running_bridge_sibling(mon
 
 def test_unpinned_default_image_preserves_the_running_shared_sandbox(monkeypatch):
     """A compatible new-image sibling must not bypass the default-image approval guard."""
-    containers, _calls = _stateful_docker(monkeypatch)
+    containers, _calls = _stateful_docker(monkeypatch, fail_rm=True)
     shared = {"shared_container_key": "trusted-team", "persistent_filesystem": True}
     first = _make_dummy_env(image="python:3.11", **shared)
     second = _make_dummy_env(image="python:3.12", image_pinned=True, **shared)
@@ -182,6 +182,22 @@ def test_unpinned_default_image_preserves_the_running_shared_sandbox(monkeypatch
     assert third._container_id == first._container_id
     assert third._image == "python:3.11"
     assert containers[second._container_id]["state"] == "exited"
+
+
+@pytest.mark.parametrize("shared_key", ["trusted-team", ""])
+def test_lockdown_replaces_a_running_container_only_under_an_explicit_shared_key(monkeypatch, shared_key):
+    """A shared key names one container, so ``docker_network: false`` replaces it while it runs. A
+    running container without a key or an ownership record may hold another process's work."""
+    containers, _calls = _stateful_docker(monkeypatch)
+    options = {"shared_container_key": shared_key, "persistent_filesystem": True}
+    first = _make_dummy_env(network=True, **options)
+    name = containers[first._container_id]["name"]
+    containers[first._container_id]["labels"].pop(docker_env.OWNER_LABEL, None)  # created by an older build
+
+    second = _make_dummy_env(network=False, **options)
+
+    assert containers[second._container_id]["network"] == "none"
+    assert (name in {record["name"] for record in containers.values()}) is (not shared_key)
 
 
 def test_superseded_running_container_is_reaped_only_after_last_owner_releases(monkeypatch):

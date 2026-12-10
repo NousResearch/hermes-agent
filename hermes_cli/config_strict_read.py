@@ -78,6 +78,8 @@ def require_readable_strict_config(config_path: Path) -> dict[str, Any]:
         _warn_config_parse_failure(config_path, exc, fallback="refuse-write")
         raise _refuse_overwrite(
             config_path, "has a formatting error", exc, _FIX_YAML.format(backups=_backups_dir_display())) from exc
+    if loaded is None:
+        return {}
     loaded = require_config_mapping(config_path, loaded)
     _STRICT_READ_CACHE[path_key] = (*cache_key, copy.deepcopy(loaded))
     return loaded

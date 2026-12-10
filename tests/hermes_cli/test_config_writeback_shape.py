@@ -28,9 +28,12 @@ def test_writeback_readers_require_an_existing_mapping(tmp_path, document, reada
     if document is not None:
         path.write_text(document, encoding="utf-8")
 
-    if read is config.read_user_config_raw and document in ("", "# interrupted edit\n", "null\n"):
-        # An empty read retains its provenance so a later write can recheck the file.
-        assert isinstance(read(path), config.EmptyConfigRead)
+    if document in ("", "# interrupted edit\n", "null\n"):
+        # The writer checks the document again when it loads the YAML to update.
+        result = read(path)
+        assert result == {}
+        if read is config.read_user_config_raw:
+            assert isinstance(result, config.EmptyConfigRead)
     elif readable:
         assert read(path) == ({"custom": "${MY_SETTING}"} if document and "custom:" in document else {})
     else:

@@ -148,6 +148,15 @@ async def test_lookup_is_skipped_when_the_human_verdict_is_enough(mattermost, mo
 
 
 @pytest.mark.asyncio
+async def test_allowlisted_native_bot_keeps_its_identity(mattermost, monkeypatch):
+    monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
+    monkeypatch.setenv("MATTERMOST_ALLOWED_USERS", PEER_BOT)
+    dm, *_ = mattermost
+    event = await dm("p1", PEER_BOT, {}, props={"from_bot": "true"})
+    assert event.source.is_bot
+
+
+@pytest.mark.asyncio
 async def test_lookup_times_out_when_the_users_api_does_not_respond(mattermost, monkeypatch):
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
     dm, _, user_lookups, users, authorized, _ = mattermost

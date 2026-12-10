@@ -635,9 +635,14 @@ class MattermostAdapter(BasePlatformAdapter):
             thread_id=thread_id, message_id=post_id,
             is_bot=self._is_configured_bot_user(sender_id))
         mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
-        if (not source.is_bot and not source.profile_route_rejected and str(mode).strip().lower() in {"all", "mentions"}
-                and self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is not True):
-            source.is_bot = await self._sender_is_bot(sender_id)
+        # A post hint may request verification; it never establishes account identity.
+        props = post.get("props")
+        bot_hint = isinstance(props, dict) and str(props.get("from_bot", "")).lower() == "true"
+        bot_admission = str(mode).strip().lower() in {"all", "mentions"}
+        if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
+            admitted = self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
+            if (admitted and bot_hint) or (not admitted and bot_admission):
+                source.is_bot = await self._sender_is_bot(sender_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The post still dispatches so the runner applies denial/pairing.
         file_ids = post.get("file_ids") or []

@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
-from bots.roster_probe import _default_home, _hermes_root, alias_forms
+from bots.roster_probe import _default_home, alias_forms
 from utils import atomic_json_write, unlink_files_older_than
 
 logger = logging.getLogger(__name__)
@@ -450,7 +450,9 @@ def cleanup_bot_relay_artifacts(max_age_hours: float | None = None) -> int:
     only on Desktop drains). ``max_age_hours`` is for ``cleanup_*_cache`` signature parity only."""
     del max_age_hours
     try:
-        base = relay_root(_hermes_root(Path(_default_home())))
+        home = Path(_default_home())
+        # Kept as text, like change_watcher._bot_relay_outbox_sig: profile_layout_root would move a `..` home off its folder.
+        base = relay_root(home.parent.parent if home.parent.name == "profiles" else home)
         return _sweep_stale(base) if base.is_dir() else 0
     except Exception:
         logger.debug("bot_relay artifact sweep failed", exc_info=True)

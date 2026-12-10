@@ -40,14 +40,29 @@ def _repo_aliases(monkeypatch, home, root):
     return root / "src" in _build_hermes_repo_root_aliases(repo, repo, Path(home)), True
 
 
-def _bot_relay_outbox(monkeypatch, home, root):
-    from tui_gateway import change_watcher
+def _bot_relay_mailbox(monkeypatch, home, root):
+    """The relay mailbox readers (the outbox watch, the hourly sweep, the stdio drain) find what message_agent
+    queued in the sender's own folder, so they stay off the layout root. A plain ``profiles/w`` home pins
+    main's choice, ``<root>``'s mailbox: that it misses w's own folder is older than this change."""
+    import os
+    import time
 
-    (root / "bot_relay" / "outbox").mkdir(parents=True)
-    (root / "bot_relay" / "outbox" / "e.json").write_text("{}", encoding="utf-8")
+    from bots import relay
+    from persistence_assembly import profile_scope
+    from tui_gateway import change_watcher
+    from tui_gateway.methods_bot_relay import _relay_root
+
+    (root / "profiles" / "w" / "sub").mkdir()  # the OS opens <root>/profiles/w/sub/.. only when sub exists
+    monkeypatch.setenv("HERMES_HOME", home)
     monkeypatch.setattr(change_watcher, "_watcher_home", lambda: Path(home))
     monkeypatch.setattr(change_watcher, "_bot_relay_outbox_seen", 0)
-    return change_watcher._bot_relay_outbox_sig() is not None, True
+    folder = root if Path(home) == root / "profiles" / "w" else profile_scope(home=Path(home)).profile_dir
+    env = relay.enqueue_envelope(folder, target={"connection_id": "c", "profile": "p", "handle": "p"}, message="hi",
+                                 sender_profile="w", sender_handle="w")
+    signaled = change_watcher._bot_relay_outbox_sig() is not None
+    old = time.time() - relay.STALE_AFTER_SECONDS - 1
+    os.utime(relay.relay_root(folder) / relay.OUTBOX_DIR / f"{env['id']}.json", (old, old))
+    return (signaled, relay.cleanup_bot_relay_artifacts(), _relay_root().resolve()), (True, 1, folder)
 
 
 def _roster(monkeypatch, home, root):
@@ -79,7 +94,7 @@ def _gateway_status_profile(monkeypatch, home, root):
 
 @pytest.mark.parametrize("spelling", ["{root}/profiles/x/../w", "{root}/profiles/w/sub/..", "{root}/profiles/w",
                                       "{root}"])
-@pytest.mark.parametrize("site", [_service_dir, _shared_state, _hosted_rooms_db, _repo_aliases, _bot_relay_outbox,
+@pytest.mark.parametrize("site", [_service_dir, _shared_state, _hosted_rooms_db, _repo_aliases, _bot_relay_mailbox,
                                   _roster, _setup_profile, _secret_alias_profile, _gateway_status_profile],
                          ids=lambda f: f.__name__.strip("_"))
 def test_profile_suffix_callers_find_the_layout_root(tmp_path, monkeypatch, site, spelling):

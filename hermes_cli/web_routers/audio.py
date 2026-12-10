@@ -238,8 +238,11 @@ class _SlidingWindowLimiter:
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
-        now = self._clock()
         with self._lock:
+            now = self._clock()
+            # Drop every drained window so idle profiles do not keep a bucket forever.
+            for stale in [k for k, events in self._events.items() if not events or now - events[-1] >= self._window]:
+                del self._events[stale]
             events = self._events.setdefault(key, deque())
             while events and now - events[0] >= self._window:
                 events.popleft()
@@ -266,12 +269,15 @@ async def create_gemini_live_token(payload: GeminiLiveTokenRequest, profile: Opt
 
     def mint() -> dict[str, Any]:
         # Keyed by the resolved home, so ?profile=a and the launch profile never share a window.
-        if not _GEMINI_MINT_LIMITER.allow(str(get_hermes_home())):
+        if not _GEMINI_MINT_LIMITER.allow(str(get_hermes_home().resolve())):
             raise _MintRateLimited
         return create_ephemeral_token(history, payload.resume_handle)
 
     try:
         result = await _run_config_scoped(profile, mint)
+    except HTTPException as exc:  # an unknown/invalid profile: still never cacheable
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail,
+                            headers={**(exc.headers or {}), **_NO_STORE}) from None
     except _MintRateLimited:
         raise HTTPException(status_code=429, detail="Too many Gemini Live sessions started; wait a minute",
                             headers=_NO_STORE)

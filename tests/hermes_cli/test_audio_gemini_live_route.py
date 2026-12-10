@@ -43,7 +43,7 @@ def test_token_success_forwards_body_and_is_not_cacheable(client, monkeypatch):
         "speech.voice.gemini_live.create_ephemeral_token",
         lambda history, resume_handle: seen.append((history, resume_handle)) or dict(_MINTED),
     )
-    history = [{"role": "user", "text": "hi"}]
+    history = [{"type": "message", "role": "user", "content": [{"type": "text", "text": "hi"}]}]
     resp = client.post(_TOKEN_URL, json={"history": history, "resume_handle": "h-1"})
     assert resp.status_code == 200
     body = resp.json()

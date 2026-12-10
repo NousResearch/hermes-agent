@@ -31,8 +31,8 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
-from urllib.parse import urlparse
 
+from hermes_cli.config_value_checks import is_trusted_api_root
 from hermes_cli.urllib_security import open_credentialed_url
 from speech.voice.persona import LIVE_PERSONA_STYLE
 from tools.tool_backend_helpers import resolve_provider_secret_chain
@@ -70,7 +70,6 @@ _VENDOR_STATUS_MESSAGES = {
     429: "Gemini quota or rate limit reached; try again shortly",
 }
 _NO_KEY_REASON = "no Gemini API key (add GEMINI_LIVE_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY in Tools & Keys)"
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Follows the shared persona style. Gemini Live already speaks brief filler while it thinks, so
 # a "say that you are checking" rule doubles it: the hand-off gets at most one varied heads-up.
@@ -159,26 +158,10 @@ def resolve_gemini_live_api_key() -> str:
     return resolve_provider_secret_chain(GEMINI_LIVE_KEY_ENV_VARS, "gemini")
 
 
-def _trusted_api_root(api_root: str) -> bool:
-    """The permanent key rides every mint request: a base_url override may move it to a proxy
-    over HTTPS, or to a local one over plain HTTP, never across the network in clear text, and
-    never with credentials, a query or a fragment smuggled into the URL."""
-    if not (api_root.isascii() and api_root.isprintable()) or any(ch.isspace() for ch in api_root):
-        return False
-    try:
-        parsed = urlparse(api_root)
-        host = parsed.hostname
-    except ValueError:  # malformed authority, e.g. an unclosed "[::1"
-        return False
-    if not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        return False
-    return parsed.scheme == "https" or (parsed.scheme == "http" and host in _LOOPBACK_HOSTS)
-
-
 def check_gemini_live_settings(settings: GeminiLiveSettings) -> None:
     if settings.thinking_level != "auto" and not model_capabilities(settings.model).thinking_level:
         raise ValueError(f"{settings.model} does not support thinking_level {settings.thinking_level}; use auto")
-    if not _trusted_api_root(settings.api_root):
+    if not is_trusted_api_root(settings.api_root):
         raise ValueError("voice.gemini_live.base_url must be a plain https URL (http only on loopback)")
 
 
@@ -202,7 +185,7 @@ def resolve_gemini_live_status(voice: Optional[dict[str, Any]] = None) -> dict[s
 
 def constrained_ws_url(api_root: str) -> str:
     scheme, _, rest = api_root.partition("://")
-    return f"{'wss' if scheme == 'https' else 'ws'}://{rest}{_CONSTRAINED_WS_PATH}"
+    return f"{'wss' if scheme.lower() == 'https' else 'ws'}://{rest}{_CONSTRAINED_WS_PATH}"
 
 
 _SPEAKERS = {"user": "User", "assistant": "Assistant"}
@@ -328,7 +311,9 @@ def _request_token(body: dict[str, Any], settings: GeminiLiveSettings, key: str)
         payload = json.loads(raw) if len(raw) <= _MAX_BODY else None
     except ValueError:
         payload = None
-    name = payload.get("name") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        raise RuntimeError("Gemini Live token response was malformed")
+    name = payload.get("name")
     if not (isinstance(name, str) and _TOKEN_NAME_RE.fullmatch(name)):
         raise RuntimeError("Gemini Live token response was malformed")
     return _MintedToken(

@@ -66,3 +66,29 @@ def test_follow_redirects_false_surfaces_302_and_never_contacts_target(cross_ori
     assert refused.value.code == 302
     assert len(_Handler.sent) == 1
     assert _Handler.seen == []
+
+
+class _MalformedLocationHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", "http://[::1")  # an unclosed IPv6 authority
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+def test_follow_redirects_false_refuses_a_malformed_location_as_http_error():
+    # The base redirect handler parses Location before deciding; a malformed one must still
+    # surface as the refusal, never as a stray ValueError.
+    source = ThreadingHTTPServer(("127.0.0.1", 0), _MalformedLocationHandler)
+    Thread(target=source.serve_forever, daemon=True).start()
+    request = urllib.request.Request(f"http://127.0.0.1:{source.server_port}/redirect")
+    try:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            open_credentialed_url(request, timeout=5, follow_redirects=False)
+        refused.value.close()
+    finally:
+        source.shutdown()
+
+    assert refused.value.code == 302

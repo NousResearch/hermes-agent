@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -37,10 +38,18 @@ def _strip_headers(request, keep: frozenset[str]) -> None:
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Refuse every redirect: urllib would repeat the request's headers, ``Authorization``
-    included, to wherever the reply points. The 3xx reply surfaces as an ``HTTPError``."""
+    included, to wherever the reply points. The 3xx reply surfaces as an ``HTTPError``.
+
+    The ``http_error_3xx`` hooks raise before the base class parses ``Location``, so a malformed
+    one cannot escape as a ``ValueError`` instead of the refusal."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+    def _refuse(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _refuse
 
 
 class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):

@@ -20,21 +20,23 @@ _GEMINI_LIVE_INSTRUCTIONS_MAX = 4000
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def _is_trusted_api_root(value: Any) -> bool:
-    """Empty, a plain https URL, or http on loopback: the permanent key rides every mint, so no
-    userinfo, query, fragment, whitespace or control characters either."""
+def is_trusted_api_root(value: Any) -> bool:
+    """Empty, a plain https URL, or http on loopback: the permanent Gemini key rides every token
+    mint, so no userinfo (even an empty ``@``), query or fragment delimiter, invalid port,
+    whitespace or control character either. Shared by the config writers and the mint itself."""
     if not isinstance(value, str):
         return False
     if not value:
         return True
-    if not (value.isascii() and value.isprintable()) or any(ch.isspace() for ch in value):
+    if (not (value.isascii() and value.isprintable()) or any(ch.isspace() for ch in value)
+            or "?" in value or "#" in value):
         return False
     try:
         parsed = urlparse(value)
-        host = parsed.hostname
+        host, _port = parsed.hostname, parsed.port  # .port raises ValueError on a bad port
     except ValueError:  # malformed authority, e.g. an unclosed "[::1"
         return False
-    if not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if not host or "@" in parsed.netloc:
         return False
     return parsed.scheme == "https" or (parsed.scheme == "http" and host in _LOOPBACK_HOSTS)
 
@@ -56,7 +58,7 @@ _GEMINI_LIVE_FIELD_CHECKS: dict[str, tuple[Callable[[Any], bool], str]] = {
         lambda v: isinstance(v, str) and len(v) <= _GEMINI_LIVE_INSTRUCTIONS_MAX,
         f"text of at most {_GEMINI_LIVE_INSTRUCTIONS_MAX} characters",
     ),
-    "base_url": (_is_trusted_api_root, "empty, a plain https URL, or http on loopback"),
+    "base_url": (is_trusted_api_root, "empty, a plain https URL, or http on loopback"),
 }
 
 

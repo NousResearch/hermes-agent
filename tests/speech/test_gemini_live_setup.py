@@ -304,3 +304,5 @@ class TestConstrainedWsUrl:
 
     def test_http_becomes_ws(self):
         assert constrained_ws_url("http://localhost:8080") == "ws://localhost:8080" + self.PATH
+        # An uppercase scheme is still TLS: the token must never ride a cleartext socket.
+        assert constrained_ws_url("HTTPS://proxy.example") == "wss://proxy.example" + self.PATH

@@ -436,7 +436,7 @@ def _normalize_config_for_web(config: dict[str, Any]) -> dict[str, Any]:
         config["model_context_length"] = 0
     voice = config.get("voice")
     gemini = voice.get("gemini_live") if isinstance(voice, dict) else None
-    if isinstance(gemini, dict) and "api_key" in gemini:
+    if isinstance(voice, dict) and isinstance(gemini, dict) and "api_key" in gemini:
         # The Gemini key belongs in .env; a copy hand-written into config.yaml never leaves the
         # host through the settings API (writes that carry one are refused).
         config["voice"] = {**voice, "gemini_live": {k: v for k, v in gemini.items() if k != "api_key"}}

@@ -129,6 +129,11 @@ class TestGeminiLiveFields:
         "https://h.example/#f",
         "https://h.example/ x",
         "https://h.example/\x07",
+        "https://@h.example",
+        "https://h.example?",
+        "https://h.example#",
+        "https://h.example:99999",
+        "https://h.example:x",
     ])
     def test_base_url_with_malformed_authority_credentials_query_fragment_or_blanks_is_one_error(self, base_url):
         # The permanent key rides every mint to this origin, so anything that could smuggle
@@ -200,13 +205,13 @@ class TestPreviousExemption:
         assert "thinking_level" in errors[0]
 
     def test_saved_bad_values_do_not_block_an_unrelated_valid_change(self):
-        saved = _gemini(api_key="sk-live-secret", thinking_level="ultra")
-        save = _gemini(api_key="sk-live-secret", thinking_level="ultra", voice="Puck")
+        saved = _gemini(thinking_level="ultra", base_url="http://example.com")
+        save = _gemini(thinking_level="ultra", base_url="http://example.com", voice="Puck")
         assert voice_live_config_errors(save, saved) == []
 
     def test_only_the_newly_bad_field_is_reported_beside_saved_bad_values(self):
-        saved = _gemini(api_key="sk-live-secret", thinking_level="ultra")
-        save = _gemini(api_key="sk-live-secret", thinking_level="ultra", voice="")
+        saved = _gemini(thinking_level="ultra", base_url="http://example.com")
+        save = _gemini(thinking_level="ultra", base_url="http://example.com", voice="")
         errors = voice_live_config_errors(save, saved)
         assert len(errors) == 1
         assert "voice" in errors[0]

@@ -1979,39 +1979,10 @@ def cmd_version(args):
 
 
 def cmd_uninstall(args):
-    """Uninstall Hermes Agent (or just the Chat GUI with --gui).
+    """Uninstall Hermes Agent (or run scoped source-to-bundle migration)."""
+    from hermes_cli.uninstall import dispatch_uninstall
 
-    ``--yes`` paths run from the desktop app's non-interactive cleanup scripts,
-    so the TTY gate applies only when we actually need to prompt.
-    """
-    # Machine-readable snapshot for the desktop uninstall UI; before any TTY gate.
-    if getattr(args, "gui_summary", False):
-        from hermes_cli.gui_uninstall import gui_install_summary
-
-        print(json.dumps(gui_install_summary()))
-        return
-
-    if getattr(args, "data", False):
-        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
-            _require_tty("uninstall --data")
-        from hermes_cli.uninstall import run_data_uninstall
-
-        run_data_uninstall(args)
-        return
-
-    if getattr(args, "gui", False):
-        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
-            _require_tty("uninstall --gui")
-        from hermes_cli.uninstall import run_gui_uninstall
-
-        run_gui_uninstall(args)
-        return
-
-    if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
-        _require_tty("uninstall")
-    from hermes_cli.uninstall import run_uninstall
-
-    run_uninstall(args)
+    dispatch_uninstall(args, require_tty=_require_tty)
 
 
 def _clear_bytecode_cache(root: Path) -> int:
@@ -3235,18 +3206,30 @@ def main():
         from pm.paths import install_root
         maybe_run_boot_bootstrap(install_root())
 
-    # Every dispatch, including fast chat/serve, gets one passive PM verdict.
+    # Every dispatch but bare/serve --help (a remote's 15 s probe) gets one passive PM verdict.
     try:
         from hermes_cli.venv_sync import check_runtime
         from pm.paths import install_root
-
-        problem = check_runtime(install_root())
+        probe = sys.argv[1:] in (["-h"], ["--help"], ["serve", "-h"], ["serve", "--help"])
+        problem = None if probe else check_runtime(install_root())
         if problem:
             print(f"⚠ {problem}", file=sys.stderr)
     except Exception:
         import logging
 
         logging.getLogger(__name__).debug("pm startup check failed", exc_info=True)
+
+    # NixOS container mode routes ALL invocations into the managed container. MUST run before
+    # every fast path (each would otherwise decide on env the home's .env set) and parse_args(),
+    # so --help, unrecognised flags and every subcommand are forwarded, not handled on the host.
+    from hermes_cli.main_container import container_exec_info
+
+    container_info = container_exec_info()  # None for a profile a plugin runs elsewhere
+    if container_info:
+        from hermes_cli.main_container import exec_in_container
+
+        exec_in_container(container_info, sys.argv[1:])
+        sys.exit(1)  # unreachable: execve replaces the process or raises
 
     if _try_termux_fast_tui_launch():
         return
@@ -3258,18 +3241,6 @@ def main():
         return
 
     parser, subparsers = _build_cli_parser()
-
-    # NixOS container mode routes ALL invocations into the managed container.
-    # MUST run before parse_args() so --help, unrecognised flags and every
-    # subcommand are forwarded instead of intercepted by argparse on the host.
-    from hermes_cli.main_container import container_exec_info
-
-    container_info = container_exec_info()  # None for a profile a plugin runs elsewhere
-    if container_info:
-        from hermes_cli.main_container import exec_in_container
-
-        exec_in_container(container_info, sys.argv[1:])
-        sys.exit(1)  # unreachable: execvp replaces the process or raises
 
     args = _parse_cli_args(parser, subparsers, sys.argv[1:])
     _enable_cpu_profile(args)

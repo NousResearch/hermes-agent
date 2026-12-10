@@ -1842,21 +1842,20 @@ def _force_kill_survivors(survivors, *, kill=None) -> None:
 from hermes_cli.gateway_profile_lifecycle import mark_planned_stop as _mark_planned_stop
 
 
-def stop_profile_gateway() -> bool:
-    """Stop only this profile's gateway via its PID file; True if a process was stopped. Without a
-    supervisor the pidfile can be stale while a live orphan holds the webhook port, so fall back to
-    the orphan-aware scan rather than stacking a duplicate.
-
-    Even when the pid file is valid and points to the current gateway, older orphans may linger from prior
-    restarts that overwrote the pid file before the old process exited. After killing the recorded PID, also
-    sweep for any remaining orphans so each restart produces at most one live gateway (#75936).
-    """
+def stop_profile_gateway(expected_pid: int | None = None) -> bool:
+    """Stop only this profile's gateway via its PID file; True if a process was stopped. Without a supervisor
+    the pidfile can be stale while a live orphan holds the webhook port, so fall back to the orphan-aware scan.
+    After the kill, sweep orphans whose pidfile entry a prior restart overwrote: one live gateway (#75936).
+    *expected_pid*: stop that checked process only; a PID file naming another (a replacement) or none stops
+    nothing (False), and no orphan sweep runs either way."""
     try:
         from gateway.status import get_running_pid, remove_pid_file
     except ImportError:
         return False
 
     pid = _owned_gateway_pid()
+    if expected_pid is not None and pid != expected_pid:
+        return False
     if pid is None:
         return False if get_running_pid() is not None else _reap_unsupervised_gateway_orphans()
 
@@ -1895,8 +1894,9 @@ def stop_profile_gateway() -> bool:
 
     if get_running_pid() is None:
         remove_pid_file()
+    if expected_pid is not None:  # the checked process only: no sweep
+        return True
 
-    # Reap orphans from prior restarts whose pidfile entry was overwritten; skip the PID just killed.
     try:
         # Exclude the PID we just killed so the sweep doesn't double-kill a process that's still tearing
         # down — _reap_unsupervised_gateway_orphans already excludes our own PID. See #75936.

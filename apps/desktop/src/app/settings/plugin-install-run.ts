@@ -3,18 +3,21 @@ import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import type { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import {
+  type AgentPluginInspection,
   type AgentPluginInstallResult,
   type AgentPluginLiveNow,
   type DesktopHalfInstallResult,
   type GatewayRequest,
   installAgentPlugin,
   installDesktopPluginHalf,
-  loadAgentPlugins
+  loadAgentPlugins,
+  type PluginCapabilityConsent
 } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
-export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>>
+export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
+  Pick<AgentPluginInspection, 'capabilities'>
 
 export type InstallModalCopy = ReturnType<typeof useI18n>['t']['settings']['plugins']['installModal']
 
@@ -72,6 +75,38 @@ export interface InstallPlan {
   remote: boolean
   /** The user chose "Install anyway" on a backend that cannot hold the agent half to the reviewed commit. */
   withoutReviewedCommit?: boolean
+  capabilityConsent?: PluginCapabilityConsent
+}
+
+export function capabilityPinMismatch(probe: ProbeResult | null, pin: string): boolean {
+  return Boolean(probe?.ok && pin && pin !== probe.sha)
+}
+
+export function pinInspectionFailure(
+  probe: ProbeResult | null,
+  pin: string,
+  reason: string | null,
+  copy: { pinInspectionFailed: (pin: string, reason: string) => string; pinInspectionMismatch: (pin: string) => string }
+): string | null {
+  if (reason) {
+    return pin ? copy.pinInspectionFailed(pin, reason) : reason
+  }
+
+  return capabilityPinMismatch(probe, pin) ? copy.pinInspectionMismatch(pin) : null
+}
+
+export function capabilityReviewMatches(detected: ProbeResult, shown: ProbeResult | null): boolean {
+  return (
+    !detected.capabilities || (shown?.capabilities?.hash === detected.capabilities.hash && shown.sha === detected.sha)
+  )
+}
+
+export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityConsent | undefined {
+  if (!probe.capabilities || !probe.sha) {
+    return undefined
+  }
+
+  return { sha: probe.sha, hash: probe.capabilities.hash }
 }
 
 export interface InstallDeps {
@@ -170,7 +205,8 @@ async function installAgentHalf(plan: InstallPlan, deps: InstallDeps, report: Re
     catalogName: request.catalogName,
     ref: plan.ref,
     inspectedSha: plan.withoutReviewedCommit ? undefined : reviewedCommit(plan),
-    profile: plan.profile
+    profile: plan.profile,
+    capabilityConsent: plan.capabilityConsent
   })
 
   if (!result.ok) {

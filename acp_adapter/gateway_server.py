@@ -11,7 +11,8 @@ import acp
 from acp.schema import (
     AgentCapabilities, Implementation, InitializeResponse, LoadSessionResponse,
     NewSessionResponse, PromptCapabilities, PromptResponse, ResumeSessionResponse,
-    SessionCapabilities, SessionForkCapabilities, SessionListCapabilities, SessionResumeCapabilities,
+    SessionCapabilities, SessionCloseCapabilities, SessionForkCapabilities, SessionListCapabilities,
+    SessionResumeCapabilities,
 )
 
 from hermes_cli.gateway_client import GatewayClientError, connect_gateway
@@ -144,8 +145,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             agent_info=Implementation(name="hermes-agent", version=__version__),
             agent_capabilities=AgentCapabilities(load_session=True,
                 prompt_capabilities=PromptCapabilities(image=True),
-                session_capabilities=SessionCapabilities(fork=SessionForkCapabilities(), list=SessionListCapabilities(),
-                                                         resume=SessionResumeCapabilities())),
+                session_capabilities=SessionCapabilities(close=SessionCloseCapabilities(), fork=SessionForkCapabilities(),
+                                                         list=SessionListCapabilities(), resume=SessionResumeCapabilities())),
             auth_methods=build_auth_methods())
 
     async def authenticate(self, method_id, **kwargs):
@@ -455,6 +456,40 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 self._pending_cancels.add(session_id)
             return
         await self._cancel_admission(session_id, admission_id)
+
+    async def close_session(self, session_id, **kwargs):
+        """``session/close``: the editor is done with this thread but keeps running. Cancel our work in it
+        (as ``session/cancel``), then stop viewing it: the owner releases the editor's MCP servers and ends
+        the row once its FIFO is idle. The transcript stays, and a later ``session/load`` attaches again."""
+        from acp.schema import CloseSessionResponse
+        from hermes_cli.gateway_client import GatewayRPCError
+        session_id = self._held_session(session_id)
+        await self.cancel(session_id)
+        def ours():
+            return [aid for sid, aid in self._inflight if sid == session_id]
+
+        async with self._changed:
+            with suppress(TimeoutError):  # the cancelled turn's own reply, when the owner settles it in time
+                await asyncio.wait_for(self._changed.wait_for(lambda: not ours()), 10)
+            for admission_id in ours():
+                self._lost[admission_id] = GatewayClientError("session_closed")
+            snapshot = self._snapshots.pop(session_id)
+            self._changed.notify_all()
+        for key in [key for key in self._permissions if key[0] == session_id]:
+            self._permissions.pop(key).cancel()
+        for held in (self._editor_mcp, self._adopted, self._resumes, self._message_ids, self._titles,
+                     self._modes, self._configs, self._usage, self._unacked):
+            held.pop(session_id, None)
+        self._aliases = {held: sid for held, sid in self._aliases.items() if sid != session_id}
+        self._mutations.retire(session_id)
+        try:
+            await (await self._client()).rpc("session.detach", session_id=session_id,
+                                              subscription_id=snapshot["subscription_id"])
+        except GatewayRPCError as exc:
+            if str(exc) != "not_found":  # a reconnect that could not re-attach it already let it go
+                raise
+        logger.info("Closed ACP session %s", session_id)
+        return CloseSessionResponse()
 
     async def fork_session(self, cwd, session_id, mcp_servers=None, **kwargs):
         from acp.schema import ForkSessionResponse

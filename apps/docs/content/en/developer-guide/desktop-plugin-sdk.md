@@ -1483,7 +1483,7 @@ ctx.os.notify({ title, body?, silent?, icon?, activate?, onActivate?, actions? }
 ctx.os.openExternal(url)                   // OS default handler (browser, mail, spotify:) → Promise<boolean>
 ctx.os.revealPath(path)                    // reveal in Finder / Explorer → Promise<boolean>
 ctx.os.writeClipboard(text)                // system clipboard → Promise<boolean>
-ctx.files.requestFolder()                  // the app's folder picker → { ok, folder: { id, name, path } | null }
+ctx.files.requestFolder({ title?, defaultPath? }) // the app's folder picker → { ok, folder: { id, name, path } | null }
 ctx.files.readText(folder, 'notes/a.md')   // folder = 'data' or a granted folder's id; path is relative
 ctx.pet.say(text, { id?, tone?, ttlMs? })   // line in the core pet's speech bubble → disposer
 ctx.pet.clear(id?)                         // drop one line (or all of yours)
@@ -1752,11 +1752,15 @@ computer running Desktop. A plugin reaches exactly two kinds of folder:
 - **Its own data folder**, handle `'data'`: private to the plugin, always
   available, no prompt. Use it for caches, indexes and exports that are too big
   for `ctx.storage`.
-- **Folders the user granted it**: `ctx.files.requestFolder()` opens the app's
-  own folder picker (titled with your plugin's name; you cannot change its
-  copy). The grant is remembered for your plugin across restarts, listed under
-  your plugin in **Capabilities → Plugins → Folder access**, and the user can
-  revoke it there at any time. Uninstalling the plugin drops its grants.
+- **Folders the user granted it**: `ctx.files.requestFolder({ title?, defaultPath? })` opens the app's
+  own folder picker. By default it uses your plugin's name as the title and the
+  platform's normal starting location; you can supply a custom title and a
+  starting directory for workflows such as opening an existing project. The
+  starting directory is only a navigation hint: the user must still choose a
+  folder, and the normal protected-folder and grant checks apply. The grant is
+  remembered for your plugin across restarts, listed under your plugin in
+  **Capabilities → Plugins → Folder access**, and the user can revoke it there
+  at any time. Uninstalling the plugin drops its grants.
 
 Every call names a folder handle and a path **relative to that folder**. The
 app's main process checks each call: `..`, absolute paths, drive letters and

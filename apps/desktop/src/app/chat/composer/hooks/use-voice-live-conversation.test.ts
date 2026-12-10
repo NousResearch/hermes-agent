@@ -15,7 +15,11 @@ import { delegationPrompt, useVoiceLiveConversation } from './use-voice-live-con
 // The transport is the only seam in the live hook, so the fake session records
 // the handlers it registers (tests drive the close/error paths directly) and
 // lets `start` reject with exactly what the real `getUserMedia` would throw.
-const transport = vi.hoisted(() => ({ failure: null as unknown, handlers: [] as VoiceLiveHandlers[] }))
+const transport = vi.hoisted(() => ({
+  failure: null as unknown,
+  geminiHandlers: [] as VoiceLiveHandlers[],
+  handlers: [] as VoiceLiveHandlers[]
+}))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
   const actual = (await importOriginal()) as Record<string, unknown>
@@ -23,8 +27,11 @@ vi.mock('@/lib/voice-live', async importOriginal => {
   return {
     ...actual,
     VoiceLiveSession: class {
+      activeDelegationId: null | string = null
       close = vi.fn()
+      connected = true
       instruct = vi.fn()
+      sessionId: null | string = null
       setMuted = vi.fn()
       speak = vi.fn()
       think = vi.fn()
@@ -41,6 +48,29 @@ vi.mock('@/lib/voice-live', async importOriginal => {
     }
   }
 })
+
+vi.mock('@/lib/gemini-live', () => ({
+  GeminiLiveSession: class {
+    activeDelegationId: null | string = null
+    close = vi.fn()
+    connected = true
+    instruct = vi.fn()
+    sessionId: null | string = null
+    setMuted = vi.fn()
+    speak = vi.fn()
+    think = vi.fn()
+
+    constructor(handlers: VoiceLiveHandlers) {
+      transport.geminiHandlers.push(handlers)
+    }
+
+    async start(): Promise<void> {
+      if (transport.failure) {
+        throw transport.failure
+      }
+    }
+  }
+}))
 
 const voice = en.notifications.voice
 
@@ -82,6 +112,7 @@ function resetToasts() {
   clearNotifications()
   transport.failure = null
   transport.handlers.length = 0
+  transport.geminiHandlers.length = 0
 }
 
 describe('Voice-live toast copy', () => {
@@ -162,5 +193,51 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(history.at(-1)?.content[0]?.text).toBe('turn 39')
     expect(history[0]?.role).toBe('user')
     expect(history.find(m => m.role === 'assistant')?.content[0]?.type).toBe('output_text')
+  })
+})
+
+describe('Gemini Live mode in useVoiceLiveConversation', () => {
+  beforeEach(resetToasts)
+  afterEach(cleanup)
+
+  it('instantiates GeminiLiveSession, submits explicit request with voiceContext, and handles cancel', async () => {
+    const onSubmit = vi.fn()
+    const onInterrupt = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: false,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'gemini-live',
+        onInterrupt,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    expect(transport.geminiHandlers).toHaveLength(1)
+    expect(transport.handlers).toHaveLength(0)
+
+    const handlers = transport.geminiHandlers[0]
+    const context = [{ endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Run the test suite' }]
+
+    act(() => {
+      handlers.onDelegation('del-1', context, { action: 'ask', request: 'Run pytest on speech/voice' })
+    })
+
+    expect(onSubmit).toHaveBeenCalledWith('Run pytest on speech/voice', 'User: Run the test suite')
+    expect(hook.result.current.status).toBe('thinking')
+
+    act(() => {
+      handlers.onDelegation('del-1', context, { action: 'cancel' })
+    })
+
+    expect(onInterrupt).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('listening')
   })
 })

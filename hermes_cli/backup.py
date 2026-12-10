@@ -635,7 +635,8 @@ def _import_skipped(rel: str) -> bool:
 
 def _import_member_rel(member: str, prefix: str, hermes_root: Path) -> tuple[str, bool]:
     """Classify a member exactly as the restore does, for the integrity pre-flight: ``(rel, skipped)``. ``_external/``
-    members are home-relative, skipped only on a proxy token; the rest are HERMES_HOME-relative after ``prefix``."""
+    members are home-relative, skipped here only on a proxy token (the import's :class:`ExternalPlan` decides the
+    rest); the others are HERMES_HOME-relative after ``prefix``."""
     if member.startswith(_EXTERNAL_PREFIX):
         rel = member[len(_EXTERNAL_PREFIX):]
         try:

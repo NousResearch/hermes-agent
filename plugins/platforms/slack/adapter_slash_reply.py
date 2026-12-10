@@ -2,12 +2,10 @@
 
 The owner rides on the invocation's own event (its raw slash command dict, which rewrite copies
 of the event share) and is bound to a ContextVar for every event the adapter handles and every
-turn that starts (its processing hook, also for a follow-up the runner drains in-band). A turn a
-command produces with neither that dict nor a message id (the ``/steer`` queue fallback) gets the
-owner of the event whose source it reuses when it is drained, but only when its sender is that
-invocation's user and it is not literal carry-over text; else none. So a reply reaches only the
-invocation it answers: never one a task inherited from the turn before it, and never none (a
-queued or replayed slash). It is process-local, never persisted.
+turn that starts (its processing hook, also for a follow-up the runner drains in-band). A turn
+without that dict (a goal continuation, carry-over text) explicitly has no owner. So a reply
+reaches only the invocation it answers: never one a task inherited from the turn before it, and
+never none (a queued or replayed slash). It is process-local, never persisted.
 """
 
 from __future__ import annotations
@@ -15,7 +13,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import time
-import weakref
 from typing import Any, Iterator, Optional
 
 REPLY_OWNER_KEY = "_hermes_reply_owner"
@@ -23,34 +20,25 @@ _DM_REPLACE_TTL = 120.0  # seconds a DM reply may still replace the "Running /cm
 
 _slash_reply_context: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
     "_slash_reply_context", default=None)
-# id(source) -> (weakref to that source, owner): the source object a slash event shares with the
-# turns a command derives from it. SessionSource is unhashable, so no WeakKeyDictionary.
-_owner_by_source: dict[int, tuple[weakref.ref, dict[str, Any]]] = {}
 
 
 def attach_reply_owner(
         event: Any, command: dict[str, Any], user_id: str, channel_id: str, team_id: str) -> None:
     """Mark *command*'s replies private to *user_id*: ``posts`` counts the response_url POSTs of
     the whole invocation, ``ts``/``dm_attempted`` scope a DM reply to its first attempt."""
-    owner = command[REPLY_OWNER_KEY] = {
+    command[REPLY_OWNER_KEY] = {
         "response_url": command["response_url"], "user_id": user_id, "channel_id": channel_id,
         "team_id": str(team_id or ""), "posts": 0, "ts": time.monotonic(), "dm_attempted": False}
-    key = id(event.source)
-    _owner_by_source[key] = (
-        weakref.ref(event.source, lambda _ref: _owner_by_source.pop(key, None)), owner)
 
 
 def claim_pending_turn(event: Any) -> Any:
-    """Give a drained turn with neither a slash command dict nor a message id its owner (or
-    explicitly none), so the runner fires its processing hook and the turn stops using the drain
-    task's owner. A shared source alone does not tie a turn to the invocation: the runner reuses
-    the opener's source for carry-over text, which is literal and may have another actor."""
+    """Give a drained turn with neither a slash command dict nor a message id explicitly no
+    owner, so the runner fires its processing hook and the turn stops using the drain task's
+    owner. Only a turn carrying the invocation's command dict gets the private lane (its own event,
+    and the /queue and /steer turns the runner builds from it with its ``raw_message``); goal
+    continuations and carry-over text answer in the channel."""
     if event is not None and not (event.message_id or event.raw_message):
-        entry = _owner_by_source.get(id(event.source))  # dropped when its source is collected
-        owner = entry[1] if entry else None
-        if owner and not (event.allow_gateway_control and event.sender_id() == owner["user_id"]):
-            owner = None
-        event.raw_message = {REPLY_OWNER_KEY: owner}
+        event.raw_message = {REPLY_OWNER_KEY: None}
     return event
 
 

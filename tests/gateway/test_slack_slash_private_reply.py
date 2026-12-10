@@ -306,6 +306,36 @@ class TestSlashOwnerScope:
         assert wire.out[1:] == [("url", "plan", "reply to U1"), ("url", "steer", "reply to U2")]
 
     @pytest.mark.asyncio
+    async def test_goal_continuation_after_a_slash_turn_answers_in_the_channel(self, adapter, monkeypatch):
+        """A goal continuation the runner queues on a slash turn's source is not a turn of that
+        invocation: drained and answered in a later task, its reply goes to the channel."""
+        from gateway.config import Platform
+        from gateway.run import _dequeue_pending_event
+        from tests.gateway.restart_test_helpers import make_restart_runner
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner, _ = make_restart_runner(adapter)
+        runner.adapters = {Platform.SLACK: adapter}
+        drained = []
+
+        async def dispatch(event):
+            key = adapter._event_session_key(event)
+            goal = runner._synthetic_prompt_event(event.source, "[Continuing toward your standing goal]")
+            assert goal.source is event.source
+            runner._enqueue_fifo(key, goal, adapter)
+            drained.append(_dequeue_pending_event(adapter, key))
+
+        async def deliver():
+            await adapter.on_processing_start(drained[0])
+            await adapter.send("C1", "goal reply", metadata={"slack_team_id": "T1"})
+
+        adapter._message_handler = dispatch
+        await wire.slash("/plan")
+        await wire.settle()
+        await asyncio.create_task(deliver(), context=contextvars.Context())
+        assert wire.out == [("public", "goal reply")]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["folded", "opener", "other_sender"])
     async def test_turn_reusing_the_openers_source_is_not_its_reply(self, adapter, monkeypatch, row):
         """A turn the runner builds on the opener's source is not a turn of the slash invocation

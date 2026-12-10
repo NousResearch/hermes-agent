@@ -199,7 +199,7 @@ export default {
 
             const qualified = (tagCounts.get(tag.toLowerCase()) || 0) > 1 && profile.connectionId
             const insert = qualified ? `@${tag}@${profile.connectionId}` : `@${tag}`
-            const source = profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
+            const source = profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
             items.push({
               insert,
               display: insert,

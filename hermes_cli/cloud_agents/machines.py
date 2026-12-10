@@ -135,6 +135,35 @@ def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
             _start_relist(account, session, is_self or own_identity())
 
 
+def list_if_stale(app_state: Any = None) -> None:
+    """Reconcile the Cloud machines into the saved-connections store on a first or stale read.
+
+    The Webapp's ``GET /api/gateway-connections`` calls this, so a host the user lands on lists
+    the install's machines without Settings ▸ Machines ever being open and converges to the same
+    rows every other host has. Signed out (or in a test with no Nous login) it makes no portal
+    call and lets go of stale rows. Listings are single-flight per account; only a never-listed
+    account waits for its answer (:data:`SNAPSHOT_WAIT_S`) — a stale one refreshes in the
+    background. *app_state* is the serving app's state (its public URL is part of self identity).
+    """
+    with accounts.default_scope():
+        if accounts.install_signed_out():
+            _settle_install(None)  # sign-out detaches stale rows and restores "This device"
+            return
+        pending: list[tuple[Account, Session, bool]] = []
+        for account, session in accounts.sessions():
+            if not state.store.is_stale(account.id, time.time(), STALE_AFTER_S):
+                continue
+            pending.append((account, session, listing(account.id).listed_at is None))
+        if not pending:
+            return
+        identity = own_identity(app_state)  # under the default scope: the default profile's URLs
+        futures = [(_start_relist(account, session, identity), never_listed)
+                   for account, session, never_listed in pending]
+        first = [future for future, never_listed in futures if never_listed]
+        if first:
+            concurrent.futures.wait(first, timeout=SNAPSHOT_WAIT_S)
+
+
 def snapshot(is_self: SelfIdentity) -> dict[str, Any]:
     """Cached listings; stale ones re-list in the background (this waits for them at most 1 s)."""
     pairs = accounts.sessions()

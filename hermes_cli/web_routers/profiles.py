@@ -981,6 +981,13 @@ def _read_profiles():
     try:
         # Polled by the Desktop on every focus/roster tick: never walk skill trees in-request.
         profiles = [_profile_to_dict(p) for p in profiles_mod.list_profiles(lazy_skill_count=True)]
+        from hermes_cli.gateway_connections import local_machine_display_name
+        machine_name = local_machine_display_name()
+        if machine_name:
+            for row in profiles:
+                if (row.get("name") == "default" and not (row.get("display_name") or "").strip()
+                        and not (row.get("bot_title") or "").strip()):
+                    row["display_name"] = machine_name
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)

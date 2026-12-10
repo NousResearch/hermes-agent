@@ -272,9 +272,11 @@ def _profile_ui_meta_fields(row: dict, profile_dir) -> None:
 def _(rid, params: dict) -> dict:
     """List Hermes profiles. ``include_sessions`` (default true) adds ``last_session`` /
     ``worker_session`` / ``canonical_session`` so a roster paints previews without N calls."""
+    from hermes_cli.gateway_connections import local_machine_display_name
     from hermes_cli.isolated_scope import scope_to_launch_profile
     from hermes_cli.profiles import list_profiles
     include_sessions = is_truthy_value(params.get("include_sessions", True))
+    machine_name = local_machine_display_name()
     out = []
     # Roster polls this every 5s: ``skill_count`` is the last known value, refreshed off-request.
     for p in scope_to_launch_profile(list_profiles(lazy_skill_count=True), lambda info: info.name):
@@ -285,8 +287,10 @@ def _(rid, params: dict) -> dict:
         if include_sessions:
             _profile_session_fields(row, p.path)
         _profile_ui_meta_fields(row, Path(str(p.path)))
+        bot_title = str(getattr(p, "bot_title", "") or "").strip()
+        if machine_name and row["name"] == "default" and not row["display_name"].strip() and not bot_title:
+            row["display_name"] = machine_name
         out.append(row)
-    # bot_mode_protocol: this backend injects the Bot Mode teammate-messaging protocol into every
     # session, so clients must not append it to SOUL.md. install_id (same value as /api/status)
     # lets a multi-connection client prove WHICH machine answered a routed list.
     from hermes_cli.install_identity import get_install_id

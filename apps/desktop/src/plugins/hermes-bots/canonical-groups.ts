@@ -209,7 +209,10 @@ const botLabel = (member: GroupMember) => String(member.title || member.display_
 /** A peer's name in the room: its own, then the connection it runs on, so two computers' default
  *  Bots never read alike. */
 function peerLabel(member: GroupMember) {
-  return member.connectionLabel ? `${botLabel(member)} · ${member.connectionLabel}` : botLabel(member)
+  const label = botLabel(member)
+  const connection = member.connectionLabel?.trim()
+
+  return connection && label.toLowerCase() !== connection.toLowerCase() ? `${label} · ${connection}` : label
 }
 
 const baseHandle = (member: GroupMember) => member.handle ?? member.route?.targetProfile ?? member.targetProfile ?? member.name
@@ -217,16 +220,33 @@ const baseHandle = (member: GroupMember) => member.handle ?? member.route?.targe
 /** One member as `groups.create` takes it: a Bot here as its own profile, a pinned peer as the
  *  profile its gateway lends under its handle, or handle-connection when another member has that
  *  handle. */
-function rosterEntry(member: GroupMember, members: GroupMember[], pin: CanonicalPeerPin | null, mixed: boolean): CanonicalRoomMember {
+function rosterEntry(
+  member: GroupMember,
+  members: GroupMember[],
+  pin: CanonicalPeerPin | null,
+  mixed: boolean,
+  route?: CanonicalGroupRoute
+): CanonicalRoomMember {
   const base = baseHandle(member)
   const rivals = members.filter(other => other !== member && baseHandle(other).toLowerCase() === base.toLowerCase())
 
   if (!pin) {
     const profile = member.route?.targetProfile ?? member.targetProfile ?? member.name
-    // Saved on the gateway and read from any computer: "This device" would be wrong elsewhere.
-    const display = member.display_name || (mixed && profile === 'default' && base !== 'hermes' ? botLabel(member) : undefined)
+    const isLocal = (other: GroupMember) => (route ? onCanonicalConnection(route, other) : true)
+    const localRivals = rivals.filter(isLocal)
+    let handle = base
 
-    return { member_id: profile, profile, handle: base, target: { kind: 'local', profile },
+    if (localRivals.length && base.toLowerCase() !== profile.toLowerCase()) {
+      const hermesTaken =
+        Boolean(member.hermesHandleTaken) ||
+        members.some(other => other !== member && baseHandle(other).toLowerCase() === 'hermes')
+      handle = profile.toLowerCase() === 'default' && !hermesTaken ? 'hermes' : profile
+    }
+
+    // Saved on the gateway and read from any computer: "This device" would be wrong elsewhere.
+    const display = member.display_name || (mixed && profile === 'default' && handle !== 'hermes' ? botLabel(member) : undefined)
+
+    return { member_id: profile, profile, handle, target: { kind: 'local', profile },
       ...(display ? { display_name: display } : {}) }
   }
 
@@ -262,7 +282,7 @@ export function canonicalGroupRoster(
       return { problem: 'otherConnection' }
     }
 
-    const entry = rosterEntry(member, members, pin, mixed)
+    const entry = rosterEntry(member, members, pin, mixed, route)
     const keys = [`handle:${entry.handle}`, `id:${entry.member_id}`, ...(pin ? [] : [`profile:${entry.profile}`])].map(key => key.toLowerCase())
 
     if (!entry.profile.trim() || !entry.handle.trim() || keys.some(key => seen.has(key))) {

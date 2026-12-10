@@ -11,6 +11,45 @@
 import { aliasIdentityFor } from './routing'
 import type { BotMeta, RosterRow } from './types'
 
+const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/
+const HOST_PORT = /^[^\s/:]+:\d{1,5}$/
+const USER_HOST = /^[^\s]+@[^\s]+$/
+const DOTTED_HOST = /^[^\s]+\.[^\s]+$/
+const IPV6 = /^[0-9a-f:]+(?:%[0-9a-z._-]+)?$/i
+
+/** Whether *label* is the name of a machine, not its generic title ("This device") or a raw
+ *  address / host-derived label. Kept in the plugin (the plugin fence forbids `@/…` imports);
+ *  the core's `@/lib/machine-label` is its twin for every non-plugin surface. */
+export function isMachineDisplayName(label: null | string | undefined): boolean {
+  const name = (label ?? '').trim()
+
+  if (!name) {
+    return false
+  }
+
+  const lowered = name.toLowerCase()
+
+  if (
+    lowered === 'this device' ||
+    lowered === 'hermes host' ||
+    lowered === 'hermes machine' ||
+    lowered === 'local' ||
+    lowered === 'localhost'
+  ) {
+    return false
+  }
+
+  if (SCHEME.test(name) || IPV4.test(name) || HOST_PORT.test(name) || USER_HOST.test(name) || DOTTED_HOST.test(name)) {
+    return false
+  }
+  if (name.startsWith('[') && name.includes(']')) {
+    return false
+  }
+
+  return !(IPV6.test(name) && name.includes(':'))
+}
+
 export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): string {
   // A configured alias route claiming this row overrides source-derived
   // identity: the friendly alias name must survive hosted-session
@@ -24,22 +63,22 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): str
     ? ''
     : String(bot?.ui_meta?.['hermes-bots']?.title || (typeof bot?.title === 'string' ? bot.title : '')).trim()
 
-  // Only THIN rows from another source trade the friendly name for their
-  // connection label — the active gateway's own default must keep reading
-  // "Hermes". Annotated active rows carry sourceScoped too, and keying this
-  // off sourceScoped renamed the user's main agent to an IP-derived label
-  // (community report, Aug 17 2026). A name its own backend reports is a real
-  // name, never traded for a Desktop-side label.
+  // An untitled "default" reads as the name of the machine its row lives on —
+  // the active gateway's own included (a Webapp on "Spark" shows "Spark", as
+  // the fleet's other machines do) — but only when that label is a real name,
+  // never "This device" or a raw address, which would replace "Hermes" with
+  // something no person named (community report, Aug 17 2026). Annotated
+  // active rows carry sourceScoped too, so this keys off the label itself. A
+  // name its own backend reports is a real name, never traded for a label.
   if (
-    bot?.remoteSource &&
     (bot.name || '').trim().toLowerCase() === 'default' &&
-    bot.connectionLabel &&
+    isMachineDisplayName(bot.connectionLabel) &&
     !alias &&
     !meta?.title?.trim() &&
     !backendTitle &&
     !bot.display_name?.trim()
   ) {
-    return bot.connectionLabel
+    return bot.connectionLabel!.trim()
   }
 
   if (meta?.title?.trim()) {

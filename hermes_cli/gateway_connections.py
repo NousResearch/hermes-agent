@@ -29,6 +29,7 @@ sync's own writer.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from contextlib import contextmanager
@@ -67,6 +68,7 @@ __all__ = [
     "dial_snapshot",
     "drop_tokens",
     "find_connection",
+    "local_machine_display_name",
     "mutate_registry",
     "public_registry",
     "read_registry",
@@ -446,3 +448,36 @@ def drop_tokens(connection_ids: list[str], root: Optional[Path] = None) -> None:
             doc["tokens"].pop(connection_id, None)
         doc["revision"] += 1
         _replace(path, doc, corrupt, still_ours)
+
+
+_MACHINE_GENERIC_LABELS = frozenset({"this device", "hermes host", "hermes machine", "local", "localhost"})
+
+
+def local_machine_display_name(root: Optional[Path] = None) -> str:
+    """The saved local connection's real machine name (a Cloud host's name), or "".
+
+    Presentation-only: an untitled ``default`` profile reads as "Spark" on the machine named
+    Spark, while profile.yaml is never written and an explicit display_name/bot_title still wins.
+    """
+    path = store_path(root)
+    if not path.is_file():
+        return ""
+    try:
+        registry = read_registry(path)
+    except (ConnectionStoreError, ConnectionStoreBusy):
+        return ""
+    local = next((c for c in registry["connections"] if c["id"] == "local"), None)
+    label = str((local or {}).get("label") or "").strip()
+    if not label or label.casefold() in _MACHINE_GENERIC_LABELS:
+        return ""
+    if (
+        re.match(r"^[a-z][a-z0-9+.-]*://", label, re.IGNORECASE)
+        or re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", label)
+        or re.fullmatch(r"[^\s/:]+:\d{1,5}", label)
+        or re.fullmatch(r"[^\s]+@[^\s]+", label)
+        or re.fullmatch(r"[^\s]+\.[^\s]+", label)
+    ):
+        return ""
+    if label.startswith("[") and "]" in label:
+        return ""
+    return "" if re.fullmatch(r"[0-9a-f:]+(?:%[0-9a-z._-]+)?", label, re.IGNORECASE) and ":" in label else label

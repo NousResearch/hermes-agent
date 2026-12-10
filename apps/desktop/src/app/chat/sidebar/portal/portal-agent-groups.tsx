@@ -260,7 +260,7 @@ function AgentCard({
   return (
     <div
       aria-current={selected ? 'true' : undefined}
-      aria-label={`${agent.label} · ${agent.gateway}`}
+      aria-label={agent.label === agent.gateway ? agent.label : `${agent.label} · ${agent.gateway}`}
       data-slot="agent-group"
       role="group"
     >

@@ -11,7 +11,7 @@ import { atom, host, queryClient, useQuery, useValue } from '@hermes/plugin-sdk'
 
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
-import { displayName } from './labels'
+import { displayName, isMachineDisplayName } from './labels'
 import {
   aliasIdentityFor,
   beginAliasRouteIndex,
@@ -1425,7 +1425,14 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
       alias.name
     : null
 
-  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, bot?.display_name]
+  // An untitled default on a real Cloud machine answers to that machine's name too (`@spark`),
+  // after every explicit name so a user title/display still wins.
+  const machineName =
+    String(bot?.name || '').trim().toLowerCase() === 'default' && isMachineDisplayName(bot?.connectionLabel)
+      ? bot?.connectionLabel
+      : null
+
+  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, bot?.display_name, machineName]
 }
 
 /** The tag autocomplete inserts for a bot: the renamed (friendly) slug when

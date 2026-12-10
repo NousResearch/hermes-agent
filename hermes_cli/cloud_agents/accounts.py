@@ -78,13 +78,53 @@ def account_key(user_id: str, org_id: str) -> str:
     return f"{user_id}:{org_id}"
 
 
-def _installs() -> dict[str, str]:
+def _doc() -> dict[str, Any]:
     try:
         doc = json.loads(store_path().read_text(encoding="utf-8-sig"))
     except (FileNotFoundError, ValueError):
         return {}
-    installs = doc.get("installs") if isinstance(doc, dict) else None
+    return doc if isinstance(doc, dict) else {}
+
+
+def _installs() -> dict[str, str]:
+    installs = _doc().get("installs")
     return {k: v for k, v in (installs if isinstance(installs, dict) else {}).items() if isinstance(v, str)}
+
+
+def _self_labels(doc: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    labels = (doc if doc is not None else _doc()).get("selfLabels")
+    return {k: v for k, v in (labels if isinstance(labels, dict) else {}).items()
+            if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def self_label(account_id: str) -> Optional[str]:
+    """The Cloud machine name auto-applied to *account_id*'s ``local`` row, if still recorded."""
+    return _self_labels().get(account_id)
+
+
+def remember_self_label(account_id: str, label: str) -> None:
+    """Record *label* as the auto-applied self label for *account_id* (survives restarts)."""
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with ui_preferences._store_lock(path):
+        doc = _doc()
+        atomic_json_write(path, {**doc, "version": 1,
+                                 "selfLabels": {**_self_labels(doc), account_id: label}}, mode=0o600)
+
+
+def forget_self_label(account_id: str) -> Optional[str]:
+    """Drop and return *account_id*'s auto-applied label (a sign-out restored the default)."""
+    path = store_path()
+    if not path.exists():
+        return None
+    with ui_preferences._store_lock(path):
+        doc = _doc()
+        labels = _self_labels(doc)
+        applied = labels.pop(account_id, None)
+        if applied is None:
+            return None
+        atomic_json_write(path, {**doc, "version": 1, "selfLabels": labels}, mode=0o600)
+    return applied
 
 
 def is_held(account: Account) -> bool:
@@ -182,6 +222,13 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
     if install is not None and install.id == account_key(install.user_id, _UNKNOWN_ORG):
         return None
     home, now = str(get_hermes_home()), install.id if install else None
+    if install is None:
+        # Clear the live login marker before any early return so an in-flight relist fails is_held()
+        # instead of resurrecting signed-out rows or self-labels once its portal call returns.
+        with _logins_lock:
+            _install_logins[home] = None
+        with _auth._RESOLVE_TOKEN_CACHE_LOCK:
+            _auth._RESOLVE_TOKEN_CACHE.pop(hermes_home_key(), None)
     if _installs().get(home) == now:
         return None
     path = store_path()
@@ -189,11 +236,12 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
     with ui_preferences._store_lock(path):
         if install is not None and not is_held(install):  # listed before a switch to another login
             return None
+        doc = _doc()
         installs = _installs()
         before = installs.pop(home, None)
         if now is not None:
             installs[home] = now
-        atomic_json_write(path, {"version": 1, "installs": installs}, mode=0o600)
+        atomic_json_write(path, {**doc, "version": 1, "installs": installs}, mode=0o600)
     return before if before and before != now and before not in installs.values() else None
 
 

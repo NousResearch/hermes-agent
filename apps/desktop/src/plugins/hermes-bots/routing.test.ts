@@ -120,8 +120,8 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     ])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    // Ambiguous: fall back to the source label, not a guessed alias.
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    // Ambiguous: drop the alias; the dotted hostname label falls back to Hermes.
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 
   it('never lets the alias row claim its own alias entry', () => {
@@ -148,7 +148,7 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     indexAliasRoutes([{ connectionId: 'local', mode: 'local', profile: 'rune', targetProfile: 'rune' }])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 })
 

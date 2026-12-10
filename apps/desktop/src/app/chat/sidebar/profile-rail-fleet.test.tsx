@@ -95,8 +95,9 @@ vi.mock('@/store/profile', () => ({
   ALL_PROFILES: '*',
   normalizeProfileKey: (name: string) => name,
   prewarmProfilePick: vi.fn(),
-  profileLabel: (profile: { display_name?: string; name: string }) =>
-    (profile.display_name ?? '').trim() || profile.name,
+  profileLabel: (profile: { display_name?: string; name: string }, machineName?: null | string) =>
+    (profile.display_name ?? '').trim() ||
+    (profile.name === 'default' && machineName && machineName !== 'This device' ? machineName : profile.name),
   refreshActiveProfile: vi.fn().mockResolvedValue(undefined),
   selectProfile: (name: string) => selectProfile(name),
   setProfileColor: vi.fn(),
@@ -389,7 +390,7 @@ describe('ProfileRail fleet mode', () => {
       for (const target of [
         { label: 'builder', connectionId: null, profile: 'builder' },
         { label: 'scout · Gateway A', connectionId: 'gateway-a', profile: 'scout' },
-        { label: 'default · Gateway A', connectionId: 'gateway-a', profile: 'default' }
+        { label: 'Gateway A', connectionId: 'gateway-a', profile: 'default' }
       ]) {
         if (condensed) {
           fireEvent.pointerDown(screen.getByRole('button', { name: 'Profiles' }), { button: 0, ctrlKey: false })
@@ -511,12 +512,12 @@ describe('ProfileRail fleet mode', () => {
       '[data-slot="profile-rail-gateway"][data-connection-id="gateway-b"]'
     ) as HTMLElement
 
-    const gatewayBHome = within(gatewayB).getByRole('button', { name: 'default · Gateway B' })
+    const gatewayBHome = within(gatewayB).getByRole('button', { name: 'Gateway B' })
     expect(gatewayBHome.querySelector('.codicon-home')).toBeTruthy()
 
     // The active gateway's own squares are unchanged and unqualified.
     expect(screen.getByRole('button', { name: 'scout' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'default' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Gateway A' })).toBeTruthy()
 
     // Fleet pill: "all on this gateway" replaces the default↔all toggle.
     expect(screen.getByRole('button', { name: 'All profiles on this gateway' })).toBeTruthy()
@@ -534,7 +535,7 @@ describe('ProfileRail fleet mode', () => {
         '[data-slot="profile-rail-divider"][data-connection-id="gateway-b"] [data-slot="profile-rail-unreachable"]'
       )
     ).toBeTruthy()
-    expect(within(gatewayB as HTMLElement).getByRole('button', { name: 'default · Gateway B' })).toBeTruthy()
+    expect(within(gatewayB as HTMLElement).getByRole('button', { name: 'Gateway B' })).toBeTruthy()
   })
 
   it('re-homes onto the exact (gateway, profile) when an at-rest square is clicked', async () => {
@@ -713,7 +714,7 @@ describe('ProfileRail fleet mode', () => {
     expect(localDevice.querySelector('.codicon-device-desktop')).toBeTruthy()
     expect(localDevice.querySelector('.codicon-home')).toBeNull()
 
-    const gatewayBHome = screen.getByRole('menuitem', { name: 'default · Gateway B' })
+    const gatewayBHome = screen.getByRole('menuitem', { name: 'Gateway B' })
     expect(gatewayBHome.querySelector('.codicon-home')).toBeTruthy()
   })
 

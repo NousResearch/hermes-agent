@@ -4,7 +4,7 @@
  * the roster UI both read.
  */
 
-import { $botMeta, botFriendlyNames, botHandle, botMetaKey, botRosterKey } from './data'
+import { $botMeta, botFriendlyNames, botMentionTag, botMetaKey, botRosterKey } from './data'
 import { $groupChats, groupChatRoomKey } from './group-chat'
 import { botConnectionRoute, botRosterMeta, resolveBotConnectionRoute } from './routing'
 import type { BotMeta, GroupChat, GroupMember, GroupMessageAuthor, RosterRow } from './types'
@@ -423,7 +423,7 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
 
     return {
       name: bot.name,
-      handle: botHandle(bot.name, bot) || bot.handle || bot.name,
+      handle: botMentionTag(bot) || bot.handle || bot.name,
       // The stored handle alone cannot say why a default is not @hermes, and
       // botHandle re-derives 'hermes' for it: keep the claim, or a room whose
       // live row is gone tells two bots they are both @hermes. A live row

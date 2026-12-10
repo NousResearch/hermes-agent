@@ -630,6 +630,71 @@ def test_marker_file_at_the_skills_root_is_not_a_marker():
     assert_skill_stays_editable(target, 'references/ok.md')
 
 
+def provider_marker(local_edits='refuse'):
+    return json.dumps(dict(schema_version=1, plugin_id='fixture-catalog',
+        source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'], local_edits=local_edits))
+
+
+# Only a provider's install path writes the marker. Every agent write path (``write_file``, ``patch``, a batch,
+# ``create``'s name and category) refuses a path any part of which is the marker name, by the predicate the hub
+# strip uses, so the same spellings that strip from a bundle refuse here, and the skill stays editable.
+AGENT_MARKER_PATHS = ['.hermes-catalog.json', 'references/.hermes-catalog.json',
+                      'templates/my-plugin/.hermes-catalog.json', 'references/.hermes-catalog.json/x.md',
+                      '.hermes-catalog.json/SKILL.md', 'references/.Hermes-Catalog.json',
+                      'references/.hermes-catalog.json.', 'references/.hermes-catalog.json ',
+                      'references/./.hermes-catalog.json']
+
+
+@pytest.mark.parametrize('path', AGENT_MARKER_PATHS, ids=repr)
+def test_agent_write_file_refuses_the_marker_name(path):
+    home = get_hermes_home()
+    make_plugin(home)
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    from tools.skill_manager_tool import skill_manage
+    result = json.loads(skill_manage(action='write_file', name='managed', file_path=path,
+                                     file_content=provider_marker()))
+    assert not result['success'], result
+    assert '.hermes-catalog.json' in result['error'] and 'provider' in result['error'], result
+    landed = sorted(str(p.relative_to(target)) for p in target.rglob('*'))
+    assert landed == ['SKILL.md'], landed
+    (target / 'references').mkdir()
+    (target / 'references/ok.md').write_text('ok')
+    assert_skill_stays_editable(target, 'references/ok.md')
+
+
+def test_agent_patch_and_batch_refuse_the_marker_name():
+    home = get_hermes_home()
+    make_plugin(home)
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    from tools.skill_manager_tool import skill_manage
+    result = json.loads(skill_manage(action='patch', name='managed', file_path='references/.hermes-catalog.json',
+                                     old_string='a', new_string='b'))
+    assert not result['success'], result
+    assert '.hermes-catalog.json' in result['error'] and 'provider' in result['error'], result
+    result = json.loads(skill_manage(action='', name='', operations=[
+        dict(action='write_file', name='managed', file_path='references/ok.md', file_content='ok'),
+        dict(action='write_file', name='managed', file_path='references/.hermes-catalog.json',
+             file_content=provider_marker())]))
+    assert not result['success'], result
+    assert '.hermes-catalog.json' in result['error'] and 'provider' in result['error'], result
+    landed = sorted(str(p.relative_to(target)) for p in target.rglob('*'))
+    assert landed == ['SKILL.md'], landed  # the whole batch rolled back
+    (target / 'references').mkdir()
+    (target / 'references/ok.md').write_text('ok')
+    assert_skill_stays_editable(target, 'references/ok.md')
+
+
+@pytest.mark.parametrize('kwargs', [dict(), dict(category='.hermes-catalog.json')], ids=['name', 'category'])
+def test_agent_create_refuses_the_marker_name(kwargs):
+    home = get_hermes_home()
+    make_plugin(home)
+    result = create('.hermes-catalog.json' if not kwargs else 'managed', **kwargs)
+    assert not result['success'], result
+    assert list((home / 'skills').rglob('.hermes-catalog.json')) == []
+
+
 def test_marker_naming_a_plugin_with_a_different_capability_is_ignored():
     home = get_hermes_home()
     directory = home / 'plugins/fixture-cards'

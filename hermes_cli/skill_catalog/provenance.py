@@ -12,6 +12,16 @@ from hermes_cli.skill_catalog.validation import CatalogError, _reference
 MARKER = '.hermes-catalog.json'
 
 
+def _is_catalog_marker(rel_path):
+    """Whether any part of ``rel_path`` is the marker name as it lands on disk. The hub strip and every agent
+    writer share this one predicate: ``_normalize_bundle_path`` trims the path and drops ``.`` parts, and
+    Windows/macOS fold case (Windows also trailing dots and spaces), so each part is judged trimmed and
+    case-folded. Every part is judged, not only the last: ``.hermes-catalog.json/x.md`` lands the marker's
+    name as a folder. Only a provider's install path writes the marker."""
+    parts = [part for part in str(rel_path).strip().replace('\\', '/').split('/') if part not in ('', '.')]
+    return any(part.rstrip(' .').casefold() == MARKER for part in parts)
+
+
 def installed_plugins():
     directories = resolve_manifest_winners(collect_directory_manifests(get_hermes_home()))
     return {**{manifest_key(m): m for m in discover_entrypoint_manifests()}, **directories}

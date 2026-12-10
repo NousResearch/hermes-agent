@@ -10,6 +10,7 @@ dispatcher's write txns); it carries its credential in the query string (browser
 from __future__ import annotations
 
 import asyncio
+import getpass
 import importlib
 import json
 import logging
@@ -57,8 +58,9 @@ def _dashboard_author(request: Request, client_author: Optional[str] = None) -> 
     dashboard can attribute comments, uploads and new tasks to whoever actually
     signed in, and a client cannot spoof another user by sending a different
     ``author``. Loopback mode (``auth_required`` False) has no interactive
-    identity: there the client-supplied name is kept as today, defaulting to
-    ``dashboard``.
+    identity: there the client-supplied name is kept as today, and a write that
+    names nobody is the person signed in to the machine hosting the board, so a
+    human's note never reads as an app label such as ``dashboard``.
     """
     session = getattr(request.state, "session", None)
     if session is not None:
@@ -66,7 +68,15 @@ def _dashboard_author(request: Request, client_author: Optional[str] = None) -> 
             value = str(getattr(session, attr, "") or "").strip()
             if value:
                 return value
-    return (client_author or "").strip() or "dashboard"
+    return (client_author or "").strip() or _host_user() or "dashboard"
+
+
+def _host_user() -> str:
+    """The OS account running this gateway, or ``""`` when it has no name (a bare container uid)."""
+    try:
+        return getpass.getuser().strip()
+    except (KeyError, OSError):
+        return ""
 
 
 # --- Connection / board helpers ---------------------------------------------
@@ -824,7 +834,7 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
 
 class CommentBody(BaseModel):
     body: str
-    author: Optional[str] = "dashboard"
+    author: Optional[str] = None
 
 
 @router.post("/tasks/{task_id}/comments")

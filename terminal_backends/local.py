@@ -608,13 +608,15 @@ def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = 
 def keep_launch_login_name(env: dict, target_home: str | Path, source: Mapping[str, str] | None = None) -> dict:
     """Put the launch dashboard login's username and password verifier from *source* (the process
     env) into the env of a child that starts *target_home*'s gateway, when that home is the launch
-    profile's own; a routed profile's gateway never gets them."""
+    profile's own, with the vault credentials that gateway authenticates with
+    (:func:`_restore_bootstrap_tokens`); a routed profile's gateway never gets them."""
     source = os.environ if source is None else source
     if _is_routed_home(target_home):
         return env
     for name in DASHBOARD_LAUNCH_LOGIN_ENV:
         if source.get(name) and not env.get(name):
             env[name] = source[name]
+    _restore_bootstrap_tokens(env, source)
     return env
 
 

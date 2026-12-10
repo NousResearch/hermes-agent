@@ -121,6 +121,28 @@ def test_hermes_own_vault_children_keep_1password_access(sentinels):
     assert observe_child(local.hermes_subprocess_env(inherit_credentials=True), kept) == withheld
 
 
+@pytest.mark.parametrize(("profile", "kept"), [("work", True), ("other", False)])
+def test_dashboard_gateway_action_keeps_1password_access_for_its_own_profile_only(
+        sentinels, monkeypatch, profile, kept):
+    """A ``hermes -p work dashboard`` restarting its own gateway hands the replacement the
+    1Password session/Connect credentials, as a direct restart of that gateway does; an action
+    for another profile's gateway never gets them."""
+    import hermes_constants
+    from hermes_cli.web_server_gateway import _profile_action_environment
+
+    root = sentinels / "hermes"
+    for name in ("work", "other"):
+        (root / "profiles" / name).mkdir(parents=True)
+        (root / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+    monkeypatch.setattr(hermes_constants, "_default_hermes_root_memo", None)
+    names = [*OP_VAULT_AUTH, *LOOKALIKES]
+    env = _profile_action_environment(["-p", profile, "gateway", "restart"])
+    assert env["HERMES_HOME"] == str(root / "profiles" / profile)
+    vault = {k: _sentinel(k) for k in OP_VAULT_AUTH} if kept else dict.fromkeys(OP_VAULT_AUTH)
+    assert observe_child(env, names) == {**vault, **_ordinary(LOOKALIKES)}
+
+
 def test_execute_code_project_interpreter_startup_never_sees_hermes_credentials(
         sentinels, project_python, monkeypatch):  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
     """The project venv's own startup code (``sitecustomize``) runs in Hermes' interpreter probe

@@ -1180,19 +1180,23 @@ function createPickActivationGuard(intent: number): {
   signal: AbortSignal
 } {
   const controller = new AbortController()
+  const abort = () => {
+    clearPendingDraftPick(intent)
+    controller.abort()
+  }
   const stopIntent = $newChatIntentRevision.listen(revision => {
     if (revision !== intent) {
-      controller.abort()
+      abort()
     }
   })
   const stopSelected = $selectedStoredSessionId.listen(sessionId => {
     if (sessionId) {
-      controller.abort()
+      abort()
     }
   })
   const stopActive = $activeSessionId.listen(sessionId => {
     if (sessionId) {
-      controller.abort()
+      abort()
     }
   })
 
@@ -1235,17 +1239,25 @@ function runRailSwitch(
     void trackProfileSwitch(target, activation, () => attempt(true))
       .then(() => {
         if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
+          if (pickIntent !== undefined) {
+            clearPendingDraftPick(pickIntent)
+          }
+
           return
         }
 
         return onActivated?.()
       })
       .catch((error: unknown) => {
-        onFailed?.()
+        if (pickIntent !== undefined) {
+          clearPendingDraftPick(pickIntent)
+        }
 
         if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
           return
         }
+
+        onFailed?.()
 
         if (!notifyRemoteOverrideAuthFailure(target, error)) {
           notifyError(error, failedTitle)
@@ -1428,6 +1440,8 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
   })
     .then(() => {
       if (guard.signal.aborted || currentNewChatIntent() !== intent) {
+        clearPendingDraftPick(intent)
+
         return
       }
 

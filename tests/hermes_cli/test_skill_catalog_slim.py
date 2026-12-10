@@ -475,9 +475,9 @@ def test_read_timeout_is_a_timeout_not_a_review_prompt(catalog, monkeypatch):
 BUNDLED = 'security-guidance'  # a bundled plugin that declares no skills.catalog capability
 
 
-def bundled_marker(local_edits='refuse'):
-    source = source_id(BUNDLED, 'team')
-    return dict(schema_version=1, plugin_id=BUNDLED, source=source, identifier=source + ':item',
+def bundled_marker(local_edits='refuse', plugin_id=BUNDLED):
+    source = source_id(plugin_id, 'team')
+    return dict(schema_version=1, plugin_id=plugin_id, source=source, identifier=source + ':item',
                 local_edits=local_edits)
 
 
@@ -519,6 +519,29 @@ def test_unreadable_marker_refuses_its_own_folder_only():
     (stray / 'SKILL.md').unlink()  # a marker-only folder is not a skill, so the name is free elsewhere
     result = create('managed', category='other')
     assert result['success'], result
+
+
+def test_marker_naming_a_plugin_with_a_different_capability_is_ignored():
+    home = get_hermes_home()
+    directory = home / 'plugins/fixture-cards'
+    directory.mkdir(parents=True)
+    (directory / 'plugin.yaml').write_text(
+        'name: fixture-cards\nversion: 1.0.0\ncapabilities:\n  - conversation.cards\n')
+    (directory / '__init__.py').write_text('def register(ctx):\n    pass\n')
+    from hermes_cli.skill_catalog import provenance
+    assert provenance.installed_plugins()['fixture-cards'].capabilities == ['conversation.cards']
+    target = home / 'skills/managed'
+    target.mkdir(parents=True)
+    (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
+    (target / '.hermes-catalog.json').write_text(json.dumps(bundled_marker(plugin_id='fixture-cards')))
+    from tools.skill_manager_tool import skill_manage
+    changed = '---\nname: managed\ndescription: Managed\n---\nChanged'
+    result = json.loads(skill_manage(action='edit', name='managed', content=changed))
+    assert result['success'], result
+    assert (target / 'SKILL.md').read_text() == changed
+    from hermes_cli.skill_catalog import installed
+    row, = installed.extend_installed_rows([dict(name='managed')])
+    assert 'provenance' not in row, row
 
 
 # Spellings of the marker a bundle can ship. ``_normalize_bundle_path`` trims the whole path and drops ``.``

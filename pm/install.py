@@ -11,10 +11,9 @@ import threading
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from pm import paths
-from pm.downloader import DownloadPaused, ProgressFn
 from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
@@ -25,6 +24,9 @@ from pm.registry import get_package, walk
 from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name,
                       matching_tree_digest, merge_tree, tree_digest)
 
+if TYPE_CHECKING:
+    from pm.downloader import ProgressFn
+
 LOG = logging.getLogger(__name__)
 
 # ``progress(stage, done, total, label)`` reports download/unpack/verify;
@@ -33,6 +35,10 @@ LOG = logging.getLogger(__name__)
 
 def _prepare_artifacts(package, store, scratch, artifacts, version, target, *,
                        progress=None, pause_event=None, download_progress=None):
+    # pm.downloader is imported where an install runs: its import builds an HTTPS opener, and every
+    # CLI start reads installed state through this module.
+    from pm.downloader import DownloadPaused
+
     def tick(done, total, ranges):
         if progress is not None:
             active = next(reversed(ranges))
@@ -502,6 +508,8 @@ def _install(
     _commit_lock: threading.Lock | None = None,
 ) -> Path:
     """Realize one pin. Host installs commit facts; cross-target stages carry a marker."""
+    from pm.downloader import DownloadPaused  # see _prepare_artifacts
+
     version = lockfile.version(package.name)
     if version is None:
         raise InstallError(

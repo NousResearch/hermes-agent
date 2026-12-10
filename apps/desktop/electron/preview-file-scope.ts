@@ -128,8 +128,8 @@ function trackPreviewGuest(guest: WebContents): void {
  * Gate every `file://` load on a preview-family session. Install before the guest's first
  * request (at `will-attach-webview`); idempotent per session. Electron keeps a single
  * `onBeforeRequest` listener per session and nothing else registers one on the preview
- * family, so a future hook there must be folded into this one. Requests without a
- * webContents (workers) have no pin and are refused.
+ * family, so a future hook there must be folded into this one. A request no tab owns is
+ * refused, top-level or not.
  */
 export function installPreviewFileScope(session: Session): Session {
   if (gatedSessions.has(session)) {
@@ -140,11 +140,12 @@ export function installPreviewFileScope(session: Session): Session {
   session.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (details, callback) => {
     const guest = details.webContents
 
-    if (guest) {
-      trackPreviewGuest(guest)
+    if (!guest) {
+      return callback({ cancel: true })
     }
 
-    callback({ cancel: !previewFileVerdict(realLocalPath(details.url), details.resourceType, guest && pins.get(guest.id)) })
+    trackPreviewGuest(guest)
+    callback({ cancel: !previewFileVerdict(realLocalPath(details.url), details.resourceType, pins.get(guest.id)) })
   })
 
   return session

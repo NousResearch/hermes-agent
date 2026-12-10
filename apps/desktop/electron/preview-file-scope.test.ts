@@ -135,6 +135,14 @@ describe('preview file:// gate', () => {
     expect(await load(at('A', 'style.css'), 'script')).toBe(false)
   })
 
+  it('refuses a top-level load no tab owns, but not a tab opening its first page', async () => {
+    const { load, session } = fakeSession()
+    installPreviewFileScope(session)
+
+    expect(await load(at('A', 'index.html'), 'mainFrame')).toBe(false)
+    expect(await load(at('A', 'index.html'), 'mainFrame', fakeGuest())).toBe(true)
+  })
+
   // Trailing spaces are legal in POSIX names (not on Windows); a name is never trimmed or folded.
   it.skipIf(process.platform === 'win32')('keeps folder names exactly as they are on disk', async () => {
     for (const rel of ['site /index.html', 'site /leaf.txt', 'site/leaf.txt']) {

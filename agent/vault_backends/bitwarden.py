@@ -14,7 +14,6 @@ import logging
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -72,19 +71,34 @@ class BitwardenLoginBackend(LoginBackend):
         if _unlock.is_unlocked(self.name):
             return True
         try:
-            token = get_vault_store().load_external_session(self.name)
+            store = get_vault_store()
+            session = store.load_external_session(self.name)
         except Exception:  # health: allow BLE001 -- unreadable encrypted vault must fail closed without exposing a token
             # Missing/unreadable local vault means no usable cross-process session.
             return False
-        if not token:
+        if session is None:
             return False
-        generation = _unlock.begin_unlock(self.name)
+        token = session.token
         try:
+            # Never advertise a restored BW_SESSION as unlocked until the Bitwarden CLI has accepted it.
+            # `bw status` emits status metadata only; its stdout is deliberately discarded.
+            proc = run_cli([str(self._bw()), "status", "--nointeraction"], env=self._env(token), timeout=_TIMEOUT,
+                           label="bw", timeout_message="bw timed out", stdin=subprocess.DEVNULL)
+            if proc.returncode != 0 or not store.external_session_epoch_is_current(self.name, session.epoch):
+                store.revoke_external_session(self.name, expected_epoch=session.epoch)
+                return False
+            generation = _unlock.begin_unlock(self.name)
             return _unlock.store_session_token(self.name, token, generation)
+        except Exception:  # health: allow BLE001 -- validation/revocation failures must fail closed without token output
+            try:
+                store.revoke_external_session(self.name, expected_epoch=session.epoch)
+            except Exception:  # health: allow BLE001,S110 -- conditional revocation failure must still fail closed
+                pass
+            return False
         finally:
             del token
 
-    def _persist_session(self, token: str, generation: int) -> bool:
+    def _persist_session(self, token: str, generation: int, persistence_epoch: Optional[int]) -> bool:
         # A gateway-owned masked prompt remains deliberately process/session scoped: its owner teardown
         # must continue to drop it. The explicit terminal bootstrap has no gateway session and is the
         # only path that creates the cross-process bridge for Discord/API callers.
@@ -92,15 +106,19 @@ class BitwardenLoginBackend(LoginBackend):
             return False
         if _unlock.get_current_session_id() is not None:
             return True
+        assert persistence_epoch is not None
         # The manager token is now written only into the local vault ciphertext. A Lock that races
         # persistence fences the write with its generation and actively removes the record.
         try:
-            get_vault_store().store_external_session(
-                self.name, token, expires_at=time.time() + self._session_ttl_s()
+            persisted = get_vault_store().store_external_session(
+                self.name, token, expected_epoch=persistence_epoch, ttl_s=self._session_ttl_s()
             )
         except Exception as exc:
             _unlock.lock(self.name)
             raise RuntimeError("Bitwarden session could not be stored in the encrypted local vault") from exc
+        if not persisted:
+            _unlock.lock(self.name)
+            return False
         if _unlock.unlock_generation_is_current(self.name, generation):
             return True
         _revoke_persisted_session()
@@ -110,6 +128,12 @@ class BitwardenLoginBackend(LoginBackend):
         # bw refuses a piped password ("Master password is required"); its non-interactive contract is
         # --passwordenv: the variable exists only in the child's environment, never in argv or ours.
         generation = _unlock.begin_unlock(self.name)
+        persistence_epoch: Optional[int] = None
+        if _unlock.get_current_session_id() is None:
+            try:
+                persistence_epoch = get_vault_store().external_session_epoch(self.name)
+            except Exception as exc:
+                raise RuntimeError("Bitwarden encrypted local vault is unavailable; refusing persistent bootstrap") from exc
         proc = run_with_secret_env([str(self._bw()), "unlock", "--raw", "--nointeraction", "--passwordenv", "HERMES_BW_MASTER"],
                                    env=self._env(None), secret_env="HERMES_BW_MASTER", secret=master_password,
                                    timeout=_TIMEOUT, label="bw")
@@ -119,7 +143,7 @@ class BitwardenLoginBackend(LoginBackend):
             if "not logged in" in err.lower():
                 err = "not logged in — run `bw login` once in a terminal first"
             raise RuntimeError(f"Bitwarden unlock failed: {err or 'no session key'}")
-        if not self._persist_session(token, generation):
+        if not self._persist_session(token, generation, persistence_epoch):
             raise RuntimeError("Bitwarden was locked while unlocking; try again")
 
     def _run(self, *args: str) -> str:
@@ -156,6 +180,8 @@ class BitwardenLoginBackend(LoginBackend):
                     origin = normalize_origin(str(uri.get("uri") or ""))
                 except Exception:
                     continue
+                # HTTPS-only is an intentional browser-vault policy: never make plaintext HTTP a
+                # credential-fill target even when a Bitwarden/Vaultwarden item contains that URI.
                 if origin.startswith("https://") and origin not in origins:
                     origins.append(origin)
             if not origins:

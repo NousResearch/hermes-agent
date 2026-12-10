@@ -28,7 +28,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -41,6 +41,7 @@ from utils import atomic_write_bytes
 logger = logging.getLogger(__name__)
 
 VAULT_KINDS = ("login", "payment", "address")
+_MAX_EXTERNAL_SESSION_TTL_S = 24 * 60 * 60
 
 LOGIN_IDENTIFIER_TYPES = ("email", "phone", "username")
 
@@ -244,6 +245,15 @@ class VaultItemMeta:
         if len(self.allowed_origins) > 1:
             out["allowed_origins"] = list(self.allowed_origins)
         return out
+
+
+@dataclass(frozen=True)
+class ExternalSession:
+    """A decrypted external-manager session for server-side use only."""
+
+    token: str = field(repr=False)
+    epoch: int
+    expires_at: float
 
 
 class VaultStore:
@@ -732,64 +742,102 @@ class VaultStore:
             raise VaultError("invalid external vault backend name")
         return value
 
-    def store_external_session(self, backend: str, token: str, *, expires_at: float) -> None:
-        """Store a manager-issued token only inside the local vault ciphertext.
+    @staticmethod
+    def _external_session_epoch(document: dict[str, Any], name: str) -> int:
+        epochs = document.get("external_session_epochs")
+        value = epochs.get(name) if isinstance(epochs, dict) else 0
+        return value if isinstance(value, int) and value >= 0 else 0
 
-        The caller supplies a bounded absolute expiry; no master password is accepted or persisted.
+    @staticmethod
+    def _set_external_session_epoch(document: dict[str, Any], name: str, epoch: int) -> None:
+        epochs = document.get("external_session_epochs")
+        if not isinstance(epochs, dict):
+            epochs = {}
+            document["external_session_epochs"] = epochs
+        epochs[name] = epoch
+
+    def external_session_epoch(self, backend: str) -> int:
+        """Read the cross-process revocation fence for a manager session."""
+        name = self._external_session_name(backend)
+        with self._locked():
+            return self._external_session_epoch(self._read_document(), name)
+
+    def external_session_epoch_is_current(self, backend: str, epoch: int) -> bool:
+        name = self._external_session_name(backend)
+        return isinstance(epoch, int) and epoch >= 0 and self.external_session_epoch(name) == epoch
+
+    def store_external_session(self, backend: str, token: str, *, expected_epoch: int,
+                               ttl_s: int, now: Optional[float] = None) -> bool:
+        """Atomically persist a manager token only when its pre-unlock epoch is still current.
+
+        The API accepts a bounded TTL rather than an arbitrary absolute expiry, preventing callers
+        from extending a manager session past 24 hours. A stale epoch returns False without writing.
         """
         name = self._external_session_name(backend)
         if not isinstance(token, str) or not token:
             raise VaultError("external vault session token is empty")
-        try:
-            expiry = float(expires_at)
-        except (TypeError, ValueError) as exc:
-            raise VaultError("external vault session expiry is invalid") from exc
-        if expiry <= time.time():
-            raise VaultError("external vault session expiry must be in the future")
+        if not isinstance(expected_epoch, int) or expected_epoch < 0:
+            raise VaultError("external vault session epoch is invalid")
+        if not isinstance(ttl_s, int) or not 1 <= ttl_s <= _MAX_EXTERNAL_SESSION_TTL_S:
+            raise VaultError("external vault session TTL must be between 1 second and 24 hours")
+        current_time = time.time() if now is None else float(now)
         with self._locked():
             document = self._read_document()
+            if self._external_session_epoch(document, name) != expected_epoch:
+                return False
             sessions = document.get("external_sessions")
             if not isinstance(sessions, dict):
                 sessions = {}
                 document["external_sessions"] = sessions
-            sessions[name] = {"token": token, "expires_at": expiry}
-            document["version"] = max(int(document.get("version", 1) or 1), 2)
+            sessions[name] = {"token": token, "expires_at": current_time + ttl_s}
+            document["version"] = max(int(document.get("version", 1) or 1), 3)
             self._write_document(document)
+            return True
 
-    def load_external_session(self, backend: str, *, now: Optional[float] = None) -> Optional[str]:
-        """Return an unexpired token; malformed or expired records are deleted and fail closed."""
+    def load_external_session(self, backend: str, *, now: Optional[float] = None) -> Optional[ExternalSession]:
+        """Return an unexpired token + epoch; malformed/expired records are revoked and fail closed."""
         name = self._external_session_name(backend)
-        current = time.time() if now is None else float(now)
+        current_time = time.time() if now is None else float(now)
         with self._locked():
             document = self._read_document()
             sessions = document.get("external_sessions")
             record = sessions.get(name) if isinstance(sessions, dict) else None
             token = record.get("token") if isinstance(record, dict) else None
             expiry = record.get("expires_at") if isinstance(record, dict) else None
+            epoch = self._external_session_epoch(document, name)
             try:
                 valid = (isinstance(token, str) and bool(token)
-                         and isinstance(expiry, (int, float, str)) and float(expiry) > current)
+                         and isinstance(expiry, (int, float, str)) and float(expiry) > current_time)
             except (TypeError, ValueError):
                 valid = False
             if valid:
-                return token
+                assert isinstance(token, str)
+                assert isinstance(expiry, (int, float, str))
+                return ExternalSession(token, epoch=epoch, expires_at=float(expiry))
             if isinstance(sessions, dict) and name in sessions:
                 sessions.pop(name, None)
-                document["version"] = max(int(document.get("version", 1) or 1), 2)
+                self._set_external_session_epoch(document, name, epoch + 1)
+                document["version"] = max(int(document.get("version", 1) or 1), 3)
                 self._write_document(document)
             return None
 
-    def revoke_external_session(self, backend: str) -> None:
-        """Delete a persisted manager token. Idempotent and intentionally value-blind."""
+    def revoke_external_session(self, backend: str, *, expected_epoch: Optional[int] = None) -> bool:
+        """Atomically delete a token and advance its fence; an expected stale epoch changes nothing."""
         name = self._external_session_name(backend)
+        if expected_epoch is not None and (not isinstance(expected_epoch, int) or expected_epoch < 0):
+            raise VaultError("external vault session epoch is invalid")
         with self._locked():
             document = self._read_document()
+            current_epoch = self._external_session_epoch(document, name)
+            if expected_epoch is not None and current_epoch != expected_epoch:
+                return False
             sessions = document.get("external_sessions")
-            if not isinstance(sessions, dict) or name not in sessions:
-                return
-            sessions.pop(name, None)
-            document["version"] = max(int(document.get("version", 1) or 1), 2)
+            if isinstance(sessions, dict):
+                sessions.pop(name, None)
+            self._set_external_session_epoch(document, name, current_epoch + 1)
+            document["version"] = max(int(document.get("version", 1) or 1), 3)
             self._write_document(document)
+            return True
 
     @staticmethod
     def _validated(

@@ -1550,14 +1550,21 @@ class _GatewayRestartOutcome:
     #: ``failed_or_stale_units``: the Windows resume merge and an aborted phase add to that list, and
     #: neither gets this systemctl/launchctl advice.
     unrestarted_units: list = field(default_factory=list)
+    #: On-demand gateways (``gateway run --idle-exit``) with no work running when the restart phase took
+    #: stock (:func:`_idle_on_demand_gateways`). Such a gateway ends by itself when idle and whoever needs it
+    #: starts it again, so one that is gone afterwards is not down, not expected back and owes no restart.
+    idle_on_demand_pids: set = field(default_factory=set)
+    #: ``{pid: start time}`` of those gateways, read at the same moment: with the pid, which process each was.
+    idle_on_demand_started: dict = field(default_factory=dict)
 
     def fleet_probe_signals(self) -> tuple:
-        """``(pre_restart_pids, killed_pids)`` with the unmapped stops removed — the signals that
-        legitimately predict a fleet-matrix row."""
+        """``(pre_restart_pids, killed_pids)`` with the unmapped stops and the idle on-demand gateways
+        removed — the signals that legitimately predict a fleet-matrix row."""
+        gone = self.stopped_unmapped_pids | self.idle_on_demand_pids
         pre = self.pre_restart_gateway_pids
         if pre is not None:
-            pre = [pid for pid in pre if pid not in self.stopped_unmapped_pids]
-        return pre, self.killed_pids - self.stopped_unmapped_pids
+            pre = [pid for pid in pre if pid not in gone]
+        return pre, self.killed_pids - gone
 
     def record_receipt(self, **extra) -> None:
         """Best-effort ``record_gateway_restart`` from the current bookkeeping."""
@@ -1569,6 +1576,33 @@ class _GatewayRestartOutcome:
                 killed_pids=sorted(self.killed_pids), failed_units=self.failed_or_stale_units,
                 incomplete=self.incomplete, **extra,
             )
+
+
+def _idle_on_demand_gateways(pids) -> set:
+    """Those of *pids* that run ``gateway run --idle-exit`` (started on demand by a chat window or a relaying
+    dashboard) and whose own runtime record shows no work now. Anything not proven (no flag, an unreadable
+    command line, no record of this process, an agent or drain work in it) is left out, so it keeps the
+    treatment every other gateway gets."""
+    from gateway.status import parse_active_agents, read_runtime_status
+    from hermes_cli.gateway import _capture_gateway_argv
+    from hermes_cli.update_fleet_scope import gateway_pid_home
+    idle = set()
+    for pid in pids or ():
+        with suppress(Exception):
+            if "--idle-exit" not in (_capture_gateway_argv(pid) or ()):
+                continue
+            home = gateway_pid_home(pid)
+            record = read_runtime_status(Path(home) / "gateway_state.json") if home else None
+            if (record and record.get("pid") == pid and not parse_active_agents(record.get("active_agents"))
+                    and not record.get("active_work")):
+                idle.add(pid)
+    return idle
+
+
+def _process_start_times(pids) -> dict:
+    """``{pid: start time}`` for *pids*; None where it cannot be read."""
+    from gateway.status import get_process_start_time
+    return {pid: get_process_start_time(pid) for pid in pids or ()}
 
 
 def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None:
@@ -1821,6 +1855,8 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
             out.pre_restart_gateway_pids = _scoped_manual_gateway_pids(find_gateway_pids(all_profiles=True), quiet=True)
         except Exception:
             out.pre_restart_gateway_pids = None
+        out.idle_on_demand_pids = _idle_on_demand_gateways(out.pre_restart_gateway_pids)
+        out.idle_on_demand_started = _process_start_times(out.idle_on_demand_pids)
 
         _restart_systemd_gateway_units(
             out.restarted_services, out.failed_or_stale_units, restarted_scoped_units, _drain_budget,
@@ -1888,7 +1924,9 @@ def _fleet_probe_expected_runtimes(
 
     ``collect_fleet_versions()`` swallows every failure and an empty matrix prints as
     healthy, so zero rows is only proof-of-safety when NOTHING says a gateway existed
-    pre-update. Signals: ``restarted_services``/``killed_pids``; ``pre_restart_pids``
+    pre-update. Signals: ``restarted_services`` (a restarted serve/dashboard unit publishes no row, so
+    it is not one: a dashboard-only host would otherwise end every update owing a gateway restart)
+    and ``killed_pids``; ``pre_restart_pids``
     non-empty or None (same contract as ``_restart_phase_failure_is_incomplete``); plan
     inventoried ≥1 ``kind == "gateway"`` runtime. ``windows_resume_token`` is deliberately EXCLUDED: it is
     pause/resume bookkeeping, not an inventory, and its entries don't map to probe rows
@@ -1903,7 +1941,10 @@ def _fleet_probe_expected_runtimes(
     """
     del windows_resume_token  # excluded on purpose — see docstring
     # See #93406.
-    if restarted_services or killed_pids:
+    if killed_pids or any(
+        not _is_serve_or_dashboard_unit(str(unit).rsplit("/", 1)[-1].removesuffix(".service") + ".service")
+        for unit in restarted_services or ()
+    ):
         return True
     if pre_restart_pids is None or pre_restart_pids:
         return True

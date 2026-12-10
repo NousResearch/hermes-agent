@@ -15,7 +15,7 @@ import os
 import unicodedata
 from pathlib import Path
 
-from agent.file_safety import deny_key, get_nt_namespace_error
+from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
 from hermes_constants import get_hermes_home, named_profile_home
 from tools import file_state
 from tools.binary_extensions import (
@@ -134,6 +134,9 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
         return (
             f"Refusing to write to {filepath}: it climbs above the SSH home and the remote "
             "home could not be detected, so its target cannot be checked. Pass an absolute path.")
+    if any(is_pseudo_filesystem_write_path(c) for c in candidates):
+        return (f"Refusing to write to device or kernel pseudo-filesystem path: {filepath}\n"
+                "Use the terminal tool if you need to write to a device or kernel file.")
     keys = [deny_key(c) for c in candidates]
     if any(k.startswith(_SENSITIVE_PATH_PREFIXES) or k in _SENSITIVE_EXACT_PATHS for k in keys):
         return (
@@ -413,6 +416,11 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
                     "without a user present to approve it. To allow flagged "
                     "actions in single-query mode, set approvals.single_query_mode: "
                     "approve in config.yaml."),
+            # The gate's clause: an unattended platform (named) or a turn Hermes started itself.
+            unattended_deny_message=blocked.format(
+                why=f"requires approval but {_approval._unattended_clause()}. To allow "
+                    "flagged actions when no user is present, set "
+                    "approvals.unattended_mode: approve in config.yaml."),
             autoapprove_log_prefix=pattern_key,
             fail_closed_when_no_human=True,
             no_human_block_message=blocked.format(why=_NO_HUMAN))
@@ -425,10 +433,13 @@ def _get_container_mirror_prefix_for_task(task_id: str = "default") -> str | Non
     """Return the container-side Hermes mirror prefix for persistent Docker file tools."""
     try:
         from tools.terminal_tool import (
-            _active_environments, _env_lock, _get_env_config, _resolve_container_task_id)
+            _cached_env_on_backend, _env_lock, _get_env_config, _planned_backends,
+            _resolve_container_task_id)
         container_key = _resolve_container_task_id(task_id)
+        backends = _planned_backends(task_id)
         with _env_lock:
-            env = _active_environments.get(container_key) or _active_environments.get(task_id)
+            env = (_cached_env_on_backend(container_key, backends)
+                   or _cached_env_on_backend(task_id, backends))
         if env is not None:
             persistent_docker = (env.__class__.__name__ == "DockerEnvironment"
                                  and bool(getattr(env, "_persistent", False)))

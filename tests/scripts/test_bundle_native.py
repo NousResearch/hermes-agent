@@ -476,14 +476,21 @@ def test_staged_cache_skips_build_inputs_before_copying(tmp_path, monkeypatch, p
     assert all((cache / relative).read_bytes() == data for relative, data in {**waste, **kept}.items())
 
 
-def test_macos_bundles_leave_chromium_to_the_first_use_install():
-    """The browser tool installs PM's pinned Chromium on first use. Shipping it pushed the macOS update
-    ZIP past 1 GiB, which Squirrel.Mac before Electron 44.7 crashes on while downloading."""
-    mac = native._bundle_package_names("darwin-arm64")
-    assert "chromium" not in mac
-    assert {"python", "uv"} <= set(mac)
-    for target in ("win32-x64", "win32-arm64", "linux-x64"):
-        assert "chromium" in native._bundle_package_names(target)
+@pytest.mark.parametrize("target", ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"])
+def test_macos_and_linux_bundles_leave_chromium_to_the_first_use_install(target):
+    """macOS and Linux bundles leave Chromium to browser.launcher's first-use install into the writable store."""
+    bundled = native._bundle_package_names(target)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
+
+
+@pytest.mark.parametrize("target", ["win32-x64", "win32-arm64"])
+def test_windows_bundles_ship_chromium_for_the_signing_pass(target):
+    """Smart App Control blocks PM's unsigned Chrome for Testing download, so Windows bundles carry Chromium
+    in the payload store, where the bundle's signing pass signs every .exe and .dll."""
+    bundled = native._bundle_package_names(target)
+    assert "chromium" in bundled
+    assert {"python", "uv"} <= set(bundled)
 
 
 @pytest.mark.platforms("posix")

@@ -5,7 +5,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { KeyRound, Lock, Plus, ShieldLock, Trash2 } from '@/lib/icons'
+import { KeyRound, Lock, Pencil, Plus, ShieldLock, Trash2 } from '@/lib/icons'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { ListRow, Pill, SectionHeading, SettingsContent } from './primitives'
@@ -26,6 +26,7 @@ interface VaultCredentialRowProps {
   /** The detected password managers, to name the one a non-local item lives in. */
   sources: VaultSource[]
   onDelete: () => void
+  onEdit: () => void
 }
 
 function formatCreated(iso: string): string {
@@ -34,8 +35,9 @@ function formatCreated(iso: string): string {
   return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleDateString()
 }
 
-/** One saved login, card or address: label + kind, identifier · origin · date, delete or its source. */
-export function VaultCredentialRow({ item, sources, onDelete }: VaultCredentialRowProps) {
+/** One saved login, card or address: label + kind, identifier · origin with the date in its own
+ *  right-aligned column, edit + delete or its source. */
+export function VaultCredentialRow({ item, sources, onDelete, onEdit }: VaultCredentialRowProps) {
   const { t } = useI18n()
   const v = t.settings.vault
   const kindLabel = v.kinds[item.kind as VaultKind] ?? item.kind
@@ -48,37 +50,51 @@ export function VaultCredentialRow({ item, sources, onDelete }: VaultCredentialR
         item.backend && item.backend !== 'local' ? (
           <Pill tone="muted">{sourceLabel}</Pill>
         ) : (
-          <Button
-            aria-label={v.deleteAction}
-            className="text-(--ui-text-tertiary) hover:text-destructive"
-            onClick={onDelete}
-            size="icon-sm"
-            type="button"
-            variant="ghost"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
+          <span className="flex items-center justify-end gap-1">
+            <Button
+              aria-label={v.editAction}
+              className="text-(--ui-text-tertiary) hover:text-foreground"
+              onClick={onEdit}
+              size="icon-sm"
+              type="button"
+              variant="ghost"
+            >
+              <Pencil className="size-3.5" />
+            </Button>
+            <Button
+              aria-label={v.deleteAction}
+              className="text-(--ui-text-tertiary) hover:text-destructive"
+              onClick={onDelete}
+              size="icon-sm"
+              type="button"
+              variant="ghost"
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </span>
         )
       }
       description={
-        // identifier · origin · date, separated so the row scans as three facts; the origin is
-        // omitted when the label already IS the host (save-on-page items are labelled by host).
-        <span className="flex flex-wrap items-center gap-x-2">
-          {item.identifier && <span className="truncate">{v.identifierShown(item.identifier)}</span>}
-          {item.origin && item.origin.replace(/^https?:\/\//, '') !== item.label && (
-            <>
-              {item.identifier && (
-                <span aria-hidden className="text-(--ui-text-tertiary)">
-                  ·
-                </span>
-              )}
-              <span className="truncate">{item.origin}</span>
-            </>
-          )}
-          <span aria-hidden className="text-(--ui-text-tertiary)">
-            ·
+        // identifier · origin on the left (truncating), the date in its own right-aligned track:
+        // inline after them it drifted with their length, so no two rows' dates lined up. The
+        // origin is omitted when the label already IS the host (save-on-page items are labelled by host).
+        <span className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3">
+          <span className="flex min-w-0 items-center gap-x-2">
+            {item.identifier && <span className="min-w-0 truncate">{v.identifierShown(item.identifier)}</span>}
+            {item.origin && item.origin.replace(/^https?:\/\//, '') !== item.label && (
+              <>
+                {item.identifier && (
+                  <span aria-hidden className="text-(--ui-text-tertiary)">
+                    ·
+                  </span>
+                )}
+                <span className="min-w-0 truncate">{item.origin}</span>
+              </>
+            )}
           </span>
-          <span>{createdOn}</span>
+          <span className="whitespace-nowrap text-right tabular-nums" data-slot="vault-row-added">
+            {createdOn}
+          </span>
         </span>
       }
       key={item.id}

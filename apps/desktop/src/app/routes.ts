@@ -242,8 +242,74 @@ export function primaryRouteSelectedSessionId(pathname: string, storeSelectedSes
   return routeSessionId(pathname) ?? storeSelectedSessionId
 }
 
-export function sessionRoute(sessionId: string): string {
-  return `${SESSION_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`
+export interface SessionRouteOwner {
+  connectionId?: null | string
+  profile?: null | string
+  targetProfile?: null | string
+}
+
+export interface ParsedSessionRouteOwner {
+  connectionId: string
+  profile: string
+}
+
+export function sessionRoute(sessionId: string, owner?: SessionRouteOwner | null): string {
+  const base = `${SESSION_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`
+
+  if (!owner) {
+    return base
+  }
+
+  const connectionId = owner.connectionId?.trim() || ''
+  const profile = (owner.targetProfile ?? owner.profile ?? '').trim()
+
+  if (connectionId && connectionId !== 'local') {
+    const params = new URLSearchParams({ connection: connectionId, profile: profile || 'default' })
+
+    return `${base}?${params.toString()}`
+  }
+
+  if (profile) {
+    return `${base}?${new URLSearchParams({ profile }).toString()}`
+  }
+
+  return base
+}
+
+export function sessionRouteOwner(search: string): ParsedSessionRouteOwner | null {
+  const query = search.startsWith('?') ? search.slice(1) : search
+
+  if (!query) {
+    return null
+  }
+
+  const params = new URLSearchParams(query)
+  const connectionId = params.get('connection')?.trim() || ''
+  const profile = params.get('profile')?.trim() || ''
+
+  if (connectionId && connectionId !== 'local') {
+    return { connectionId, profile: profile || 'default' }
+  }
+
+  if (profile) {
+    return { connectionId: 'local', profile }
+  }
+
+  return null
+}
+
+export function routeSessionOwnerFromHash(
+  hash = typeof window === 'undefined' ? '' : window.location.hash
+): ParsedSessionRouteOwner | null {
+  const raw = hash.replace(/^#/, '')
+
+  if (!routeSessionId(raw)) {
+    return null
+  }
+
+  const queryIndex = raw.indexOf('?')
+
+  return queryIndex === -1 ? null : sessionRouteOwner(raw.slice(queryIndex))
 }
 
 export function appViewForPath(pathname: string): AppView {

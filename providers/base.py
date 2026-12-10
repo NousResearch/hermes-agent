@@ -577,7 +577,7 @@ class ProviderProfile:
         This is the hook that lets a provider ship *outside* this tree: with it,
         a profile registered from ``~/.hermes/plugins/model-providers/`` or a
         pip entry point can supply its own transport without any core edit. See
-        ``website/docs/developer-guide/model-provider-plugin.md``.
+        ``apps/docs/content/en/developer-guide/model-provider-plugin.md``.
         """
         return None
 
@@ -784,6 +784,11 @@ class ProviderProfile:
     static_models: tuple = field(default=(), kw_only=True)
     # Credential files (``~`` allowed) whose mtime is folded into every cached catalog's fingerprint.
     catalog_credential_files: tuple = field(default=(), kw_only=True)
+    # True: the catalog source (``picker_catalog``, else ``fetch_models``) runs even when ``model.base_url``
+    # differs from ``base_url`` (a plan/regional host), instead of core's relay probe. The source then owns
+    # the relay rule: list what that endpoint serves, and for a host the provider does not run, return its
+    # curated list or None without sending the credential to the vendor's own host.
+    relay_aware_catalog: bool = field(default=False, kw_only=True)
 
     def probe_models(
         self, *, base_url: str, api_key: str | None = None, timeout: float = 5.0,

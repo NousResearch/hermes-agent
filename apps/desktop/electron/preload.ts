@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
-import type { DesktopProfileRoute } from './desktop-profile'
+import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
+
+import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
+import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import { customWindowControlsEnabled } from './window-controls'
 
@@ -27,8 +30,6 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
-import { unwrapExpectedNotFound } from './api-expected-404'
-
 contextBridge.exposeInMainWorld('hermesDesktop', {
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
@@ -52,17 +53,21 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:ui-preferences:changed', listener)
     }
   },
-  getConnection: (profile, opts) => ipcRenderer.invoke('hermes:connection', profile, opts),
+  getConnection: (profile, opts) => ipcRenderer.invoke('hermes:connection', profile, opts).then(unwrapCloudSignInIpc),
   // Loopback origin that hosts YouTube's player for the file:// renderer.
   getEmbedHostOrigin: () => ipcRenderer.invoke('hermes:embed-host:origin'),
   // Registry-scoped backend resolution: { connectionId, profile } → descriptor.
-  getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload),
+  getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: profiles => ipcRenderer.invoke('hermes:plugin-profile-routes', profiles),
-  revalidateConnection: () => ipcRenderer.invoke('hermes:connection:revalidate'),
-  getGatewayWsUrl: profile => ipcRenderer.invoke('hermes:gateway:ws-url', profile),
+  revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
+    ipcRenderer.invoke('hermes:connection:revalidate', opts),
+  getGatewayWsUrl: (profile, options) =>
+    ipcRenderer
+      .invoke('hermes:gateway:ws-url', profile, options?.wake ? { wake: true } : undefined)
+      .then(unwrapCloudSignInIpc),
   // Registry-scoped fresh WS URL: { connectionId, profile } → result shape of
   // getGatewayWsUrl, minted against that connection's backend.
-  getGatewayWsUrlFor: payload => ipcRenderer.invoke('hermes:gateway:ws-url-for', payload),
+  getGatewayWsUrlFor: payload => ipcRenderer.invoke('hermes:gateway:ws-url-for', payload).then(unwrapCloudSignInIpc),
   // { connectionId, profile, pluginId, path } → one-use local plugin socket URL, null, or { refused: 'permission' }.
   getPluginWsUrl: payload => ipcRenderer.invoke('hermes:plugin:ws-url', payload),
   // Union agent roster across every registered connection.
@@ -334,20 +339,26 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   oauthLoginConnectionConfig: (remoteUrl, options) =>
     ipcRenderer.invoke('hermes:connection-config:oauth-login', remoteUrl, options),
   oauthLogoutConnectionConfig: remoteUrl => ipcRenderer.invoke('hermes:connection-config:oauth-logout', remoteUrl),
-  // Hermes Cloud: one portal login powers discovery + silent per-agent sign-in
-  // (cloud-auto-discovery Phase 3).
+  // Hermes Cloud: one system-browser sign-in powers discovery + silent
+  // per-agent sign-in (portal token exchange).
   cloud: {
     status: () => ipcRenderer.invoke('hermes:cloud:status'),
     login: () => ipcRenderer.invoke('hermes:cloud:login'),
+    cancelLogin: () => ipcRenderer.invoke('hermes:cloud:login-cancel'),
+    loginUrl: () => ipcRenderer.invoke('hermes:cloud:login-url'),
     logout: () => ipcRenderer.invoke('hermes:cloud:logout'),
-    discover: org => ipcRenderer.invoke('hermes:cloud:discover', org),
-    agentSignIn: dashboardUrl => ipcRenderer.invoke('hermes:cloud:agent-sign-in', dashboardUrl)
+    discover: () => ipcRenderer.invoke('hermes:cloud:discover'),
+    agentSignIn: (dashboardUrl, agentId) => ipcRenderer.invoke('hermes:cloud:agent-sign-in', dashboardUrl, agentId)
   },
   profile: {
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),
     setDefault: (route: DesktopProfileRoute) => ipcRenderer.invoke('hermes:profile:default:set', route),
-    onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, route: DesktopProfileRoute | null) => callback(route)
+    onDefaultChanged: (callback: (route: DesktopProfileRoute | null, change?: DesktopDefaultProfileChange) => void) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        route: DesktopProfileRoute | null,
+        change?: DesktopDefaultProfileChange
+      ) => callback(route, change)
       ipcRenderer.on('hermes:profile:default:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:profile:default:changed', listener)
@@ -360,10 +371,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.invoke('hermes:profile:connections:remember', connectionId, profile),
     set: name => ipcRenderer.invoke('hermes:profile:set', name)
   },
-  // The handler resolves an expected 404 with a sentinel instead of rejecting
-  // (Electron logs a stack for every rejected invoke). Turn it back into the
-  // rejection the renderer expects — see electron/api-expected-404.ts.
-  api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapExpectedNotFound),
+  // Main answers with its envelope (apps/shared/src/cloud-signin-ipc.ts): the
+  // remote body, a refused Cloud sign-in, or an expected 404 (which Electron
+  // would otherwise log with a stack), each its own variant, never by shape.
+  api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapCloudSignInIpc),
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   notifySupported: () => ipcRenderer.invoke('hermes:notify:supported'),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
@@ -439,6 +450,16 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:minimize-to-tray:changed', listener)
     }
   },
+  gatewayService: {
+    get: () => ipcRenderer.invoke('hermes:gateway-service:get'),
+    set: enabled => ipcRenderer.invoke('hermes:gateway-service:set', enabled),
+    onChanged: callback => {
+      const listener = (_event: unknown, status: GatewayServiceStatus) => callback(status)
+      ipcRenderer.on('hermes:gateway-service:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:gateway-service:changed', listener)
+    }
+  } satisfies GatewayServiceBridge,
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
   onF12Shortcut: callback => {
@@ -584,6 +605,22 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener(channel, listener)
     }
   },
+  userDevice: {
+    state: () => ipcRenderer.invoke('hermes:user-device:state'),
+    setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
+    forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
+    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
+    grant: (agent, sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', agent, sessionId, scope),
+    exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
+    cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
+    release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),
+    onChanged: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:user-device:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:user-device:changed', listener)
+    }
+  },
   onClosePreviewRequested: callback => {
     const listener = () => callback()
     ipcRenderer.on('hermes:close-preview-requested', listener)
@@ -615,6 +652,23 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:deep-link', listener)
   },
   signalDeepLinkReady: () => ipcRenderer.invoke('hermes:deep-link-ready'),
+  // A pop-out's Sign in to Nous: the main window runs it (electron/cloud-signin-window.ts).
+  requestCloudSignIn: () => ipcRenderer.send('hermes:cloud-signin:request'),
+  takeCloudSignInRequest: () => ipcRenderer.invoke('hermes:cloud-signin:take'),
+  onCloudSignInRequested: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:cloud-signin:start', listener)
+
+    return () => ipcRenderer.removeListener('hermes:cloud-signin:start', listener)
+  },
+  // The main window's sign-in succeeded: every window hears it (a parked Cloud machine redials).
+  cloudSignInDone: () => ipcRenderer.send('hermes:cloud-signin:done'),
+  onCloudSignedIn: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:cloud-signin:signed-in', listener)
+
+    return () => ipcRenderer.removeListener('hermes:cloud-signin:signed-in', listener)
+  },
   probePluginRepo: payload => ipcRenderer.invoke('hermes:plugin:probe', payload),
   installDesktopPlugin: payload => ipcRenderer.invoke('hermes:plugin:installDesktop', payload),
   removeDesktopPlugin: payload => ipcRenderer.invoke('hermes:plugin:removeDesktop', payload),

@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "Umformulieren und erneut send
 userMessages.turn.code.contentPolicyBlocked.title: "Der Modellanbieter hat diese Anfrage abgelehnt (Inhaltsrichtlinie)"
 userMessages.turn.code.contextOverflow.hint: "/compress ausführen, dann /retry."
 userMessages.turn.code.contextOverflow.title: "Die Konversation ist zu lang für dieses Modell"
+userMessages.turn.code.dataPolicyDenied.hint: "Mit /model zu einem Modell ohne Training wechseln oder mit /new einen neuen Chat starten."
+userMessages.turn.code.dataPolicyDenied.title: "Dieses Modell trainiert möglicherweise mit Ihren Daten, und dieser Chat enthält ein Ergebnis aus einer verbundenen App"
 userMessages.turn.code.formatError.hint: "/retry versuchen; bleibt es bestehen, mit /model wechseln."
 userMessages.turn.code.formatError.hintNoRetry: "Anderes Modell mit /model wählen; bleibt es bestehen, erneut wechseln."
 userMessages.turn.code.formatError.title: "Der Modellanbieter hat das Anfrageformat abgelehnt"

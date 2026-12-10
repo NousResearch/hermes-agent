@@ -345,6 +345,7 @@ class ProactivePruneMixin:
                 changes.append((original, replacement))
         try:
             if persistence is None:
+                assert callable(rewrite)
                 return rewrite(session_id, changes, model_config_patch=model_config_patch)
             from agent.conversation_compression_archive import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange

@@ -1,5 +1,11 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
-import { assistantTextPart, type ChatMessage, chatMessageText, textPart } from '@/lib/chat-messages'
+import {
+  assistantTextPart,
+  type ChatMessage,
+  chatMessageText,
+  keepWaitingToolCallsRunning,
+  textPart
+} from '@/lib/chat-messages'
 import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { parseErrorSurface } from '@/lib/error-surface'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
@@ -326,5 +332,5 @@ export function reconcilePersistedLiveTurn(
     }
   }
 
-  return result
+  return keepWaitingToolCallsRunning(result, previous)
 }

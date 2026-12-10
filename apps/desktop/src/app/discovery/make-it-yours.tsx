@@ -5,11 +5,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
-import type { IaAction } from '@/store/ia-metrics-contract'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
-import type { ThemeMode } from '@/themes/context'
 
 import {
   $artworkChoice,
@@ -26,12 +25,6 @@ import { useFirstTimeCopy } from './first-time-copy'
 // Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
 const MODES = ['system', 'light', 'dark'] as const
 
-// The published IA counter is a light / dark pick; Auto is the default, not a pick, so it has none.
-const MODE_PICKS: Partial<Record<ThemeMode, IaAction>> = {
-  light: 'ia.theme_pick.mode_light',
-  dark: 'ia.theme_pick.mode_dark'
-}
-
 /**
  * "Make it yours" (Figma 18695:18059): eight colours, automatic / light / dark, comfortable or
  * compact spacing, and the artworks (including a plain no-background option). Shared across
@@ -45,10 +38,102 @@ export function MakeItYours() {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
-  const { defaultThemeName, mode, renderedMode, setMode, themeName } = useTheme()
+  const { defaultThemeName, mode, setMode, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
-  const accent = useStore($portalAccent)
   const density = useStore($portalDensity)
+  const group = useId()
+
+  return (
+    <>
+      <div className="discovery-welcome-card discovery-theme-controls">
+        <div className="discovery-theme-controls-row">
+          <AccentSwatches legend={copy.color} />
+          <fieldset className="discovery-theme-modes">
+            <legend className="sr-only">{t.settings.appearance.colorMode}</legend>
+            {MODES.map(option => (
+              <label className="discovery-theme-mode" key={option}>
+                <input
+                  checked={mode === option}
+                  className="sr-only"
+                  name={`${group}-mode`}
+                  onChange={() => {
+                    triggerHaptic('crisp')
+                    setMode(option)
+                    const pick = themeModePick(option)
+                    if (pick) {
+                      recordIaAction(pick)
+                    }
+                  }}
+                  type="radio"
+                  value={option}
+                />
+                <span>{t.settings.modeOptions[option].label}</span>
+              </label>
+            ))}
+          </fieldset>
+        </div>
+        <div className="discovery-theme-density-row">
+          <span className="discovery-theme-density-label">{spacingTitle}</span>
+          <fieldset className="discovery-theme-modes">
+            <legend className="sr-only">{spacingTitle}</legend>
+            {PORTAL_DENSITIES.map(value => (
+              <label className="discovery-theme-mode" key={value}>
+                <input
+                  checked={density === value}
+                  className="sr-only"
+                  name={`${group}-density`}
+                  onChange={() => {
+                    triggerHaptic('crisp')
+                    setPortalDensity(value)
+                  }}
+                  type="radio"
+                  value={value}
+                />
+                <span>{spacingLabels[value]}</span>
+              </label>
+            ))}
+          </fieldset>
+        </div>
+      </div>
+      {ownsArtwork && <ArtworkPicker />}
+    </>
+  )
+}
+
+/** The eight accent swatches, shared by Make it yours and Settings › Appearance › Accent. */
+export function AccentSwatches({ legend }: { legend: string }) {
+  const copy = useFirstTimeCopy().splash.theme
+  const accent = useStore($portalAccent)
+  const group = useId()
+
+  return (
+    <fieldset className="discovery-theme-colors">
+      <legend className="sr-only">{legend}</legend>
+      {PORTAL_ACCENTS.map(color => (
+        <label className="discovery-theme-color" data-accent={color} key={color} title={copy.colors[color]}>
+          <input
+            aria-label={copy.colors[color]}
+            checked={accent === color}
+            className="sr-only"
+            name={`${group}-color`}
+            onChange={() => {
+              triggerHaptic('crisp')
+              pickPortalAccent(color)
+            }}
+            type="radio"
+            value={color}
+          />
+          <span aria-hidden className="discovery-theme-swatch" />
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
+/** The artwork strip (the default theme's backgrounds, plus none), shared by Make it yours and Appearance. */
+export function ArtworkPicker() {
+  const copy = useFirstTimeCopy().splash.theme
+  const { renderedMode } = useTheme()
   const choice = useStore($artworkChoice)
   const painted = useStore($paintedArtwork)
   const group = useId()
@@ -91,35 +176,11 @@ export function MakeItYours() {
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncScrollEdges)
     observer?.observe(el)
 
-    // Native non-passive wheel listener forwards vertical wheel movement horizontally across the
-    // artwork track while it has room, then lets vertical page scrolling resume at either edge.
-    const onWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
-        return
-      }
-
-      const maxScroll = el.scrollWidth - el.clientWidth
-
-      if (maxScroll <= 1) {
-        return
-      }
-
-      const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + event.deltaY))
-
-      if (next !== el.scrollLeft) {
-        event.preventDefault()
-        el.scrollLeft = next
-        syncScrollEdges()
-      }
-    }
-
-    el.addEventListener('wheel', onWheel, { passive: false })
-
-    return () => {
-      observer?.disconnect()
-      el.removeEventListener('wheel', onWheel)
-    }
-  }, [orderedItems, ownsArtwork, syncScrollEdges])
+    // No wheel handler: vertical wheel input belongs to the page. The strip
+    // scrolls natively on horizontal gestures (trackpad swipe, shift+wheel) and
+    // from the previous/next buttons; onScroll keeps those buttons current.
+    return () => observer?.disconnect()
+  }, [orderedItems, syncScrollEdges])
 
   const scrollTrack = (direction: -1 | 1) => {
     const el = trackRef.current
@@ -131,77 +192,6 @@ export function MakeItYours() {
     el.scrollBy({ behavior: 'smooth', left: direction * 280 })
   }
   return (
-    <>
-      <div className="discovery-welcome-card discovery-theme-controls">
-        <div className="discovery-theme-controls-row">
-          <fieldset className="discovery-theme-colors">
-            <legend className="sr-only">{copy.color}</legend>
-            {PORTAL_ACCENTS.map(color => (
-              <label className="discovery-theme-color" data-accent={color} key={color} title={copy.colors[color]}>
-                <input
-                  aria-label={copy.colors[color]}
-                  checked={accent === color}
-                  className="sr-only"
-                  name={`${group}-color`}
-                  onChange={() => {
-                    triggerHaptic('crisp')
-                    pickPortalAccent(color)
-                  }}
-                  type="radio"
-                  value={color}
-                />
-                <span aria-hidden className="discovery-theme-swatch" />
-              </label>
-            ))}
-          </fieldset>
-          <fieldset className="discovery-theme-modes">
-            <legend className="sr-only">{t.settings.appearance.colorMode}</legend>
-            {MODES.map(option => (
-              <label className="discovery-theme-mode" key={option}>
-                <input
-                  checked={mode === option}
-                  className="sr-only"
-                  name={`${group}-mode`}
-                  onChange={() => {
-                    triggerHaptic('crisp')
-                    setMode(option)
-                    const pick = MODE_PICKS[option]
-                    if (pick) {
-                      recordIaAction(pick)
-                    }
-                  }}
-                  type="radio"
-                  value={option}
-                />
-                <span>{t.settings.modeOptions[option].label}</span>
-              </label>
-            ))}
-          </fieldset>
-        </div>
-        <div className="discovery-theme-density-row">
-          <span className="discovery-theme-density-label">{spacingTitle}</span>
-          <fieldset className="discovery-theme-modes">
-            <legend className="sr-only">{spacingTitle}</legend>
-            {PORTAL_DENSITIES.map(value => (
-              <label className="discovery-theme-mode" key={value}>
-                <input
-                  checked={density === value}
-                  className="sr-only"
-                  name={`${group}-density`}
-                  onChange={() => {
-                    triggerHaptic('crisp')
-                    setPortalDensity(value)
-                  }}
-                  type="radio"
-                  value={value}
-                />
-                <span>{spacingLabels[value]}</span>
-              </label>
-            ))}
-          </fieldset>
-        </div>
-      </div>
-      {ownsArtwork && (
         <fieldset className="discovery-artworks">
           <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
           <div className="discovery-artworks-shell">
@@ -218,6 +208,7 @@ export function MakeItYours() {
                         onChange={() => {
                           triggerHaptic('crisp')
                           setArtworkShown(false)
+                          recordIaAction('ia.theme_pick.art_none')
                         }}
                         type="radio"
                         value={NO_ARTWORK}
@@ -246,6 +237,7 @@ export function MakeItYours() {
                       onChange={() => {
                         triggerHaptic('crisp')
                         chooseArtwork(entry)
+                        recordIaAction('ia.theme_pick.art_custom')
                       }}
                       type="radio"
                       value={entry}
@@ -283,7 +275,5 @@ export function MakeItYours() {
             )}
           </div>
         </fieldset>
-      )}
-    </>
   )
 }

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import tomllib
@@ -209,7 +209,7 @@ class CoreBaseClosure:
 
     versions: Mapping[str, frozenset[str]]
     extras: frozenset[tuple[str, str]]
-    extra_targets: Mapping[tuple[str, str], frozenset[str]] = ()  # type: ignore[assignment]
+    extra_targets: Mapping[tuple[str, str], frozenset[str]] = field(default_factory=dict)
 
 
 _CORE_LOCK_CLOSURE_CACHE: dict[tuple, CoreBaseClosure | None] = {}
@@ -465,17 +465,20 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
 
     Returns ``None`` if *site_dir* is missing or unreadable so callers fail conservatively.
     """
+    import importlib
     import importlib.metadata
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
 
-    from pm.environments import site_import_paths
+    # v0.23.6 processes cache pm.environments at boot before site_import_paths existed.
+    site_import_paths = getattr(importlib.import_module("pm.environments"), "site_import_paths", None)
 
     try:
         if not site_dir.is_dir():
             return None
         found: dict[str, set[str]] = {}
-        for dist in importlib.metadata.distributions(path=site_import_paths(site_dir)):
+        search_paths = site_import_paths(site_dir) if site_import_paths is not None else [str(site_dir)]
+        for dist in importlib.metadata.distributions(path=search_paths):
             raw_name = dist.metadata.get("Name") if dist.metadata is not None else None
             raw_version = dist.version
             if not raw_name or not raw_version:

@@ -198,7 +198,7 @@ class MatrixCatchUp:
         else a tokenless sync. Raises CatchUpRateLimited rather than give up a cursor the homeserver throttled."""
         since = load_since(store_dir, user_id) if self.active else None
         data = await self._since_sync(client, since[0]) if since else None
-        if data is None:
+        if data is None or since is None:
             data = await client.sync(timeout=10000, full_state=True)
             if isinstance(data, dict):
                 joined_rooms.clear()

@@ -227,7 +227,9 @@ _BYTE_SIZE_SUBJECT = re.compile(
     # The overflow verb must follow "... size" directly, so a parameter named there ("request size
     # parameter page_size exceeds the maximum of 100") is not the body.
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? (?:exceed|too large|too big)"
-    r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large)"
+    r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
+    # OpenCode Go's request cap, "decoded body exceeds 50331648 bytes" (a bare "body exceeds" also reads a response limit).
+    r"|\b(?:decoded|request) body exceeds \d+ bytes)"
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big")
 # A size subject that counts tokens is a token cap ("Request body too large for gpt-4.1 model. Max size:
@@ -310,6 +312,8 @@ _MEMORY_CEILING_PATTERNS = (
     "prefill would require", "predicted peak would", "prefill safety cap", "metal_cap",
 )
 
+# ``error.code`` naming an overflow (OpenAI; Consus/Mesh gateways): decides even under generic/INVALID_REQUEST_BODY wording.
+_CONTEXT_OVERFLOW_ERROR_CODES = frozenset({"context_length_exceeded", "context_window_exceeded"})
 # Structured codes identifying the same rejection at the source, before an
 # OpenAI-compatible proxy flattens the body and drops the wording.
 _MEMORY_CEILING_ERROR_CODES = frozenset({
@@ -800,7 +804,6 @@ _OVERFLOW_AS_5XX_RULES = (
 )
 
 # 404: Billing (including the Nous free-tier credit wall) and policy checks come first.
-# _status_404 handles explicit codes itself: it never falls through to _by_error_code.
 _404_RULES = (
     (_403_404_WALL_PATTERNS, _V_BILLING), (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED),
     (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
@@ -841,7 +844,7 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
                     _v(_R.rate_limit, should_rotate_credential=True)),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
     **dict.fromkeys(_MODEL_NOT_FOUND_CODES, _V_MODEL_NOT_FOUND),
-    **dict.fromkeys(("context_length_exceeded", "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
+    **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
 }
@@ -1399,7 +1402,7 @@ def _status_403(c: _Ctx) -> Verdict:
         m in c.msg for m in _403_SERVER_ERROR_WRAPPER_MARKERS
     ):
         return _V_OVERLOADED
-    return _V_AUTH_FALLBACK
+    return _V_POLICY_BLOCKED if c.provider_slug in {"nous", "nous-portal", "nousresearch"} else _V_AUTH_FALLBACK  # Nous: bad key = 401
 
 
 def _status_404(c: _Ctx) -> Verdict:
@@ -1408,15 +1411,12 @@ def _status_404(c: _Ctx) -> Verdict:
     if verdict := _first_match(c.msg, _404_RULES):
         return verdict
     err = _error_payload(c.body)
-    code = _explicit_error_code_field(c.body)
-    # Generic not_found also covers wrong paths and other resources. Require model scope;
-    # llama-swap omits the param, so its exact error.message supplies that scope (#164015).
-    param = err.get("param")
+    code, param = _explicit_error_code_field(c.body), err.get("param")
+    # Generic not_found needs model scope; llama-swap supplies only the exact message (#164015).
     model_param = param == "model" and (code == "not_found" or err.get("code") in (None, ""))
     unrouted = param is None and code == "not_found" and err.get("message") == "no router for requested model"
     if code in _MODEL_NOT_FOUND_CODES or (err.get("type") == "invalid_request_error" and (model_param or unrouted)):
         return _V_MODEL_NOT_FOUND
-    # A bare model ID the catalogue only knows prefixed is also a model miss (#78796).
     return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
 
 
@@ -1602,8 +1602,9 @@ def _classify_400(c: _Ctx) -> Verdict:
     # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
-    # Malformed message array before overflow: input can be tiny and compression
-    # cannot fix it. litellm/Bedrock proxies use errorCode=INVALID_REQUEST_BODY.
+    if code in _CONTEXT_OVERFLOW_ERROR_CODES:
+        return _V_CONTEXT_OVERFLOW
+    # Malformed message array (litellm/Bedrock errorCode=INVALID_REQUEST_BODY): tiny input, compression can't fix it.
     if any(p in msg for p in _INVALID_MESSAGE_BODY_PATTERNS) or code == "invalid_request_body":
         logger.warning(
             "Malformed message array 400 (invalid request body) classified as format_error, NOT context "
@@ -1612,8 +1613,7 @@ def _classify_400(c: _Ctx) -> Verdict:
             "error=%.200s", c.num_messages, c.approx_tokens, msg,
         )
         return _V_FORMAT_ERROR
-    # Memory ceiling by code: _by_status runs before _by_error_code, so a
-    # 400 whose wording a proxy stripped would fall through to format_error.
+    # Memory ceiling by code: _by_status runs first, so a 400 whose wording a proxy stripped skips _by_error_code.
     if code in _MEMORY_CEILING_ERROR_CODES:
         return _V_OVERLOADED
     if _account_gates_model(msg):

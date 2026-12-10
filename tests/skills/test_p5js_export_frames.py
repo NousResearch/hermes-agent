@@ -55,6 +55,24 @@ def test_local_assets_resolve_only_inside_sketch_dir(tmp_path):
     assert other is None
 
 
+@pytest.mark.platforms("posix")
+def test_filesystem_root_as_sketch_dir_serves_its_files(tmp_path):
+    asset = tmp_path / "asset.txt"
+    asset.write_text("x")
+    real = str(asset.resolve())
+    assert _node(f"m.resolveLocalFile('/', m.SKETCH_ORIGIN + {json.dumps(real)})") == real
+
+
+def test_sibling_dir_sharing_the_name_prefix_stays_outside(tmp_path):
+    sketch_dir = tmp_path / "app"
+    sketch_dir.mkdir()
+    sibling = tmp_path / "app-x"
+    sibling.mkdir()
+    (sibling / "y.txt").write_text("nope")
+    url = "m.SKETCH_ORIGIN + '/..%2fapp-x/y.txt'"
+    assert _node(f"m.resolveLocalFile({json.dumps(str(sketch_dir))}, {url})") is None
+
+
 def test_other_origins_pass_through_untouched(tmp_path):
     out = _node(
         "(() => { const out = {}; m.sketchRequestHandler(" + json.dumps(str(tmp_path)) + ")({"

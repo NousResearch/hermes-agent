@@ -227,7 +227,9 @@ class TestPipelinesConsultTheBackend:
         from hermes_cli.cli_config_load import load_cli_config
         home, backend = recording
         load_cli_config()
-        assert {"exists", "read"} <= backend.ops(home)
+        # Only the loader's own consults: ``exists`` came from ``import cli``'s launch dotenv load,
+        # so it was present only when this test was the first to import ``cli`` in the process.
+        assert {"version", "read"} <= backend.ops(home)
 
     def test_gateway_yaml_layers(self, recording):
         from gateway.config_loader import read_yaml_layers

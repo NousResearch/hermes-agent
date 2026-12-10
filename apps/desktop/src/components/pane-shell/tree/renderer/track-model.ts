@@ -11,6 +11,7 @@ import type * as React from 'react'
 
 import type { MenuKit } from '@/components/ui/actions-menu'
 import type { Contribution } from '@/contrib/types'
+import { browserUiScale } from '@/lib/browser-zoom'
 
 import type { GroupNode, LayoutNode } from '../model'
 import { allPaneIds } from '../model'
@@ -176,8 +177,9 @@ export function resolveCssPx(container: HTMLElement, css: number | string, horiz
 
   container.appendChild(probe)
   const rect = probe.getBoundingClientRect()
+  const scale = browserUiScale(probe, rect)
   probe.remove()
-  const px = horizontal ? rect.width : rect.height
+  const px = (horizontal ? rect.width : rect.height) / scale
 
   return Number.isFinite(px) && px > 0 ? px : null
 }

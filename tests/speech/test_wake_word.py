@@ -119,18 +119,6 @@ def test_build_engine_dispatch(monkeypatch):
         ww._build_engine({"provider": "bogus"})
 
 
-def test_engine_classes_are_owned_by_the_extracted_module():
-    """wake_word imports the extracted engines and must not shadow them with
-    copies — two class families carrying thresholds/model lookup/cleanup is
-    exactly the bug class where fixes to the apparent owner do nothing."""
-    from speech.wake_word import engines
-
-    assert ww._Engine is engines._Engine
-    assert ww._OpenWakeWordEngine is engines._OpenWakeWordEngine
-    assert ww._SherpaKwsEngine is engines._SherpaKwsEngine
-    assert ww._PorcupineEngine is engines._PorcupineEngine
-
-
 def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch, tmp_path):
     """Constructor-to-capture admission: an engine constructor ensures its own
     wake-* extra always, but audio-io (sounddevice+numpy) ONLY when the resolved

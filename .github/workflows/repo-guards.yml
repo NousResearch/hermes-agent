@@ -174,6 +174,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/check_retired_shims_manifest.py
 
+      # The CodeQL queries under .github/codeql trust a few validators and masking helpers by
+      # name. A renamed one makes the scan noisy; a weakened one makes it silently blind. The
+      # pin file (.github/codeql/trusted-functions.json, CODEOWNERS-reviewed) records a hash of
+      # each, so a change fails here until someone confirms the function still does what the
+      # queries assume. Re-pin: `python scripts/ci/check_codeql_trusted_functions.py --update`.
+      - name: Check the functions CodeQL trusts against their pinned hashes
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/check_codeql_trusted_functions.py
+
       # ── Pull requests: unrelated histories ────────────────────────────────────────────────
 
       # PR #25045 was merged from a branch disconnected from main's history; GitHub's merge UI

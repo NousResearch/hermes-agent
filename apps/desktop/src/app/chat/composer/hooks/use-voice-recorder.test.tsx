@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n'
+
+import { useVoiceRecorder } from './use-voice-recorder'
+
+const mic = vi.hoisted(() => ({
+  handle: {
+    cancel: vi.fn(),
+    start: vi.fn(),
+    stop: vi.fn()
+  },
+  recording: { value: false }
+}))
+
+vi.mock('./use-mic-recorder', () => ({
+  useMicRecorder: () => ({
+    handle: mic.handle,
+    levelStore: { get: () => 0, listen: () => () => {}, subscribe: () => () => {} },
+    recording: mic.recording.value
+  })
+}))
+
+vi.mock('../scope', () => ({
+  useComposerScope: () => ({ connectionId: null, profile: null, target: 'main' })
+}))
+
+vi.mock('@/hermes', () => ({
+  resolveOwnerNow: () => ({ connectionId: null, profile: 'default' })
+}))
+
+vi.mock('@/lib/stt-lease', () => ({
+  VOICE_INPUT_LEASE: 'voice',
+  syncSttLease: vi.fn().mockResolvedValue(true)
+}))
+
+vi.mock('@/lib/voice-client-direct', () => ({ fetchVoiceClientConfigFor: vi.fn().mockResolvedValue(null) }))
+
+function wrapper({ children }: { children: ReactNode }) {
+  return (
+    <I18nProvider configClient={null} initialLocale="en">
+      {children}
+    </I18nProvider>
+  )
+}
+
+function mount(handlers: {
+  onTranscript?: (text: string) => void
+  onTranscriptAndSend?: (text: string) => void
+} = {}) {
+  return renderHook(
+    () =>
+      useVoiceRecorder({
+        focusInput: vi.fn(),
+        maxRecordingSeconds: 120,
+        onTranscribeAudio: vi.fn().mockResolvedValue(''),
+        onTranscript: handlers.onTranscript ?? vi.fn(),
+        onTranscriptAndSend: handlers.onTranscriptAndSend
+      }),
+    { wrapper }
+  )
+}
+
+beforeEach(() => {
+  mic.recording.value = false
+  mic.handle.cancel.mockReset()
+  mic.handle.start.mockReset().mockImplementation(async () => {
+    mic.recording.value = true
+  })
+  mic.handle.stop.mockReset().mockImplementation(async () => {
+    mic.recording.value = false
+
+    return null
+  })
+})
+
+afterEach(cleanup)
+
+describe('useVoiceRecorder', () => {
+  it('never inserts an empty transcript into an existing draft', async () => {
+    const onTranscript = vi.fn()
+    const view = mount({ onTranscript })
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(mic.handle.start).toHaveBeenCalled())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(mic.handle.stop).toHaveBeenCalled())
+
+    expect(onTranscript).not.toHaveBeenCalled()
+  })
+
+  it('cancel closes the recorder synchronously', async () => {
+    const onTranscript = vi.fn()
+    const view = mount({ onTranscript })
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(mic.handle.start).toHaveBeenCalled())
+
+    act(() => view.result.current.cancel())
+
+    expect(mic.handle.cancel).toHaveBeenCalledTimes(1)
+    expect(mic.handle.stop).not.toHaveBeenCalled()
+    expect(onTranscript).not.toHaveBeenCalled()
+    expect(view.result.current.voiceStatus).toBe('idle')
+  })
+
+  it('stop-and-send with no speech sends the existing draft exactly once', async () => {
+    const onTranscriptAndSend = vi.fn()
+    const onTranscript = vi.fn()
+    const view = mount({ onTranscript, onTranscriptAndSend })
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(mic.handle.start).toHaveBeenCalled())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    onTranscript.mockClear()
+
+    act(() => view.result.current.stopAndSend())
+    await waitFor(() => expect(onTranscriptAndSend).toHaveBeenCalledWith(''))
+    // Plain stop is the path that must never insert an empty transcript (asserted above); the
+    // stop-and-send path sends the draft itself, so no transcript is inserted here either.
+    expect(onTranscript).not.toHaveBeenCalledWith(expect.stringMatching(/\S/))
+  })
+})

@@ -14,11 +14,18 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
+from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
 
 URL_TIMEOUT_SECONDS = 30.0
+
+
+class _OAuthFlowError(RuntimeError):
+    def __init__(self, message: str, *, failure_class: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.failure_class = failure_class
 
 
 def probe_with_rollback(
@@ -59,11 +66,11 @@ def probe_with_rollback(
             server_name, cfg, connect_timeout=login_connect_timeout(cfg), details=details)
         if not _oauth_tokens_present(server_name):
             details["initialized"] = False
-            no_token = RuntimeError(
+            raise _OAuthFlowError(
                 "The server responded, but no OAuth token was obtained — "
-                "this provider may require a manually-registered OAuth client.")
-            no_token.failure_class = "auth_required"  # type: ignore[attr-defined]
-            raise no_token
+                "this provider may require a manually-registered OAuth client.",
+                failure_class="auth_required",
+            )
     except Exception as exc:
         if not details.get("initialized"):
             undo()
@@ -233,18 +240,44 @@ def _start_loopback_receiver(flow) -> http.server.HTTPServer:
                 self.send_response(404)
                 self.end_headers()
                 return
-            body = b"<h1>Authorization received</h1><p>You can close this tab and return to Hermes.</p>"
+            server_label = getattr(flow, "server_name", None) or "Connector"
+            parsed_query = _parse_redirect_query(parsed.query)
             status = 200
             try:
-                flow.deliver_callback(**_parse_redirect_query(parsed.query))
+                flow.deliver_callback(**parsed_query)
             except Exception:
-                body = b"<h1>OAuth callback rejected</h1><p>The callback was invalid or already used.</p>"
+                body = render_oauth_callback_page(
+                    heading="Sign-in link rejected.",
+                    subtitle="This callback was invalid or already used.",
+                    status="error",
+                    pill=server_label,
+                )
                 status = 400
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
+            else:
+                err_code = parsed_query.get("error")
+                if err_code == "access_denied":
+                    body = render_oauth_callback_page(
+                        heading="Sign-in canceled.",
+                        subtitle="You can close this tab and try again from Hermes Agent.",
+                        status="canceled",
+                        pill=server_label,
+                    )
+                elif err_code or not parsed_query.get("code"):
+                    body = render_oauth_callback_page(
+                        heading="Authorization failed.",
+                        subtitle="Return to Hermes Agent for details.",
+                        status="error",
+                        pill=server_label,
+                    )
+                else:
+                    body = render_oauth_callback_page(
+                        heading="Authorization received.",
+                        subtitle="You can close this tab and return to Hermes Agent.",
+                        status="success",
+                        pill=server_label,
+                    )
             with suppress(Exception):
-                self.wfile.write(body)
+                send_callback_html(self, body, status=status)
 
         def log_message(self, format, *args):
             return
@@ -354,9 +387,10 @@ def start(
                 auth_url=snapshot["authorization_url"], flow=flow,
                 detail=_ssh_detail(flow.redirect_uri) if client_redirect_uri is None else "")
         if snapshot.get("status") == "error":
-            failed = RuntimeError(snapshot.get("error") or "the OAuth flow failed before authorization")
-            failed.failure_class = getattr(flow, "failure_class", None)  # type: ignore[attr-defined]
-            raise failed
+            raise _OAuthFlowError(
+                snapshot.get("error") or "the OAuth flow failed before authorization",
+                failure_class=getattr(flow, "failure_class", None),
+            )
         time.sleep(0.05)
     flow.mark_error("Timed out waiting for MCP authorization URL")
     raise TimeoutError(f"timed out waiting for the authorization URL for '{server_name}'")

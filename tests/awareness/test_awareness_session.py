@@ -292,6 +292,38 @@ def test_the_users_reply_in_the_hermes_chat_a_wake_landed_in_can_read_the_accoun
     assert scoped_toolsets(store, "plain-chat", ["terminal", "web"], None) == (["terminal", "web"], None, False)
 
 
+def test_main_hermes_chat_has_the_account_reads_before_any_wake_landed(store):
+    """An agent built for main Hermes's chat before its first wake is reused when one lands, so the
+    chat carries the reads from its first construction once the profile watches an account."""
+    from awareness.consent import WatchAccount, set_watching
+    from awareness.session import scoped_toolsets
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    store.sessions.create(NewSession(session_id=SessionId("bot-chat"), source="local"))
+    store.sessions.set_title("bot-chat", "Bot Chat")
+    assert scoped_toolsets(store, "bot-chat", ["terminal"], None) == (["terminal"], None, False)  # watching nothing
+    set_watching(WatchAccount.parse("mcp:mailfeed"), True)
+    assert scoped_toolsets(store, "bot-chat", ["terminal"], None) == (["terminal", "awareness_reads"], None, False)
+
+
+def test_the_user_coming_back_in_main_hermes_chat_is_a_come_back_turn(store):
+    """Main Hermes's chat, where the wakes land, is where the user comes back; only the hidden working
+    thread is not."""
+    from awareness.session import mark_awareness_chat
+    from awareness.turns import in_working_thread
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    store.sessions.create(NewSession(session_id=SessionId("bot-chat"), source="local"))
+    mark_awareness_chat(store, "bot-chat")
+    def agent(sid):
+        return SimpleNamespace(session_id=sid, persistence=store, _session_db=None)
+
+    assert not in_working_thread(agent("bot-chat"))
+    assert in_working_thread(agent("awareness"))
+
+
 def test_the_wakes_subject_line_is_the_inbox_headline_and_never_shown(monkeypatch, store):
     from awareness import wake
 

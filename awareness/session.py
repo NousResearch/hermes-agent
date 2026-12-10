@@ -186,6 +186,19 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str) -> O
     return None
 
 
+def _main_chat_of_a_watcher(store: Any, session_id: Optional[str]) -> bool:
+    """``session_id`` is main Hermes's chat (any row of its lineage holds the canonical title, in the
+    default profile) and that profile watches an account: the chat its wakes will land in."""
+    from awareness.consent import watched_accounts
+    from bots.roster_probe import BOT_CHAT_TITLE, is_main_profile
+    from hermes_constants import get_hermes_home
+
+    if not session_id or store is None or not is_main_profile(get_hermes_home()):
+        return False
+    rows = (store.sessions.get(row_id) for row_id in store.lineage.lineage(session_id) or (session_id,))
+    return any(row is not None and row.title == BOT_CHAT_TITLE for row in rows) and bool(watched_accounts())
+
+
 def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[list[str]],
                     disabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]], bool]:
     """``(enabled, disabled, direct)`` for an agent about to run ``session_id``, the one seam every
@@ -198,8 +211,9 @@ def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[lis
     Teknium's ruling: its usual toolsets, with approval for anything that goes out
     (awareness.outward), plus the reads of the watched accounts (``connector_read``, never deferred),
     so "reply to Dana" works and "what did she say exactly?" reads the original rather than the
-    snippet. Any other session: as given."""
-    if not carries_awareness_data(store, session_id):
+    snippet. Main Hermes's chat has them from its first construction, before any wake landed: a
+    cached agent is not rebuilt when one does. Any other session: as given."""
+    if not (carries_awareness_data(store, session_id) or _main_chat_of_a_watcher(store, session_id)):
         return enabled, disabled, False
     if enabled is not None and sorted(enabled) == sorted(WAKE_TOOLSETS):
         return list(WAKE_TOOLSETS), None, True

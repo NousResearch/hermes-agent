@@ -194,6 +194,18 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              outcome   TEXT,
              PRIMARY KEY (wake_id, person_id)
            )""")
+    # Messages main Hermes's chat could not take yet (``awareness.posts``): one row each, posted in
+    # ``seq`` order by whoever claims them (a tick, the digest, the gateway's drain).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_posts (
+             seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+             post_id       TEXT NOT NULL UNIQUE,
+             text          TEXT NOT NULL,
+             headline      TEXT NOT NULL DEFAULT '',
+             source        TEXT NOT NULL DEFAULT '',
+             created_at    TEXT NOT NULL,
+             claimed_until REAL NOT NULL DEFAULT 0
+           )""")
     # Small profile-wide values: when the user last spoke to Hermes, the last digest's text.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_state (

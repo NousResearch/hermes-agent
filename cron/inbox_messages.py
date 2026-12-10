@@ -141,11 +141,17 @@ def _find(rows, message: InboxMessage):
             return found
     if message.message_ts:  # the uid did not survive (a rewrite): the turn's own time still names it
         return next((r for r in rows if r.role == "assistant" and abs(r.timestamp - message.message_ts) < 1e-3), None)
+    # Not anchored yet: the text names it. Of identical texts (the same routine output twice) this
+    # record's is the last one written before it was recorded (it is recorded once posted), else, for
+    # a turn the chat admitted later, the first one after; never simply the newest.
+    matches = [i for i, r in enumerate(rows) if r.role == message.anchor_role and r.content == message.anchor_text]
+    if not matches:
+        return None
+    before = [i for i in matches if rows[i].timestamp <= message.delivered_at]
+    nearest = before[-1] if before else matches[0]
     if message.anchor_role == "assistant":
-        return next((r for r in reversed(rows) if r.role == "assistant" and r.content == message.anchor_text), None)
-    prompt = next((i for i in range(len(rows) - 1, -1, -1)
-                   if rows[i].role == "user" and rows[i].content == message.anchor_text), None)
-    return None if prompt is None else next((r for r in rows[prompt + 1:] if _visible_reply(r)), None)
+        return rows[nearest]
+    return next((r for r in rows[nearest + 1:] if _visible_reply(r)), None)
 
 
 def locate(store, home: Path, message: InboxMessage) -> tuple[str, Optional[int]]:

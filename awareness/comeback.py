@@ -27,7 +27,7 @@ from awareness.digest import DigestInput, render_plain
 from awareness.notices import open_watcher_incidents
 from awareness.pipeline import compose_comeback
 from awareness.settings import AwarenessSettings, awareness_settings
-from awareness.turns import in_awareness_session, own_turn
+from awareness.turns import in_working_thread, own_turn
 from hermes_time import now as _hermes_now
 
 __all__ = ["AWAY_AFTER", "away_note", "seed_last_seen", "was_away"]
@@ -89,8 +89,9 @@ def was_away(previous: datetime, now: datetime, settings: AwarenessSettings) -> 
 
 
 def _person_turn(agent: Any) -> bool:
-    """The user's own turn (``awareness.turns.own_turn``) outside the awareness session itself."""
-    return not in_awareness_session(agent) and own_turn(agent)
+    """The user's own turn (``awareness.turns.own_turn``) outside the hidden working thread: main
+    Hermes's chat, where the wakes land, is exactly where the user comes back."""
+    return not in_working_thread(agent) and own_turn(agent)
 
 
 _DIGEST_COUNTS = "Today's daily digest, composed while they were away."

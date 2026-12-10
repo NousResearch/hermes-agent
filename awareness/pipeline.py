@@ -32,9 +32,13 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 from awareness import people, queue
 from awareness.choices import footer
 from awareness.people_signals import refresh as refresh_people
+from awareness.posts import Post, waiting_count
+from awareness.posts import flush as flush_waiting
 from awareness.queue import ChangeState, Held, QueuedChange, StateChange, Verdict
 from awareness.session import Target
+from bots.roster_probe import is_main_profile
 from cron.builtin_jobs import builtin_script, check_run
+from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
 __all__ = ["DIGEST_RUNNER", "TICK_RUNNER", "ensure_pipeline_jobs", "remove_pipeline_jobs",
@@ -198,16 +202,7 @@ def _wakes_today(now: datetime) -> int:
     return len({e["ref"] for e in queue.events_since(local_day_start(now).isoformat()) if e["kind"] == "wake"})
 
 
-@dataclass(frozen=True)
-class _Post:
-    """One message for the user: its text, and the Inbox row's headline and source line."""
-
-    text: str
-    headline: str
-    source: str
-
-
-def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[_Post]:
+def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[Post]:
     """The wake's message to deliver (None: no wake, or the session stayed silent)."""
     from awareness.rationing import plan_wake
     from awareness.settings import awareness_settings
@@ -251,7 +246,7 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[_Po
     from cron.inbox_messages import headline_of
 
     text = "\n\n".join(part for part in (result.reply, choices) if part)
-    return _Post(text, result.headline or headline_of(result.reply.split("\n", 1)[0]), _source_of(plan.wake))
+    return Post(text, result.headline or headline_of(result.reply.split("\n", 1)[0]), _source_of(plan.wake))
 
 
 _APP_NAMES = {"gmail": "Gmail", "googlecalendar": "Google Calendar", "outlook": "Outlook", "slack": "Slack"}
@@ -273,7 +268,7 @@ def _save_notes(store: Any, notes: Sequence[str]) -> None:
         append_note(store, tip, note)
 
 
-def _deliver(store: Any, target: Target, posts: Sequence[_Post]) -> str:
+def _deliver(store: Any, target: Target, posts: Sequence[Post]) -> str:
     """Main Hermes's chat: each post is its own message there (never a turn: its words came from mail
     someone else wrote) and its own Inbox row; one the chat's owner cannot take now (no gateway in this
     process, a turn holding the chat) waits, in order, for a later tick. The job output stays empty.
@@ -285,30 +280,28 @@ def _deliver(store: Any, target: Target, posts: Sequence[_Post]) -> str:
     return ""
 
 
-def _pending_posts() -> list[_Post]:
-    raw = queue.read_state(queue.STATE_PENDING_POSTS)
-    try:
-        return [_Post(**post) for post in json.loads(raw[0])] if raw else []
-    except (TypeError, ValueError):
-        logger.warning("awareness: unreadable pending posts dropped")
-        return []
-
-
-def flush_posts(store: Any, posts: Sequence[_Post] = ()) -> None:
+def flush_posts(store: Any, posts: Sequence[Post] = ()) -> None:
     """Post what waits, then ``posts``, into main Hermes's chat, stopping at the first the owner
-    refuses (the rest keep their order for the next tick)."""
+    refuses (the rest keep their order, durably, for the next tick or the gateway's drain)."""
     from awareness.session import post_to_main_chat
 
-    waiting = [*_pending_posts(), *posts]
-    for index, post in enumerate(waiting):
-        error = post_to_main_chat(store, post.text, headline=post.headline, source=post.source)
-        if error is not None:
-            logger.info("awareness: %d message(s) wait for the chat: %s", len(waiting) - index, error)
-            waiting = waiting[index:]
-            break
-    else:
-        waiting = []
-    queue.write_state(queue.STATE_PENDING_POSTS, json.dumps([asdict(post) for post in waiting]))
+    flush_waiting(lambda post: post_to_main_chat(store, post.text, headline=post.headline, source=post.source),
+                  posts)
+
+
+def drain_waiting_posts() -> None:
+    """The gateway's drain (``gateway.session_cron``), under the profile's scope: post what waits.
+    A managed gateway runs every job in a worker process, which cannot reach the chat's owner; the
+    owner's process empties the queue here. Main Hermes only; nothing to do costs one count."""
+    from awareness.session import open_store
+
+    if not is_main_profile(get_hermes_home()) or not waiting_count():
+        return
+    store = open_store()
+    try:
+        flush_posts(store)
+    finally:
+        store.close()
 
 
 def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = None) -> str:
@@ -327,7 +320,7 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
         _triage_all(store, session_id, now)
         with _delivery_lock(store):
             post = _ration_and_wake(store, session_id, now)
-            notes = [_Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
+            notes = [Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
             _save_notes(store, [note.text for note in notes])
         output = _deliver(store, _route(job, resolve_target(store)), [*notes, *([post] if post else [])])
         if broken:
@@ -385,7 +378,7 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
         queue.write_state(queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it instead of a model call
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
         queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
-        return _deliver(store, _route(job, resolve_target(store)), [_Post(text, _digest_headline(items), "Daily digest")])
+        return _deliver(store, _route(job, resolve_target(store)), [Post(text, _digest_headline(items), "Daily digest")])
     finally:
         store.close()
 

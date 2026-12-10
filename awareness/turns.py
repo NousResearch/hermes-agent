@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from agent.session_source import session_source_for
-from awareness.session import AWARENESS_SESSION_ID, carries_awareness_data
+from awareness.session import AWARENESS_SESSION_ID, carries_awareness_data, in_awareness_lineage
 from gateway.config import Platform
 from persistence.authority.vocabulary import NOT_CLIENT_LABELS
 
@@ -34,6 +34,15 @@ def in_awareness_session(agent: Any) -> bool:
 
     session_id = str(getattr(agent, "session_id", "") or "")
     return session_id == AWARENESS_SESSION_ID or carries_awareness_data(agent_interface(agent), session_id)
+
+
+def in_working_thread(agent: Any) -> bool:
+    """Whether the turn runs in the hidden awareness working thread itself (its lineage's root is
+    ``awareness``), never main Hermes's chat: the user's turns there are where they come back."""
+    from agent.agent_init_session import agent_interface
+
+    session_id = str(getattr(agent, "session_id", "") or "")
+    return session_id == AWARENESS_SESSION_ID or in_awareness_lineage(agent_interface(agent), session_id)
 
 
 def own_turn(agent: Any) -> bool:

@@ -12,11 +12,12 @@ from pathlib import Path
 
 import pytest
 
+from awareness.posts import Post
 from awareness import pipeline, queue
 from awareness.session import AWARENESS_DATA_KEY, open_store
 
 WAKE = "Hey, Dana needs your OK on the contract."
-POST = pipeline._Post(WAKE, "Dana needs your OK on the contract", "From Gmail")
+POST = Post(WAKE, "Dana needs your OK on the contract", "From Gmail")
 
 
 def _session(store, session_id: str, source: str, title: str = "") -> None:
@@ -248,3 +249,75 @@ def test_a_bots_routine_result_is_an_inbox_row_that_finds_the_bots_reply(monkeyp
         assert locate(store, named, record) == ("bot-chat-1", int(reply))
     finally:
         store.close()
+
+
+def test_a_post_a_worker_left_waiting_is_posted_by_the_gateways_drain(monkeypatch, main_chat):
+    """A managed gateway runs the tick in a worker process, which cannot reach the chat's owner: the
+    post waits durably and the owner's own process posts it after its next cron tick, once."""
+    from cron.scheduler_provider import drain_awareness_posts
+
+    _profile(monkeypatch, "desktop")
+    pipeline.ensure_pipeline_jobs()
+    tick = _job(pipeline.TICK_RUNNER)
+    monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
+    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: POST)
+    main_chat.down = True  # the worker
+    assert pipeline.run_awareness_tick(job=tick) == ""
+    assert main_chat.posts == []
+    main_chat.down = False  # the gateway, after its tick
+    drain_awareness_posts()
+    drain_awareness_posts()
+    assert main_chat.texts() == [WAKE] and len(_rows()) == 1
+
+
+def test_two_flushes_at_once_never_post_one_message_twice_or_drop_another(monkeypatch, main_chat):
+    """The tick, the digest and the drain each post what waits: a message one of them holds is never
+    posted again by another, and one another adds meanwhile waits behind it instead of being erased."""
+    from awareness import posts
+
+    posted = []
+
+    def inner(post):
+        posted.append(post.text)
+
+    def outer(post):
+        # While this caller holds "first", a second caller flushes and adds "second".
+        posts.flush(inner, [Post("second", "Second", "From Gmail")])
+        posted.append(post.text)
+
+    posts.enqueue([Post("first", "First", "From Gmail")])
+    assert posts.flush(outer) == 1  # "second" waits behind "first", which this caller held
+    assert posted == ["first"]
+    assert posts.flush(inner) == 0
+    assert posted == ["first", "second"]
+
+
+def test_two_identical_routine_results_each_open_their_own_reply(monkeypatch):
+    """Two fires with the same output, both listed only later: each Inbox row finds the reply to its
+    own fire (the one written nearest its delivery), never both the newest."""
+    from cron.inbox_messages import list_messages, locate, record_message
+    from cron.scheduler_delivery import bot_chat_message
+    from hermes_constants import get_hermes_home
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    home = get_hermes_home()
+    job = {"id": "job-w", "name": "Morning weather"}
+    prompt = bot_chat_message(job, "Sunny, 21C.")
+    store = open_store()
+    try:
+        store.sessions.create(NewSession(session_id=SessionId("bot-chat-1"), source="local"))
+        store.sessions.set_title("bot-chat-1", "Bot Chat")
+        replies = []
+        for day in ("Monday", "Tuesday"):
+            store.messages.append("bot-chat-1", NewMessage.from_live({"role": "user", "content": prompt}))
+            replies.append(int(store.messages.append(
+                "bot-chat-1", NewMessage.from_live({"role": "assistant", "content": f"{day}: sunny, 21C."}))))
+            record_message(home, chat_title="Bot Chat", session_id="", anchor_text=prompt, anchor_role="user",
+                           headline=f"Morning weather ({day})", source="Routine")
+        found = {r.headline: locate(store, home, r)[1] for r in list_messages(home)}
+        assert found == {"Morning weather (Monday)": replies[0], "Morning weather (Tuesday)": replies[1]}
+    finally:
+        store.close()
+

@@ -456,70 +456,78 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
     expect(contentRef.current).toBeNull()
   })
 
-  it('waits for a running wrapper transform transition before latching a left shift (reduced-motion 0.01ms race)', async () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 })
+  it.each([
+    // Settled box [1068, 1358] sits inside [8, 1358]: no stale +8px shift from the x=0 start box.
+    { event: 'transitionend', expectedLeft: '', settledLeft: 1068 },
+    // Settled box [1100, 1390] overflows maxRight 1366 - 8 = 1358: the shift resumes -> -32px.
+    { event: 'transitionend', expectedLeft: '-32px', settledLeft: 1100 },
+    { event: 'transitioncancel', expectedLeft: '-32px', settledLeft: 1100 }
+  ])(
+    'waits for a running wrapper transform transition, then clamps on $event (settled left $settledLeft)',
+    async ({ event, expectedLeft, settledLeft }) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 })
 
-    render(
-      <DropdownMenu open>
-        <DropdownMenuContent align="end" side="top">
-          <DropdownMenuItem>Compact conversation</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    )
+      render(
+        <DropdownMenu open>
+          <DropdownMenuContent align="end" side="top">
+            <DropdownMenuItem>Compact conversation</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )
 
-    const content = screen
-      .getByRole('menuitem', { name: 'Compact conversation' })
-      .closest('[data-slot="dropdown-menu-content"]') as HTMLElement
-    const wrapper = content.parentElement!
+      const content = screen
+        .getByRole('menuitem', { name: 'Compact conversation' })
+        .closest('[data-slot="dropdown-menu-content"]') as HTMLElement
+      const wrapper = content.parentElement!
 
-    // Simulate Radix flipping `transform` from parked `translate(0px, -200%)` to the real right-edge
-    // coordinates while a `transition-duration: 0.01ms` transition keeps getBoundingClientRect() at x=0.
-    let transitioning = true
-    const rectSpy = vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({
-      bottom: -369,
-      height: 369,
-      left: 0,
-      right: 290,
-      toJSON: () => ({}),
-      top: -738,
-      width: 290,
-      x: 0,
-      y: -738
-    })
-    Object.defineProperty(wrapper, 'getAnimations', {
-      configurable: true,
-      value: () =>
-        transitioning ? [{ playState: 'running', transitionProperty: 'transform' } as unknown as CSSTransition] : []
-    })
+      // Simulate Radix flipping `transform` from parked `translate(0px, -200%)` to the real right-edge
+      // coordinates while a `transition-duration: 0.01ms` transition keeps getBoundingClientRect() at x=0.
+      let transitioning = true
+      const rectSpy = vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({
+        bottom: -369,
+        height: 369,
+        left: 0,
+        right: 290,
+        toJSON: () => ({}),
+        top: -738,
+        width: 290,
+        x: 0,
+        y: -738
+      })
+      Object.defineProperty(wrapper, 'getAnimations', {
+        configurable: true,
+        value: () =>
+          transitioning ? [{ playState: 'running', transitionProperty: 'transform' } as unknown as CSSTransition] : []
+      })
 
-    act(() => {
-      wrapper.style.transform = 'translate(1068px, 371px)'
-    })
-    await act(async () => {
-      await Promise.resolve()
-    })
+      act(() => {
+        wrapper.style.transform = `translate(${settledLeft}px, 371px)`
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
 
-    // Must not latch a stale +8px shift from the parked x=0 transition-start box.
-    expect(content.style.left).toBe('')
+      // Must not latch a stale +8px shift from the parked x=0 transition-start box.
+      expect(content.style.left).toBe('')
 
-    // Once the transition finishes, wrapper sits inside [8, 1358] and stays untouched.
-    transitioning = false
-    rectSpy.mockReturnValue({
-      bottom: 740,
-      height: 369,
-      left: 1068,
-      right: 1358,
-      toJSON: () => ({}),
-      top: 371,
-      width: 290,
-      x: 1068,
-      y: 371
-    })
+      transitioning = false
+      rectSpy.mockReturnValue({
+        bottom: 740,
+        height: 369,
+        left: settledLeft,
+        right: settledLeft + 290,
+        toJSON: () => ({}),
+        top: 371,
+        width: 290,
+        x: settledLeft,
+        y: 371
+      })
 
-    act(() => {
-      wrapper.dispatchEvent(new Event('transitionend'))
-    })
+      act(() => {
+        wrapper.dispatchEvent(new Event(event))
+      })
 
-    expect(content.style.left).toBe('')
-  })
+      expect(content.style.left).toBe(expectedLeft)
+    }
+  )
 })

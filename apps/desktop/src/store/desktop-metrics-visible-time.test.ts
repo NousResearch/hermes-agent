@@ -151,6 +151,24 @@ describe('visible time ownership', () => {
     expect(histograms()).toEqual([{ day: '2026-09-27', visible_ms: 2 * MINUTE, frames: [] }])
   })
 
+  it("names the OS this window runs on, which a remote backend's own OS cannot tell", async () => {
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+
+    try {
+      await setMetricsGate(captureDesktopMetricsGate, 'on')
+      trackDesktopVisibleTime(11 * MINUTE)
+      vi.setSystemTime(NOON + 2 * MINUTE)
+      tickDesktopMetrics()
+      vi.setSystemTime(NOON + DAY)
+      tickDesktopMetrics()
+      await flush()
+    } finally {
+      Reflect.deleteProperty(navigator, 'platform')
+    }
+
+    expect(histograms()).toEqual([{ day: '2026-09-27', visible_ms: 2 * MINUTE, frames: [], desktop_os: 'windows' }])
+  })
+
   it('credits visible spans but neither hidden time nor time after tracking stops', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'on')
     const stop = trackDesktopVisibleTime(11 * MINUTE)

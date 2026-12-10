@@ -45522,6 +45522,23 @@
             "default": 0,
             "title": "Visible Ms",
             "type": "number"
+          },
+          "desktop_os": {
+            "anyOf": [
+              {
+                "enum": [
+                  "linux",
+                  "macos",
+                  "windows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop Os"
           }
         },
         "required": [

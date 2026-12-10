@@ -206,7 +206,8 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.observability.shared_metrics_desktop import record_desktop_long_frames
 
     recorded = record_desktop_long_frames(
-        day=params.get("day"), frames=params.get("frames"), visible_ms=params.get("visible_ms"))
+        day=params.get("day"), frames=params.get("frames"), visible_ms=params.get("visible_ms"),
+        desktop_os=params.get("desktop_os"))
     return _ok(rid, {"recorded": recorded})
 
 

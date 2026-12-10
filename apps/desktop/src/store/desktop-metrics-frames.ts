@@ -1,5 +1,6 @@
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
+import { rendererOsFamily } from '@/lib/platform'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 
 import type { LongFrameBucket } from './desktop-metrics'
@@ -953,11 +954,14 @@ export class DesktopFrameMetrics {
 
         if (report.visibleMs > 0 || Object.values(report.frames).some(count => (count ?? 0) > 0)) {
           try {
+            const desktopOs = rendererOsFamily()
+
             const result = await requester<{ recorded?: boolean }>('shared_metrics.desktop_long_frames', {
               day: report.day,
               frames: BUCKETS.filter(bucket => (report.frames[bucket] ?? 0) > 0)
                 .map(bucket => ({ bucket, count: report.frames[bucket]! })),
-              visible_ms: report.visibleMs
+              visible_ms: report.visibleMs,
+              ...(desktopOs ? { desktop_os: desktopOs } : {})
             })
 
             if (result?.recorded !== true) {

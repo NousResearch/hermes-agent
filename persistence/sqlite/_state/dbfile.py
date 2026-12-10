@@ -365,9 +365,48 @@ _DARWIN_LIBPROC = None
 # be interrupted, so the next caller must not launch another libproc walk.
 _DARWIN_FD_SCAN_TIMEOUT_SECONDS = 5.0
 _DARWIN_FD_SCAN_LOCK = threading.Lock()
-_DARWIN_FD_SCAN_WORKER: Optional[threading.Thread] = None
+_DARWIN_FD_SCAN_FLIGHT: Optional[_DarwinFdScanFlight] = None
 _DARWIN_FD_SCAN_NEXT_RETRY = 0.0
 _DARWIN_FD_SCAN_RETRY_DELAY_SECONDS = 1.0
+_DARWIN_SIDECAR_SUFFIXES = ("-wal", "-shm")
+
+
+class _DarwinFdScanFlight:
+    """One libproc walk shared by every caller that arrives while it runs."""
+
+    def __init__(self) -> None:
+        self.records: list[tuple[int, int, str, tuple[int, int]]] = []
+        self.error: Optional[BaseException] = None
+        self.done = threading.Event()
+        self.expired = False  # a caller's budget ran out while this walk was still going
+        self.skip_logged = False  # the first caller skipped because of this walk has warned
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        try:
+            for pid, fd, target, identity in _iter_darwin_fd_targets():
+                if target.casefold().endswith(_DARWIN_SIDECAR_SUFFIXES):
+                    self.records.append((pid, fd, target, identity))
+        except Exception as exc:  # handed to every waiting caller, which re-raises it
+            logger.debug("deleted-WAL holder walk failed", exc_info=True)
+            self.error = exc
+        except BaseException as exc:  # never hand callers a partial walk as a full verdict
+            self.error = exc
+            raise
+        finally:
+            self.done.set()
+
+
+def _reset_darwin_fd_scan_after_fork() -> None:
+    # The walk thread does not exist in a forked child and the lock may have been held at fork.
+    global _DARWIN_FD_SCAN_LOCK, _DARWIN_FD_SCAN_FLIGHT, _DARWIN_FD_SCAN_NEXT_RETRY
+    _DARWIN_FD_SCAN_LOCK = threading.Lock()
+    _DARWIN_FD_SCAN_FLIGHT = None
+    _DARWIN_FD_SCAN_NEXT_RETRY = 0.0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_darwin_fd_scan_after_fork)
 
 
 def _darwin_libproc():
@@ -430,15 +469,24 @@ def _iter_darwin_fd_targets():
             continue
         for offset in range(0, used - _DARWIN_PROC_FD_INFO_SIZE + 1, _DARWIN_PROC_FD_INFO_SIZE):
             fd = struct.unpack_from("<i", listing.raw, offset)[0]
-            record = ctypes.create_string_buffer(_DARWIN_FD_RECORD_SIZE)
-            if lib.proc_pidfdinfo(pid, fd, _DARWIN_PIDFDVNODEPATHINFO, record,
-                                  _DARWIN_FD_RECORD_SIZE) <= 0:
-                continue
-            raw = record.raw
-            identity = (struct.unpack_from("<I", raw, _DARWIN_FD_DEV_OFFSET)[0],
-                        struct.unpack_from("<Q", raw, _DARWIN_FD_INO_OFFSET)[0])
-            target = raw[_DARWIN_FD_PATH_OFFSET:].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            yield pid, fd, target, identity
+            vnode = _darwin_fd_vnode(lib, pid, fd)
+            if vnode is not None:
+                yield pid, fd, vnode[0], vnode[1]
+
+
+def _darwin_fd_vnode(lib, pid: int, fd: int) -> Optional[tuple[str, tuple[int, int]]]:
+    """``(last pathname, (st_dev, st_ino))`` of one vnode descriptor, or ``None`` when it is not one
+    (closed, not a vnode, or the process is gone)."""
+    import ctypes
+
+    record = ctypes.create_string_buffer(_DARWIN_FD_RECORD_SIZE)
+    if lib.proc_pidfdinfo(pid, fd, _DARWIN_PIDFDVNODEPATHINFO, record, _DARWIN_FD_RECORD_SIZE) <= 0:
+        return None
+    raw = record.raw
+    identity = (struct.unpack_from("<I", raw, _DARWIN_FD_DEV_OFFSET)[0],
+                struct.unpack_from("<Q", raw, _DARWIN_FD_INO_OFFSET)[0])
+    target = raw[_DARWIN_FD_PATH_OFFSET:].split(b"\x00", 1)[0].decode("utf-8", "replace")
+    return target, identity
 
 
 def _iter_darwin_sidecar_holders(db_path) -> list[tuple[int, str]]:
@@ -452,41 +500,63 @@ def _iter_darwin_sidecar_holders(db_path) -> list[tuple[int, str]]:
     # APFS/HFS+ are case-insensitive by default and libproc reports the pathname as the opener
     # spelled it; ``os.path.normcase`` is the identity on darwin, so fold case here.
     watched = {path.casefold(): path for path in (base + "-wal", base + "-shm")}
-    holders: list[tuple[int, str]] = []
-    errors: list[BaseException] = []
 
-    def _scan() -> None:
-        try:
-            for pid, _fd, target, identity in _iter_darwin_fd_targets():
-                literal = watched.get(target.casefold())
-                if literal is not None and _identity_is_truly_unlinked(identity, literal):
-                    holders.append((pid, target))
-        except BaseException as exc:
-            errors.append(exc)
-
-    # A kernel-blocked daemon cannot be cancelled. Keep only one libproc walk
-    # alive across profiles; concurrent callers and a short retry window fail open.
-    global _DARWIN_FD_SCAN_WORKER, _DARWIN_FD_SCAN_NEXT_RETRY
+    # A kernel-blocked walk cannot be cancelled, so at most one runs per process. A caller that
+    # arrives while a walk is in flight waits for that walk (up to its own budget) and judges its
+    # own paths from the shared result. It fails open only when the budget runs out, while a walk
+    # that already overran is still alive, or inside the short retry window after a timeout.
+    global _DARWIN_FD_SCAN_FLIGHT, _DARWIN_FD_SCAN_NEXT_RETRY
+    loud = True
     with _DARWIN_FD_SCAN_LOCK:
-        if (_DARWIN_FD_SCAN_WORKER is not None and _DARWIN_FD_SCAN_WORKER.is_alive()
-                or time.monotonic() < _DARWIN_FD_SCAN_NEXT_RETRY):
-            return []
-        worker = threading.Thread(target=_scan, daemon=True)
-        _DARWIN_FD_SCAN_WORKER = worker
-        worker.start()
-    worker.join(_DARWIN_FD_SCAN_TIMEOUT_SECONDS)
-    if worker.is_alive():
-        with _DARWIN_FD_SCAN_LOCK:
-            _DARWIN_FD_SCAN_NEXT_RETRY = time.monotonic() + _DARWIN_FD_SCAN_RETRY_DELAY_SECONDS
-        logger.warning(
-            "deleted-WAL holder scan timed out after %.1fs for %s; continuing fail-open",
-            _DARWIN_FD_SCAN_TIMEOUT_SECONDS,
-            db_path,
-        )
+        flight = _DARWIN_FD_SCAN_FLIGHT
+        if flight is not None and not flight.done.is_set():
+            skip = "an earlier scan is still running past its budget" if flight.expired else None
+        elif time.monotonic() < _DARWIN_FD_SCAN_NEXT_RETRY:
+            skip = "a scan timed out moments ago"
+        else:
+            skip = None
+            flight = _DarwinFdScanFlight()
+            _DARWIN_FD_SCAN_FLIGHT = flight
+            flight.thread.start()
+        if skip is not None and flight is not None:
+            loud = not flight.skip_logged
+            flight.skip_logged = True
+    if skip is not None:
+        # One warning per walk; a walk stuck in the kernel would otherwise warn on every open.
+        log = logger.warning if loud else logger.debug
+        log("deleted-WAL holder scan skipped for %s: %s; continuing fail-open", db_path, skip)
         return []
-    if errors:
-        raise errors[0]
+    assert flight is not None  # every non-skip branch above holds a flight
+    if not flight.done.wait(_DARWIN_FD_SCAN_TIMEOUT_SECONDS):
+        with _DARWIN_FD_SCAN_LOCK:
+            finished = flight.done.is_set()  # it may have ended between the wait and the lock
+            if not finished:
+                flight.expired = True
+                _DARWIN_FD_SCAN_NEXT_RETRY = time.monotonic() + _DARWIN_FD_SCAN_RETRY_DELAY_SECONDS
+        if not finished:
+            logger.warning(
+                "deleted-WAL holder scan timed out after %.1fs for %s; continuing fail-open",
+                _DARWIN_FD_SCAN_TIMEOUT_SECONDS,
+                db_path,
+            )
+            return []
+    if flight.error is not None:
+        raise flight.error
+    holders: list[tuple[int, str]] = []
+    for pid, fd, target, identity in flight.records:
+        literal = watched.get(target.casefold())
+        # The walk may have read this descriptor a while ago: a holder that has since closed its
+        # last connection (SQLite then deletes the sidecars) must not read as a retired generation.
+        if (literal is not None and _identity_is_truly_unlinked(identity, literal)
+                and _darwin_fd_still_names(pid, fd, identity)):
+            holders.append((pid, target))
     return holders
+
+
+def _darwin_fd_still_names(pid: int, fd: int, identity: tuple[int, int]) -> bool:
+    """Does ``pid`` still hold ``fd`` open on the vnode with this identity?"""
+    vnode = _darwin_fd_vnode(_darwin_libproc(), pid, fd)
+    return vnode is not None and vnode[1] == identity
 
 
 def iter_deleted_sqlite_sidecar_holders(db_path) -> list[tuple[int, str]]:

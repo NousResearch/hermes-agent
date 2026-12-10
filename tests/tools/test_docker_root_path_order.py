@@ -27,6 +27,7 @@ from tests.tools.docker_root_script_harness import (
     dropped_command,
     records,
     redirect_root_tools,
+    write_fake_getent,
     write_fake_id,
     write_recorders,
 )
@@ -218,11 +219,23 @@ def test_root_script_never_runs_a_command_from_the_inherited_path(tmp_path: Path
 @pytest.mark.platforms("linux")
 def test_stage2_hook_never_runs_a_command_from_the_inherited_path(tmp_path: Path) -> None:
     h = _Harness(tmp_path)
+    # The hook reads the hermes account and the build UID from the system: both point into
+    # tmp_path here, so a host with a real hermes account keeps that home untouched.
+    write_fake_getent(h.fake, h.home)
+    build_uid = tmp_path / "build-uid"
+    build_uid.write_text("10000\n", encoding="utf-8")
+    remap_record = h.home / ".hermes-uid-remap"
+    remap_record.write_text("4242\n", encoding="utf-8")
 
-    proc = h.run(DOCKER / "stage2-hook.sh", env={"HERMES_UID": "4242", "HERMES_GID": "4242"})
+    proc = h.run(DOCKER / "stage2-hook.sh", env={"HERMES_UID": "4242", "HERMES_GID": "4242"},
+                 rewrite={"cat /etc/hermes/build-uid": f"cat {build_uid}",
+                          "mktemp -d /tmp/hermes-uid-remap.XXXXXX": f"mktemp -d {tmp_path}/uid-remap.XXXXXX"})
 
     assert h.planted_runs() == [], f"root context ran planted commands: {h.planted_runs()}\n{proc.stderr}"
     assert proc.returncode == 0, proc.stderr
+    # The fake id still reports the build UID, so the hook drops the re-own record of the home
+    # the stubbed account names.
+    assert not remap_record.exists(), "the hook did not read the hermes home through the stub"
     assert "[stage2] Setup complete" in proc.stdout, proc.stdout
     assert calls(h.log, "usermod") and calls(h.log, "groupmod"), "the UID/GID remap did not run"
     drops = h.drops()

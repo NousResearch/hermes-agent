@@ -59,6 +59,18 @@ def write_fake_id(bindir: Path) -> None:
     fake.chmod(0o755)
 
 
+def write_fake_getent(bindir: Path, home: Path) -> None:
+    """``getent``: ``passwd hermes`` names ``home`` as the hermes home; any other key is unknown."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    fake = bindir / "getent"
+    fake.write_text(
+        '#!/bin/sh\nif [ "$1 $2" = "passwd hermes" ]; then '
+        f"echo 'hermes:x:10000:10000::{home}:/bin/sh'; exit 0; fi\nexit 2\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+
+
 def records(log: Path) -> list[list[str]]:
     """Every recorded call in ``log`` as ``[name, *argv]``, in call order."""
     if not log.exists():

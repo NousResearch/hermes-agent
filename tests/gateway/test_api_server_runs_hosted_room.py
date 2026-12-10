@@ -873,3 +873,25 @@ class TestRunSessionKeyOutsideRooms:
         key, error = auth_adapter._parse_session_key_header(request)
         assert (key == "webui:chan-1") is authenticated
         assert (error is not None and error.status == 403) is not authenticated
+
+    def test_session_key_follows_the_routed_profiles_api_key(self, tmp_path, monkeypatch):
+        from agent import secret_scope
+        from gateway.platforms.api_server import _api_request_profile
+        worker_home = tmp_path / "profiles" / "worker"
+        worker_home.mkdir(parents=True)
+        (worker_home / ".env").write_text("API_SERVER_KEY=worker-profile-api-key-123456\n", encoding="utf-8")
+        monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: worker_home)
+        adapter = _make_adapter(api_key="default-listener-api-key-123456")
+        secret_scope.set_multiplex_active(True)
+        token = _api_request_profile.set("worker")
+        try:
+            with adapter._profile_scope("worker"):
+                for presented, authenticated in (
+                        ("worker-profile-api-key-123456", True), ("default-listener-api-key-123456", False)):
+                    request = make_mocked_request("POST", "/p/worker/v1/runs", headers={
+                        "Authorization": f"Bearer {presented}", "X-Hermes-Session-Key": "webui:chan-1"})
+                    assert (adapter._check_auth(request) is None) is authenticated
+                    assert (adapter._parse_session_key_header(request)[0] == "webui:chan-1") is authenticated
+        finally:
+            _api_request_profile.reset(token)
+            secret_scope.set_multiplex_active(False)

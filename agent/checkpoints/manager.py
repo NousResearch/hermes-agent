@@ -510,6 +510,22 @@ def _run_git(
         return False, "", str(exc)
 
 
+def _reseed_index(store: Path, working_dir: str, index_file: Path, tree: str) -> None:
+    """Reset ``index_file`` to ``tree`` while keeping its stat cache.
+
+    A plain ``read-tree`` writes every entry with zeroed stat data, so the next
+    ``add -A`` re-reads and re-hashes every tracked file and a checkpoint costs
+    the project's total size rather than what changed. Single-tree
+    ``read-tree -m`` keeps the cached stat of entries whose content matches
+    ``tree``. It has to read the old index, so an unreadable one (truncated,
+    unmerged) falls back to the plain reset, which does not.
+    """
+    for args in (["read-tree", "-m", tree], ["read-tree", tree]):
+        ok, _, _ = _run_git(args, store, working_dir, index_file=index_file, allowed_returncodes={128})
+        if ok:
+            return
+
+
 def _git_out(args: list[str], store: Path, working_dir: str, rc: Optional[set[int]] = None) -> str:
     """stdout of a successful git call, else ``""``."""
     ok, out, _ = _run_git(args, store, working_dir, allowed_returncodes=rc)
@@ -1000,8 +1016,7 @@ class CheckpointManager:
             store, abs_dir, index_file=index_file,
         )
         # Reset the index back to the project ref so it doesn't drift.
-        _run_git(["read-tree", _ref_name(dir_hash)], store, abs_dir,
-                 index_file=index_file, allowed_returncodes={128})
+        _reseed_index(store, abs_dir, index_file, _ref_name(dir_hash))
         if not ok:
             return {"success": False, "error": f"Could not compute changed files: {err}"}
 
@@ -1193,10 +1208,7 @@ class CheckpointManager:
 
         # Reset staged tree back to the project's last checkpoint so the
         # index doesn't drift out of sync with the ref.
-        ref = _ref_name(dir_hash)
-        _run_git(["read-tree", ref], store, abs_dir,
-                 index_file=index_file,
-                 allowed_returncodes={128})
+        _reseed_index(store, abs_dir, index_file, _ref_name(dir_hash))
 
         if not ok_stat and not ok_diff:
             return {"success": False, "error": "Could not generate diff"}
@@ -1580,12 +1592,7 @@ class CheckpointManager:
                 allowed_returncodes={128},
             )
             if ok_ref and ref_commit:
-                _run_git(
-                    ["read-tree", ref_commit],
-                    store, working_dir,
-                    index_file=index_file,
-                    allowed_returncodes={128},
-                )
+                _reseed_index(store, working_dir, index_file, ref_commit)
             else:
                 try:
                     index_file.unlink()

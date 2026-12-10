@@ -314,6 +314,33 @@ async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypat
     assert settled == [("defer", "deleg_late", "claim-1", "secondary")]  # the claim's profile scope
     assert daemon == [True]  # a wedged op cannot hold process exit open
 
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_during_the_bounded_wait_still_defers_the_late_claim(monkeypatch):
+    from gateway import run_notifications_ledger as ledger
+
+    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 5)
+    unblock, settled = Event(), []
+
+    def blocked_claim():
+        unblock.wait(10)
+        return True
+
+    task = asyncio.create_task(ledger.claim(lambda *op: settled.append(op), blocked_claim, "deleg_twice", "claim-2"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()  # lands inside the bounded wait
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    unblock.set()
+    for _ in range(200):
+        if settled:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.1)
+    assert settled == [("defer", "deleg_twice", "claim-2")]  # deferred exactly once
+
 def test_unroutable_async_event_remains_retryable(
     monkeypatch, isolated_registry,
 ):

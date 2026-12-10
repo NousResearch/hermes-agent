@@ -77,10 +77,25 @@ async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        result = await _landed(future)
+        # The callback is registered before any further await, so a second cancel during the wait below
+        # cannot skip it. It defers a claim only once this caller has stopped waiting; a claim that lands
+        # while the caller still waits is settled here instead. ctx is the profile scope that picked this
+        # ledger, so the defer reaches the same state.db.
+        ctx, state = contextvars.copy_context(), {"gave_up": False, "deferred": False}
+
+        def defer_once(_f=None):
+            if state["gave_up"] and future.done() and not state["deferred"]:
+                state["deferred"] = True
+                _defer_late_claim(ctx, settle, future, delegation_id, claim_id)
+
+        future.add_done_callback(defer_once)
+        try:
+            result = await _landed(future)
+        except asyncio.CancelledError:
+            result = _NOT_LANDED
         if result is _NOT_LANDED:
-            ctx = contextvars.copy_context()  # the profile scope that picked this ledger's state.db
-            future.add_done_callback(lambda f: _defer_late_claim(ctx, settle, f, delegation_id, claim_id))
+            state["gave_up"] = True
+            defer_once()  # covers a claim that landed after the wait ended but before the flag was set
         elif result:
             await settle_claims(settle, [("defer", delegation_id, claim_id or str(result))])
         raise

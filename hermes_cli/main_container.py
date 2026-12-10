@@ -140,7 +140,7 @@ def _launch_home() -> Path | None:
     elsewhere (no ``.env`` may set ``HERMES_HOME`` itself). Started without ``HOME`` (``env -i``, a unit
     without one), the account's home from the password database stands in, as it does for the live home."""
     launch_env = environ_before_dotenv_all()
-    home = launch_env.get("HOME", "").strip() or str(_account_home())  # what ``~`` stands for
+    home = launch_env.get("HOME") or str(_account_home())  # what ``~`` stands for
     raw = launch_env.get("HERMES_HOME", "").strip()
     return _expand_in(raw, launch_env, home) if raw else hermes_root_for_environment({**launch_env, "HOME": home})
 

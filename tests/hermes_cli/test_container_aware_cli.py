@@ -678,7 +678,7 @@ def test_a_launch_hermes_home_spelled_from_home_is_not_moved_out_by_the_dotenv(e
     import pwd
     from types import SimpleNamespace
 
-    user_home = tmp_path / "user"
+    user_home = tmp_path / "user "  # A trailing space is part of the POSIX directory name.
     user_home.mkdir()
     (user_home / ".hermes").symlink_to(tmp_path / ".hermes")
     (tmp_path / ".hermes" / "profiles" / "ops").mkdir(parents=True)

@@ -1020,6 +1020,9 @@ def direct_api_call(agent, api_kwargs: dict):
         request.mark_done()
         _reset_stale_streak(agent)
         succeeded = True
+        # Primary model succeeded: reset backoff counter (see streaming path).
+        if not getattr(agent, "_fallback_activated", False):
+            agent._rate_limit_backoff_count = 0
         return response
     finally:
         request.stop_watchdogs()
@@ -3651,6 +3654,11 @@ class _StreamingCall(StreamingWaitMonitor):
                 try:
                     self.result["response"] = _with_stream_emitters(
                         self.agent, lambda: self._call_wire(stream_attempt_id))
+                    # Primary model succeeded: reset backoff counter so the
+                    # next rate-limit starts a fresh exponential sequence.
+                    # Only reset when on the primary (not a fallback provider).
+                    if not getattr(self.agent, "_fallback_activated", False):
+                        self.agent._rate_limit_backoff_count = 0
                     return  # success
                 except Exception as e:
                     self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills

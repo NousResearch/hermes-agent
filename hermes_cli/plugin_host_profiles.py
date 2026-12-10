@@ -33,7 +33,7 @@ _CACHE_VERSION = 1
 def load_hosted_profiles(plugin_dir: Path, module_name: str) -> tuple[list[Any], dict[str, str]]:
     """ProviderProfile proxies for a model-provider plugin whose code runs in the plugin host, plus
     ``{profile name: reason}`` for its profiles that cannot cross the host boundary (the caller
-    loads those in-process)."""
+    refuses those under ``plugins.isolation: host``)."""
     from providers.base import ProviderProfile
     # One address for the extraction and the proxies, taken first: a profile link repointed while the extraction
     # runs would otherwise pair one installation's profiles with another directory's copy of the path.

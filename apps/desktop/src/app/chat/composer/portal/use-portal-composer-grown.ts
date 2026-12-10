@@ -1,5 +1,7 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
 
+import { composerPlainText } from '../rich-editor'
+
 /** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
  *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
 const COLLAPSE_HYSTERESIS_PX = 24
@@ -31,6 +33,19 @@ function trackWidth(editor: HTMLElement, style: CSSStyleDeclaration): number {
   const scrollbar = Math.max(0, editor.offsetWidth - editor.clientWidth - borderX)
 
   return editor.clientWidth + scrollbar
+}
+
+/** Whether the draft holds a hard line break. A Shift+Enter line (or a dictated transcript appended
+ *  to a draft) lives in the DOM as a <br>, which `textContent` drops: read the draft the way the
+ *  composer serializes it, or a short two-line draft measures as one line that fits, collapses,
+ *  overflows the single row, grows again, and flips every frame. One trailing break is not a second
+ *  line (the browser paints none until something follows it). */
+function hasLineBreak(editor: HTMLElement, text: string): boolean {
+  if (text.includes('\n')) {
+    return true
+  }
+
+  return editor.querySelector('br') !== null && composerPlainText(editor).replace(/\n$/, '').includes('\n')
 }
 
 /** The editor's single-line width for a string, measured with its own type styles. */
@@ -121,7 +136,7 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       }
 
       // Multi-line drafts always stay grown: no layout or probe needed.
-      if (text.includes('\n')) {
+      if (hasLineBreak(editor, text)) {
         lastText = text
 
         return

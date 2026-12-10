@@ -47,6 +47,7 @@ def _standard_headers() -> dict:
 _RELABELLED_V1 = {
     "linear": lambda: {"Linear-Signature": _mac(BODY)},
     "github": lambda: {"X-Hub-Signature-256": "sha256=" + _mac(BODY)},
+    "sentry": lambda: {"Sentry-Hook-Signature": _mac(BODY)},
 }
 
 
@@ -95,9 +96,10 @@ async def test_unknown_signature_pin_fails_closed():
 # Each supported header family, correctly signed with the route secret, and the families each pin admits.
 _FAMILY_HEADERS = {
     "v2": _v2_headers, "standard": _standard_headers, "linear": lambda: {"Linear-Signature": _mac(BODY)},
-    "github": lambda: {"X-Hub-Signature-256": "sha256=" + _mac(BODY)}, "gitlab": lambda: {"X-Gitlab-Token": SECRET}}
+    "github": lambda: {"X-Hub-Signature-256": "sha256=" + _mac(BODY)}, "gitlab": lambda: {"X-Gitlab-Token": SECRET},
+    "sentry": lambda: {"Sentry-Hook-Signature": _mac(BODY), "Sentry-Hook-Resource": "issue"}}
 _PIN_ADMITS = {"generic": {"v2", "standard"}, "github": {"github"}, "gitlab": {"gitlab", "standard"},
-               "linear": {"linear"}}
+               "linear": {"linear"}, "sentry": {"sentry"}}
 
 
 @pytest.mark.parametrize("family", sorted(_FAMILY_HEADERS))
@@ -106,3 +108,18 @@ _PIN_ADMITS = {"generic": {"v2", "standard"}, "github": {"github"}, "gitlab": {"
 async def test_each_pin_admits_only_its_own_families(pin, family):
     expected = 202 if family in _PIN_ADMITS[pin] else 404
     assert await _post(_adapter({"signature": pin}), _FAMILY_HEADERS[family](), f"{pin}-{family}") == expected
+
+
+@pytest.mark.asyncio
+async def test_sentry_pinned_route_rejects_signature_made_with_another_secret():
+    adapter = _adapter({"signature": "sentry"})
+    forged = hmac.new(b"hermes-generated-secret", BODY, hashlib.sha256).hexdigest()
+    assert await _post(adapter, {"Sentry-Hook-Signature": forged}, "forged") == 404
+
+
+def test_sentry_retry_keeps_its_delivery_identity():
+    """Sentry's MAC covers only the body, so a retry under a new Request-ID is the same delivery."""
+    from gateway.platforms.webhook import _delivery_id
+    first = _delivery_id("sentry", {"Request-ID": "a"}, BODY)
+    assert _delivery_id("sentry", {"Request-ID": "b"}, BODY) == first
+    assert _delivery_id("sentry", {"Request-ID": "a"}, BODY + b" ") != first

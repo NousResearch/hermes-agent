@@ -136,7 +136,7 @@ def entry(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
     for name in ("HERMES_DEV", "HERMES_DISABLE_FAST_CHAT_LAUNCH", "HERMES_DISABLE_FAST_SERVE_LAUNCH", "DOCKER_HOST",
-                 "KUBERNETES_SERVICE_HOST"):
+                 "KUBERNETES_SERVICE_HOST", "TERMUX_VERSION", "PREFIX", "HERMES_TERMUX_DISABLE_FAST_CLI"):
         monkeypatch.delenv(name, raising=False)
     # This host is not a container by its files (machine-specific evidence); variables decide the rest.
     from hermes_platform.host import runtime
@@ -149,14 +149,15 @@ def entry(tmp_path, monkeypatch):
     monkeypatch.setattr(main_container.os, "execve", lambda file, argv, env: handed_over.append((list(argv), env)))
     monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append((list(argv), None)))
 
-    def run(mode_text: str, capsys, dotenv: str = ""):
-        (hermes_home / ".container-mode").write_text(mode_text, encoding="utf-8")
+    def run(mode_text: str | None, capsys, dotenv: str = "", argv: tuple[str, ...] = ("config", "path")):
+        if mode_text is not None:
+            (hermes_home / ".container-mode").write_text(mode_text, encoding="utf-8")
         (hermes_home / ".env").write_text(dotenv, encoding="utf-8")
         for line in dotenv.splitlines():  # whatever the load sets is put back at teardown (PATH: above)
             if not line.startswith("PATH="):
                 monkeypatch.delenv(line.partition("=")[0], raising=False)
         env_loader.load_hermes_dotenv(hermes_home=hermes_home)  # what importing hermes_cli.main does first
-        monkeypatch.setattr(sys, "argv", ["hermes", "config", "path"])
+        monkeypatch.setattr(sys, "argv", ["hermes", *argv])
         try:
             hermes_main.main()
             code = 0
@@ -299,3 +300,42 @@ def test_container_routing_is_turned_off_by_a_container_marker_at_launch(entry, 
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
     code, handed_over, _err = entry(_MODULE_FILE, capsys)
     assert code == 0 and not ran.exists() and handed_over == []
+
+
+@pytest.fixture
+def chat_sink(monkeypatch):
+    """``cmd_chat`` recorded instead of starting a chat: the host-side end of every chat start-up path."""
+    from hermes_cli import main as hermes_main
+
+    started: list[str] = []  # "termux" when the Termux shortcut (the only path deferring agent start-up) ran
+    monkeypatch.delenv("HERMES_DEFER_AGENT_STARTUP", raising=False)
+    monkeypatch.delenv("HERMES_FAST_STARTUP_BANNER", raising=False)
+    monkeypatch.setattr(hermes_main, "cmd_chat", lambda args: started.append(
+        "termux" if os.environ.get("HERMES_DEFER_AGENT_STARTUP") == "1" else "chat"))
+    return started
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("argv", [("chat",), ("--tui",)], ids=["cli shortcut", "tui shortcut"])
+@pytest.mark.parametrize("module_file", [_MODULE_FILE, "backend=stand-in\n"], ids=["module file", "unusable file"])
+def test_a_termux_marker_in_the_homes_dotenv_does_not_start_chat_on_the_host(
+        entry, chat_sink, tmp_path, capsys, module_file, argv):
+    """The Termux start-up shortcuts run before the parser. A Termux marker that only the home's ``.env`` sets
+    (TERMUX_VERSION) does not send ``hermes chat`` / ``hermes --tui`` down one of them past container routing:
+    with a routing file the command is handed to the container, or refused when that file is unusable."""
+    _program, ran = _stand_in(tmp_path / "bin", "docker")
+    code, handed_over, _err = entry(module_file, capsys, dotenv="TERMUX_VERSION=0.118.0\n", argv=argv)
+    assert chat_sink == []
+    if module_file == _MODULE_FILE:
+        assert ran.exists() and len(handed_over) == 1 and handed_over[0][0][-1] == argv[-1]
+    else:
+        assert code == 1 and not ran.exists() and handed_over == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("argv", [("chat",), ("--tui",)], ids=["cli shortcut", "tui shortcut"])
+def test_termux_chat_shortcut_still_runs_without_a_routing_file(entry, chat_sink, monkeypatch, capsys, argv):
+    """On a Termux host (marker set at launch) with no routing file, the Termux shortcuts still start chat."""
+    monkeypatch.setenv("TERMUX_VERSION", "0.118.0")
+    _code, handed_over, _err = entry(None, capsys, argv=argv)
+    assert chat_sink == (["termux"] if argv == ("chat",) else ["chat"]) and handed_over == []

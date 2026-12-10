@@ -8,7 +8,9 @@ is, and Chrome's own ``/devtools/<kind>/<id>`` (a UUID or 32 hex chars) is kept.
 
 import re
 
-_CDP_PATH_TOKEN_RE = re.compile(
+from agent.redaction.lazy_pattern import lazy_compile
+
+_CDP_PATH_TOKEN_RE = lazy_compile(
     r"(/devtools/[a-z_]+/(?:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32}))"
     r"(?![^/\s?#'\"<>])|(?<=/)(?<!://)[^/\s?#'\"<>]{32,}"
 )

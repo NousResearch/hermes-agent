@@ -11,13 +11,15 @@ attribute path). INI ``password = hunter2`` (short, unquoted, identifier-shaped)
 import functools
 import re
 
-_SPACED_EQ_RE = re.compile(r"[ \t]=|=[ \t]")
+from agent.redaction.lazy_pattern import lazy_compile
+
+_SPACED_EQ_RE = lazy_compile(r"[ \t]=|=[ \t]")
 _SPACED_SEP = r"(?:[ \t]++=(?![=>~])[ \t]*+|=(?![=>~])[ \t]++)"
 _QUOTED = r"(?P<q>['\"])(?P<qv>(?:\\.|(?!(?P=q))[^\\\n])++)(?P=q)(?=[ \t]*+(?:[;,#]|//|\r?$))"
 # The value must end its line (an INI ``;``/``#`` comment may follow): ``auth = a or b`` is code.
 _UNQUOTED = r"(?P<uv>[^\s'\"]++)(?=(?:[ \t]++[#;][^\n]*+)?[ \t]*+\r?$)"
 _CODE_KEYWORDS = frozenset({"none", "null", "true", "false", "nil", "undefined"})
-_IDENTIFIER_PATH_RE = re.compile(r"[A-Za-z_$][\w$]*+(?:\.[A-Za-z_$][\w$]*+)*+")
+_IDENTIFIER_PATH_RE = lazy_compile(r"[A-Za-z_$][\w$]*+(?:\.[A-Za-z_$][\w$]*+)*+")
 
 
 @functools.cache

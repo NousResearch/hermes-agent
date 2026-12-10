@@ -7,6 +7,8 @@ stays in agent/redact.py.
 
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 
 # Azure connection-string keys. They are ``Name=value`` inside a quoted string, so
 # every ENV pass declines them: the name is mixed case and carries no underscore boundary.
@@ -16,7 +18,7 @@ import re
 # A spaced ``AccountKey = …`` (ini files, PowerShell) only counts when the value is a
 # 16+ char base64 run carrying a digit, which an identifier like ``config.Key`` or
 # ``StorageAccountKeyFromVault`` is not.
-_CONNSTR_SECRET_KEY_RE = re.compile(
+_CONNSTR_SECRET_KEY_RE = lazy_compile(
     r"(?P<flag>(?<![^;,?&'\"\s])(?:AccountKey|SharedAccessKey|(?P<sas>SharedAccessSignature))"
     r"(?:=|[ \t]*+=[ \t]*+(?=[A-Za-z+/]*[0-9])(?=[A-Za-z0-9+/]{16,}={0,2}(?![\w.(]))))"
     # A SAS value is itself a query string (``sv=…&sig=…``): it runs through the ``sig=``
@@ -24,7 +26,7 @@ _CONNSTR_SECRET_KEY_RE = re.compile(
     r"(?P<value>(?(sas)(?:(?!sig=)[^;\s'\"&),`|]++&)*+(?:sig=)?[^;\s'\"&),`|]*+|[^;\s'\"&]+))",
     re.IGNORECASE,
 )
-_CONNSTR_GATE = re.compile(r"(?:AccountKey|SharedAccessKey|SharedAccessSignature)", re.IGNORECASE)
+_CONNSTR_GATE = lazy_compile(r"(?:AccountKey|SharedAccessKey|SharedAccessSignature)", re.IGNORECASE)
 
 
 # Keyword/value connection strings (ADO.NET, Npgsql, ODBC, JDBC SQL Server):
@@ -38,21 +40,21 @@ _CONNSTR_GATE = re.compile(r"(?:AccountKey|SharedAccessKey|SharedAccessSignature
 # a 16K-space line took ~30s. Value extents are found by _kv_value_end, not by regex, so
 # each grammar (ODBC braces, ADO.NET doubled quotes, libpq backslash escapes) is exact.
 _KV_KEY_BOUNDARY = r"(?<![^\s;\"'])"
-_KV_CONNSTR_PW_RE = re.compile(
+_KV_CONNSTR_PW_RE = lazy_compile(
     _KV_KEY_BOUNDARY + r"(?:password|pwd)[ \t]*=[ \t]*", re.IGNORECASE)
-_KV_CONNSTR_GATE_RE = re.compile(r"(?:password|pwd)\s*=", re.IGNORECASE)
+_KV_CONNSTR_GATE_RE = lazy_compile(r"(?:password|pwd)\s*=", re.IGNORECASE)
 # A ``password=``/``pwd=`` key is only treated as a connection-string field when its line
 # also carries a companion connection key (``host=``, ``user=``, ``dbname=``...). Keeps prose
 # (``the password= field``), form bodies (handled by _redact_form_body) and lone CLI flags out.
 _KV_CONNSTR_KEYS = (
     r"host|server|data\s+source|address|addr|network\s+address|user\s*id|uid|"
     r"user(?:name)?|database|dbname|hostaddr|initial\s+catalog|port")
-_KV_CONNSTR_COMPANION_RE = re.compile(
+_KV_CONNSTR_COMPANION_RE = lazy_compile(
     _KV_KEY_BOUNDARY + r"(?:" + _KV_CONNSTR_KEYS + r")[ \t]*=", re.IGNORECASE)
 # ``;``-delimited grammar (ADO.NET/ODBC/JDBC) when a ``;`` is followed by a known field.
 # libpq values may contain a bare ``;`` (``password=a;b dbname=x``), so a ``;`` alone
 # does not decide the grammar.
-_KV_SEMICOLON_FIELD_RE = re.compile(
+_KV_SEMICOLON_FIELD_RE = lazy_compile(
     r";[ \t]*(?:" + _KV_CONNSTR_KEYS + r"|password|pwd|driver|encrypt|pooling|"
     r"integrated\s+security|trusted_connection|trustservercertificate|sslmode|ssl\s+mode|"
     r"timeout|connect(?:ion)?\s+timeout|application\s+name|search\s+path)[ \t]*=",
@@ -64,7 +66,7 @@ _KV_SEMICOLON_FIELD_RE = re.compile(
 # that does not open like an expression (``{Zq7x;LmP2}``).
 # ``@ $ & #`` and a ``!`` that is not a ``!r``/``!s``/``!a`` conversion never appear in such a slot but
 # do in passwords (``{P@ssw0rd!}``, ``{Tr0ub4dor&3}``).
-_FORMAT_SLOT_RE = re.compile(r"\{\s*+(?:[A-Za-z0-9_](?:[^;{}@$&#!]|![rsa](?=\s*+[:}]))*+)?\}")
+_FORMAT_SLOT_RE = lazy_compile(r"\{\s*+(?:[A-Za-z0-9_](?:[^;{}@$&#!]|![rsa](?=\s*+[:}]))*+)?\}")
 
 
 # A quote inside an unquoted value is literal (``Password=it's-secret``) unless it closes the

@@ -2,12 +2,14 @@
 
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 # A partial print keeps only one armor line: ``head`` of a key file has BEGIN + body, ``tail``
 # has body + END. The full-block pattern needs both, so those body lines leaked verbatim.
-_PRIVATE_KEY_ARMOR_RE = re.compile(r"-----(BEGIN|END)[A-Z ]*PRIVATE KEY-----")
+_PRIVATE_KEY_ARMOR_RE = lazy_compile(r"-----(BEGIN|END)[A-Z ]*PRIVATE KEY-----")
 # A pure-hex line is a digest in docs, not key material: a base64 body line is never all hex.
-_PEM_BODY_LINE_RE = re.compile(r"[ \t]*(?![0-9A-Fa-f]+[ \t]*$)[A-Za-z0-9+/=]{16,}[ \t]*")
-_PEM_TRAILER_RE = re.compile(r"[ \t]*(?:[A-Za-z0-9+/]{1,15}={0,2}|==?)[ \t]*")  # ecdsa can end on a bare ``==``
+_PEM_BODY_LINE_RE = lazy_compile(r"[ \t]*(?![0-9A-Fa-f]+[ \t]*$)[A-Za-z0-9+/=]{16,}[ \t]*")
+_PEM_TRAILER_RE = lazy_compile(r"[ \t]*(?:[A-Za-z0-9+/]{1,15}={0,2}|==?)[ \t]*")  # ecdsa can end on a bare ``==``
 
 
 def _redact_partial_private_keys(text: str) -> str:

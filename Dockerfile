@@ -543,14 +543,13 @@ COPY --chmod=0755 docker/entrypoint-dispatch.sh /opt/hermes/docker/entrypoint-di
 # binary by absolute path, so this PATH ordering is transparent to
 # every other consumer.
 #
-# Only root-owned directories go here. This PATH is also the PATH of
-# PID 1, of every with-contenv script and of root `docker exec`, so a
-# directory on the hermes-writable /opt/data volume would let the
-# hermes user choose what those root contexts run. The hermes user's
-# own ~/.local/bin (profile wrappers, pip --user, uv tool) is put back
-# right after the venv bin, where this PATH used to list it, only for
-# processes already running as hermes: login shells (profile.d below),
-# the dropped CMD, the dashboard and the supervised gateways.
+# Only root-owned directories go here: this PATH is also the PATH of
+# PID 1, of every with-contenv script and of root `docker exec`, and
+# root boot scripts additionally pin a system-only PATH. The hermes
+# user's ~/.local/bin (profile wrappers, pip --user, uv tool) is added
+# right after the venv bin, where this PATH used to list it, only after
+# the switch to the hermes user: login shells (profile.d below), the
+# dropped CMD, the dashboard and the supervised gateways.
 ENV PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:${PATH}"
 # Login shells re-read /etc/profile, which resets PATH; this re-adds the dirs above.
 COPY --chmod=0644 docker/profile-hermes-path.sh /etc/profile.d/hermes.sh

@@ -349,6 +349,8 @@ def test_paged_project_preserves_repo_and_worktree_lanes_across_pages(monkeypatc
 
         p1 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})["project"]
         assert p1["sessionCount"] == 35
+        # The paged node is rebuilt field by field; it must keep the declared folders (#164194).
+        assert p1["folders"] == [str(repo_dir)]
         groups1 = {g["label"]: g for g in p1["repos"][0]["groups"]}
         assert "feature-a" in groups1
         assert groups1["feature-a"]["sessionCount"] == 5

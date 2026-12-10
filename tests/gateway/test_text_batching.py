@@ -9,6 +9,7 @@ Telegram and Feishu.
 """
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -232,6 +233,28 @@ class TestMatrixTextBatching:
 
         assert await _dispatched_after_flush(adapter) == [
             ("@alice:matrix.org", "alice text"), ("@bob:matrix.org", "bob text"), ("@carol:matrix.org", "carol text")]
+
+    @pytest.mark.asyncio
+    async def test_allowlisted_members_turn_never_carries_another_members_text(self, monkeypatch):
+        """With only alice allowlisted, bob's text sent inside alice's batch window is judged by
+        bob's own identity (refused) and alice's admitted turn holds only alice's text."""
+        from gateway.run import GatewayRunner
+
+        for var in ("MATRIX_ALLOW_ALL_USERS", "GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("MATRIX_ALLOWED_USERS", "@alice:matrix.org")
+        runner = object.__new__(GatewayRunner)
+        runner.pairing_store = SimpleNamespace(is_approved=lambda *_a, **_kw: False)
+        adapter = _make_matrix_adapter()
+
+        adapter._enqueue_text_event(_thread_event("alice part one", "@alice:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("bob text", "@bob:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("alice part two", "@alice:matrix.org"))
+        await _dispatched_after_flush(adapter)
+
+        admitted = [call.args[0].text for call in adapter.handle_message.call_args_list
+                    if runner._is_user_authorized(call.args[0].source)]
+        assert admitted == ["alice part one\nalice part two"]
 
 
 async def _dispatched_after_flush(adapter) -> list:

@@ -188,6 +188,12 @@
   z-index: var(--portal-layer-page);
 }
 
+/* The covered workspace's drag strips stay live under a page and, in macOS fullscreen, swallow
+   presses on its breadcrumb and header (#167265); this later no-drag carves them out. */
+:root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised] {
+  -webkit-app-region: no-drag;
+}
+
 /* A workspace page's own shell repaints the page background; on the frame the panel's veiled art
    is that background. */
 :root[data-shell='portal'] [data-tree-group][data-zone-page] :is([data-page-surface], .page-search-body) {

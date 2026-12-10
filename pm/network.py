@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import errno
-import http.client
 import logging
 import socket
 import ssl
 import time
-import urllib.error
 import urllib.parse
 from datetime import timezone, UTC
-from email.utils import parsedate_to_datetime
 from typing import Callable, TypeVar
 
 _T = TypeVar("_T")
@@ -30,6 +27,10 @@ _NETWORK_ERRNOS = frozenset({
 
 
 def is_transient(exc: Exception) -> bool:
+    # Local: these load only once a request failed; PM's registry (read at every boot) imports this module.
+    import http.client
+    import urllib.error
+
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in _HTTP_RETRY
     if isinstance(exc, urllib.error.URLError):
@@ -55,6 +56,8 @@ def edge_block(exc: BaseException) -> str | None:
     never reached the bucket (Cloudflare R2 troubleshooting docs); other hosts
     behind Cloudflare make no such promise, so that fallback is R2-only.
     """
+    import urllib.error  # see is_transient
+
     if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (403, 429):
         return None
     headers = exc.headers or {}
@@ -72,6 +75,9 @@ def edge_block(exc: BaseException) -> str | None:
 
 
 def _delay(exc: Exception, attempt: int) -> float:
+    import urllib.error  # see is_transient
+    from email.utils import parsedate_to_datetime
+
     delay = float(2 ** attempt)
     if isinstance(exc, urllib.error.HTTPError):
         value = exc.headers.get("Retry-After", "") if exc.headers else ""
@@ -109,6 +115,8 @@ def retry_network(
         try:
             return operation()
         except Exception as exc:
+            import urllib.error  # see is_transient
+
             if isinstance(exc, urllib.error.HTTPError):
                 exc.close()
             if not is_transient(exc):

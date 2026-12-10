@@ -151,6 +151,21 @@ class InMemoryUsageAnalytics:
             for day, rows in sorted(days.items())
         ]
 
+    def auxiliary_usage_by_day(self, *, started_after: float) -> list[dict[str, Any]]:
+        sessions = self._started_after(started_after)
+        started = {row["id"]: row["started_at"] for row in sessions}
+        calls = [row for row in self._calls(sessions) if row["task"]]
+        days = _group(calls, lambda row: time.strftime("%Y-%m-%d", time.localtime(started[row["session_id"]])))
+        return [
+            {
+                "day": day,
+                **{name: _sum(row[name] for row in rows) for name in ("input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens")},
+                "estimated_cost": _sum_or_zero(row["estimated_cost_usd"] for row in rows),
+                "api_calls": _sum_unset_as_zero(row["api_call_count"] for row in rows),
+            }
+            for day, rows in sorted(days.items())
+        ]
+
     def session_usage_by_model(self, *, started_after: float) -> list[dict[str, Any]]:
         models = _group((row for row in self._started_after(started_after) if row["model"] is not None), lambda row: row["model"])
         return _by_volume([

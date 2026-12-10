@@ -272,6 +272,23 @@ def test_auxiliary_usage_by_model_task_reads_task_rows_only(backend, scope_a):
     assert auxiliary(started_after=FAR) == []
 
 
+def test_auxiliary_usage_by_day_buckets_by_the_local_session_day(backend, scope_a):
+    store = backend.open(scope_a)
+    (auxiliary,) = _reads(store, "auxiliary_usage_by_day")
+    _seed_calls(backend, scope_a, store)
+    day = time.strftime("%Y-%m-%d", time.localtime(C + 10))
+    # CONTRACT: rows with a task of the sessions started strictly after the bound, bucketed by the local calendar day of
+    # the owning session's started_at (the key daily_usage uses) rather than by model, task or provider; ordered by day:
+    # the four token sums, estimated_cost (0 when unset) and api_calls. Session counts are not part of the row (an
+    # auxiliary call creates no session), and the session started at the bound is excluded.
+    assert auxiliary(started_after=C) == [
+        {"day": day, "input_tokens": 73, "output_tokens": 8, "cache_read_tokens": 4, "reasoning_tokens": 1,
+         "estimated_cost": 0.1, "api_calls": 4},
+    ]
+    # CONTRACT: an empty window reads no rows.
+    assert auxiliary(started_after=FAR) == []
+
+
 def _usage_row(session_id: str, model: str, provider: str, input_tokens: int, output_tokens: int, *, base_url: str = "",
                cache_read: int = 0, reasoning: int = 0, estimated: float = 0.0) -> dict[str, Any]:
     return {"session_id": session_id, "model": model, "billing_provider": provider, "billing_base_url": base_url, "billing_mode": "",

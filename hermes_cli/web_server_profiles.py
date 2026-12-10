@@ -331,6 +331,18 @@ def _aux_usage_rows(persistence, cutoff: float) -> list[dict[str, Any]]:
         return []
 
 
+def _aux_usage_daily(persistence, cutoff: float) -> list[dict[str, Any]]:
+    """Auxiliary usage within the window, bucketed by the local calendar day the owning
+    session started — the day key ``daily_usage`` uses, so the two merge by key. [] when the
+    store predates the task column (older DB opened read-only by newer code) or the read
+    fails. See #23270.
+    """
+    try:
+        return persistence.usage_analytics.auxiliary_usage_by_day(started_after=cutoff)
+    except Exception:
+        return []
+
+
 def _merge_aux_into_by_model(
     by_model: list[dict[str, Any]], aux_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fold aux usage rows into the sessions-derived per-model list. Aux usage lives only in

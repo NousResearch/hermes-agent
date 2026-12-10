@@ -1557,6 +1557,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
+        # Carry the rate-limit backoff state across turns: the gateway builds a FRESH AIAgent
+        # per run, so without this the counter resets to 0 every turn and exponential backoff
+        # (60s → 2m → 4m → ...) never accumulates. See #167369.
+        _state = runner._peek_session_state(ctx.session_key)
+        if _state is not None:
+            agent._rate_limit_backoff_count = _state.persistent.rate_limit_backoff_count
+            _rl_until = getattr(_state.persistent, "rate_limited_until", 0)
+            if _rl_until:
+                agent._rate_limited_until = _rl_until
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:
@@ -1617,6 +1626,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             **{key: result.get(key) for key in _LEDGER_PASSTHROUGH_KEYS if key in result},
         }
         compacted_in_place, effective_session_id, history_offset = self._sync_session_after_run(agent_history)
+        # Write back the rate-limit backoff state so the next turn's fresh AIAgent starts
+        # from the accumulated value (not 0). See #167369.
+        _state = runner._peek_session_state(ctx.session_key)
+        if _state is not None:
+            _state.persistent.rate_limit_backoff_count = getattr(
+                agent, "_rate_limit_backoff_count", 0,
+            )
+            _rl_until = getattr(agent, "_rate_limited_until", 0)
+            if _rl_until:
+                _state.persistent.rate_limited_until = _rl_until
         # failure_reason must survive the empty-response path too (TUI billing, transient-failure
         # persistence). compression_deferred (soft lock-contention defer) is distinct from
         # compression_exhausted so the gateway never auto-resets a session a concurrent compressor is

@@ -112,6 +112,15 @@ class PersistentState:
     # Identity of the request last re-run after a compression-exhaustion reset (#137565): the same
     # request exhausting the fresh session too is not re-run again. Process-local.
     exhaustion_replayed: Optional[str] = None
+    # Consecutive primary-model rate-limit backoff count. Survives turn/boundary resets so
+    # exponential backoff (60s → 2m → 4m → ...) accumulates across turns within a conversation.
+    # PROCESS-LOCAL: gateway restart resets to 0 (same as hygiene_failure_streak).
+    # Reset on primary-model success (chat_completion_helpers), NOT on restore_primary_runtime.
+    rate_limit_backoff_count: int = 0
+    # Monotonic timestamp until which the primary is in rate-limit cooldown. Survives turn/boundary
+    # resets alongside rate_limit_backoff_count so restore_primary_runtime's cooldown gate
+    # (agent_runtime_helpers.py:1118) works across turns. PROCESS-LOCAL.
+    rate_limited_until: float = 0.0
 
 
 @dataclass

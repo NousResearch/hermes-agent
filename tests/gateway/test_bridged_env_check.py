@@ -9,7 +9,7 @@ NAME = "HERMES_TEST_BRIDGED_CHECK"
 
 
 def _real_writes_raise(name, value) -> bool:
-    """The setter's own two writes (value, then marker digest); whatever they set is removed again."""
+    """The setter's own two writes (value, then marker digest); the environment is restored afterwards."""
     bridged = ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
     before = dict(os.environ)
     try:
@@ -20,7 +20,18 @@ def _real_writes_raise(name, value) -> bool:
     finally:
         for key in set(os.environ) - set(before):
             del os.environ[key]
+        os.environ.update((key, text) for key, text in before.items() if os.environ.get(key) != text)
     return False
+
+
+def test_the_write_probe_restores_values_it_overwrites(monkeypatch):
+    monkeypatch.setenv(NAME, "operator")
+    monkeypatch.setenv(bridged_env_marker(NAME), "marker")
+
+    assert _real_writes_raise(NAME, "true") is False
+
+    assert os.environ[NAME] == "operator"
+    assert os.environ[bridged_env_marker(NAME)] == "marker"
 
 
 @pytest.mark.parametrize(

@@ -335,3 +335,42 @@ def test_upgraded_same_owner_0644_lock_is_narrowed_not_inaccessible(tmp_path):
     os.link(lock, tmp_path / 'alias')
     assert missing_owner_state(home, repair=True) == 'inaccessible'
     assert stat.S_IMODE(lock.stat().st_mode) == 0o644
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("asked_may_repair", [False, True], ids=["read-only-request", "repairing-request"])
+def test_an_overlay_lock_is_checked_with_the_decision_for_the_home_asked_about(tmp_path, monkeypatch,
+                                                                                asked_may_repair):
+    """Resolving an overlay applies the request's lock-repair decision (taken for the overlay home) to
+    the target lock; the target's own home is not judged again."""
+    import os
+    import stat
+
+    import hermes_cli.gateway_runtime as runtime
+    import hermes_cli.gateway_service_owner as owner_rules
+
+    owner = tmp_path / "owner"
+    overlay = tmp_path / "task-home"
+    owner.mkdir(mode=0o700)
+    overlay.mkdir(mode=0o700)
+    lock = owner / "gateway.lock"
+    lock.touch()
+    os.chmod(lock, 0o644)  # an upgraded lock
+    (overlay / "gateway.lock").symlink_to(lock)
+    monkeypatch.setattr(owner_rules, "may_repair_lock",
+                        lambda home: asked_may_repair if Path(home) == overlay else True)
+
+    # Read-only: the unnarrowed lock fails the private check, so the overlay is not followed.
+    assert runtime.gateway_profile_home(overlay) == (owner.resolve() if asked_may_repair else overlay.resolve())
+    assert stat.S_IMODE(lock.stat().st_mode) == (0o600 if asked_may_repair else 0o644)
+
+
+def test_an_operation_that_adopted_another_accounts_home_repairs_no_lock(tmp_path):
+    """Whatever home discovery is asked about, a command that adopted a home judged another account's
+    (or unconfirmed) narrows no lock: the decision is the command's, not the path's."""
+    from hermes_cli import gateway_service_owner as owner_rules
+
+    with owner_rules.service_operation():
+        assert owner_rules.may_repair_lock(tmp_path / "anywhere")
+        owner_rules._operation.get().unit_homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
+        assert not owner_rules.may_repair_lock(tmp_path / "anywhere")

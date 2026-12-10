@@ -27,27 +27,37 @@ def _target_home(chat_id: str) -> Path:
     return (get_profile_dir(chat_id) if chat_id else get_hermes_home()).resolve()
 
 
-def _fallback(job: dict, resolve: Callable[..., Optional[dict]]) -> dict:
-    """The Inbox, else (no Inbox client reads this profile) the first home channel."""
+def _fallback(job: dict, resolve: Callable[..., Optional[dict]]) -> Optional[dict]:
+    """The Inbox (``cron.inbox.target_for``: only when this fire has a run session to file, else the
+    chat that created the job), or the first home channel when no Inbox client reads this profile."""
     from awareness.session import resolve_target
-    from cron.inbox import inbox_target
+    from cron.inbox import target_for
     from persistence_assembly import open_persistence, profile_scope
 
     platform = resolve_target(open_persistence(profile_scope())).platform
-    return (resolve(job, platform) if platform else None) or inbox_target()
+    home = resolve(job, platform) if platform else None
+    return home or target_for(job, lambda: resolve(job, "origin"))
+
+
+def _key(target: dict) -> tuple:
+    return target["platform"], target.get("chat_id") or "", target.get("thread_id")
 
 
 def with_existing_bot_chats(job: dict, targets: Sequence[dict],
                             resolve: Callable[..., Optional[dict]]) -> Iterator[dict]:
     """``targets`` with each ``bot-chat`` target whose profile has no canonical chat replaced by the
-    run's ordinary destination (once, however many such targets). ``resolve(job, platform)`` is the
+    run's ordinary destination (once, however many such targets). Applied where the targets are
+    resolved, before the gateway handoff reads them, so sending and the handoff see the same list. ``resolve(job, platform)`` is the
     scheduler's own target resolver (a bare platform names its home channel)."""
-    from bots.live_delivery import _bot_chat_tip
     from cron.scheduler_delivery import BOT_CHAT_PLATFORM as bot_chat_platform
 
     fell_back = False
     for target in targets:
-        if target["platform"] != bot_chat_platform or _bot_chat_tip(_target_home(target["chat_id"] or "")):
+        if target["platform"] != bot_chat_platform:
+            yield target
+            continue
+        from bots.live_delivery import _bot_chat_tip  # only a bot-chat target reads the registry
+        if _bot_chat_tip(_target_home(target["chat_id"] or "")):
             yield target
             continue
         logger.warning("Job '%s': profile '%s' has no Bot Chat (a routine never creates one); "
@@ -56,5 +66,5 @@ def with_existing_bot_chats(job: dict, targets: Sequence[dict],
         if not fell_back:
             fell_back = True
             fallback = _fallback(job, resolve)
-            if all(t["platform"] != fallback["platform"] for t in targets):
+            if fallback is not None and all(_key(t) != _key(fallback) for t in targets):
                 yield fallback

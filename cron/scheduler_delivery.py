@@ -1824,7 +1824,7 @@ def _deliver_result(
     job.pop("_bot_chat_delivery_receipts", None)
     job.pop("_notification_all_targets_suppressed", None)
     skipped: list = []
-    targets = _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped)
+    targets = list(with_existing_bot_chats(job, _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped), _resolve_single_delivery_target))
     if not targets:
         job["_delivery_reached_none"] = (
             outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
@@ -1923,7 +1923,7 @@ def _deliver_result(
     delivery_errors = list(skipped)
     reached = 0  # targets that received the text (bot chat / room / local count when error-free)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
-    for target in with_existing_bot_chats(job, targets, _resolve_single_delivery_target):
+    for target in targets:
         # A failure notice for a platform that hides warning notifications is a suppressed
         # disposition, not a send; requested (non-failure) results are never gated.
         from gateway.warning_notifications import warning_notifications_enabled

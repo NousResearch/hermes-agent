@@ -33,7 +33,7 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_constants import get_hermes_home, profile_name_for_home
+from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
@@ -485,13 +485,21 @@ def display_text(text: str) -> str:
     return sanitize_command_for_display(text.replace("\t", "\\t").replace("\n", "\\n"), prose=True)
 
 
+def _profile_reproduces(home: Path) -> bool:
+    """Whether a profile name alone reaches ``home`` from a shell that sets no ``HERMES_HOME``: its
+    root is the platform default (``home=""`` asks for the root without that variable)."""
+    return get_default_hermes_root(home=home).resolve() == get_default_hermes_root(home="").resolve()
+
+
 def rerun_lines(args: Any, archive: Path) -> list[str]:
     """How to run this import again: a POSIX command naming the home it restored into by profile
     (``default`` too, so a saved profile choice cannot redirect it), its flags, and the archive by
-    absolute path after ``--``. On Windows, for a home no profile names, or when an operand would not
-    show as typed, the instruction and the archive path instead."""
+    absolute path after ``--``. On Windows, for a home a profile name alone does not reach (under a
+    root ``HERMES_HOME`` set), or when an operand would not show as typed, the instruction and the
+    archive path instead."""
     from hermes_platform.host.facts import os_family
-    profile = profile_name_for_home(get_hermes_home())
+    home = get_hermes_home()
+    profile = profile_name_for_home(home) if _profile_reproduces(home) else None
     flags = [flag for attr, flag in (("keep_host", "--keep-host"), ("messaging_off", "--messaging-off"),
                                      ("routines_paused", "--routines-paused")) if getattr(args, attr, False)]
     argv = ["hermes", "-p", profile or "", "import", "--force", *flags, "--", str(archive)]

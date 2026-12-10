@@ -469,6 +469,30 @@ class TestMemoryProviderExternalPaths:
         assert scan_profile_flag(argv[1:])[0] == profile
 
     @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("home_rel", ["custom root", "custom root/profiles/work"], ids=["root", "its-profile"])
+    def test_a_home_under_a_custom_root_gets_the_instruction_not_a_profile_command(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider, home_rel):
+        """A home under a root set by HERMES_HOME is not reached by ``-p <profile>`` from a shell
+        without that variable, so the import prints the instruction and the archive path instead."""
+        from hermes_cli.backup import run_import
+        dst_home = tmp_path / "dst"
+        (dst_home / ".hermes").mkdir(parents=True)
+        hermes_home = tmp_path / home_rel
+        hermes_home.mkdir(parents=True)
+        (tmp_path / "custom root" / "config.yaml").write_text("model: {}\n")
+        zip_path = self._run_twice_archive(tmp_path, install_memory_provider, "backup.zip")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        assert run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        out = capsys.readouterr().out
+        assert "hermes -p" not in out
+        assert out.splitlines()[-3:] == [
+            "  the same `hermes import` command again, adding --force; the archive:",
+            f"  {zip_path}", "Run the same import again; it may restore them."]
+
+    @pytest.mark.platforms("posix")
     def test_archive_text_is_shown_on_one_line_with_its_hidden_characters_escaped(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
         """Member names, plugin folder names and the archive path come from outside: printed, their

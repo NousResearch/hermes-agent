@@ -88,7 +88,7 @@ def test_a_process_that_outlives_the_wait_is_reported_once(home, monkeypatch):
         waits = []
         real = pr.process_registry.wait_for_pending_completions
         monkeypatch.setattr(pr.process_registry, "wait_for_pending_completions",
-                            lambda owner, timeout: waits.append(timeout) or real(owner, timeout=timeout))
+                            lambda owner, timeout, **_kw: waits.append(timeout) or real(owner, timeout=timeout, **_kw))
         assert finite_completion_note(agent, "owner-slow") is None, "a second timeout ends the turn"
     assert waits == [0.0], "the allowance is one deadline per turn, not one per round"
 
@@ -101,7 +101,7 @@ def test_the_wait_runs_under_the_activity_heartbeat(home, monkeypatch):
     monkeypatch.setattr(executor, "_run_with_activity_heartbeat",
                         lambda agent, name, fn: beats.append(name) or real(agent, name, fn))
     monkeypatch.setattr(executor, "_run_tool_activity_heartbeat", lambda *a, **k: None)
-    _spawn(home, "echo BEAT", "owner-beat")
+    _spawn(home, "sleep 0.2; echo BEAT", "owner-beat")
     with finite_turn_scope(True):
         assert "BEAT" in finite_completion_note(_agent(), "owner-beat")
     assert beats == ["background completion"]

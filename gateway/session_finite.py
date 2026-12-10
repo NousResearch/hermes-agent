@@ -1,4 +1,5 @@
 """Admission-scoped finite consumers, independent of viewer or daemon lifetime."""
+from collections import Counter
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -12,11 +13,13 @@ class _FiniteHolds:
     __slots__ = ("closed", "ids")
 
     def __init__(self):
-        self.ids, self.closed = [], False
+        self.ids: set[str] = set()
+        self.closed = False
 
 
 _finite_holds: ContextVar[_FiniteHolds | None] = ContextVar('finite_holds', default=None)
-_held_process_ids: set[str] = set()  # every running finite turn's holds (watchers run on another thread)
+# Refcounted holds across all running finite scopes so nested/overlapping scopes never clear each other.
+_held_process_ids: Counter[str] = Counter()
 _holds_lock = threading.Lock()  # a registration and the turn's close never interleave
 _unattended_turn = ContextVar('unattended_turn', default=False)
 _hermes_launched_turn = ContextVar('hermes_launched_turn', default=False)
@@ -69,14 +72,14 @@ def hold_for_finite_turn(session) -> None:
     if holds is None:
         return
     with _holds_lock:
-        if not holds.closed:
-            holds.ids.append(session.id)
-            _held_process_ids.add(session.id)
+        if not holds.closed and session.id not in holds.ids:
+            holds.ids.add(session.id)
+            _held_process_ids[session.id] += 1
 
 
 def held_for_finite_turn(session_id: str) -> bool:
     """Whether a running finite turn takes this process's completion (see :func:`hold_for_finite_turn`)."""
-    return session_id in _held_process_ids
+    return _held_process_ids.get(session_id, 0) > 0
 
 
 @contextmanager
@@ -92,7 +95,12 @@ def finite_turn_scope(finite, unattended=False, hermes_launched=False):
         if holds is not None:
             with _holds_lock:
                 holds.closed = True
-                _held_process_ids.difference_update(holds.ids)
+                for sid in holds.ids:
+                    remaining = _held_process_ids.get(sid, 0) - 1
+                    if remaining > 0:
+                        _held_process_ids[sid] = remaining
+                    else:
+                        _held_process_ids.pop(sid, None)
         _finite_holds.reset(holds_token)
         _hermes_launched_turn.reset(launched_token)
         _unattended_turn.reset(unattended_token)

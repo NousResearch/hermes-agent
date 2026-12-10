@@ -159,13 +159,10 @@ def _promote(registry, session) -> None:
 
     CLI, TUI/Desktop and ``hermes chat -q`` drain ``completion_queue``, which the exit path fills
     whenever the flag is set. The messaging gateway delivers only through a per-process watcher, so a
-    process started silently also needs the chat routing stamped and a watcher armed. In a finite
-    turn that delivers its own completions the watcher is held until the turn ends."""
+    process started silently also needs the chat routing stamped and a watcher armed (the finite-turn
+    hold is already installed by the caller before claiming ``notify_on_complete``)."""
     from tools.terminal_tool_background import _register_completion_watcher, _stamp_gateway_routing
     from gateway.session_context import get_session_env
-    if finite_turn_delivers_completions():
-        from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
-        hold_for_finite_turn(session)
     if not session.watcher_platform:
         _stamp_gateway_routing(session, get_session_env)
     # watcher_interval is set only by _register_completion_watcher: 0 means no watcher yet.
@@ -211,6 +208,11 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
     if not _caller_receives_completion(session):
         return _with_poll_to_wait_note(action, session.id, result)  # the completion goes to its owner
     if not session.notify_on_complete:
+        # Hold BEFORE enabling notify_on_complete so an already-running watcher cannot race an exit
+        # between claim and promote and deliver a duplicate notice.
+        if finite_turn_delivers_completions():
+            from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
+            hold_for_finite_turn(session)
         if not _claim_notify_if_running(process_registry, session):
             # Exited between the wait/poll and this check, before the flag was set: no completion
             # was queued, so hand back the exit itself instead of promising a message.

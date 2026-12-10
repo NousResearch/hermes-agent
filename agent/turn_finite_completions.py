@@ -66,6 +66,18 @@ def _owned_completion_texts(registry, owner: str) -> list[str]:
     return texts
 
 
+def _can_continue_turn(agent: Any) -> bool:
+    """Whether the agent loop will actually make another model call if this gate resumes it."""
+    from agent.conversation_loop import _review_input_budget_exhausted
+    from agent.iteration_budget import allows_another_model_call
+
+    return (
+        allows_another_model_call(agent, getattr(agent, "_api_call_count", 0))
+        and not getattr(agent, "_interrupt_requested", False)
+        and not _review_input_budget_exhausted(agent)
+    )
+
+
 def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
     """The completion text to resume a finite turn with, or None to let it end."""
     from tools.process_registry_wait_policy import finite_turn_delivers_completions
@@ -73,8 +85,7 @@ def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
     rounds = getattr(agent, "_finite_completion_rounds", 0)
     if not owner or rounds >= _MAX_ROUNDS or not finite_turn_delivers_completions():
         return None
-    from agent.iteration_budget import allows_another_model_call
-    if not allows_another_model_call(agent, getattr(agent, "_api_call_count", 0)):
+    if not _can_continue_turn(agent):
         # No model call would read it: leave it for the gateway watcher, which writes it into
         # the session once this turn ends, instead of consuming it here.
         return None
@@ -85,11 +96,21 @@ def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
     if not awaits_notification(process_registry, [owner]):
         return None
     agent._finite_completion_rounds = rounds + 1
+    # Deliver already-queued completions immediately instead of blocking behind a slow running sibling.
+    texts = _owned_completion_texts(process_registry, owner)
+    if texts:
+        logger.info("finite turn resumed with %d already-queued background completion(s) (round %d)", len(texts), rounds + 1)
+        return "\n\n".join(texts)
     seconds = _wait_seconds(agent)
     agent._emit_diagnostic_status("⏳ Waiting for background process completion before ending this one-shot run")
     # Under the tool heartbeat: a silent build outlasting agent.turn_liveness.timeout_s is still progress.
+    # return_when="first" wakes on ANY owned job exiting so one slow sibling never starves a fast one.
     waited = _run_with_activity_heartbeat(
-        agent, "background completion", lambda: process_registry.wait_for_pending_completions(owner, timeout=seconds))
+        agent, "background completion",
+        lambda: process_registry.wait_for_pending_completions(owner, timeout=seconds, return_when="first"))
+    if not _can_continue_turn(agent):
+        # Interrupted (or budget crossed) during the wait: leave queued exits unconsumed for the watcher.
+        return None
     texts = _owned_completion_texts(process_registry, owner)
     if texts:
         logger.info("finite turn resumed with %d background completion(s) (round %d)", len(texts), rounds + 1)

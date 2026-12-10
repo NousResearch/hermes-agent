@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { pageStorage } from '@/test/page-storage'
@@ -151,23 +152,47 @@ describe('visible time ownership', () => {
     expect(histograms()).toEqual([{ day: '2026-09-27', visible_ms: 2 * MINUTE, frames: [] }])
   })
 
-  it("names the OS this window runs on, which a remote backend's own OS cannot tell", async () => {
-    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+  it.each(['current', 'older'] as const)(
+    "names the OS this window runs on to a %s backend, whose own OS cannot tell it",
+    async backend => {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
 
-    try {
-      await setMetricsGate(captureDesktopMetricsGate, 'on')
-      trackDesktopVisibleTime(11 * MINUTE)
-      vi.setSystemTime(NOON + 2 * MINUTE)
-      tickDesktopMetrics()
-      vi.setSystemTime(NOON + DAY)
-      tickDesktopMetrics()
-      await flush()
-    } finally {
-      Reflect.deleteProperty(navigator, 'platform')
+      if (backend === 'older') {
+        // A backend predating desktop_os refuses the call at admission; the day must still land.
+        bindDesktopMetrics(vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          calls.push([method, params ?? {}])
+
+          if (params && 'desktop_os' in params) {
+            throw new JsonRpcGatewayError(
+              'invalid params for shared_metrics.desktop_long_frames: desktop_os: Extra inputs are not permitted',
+              { code: 4000 }
+            )
+          }
+
+          return { recorded: true } as never
+        }))
+      }
+
+      try {
+        await setMetricsGate(captureDesktopMetricsGate, 'on')
+        trackDesktopVisibleTime(11 * MINUTE)
+        vi.setSystemTime(NOON + 2 * MINUTE)
+        tickDesktopMetrics()
+        vi.setSystemTime(NOON + DAY)
+        tickDesktopMetrics()
+        await flush()
+        tickDesktopMetrics()
+        await flush()
+      } finally {
+        Reflect.deleteProperty(navigator, 'platform')
+      }
+
+      const day = { day: '2026-09-27', visible_ms: 2 * MINUTE, frames: [] }
+      const sent = [{ ...day, desktop_os: 'windows' }]
+
+      expect(histograms()).toEqual(backend === 'current' ? sent : [...sent, day])
     }
-
-    expect(histograms()).toEqual([{ day: '2026-09-27', visible_ms: 2 * MINUTE, frames: [], desktop_os: 'windows' }])
-  })
+  )
 
   it('credits visible spans but neither hidden time nor time after tracking stops', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'on')

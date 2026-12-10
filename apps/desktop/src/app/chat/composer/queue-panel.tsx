@@ -17,6 +17,8 @@ import { ArrowUp, CornerDownLeft, iconSize, Pencil, StopAndSend, X } from '@/lib
 import { cn } from '@/lib/utils'
 import { isSteerableEntry, type QueuedPromptEntry } from '@/store/composer-queue'
 
+import { yieldComposerFocus } from './focus'
+
 interface QueuePanelProps {
   busy: boolean
   /** The run finished while the FIFO head is open for editing: the queue waits on that edit, and
@@ -314,11 +316,13 @@ function QueueInlineEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const canSave = allowEmpty || text.trim().length > 0
 
-  // Open focused, caret at the end.
+  // Open focused, caret at the end. Yield any queued main-composer focus retry first so a
+  // mount/submit rAF from `focusComposerInput` cannot steal focus back off this textarea.
   useEffect(() => {
     const textarea = textareaRef.current
 
     if (textarea) {
+      yieldComposerFocus(null)
       textarea.focus()
       textarea.setSelectionRange(textarea.value.length, textarea.value.length)
     }

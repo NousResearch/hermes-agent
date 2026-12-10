@@ -66,6 +66,33 @@ def test_complete_task_rejects_missing_durable_artifact(kanban_home, tmp_path, s
     assert task.status == "ready", "task must stay open when the artifact is rejected"
 
 
+@pytest.mark.parametrize("content", [None, "", "finished\n"])
+def test_scratch_task_in_a_custom_folder_validates_its_artifacts(kanban_home, tmp_path, content):
+    """A scratch task may run in a folder Hermes does not manage. Nothing is
+    copied or cleaned up there, so the declared file itself must be usable."""
+    workspace = tmp_path / "own-folder"
+    workspace.mkdir()
+    deliverable = workspace / "report.md"
+    if content is not None:
+        deliverable.write_text(content, encoding="utf-8")
+    metadata = {"artifacts": [str(deliverable)]}
+    with kbc.connect() as conn:
+        t = kb.create_task(
+            conn, title="write report", workspace_kind="scratch",
+            workspace_path=str(workspace),
+        )
+        if content:
+            assert kb.complete_task(conn, t, result="done", metadata=metadata)
+            assert deliverable.read_text(encoding="utf-8") == content
+        else:
+            with pytest.raises(kb.ArtifactPreservationError, match="empty" if content == "" else "does not exist"):
+                kb.complete_task(conn, t, result="done", metadata=metadata)
+        task = kb.get_task(conn, t)
+        assert kb.list_attachments(conn, t) == []
+    assert task is not None
+    assert task.status == ("done" if content else "ready")
+
+
 def test_complete_task_rejects_empty_and_directory_durable_artifacts(kanban_home, tmp_path, monkeypatch):
     """Durable artifacts must be non-empty, readable regular files."""
     workspace = tmp_path / "persistent"

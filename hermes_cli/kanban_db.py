@@ -2895,16 +2895,14 @@ def _persist_scratch_completion_artifacts(
         return
 
     workspace = _scratch_workspace(conn, task_id)
-    if workspace is None:
-        # Non-scratch or missing workspace: still validate durable artifacts
-        # so a completion referencing a nonexistent path is rejected (#53699).
+    is_managed, board = _managed_scratch_path_info(workspace) if workspace else (False, None)
+    if workspace is None or not is_managed:
+        # No cleanup removes these files, so nothing is copied, but a completion
+        # referencing a nonexistent path is still rejected (#53699).
         for item in raw_artifacts:
             artifact = str(item).strip() if isinstance(item, str) else ""
             if artifact:
                 _validate_durable_artifact(artifact)
-        return
-    is_managed, board = _managed_scratch_path_info(workspace)
-    if not is_managed:
         return
 
     try:

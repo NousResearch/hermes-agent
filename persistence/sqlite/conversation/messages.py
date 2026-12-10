@@ -309,8 +309,9 @@ class SQLiteMessageRepository:
     # ── writes ──
 
     def append_unique_discord_thread(self, *, chat_id: str, thread_id: Optional[str], message: NewMessage,
-                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None) -> bool:
-        """Select and append under one SQLite write transaction; no session is created."""
+                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None,
+                                     routing_snapshot: Optional[Mapping[str, str]] = None) -> bool:
+        """Select and append under one write transaction; foreign route snapshots may become stale."""
         if not chat_id:
             return False
         holder = self._store.holder()
@@ -337,10 +338,14 @@ class SQLiteMessageRepository:
                 if expected_session_id and sid != str(expected_session_id):
                     continue
                 routing_scope = str((Path(self._store.scope.hermes_home_key) / 'sessions').resolve())
-                routes = conn.execute('SELECT entry_json FROM gateway_routing WHERE scope=? AND session_key=?',
-                                      (routing_scope, key)).fetchall()
+                if routing_snapshot is None:
+                    routes = [r['entry_json'] for r in conn.execute(
+                        'SELECT entry_json FROM gateway_routing WHERE scope=? AND session_key=?',
+                        (routing_scope, key)).fetchall()]
+                else:
+                    routes = [routing_snapshot[key]] if key in routing_snapshot else []
                 try:
-                    route_ids = {json.loads(route['entry_json']).get('session_id') for route in routes}
+                    route_ids = {json.loads(route).get('session_id') for route in routes}
                 except (ValueError, TypeError, AttributeError):
                     return False
                 if not route_ids or route_ids != {sid}:

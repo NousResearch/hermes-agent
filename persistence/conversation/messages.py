@@ -1175,8 +1175,9 @@ class MessageRepository(Protocol):
     """Transcript operations; scope first, each verb the store's transaction for the operation it names."""
 
     def append_unique_discord_thread(self, *, chat_id: str, thread_id: Optional[str], message: NewMessage,
-                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None) -> bool:
-        """Atomically append only when one live thread session is the unambiguous target."""
+                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None,
+                                     routing_snapshot: Optional[Mapping[str, str]] = None) -> bool:
+        """Append for one live target. A foreign routing snapshot can become stale before the write."""
         ...
 
     def append(self, session_id: SessionId, message: NewMessage, *, turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0) -> MessageId:

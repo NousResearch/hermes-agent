@@ -1739,6 +1739,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     self._async_delivery_task = self._retain_background_task(delivery)
                     await asyncio.wait({delivery}, timeout=1.0)
             await asyncio.sleep(interval)
+        # A stop lets the batch already in delivery finish, as it did when delivery ran inline.
+        delivery = getattr(self, "_async_delivery_task", None)
+        if delivery is not None and not delivery.done():
+            await asyncio.wait({delivery}, timeout=5.0)
 
     async def _deliver_async_events(self, async_events: list[dict], _pr) -> None:
         """Group one drained batch of async completions by route and deliver each group."""

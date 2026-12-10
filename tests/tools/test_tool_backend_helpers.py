@@ -24,6 +24,7 @@ from tools.tool_backend_helpers import (
     managed_nous_tools_enabled,
     nous_tool_gateway_unavailable_message,
     normalize_browser_cloud_provider,
+    read_selection,
     resolve_modal_backend_state,
     resolve_openai_audio_api_key,
 )
@@ -307,22 +308,19 @@ class TestNousToolGatewayUnavailableMessageFallback:
 
 
 # ---------------------------------------------------------------------------
-# prefers_gateway — exception path
+# read_selection — unusable config
 # ---------------------------------------------------------------------------
-class TestPrefersGatewayExceptions:
-    """Cover the except-Exception fallback in prefers_gateway."""
+class TestReadSelectionUnusableConfig:
+    """A config that cannot be read, or holds no mapping for the section, is "never configured"."""
 
-    def test_returns_false_on_load_config_exception(self, monkeypatch):
-        monkeypatch.setattr("hermes_cli.config.load_config", _raise_import)
-        assert prefers_gateway("web") is False
+    def test_returns_none_when_the_config_read_raises(self, monkeypatch):
+        monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", _raise_import)
+        assert read_selection("web") is None
 
-    def test_returns_false_when_section_not_dict(self, monkeypatch):
-        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"web": "not a dict"})
-        assert prefers_gateway("web") is False
-
-    def test_returns_false_when_section_missing(self, monkeypatch):
-        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {})
-        assert prefers_gateway("web") is False
+    @pytest.mark.parametrize("config", [{"web": "not a dict"}, None])
+    def test_returns_none_without_a_section_mapping(self, monkeypatch, config):
+        monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", lambda: config)
+        assert read_selection("web") is None
 
 
 # ---------------------------------------------------------------------------

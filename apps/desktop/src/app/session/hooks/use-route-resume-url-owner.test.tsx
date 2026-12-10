@@ -1,4 +1,4 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,10 +6,12 @@ import type { SessionProfileRoute } from '@/store/session-request-router'
 
 const adoptRoutedNewChatOwner = vi.hoisted(() => vi.fn((..._args: unknown[]) => undefined))
 const isRoutedDraftOwnerActive = vi.hoisted(() => vi.fn((..._args: unknown[]) => false))
+const isRoutedDraftSupersededByPick = vi.hoisted(() => vi.fn((..._args: unknown[]) => false))
 
 vi.mock('@/app/session/routed-draft-owner', () => ({
   adoptRoutedNewChatOwner: (...args: unknown[]) => adoptRoutedNewChatOwner(...args),
-  isRoutedDraftOwnerActive: (...args: unknown[]) => isRoutedDraftOwnerActive(...args)
+  isRoutedDraftOwnerActive: (...args: unknown[]) => isRoutedDraftOwnerActive(...args),
+  isRoutedDraftSupersededByPick: (...args: unknown[]) => isRoutedDraftSupersededByPick(...args)
 }))
 
 import { useRouteResume } from './use-route-resume'
@@ -70,6 +72,7 @@ describe('useRouteResume URL owner routing', () => {
     cleanup()
     adoptRoutedNewChatOwner.mockReset()
     isRoutedDraftOwnerActive.mockReset().mockReturnValue(false)
+    isRoutedDraftSupersededByPick.mockReset().mockReturnValue(false)
     delete window.document.documentElement.dataset.hermesDesktopHost
     window.history.replaceState(null, '', '/#/')
     vi.restoreAllMocks()
@@ -592,5 +595,84 @@ describe('useRouteResume URL owner routing', () => {
     expect(adoptRoutedNewChatOwner).not.toHaveBeenCalled()
     expect(startFreshSessionDraft).toHaveBeenCalledWith(expect.objectContaining({ preserveRoute: true }))
     expect(window.location.hash).toBe('#/?connection=hosted&profile=Reviewer')
+  })
+
+  it('skips gatewayBecameOpen adoption when a newer pick supersedes the preserved hash, but still adopts on browser popstate', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+
+    const { rerender } = render(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="connecting"
+        locationPathname="/"
+        locationSearch="?connection=hosted-a&profile=alpha"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    isRoutedDraftSupersededByPick.mockReturnValue(true)
+    rerender(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch="?connection=hosted-a&profile=alpha"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(adoptRoutedNewChatOwner).not.toHaveBeenCalled()
+
+    // Explicit Back/Forward popstate traversal still adopts the history entry even if superseded before.
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    rerender(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch="?connection=hosted-a&profile=alpha"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(adoptRoutedNewChatOwner).toHaveBeenCalledExactlyOnceWith({
+      connectionId: 'hosted-a',
+      profile: 'alpha'
+    })
   })
 })

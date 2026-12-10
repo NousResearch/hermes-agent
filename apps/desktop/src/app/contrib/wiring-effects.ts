@@ -4,7 +4,7 @@ import type { NavigateFunction } from 'react-router'
 
 import { syncBrowserNewChatUrl } from '@/lib/browser-session-url'
 import { warnIfConfigIssues } from '@/store/config-issues-warning'
-import { $committedDraftOwner, $freshSessionServed } from '@/store/draft-url-sync'
+import { $committedDraftOwner, $freshSessionServed, clearPendingDraftPick } from '@/store/draft-url-sync'
 import {
   $freshSessionRequest,
   $freshSessionRequestOptions,
@@ -100,6 +100,7 @@ export function useBrowserDraftUrlSync(
 
     if (currentNewChatIntent() !== committed.intent) {
       handledSequenceRef.current = committed.sequence
+      clearPendingDraftPick(committed.intent)
 
       return
     }
@@ -113,6 +114,7 @@ export function useBrowserDraftUrlSync(
 
       if (liveSession) {
         handledSequenceRef.current = committed.sequence
+        clearPendingDraftPick(committed.intent)
       }
 
       return
@@ -127,12 +129,14 @@ export function useBrowserDraftUrlSync(
       }
 
       handledSequenceRef.current = committed.sequence
+      clearPendingDraftPick(committed.intent)
 
       return
     }
 
     handledSequenceRef.current = committed.sequence
     syncBrowserNewChatUrl(committed.route, navigate)
+    clearPendingDraftPick(committed.intent)
   }, [activeSessionId, committed, locationPathname, navigate, selectedStoredSessionId, served])
 }
 

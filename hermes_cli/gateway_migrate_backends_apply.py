@@ -391,7 +391,10 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     if (changed := _changed_since_check(host, rec)) is not None:
         raise StepFailed(f"the old backend changed since the check ({changed}), so the stop would reach a process "
                          f"the checks never saw. The old backend has not been stopped; run this command again.")
-    if not force_interrupt and (late := _late_activity(host, rec, plan.stray_gateway)) is not None:
+    gs = host.gateway_state()
+    system = _system_gateway(host.stray_gateway(gs["running_pid"])) if gs["running_pid"] and not gs["active"] else None
+    late = system or (None if force_interrupt else _late_activity(host, rec, plan.stray_gateway))
+    if late is not None:
         raise StepFailed(f"{late} The old backend has not been stopped.")
     m["old_backend_stopped"] = None
     m["old_backend_disabled"] = False
@@ -492,6 +495,15 @@ def _late_activity(host, rec: dict, seen: Optional[dict] = None) -> Optional[str
             f"re-run with --force-interrupt to let the move stop it.")
 
 
+def _system_gateway(stray: dict) -> Optional[str]:
+    """Why this home's gateway *stray* is left alone, consent or not: a systemd system unit runs it (its
+    ``MainPID``), and this command changes no system unit. None otherwise."""
+    if unit := stray.get("system_unit"):
+        return (f"This home's gateway runs as the systemd system unit {unit} (pid {stray['pid']}), and this "
+                f"command changes no system unit, so it was not stopped.")
+    return None
+
+
 def _chats_started(stray: dict) -> str:
     return "A chat whose state cannot be read started" if stray["chats"] is None else f"{running_on(stray)} started"
 
@@ -502,20 +514,21 @@ def _stop_stray_gateway(run: Run, *, consent: bool) -> None:
     while it is still idle. Its work is read again here, because the old backend's stop and the wait for its
     port take time: a turn that began meanwhile keeps its gateway and the move is rolled back. Nothing to put
     back: a relaying backend or a chat window starts one again when needed; one started by hand is named by
-    --restore."""
+    --restore. Only the process checked here is stopped: one that replaced it since is never touched."""
     host, m = run.host, run.data
     gs = host.gateway_state()
-    if not consent:
-        if not gs["running_pid"] or gs["active"]:
-            return
-        stray = host.stray_gateway(gs["running_pid"])
-        if not idle_gateway(stray):
-            what = (f"{_chats_started(stray)} on this home's gateway outside its service (pid {stray['pid']})"
-                    if stray["idle_exit"] else f"A gateway for this home started outside its service (pid {stray['pid']})")
-            raise StepFailed(f"{what} while the old backend was being stopped, so that gateway was not stopped.")
+    if not gs["running_pid"] or gs["active"]:
+        return
+    stray = host.stray_gateway(gs["running_pid"])
+    if (system := _system_gateway(stray)) is not None:
+        raise StepFailed(system)
+    if not consent and not idle_gateway(stray):
+        what = (f"{_chats_started(stray)} on this home's gateway outside its service (pid {stray['pid']})"
+                if stray["idle_exit"] else f"A gateway for this home started outside its service (pid {stray['pid']})")
+        raise StepFailed(f"{what} while the old backend was being stopped, so that gateway was not stopped.")
     m["stopped_gateway"] = {"pid": gs["running_pid"]}
     run.save()
-    if (pid := host.stop_stray_gateway()) is not None:
+    if (pid := host.stop_stray_gateway(gs["running_pid"])) is not None:
         print(f"  ✓ stopped the gateway running outside its service (pid {pid})")
 
 

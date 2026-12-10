@@ -257,7 +257,7 @@ def _transcribe_xai(
     from hermes_cli.config import get_env_value
     from speech.transcription.transcriber import _load_stt_config, _resolve_stt_language
     from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- call-time import keeps the auth stack off this module's import path
-    from hermes_cli.auth import DEFAULT_XAI_OAUTH_BASE_URL, _xai_validate_inference_base_url  # health: allow PLC0415 -- call-time import keeps the auth stack off this module's import path
+    from hermes_cli.auth import _xai_validate_inference_base_url  # health: allow PLC0415 -- call-time import keeps the auth stack off this module's import path
     if prompt:
         _log_prompt_unsupported("STT provider 'xai'")
     # STT is API-billed: prefer the explicit XAI_API_KEY over the xAI OAuth/Grok-subscription
@@ -267,7 +267,7 @@ def _transcribe_xai(
     direct_api_key = str(get_env_value("XAI_API_KEY") or "").strip()
     shared_override = str(get_env_value("HERMES_XAI_BASE_URL") or get_env_value("XAI_BASE_URL") or "")
     creds = {"provider": "xai", "api_key": direct_api_key,
-             "base_url": _xai_validate_inference_base_url(shared_override, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+             "base_url": _xai_validate_inference_base_url(shared_override, fallback=XAI_STT_BASE_URL, allow_grok_proxy=False)
              } if direct_api_key else resolve_xai_http_credentials()
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
@@ -279,7 +279,7 @@ def _transcribe_xai(
         # OAuth bearers are pinned to the resolver-validated origin; overrides apply to API keys only.
         url = resolved_creds.get("base_url")
         if resolved_creds.get("provider") == "xai-oauth":
-            return str(url or DEFAULT_XAI_OAUTH_BASE_URL).strip().rstrip("/")
+            return str(url or XAI_STT_BASE_URL).strip().rstrip("/")
         url = xai_config.get("base_url") or get_env_value("XAI_STT_BASE_URL") or url
         return str(url or XAI_STT_BASE_URL).strip().rstrip("/")
 
@@ -406,6 +406,7 @@ def _direct_openai_credentials(cfg_api_key: str, cfg_base_url: str) -> Optional[
     """Direct-credential ladder: config key > keyless local base_url (placeholder key so the SDK
     constructs a client) > env key; None if none apply."""
     from tools.tool_backend_helpers import resolve_openai_audio_api_key
+    cfg_base_url = (cfg_base_url or "").strip()  # whitespace-only -> default OPENAI_BASE_URL
     if cfg_api_key:
         return cfg_api_key, (cfg_base_url or OPENAI_BASE_URL)
     # A local OpenAI-compatible server needs no key — send a placeholder so the SDK doesn't refuse to
@@ -413,7 +414,7 @@ def _direct_openai_credentials(cfg_api_key: str, cfg_base_url: str) -> Optional[
     if cfg_base_url and _is_local_or_private_url(cfg_base_url):
         return "not-needed", cfg_base_url
     direct_api_key = resolve_openai_audio_api_key()
-    return (direct_api_key, OPENAI_BASE_URL) if direct_api_key else None
+    return (direct_api_key, cfg_base_url or OPENAI_BASE_URL) if direct_api_key else None
 
 
 def _resolve_openai_audio_client_config() -> tuple[str, str]:

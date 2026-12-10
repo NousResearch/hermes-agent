@@ -482,10 +482,11 @@ def atomic_write_text(path: str | Path, content: str, *, encoding: str = "utf-8"
 
 
 def atomic_write_bytes(path: str | Path, content: bytes, *, tmp_prefix: str = ".tmp_",
-                       mode: int | None = None, fsync_dir: bool = False) -> None:
-    """Bytes variant of :func:`atomic_write_text` (encrypted blobs, key material)."""
+                       mode: int | None = None, fsync_dir: bool = False, preserve_owner: bool = False) -> None:
+    """Bytes variant of :func:`atomic_write_text` (encrypted blobs, key material). An existing
+    target's mode is kept unless *mode* is given; *preserve_owner* also carries its owner across."""
     path = Path(path)
-    _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, binary=True, preserve_owner=False,
+    _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, binary=True, preserve_owner=preserve_owner,
                   mode=mode if mode is not None else preserve_file_mode(path), fsync_dir=fsync_dir)
 
 
@@ -822,6 +823,8 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
     # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
     from hermes_cli.config import require_readable_config_before_write
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
+    from hermes_cli.config_read_errors import _refuse_empty_read_overwrite
 
     path = Path(path)
     from hermes_constants import mkdir_under_hermes_home
@@ -830,6 +833,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     require_readable_config_before_write(path)
     creating = not path.exists() or not path.read_text(encoding="utf-8").strip()
     yaml_rt, existing = _roundtrip_load(path)
+    _refuse_empty_read_overwrite(path, new_state, existing, new_state)
 
     def _unchanged(current: Any, value: Any) -> bool:
         # ``True == 1`` in Python; a bool↔int flip is a real change for YAML readers.

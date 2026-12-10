@@ -9,13 +9,14 @@ import { useChatItems } from '@/app/chat/items/use-chat-items'
 import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
-import { mutateAndRefreshCronJobs } from '@/app/cron/cron-actions'
+import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
 import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
-import { useAgentRoutines } from '@/app/routines/routines-by-agent'
+import { useAgentRoutinesState } from '@/app/routines/routines-by-agent'
 import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
+import { useRoutinesLoadRetry } from '@/app/routines/use-routines-load-retry'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
@@ -40,7 +41,12 @@ import { notifyError } from '@/store/notifications'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { openPreview } from '@/store/preview'
-import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
+import {
+  $activeGatewayProfile,
+  $sessionListProfileScope,
+  defaultAgentDisplayName,
+  sidebarProfileForScope
+} from '@/store/profile'
 import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
 import { $activeSessionId, $gatewayState } from '@/store/session'
 import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
@@ -328,8 +334,118 @@ function useOverviewAgent(connectionId: string | undefined, sessionId: null | st
   return { name: agent?.label ?? fallback, orbConnectionId: agent?.connectionId ?? connectionId }
 }
 
-function OverviewPaneContent() {
+interface OverviewRoutinesSectionProps {
+  authFailed: boolean
+  canCreate: boolean
+  connectionId: null | string
+  failed: boolean
+  onCreate: () => void
+  onOpen: (job: CronJob) => void
+  onOpenPage: () => void
+  onToggle: (job: CronJob) => void
+  pending: ReadonlySet<string>
+  profile: null | string
+  routines: readonly CronJob[]
+}
+
+function OverviewRoutinesSection({
+  authFailed,
+  canCreate,
+  connectionId,
+  failed,
+  onCreate,
+  onOpen,
+  onOpenPage,
+  onToggle,
+  pending,
+  profile,
+  routines
+}: OverviewRoutinesSectionProps) {
   const { t } = useI18n()
+  const ownerKey = `${normalizeRoutineConnectionId(connectionId) ?? ''}\u0000${profile ?? ''}`
+
+  const { retry, retrying: retryingHere } = useRoutinesLoadRetry(ownerKey, async () => {
+    const { refreshError, stale } = await refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+
+    if (!stale && refreshError) {
+      throw refreshError
+    }
+  })
+
+  const showFailure = failed || (retryingHere !== null && routines.length === 0)
+  const showAuthFailure = failed ? authFailed : retryingHere === 'auth'
+
+  return (
+    <section className="portal-overview-section" data-section="routines">
+      <h3 className="portal-overview-section-label portal-overview-routines-label">
+        <button className="portal-overview-heading-link" onClick={onOpenPage} type="button">
+          Routines
+          <span aria-hidden className="portal-overview-chevron">
+            ›
+          </span>
+        </button>
+        {canCreate && !showFailure && (
+          <Tip label={t.cron.newCron}>
+            <button aria-label={t.cron.newCron} className="portal-overview-add" onClick={onCreate} type="button">
+              <Plus aria-hidden />
+            </button>
+          </Tip>
+        )}
+      </h3>
+      <div className="portal-overview-card">
+        {showFailure ? (
+          <div className="portal-overview-routines-empty" role="alert">
+            <p className="portal-overview-empty">{showAuthFailure ? t.boot.failure.remoteTitle : t.cron.failedLoad}</p>
+            <button
+              className="portal-overview-new-routine"
+              disabled={retryingHere !== null}
+              onClick={() => void retry(authFailed)}
+              type="button"
+            >
+              {showAuthFailure ? t.prompts.reconnect : t.common.retry}
+            </button>
+          </div>
+        ) : routines.length === 0 ? (
+          canCreate ? (
+            <div className="portal-overview-routines-empty">
+              <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+              <button className="portal-overview-new-routine" onClick={onCreate} type="button">
+                <Plus aria-hidden />
+                {t.cron.newCron}
+              </button>
+            </div>
+          ) : (
+            <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+          )
+        ) : (
+          routines.map(job => {
+            const paused = routinePaused(job)
+            const key = `${job.profile ?? profile ?? 'default'}\u0000${job.id}`
+
+            return (
+              <div className="portal-overview-row" key={key}>
+                <PixelIcon className="portal-overview-row-icon" name="clock" />
+                <button className="portal-overview-row-main" onClick={() => onOpen(job)} type="button">
+                  {routineTitle(job)}
+                </button>
+                <Switch
+                  aria-label={`${paused ? 'Enable' : 'Disable'} ${routineTitle(job)}`}
+                  checked={!paused}
+                  className="portal-overview-switch"
+                  disabled={pending.has(key)}
+                  onCheckedChange={() => void onToggle(job)}
+                  size="xs"
+                />
+              </div>
+            )
+          })
+        )}
+      </div>
+    </section>
+  )
+}
+
+function OverviewPaneContent() {
   const advancedChrome = useStore($showsAdvancedChrome)
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
@@ -337,7 +453,7 @@ function OverviewPaneContent() {
   const runtimeId = useStore($activeSessionId)
   const ambientProfile = useStore($activeGatewayProfile)
   const owner = useChatOwner(focusedId)
-  const routines = useAgentRoutines(owner)
+  const { authFailed: routinesAuthFailed, failed: routinesFailed, jobs: routines } = useAgentRoutinesState(owner)
   const items = useChatItems(focusedId, owner)
   const needs = useNeedsItems(runtimeId, focusedId)
   const status = useAgentStatus(owner.connectionId, runtimeId, focusedId, needs.length > 0)
@@ -452,65 +568,19 @@ function OverviewPaneContent() {
 
         <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile || 'default'} />
 
-        <section className="portal-overview-section" data-section="routines">
-          <h3 className="portal-overview-section-label portal-overview-routines-label">
-            <button className="portal-overview-heading-link" onClick={() => navigate(CRON_ROUTE)} type="button">
-              Routines
-              <span aria-hidden className="portal-overview-chevron">
-                ›
-              </span>
-            </button>
-            {canCreateRoutine && (
-              <Tip label={t.cron.newCron}>
-                <button
-                  aria-label={t.cron.newCron}
-                  className="portal-overview-add"
-                  onClick={createRoutine}
-                  type="button"
-                >
-                  <Plus aria-hidden />
-                </button>
-              </Tip>
-            )}
-          </h3>
-          <div className="portal-overview-card">
-            {routines.length === 0 ? (
-              canCreateRoutine ? (
-                <div className="portal-overview-routines-empty">
-                  <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
-                  <button className="portal-overview-new-routine" onClick={createRoutine} type="button">
-                    <Plus aria-hidden />
-                    {t.cron.newCron}
-                  </button>
-                </div>
-              ) : (
-                <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
-              )
-            ) : (
-              routines.map(job => {
-                const paused = routinePaused(job)
-                const key = `${job.profile ?? profile ?? 'default'}\u0000${job.id}`
-
-                return (
-                  <div className="portal-overview-row" key={key}>
-                    <PixelIcon className="portal-overview-row-icon" name="clock" />
-                    <button className="portal-overview-row-main" onClick={() => openRoutine(job)} type="button">
-                      {routineTitle(job)}
-                    </button>
-                    <Switch
-                      aria-label={`${paused ? 'Enable' : 'Disable'} ${routineTitle(job)}`}
-                      checked={!paused}
-                      className="portal-overview-switch"
-                      disabled={pending.has(key)}
-                      onCheckedChange={() => void toggle(job)}
-                      size="xs"
-                    />
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </section>
+        <OverviewRoutinesSection
+          authFailed={routinesAuthFailed}
+          canCreate={canCreateRoutine}
+          connectionId={owner.connectionId ?? null}
+          failed={routinesFailed}
+          onCreate={createRoutine}
+          onOpen={openRoutine}
+          onOpenPage={() => navigate(CRON_ROUTE)}
+          onToggle={toggle}
+          pending={pending}
+          profile={profile}
+          routines={routines}
+        />
 
         <section className="portal-overview-section" data-section="items">
           <h3 className="portal-overview-section-label">

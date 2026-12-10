@@ -230,3 +230,41 @@ async def test_a_retrying_client_cannot_flood_the_log_with_storage_failures(tmp_
         assert all('database is locked' in record.getMessage() for record in failures)
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_retired_authority_refuses_instead_of_reading_its_closed_store(tmp_path):
+    """#166557: retirement closes the store reference; a socket still bound to it must get a typed
+    refusal, not 'persistence handle used after close' on every session.list poll."""
+    db = storage_handle(tmp_path)
+    epoch = db.runtime.begin_epoch(instance_id='test')
+    authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test', epoch=epoch, persistence=db)
+    viewer = AuthorityConnection(authority, object(), {'user_id': 'human'})
+    request = {'id': 1, 'method': 'session.list', 'params': {'title': 'Bot Chat'}}
+    assert 'result' in await viewer.dispatch(request)
+    authority.retired = True
+    db.close()
+    reply = await viewer.dispatch(request)
+    assert reply['error']['data'] == {'reason': 'runtime_retired'}, reply
+
+
+@pytest.mark.asyncio
+async def test_a_request_waiting_on_owner_scope_refuses_when_retired_mid_wait(tmp_path, monkeypatch):
+    """If retirement closes the store while async_owner_scope prepares in a worker, dispatch rechecks."""
+    from contextlib import asynccontextmanager
+    import gateway.session_authorities as authorities
+
+    db = storage_handle(tmp_path)
+    epoch = db.runtime.begin_epoch(instance_id='test')
+    authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test', epoch=epoch, persistence=db)
+    viewer = AuthorityConnection(authority, object(), {'user_id': 'human'})
+
+    @asynccontextmanager
+    async def retire_during_scope(_auth):
+        authority.retired = True
+        db.close()
+        yield
+
+    monkeypatch.setattr(authorities, 'async_owner_scope', retire_during_scope)
+    reply = await viewer.dispatch({'id': 2, 'method': 'session.list', 'params': {'title': 'Bot Chat'}})
+    assert reply['error']['data'] == {'reason': 'runtime_retired'}, reply

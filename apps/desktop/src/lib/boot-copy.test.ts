@@ -7,7 +7,7 @@ import { resetAppLocaleRegistry } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { providePortalPresentation } from '@/store/shell-presentation'
 
-import { bootReadyCopy, bootStepCopy } from './boot-copy'
+import { bootLoadingHeadline, bootReadyCopy, bootStepCopy } from './boot-copy'
 
 interface HostGlobals {
   __HERMES_AUTH_REQUIRED__?: boolean
@@ -64,6 +64,16 @@ describe('boot copy by host', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     expect(bootStepCopy('startingHermesDesktop')).toBe('Starting Hermes…')
   })
+
+  it('leads the loading screen with the Desktop wording in native Electron', () => {
+    expect(bootLoadingHeadline()).toBe('Loading the desktop app...')
+  })
+
+  it('leads it with the Webapp wording in a browser tab', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    expect(bootLoadingHeadline()).toBe('Loading the web app...')
+  })
 })
 
 describe('boot.webapp locale coverage', () => {
@@ -75,5 +85,14 @@ describe('boot.webapp locale coverage', () => {
     expect(boot.webapp.ready).not.toBe(boot.ready)
     expect(boot.webapp.steps.startingHermes).not.toBe(boot.steps.startingHermesDesktop)
     expect(boot.webapp.steps.startingConnection).not.toBe(boot.steps.startingDesktopConnection)
+  })
+
+  // The loading screen's lead line changes with the host too, and carries a translated subtitle.
+  it.each(BUNDLED_LOCALES)('%s localizes the loading screen copy', locale => {
+    const boot = TRANSLATIONS[locale].boot
+
+    expect(boot.loadingDesktopHeadline.length).toBeGreaterThan(0)
+    expect(boot.webapp.loadingHeadline).not.toBe(boot.loadingDesktopHeadline)
+    expect(boot.loadingSubtitle.length).toBeGreaterThan(0)
   })
 })

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $activeGatewayProfile } from '@/store/profile'
+
 import {
   $backendCustomCSS,
+  $backendProfileSkins,
   $backendThemes,
   $pendingSkinApply,
   __resetBackendSkinSync,
@@ -166,5 +169,79 @@ describe('ingestBackendSkin', () => {
     const fresh = await import('./backend-sync')
 
     expect(fresh.$backendThemes.get()).toEqual({})
+  })
+
+  it('tracks per-profile lastSynced baselines and backend profile skins independently', () => {
+    ingestBackendSkin(skin('neon'), { apply: true, profile: 'default' })
+    expect($pendingSkinApply.get()).toBe('neon')
+    $pendingSkinApply.set(null)
+
+    // Another profile applying the same skin name must not be suppressed by default's baseline.
+    ingestBackendSkin(skin('neon'), { apply: true, profile: 'hermes-contributor' })
+    expect($pendingSkinApply.get()).toBe('neon')
+    expect($backendProfileSkins.get()).toEqual({
+      default: 'neon',
+      'hermes-contributor': 'neon'
+    })
+
+    // Switching back to stock default removes that profile's backend fallback without touching others.
+    $pendingSkinApply.set(null)
+    ingestBackendSkin(skin('default'), { apply: true, profile: 'hermes-contributor' })
+    expect($pendingSkinApply.get()).toBe('default')
+    expect($backendProfileSkins.get()).toEqual({ default: 'neon' })
+  })
+
+  it('records a background profile skin without clobbering the active $backendCustomCSS', () => {
+    ingestBackendSkin(skinWithCSS('mono', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+
+    ingestBackendSkin(skinWithCSS('mono', '.other { color: red; }'), {
+      apply: false,
+      profile: 'hermes-contributor',
+      background: true
+    })
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+    expect($backendProfileSkins.get()['hermes-contributor']).toBe('mono')
+  })
+
+  it("registers another connection's palette but never its built-in skin CSS", () => {
+    ingestBackendSkin(skinWithCSS('mono', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skinWithCSS('mono', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'remote', activeConnection: false })
+
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+    expect($backendThemes.get().neon?.name).toBe('neon')
+    expect($backendProfileSkins.get().remote).toBeUndefined()
+  })
+
+  it("rebuilds a profile's built-in skin CSS on a switch back exactly as live ingestion left it", () => {
+    $activeGatewayProfile.set('default')
+    const switchAwayAndBack = () => {
+      $activeGatewayProfile.set('work')
+      $activeGatewayProfile.set('default')
+    }
+
+    // `default` and `nous` share one stylesheet key; the later report wins, a stylesheet-less one clears it.
+    ingestBackendSkin(skinWithCSS('default', '.stock {}'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skin('nous'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+    switchAwayAndBack()
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+
+    ingestBackendSkin(skinWithCSS('default', '.stock {}'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().nous).toBe('.stock {}')
+    switchAwayAndBack()
+    expect($backendCustomCSS.get().nous).toBe('.stock {}')
+  })
+
+  it("registers another connection's custom skin palette without its customCSS", () => {
+    ingestBackendSkin(skinWithCSS('neon', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    expect($backendThemes.get().neon?.name).toBe('neon')
+    expect($backendThemes.get().neon?.customCSS).toBeUndefined()
+
+    // The active connection's CSS for that name survives another connection's report.
+    ingestBackendSkin(skinWithCSS('neon', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skinWithCSS('neon', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    expect($backendThemes.get().neon?.customCSS).toBe('.active { color: gold; }')
   })
 })

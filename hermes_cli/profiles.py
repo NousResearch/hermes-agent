@@ -490,7 +490,7 @@ def _iter_named_profile_dirs(*, incomplete_only: bool = False) -> list[Path]:
     cron/logging side-effects and pre-tombstone ghost shells leave marker-less dirs that must
     not be listed, served, ticked, or ``.env``-seeded — that seeding is what turned a ghost
     shell into a "real" profile on the next ``hermes update`` (#95188, #94823, #99392).
-    Incomplete deletes are shown only in the CLI recovery list, never served.
+    Incomplete deletes are shown only as recovery notices (CLI list, unfinished_deletes), never served.
     A named profile's process denied the profiles folder (a backend a plugin runs elsewhere) sees
     only its own, and none in the recovery list; any other process gets the error."""
     eligible = named_profile_delete_incomplete if incomplete_only else named_profile_is_live

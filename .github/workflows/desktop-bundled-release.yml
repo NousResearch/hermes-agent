@@ -112,6 +112,10 @@ on:
         description: 'Stable candidates only: build and stage without native smokes or in-build test suites (the claim has no smoke lane).'
         type: boolean
         default: false
+      skip-smoke:
+        description: 'Suppress nested smoke jobs when the caller runs desktop-bundle-smoke.yml at top level, without skipping in-build contract tests.'
+        type: boolean
+        default: false
       bundle_env:
         description: "A commit claim's baked bundle defaults (its claim bundleEnv); validate refuses anything else."
         type: string
@@ -128,6 +132,10 @@ on:
         description: 'Stable only: smoke the staged per-arch MSIX packages in the win32-bundle call, beside assembly, instead of after each per-arch build.'
         type: boolean
         default: false
+      skip-archive-inputs:
+        description: 'Skip scripts.ci.archive_inputs during validate when the caller already archived pinned inputs once.'
+        type: boolean
+        default: false
     outputs:
       darwin-arm64-receipt-url:
         value: ${{ jobs.stage-receipt-darwin-arm64.outputs.receipt-url }}
@@ -141,18 +149,15 @@ on:
       win32-bundle-receipt-sha256:
         value: ${{ jobs.assemble-win32-bundle.outputs.receipt-sha256 }}
         description: Digest of the win32-bundle stable receipt
-      linux-x64-staged:
-        value: ${{ jobs.build-linux-x64.outputs.staged == 'success' && 'true' || 'false' }}
-        description: True when build-linux-x64 staged its AppImage and feed input to the tag archive
-      linux-x64-smoke-passed:
-        value: ${{ jobs.smoke-linux-x64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
-        description: Positive diagnostic Linux x64 install-and-chat smoke verdict
-      linux-arm64-staged:
-        value: ${{ jobs.build-linux-arm64.outputs.staged == 'success' && 'true' || 'false' }}
-        description: True when build-linux-arm64 staged its AppImage and feed input to the tag archive
-      linux-arm64-smoke-passed:
-        value: ${{ jobs.smoke-linux-arm64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
-        description: Positive diagnostic Linux arm64 install-and-chat smoke verdict
+      public-base:
+        value: ${{ jobs.validate.outputs.public-base }}
+        description: Public R2 base URL resolved by validate
+      public-root:
+        value: ${{ jobs.validate.outputs.public-root }}
+        description: Public R2 root URL resolved by validate
+      legacy-commit-build:
+        value: ${{ jobs.validate.outputs.legacy-commit-build }}
+        description: True when a commit claim built a pre-contract tree through the tagless path
   workflow_dispatch:
     inputs:
       tag:
@@ -311,7 +316,7 @@ jobs:
         # Runner Python is intentional: the toolchain's upstream may be gone.
         # Same checkout contract the standalone archive job had: the tag ref
         # for tag builds, the dispatch head for commit builds.
-        if: inputs.disposable_run == '' && inputs.disposable_channel == '' && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
+        if: inputs.skip-archive-inputs != true && inputs.disposable_run == '' && inputs.disposable_channel == '' && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
         env:
           CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
           CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
@@ -676,14 +681,21 @@ jobs:
               Remove-Item Env:HERMES_PAYLOAD_TAG -ErrorAction SilentlyContinue
               $env:HERMES_PAYLOAD_VERSION = $env:HERMES_CORE_VERSION
           }
+          $builtShared = $false
           if ($env:SKIP_SIGNED -ne 'true') {
               python scripts/bundles/desktop.py --prepared "$env:RUNNER_TEMP/desktop-job/prepared.json" --variant bundled
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $builtShared = $true
           }
           # A canary candidate (the Stable Release pipeline in canary mode) builds the Store package
           # like any candidate; only the legacy direct canary dispatch leaves it out.
           if ($env:SKIP_STORE -ne 'true' -and -not $env:CHANNEL_BUILD -and -not $env:HERMES_BUILD_COMMIT -and ($env:RELEASE_PHASE -eq 'candidate' -or $env:HERMES_PAYLOAD_TAG -notlike "canary.*")) {
-              python scripts/bundles/desktop.py --prepared "$env:RUNNER_TEMP/desktop-job/prepared.json" --variant store
+              $storeArgs = @('--prepared', "$env:RUNNER_TEMP/desktop-job/prepared.json", '--variant', 'store')
+              # Older maintenance commits predate --reuse-built-assets; fall back cleanly.
+              if ($builtShared -and (python scripts/bundles/desktop.py --help 2>&1 | Select-String -Quiet -- '--reuse-built-assets')) {
+                  $storeArgs += '--reuse-built-assets'
+              }
+              python scripts/bundles/desktop.py @storeArgs
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -1515,231 +1527,6 @@ jobs:
   # (scripts.releases.job_groups.DIAGNOSTIC_JOBS) and no Linux feed is
   # written: the AppImage and electron-builder's feed yml stage to the tag
   # archive only.
-  build-linux-x64:
-    name: bundled linux-x64
-    if: >-
-      needs.validate.outputs.linux-x64 == 'true'
-      && inputs.release-phase == 'candidate'
-      && inputs.build_commit == '' && inputs.channel == ''
-      && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
-    needs: [validate]
-    runs-on: ${{ matrix.target.runner }}
-    # Stage GPU engines and bootstrap Python in 24.04; build the desktop in 22.04.
-    environment: release-signing
-    cache-mode: write
-    # A failed Linux build stays visible on its job without failing the run.
-    continue-on-error: true
-    timeout-minutes: 240
-    outputs:
-      staged: ${{ steps.stage.outcome }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - label: linux-x64
-            runner: blacksmith-32vcpu-ubuntu-2404
-            image: ubuntu:22.04
-            python: python3.11
-            alsa: libasound2
-    env: &linux-env
-      LINUX_BUNDLE_TARGET: ${{ matrix.target.label }}
-      DEBIAN_FRONTEND: noninteractive
-      HERMES_DESKTOP_VARIANT: bundled
-      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
-      RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
-      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
-      HERMES_RELEASE_COMMIT: ${{ inputs.release-phase != '' && needs.validate.outputs.sha || '' }}
-      HERMES_PAYLOAD_VERSION: ${{ needs.validate.outputs.payload-version }}
-      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
-      CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
-    steps: &linux-steps
-      - name: Provision Git in the arm64 job container
-        if: matrix.target.label == 'linux-arm64'
-        shell: bash
-        run: |
-          apt-get update -qq -o Acquire::Retries=5
-          apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends git ca-certificates
-
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-          fetch-depth: 0
-          filter: blob:none
-          fetch-tags: true
-          persist-credentials: false
-
-      # The bootstrap scripts need Python >= 3.11; PM probes run node (libatomic)
-      # and cua-driver (X11, xkbcommon) while staging the payload. Preparation's
-      # native probe starts the downloaded Electron, which loads GTK, NSS, GBM
-      # and ALSA even as node; 24.04 renamed ALSA's package libasound2t64.
-      # Warm-cache runs take 0.4-4.3 min; x64 rebuilds its userland image on a cold cache, which
-      # took ~10 min. A stalled mirror fails here instead of holding the job to its 240-minute
-      # timeout. apt's own default is 3 retries; 5 rides out a longer mirror blip.
-      - name: Install the build userland
-        timeout-minutes: 25
-        shell: bash scripts/ci/linux_bundle_shell.sh setup {0}
-        env:
-          BOOTSTRAP_PYTHON: ${{ matrix.target.python }}
-          ALSA_PACKAGE: ${{ matrix.target.alsa }}
-        run: |
-          apt-get update -qq -o Acquire::Retries=5
-          apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
-            ca-certificates git build-essential rustc cmake file xz-utils zstd \
-            libatomic1 libx11-dev libxi-dev libxkbcommon0 \
-            libgtk-3-0 libnss3 libgbm1 "$ALSA_PACKAGE" "$BOOTSTRAP_PYTHON"
-          ln -sf "/usr/bin/$BOOTSTRAP_PYTHON" /usr/local/bin/python3
-          ln -sf "/usr/bin/$BOOTSTRAP_PYTHON" /usr/local/bin/python
-          # The checkout belongs to the runner's uid, not the container's root.
-          # System scope: preparation runs git there under its own HOME.
-          git config --system --add safe.directory '*'
-
-      # Workspace-relative: in a job container github.workspace and runner.temp name host paths.
-      - name: Restore desktop dependency inputs
-        id: build-cache
-        uses: ./.github/actions/desktop-build-cache
-        with:
-          phase: restore
-          source: .
-          work: .build/desktop-job
-          cache: .cache/desktop-inputs
-          producer: desktop
-
-      - name: Stage the x64 bootstrap Python and probe pinned GPU engines on Ubuntu 24.04
-        if: matrix.target.label == 'linux-x64'
-        shell: bash
-        run: bash scripts/ci/linux_x64_userland.sh stage-gpu
-
-      - name: Prepare the complete desktop build
-        id: prepare
-        shell: bash scripts/ci/linux_bundle_shell.sh build {0}
-        run: |
-          args=(--tag "$HERMES_PAYLOAD_TAG")
-          if [ -n "$HERMES_RELEASE_COMMIT" ]; then args+=(--release-commit "$HERMES_RELEASE_COMMIT"); fi
-          python3 scripts/bundles/desktop.py "${args[@]}" --variant bundled --prepare-only \
-            --work "$GITHUB_WORKSPACE/.build/desktop-job" --cache "$GITHUB_WORKSPACE/.cache/desktop-inputs"
-          python3 -m scripts.ci.desktop_commands "$GITHUB_WORKSPACE/.build/desktop-job/prepared.json"
-
-      - name: Save dependency inputs before building
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') }}
-        uses: ./.github/actions/desktop-build-cache
-        with:
-          phase: save
-          source: .
-          work: .build/desktop-job
-          cache: .cache/desktop-inputs
-          producer: desktop
-          key: ${{ steps.build-cache.outputs.cache-key }}
-
-      - name: Build and package
-        shell: bash scripts/ci/linux_bundle_shell.sh build {0}
-        timeout-minutes: 200
-        env:
-          PYTHONUTF8: '1'
-        run: |
-          python scripts/bundles/desktop.py --prepared "$GITHUB_WORKSPACE/.build/desktop-job/prepared.json" --variant bundled
-          shopt -s nullglob
-          apps=(apps/desktop/release/linux*-unpacked)
-          if [ ${#apps[@]} -ne 1 ]; then
-            echo "::error::expected one unpacked Linux app under apps/desktop/release, found ${#apps[@]}"
-            exit 1
-          fi
-          echo "LINUX_APP=${apps[0]}" >> "$GITHUB_ENV"
-
-      - name: Audit bundle architecture
-        # The pinned Node needs libatomic1, installed in the builder, not the runner host.
-        shell: bash scripts/ci/linux_bundle_shell.sh build {0}
-        run: |
-          MATRIX_LABEL="${{ matrix.target.label }}"
-          node apps/desktop/scripts/audit-bundle-arch.mjs \
-            --arch="${MATRIX_LABEL##*-}" --root=apps/desktop/release
-
-      - name: Audit the glibc floor
-        shell: bash
-        run: |
-          MATRIX_LABEL="${{ matrix.target.label }}"
-          python -m scripts.bundles.glibc_floor --arch "${MATRIX_LABEL##*-}" "$LINUX_APP"
-
-      - name: Smoke test the packaged payload (network disabled)
-        if: matrix.target.label == 'linux-arm64'
-        shell: bash
-        run: unshare --net bash scripts/smoke-payload.sh "$LINUX_APP/resources/agent-payload"
-
-      - name: Test the same x64 AppImage offline on Ubuntu 22.04 and 24.04
-        if: matrix.target.label == 'linux-x64'
-        shell: bash
-        run: bash scripts/ci/linux_x64_userland.sh accept
-
-      - name: Stage the AppImage to the tag archive
-        id: stage
-        if: inputs.upload_release == true || inputs.release-phase == 'candidate'
-        shell: bash
-        env:
-          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
-          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-          TARGET: ${{ matrix.target.label }}
-          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
-        # electron-builder embeds the AppImage's block map, and writes the feed
-        # yml when CLOUDFLARE_R2_PUBLIC_URL is set on tagged non-commit, non-channel
-        # bundled builds (electron-builder.config.cjs). Fail closed when missing.
-        run: |
-          shopt -s nullglob
-          args=(--include '*.AppImage')
-          expected_feed=""
-          if [ -n "${CLOUDFLARE_R2_PUBLIC_URL:-}" ] && [ -n "${HERMES_PAYLOAD_TAG:-}" ]; then
-            case "$HERMES_PAYLOAD_TAG" in
-              commit.*|channel.*) ;;
-              canary.*)
-                if [ "$TARGET" = "linux-x64" ]; then expected_feed="canary-linux.yml"; else expected_feed="canary-linux-arm64.yml"; fi
-                ;;
-              *)
-                if [ "$TARGET" = "linux-x64" ]; then expected_feed="stable-linux.yml"; else expected_feed="stable-linux-arm64.yml"; fi
-                ;;
-            esac
-          fi
-          if [ -n "$expected_feed" ]; then
-            if [ ! -f "apps/desktop/release/$expected_feed" ]; then
-              echo "::error::missing expected Linux updater feed apps/desktop/release/$expected_feed for $TARGET"
-              exit 1
-            fi
-            args+=(--include "$expected_feed")
-          else
-            feeds=(apps/desktop/release/*-linux*.yml)
-            if [ ${#feeds[@]} -gt 0 ]; then args+=(--include '*-linux*.yml'); fi
-          fi
-          python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
-            --name "$TARGET" --root apps/desktop/release "${args[@]}"
-
-  build-linux-arm64:
-    name: bundled linux-arm64
-    if: >-
-      needs.validate.outputs.linux-arm64 == 'true'
-      && inputs.release-phase == 'candidate'
-      && inputs.build_commit == '' && inputs.channel == ''
-      && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
-    needs: [validate]
-    runs-on: ${{ matrix.target.runner }}
-    container:
-      image: ${{ matrix.target.image }}
-      options: --cap-add SYS_ADMIN
-    environment: release-signing
-    cache-mode: write
-    continue-on-error: true
-    timeout-minutes: 240
-    outputs:
-      staged: ${{ steps.stage.outcome }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - label: linux-arm64
-            runner: blacksmith-32vcpu-ubuntu-2404-arm
-            image: ubuntu:24.04
-            python: python3.12
-            alsa: libasound2t64
-    env: *linux-env
-    steps: *linux-steps
-
   stage-receipt-darwin-arm64:
     name: Stage the darwin-arm64 stable receipt
     # The receipt is staged at the end of the build join and before the smoke:
@@ -1791,7 +1578,7 @@ jobs:
       && (inputs.release-phase != 'candidate' || needs.stage-receipt-darwin-arm64.result == 'success')
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '' || inputs.channel != '')
-      && inputs.skip-tests != true
+      && inputs.skip-tests != true && inputs.skip-smoke != true
     permissions:
       contents: read
     strategy:
@@ -1830,7 +1617,7 @@ jobs:
            && (needs.validate.outputs.win32-x64 != 'true' || needs.build-win32-x64.result == 'success')))
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '' || inputs.channel != '')
-      && inputs.skip-tests != true
+      && inputs.skip-tests != true && inputs.skip-smoke != true
       && inputs.skip-signed != true
     permissions:
       contents: read
@@ -1863,7 +1650,7 @@ jobs:
            && (needs.validate.outputs.win32-arm64 != 'true' || needs.build-win32-arm64.result == 'success')))
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '' || inputs.channel != '')
-      && inputs.skip-tests != true
+      && inputs.skip-tests != true && inputs.skip-smoke != true
       && inputs.skip-signed != true
     permissions:
       contents: read
@@ -1885,78 +1672,9 @@ jobs:
       public-root: ${{ needs.validate.outputs.public-root }}
       disposable-run: ${{ needs.validate.outputs.disposable-run }}
 
-  # Diagnostic only (scripts.releases.job_groups.DIAGNOSTIC_JOBS): stays out of
-  # stable-phase-result and gates nothing. `outputs.staged == 'success'` skips
-  # cleanly when the continue-on-error build failed before staging to R2.
-  smoke-linux-x64:
-    name: Smoke Linux x64 AppImage
-    needs: [validate, build-linux-x64]
-    if: >-
-      !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
-      && needs.validate.outputs.linux-x64 == 'true'
-      && needs.build-linux-x64.result == 'success'
-      && needs.build-linux-x64.outputs.staged == 'success'
-      && inputs.release-phase == 'candidate'
-      && inputs.build_commit == '' && inputs.channel == ''
-      && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
-      && inputs.skip-tests != true
-    permissions:
-      contents: read
-    uses: ./.github/workflows/desktop-bundle-smoke.yml
-    with:
-      platform: linux
-      arch: x64
-      format: appimage
-      sha: ${{ needs.validate.outputs.sha }}
-      tag: ${{ inputs.tag }}
-      archive-tag: ${{ needs.validate.outputs.archive-tag }}
-      commit-build: false
-      legacy-commit-build: false
-      channel-build: ''
-      channel-request-sha256: ''
-      controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.validate.outputs.public-base }}
-      public-root: ${{ needs.validate.outputs.public-root }}
-      disposable-run: ${{ needs.validate.outputs.disposable-run }}
-      diagnostic: true
-
-  smoke-linux-arm64:
-    name: Smoke Linux arm64 AppImage
-    needs: [validate, build-linux-arm64]
-    if: >-
-      !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
-      && needs.validate.outputs.linux-arm64 == 'true'
-      && needs.build-linux-arm64.result == 'success'
-      && needs.build-linux-arm64.outputs.staged == 'success'
-      && inputs.release-phase == 'candidate'
-      && inputs.build_commit == '' && inputs.channel == ''
-      && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
-      && inputs.skip-tests != true
-    permissions:
-      contents: read
-    uses: ./.github/workflows/desktop-bundle-smoke.yml
-    with:
-      platform: linux
-      arch: arm64
-      format: appimage
-      sha: ${{ needs.validate.outputs.sha }}
-      tag: ${{ inputs.tag }}
-      archive-tag: ${{ needs.validate.outputs.archive-tag }}
-      commit-build: false
-      legacy-commit-build: false
-      channel-build: ''
-      channel-request-sha256: ''
-      controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.validate.outputs.public-base }}
-      public-root: ${{ needs.validate.outputs.public-root }}
-      disposable-run: ${{ needs.validate.outputs.disposable-run }}
-      diagnostic: true
-
-  # Assembly never writes a feed, including for canaries.
-  # A build leg selected in this same call must succeed. One that is not
-  # selected (stable's `jobs: win32-bundle` call runs after the per-arch
-  # candidate calls) is skipped here, and its signed .msix is fetched from the
-  # R2 handoff instead; the caller's `needs` already guarantees it was staged.
+  # Direct dispatches (commit/channel/disposable builds) assemble behind this workflow's own
+  # validate job. Candidate releases call desktop-release-win32-bundle.yml directly from
+  # stable-release.yml (which runs scripts.releases.stable verify before signing).
   assemble-win32-bundle:
     name: Assemble and stage the Windows universal bundle
     needs: [validate, build-win32-x64, build-win32-arm64]
@@ -2585,92 +2303,6 @@ jobs:
       # (commit.<stamp>-vX.Y.Z), minted before the build by release.py --build-commit; a
       # tagless build_commit run (a repository whose default branch isn't main) has only its commit.
 
-  stable-publish:
-    name: Verify published candidate files
-    needs: validate
-    if: inputs.release-phase == 'publish'
-    runs-on: blacksmith-32vcpu-ubuntu-2404
-    environment: release-signing
-    timeout-minutes: 90
-    env:
-      RELEASE_TAG: ${{ inputs.tag }}
-      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
-      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
-      CANDIDATE_MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
-      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
-      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
-      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-    steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-      - uses: ./.github/actions/setup-pm
-        with:
-          cache-python: false
-      - run: python -m scripts.bundles.release_artifacts publish --root verified
-
-  stable-store:
-    name: Submit the verified Store package
-    # Runs beside stable-publish: it materializes and digest-checks its own Store candidate
-    # from the admitted manifest and never reads stable-publish's output. It leaves an
-    # uncommitted Immediate draft; only the publication pass commits it, and it then goes
-    # live as soon as it passes certification. A run whose stable-publish fails leaves a
-    # draft no customer sees, never a live build.
-    needs: [validate]
-    # Never a canary or commit claim: only stable submits a Store package.
-    if: inputs.release-phase == 'publish' && inputs.skip-store != true && !startsWith(inputs.tag, 'canary.') && !startsWith(inputs.tag, 'commit.')
-    # The Store is not a release gate: a failed submission leaves the release publishable
-    # and the summary names the Store package for a manual Partner Center upload.
-    continue-on-error: true
-    runs-on: blacksmith-32vcpu-windows-2025
-    environment: release-signing
-    timeout-minutes: 60
-    env:
-      RELEASE_TAG: ${{ inputs.tag }}
-      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
-      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
-      CANDIDATE_MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
-      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-      MS_STORE_TENANT_ID: ${{ secrets.MS_STORE_TENANT_ID }}
-      MS_STORE_SELLER_ID: ${{ secrets.MS_STORE_SELLER_ID }}
-      MS_STORE_CLIENT_ID: ${{ secrets.MS_STORE_CLIENT_ID }}
-      MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
-      MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
-    steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-      - uses: ./.github/actions/setup-pm
-        with:
-          cache-python: false
-      - name: Retrieve the exact Store candidate
-        shell: bash
-        run: python -m scripts.bundles.release_artifacts materialize --root verified --store-only
-      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
-      - name: Submit without rebuilding
-        shell: bash
-        run: |
-          test -n "$MS_STORE_PRODUCT_ID"
-          msstore reconfigure --tenantId "$MS_STORE_TENANT_ID" --sellerId "$MS_STORE_SELLER_ID" --clientId "$MS_STORE_CLIENT_ID" --clientSecret "$MS_STORE_CLIENT_SECRET"
-          files=(verified/Store-*.msixbundle)
-          test "${#files[@]}" -eq 1
-          test -f "${files[0]}"
-          # An uncommitted Immediate draft; the publication pass commits
-          # it (scripts/releases/store.py).
-          python -m scripts.releases.store submit "${files[0]}"
-      - name: Name the Store package for a manual upload
-        if: failure()
-        shell: bash
-        run: |
-          name=$(cd verified 2>/dev/null && ls Store-*.msixbundle 2>/dev/null | head -1)
-          base="${CLOUDFLARE_R2_PUBLIC_URL%/}/releases/tag/$HERMES_ARCHIVE_TAG"
-          url="$base/${name:-handoff-windows-universal.json}"
-          msg="Store submission failed; the release is still publishable. Upload this package in Partner Center: $url"
-          echo "::warning title=Microsoft Store::$msg"
-          { echo "## Microsoft Store: manual upload needed"; echo; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
-
   stable-phase-result:
     name: Stable bundle phase completed
     if: always() && inputs.release-phase != ''
@@ -2684,9 +2316,7 @@ jobs:
         smoke-darwin-arm64,
         smoke-win32-arm64,
         smoke-win32-x64,
-        termux-deb,
-        stable-publish,
-        stable-store
+        termux-deb
       ]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
@@ -2698,6 +2328,7 @@ jobs:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           RELEASE_PHASE: ${{ inputs.release-phase }}
           SKIP_TESTS: ${{ inputs.skip-tests }}
+          SKIP_SMOKE: ${{ inputs.skip-smoke }}
           SKIP_SIGNED: ${{ inputs.skip-signed }}
           WINDOWS_SMOKES_WITH_BUNDLE: ${{ inputs.windows-smokes-with-bundle }}
         run: |
@@ -2709,7 +2340,8 @@ jobs:
           outputs = needs['validate'].get('outputs', {})
           selected = {group: outputs.get(group) == 'true' for group in JOB_GROUPS}
           require_success(needs, phase_jobs(selected, os.environ['RELEASE_PHASE'],
-                                            skip_tests=os.environ['SKIP_TESTS'] == 'true',
+                                            skip_tests=(os.environ['SKIP_TESTS'] == 'true'
+                                                        or os.environ.get('SKIP_SMOKE') == 'true'),
                                             skip_signed=os.environ['SKIP_SIGNED'] == 'true',
                                             windows_smokes_with_bundle=os.environ.get('WINDOWS_SMOKES_WITH_BUNDLE') == 'true'))
           PY

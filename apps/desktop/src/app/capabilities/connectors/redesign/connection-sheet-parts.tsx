@@ -51,11 +51,11 @@ import { cardCtaKind, taxonomyAppForCard } from './taxonomy'
 
 const NO_DISABLED_TOOLS: readonly string[] = []
 
-const CARD = 'conn-card'
+export const CARD = 'conn-card'
 
-const CARD_TITLE = 'conn-sheet-section-title text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)'
-const CARD_BODY = 'mt-1 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)'
-const PRIMARY_BUTTON =
+export const CARD_TITLE = 'conn-sheet-section-title text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)'
+export const CARD_BODY = 'mt-1 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)'
+export const PRIMARY_BUTTON =
   'conn-primary w-full bg-(--portal-surface-brand) text-(--portal-text-on-brand) hover:bg-(--portal-surface-brand-hover)'
 
 export interface SheetBannerState {
@@ -275,7 +275,8 @@ export interface HeaderMenuProps {
   onDisconnect: () => void
   onOpenPlugins?: () => void
   onReconnect: () => void
-  onRefreshTools: () => void
+  /** Absent for an app with no tools (a model provider). */
+  onRefreshTools?: () => void
   onRemoveLocal?: () => void
 }
 
@@ -307,9 +308,11 @@ export function HeaderMenu({
             {copy.card.reconnect}
           </DropdownMenuItem>
         ) : null}
-        <DropdownMenuItem className={dropdownMenuRow} onSelect={onRefreshTools}>
-          {copy.card.refreshTools}
-        </DropdownMenuItem>
+        {onRefreshTools ? (
+          <DropdownMenuItem className={dropdownMenuRow} onSelect={onRefreshTools}>
+            {copy.card.refreshTools}
+          </DropdownMenuItem>
+        ) : null}
         {onOpenPlugins ? (
           <DropdownMenuItem className={dropdownMenuRow} onSelect={onOpenPlugins}>
             {t.connectorsPage.dialog.openPlugins}
@@ -1287,11 +1290,14 @@ export function ToolPermissionsCard({
 
 export function DisconnectModal({
   appName,
+  body,
   busy,
   onCancel,
   onConfirm
 }: {
   appName: string
+  /** What disconnecting takes away, when it is not the app's tools. */
+  body?: string
   busy: boolean
   onCancel: () => void
   onConfirm: () => void
@@ -1316,7 +1322,7 @@ export function DisconnectModal({
           {copy.disconnect.title(appName)}
         </h2>
         <p className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">
-          {copy.disconnect.body(appName)}
+          {body ?? copy.disconnect.body(appName)}
         </p>
         <div className="conn-sheet-actions mt-auto pt-6">
           <Button

@@ -335,6 +335,7 @@ async def execute_admission(authority, ref, row):
     # Only an adapter task awaiting a native waiter drains the adapter's pending slot after this turn;
     # a relay or restart-recovered row has none, so nothing may be parked there for it (#137565).
     event._adapter_drains_after = native
+    event._admission_raw = raw  # its own owner (or none) for its turn and its no-waiter reply
     if event.internal and 'gateway_session_id' in event.metadata:
         # Main's ownership proof (802fd5782f3): the session the pre-claim check just validated, so the
         # turn's resolver never re-reads (and on a transient failure drops) an admitted completion.
@@ -376,7 +377,7 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            with _adapter_turn(authority, event, raw):
+            with _adapter_turn(authority.runner._adapter_for_source(event.source), event):
                 response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
@@ -425,14 +426,14 @@ async def execute_admission(authority, ref, row):
         viewer_turn.reset(viewer_token)
 
 
-def _adapter_turn(authority, event, raw):
+def _adapter_turn(adapter, event):
     """The adapter's optional per-row scope (``claim_admission_turn``): one drain task runs every row
-    of its session, so per-turn adapter state (Slack's slash reply lane) is bound per row, from the
-    admitting event's ``raw_message`` kept in memory since commit (None for a row recovered after a
-    restart), never inherited from the input whose admission started the drain."""
-    adapter = authority.runner._adapter_for_source(event.source)
+    of its session, so per-turn adapter state (Slack's slash reply lane) is bound per row, for its turn
+    and its no-waiter reply, from the admitting event's ``raw_message`` published in the admission's
+    write (None for any other row, e.g. one recovered after a restart), never inherited from the
+    input whose admission started the drain."""
     claim = getattr(type(adapter), 'claim_admission_turn', None)
-    return claim(adapter, event, raw) if callable(claim) else nullcontext()
+    return claim(adapter, event, event._admission_raw) if callable(claim) else nullcontext()
 
 
 def _launch_body_if_launch_owner(authority):
@@ -524,7 +525,7 @@ async def deliver_settled(authority, admission_id):
     adapter, event, session_key, response, home = delivery
     delivered = False
     try:
-        with await _execution_scope(authority, home):
+        with await _execution_scope(authority, home), _adapter_turn(adapter, event):
             delivered = await deliver_response(adapter, event, session_key, response)
     except Exception:
         logger.exception('Delivery of settled admission %s failed', admission_id)

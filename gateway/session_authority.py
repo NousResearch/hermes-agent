@@ -184,8 +184,8 @@ class SessionAuthority:
         self.waiters = {}
         self.events = {}
         self.native_waiters = set()
-        # Queued native admission id -> its admitting event's raw_message, in memory until it runs or is
-        # cancelled: the drain hands it to the adapter's per-row scope (``session_ingress._adapter_turn``).
+        # Queued native admission id -> its admitting event's raw_message (an adapter with
+        # ``claim_admission_turn`` only), in memory until the row ends: its turn and no-waiter reply bind it.
         self.admission_raw = {}
         self.pending_results = {}
         # Replies of recovered no-waiter turns, sent only once their terminal outcome commits.
@@ -839,15 +839,17 @@ class SessionAuthority:
                 sid = (await asyncio.to_thread(self._current_owner, ref.session_id)
                        if ref.session_id in self.rotated_owners else ref.session_id)
                 self._wake_full_fifo(SessionRef(self.profile_id, sid))
+        raw = getattr(event, 'raw_message', None)
+        opted = callable(getattr(type(self.runner._adapter_for_source(source)), 'claim_admission_turn', None))
         return await tracked_write(self, partial(
             self._admit_native_write, principal_id='messaging:' + identity, session_id=ref.session_id,
             request_id=request_id, payload=payload, fence=fence, rewrite=rewrite,
-            raw=getattr(event, 'raw_message', None)),
+            raw=raw, owner_raw=raw if opted else None),
             then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]),
             refused=refused)
 
     def _admit_native_write(self, *, principal_id, session_id, request_id, payload, fence=None, rewrite=None,
-                            raw=None):
+                            raw=None, owner_raw=None):
         # Off the loop and in admission order: the redelivery reconcile reads the ledger it decides
         # against, so a concurrent first delivery of the same message cannot slip between them.
         from gateway.session_ingress_media import drop_capture_lease, reconcile_native_retry, release_unheld_media
@@ -863,6 +865,9 @@ class SessionAuthority:
                                                   rewrite=rewrite.rewrite if rewrite is not None else None)
             if rewrite is not None:
                 rewrite.applied = created
+            if created and owner_raw is not None:
+                # In this write, not the loop-side callback: a running drain claims the row once committed.
+                self.admission_raw[row.admission_id] = owner_raw
             return admission_row(row)
         except Exception:
             # A refused admission owns nothing it captured (unless another admission holds the same bytes).
@@ -886,8 +891,6 @@ class SessionAuthority:
             if row['status'] == 'queued' and (committed := getattr(event, '_on_commit', None)) is not None:
                 committed()  # a queued slash command's ack follows its commit (``_queue_command_turn``)
             mark_producer_admission(self, event, row)
-            if row['status'] == 'queued' and getattr(event, 'raw_message', None) is not None:
-                self.admission_raw[row['admission_id']] = event.raw_message
         self._publish_pending(ref)
         return self._receipt(row)
 

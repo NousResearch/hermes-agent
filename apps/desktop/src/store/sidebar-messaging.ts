@@ -12,12 +12,7 @@ import {
 } from '@/lib/session-source'
 import type { SessionInfo } from '@/types/hermes'
 
-import {
-  type DesktopActionVia,
-  type DesktopFeatureArea,
-  recordAction,
-  recordFeatureUse
-} from './desktop-metrics'
+import { type DesktopActionVia, type DesktopFeatureArea, recordAction, recordFeatureUse } from './desktop-metrics'
 import { recordIaAction } from './ia-metrics'
 import { $sidebarHideMessaging } from './layout'
 import { $messagingSessions, $sessions } from './session'
@@ -52,9 +47,7 @@ export function resolveSidebarMessagingScopeKey(scope?: ProfileScope): string {
  *  `<profile>:<platform>` in the unified `'__all__'`/`'all'` view), while still registering
  *  newly discovered plugin platform adapters across all profiles and ignoring `plugin:*`
  *  and non-messaging entries like `push` or `a2a`. */
-export function hasMessagingGatewayPlatform(
-  gatewayPlatforms: Record<string, unknown> | null | undefined
-): boolean {
+export function hasMessagingGatewayPlatform(gatewayPlatforms: Record<string, unknown> | null | undefined): boolean {
   if (!gatewayPlatforms) {
     return false
   }
@@ -195,11 +188,7 @@ export function sidebarMessagingStateAreas(state: {
 
 /** Record daily-unique eligible sidebar view and effective hidden state (consent-gated).
  *  Ineligible sidebars emit nothing so they never enter the adoption denominator. */
-export function recordSidebarMessagingView(
-  eligible: boolean,
-  hideMessaging: boolean,
-  now: number = Date.now()
-): void {
+export function recordSidebarMessagingView(eligible: boolean, hideMessaging: boolean, now: number = Date.now()): void {
   for (const area of sidebarMessagingStateAreas({ eligible, hideMessaging, sidebarOpen: true })) {
     recordFeatureUse(area, now)
   }

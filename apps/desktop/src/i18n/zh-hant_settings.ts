@@ -288,8 +288,10 @@ export const zhHantSettings = {
         description: '此視窗告訴 Hermes 你是否在這裡。如何處理由手機通知外掛決定。',
         unsupported: '在此後端上，手機通知不受你的活動影響。',
         disconnected: '未連線。',
-        watchingComputer: (time: string) => `當此視窗中開啟對話時，Hermes 會得知你上次使用這台電腦的時間。上次輸入在 ${time} 前。`,
-        watchingWindow: (time: string) => `當此視窗中開啟對話時，Hermes 會得知你上次使用此視窗的時間。上次輸入在 ${time} 前。`,
+        watchingComputer: (time: string) =>
+          `當此視窗中開啟對話時，Hermes 會得知你上次使用這台電腦的時間。上次輸入在 ${time} 前。`,
+        watchingWindow: (time: string) =>
+          `當此視窗中開啟對話時，Hermes 會得知你上次使用此視窗的時間。上次輸入在 ${time} 前。`,
         watchingWindowNoInput: '當此視窗中開啟對話時，Hermes 會得知你上次使用此視窗的時間。尚未偵測到任何輸入。'
       },
       test: '傳送測試通知',
@@ -1104,8 +1106,7 @@ export const zhHantSettings = {
           '允許這個在另一台機器上執行的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。每個代理都有各自的設定。Hermes 的命令核准仍然適用。',
         modes: { off: '關閉', ask: '每次詢問', always: '一律允許' },
         status: (os, shell) => `${os} · ${shell}`,
-        noGitBash:
-          '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
+        noGitBash: '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
         computerUseOn: '電腦操控可用。',
         computerUseOff: '此電腦未安裝電腦操控。',
         failed: '無法變更此設定'
@@ -1116,8 +1117,7 @@ export const zhHantSettings = {
       failedLoad: 'API 金鑰載入失敗',
       empty: '此類別尚未有任何設定。',
       customTitle: '自訂金鑰',
-      customHint:
-        '.env 中、Hermes 本身未定義的環境變數。可用於技能、指令碼、MCP 伺服器或你自己的工具。',
+      customHint: '.env 中、Hermes 本身未定義的環境變數。可用於技能、指令碼、MCP 伺服器或你自己的工具。',
       addCustomKey: '新增自訂金鑰',
       customKeyName: '變數名稱',
       customKeyNamePlaceholder: '例如 MY_SERVICE_API_KEY',
@@ -1626,7 +1626,8 @@ export const zhHantSettings = {
       removedMessage: provider => `${provider} 已移除。`,
       revokeFailedTitle: '已移除本機憑證 — 遠端撤銷失敗',
       revokeFailedMessage: provider => `已移除 ${provider} 的本機登入，但遠端撤銷失敗。`,
-      revokeFailedMessageWithUrl: (provider, url) => `已移除 ${provider} 的本機登入，但遠端撤銷失敗。請在 ${url} 撤銷存取權。`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `已移除 ${provider} 的本機登入，但遠端撤銷失敗。請在 ${url} 撤銷存取權。`,
       manageConnections: '管理已連結的應用程式',
       signOutLocal: '在此裝置上登出',
       disconnectAccount: '中斷帳戶連結',
@@ -1674,8 +1675,7 @@ export const zhHantSettings = {
       clearDirFailed: '無法清除預設目錄'
     },
     backup: {
-      unavailableHere:
-        '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
+      unavailableHere: '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
     },
     toolsets: {
       loadingConfig: '正在載入設定',

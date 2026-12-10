@@ -64,14 +64,14 @@ export function hasVersionDetailRows(
     showVersions ||
     Boolean(
       version.commit ||
-        channel ||
-        version.source ||
-        version.distribution === 'nix' ||
-        version.distribution === 'docker' ||
-        distributionLabelKey(version) ||
-        version.hermesRuntime?.type === 'embedded' ||
-        version.hermesRuntime?.type === 'external' ||
-        version.installId
+      channel ||
+      version.source ||
+      version.distribution === 'nix' ||
+      version.distribution === 'docker' ||
+      distributionLabelKey(version) ||
+      version.hermesRuntime?.type === 'embedded' ||
+      version.hermesRuntime?.type === 'external' ||
+      version.installId
     )
   )
 }

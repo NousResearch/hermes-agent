@@ -54,7 +54,7 @@ def _reusable_token(path: Path) -> str | None:
     can be trusted: a regular file (a link is not followed), owner-only and owned by this account
     on POSIX, holding a token clients can send. Anything else gets a fresh token published over it."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
     with os.fdopen(fd, "rb") as handle:

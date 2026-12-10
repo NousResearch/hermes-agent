@@ -236,6 +236,7 @@ async def _health_status(listener_token: str, presented: str) -> int:
         await px_runner.cleanup()
 
 
+@pytest.mark.platforms("any")  # the file round trip differs on Windows (text-mode newlines)
 def test_listeners_in_one_profile_share_the_published_token(tmp_path, monkeypatch, capsys):
     """A second listener (another port or provider) in the same profile reuses the published token,
     so the file keeps naming a key the first listener, still running, accepts."""
@@ -252,6 +253,7 @@ def test_listeners_in_one_profile_share_the_published_token(tmp_path, monkeypatc
     assert asyncio.run(_health_status(first, published)) == 200  # the first listener
 
 
+@pytest.mark.platforms("any")  # the file round trip differs on Windows (text-mode newlines)
 def test_a_published_token_saved_with_a_crlf_ending_is_reused(tmp_path, monkeypatch, capsys):
     """A token file re-saved by a Windows editor ends in CRLF; restarts keep serving that token
     instead of minting a new one, while a token with a stray CR inside is still refused."""

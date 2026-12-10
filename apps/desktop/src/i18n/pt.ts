@@ -1,8 +1,7 @@
-// European Portuguese (pt-PT) desktop catalog — translated from the bundled English catalog.
-// Generated from the Hermes PT-PT desktop overlay (5,700 strings).
+// European Portuguese (pt-PT) Desktop locale; supplemental entries live in pt-extra.ts.
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { en } from './en'
-import { ptNewOverrides } from './pt_new'
+import { ptExtraOverrides } from './pt-extra'
 
 export const ptOverridesBase = {
   agents: {
@@ -6872,7 +6871,7 @@ function keepKnownOverrides(value: unknown, base: unknown): unknown {
 
 export const ptOverrides = mergeOverrideTrees(
   keepKnownOverrides(ptOverridesBase, en),
-  ptNewOverrides
+  ptExtraOverrides
 ) as TranslationOverrides
 
 export const pt = defineLocale(ptOverrides)

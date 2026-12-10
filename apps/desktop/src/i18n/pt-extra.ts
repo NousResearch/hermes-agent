@@ -1,42 +1,12 @@
-// Additional PT-PT translations.
-export const ptNewOverrides = {
-  simplifiedAgents: {
-    title: "Interface renovada",
-    description: "Utilize a nova navegação, barra lateral e disposição do chat. Desative para restaurar a interface clássica.",
-    chats: "Chats",
-    agents: "Agentes",
-    settings: "Definições do agente",
-    library: "Biblioteca",
-    hideChats: "Ocultar chats",
-    showChats: "Mostrar chats",
-    hidePanel: "Ocultar painel",
-    showPanel: "Mostrar painel",
-    noChats: "Ainda não há chats",
-    chatCount: (n: any) => (n === 1 ? '1 chat' : `${n} chats`),
-    chatCountAtLeast: (n: any) => `${n}+ chats`,
-    showAllChats: (n: any) => `Mostrar todos (${n})`,
-    showMoreChats: "Mostrar mais",
-    switchBackToClassic: "Voltar à interface clássica",
-    showFewerChats: "Mostrar menos",
-    feedbackTitle: "Porquê voltar atrás? (opcional)",
-    feedbackPlaceholder: "Escolha um motivo",
-    feedbackThanks: "Obrigado pelo seu feedback.",
-    feedbackReasons: {
-      missing_chats: "Não encontrei os meus chats",
-      hard_to_navigate: "Era mais difícil navegar",
-      missing_features: "Faltava uma funcionalidade de que preciso",
-      prefer_classic: "Prefiro a interface clássica",
-      performance: "Parecia lenta ou tinha erros",
-      other: "Outra coisa",
-    },
-  },
+// Supplementary PT-PT Desktop overrides for strings added after the main catalog.
+export const ptExtraOverrides = {
   inbox: {
-    title: "Inbox",
+    title: "Caixa de entrada",
     unreadCount: (count: any) => `${count} por ler`,
     loading: "A carregar a caixa de entrada…",
     loadFailed: "Não foi possível carregar a caixa de entrada",
     emptyTitle: "Ainda não há resultados",
-    emptyDesc: "Esta Inbox mostra os resultados que as tarefas agendadas deste perfil enviam para aqui. Verifique as definições de entrega da tarefa e as execuções recentes em Tarefas agendadas.",
+    emptyDesc: "Esta caixa de entrada mostra os resultados que as tarefas agendadas deste perfil enviam para aqui. Verifique as definições de entrega da tarefa e as execuções recentes em Tarefas agendadas.",
     running: "Em execução",
     unread: "Não lidas",
     noPreview: "Concluído sem resposta.",
@@ -44,7 +14,7 @@ export const ptNewOverrides = {
     refreshing: "A atualizar…",
     markReadFailed: "Não foi possível marcar o resultado como lido",
     newResultsTitle: (count: any) => `${count} novos resultados de tarefas agendadas`,
-    newResultsBody: "Abra a Inbox para os ler.",
+    newResultsBody: "Abra a caixa de entrada para os ler.",
   },
   firstRun: {
     guide: {
@@ -67,7 +37,7 @@ export const ptNewOverrides = {
       privacy: "A partilha de métricas de utilização é opcional.",
     },
     beats: {
-      layout: "Layout",
+      layout: "Disposição",
       plugins: "Plugins",
     },
   },
@@ -172,7 +142,7 @@ export const ptNewOverrides = {
       kinds: {
         inbox: {
           label: "Resultados de tarefas agendadas",
-          description: "Uma tarefa agendada terminou e o resultado está na Inbox.",
+          description: "Uma tarefa agendada terminou e o resultado está na caixa de entrada.",
         },
       },
       testTitle: "Hermes",
@@ -183,7 +153,7 @@ export const ptNewOverrides = {
     appearance: {
       redesign: {
         toolViewTitle: "Chamadas de ferramentas",
-        toolViewDesc: "Simples hides raw tool payloads; Technical shows full input/output.",
+        toolViewDesc: "O modo Simples oculta os dados brutos das ferramentas; o modo Técnico mostra todas as entradas e saídas.",
         product: "Simples",
         introSplashTitle: "Ecrã de boas-vindas",
         embedsTitle: "Pré-visualizações de ligações",
@@ -388,7 +358,7 @@ export const ptNewOverrides = {
       pr: "PR",
     },
     nav: {
-      inbox: "Inbox",
+      inbox: "Caixa de entrada",
     },
     terminal: "Terminal",
     row: {
@@ -503,7 +473,7 @@ export const ptNewOverrides = {
       switchToMachine: "Mudar para este gateway",
       machineSettings: "Gateways",
       restartTitle: "Reiniciar o gateway?",
-      restartBody: "Turns em execução neste Gateway param. O Gateway regressa dentro de alguns segundos e volta a ligar-se automaticamente.",
+      restartBody: "Os turnos em execução neste Gateway serão interrompidos. O Gateway volta a ficar disponível dentro de alguns segundos e liga-se novamente de forma automática.",
     },
     approvalMode: {
       perProfile: "Por perfil",
@@ -512,12 +482,12 @@ export const ptNewOverrides = {
     },
     statusbar: {
       promptCacheLive: "Cache ativa",
-      promptCacheCold: "Cache fria",
-      promptCacheLiveTitle: (until: any) => `A cache do pedido está ativa até ${until} — a sua próxima mensagem reutiliza-a, por isso custa menos e começa mais depressa`,
-      promptCacheColdTitle: "A cache do pedido está fria — a sua próxima mensagem volta a processar todo o pedido ao preço total",
-      togglePromptCache: "Cache do pedido",
+      promptCacheCold: "Cache expirada",
+      promptCacheLiveTitle: (until: any) => `A cache do prompt mantém-se ativa até ${until} — a próxima mensagem reutiliza-a, por isso custa menos e começa mais depressa`,
+      promptCacheColdTitle: "A cache do prompt expirou. A próxima mensagem terá de processar o prompt completo ao preço total.",
+      togglePromptCache: "Cache do prompt",
       gateway: "Gateway",
-      backend: "Voltarend",
+      backend: "Backend",
       gatewayOffline: "offline",
       gatewayTitle: "Gateway",
       toggleTerminal: "Terminal",
@@ -550,7 +520,7 @@ export const ptNewOverrides = {
       unpinPrompts: "Desafixar pedidos",
     },
     themePicker: {
-      layout: "Layout",
+      layout: "Disposição",
     },
     catalogInstall: {
       kind: {

@@ -107,18 +107,29 @@ describe('ResponseLoadingIndicator timer', () => {
     $shellChoice.set(null)
   })
 
-  it('shows Thinking then Still thinking when reasoning is active while hidden', () => {
+  it('starts hidden-thinking copy from when thinking began, not earlier TTFT wait', () => {
     $activeSessionId.set('session-a')
     $turnStartedAt.set(Date.now())
 
-    render(
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ResponseLoadingIndicator />
+      </I18nProvider>
+    )
+
+    // Wait 30s before reasoning arrives; switching to thinking must start at
+    // "Thinking" rather than immediately jumping to "Still thinking".
+    void act(() => vi.advanceTimersByTime(30_000))
+    view.rerender(
       <I18nProvider configClient={null} initialLocale="en">
         <ResponseLoadingIndicator thinking />
       </I18nProvider>
     )
 
-    expect(screen.getByText('Thinking')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Thinking' })).toBeTruthy()
+    expect(screen.getAllByText((_, node) => node?.textContent === '30s').length).toBeGreaterThan(0)
+
     void act(() => vi.advanceTimersByTime(25_000))
-    expect(screen.getByText('Still thinking')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Still thinking' })).toBeTruthy()
   })
 })

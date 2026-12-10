@@ -282,6 +282,18 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   const modelName = useSessionModelName()
   const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
   const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
+  // Track when hidden reasoning started separately from turnStartedAt so a long
+  // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
+  const [thinkingState, setThinkingState] = useState<{ active: boolean; since: number | undefined }>(() => ({
+    active: thinking,
+    since: thinking ? Date.now() : undefined
+  }))
+
+  if (thinkingState.active !== thinking) {
+    setThinkingState({ active: thinking, since: thinking ? Date.now() : undefined })
+  }
+
+  const thinkingElapsed = useElapsedSeconds(thinking, undefined, thinkingState.since)
   const hint = useStatusHint(compacting, drafting, providerWait)
   // Renderer-synthesized load bar: covers loads the backend's wait loop
   // can't narrate (gateway still initializing, or an auxiliary call — not
@@ -289,7 +301,7 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   const localLoad = useLocalModelLoad(!hint)
   const waitStatus = resolveWaitStatus({
     copy: t.assistant.thread,
-    elapsed,
+    elapsed: thinking ? thinkingElapsed : elapsed,
     kind: thinking ? 'hidden-thinking' : 'ttft',
     modelName
   })
@@ -298,7 +310,7 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
     <StatusRow
       data-prolonged={waitStatus.prolonged ? 'true' : undefined}
       data-slot="aui_response-loading"
-      label={hint || t.assistant.thread.loadingResponse}
+      label={hint || waitStatus.label}
     >
       <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
       {hint ? (

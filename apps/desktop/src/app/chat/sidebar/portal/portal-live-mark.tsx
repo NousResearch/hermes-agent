@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 
-import { type PortalGlyphState, PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
@@ -10,7 +10,6 @@ import {
   summarizeLiveDotStates
 } from '@/store/session-dot-state'
 
-export { type PortalGlyphState, PortalStatusGlyph }
 const EMPTY_SUMMARY: CollapsedLiveSummary = {
   dominant: null,
   needsInput: 0,

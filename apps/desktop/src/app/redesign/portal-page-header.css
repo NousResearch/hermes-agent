@@ -357,6 +357,8 @@
    parent steps are 90%-ink links, underlined under the pointer; `›` separates the steps and the
    current page is plain text. */
 :root[data-shell='portal'] .portal-page-breadcrumb {
+  position: relative;
+  z-index: 1;
   display: flex;
   min-width: 0;
   align-items: center;
@@ -386,6 +388,7 @@
   font: inherit;
   text-align: start;
   white-space: nowrap;
+  -webkit-app-region: no-drag;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:hover {

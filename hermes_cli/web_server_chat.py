@@ -361,6 +361,9 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     if hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode()):
         track(ws, generation_of(token))
         return None, "token"
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    if matches_loopback_session_token(token, "", app.state):
+        return None, "token"
     return "token_mismatch", "token"
 
 

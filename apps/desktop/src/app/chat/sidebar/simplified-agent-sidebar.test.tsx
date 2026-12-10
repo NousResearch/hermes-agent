@@ -22,7 +22,6 @@ import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import {
   $hiddenSidebarAgents,
   $hiddenSidebarAgentsExpanded,
-  $portalAgentsSectionOpen,
   $portalPinnedSectionOpen,
   $sidebarAgentExpanded,
   $sidebarAgentScroll,
@@ -196,7 +195,6 @@ describe('Portal sidebar', () => {
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
     $archivedSessions.set([])
-    $portalAgentsSectionOpen.set(true)
     $portalPinnedSectionOpen.set(true)
     navigate.mockClear()
     resume.mockClear()
@@ -1848,20 +1846,13 @@ describe('Portal sidebar', () => {
     expect(window.document.activeElement).toBe(pinned)
   })
 
-  it('collapses the Agents section on its own preference, leaving classic sections untouched', () => {
-    const view = mount()
-    const toggle = screen.getByRole('button', { name: 'Agents', expanded: true })
-
-    fireEvent.click(toggle)
-    expect(screen.queryByRole('group', { name: /^Research ·/ })).toBeNull()
-    expect($portalAgentsSectionOpen.get()).toBe(false)
-    expect($sidebarRecentsOpen.get()).toBe(true)
-
-    view.unmount()
+  it('shows the Agents caption without a disclosure: its agents are always listed', () => {
     mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Agents', expanded: false }))
+
+    expect(screen.queryByRole('button', { name: 'Agents' })).toBeNull()
     expect(screen.getByRole('group', { name: /^Research ·/ })).toBeTruthy()
   })
+
 
   it('collapses the Pinned section on its own preference, leaving classic Pinned untouched', () => {
     const view = mount()

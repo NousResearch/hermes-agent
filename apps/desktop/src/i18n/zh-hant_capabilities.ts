@@ -14,6 +14,9 @@ export const zhHantCapabilities = {
     remotePluginHint: '在此設定檔所屬的閘道上開啟它以管理外掛。外掛安裝使用已連線的閘道。',
     showAllToolsets: (count: number) => `顯示全部 ${count} 項`,
     plugins: {
+      capabilitiesTitle: '主機能力',
+      pinInspectionFailed: (pin, reason) => `無法檢查提交 ${pin}：${reason}`,
+      pinInspectionMismatch: pin => `尚未檢查提交 ${pin}。請重新檢查後再安裝。`,
       ...zhHantPluginPreviewAccess,
       ...zhHantPluginUpdateAll,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',

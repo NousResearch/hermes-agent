@@ -32,7 +32,7 @@ from hermes_cli.config_backend import drop_other_access, require_file_tooling, s
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    profile_root_entry)
+    external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -126,7 +126,7 @@ def _in_excluded_root_dir(rel_path: Path) -> bool:
     the Hermes root, or is the bridge log."""
     parts = rel_path.parts
     root_entry = profile_root_entry(parts)
-    if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS
+    if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS or is_proxy_token_path(parts)
             or parts[0] in HOST_MANAGED_ROOT_DIRS or is_profile_staging(parts)):
         return True
     if len(parts) >= 3 and parts[0] == "profiles":
@@ -619,7 +619,7 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
 
 def _import_skipped(rel: str) -> bool:
     """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
-    state (``_IMPORT_SKIP_NAMES``), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
+    state (``_IMPORT_SKIP_NAMES``, the proxy token and its staging file), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
     interpreter/dependency roots, or an archived SQLite WAL/SHM/journal. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
@@ -628,18 +628,19 @@ def _import_skipped(rel: str) -> bool:
     except ValueError:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
-            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or
+            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
 
 
-def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
-    """Classify an archive member exactly as the restore does: return ``(rel, skipped)``.
-
-    ``_external/`` members are home-relative and never skipped; every other member is
-    HERMES_HOME-relative after stripping the archive ``prefix``. Shared by the integrity
-    pre-flight and ``_import_members`` so the two cannot disagree on what gets restored."""
+def _import_member_rel(member: str, prefix: str, hermes_root: Path) -> tuple[str, bool]:
+    """Classify a member exactly as the restore does, for the integrity pre-flight: ``(rel, skipped)``. ``_external/``
+    members are home-relative, skipped only on a proxy token; the rest are HERMES_HOME-relative after ``prefix``."""
     if member.startswith(_EXTERNAL_PREFIX):
-        return member[len(_EXTERNAL_PREFIX):], False
+        rel = member[len(_EXTERNAL_PREFIX):]
+        try:
+            return rel, external_lands_on_proxy_token(rel, hermes_root)
+        except OSError:
+            return rel, False  # checked like a kept member; the restore reports it
     rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
     return rel, _import_skipped(rel)
 
@@ -708,7 +709,7 @@ def run_import(args) -> Optional[int]:
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
         live_records = _records_of_live_profiles(members, prefix, hermes_root)
-        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]
+        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix, hermes_root)[1]
                                              and _archived_record_name(m, prefix) not in live_records])
         if corrupt:
             _print_capped(f"Error: backup archive is damaged ({len(corrupt)} member(s) fail to "
@@ -843,10 +844,9 @@ def _import_members(
 
 
 def _import_external_member(
-    zf: zipfile.ZipFile, member: str, home_dir: Path, new_file_mode: int, errors: list[str]
+    zf: zipfile.ZipFile, member: str, home_dir: Path, new_file_mode: int, errors: list[str], hermes_root: Path
 ) -> bool:
-    """Publish one ``_external/`` member under the user's home; False (with ``errors`` appended)
-    when it is a traversal or cannot be written."""
+    """Publish one ``_external/`` member under the user's home; False when it is a profile's proxy token (never restored), or (with ``errors`` appended) a traversal or unwritable."""
     target = home_dir / member[len(_EXTERNAL_PREFIX):]
     # Security: the resolved target must stay under the home dir.
     try:
@@ -855,6 +855,8 @@ def _import_external_member(
         errors.append(f"  {member}: path traversal blocked")
         return False
     try:
+        if external_lands_on_proxy_token(member[len(_EXTERNAL_PREFIX):], hermes_root):
+            return False
         target.parent.mkdir(parents=True, exist_ok=True)
         _extract_member_atomically(zf, member, target, new_file_mode)
         # External provider configs commonly hold credentials.
@@ -891,13 +893,11 @@ def _import_members_exclusive(
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     for member in members:
-        # External memory-provider state captured under the reserved
-        # ``_external/`` arc prefix restores to its original home-relative
-        # location (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
+        # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
                 continue
-            if _import_external_member(zf, member, home_dir, new_file_mode, errors):
+            if _import_external_member(zf, member, home_dir, new_file_mode, errors, hermes_root):
                 restored += 1
                 restored_external += 1
             if restored % 500 == 0:

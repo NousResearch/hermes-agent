@@ -23,6 +23,7 @@ import {
   type ModelPreset,
   modelPresetKey,
   modelPresetServiceTier,
+  paintPresetEffort,
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
@@ -33,6 +34,8 @@ import type { ModelMenuController } from './model-catalog-menu'
 const UNKNOWN_SERVICE_TIER = atom('')
 const optionEdits = new Map<string, symbol>()
 const selectCallEpochs = new Map<number, number>()
+// The confirmed effort a pick's early effort paint replaced, keyed by pick token.
+const selectCallEfforts = new Map<number, string>()
 let nextSelectCallId = 0
 
 const nextEdit = (key: string) => {
@@ -155,7 +158,7 @@ export function useModelMenuController({
     patch: ModelPreset,
     row: { model: string; provider: string },
     failMessage: string,
-    guard?: { pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
+    guard?: { pickEpoch?: number; previousEffort?: string; surfaceRoute: { model: string; provider: string } }
   ) => {
     const surfaceRoute = guard?.surfaceRoute ?? resolvedSurfaceRoute(row)
     const pickEpoch = guard?.pickEpoch
@@ -184,6 +187,7 @@ export function useModelMenuController({
       failMessage,
       scope: hostScope,
       primary: touchesPrimary,
+      previousEffort: guard?.previousEffort,
       // A level picked while a reply streams is the owner's for the next turn, like a model pick.
       request: async <T>(method: string, params?: Record<string, unknown>) => {
         const result = await requestGateway<T>(method, params)
@@ -246,10 +250,13 @@ export function useModelMenuController({
     // session (effort/fast). applyModelPreset owns the batched gateway write.
     applyPreset: (preset, row, pickToken) => {
       let pickEpoch: number | undefined
+      let previousEffort: string | undefined
 
       if (pickToken !== undefined) {
         pickEpoch = selectCallEpochs.get(pickToken)
+        previousEffort = selectCallEfforts.get(pickToken)
         selectCallEpochs.delete(pickToken)
+        selectCallEfforts.delete(pickToken)
 
         if (pickEpoch === undefined || currentModelPickEpoch(pickLedgerKey) !== pickEpoch) {
           return
@@ -262,7 +269,7 @@ export function useModelMenuController({
         return
       }
 
-      patchPreset(preset, row, t.shell.modelOptions.updateFailed, { pickEpoch, surfaceRoute })
+      patchPreset(preset, row, t.shell.modelOptions.updateFailed, { pickEpoch, previousEffort, surfaceRoute })
     },
 
     beginSelect: () => ++nextSelectCallId,
@@ -294,32 +301,56 @@ export function useModelMenuController({
     // scopes the switch to that session; with none it's UI state shipped on the
     // next session.create. Always stamp sessionId from this surface so a tile
     // switch never hits the primary (busy) session by accident.
-    select: (model, provider, pickToken) => {
+    select: (model, provider, pickToken, effort) => {
       const beforeEpoch = currentModelPickEpoch(pickLedgerKey)
       const pending = onSelectModel({ model, provider, sessionId: activeSessionId || null })
+
+      // Paint the row's effort in the same frame as the model: the preset write
+      // waits for the switch, and until then the pill would show the new model
+      // with the old model's effort. After `onSelectModel`, so its rollback
+      // snapshot keeps the old route's wire stamp.
+      const paint =
+        effort !== undefined
+          ? paintPresetEffort(effort, { primary: touchesPrimary, sessionId: activeSessionId || null })
+          : null
+
       const afterEpoch = currentModelPickEpoch(pickLedgerKey)
       const epoch = afterEpoch !== beforeEpoch ? afterEpoch : bumpModelPickEpoch(pickLedgerKey)
 
       if (pickToken !== undefined) {
         selectCallEpochs.set(pickToken, epoch)
+
+        if (paint) {
+          selectCallEfforts.set(pickToken, paint.previous)
+        }
       }
 
       if (!pending || typeof pending.then !== 'function') {
         return pending
       }
 
+      const unapplied = () => {
+        // A newer pick on this surface painted its own effort; leave it.
+        if (currentModelPickEpoch(pickLedgerKey) === epoch) {
+          paint?.undo()
+        }
+
+        if (pickToken !== undefined) {
+          selectCallEpochs.delete(pickToken)
+          selectCallEfforts.delete(pickToken)
+        }
+      }
+
       return pending.then(
         applied => {
-          if (applied === false && pickToken !== undefined) {
-            selectCallEpochs.delete(pickToken)
+          if (applied === false) {
+            unapplied()
           }
 
           return applied
         },
         err => {
-          if (pickToken !== undefined) {
-            selectCallEpochs.delete(pickToken)
-          }
+          unapplied()
 
           throw err
         }

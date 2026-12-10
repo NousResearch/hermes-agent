@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
 from contextlib import contextmanager
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -92,6 +94,26 @@ def test_session_api_refuses_ttls_over_24_hours(tmp_path):
         store.store_external_session(
             "bitwarden", "token", expected_epoch=0, ttl_s=24 * 60 * 60 + 1, now=2_000_000_000.0
         )
+
+
+def test_fresh_tui_vault_lock_revokes_persisted_bitwarden_without_backend_import(tmp_path):
+    store = VaultStore(tmp_path / "vault")
+    epoch = store.external_session_epoch("bitwarden")
+    assert store.store_external_session("bitwarden", "synthetic-token", expected_epoch=epoch, ttl_s=60)
+
+    env = {**os.environ, "HERMES_HOME": str(tmp_path)}
+    script = """
+import sys
+import tui_gateway.server as srv
+assert 'agent.vault_backends.bitwarden' not in sys.modules
+result = srv._methods['vault.lock'](1, {'name': 'bitwarden'})
+assert 'error' not in result, result
+"""
+    site_packages = Path(os.environ["PYTHONPATH"])
+    runner = site_packages.parents[2] / "bin" / site_packages.parent.name
+    subprocess.run([str(runner), "-c", script], env=env, check=True, capture_output=True, text=True, timeout=30)
+
+    assert store.load_external_session("bitwarden") is None
 
 
 def test_real_second_process_revocation_fences_a_restored_session_before_bw(tmp_path):
@@ -193,8 +215,11 @@ def test_bw_error_redacts_the_known_session_token(monkeypatch):
 
 
 def test_invalid_restored_token_is_revoked_before_bitwarden_is_declared_unlocked(monkeypatch):
-    from agent import vault_backends
     from agent.vault_backends import bitwarden, unlock
+
+    @contextmanager
+    def _current_guard(*_args):
+        yield True
 
     class _Store:
         revoked = []
@@ -202,8 +227,9 @@ def test_invalid_restored_token_is_revoked_before_bitwarden_is_declared_unlocked
         def load_external_session(self, _backend):
             return ExternalSession("invalid-session", epoch=7, expires_at=2_000_000_100.0)
 
-        def external_session_epoch_is_current(self, _backend, epoch):
-            return epoch == 7
+        def external_session_epoch_guard(self, _backend, epoch):
+            assert epoch == 7
+            return _current_guard()
 
         def revoke_external_session(self, backend, *, expected_epoch=None):
             self.revoked.append((backend, expected_epoch))
@@ -212,8 +238,8 @@ def test_invalid_restored_token_is_revoked_before_bitwarden_is_declared_unlocked
     store = _Store()
     monkeypatch.setattr(bitwarden, "get_vault_store", lambda: store)
     monkeypatch.setattr(bitwarden, "run_cli", lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout="", stderr=""))
+    monkeypatch.setattr(BitwardenLoginBackend, "_bw", lambda _self: Path("bw"))
     monkeypatch.setattr(unlock, "_tokens", unlock._token_store())
-    monkeypatch.setattr(vault_backends, "enabled_backends", list)
 
     assert not BitwardenLoginBackend()._restore_persisted_session()
     assert store.revoked == [("bitwarden", 7)]

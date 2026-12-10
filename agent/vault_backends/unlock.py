@@ -271,6 +271,7 @@ def drop_session_token(backend: str) -> None:
 
 
 _persistent_session_revokers: dict[str, Callable[[], None]] = {}
+_PERSISTED_EXTERNAL_BACKENDS = ("bitwarden",)
 
 
 def register_persistent_session_revoker(backend: str, callback: Callable[[], None]) -> None:
@@ -278,9 +279,25 @@ def register_persistent_session_revoker(backend: str, callback: Callable[[], Non
     _persistent_session_revokers[backend] = callback
 
 
+def _revoke_persisted_external_sessions(backend: Optional[str]) -> None:
+    """Revoke known persisted manager sessions without relying on backend import side effects."""
+    names = _PERSISTED_EXTERNAL_BACKENDS if backend is None else ((backend,) if backend in _PERSISTED_EXTERNAL_BACKENDS else ())
+    if not names:
+        return
+    from agent.vault_store import get_vault_store
+
+    store = get_vault_store()
+    for name in names:
+        store.revoke_external_session(name)
+
+
 def lock(backend: Optional[str] = None) -> None:
     """Forget the current profile's session for one backend (or all of them when None)."""
     _tokens.lock_profile(_key("")[0], backend)
+    try:
+        _revoke_persisted_external_sessions(backend)
+    except Exception:  # health: allow BLE001,S110 -- local lock must succeed even if encrypted storage is unavailable
+        pass
     revokers = ([_persistent_session_revokers.get(backend)] if backend is not None
                 else list(_persistent_session_revokers.values()))
     for revoke in revokers:
@@ -301,6 +318,10 @@ def release_session(session_id: str) -> None:
 def lock_all_profiles() -> None:
     """Process shutdown: drop every token."""
     _tokens.lock_everything()
+    try:
+        _revoke_persisted_external_sessions(None)
+    except Exception:  # health: allow BLE001,S110 -- shutdown must not fail because vault storage is unavailable
+        pass
 
 
 def is_unlocked(backend: str) -> bool:

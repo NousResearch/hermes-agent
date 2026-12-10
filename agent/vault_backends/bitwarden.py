@@ -235,14 +235,3 @@ class BitwardenLoginBackend(LoginBackend):
         except Exception:
             return None
         return code if code.isdigit() else None
-
-
-def _revoke_persisted_session() -> None:
-    """Best-effort disk revocation; callers have already locked memory before this runs."""
-    try:
-        get_vault_store().revoke_external_session("bitwarden")
-    except Exception:
-        logger.warning("could not revoke persisted Bitwarden session", exc_info=True)
-
-
-_unlock.register_persistent_session_revoker("bitwarden", _revoke_persisted_session)

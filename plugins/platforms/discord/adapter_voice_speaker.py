@@ -46,9 +46,10 @@ def note_capture_start(receiver: Any, ssrc: int, packet_uid: int) -> None:
 
 
 def infer_for_packet(receiver: Any, ssrc: int) -> int:
-    """Infer the speaker for one incoming packet (lock held). PCM already pending for the SSRC
-    whose capture-time answer names someone else (or no one) is dropped before the mapping is
-    cached, so the inferred user is credited only with audio from this packet on."""
+    """Infer the speaker for one incoming packet (lock held). When the inferred user differs
+    from the capture-time answer for PCM already pending on the SSRC (someone else, or no one),
+    that PCM is dropped in the same critical section that caches the mapping, so neither drain
+    nor SPEAKING sees one without the other and the user is credited only from this packet on."""
     uid = receiver._infer_user_for_ssrc(ssrc)
     if uid and receiver._capture_speaker.get(ssrc, uid) != uid:
         receiver._buffers.pop(ssrc, None)

@@ -35,6 +35,7 @@ _WIN_VBS_TARGET_RE = re.compile(
     r"""^\s*target\s*=\s*"((?:""|[^"\r\n])+)"\s*$""",
     re.IGNORECASE | re.MULTILINE,
 )
+_WIN_QUOTED_LAUNCHER_RE = re.compile(r'"([^"]+\.(?:vbs|cmd))"', re.IGNORECASE)
 _WIN_LAUNCHER_PATH_RE = re.compile(r'"([^"]+\.(?:vbs|cmd))"|(\S+\.(?:vbs|cmd))', re.IGNORECASE)
 
 
@@ -299,9 +300,20 @@ def _launcher_ref_from_task_xml(xml_text: str) -> str | None:
         if cleaned.lower().endswith((".cmd", ".vbs")):
             return cleaned
     for arg in arguments:
+        # Extract quoted launcher paths first so wscript flags like `//B //Nologo "C:\...\Hermes_Gateway.vbs"`
+        # are never mistaken for a bare absolute path starting with `/`.
+        quoted = _WIN_QUOTED_LAUNCHER_RE.search(arg)
+        if quoted:
+            return quoted.group(1).strip() or None
         cleaned = arg.strip().strip('"')
-        if cleaned.lower().endswith((".cmd", ".vbs")) and (
-            re.match(r"^[A-Za-z]:[/\\]", cleaned) or cleaned.startswith("/")
+        if (
+            '"' not in cleaned
+            and cleaned.lower().endswith((".cmd", ".vbs"))
+            and (
+                re.match(r"^[A-Za-z]:[/\\]", cleaned)
+                or cleaned.startswith("\\\\")
+                or (cleaned.startswith("/") and not cleaned.startswith("//"))
+            )
         ):
             return cleaned
         match = _WIN_LAUNCHER_PATH_RE.search(arg)

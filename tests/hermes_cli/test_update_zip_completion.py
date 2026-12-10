@@ -161,6 +161,20 @@ def test_zip_command_migrates_profiles_recovers_snapshot_and_verifies_fleet(
     assert not _swap_leftovers(state.root)
 
 
+def test_zip_update_announces_its_own_maintenance_phase(zip_update, monkeypatch):
+    """#126855: the completion child reaches the maintenance tail through the shared source
+    completion, whose default wording names an install. An update must announce the update."""
+    phases = []
+    monkeypatch.setattr(maint, "_print_post_update_notices_and_self_heals",
+                        lambda **kw: phases.append(kw.get("phase")))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"], False))
+    monkeypatch.setattr(main, "_warn_orphaned_update_autostashes", lambda *args: None)
+
+    update_cmd._cmd_update_impl(SimpleNamespace(branch="main", yes=True), gateway_mode=False)
+
+    assert phases == ["post-update"]
+
+
 @pytest.mark.parametrize("verdict", ["healthy", "unsafe-sqlite", "stale-fleet"])
 def test_zip_helper_propagates_completion_status_after_real_verification(zip_update, monkeypatch, verdict):
     state = zip_update

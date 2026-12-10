@@ -10,7 +10,7 @@ import asyncio
 import json
 import queue
 from collections import OrderedDict
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -220,6 +220,34 @@ async def test_watcher_keeps_draining_while_orphan_sweep_holds_ledger_lock(
         assert await _runner(adapter)._deliver_async_delegation_group([dict(event)]) is None
     assert adapter.handle_message.await_count == 2
 
+
+
+@pytest.mark.asyncio
+async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypatch):
+    """A cancelled caller waits only a bounded time for a ledger claim stuck behind a held lock; the
+    claim that lands later is deferred so its row does not sit claimed until the lease expires."""
+    from gateway import run_notifications_ledger as ledger
+
+    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
+    unblock, settled = Event(), []
+
+    def blocked_claim():
+        unblock.wait(10)
+        return True
+
+    task = asyncio.create_task(ledger.claim(lambda *op: settled.append(op), blocked_claim, "deleg_late", "claim-1"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    assert settled == []
+
+    unblock.set()
+    for _ in range(200):
+        if settled:
+            break
+        await asyncio.sleep(0.01)
+    assert settled == [("defer", "deleg_late", "claim-1")]
 
 def test_unroutable_async_event_remains_retryable(
     monkeypatch, isolated_registry,

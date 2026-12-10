@@ -604,6 +604,42 @@ async def test_closing_holder_survives_another_servers_reap_and_still_sends_did_
 
 
 @pytest.mark.asyncio
+async def test_closing_holder_of_a_crashed_server_releases_its_documents(tmp_path: Path) -> None:
+    """A closing client whose server dies before its ``_disconnect`` runs must still release its
+    documents, or the respawned server never receives the next client's didOpen of that URI."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = ws / "a.py"
+    doc.write_text("a = 1\n", encoding="utf-8")
+    uri = file_uri(str(doc))
+    log = tmp_path / "events.jsonl"
+
+    def did_opens() -> int:
+        return sum(1 for e in read_events(log) if e["method"] == "textDocument/didOpen" and e["uri"] == uri)
+
+    async with running_broker(tmp_path) as h:
+        ca = make_client(h.broker.socket_path, ws, server_id="mock-a", log=log)
+        cb = make_client(h.broker.socket_path, ws, server_id="mock-a", log=log)
+        await ca.start()
+        try:
+            await ca.open_file(str(doc), language_id="python")
+            await assert_eventually(lambda: did_opens() == 1, "the first server never got the didOpen")
+            conn_a = next(iter(h.broker.clients.values()))
+            srv = h.broker.servers["mock-a"]
+            conn_a.closed = True  # closing, as _close_conn leaves it; _disconnect has not run yet
+            srv.proc.kill()
+            await assert_eventually(lambda: "mock-a" not in h.broker.servers, "the dead server was never dropped")
+            await h.broker._disconnect(conn_a)  # runs after the dead server's entry is gone
+            assert uri not in h.broker.documents
+            await cb.start()
+            assert h.broker.servers["mock-a"] is not srv
+            await cb.open_file(str(doc), language_id="python")
+            await assert_eventually(lambda: did_opens() == 2, "the respawned server never got the didOpen")
+        finally:
+            await asyncio.gather(ca.shutdown(), cb.shutdown(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_crashed_server_is_reported_reaped_and_respawned(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()

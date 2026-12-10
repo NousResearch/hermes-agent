@@ -943,19 +943,22 @@ class LSPBroker:
         conn.closed = True
         self.clients.pop(conn.cid, None)
         srv = self.servers.get(conn.server_id) if conn.server_id else None
-        if srv is not None:
-            for uri in list(conn.docs):
-                doc = self.documents.get(uri)
-                if doc is None:
-                    continue
-                doc.clients.discard(conn.cid)
-                if not doc.clients:
-                    self.documents.pop(uri, None)
+        # Release this client's holds even when its server is already gone: a stale holder would
+        # keep the next didOpen of the URI from reaching a respawned server.
+        for uri in list(conn.docs):
+            doc = self.documents.get(uri)
+            if doc is None:
+                continue
+            doc.clients.discard(conn.cid)
+            if not doc.clients:
+                self.documents.pop(uri, None)
+                if srv is not None and srv.serving:
                     with contextlib.suppress(LSPProtocolError, OSError):
                         await self._send_upstream(
                             srv, {"jsonrpc": "2.0", "method": "textDocument/didClose",
                                   "params": {"textDocument": {"uri": uri}}}
                         )
+        if srv is not None:
             for root in list(conn.roots):
                 with contextlib.suppress(LSPProtocolError, OSError):
                     await self._remove_root(conn, srv, root)

@@ -996,7 +996,12 @@ export interface UsageStats {
   context_estimated?: boolean
   context_source?: string
   context_used?: number
+  /** Prompt-cache tokens read / written this session. Omitted at zero. */
+  cache_read?: number
+  cache_write?: number
   cost_usd?: number
+  /** How `cost_usd` was derived: `estimated` (published rates), `included` (subscription), `actual`. */
+  cost_status?: string
   input: number
   output: number
   /** Window plans only (tui_gateway `_get_usage`): today's allowance (else the binding one), for the status bar. */

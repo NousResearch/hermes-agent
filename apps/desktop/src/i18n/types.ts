@@ -3831,6 +3831,26 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toggleWorkspace: string
       cacheHitRateTitle: string
       tokensPerSecondTitle: string
+      toggleSessionTokens: string
+      toggleSessionCost: string
+      sessionTokensTitle: string
+      sessionCostTitle: string
+      costIncluded: string
+      sessionUsagePanel: {
+        title: string
+        subtitle: string
+        input: string
+        output: string
+        total: string
+        cacheRead: string
+        cacheWrite: string
+        cacheHit: string
+        calls: string
+        cost: string
+        costIncluded: string
+        costUnknown: string
+        costNote: string
+      }
       togglePlanUsage: string
       planUsageTitle: (used: string, resetsIn: string) => string
       agents: string

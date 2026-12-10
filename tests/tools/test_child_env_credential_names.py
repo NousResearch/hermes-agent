@@ -76,3 +76,18 @@ def test_mcp_stdio_child_withholds_source_supplied_hermes_credentials(sentinels,
     env = _build_safe_env(None)
     assert {k: env.get(k) for k in NAMES} == {
         **dict.fromkeys(ALWAYS_WITHHELD + PROVIDER_KEYS), USER_VAR: _sentinel(USER_VAR)}
+
+
+def test_launch_profile_gateway_restart_keeps_an_env_only_dashboard_login(sentinels, monkeypatch):
+    """The verifier is Tier 1, but a restart of the launch profile's own gateway keeps the login it
+    was started with; another profile's gateway and a terminal command never get it."""
+    login = {"HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "operator",
+             "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH": _sentinel("verifier")}
+    for name, value in login.items():
+        monkeypatch.setenv(name, value)
+    other = sentinels / "hermes" / "profiles" / "other"
+    other.mkdir(parents=True)
+    assert observe_child(local.host_gateway_child_env(), login) == login
+    withheld = dict.fromkeys(login)
+    assert observe_child(local.gateway_child_env(other), login) == withheld
+    assert observe_child(local._make_run_env({}), login) == withheld

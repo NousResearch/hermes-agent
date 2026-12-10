@@ -38,7 +38,7 @@ from terminal_backends.local_env_policy import (
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
     _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
-    DASHBOARD_LOGIN_NAME_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+    DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -596,21 +596,24 @@ def _restore_bootstrap_tokens(env: dict[str, str], source: Mapping[str, str]) ->
 def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child env for a gateway this process starts on *target_home*: that profile's environment,
     with each launch stamp it lacks filled from *base* (``keep_deployment_stamps``). A gateway for
-    the launch profile itself (a restart) also keeps the launch dashboard login's username, which
-    the Tier-1 scrub removes from every other child: its ``password_hash`` may live in config.yaml
-    while the name came only from the process env (systemd ``Environment=``)."""
+    the launch profile itself (a restart) also keeps the launch dashboard login's username and
+    password verifier, which the Tier-1 scrub removes from every other child: either may come only
+    from the process env (systemd ``Environment=``) while the rest sits in config.yaml."""
     source = os.environ if base is None else base
     env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
     return keep_launch_login_name(env, target_home, source)
 
 
 def keep_launch_login_name(env: dict, target_home: str | Path, source: Mapping[str, str] | None = None) -> dict:
-    """Put the launch dashboard login's username from *source* (the process env) into the env of a
-    child that starts *target_home*'s gateway, when that home is the launch profile's own; a routed
-    profile's gateway never gets it."""
+    """Put the launch dashboard login's username and password verifier from *source* (the process
+    env) into the env of a child that starts *target_home*'s gateway, when that home is the launch
+    profile's own; a routed profile's gateway never gets them."""
     source = os.environ if source is None else source
-    if source.get(DASHBOARD_LOGIN_NAME_ENV) and not env.get(DASHBOARD_LOGIN_NAME_ENV) and not _is_routed_home(target_home):
-        env[DASHBOARD_LOGIN_NAME_ENV] = source[DASHBOARD_LOGIN_NAME_ENV]
+    if _is_routed_home(target_home):
+        return env
+    for name in DASHBOARD_LAUNCH_LOGIN_ENV:
+        if source.get(name) and not env.get(name):
+            env[name] = source[name]
     return env
 
 

@@ -32,10 +32,11 @@ DEPLOYMENT_STAMP_ENV: frozenset[str] = frozenset({
     "GATEWAY_STATUS_REPORT_URL", "GATEWAY_RELAY_SLEEP_URL", "HERMES_POOL_CLAIM_SECRET",
 })
 
-# The dashboard basic-auth login's username: Tier 1 with its password (alone it makes every
-# plugin-loading child warn of a half-configured login), kept only for the launch profile's own
-# gateway restart (``gateway_child_env``).
-DASHBOARD_LOGIN_NAME_ENV = "HERMES_DASHBOARD_BASIC_AUTH_USERNAME"
+# The dashboard basic-auth login's username and password verifier: Tier 1 with the password (the
+# username alone makes every plugin-loading child warn of a half-configured login), kept only for
+# the launch profile's own gateway restart (``gateway_child_env``): either may live only in the
+# process env (systemd ``Environment=``).
+DASHBOARD_LAUNCH_LOGIN_ENV = ("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH")
 
 _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_API_BASE", "OPENAI_ORG_ID",

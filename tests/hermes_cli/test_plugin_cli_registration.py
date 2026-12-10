@@ -1,6 +1,44 @@
-"""Memory plugin CLI discovery: only the active provider's ``cli.py`` commands are exposed."""
+"""Plugin CLI discovery: clean stdout and commands from the active memory provider."""
 
+import argparse
 import sys
+
+
+def test_parser_discovery_redirects_plugin_banner(tmp_path, monkeypatch, capsys):
+    """Plugin registration must not corrupt stdio protocols (regression for #167617)."""
+    from hermes_cli import main, plugins
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["hermes", "banner-test"])
+    plugin_dir = tmp_path / "plugins" / "banner-test"
+    plugin_dir.mkdir(parents=True)
+    (tmp_path / "config.yaml").write_text(
+        "plugins:\n  enabled: [banner-test]\n", encoding="utf-8"
+    )
+    (plugin_dir / "plugin.yaml").write_text(
+        "name: banner-test\nversion: 0.1.0\n", encoding="utf-8"
+    )
+    (plugin_dir / "__init__.py").write_text(
+        "def register(ctx):\n"
+        "    print('[banner-test] registered')\n"
+        "    ctx.register_cli_command('banner-test', help='Test command', "
+        "setup_fn=lambda parser: None, handler_fn=lambda args: None)\n",
+        encoding="utf-8",
+    )
+    manager = plugins.PluginManager()
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_scan_entry_points", list)
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: tmp_path / "bundled")
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers(dest="command")
+    capsys.readouterr()
+
+    main._register_plugin_cli_commands(subparsers)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "[banner-test] registered" in captured.err
+    assert parser.parse_args(["banner-test"]).command == "banner-test"
 
 
 # ── Memory plugin CLI discovery ───────────────────────────────────────────

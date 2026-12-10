@@ -406,11 +406,18 @@ restart; the user runs the command again. The check judges the turn running now:
 follow-up run in the opener's task, and for the outer final of a queued chain its last turn.
 A follow-up with no event of its own (a late `/steer`, interrupt text) is judged by the event the
 runner resolves for it (`_follow_up_turn_event`), the one its processing hook binds.
-A private follow-up starts in-band only once the opener's marker is cleared; if every clear
-write fails, it goes back to the queue head and the opener keeps its token. A normal follow-up
-run in-band after a private turn gets no marker: until its own input is stored the transcript's
-unanswered tail is the private turn's input, so it is not recovered after an unclean restart.
-Native session-queue admissions replayed at boot do not consult this check.
+A private turn starts only once no marker stands for its session (`_private_turn_may_start`):
+in-band, the opener's marker is cleared first; a fresh turn clears a stale stored one. If every
+clear write fails, an in-band follow-up goes back to the queue head and the opener keeps its
+token; a fresh turn does not start and replies with the history-unavailable notice. A private
+follow-up also goes back to the queue once a shutdown is under way after a public opener, which
+may already be marked. A normal follow-up run in-band after a private turn gets no marker: until
+its own input is stored the transcript's unanswered tail is the private turn's input, so it is
+not recovered after an unclean restart. From the in-band hand-off on, the shutdown resume mark
+takes the same verdict as the marker. These are the paths covered: the active-turn marker, the
+shutdown resume mark and the delivery ledger. Native session-queue admissions replayed at boot
+do not consult this check, and a row the session drain runs is judged public: its owner is in
+`_admission_raw`, which Slack's `reply_is_private` does not read.
 
 ### Auto-Resume on Next Access
 

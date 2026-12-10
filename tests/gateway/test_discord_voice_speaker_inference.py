@@ -1,11 +1,13 @@
 """VoiceReceiver speaker inference for SSRCs with no SPEAKING mapping yet.
 
 After a bot rejoin Discord may not resend SPEAKING, so the receiver infers the
-speaker when the voice channel holds exactly one other participant: a human
-who is allowed. Every other case leaves the audio unattributed (and the SSRC
-uncached) until SPEAKING maps it: more than one participant, another bot
-(also an audio source), a participant in ``voice_states`` that ``members``
-does not list, or a roster that only became unambiguous after the audio began.
+speaker of each packet on arrival when the voice channel holds exactly one other
+participant: a human who is allowed. A buffer is attributed by inference only
+when every packet in it named the same user, and an inferred speaker is never
+stored as an SSRC mapping. Every other case leaves the audio unattributed until
+SPEAKING maps it: more than one participant, another bot (also an audio source),
+a participant in ``voice_states`` that ``members`` does not list, or a roster
+that only became unambiguous after the audio began.
 """
 
 import struct
@@ -164,13 +166,13 @@ def test_roster_that_settles_after_capture_does_not_claim_the_audio(drain):
     assert _speakers(receiver.check_silence()) == [42]
 
 
-def test_roster_that_changes_speaker_after_capture_does_not_claim_the_audio():
+def test_audio_goes_to_whoever_was_alone_when_it_arrived_not_to_the_drain_time_roster():
     bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
     receiver = _receiver([bot, bob])
 
     _capture(receiver, 100)
     _set_roster(receiver, [bot, alice])  # bob leaves, alice joins before the drain
-    assert receiver.check_silence() == []
+    assert _speakers(receiver.check_silence()) == [77]
     assert 100 not in receiver._ssrc_to_user
 
 
@@ -198,9 +200,10 @@ def test_packet_time_inference_does_not_claim_audio_already_pending(monkeypatch,
     _enable_dave(receiver, monkeypatch)
     _capture(receiver, 100, age_s=3.0 if drain == "check_silence" else 0.0)
 
-    # Only the packet that arrived with alice alone is hers.
-    assert [(uid, len(pcm)) for uid, pcm in getattr(receiver, drain)()] == [(42, 192000)]
+    # The buffer mixes audio from before and after bob left, so none of it is attributed.
+    assert getattr(receiver, drain)() == []
     assert not receiver._capture_speaker
+    assert 100 not in receiver._ssrc_to_user
 
 
 @pytest.mark.parametrize("drain", ["check_silence", "flush_pending"])
@@ -241,6 +244,42 @@ def test_audio_received_while_another_listener_was_present_is_not_inferred(monke
         _capture(receiver, 100, age_s=0.0)  # a packet with alice alone again
 
     receiver._last_packet_time[100] -= 3 if drain == "check_silence" else 0
-    # Only audio that arrived after the roster settled can be hers.
-    expected = [(42, 192000)] if dave else []
-    assert [(uid, len(pcm)) for uid, pcm in getattr(receiver, drain)()] == expected
+    # Part of the buffer arrived while bob was present, so none of it is attributed.
+    assert getattr(receiver, drain)() == []
+
+
+def test_inferred_speaker_is_not_reused_once_another_listener_joins():
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    receiver = _receiver([bot, alice])
+    _capture(receiver, 100)
+    assert _speakers(receiver.check_silence()) == [42]
+
+    _set_roster(receiver, [bot, alice, bob])  # bob joins; the next utterance could be his
+    _capture(receiver, 100)
+    assert receiver.check_silence() == []
+    assert 100 not in receiver._ssrc_to_user
+
+
+@pytest.mark.parametrize("drain", ["check_silence", "flush_pending"])
+@pytest.mark.parametrize("dave", [True, False], ids=["dave", "no-dave"])
+def test_a_drain_while_a_packet_decodes_does_not_claim_that_packet(monkeypatch, drain, dave):
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    receiver = _receiver([bot, alice])
+    if dave:
+        _enable_dave(receiver, monkeypatch)
+    _capture(receiver, 100)  # alice alone: her utterance, already silent
+    _set_roster(receiver, [bot, alice, bob])  # bob joins before the next packet arrives
+    drained_meanwhile = []
+
+    def decode(_data):
+        _set_roster(receiver, [bot, alice])  # bob leaves while the packet is decoded
+        drained_meanwhile.extend(receiver.check_silence())  # the periodic drain runs now
+        return bytes(192000)
+
+    receiver._decoders[100].decode.side_effect = decode
+    receiver._on_packet(struct.pack(">BBHII", 0x80, 0x78, 2, 1920, 100) + bytes(24))
+    receiver._last_packet_time[100] -= 3 if drain == "check_silence" else 0
+
+    assert _speakers(drained_meanwhile) == [42]
+    assert getattr(receiver, drain)() == []  # the packet arrived while bob was present
+    assert 100 not in receiver._ssrc_to_user

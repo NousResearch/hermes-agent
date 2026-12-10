@@ -415,8 +415,8 @@ class TestDaveUnmappedDrop:
         assert receiver._dave_unmapped_dropped == 0
 
     def test_sole_member_inference_rescues_unmapped_ssrc(self, fake_nacl):
-        """One allowed member in channel → the existing inference maps the
-        SSRC and the frame goes through DAVE instead of being dropped."""
+        """One allowed member in channel → the packet's inferred speaker
+        decrypts it through DAVE instead of it being dropped (not cached)."""
         dave = MagicMock(name="DaveSession")
         dave.decrypt.return_value = b"\xfc\xff\xfe"
         conn = _make_conn(dave_session=dave)
@@ -429,7 +429,8 @@ class TestDaveUnmappedDrop:
                 decoder_cls.return_value.decode.return_value = b"\x00" * 3840
                 receiver._on_packet(_rtp_packet(ssrc=556))
 
-        assert receiver._ssrc_to_user[556] == 9
+        assert 556 not in receiver._ssrc_to_user
+        assert dave.decrypt.call_args.args[0] == 9
         dave.decrypt.assert_called_once()
         assert receiver._dave_unmapped_dropped == 0
 

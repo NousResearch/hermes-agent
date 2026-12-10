@@ -27,38 +27,21 @@ def sole_allowed_speaker(voice_client: Any, allowed_user_ids: set) -> int:
     return member.id
 
 
-def packet_speaker(receiver: Any, ssrc: int, infer: bool) -> int:
-    """The roster decision for one packet on arrival, before decode (lock held): the mapped
-    user, else packet-time inference when *infer* (DAVE, which needs a user to decrypt), else
-    the sole allowed speaker without caching it. 0 means nobody."""
-    uid = receiver._ssrc_to_user.get(ssrc, 0)
-    if uid:
-        return uid
-    return infer_for_packet(receiver, ssrc) if infer else sole_allowed_speaker(receiver._vc, receiver._allowed_user_ids)
+def packet_speaker(receiver: Any, ssrc: int) -> int:
+    """Speaker of one packet, decided on arrival before decode (lock held): the user SPEAKING
+    mapped the SSRC to, else the sole allowed speaker for this packet only (never stored as a
+    mapping, so nothing later treats a guess like SPEAKING). 0 means nobody."""
+    return receiver._ssrc_to_user.get(ssrc, 0) or sole_allowed_speaker(receiver._vc, receiver._allowed_user_ids)
 
 
-def note_capture_start(receiver: Any, ssrc: int, packet_uid: int) -> None:
-    """Before an unmapped SSRC's buffer takes PCM, fold in *packet_uid*, the packet's
-    arrival-time roster decision (never a fresh roster read, which may have changed during
-    decode). The first packet records it; any later packet with a different decision sets the
-    record to 0 for the rest of the buffer, so the drain attributes the buffer only if every
-    packet in it named the same user and the roster still does."""
+def note_packet_speaker(receiver: Any, ssrc: int, packet_uid: int) -> None:
+    """Before an unmapped SSRC's PCM is appended (lock held), fold *packet_uid*, the packet's
+    arrival-time decision, into the buffer's record: the first packet sets it, any later packet
+    with a different decision sets it to 0 for the rest of the buffer. A drain without a
+    SPEAKING mapping attributes the buffer only to a non-zero record: the user every packet named."""
     if ssrc in receiver._ssrc_to_user:
         return
     if not receiver._buffers[ssrc]:
         receiver._capture_speaker[ssrc] = packet_uid
     elif receiver._capture_speaker.get(ssrc) != packet_uid:
         receiver._capture_speaker[ssrc] = 0
-
-
-def infer_for_packet(receiver: Any, ssrc: int) -> int:
-    """Infer the speaker for one incoming packet (lock held). When the inferred user differs
-    from the capture-time answer for PCM already pending on the SSRC (someone else, or no one),
-    that PCM is dropped in the same critical section that caches the mapping, so neither drain
-    nor SPEAKING sees one without the other and the user is credited only from this packet on."""
-    uid = receiver._infer_user_for_ssrc(ssrc)
-    if uid and receiver._capture_speaker.get(ssrc, uid) != uid:
-        receiver._buffers.pop(ssrc, None)
-        receiver._last_packet_time.pop(ssrc, None)
-        receiver._capture_speaker.pop(ssrc, None)
-    return uid

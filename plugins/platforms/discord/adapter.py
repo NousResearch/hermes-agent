@@ -685,7 +685,7 @@ class VoiceReceiver:
 
         # SSRC -> user_id mapping (populated from SPEAKING events)
         self._ssrc_to_user: dict[int, int] = {}
-        # Unmapped SSRC -> sole_allowed_speaker() when its buffered audio began (0 = nobody)
+        # SSRC -> the speaker every packet in its buffer named on arrival (0 = none or they differ)
         self._capture_speaker: dict[int, int] = {}
         self._lock = threading.Lock()
         self._buffers: dict[int, bytearray] = defaultdict(bytearray)
@@ -1001,11 +1001,10 @@ class VoiceReceiver:
             if not decrypted:
                 return
         # --- DAVE E2EE decrypt ---
-        # Roster decision taken once on arrival; PCM append reuses it (the roster may change during decode).
+        # Speaker decided once on arrival; PCM append reuses it (the roster may change during
+        # decode). SPEAKING may never be resent after a rejoin, hence the sole-speaker fallback.
         with self._lock:
-            # Rejoin race: SPEAKING may never be resent for a user who was
-            # already talking — DAVE tries the sole-member inference here.
-            user_id = packet_speaker(self, ssrc, infer=bool(dave_session))
+            user_id = packet_speaker(self, ssrc)
         if dave_session:
             if user_id:
                 try:
@@ -1050,7 +1049,7 @@ class VoiceReceiver:
             pcm = self._decoders[ssrc].decode(decrypted)
             self._decode_ok += 1
             with self._lock:
-                note_capture_start(self, ssrc, user_id)
+                note_packet_speaker(self, ssrc, user_id)
                 self._buffers[ssrc].extend(pcm)
                 self._last_packet_time[ssrc] = time.monotonic()
         except Exception as e:
@@ -1060,17 +1059,6 @@ class VoiceReceiver:
             return
 
     # --- Silence detection ---
-
-    def _infer_user_for_ssrc(self, ssrc: int, captured: Optional[int] = None) -> int:
-        """Infer user_id for an unmapped SSRC (SPEAKING may not be resent after a rejoin): only
-        when the channel's sole other participant is an allowed human. Buffered audio passes
-        *captured*, the answer from when it began; a different answer now attributes nothing."""
-        uid = sole_allowed_speaker(self._vc, self._allowed_user_ids)
-        if uid and captured in (None, uid):
-            self._ssrc_to_user[ssrc] = uid
-            logger.info("Auto-mapped ssrc=%d -> user=%d (sole allowed member)", ssrc, uid)
-            return uid
-        return 0
 
     def check_silence(self) -> list:
         """Return list of (user_id, pcm_bytes) for completed utterances."""
@@ -1086,11 +1074,9 @@ class VoiceReceiver:
                 # 48kHz, 16-bit, stereo = 192000 bytes/sec
                 buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
                 if silence_duration >= self.SILENCE_THRESHOLD and buf_duration >= self.MIN_SPEECH_DURATION:
-                    user_id = ssrc_user_map.get(ssrc, 0)
                     captured = self._capture_speaker.pop(ssrc, 0)
-                    if not user_id:
-                        # SSRC unmapped (SPEAKING missing after rejoin) — infer from channel.
-                        user_id = self._infer_user_for_ssrc(ssrc, captured)
+                    # SPEAKING mapping, else the speaker every packet in the buffer named.
+                    user_id = ssrc_user_map.get(ssrc) or captured
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                     self._buffers[ssrc] = bytearray()
@@ -1111,9 +1097,7 @@ class VoiceReceiver:
                 # 48kHz, 16-bit, stereo = 192000 bytes/sec
                 buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
                 if buf_duration >= self.MIN_SPEECH_DURATION:
-                    user_id = ssrc_user_map.get(ssrc, 0)
-                    if not user_id:
-                        user_id = self._infer_user_for_ssrc(ssrc, self._capture_speaker.get(ssrc, 0))
+                    user_id = ssrc_user_map.get(ssrc) or self._capture_speaker.get(ssrc, 0)
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                 self._buffers.pop(ssrc, None)
@@ -1175,7 +1159,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
-from plugins.platforms.discord.adapter_voice_speaker import note_capture_start, packet_speaker, sole_allowed_speaker
+from plugins.platforms.discord.adapter_voice_speaker import note_packet_speaker, packet_speaker
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 

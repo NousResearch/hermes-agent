@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from tools.mcp.auth.flows import DashboardOAuthFlow
 from tools.mcp.errors import (
     InvalidMcpUrlError,
     McpCredentialsRejectedError,
@@ -249,3 +251,45 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
     assert sj.kind == "server_json"
     with pytest.raises(ValueError, match="unknown liveness kind"):
         parse_liveness({"kind": "unknown_kind"})
+
+
+@pytest.mark.parametrize(
+    ("redirect_uri", "expected_target"),
+    [
+        ("https://dashboard.example/api/mcp/oauth/callback/reports",
+         "https://dashboard.example/api/mcp/oauth/callback/reports"),
+        ("http://dashboard.example:9119/hermes/api/mcp/oauth/callback/reports",
+         "http://dashboard.example:9119/hermes/api/mcp/oauth/callback/reports"),
+        ("http://[::1]:9119/api/mcp/oauth/callback/reports",
+         "http://[::1]:9119/api/mcp/oauth/callback/reports"),
+        ("https://private-user:private-password@dashboard.example/hermes/callback"
+         "?private-query=hidden#private-fragment",
+         "https://dashboard.example/hermes/callback"),
+        ("https://[invalid-host/private-password", "<invalid redirect URI>"),
+        ("user:private-password@dashboard.example/callback", "<invalid redirect URI>"),
+        ("http://user:private-password/path@dashboard.example/callback", "<invalid redirect URI>"),
+    ],
+)
+def test_dashboard_callback_timeout_identifies_safe_target(redirect_uri, expected_target) -> None:
+    flow = DashboardOAuthFlow(
+        flow_id="flow-unreachable",
+        server_name="reports",
+        hermes_home="/tmp/hermes-test",
+        redirect_uri=redirect_uri,
+    )
+    asyncio.run(flow.publish_authorization_url("https://idp.example/authorize?state=pending"))
+
+    with pytest.raises(TimeoutError, match="Timed out waiting for MCP OAuth callback") as caught:
+        asyncio.run(flow.wait_for_callback(timeout=0))
+
+    flow.mark_error(str(caught.value))
+    message = flow.snapshot()["error"]
+    assert flow.snapshot()["status"] == "error"
+    assert expected_target in message
+    assert "reachable from your browser" in message
+    assert "scheme, port and reverse-proxy path" in message
+    assert "dashboard.public_url / HERMES_DASHBOARD_PUBLIC_URL" in message
+    assert "oauth.redirect_uri" in message
+    assert flow.redirect_uri == redirect_uri
+    for secret in ("private-user", "private-password", "private-query", "private-fragment"):
+        assert secret not in message

@@ -20,7 +20,7 @@ import {
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
-import { noteCommittedDraftOwner, noteFreshSessionServed } from '@/store/draft-url-sync'
+import { $freshSessionServed, noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -509,13 +509,8 @@ export function requestFreshSession(options: { preserveRoute?: boolean } = {}): 
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
 }
 
-// The last request the chat controller served: it reset to the fresh draft,
-// which also drops ordinary notices.
-const $freshSessionServed = atom(0)
-
 export function markFreshSessionServed(request: number): void {
   $freshSessionServed.set(Math.max($freshSessionServed.get(), request))
-  noteFreshSessionServed(request)
 }
 
 /** Resolves once the chat controller has served fresh-draft `request` (the

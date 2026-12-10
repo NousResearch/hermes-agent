@@ -4,7 +4,7 @@ import type { NavigateFunction } from 'react-router'
 
 import { syncBrowserNewChatUrl } from '@/lib/browser-session-url'
 import { warnIfConfigIssues } from '@/store/config-issues-warning'
-import { $committedDraftOwner, $freshSessionServedCount } from '@/store/draft-url-sync'
+import { $committedDraftOwner, $freshSessionServed } from '@/store/draft-url-sync'
 import {
   $freshSessionRequest,
   $freshSessionRequestOptions,
@@ -89,7 +89,7 @@ export function useBrowserDraftUrlSync(
   activeSessionId: null | string
 ) {
   const committed = useStore($committedDraftOwner)
-  const served = useStore($freshSessionServedCount)
+  const served = useStore($freshSessionServed)
   const handledSequenceRef = useRef(0)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot sequence watermark, not an atom mirror

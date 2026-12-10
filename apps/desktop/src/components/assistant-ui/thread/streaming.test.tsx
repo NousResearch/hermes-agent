@@ -769,6 +769,19 @@ describe('assistant-ui streaming renderer', () => {
     }
   )
 
+  it('keeps every block when one part carries several wrapped thoughts', () => {
+    const { container } = render(
+      <SettledMessageHarness message={assistantReasoningMessage('<think>First.</think>\n<think>Second.</think>')} />
+    )
+
+    fireEvent.click(within(container).getByRole('button', { name: /thought/i }))
+
+    const body = container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent ?? ''
+    expect(body).toContain('First.')
+    expect(body).toContain('Second.')
+    expect(body).not.toContain('think>')
+  })
+
   it('keeps a reasoning tag the model names mid-sentence', () => {
     const { container } = render(
       <SettledMessageHarness message={assistantReasoningMessage('I should search for `<think>` in the parser.')} />

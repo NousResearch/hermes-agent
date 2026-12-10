@@ -41,13 +41,16 @@ export function separateGluedReasoningBlocks(text: string): string {
 export const REASONING_TAGS = 'think|thinking|reasoning|thought|reasoning_scratchpad|scratchpad|analysis'
 
 const INVISIBLE_CHARS = '\\u00ad\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\ufeff'
-// Only wrapper positions: a tag opening the whole text, closing it, or standing on its own line. A
-// tag named mid-sentence ("search for `<think>` in the parser") is the reasoning's own words.
-const EDGE_TAG_RE = new RegExp(
-  `^[\\s${INVISIBLE_CHARS}]*<(?:${REASONING_TAGS})>|</(?:${REASONING_TAGS})>[\\s${INVISIBLE_CHARS}]*$`,
-  'gi'
+// Unwrap exactly the tags markdown preprocessing would drop with their text (markdown-preprocess.ts
+// REASONING_BLOCK_RE / OPEN_REASONING_BLOCK_RE): every closed block, and an opening tag that starts
+// a line. A lone tag the model names mid-sentence ("search for `<think>` in the parser") survives
+// preprocessing, so it stays. Leftover closers are dropped where they close the text or a line.
+const CLOSED_BLOCK_RE = new RegExp(`<(${REASONING_TAGS})>([\\s\\S]*?)</\\1>`, 'gi')
+const LINE_OPEN_TAG_RE = new RegExp(`^([ \\t${INVISIBLE_CHARS}]*)<(?:${REASONING_TAGS})>`, 'gim')
+const STRAY_CLOSE_TAG_RE = new RegExp(
+  `</(?:${REASONING_TAGS})>(?=[ \\t${INVISIBLE_CHARS}]*$)|^[ \\t]*</(?:${REASONING_TAGS})>`,
+  'gim'
 )
-const OWN_LINE_TAG_RE = new RegExp(`^[ \\t]*</?(?:${REASONING_TAGS})>[ \\t]*$`, 'gim')
 // Characters and markup that take up a line but paint nothing.
 const INVISIBLE_RE = new RegExp(`[${INVISIBLE_CHARS}]|<!--[\\s\\S]*?-->`, 'g')
 
@@ -55,7 +58,12 @@ const INVISIBLE_RE = new RegExp(`[${INVISIBLE_CHARS}]|<!--[\\s\\S]*?-->`, 'g')
  * their reasoning channel; the reasoning is the text between the tags, and leaving them in let the
  * markdown preprocessing drop the whole block, so the row expanded to nothing. */
 export function reasoningDisplayText(text: string): string {
-  return separateGluedReasoningBlocks(text.replace(EDGE_TAG_RE, '').replace(OWN_LINE_TAG_RE, '').trimStart())
+  const unwrapped = text
+    .replace(CLOSED_BLOCK_RE, '$2')
+    .replace(LINE_OPEN_TAG_RE, '$1')
+    .replace(STRAY_CLOSE_TAG_RE, '')
+
+  return separateGluedReasoningBlocks(unwrapped.trimStart())
 }
 
 /** Whether a reasoning part has text a reader can see once rendered. A part that is only wrapper

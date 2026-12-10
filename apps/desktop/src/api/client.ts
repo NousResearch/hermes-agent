@@ -131,7 +131,7 @@ function requestDeadline(timeoutMs: number | undefined): number {
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -583,6 +583,16 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       if (profile !== 'default') {
         params = { ...params, profile }
+      }
+    } else if (params.profile === undefined && typeof sid === 'string') {
+      // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
+      // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
+      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      const target = this.dialTarget()
+      const scope = target?.sharedRemote ? target.profile?.trim() : ''
+
+      if (scope) {
+        params = { ...params, profile: scope }
       }
     }
 

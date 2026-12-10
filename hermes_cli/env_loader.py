@@ -493,6 +493,12 @@ def environ_before_dotenv(name: str) -> str | None:
         return _dotenv_lookup_env(None).get(name)
 
 
+def environ_before_dotenv_all() -> dict[str, str]:
+    """:func:`environ_before_dotenv` for every name at once, as a copy."""
+    with _DOTENV_LOCK:
+        return _dotenv_lookup_env(None)
+
+
 def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[str] = frozenset()) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from the checkout's *project_env* in a process started
     for *home* now, read-only, with the names in *removed* gone from *home*'s ``.env``: the process's own

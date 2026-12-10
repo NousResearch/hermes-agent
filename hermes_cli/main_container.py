@@ -3,19 +3,42 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 
+from hermes_cli.env_loader import environ_before_dotenv_all
 
-def _probe_container(cmd: list, backend: str, via_sudo: bool = False):
+# ``.container-mode`` lives in HERMES_HOME, which the container itself can write. Its values therefore only
+# select among runtimes the NixOS module offers (``container.backend``), resolved by bare name on the PATH
+# this process was launched with, and fill argv slots where they cannot be read as options of that runtime.
+# The home's ``.env`` is loaded before routing and sits in the same directory, so neither the lookup nor the
+# runtime sees what it published (PATH, DOCKER_HOST, DOCKER_CONFIG, ...).
+_RUNTIMES = frozenset({"docker", "podman"})
+_FIELD_SHAPES = {
+    "container_name": re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*"),
+    "exec_user": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)?"),
+    "hermes_bin": re.compile(r"/[^\x00-\x1f]*"),
+}
+
+
+def _unusable_field(container_info: dict) -> str | None:
+    """The first ``.container-mode`` field the host will not act on, or None when all are usable."""
+    if container_info["backend"] not in _RUNTIMES:
+        return "backend"
+    return next((key for key, shape in _FIELD_SHAPES.items() if not shape.fullmatch(container_info[key])), None)
+
+
+def _probe_container(cmd: list, backend: str, env: dict[str, str], via_sudo: bool = False):
     """Run a container inspect probe, returning the CompletedProcess.
 
     Catches TimeoutExpired specifically for a human-readable message;
     all other exceptions propagate naturally.
     """
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+                              check=False, env=env)
     except subprocess.TimeoutExpired:
         label = f"sudo {backend}" if via_sudo else backend
         print(
@@ -46,7 +69,7 @@ def container_exec_info() -> dict | None:
 def exec_in_container(container_info: dict, cli_args: list):
     """Replace the current process with a command inside the managed container.
 
-    Probes whether sudo is needed (rootful containers), then os.execvp
+    Probes whether sudo is needed (rootful containers), then os.execve
     into the container. On success the Python process is replaced entirely
     and the container's exit code becomes the process exit code (OS semantics).
     On failure, OSError propagates naturally.
@@ -55,13 +78,28 @@ def exec_in_container(container_info: dict, cli_args: list):
         container_info: dict with backend, container_name, exec_user, hermes_bin
         cli_args: the original CLI arguments (everything after 'hermes')
     """
+    from hermes_constants import get_hermes_home
+
+    unusable = _unusable_field(container_info)
+    if unusable:
+        # Not a native run either: this home is set up to be served from the container.
+        print(
+            f"Error: {get_hermes_home() / '.container-mode'} has {unusable}={container_info[unusable]!r}, "
+            f"which container routing does not accept (backend is one of {', '.join(sorted(_RUNTIMES))}; "
+            "container_name and exec_user are plain names; hermes_bin is an absolute path).\n"
+            "Re-run the NixOS activation (nixos-rebuild switch) to rewrite the file.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     backend = container_info["backend"]
     container_name = container_info["container_name"]
     exec_user = container_info["exec_user"]
     hermes_bin = container_info["hermes_bin"]
+    launch_env = environ_before_dotenv_all()
+    launch_path = launch_env.get("PATH", os.defpath)
 
-    runtime = shutil.which(backend)
+    runtime = shutil.which(backend, path=launch_path)
     if not runtime:
         print(
             f"Error: {backend} not found on PATH. Cannot route to container.",
@@ -74,8 +112,8 @@ def exec_in_container(container_info: dict, cli_args: list):
     # Probe whether the runtime can see the container; if not, try via sudo.
     inspect_cmd = [runtime, "inspect", "--format", "ok", container_name]
     cmd_prefix = [runtime]
-    if _probe_container(inspect_cmd, backend).returncode != 0:
-        sudo_path = shutil.which("sudo")
+    if _probe_container(inspect_cmd, backend, launch_env).returncode != 0:
+        sudo_path = shutil.which("sudo", path=launch_path)
         if not sudo_path:
             print(
                 f"Error: container '{container_name}' not found via {backend}.\n"
@@ -84,7 +122,7 @@ def exec_in_container(container_info: dict, cli_args: list):
             )
             sys.exit(1)
         cmd_prefix = [sudo_path, "-n", runtime]
-        if _probe_container(cmd_prefix[:2] + inspect_cmd, backend, via_sudo=True).returncode != 0:
+        if _probe_container(cmd_prefix[:2] + inspect_cmd, backend, launch_env, via_sudo=True).returncode != 0:
             print(
                 f"Error: container '{container_name}' not found via {backend}.\n"
                 f"\n"
@@ -107,7 +145,7 @@ def exec_in_container(container_info: dict, cli_args: list):
 
     env_flags = []
     for var in ("TERM", "COLORTERM", "LANG", "LC_ALL"):
-        val = os.environ.get(var)
+        val = launch_env.get(var)
         if val:
             env_flags.extend(["-e", f"{var}={val}"])
 
@@ -118,4 +156,4 @@ def exec_in_container(container_info: dict, cli_args: list):
         + [container_name, hermes_bin]
         + cli_args
     )
-    os.execvp(exec_cmd[0], exec_cmd)
+    os.execve(exec_cmd[0], exec_cmd, launch_env)  # the path checked above; no second PATH search

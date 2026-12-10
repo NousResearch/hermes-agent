@@ -33,6 +33,17 @@ export * from './api/toolsets'
 export * from './api/webapp-access'
 
 export type {
+  AutomationBlueprint,
+  AutomationBlueprintField,
+  AutomationBlueprintPrefill,
+  CronDeliveryTarget,
+  CronJob,
+  CronJobCreatePayload,
+  CronJobSchedule,
+  CronJobUpdates
+} from '@/types/cron'
+
+export type {
   ActionResponse,
   ActionStatusResponse,
   AnalyticsDailyEntry,
@@ -44,21 +55,15 @@ export type {
   AudioSpeakResponse,
   AudioTranscriptionResponse,
   AudioTtsLeaseResponse,
-  AutomationBlueprint,
-  AutomationBlueprintField,
   AuxiliaryModelsResponse,
   AuxiliaryTaskAssignment,
   BackendUpdateCheckResponse,
+  CancelUpdateResponse,
   ComputerUseCheck,
   ComputerUsePermissionSource,
   ComputerUseStatus,
   ConfigFieldSchema,
   ConfigSchemaResponse,
-  CronDeliveryTarget,
-  CronJob,
-  CronJobCreatePayload,
-  CronJobSchedule,
-  CronJobUpdates,
   CuratorStatusResponse,
   CustomEndpoint,
   CustomEndpointsResponse,
@@ -71,13 +76,13 @@ export type {
   HermesConfig,
   HermesConfigRecord,
   LogsResponse,
-  McpCatalogEntry,
-  McpCatalogResponse,
   McpServerSummary,
   McpServerTestResponse,
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
   MemoryStatusResponse,
+  MessagingCatalogInstallResponse,
+  MessagingCatalogPlatform,
   MessagingEnvVarInfo,
   MessagingHomeChannel,
   MessagingPlatformInfo,
@@ -100,6 +105,7 @@ export type {
   ProfilesResponse,
   ProjectFolder,
   ProjectInfo,
+  ProjectMembershipEdit,
   ProjectsPayload,
   RelayLinkCode,
   RelayLinkCodeState,
@@ -130,7 +136,9 @@ export type {
   ToolsetConfig,
   ToolsetInfo,
   ToolsetModel,
-  ToolsetModelsResponse
+  ToolsetModelsResponse,
+  UpdateActiveWorkResponse,
+  UpdateActiveWorkUnit
 } from '@/types/hermes'
 export type {
   WebhookCreatePayload,

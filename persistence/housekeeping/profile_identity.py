@@ -39,7 +39,7 @@ class ProfileIdentityCollision(Conflict, ValueError):
         self.args = (message,)
 
 
-def _present(counts: object) -> dict[str, int]:
+def _present(counts: ProfileRekeyCounts | ProfilePurgeCounts) -> dict[str, int]:
     return {f.name: value for f in fields(counts) if (value := getattr(counts, f.name)) is not None}
 
 

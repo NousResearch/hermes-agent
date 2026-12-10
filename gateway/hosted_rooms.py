@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 from gateway.hosted_rooms_common import (
     DbPath, bounded_int, canonical_json, clock as _now, compact_json, connect, fenced_update as _fenced_update,
     identifier, table_columns, table_exists, transaction, utf8_len)
+from hermes_constants import get_hermes_home, profile_layout_root
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, AuthoritySupersededError, EventConflictError, HostedOwnerClaim, HostedPlacement,
     HostedRoomError, RemoteRunIdentity, RemoteRunReceipt, RoomGrantClaims, RoomHistoryExpiredError, RoomLinkRecord,
@@ -63,7 +64,7 @@ _EVENT_KINDS_BY_ACTOR = {
     "gateway": frozenset({
         "member.unavailable", "room.activity", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
         "turn.deferred", "turn.reassigned",
-        "turn.cancelled", "turn.failed", "turn.settled", "turn.started"}),
+        "turn.cancelled", "turn.failed", "turn.settled", "turn.started", "turn.tools"}),
     "system": frozenset({
         "authority.claimed", "authority.lost", "room.context_set", "room.created", "room.disbanded",
         "room.members_changed", "room.renamed"})}
@@ -305,11 +306,7 @@ def default_db_path(home: Path | None = None) -> Path:
     tables in a dedicated file means profile gateways never open the master
     session store writable.
     """
-    if home is None:
-        from hermes_constants import get_hermes_home
-        home = get_hermes_home()
-    home = Path(home)
-    return (home.parent.parent if home.parent.name == "profiles" else home) / "shared-state.db"
+    return profile_layout_root(Path(get_hermes_home() if home is None else home)) / "shared-state.db"
 
 
 def local_authority_gateway_id() -> str:
@@ -729,13 +726,14 @@ def revoke_room_grant_scope(
 
 def _reservation_claims(claims: Mapping[str, Any]) -> tuple[str, str, str, str, int]:
     """Validate (room_id, member_id, target_profile, authority_gateway_id, authority_epoch)."""
-    values = (
-        _room_id(claims.get("room_id")),
-        *(_actor_id(claims.get(key), key) for key in ("member_id", "target_profile", "authority_gateway_id")),
-        int(claims.get("authority_epoch") or 0))
-    if values[4] < 1:
+    room_id = _room_id(claims.get("room_id"))
+    member_id = _actor_id(claims.get("member_id"), "member_id")
+    target_profile = _actor_id(claims.get("target_profile"), "target_profile")
+    authority_gateway_id = _actor_id(claims.get("authority_gateway_id"), "authority_gateway_id")
+    authority_epoch = int(claims.get("authority_epoch") or 0)
+    if authority_epoch < 1:
         raise HostedRoomError("authority_epoch must be positive")
-    return values
+    return (room_id, member_id, target_profile, authority_gateway_id, authority_epoch)
 
 
 def _reservation_grant(claims: Mapping[str, Any]) -> RoomGrantClaims:

@@ -1,0 +1,34 @@
+name: hermes-music-studio
+repo: https://github.com/KeyArgo/hermes-music-studio
+sha: 00bddcc548fcfb9ec0d38487f39347a02634b46e
+title: Music Studio
+description: "Describe a song and Hermes helps you make it: it drafts lyrics and style with you, renders nothing until you approve, then makes a real take on ACE-Step 1.5 (on this computer or a server you run) or MiniMax Music 3 through ComfyUI, and checks whether the take did what you asked. Disclosure — renders run in a detached local worker; the studio talks only to render addresses you add (a local ACE-Step install, a ComfyUI or ACE-Step server, or an ACE-compatible hosted endpoint whose optional key is kept by Hermes) and, when it looks for a renderer, to ComfyUI's usual ports on this computer; it writes takes, drafts and its activity log to its own data folder, uses the model already configured in Hermes for drafting, and only when you press its download button fetches the ACE-Step 1.5 weights (14.7 GB, pinned revision) from huggingface.co. No telemetry, no self-updater. Linux, macOS and Windows."
+maintainer: KeyArgo
+tier: community
+category: general
+requires_hermes: ">=0.23.0"
+version: "1.0.0"
+docs_url: https://github.com/KeyArgo/hermes-music-studio/blob/00bddcc548fcfb9ec0d38487f39347a02634b46e/README.md
+image: https://raw.githubusercontent.com/KeyArgo/hermes-music-studio/00bddcc548fcfb9ec0d38487f39347a02634b46e/assets/catalog/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/KeyArgo/hermes-music-studio/00bddcc548fcfb9ec0d38487f39347a02634b46e/docs/screenshots/hero.png
+  - https://raw.githubusercontent.com/KeyArgo/hermes-music-studio/00bddcc548fcfb9ec0d38487f39347a02634b46e/docs/screenshots/library.png
+  - https://raw.githubusercontent.com/KeyArgo/hermes-music-studio/00bddcc548fcfb9ec0d38487f39347a02634b46e/docs/screenshots/player.png
+  - https://raw.githubusercontent.com/KeyArgo/hermes-music-studio/00bddcc548fcfb9ec0d38487f39347a02634b46e/docs/screenshots/engines.png
+  - https://raw.githubusercontent.com/KeyArgo/hermes-music-studio/00bddcc548fcfb9ec0d38487f39347a02634b46e/docs/screenshots/revamp.png
+  - https://raw.githubusercontent.com/KeyArgo/hermes-music-studio/00bddcc548fcfb9ec0d38487f39347a02634b46e/docs/screenshots/verify.png
+readme: true
+platforms: [linux, macos, windows]
+known_issues:
+  - "Bring your own engine: there is no bundled model and no cloud music service. The ACE-Step 1.5 weights (14.7 GB) download only when you press the download button."
+  - "Rendering on this computer needs an NVIDIA (CUDA) graphics card and has been run on Linux only. On Windows and macOS, point the studio at an ACE-Step or ComfyUI server you run."
+  - "One render at a time per profile."
+  - "MiniMax Music 3 (through ComfyUI) cannot repaint or extend a take."
+  - "No automated test performs a real render; audio quality is judged by listening."
+capabilities:
+  provides_tools:
+    - music_studio
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ACE_REMOTE_API_KEY

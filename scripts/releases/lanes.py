@@ -44,16 +44,25 @@ LANES = (
 )
 NAMES = tuple(lane.name for lane in LANES)
 DEFAULT = frozenset(lane.name for lane in LANES if lane.default)
-# A canary is a run of the stable pipeline with every lane on but one: it has no claim to narrow
-# it, so Termux runs too, and a lane added above runs in the canary with no other
-# edit. The exception is `upgrade`, the signed-package arms: the canary is its own app (Hermes
-# Canary), so no signed package of it can upgrade a stable install, and canary-to-canary says
-# nothing about what stable users get. Old stable to this commit is install-e2e's job, which
-# installs released stable tags and updates them to the commit under test, with no bundle.
+# A canary is a run of the stable pipeline with every lane on except `upgrade`, `termux`, and
+# `windows-store`: `upgrade` cannot run because the canary is its own app (Hermes Canary), so no
+# signed package of it can upgrade a stable install, and canary-to-canary says nothing about what
+# stable users get (old stable to this commit is install-e2e's job, which installs released stable
+# tags and updates them to the commit under test, with no bundle). `termux` stays opt-in via
+# `--with termux` (matching DEFAULT and COMMIT), and `windows-store` stays opt-in via
+# `--with windows-store` because canaries never submit to the Microsoft Store.
 # Beyond that a canary differs from a stable release only in policy (POLICY_JOBS). CANARY is the
 # base a canary claim starts from; --only/--with/--without narrow or widen it exactly as they do
 # DEFAULT for a stable claim.
-CANARY = frozenset(NAMES) - {"upgrade"}
+CANARY = frozenset(NAMES) - {"upgrade", "termux", "windows-store"}
+# A commit build runs only the bundle and smoke lanes (no shared CI/Docker/Nix/E2E/Store/upgrade
+# suites). Those shared suites run reusable workflows on the default branch whose cache-save gates
+# assume trusted branch commits, and a commit build publishes to no channel, feed, GitHub release,
+# Docker tag or Store: its packages and builds page live only in its claim archive. COMMIT is the base a commit claim starts from (Termux stays opt-in via --with
+# termux, like DEFAULT); --only/--with/--without narrow or widen it within COMMIT_ALLOWED.
+COMMIT_ALLOWED = frozenset({"windows", "macos-arm64", "termux", "smoke"})
+COMMIT_REFUSED = frozenset(NAMES) - COMMIT_ALLOWED
+COMMIT = DEFAULT - COMMIT_REFUSED
 
 DESKTOP = ("windows", "macos-arm64")
 WINDOWS = ("windows", "windows-store")
@@ -62,13 +71,14 @@ BUNDLES = (*DESKTOP, "windows-store", "termux")
 # built every desktop package the channel serves. A partial set still stages, verifies and (for
 # Windows) submits its packages, but leaves the channels on the previous release.
 CHANNEL_DESKTOP = ("windows", "macos-arm64")
-DERIVED = ("bundles", "desktop-channel", "windows-build")
+DERIVED = ("bundles", "desktop-channel", "windows-build", "archive-inputs")
 
 # Each stable-release.yml job and the lanes that must all be on for it to run. A job named here
 # reports `skipped` when one is off and `success` otherwise; a job not named never skips. DERIVED
 # names are computed from the lanes: "bundles" is any build lane except docker, "desktop-channel"
 # is the full desktop set the protected channel serves, "windows-build" is either Windows lane (the
-# per-arch builds and the bundle assembly are shared, each lane only picks which package they make).
+# per-arch builds and the bundle assembly are shared, each lane only picks which package they make),
+# "archive-inputs" is any bundle or diagnostic Linux build that consumes pinned R2 inputs.
 JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs in {
     "ci": ("ci",),
     "nix": ("nix",),
@@ -79,6 +89,7 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "windows-live": ("windows-live",),
     "install-e2e": ("install-e2e",),
     "bootstrap-version": ("bootstrap-version",),
+    "archive-inputs": ("archive-inputs",),
     "candidates-darwin-arm64": ("macos-arm64",),
     "candidates-win32-arm64": ("windows-build",),
     "candidates-win32-x64": ("windows-build",),
@@ -86,10 +97,15 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "candidates-termux": ("termux",),
     "candidates-linux-x64": ("linux",),
     "candidates-linux-arm64": ("linux",),
+    "smoke-darwin-arm64": ("macos-arm64", "smoke"),
+    "smoke-win32-arm64": ("windows", "smoke"),
+    "smoke-win32-x64": ("windows", "smoke"),
     "candidate-manifest": ("bundles",),
     "publish-bundles": ("bundles",),
     # A canary only advances channels, so it publishes only the full desktop set they serve.
     "publish-canary": ("desktop-channel",),
+    # A commit build publishes only its claim archive's builds page, listing the bundles it built.
+    "publish-commit": ("bundles",),
     "transitions-darwin-arm64": ("macos-arm64", "upgrade"),
     "transitions-win32": ("windows", "upgrade"),
     "macos-packaged-arm64": ("macos-arm64", "upgrade"),
@@ -103,16 +119,25 @@ DIAGNOSTIC_CALLS = frozenset({"candidates-linux-x64", "candidates-linux-arm64"})
 CANDIDATE_CALLS = tuple(job for job in JOB_LANES
                         if job.startswith("candidates-") and job not in DIAGNOSTIC_CALLS)
 
-# The release policies stable-release.yml runs. Every build and test job is shared; only these
-# publication jobs belong to one policy, and each runs only under its own. A stable release
-# publishes its bundles to the stable channels and the Store; a canary publishes the same accepted
-# candidate to the canary channels and never touches a stable head or the Store.
-POLICIES = ("stable", "canary")
-POLICY_JOBS = {"publish-bundles": "stable", "publish-canary": "canary"}
+# The release policies stable-release.yml runs. Build and smoke jobs are shared; publication jobs
+# belong only to the policies named here (POLICY_JOBS), and a policy's refused lanes
+# (POLICY_REFUSED) never run under it. A stable release publishes to the stable channels, Docker
+# Hub and the Store; a canary publishes the same accepted candidate to the canary channels and
+# Docker Hub; a commit build runs only bundles + smoke and renders its own builds page in its
+# claim archive, touching no channel, feed, Docker tag, APT repository or Store.
+POLICIES = ("stable", "canary", "commit")
+POLICY_JOBS: dict[str, frozenset[str]] = {
+    "publish-bundles": frozenset({"stable"}),
+    "publish-canary": frozenset({"canary"}),
+    "publish-commit": frozenset({"commit"}),
+    "publish-docker": frozenset({"stable", "canary"}),
+}
 # The lane set a claim of each policy starts from, and the lanes it can never run: a canary is its
-# own app identity, so no signed package of it can upgrade anything (see CANARY).
-POLICY_BASE = {"stable": DEFAULT, "canary": CANARY}
-POLICY_REFUSED = {"stable": frozenset(), "canary": frozenset({"upgrade"})}
+# own app identity, so no signed package of it can upgrade anything (see CANARY); a commit build
+# runs only COMMIT_ALLOWED (bundles + smoke) so untrusted branch commits never enter shared CI/
+# Docker/Nix/E2E/Store/upgrade workflows.
+POLICY_BASE = {"stable": DEFAULT, "canary": CANARY, "commit": COMMIT}
+POLICY_REFUSED = {"stable": frozenset(), "canary": frozenset({"upgrade"}), "commit": COMMIT_REFUSED}
 
 # Candidate handoff group and manifest target, each with the lane that builds it.
 HANDOFF_LANE = {"win32-x64": "windows-build", "win32-arm64": "windows-build", "windows-universal": "windows-build",
@@ -143,10 +168,14 @@ def select(*, only: Iterable[str] | None = None, with_: Iterable[str] = (),
 
 
 def require_allowed(lanes: Iterable[str], policy: str) -> None:
-    """Refuse a lane the policy can never run (POLICY_REFUSED)."""
-    refused = frozenset(lanes) & POLICY_REFUSED[policy]
+    """Refuse a lane the policy can never run (POLICY_REFUSED), and a commit claim that builds nothing."""
+    lanes = frozenset(lanes)
+    refused = lanes & POLICY_REFUSED[policy]
     if refused:
         raise ValueError(f"a {policy} claim cannot run {', '.join(sorted(refused))}")
+    # A commit build's only output is the page of the bundles it built.
+    if policy == "commit" and not has_bundles(lanes):
+        raise ValueError("a commit claim must build at least one bundle")
 
 
 def _known(names: Iterable[str]) -> frozenset[str]:
@@ -168,7 +197,8 @@ def effective(lanes: Iterable[str]) -> frozenset[str]:
     lanes = frozenset(lanes)
     return lanes | {name for name, derived in (("bundles", has_bundles(lanes)),
                                                ("desktop-channel", advances_desktop(lanes)),
-                                               ("windows-build", bool(lanes & set(WINDOWS)))) if derived}
+                                               ("windows-build", bool(lanes & set(WINDOWS))),
+                                               ("archive-inputs", has_bundles(lanes) or "linux" in lanes)) if derived}
 
 
 def flags(lanes: Iterable[str]) -> dict[str, bool]:
@@ -188,13 +218,12 @@ def from_flags(raw: object) -> frozenset[str]:
 def jobs_to_run(lanes: Iterable[str], policy: str = "stable") -> dict[str, bool]:
     """Whether each lane-controlled job runs. Every ``if`` in the workflow reads this.
 
-    ``policy`` only removes the other policy's publication job (POLICY_JOBS); it never adds or
-    removes a build or test job, so a canary and a stable release with the same lanes run the
-    same graph."""
+    ``policy`` enforces POLICY_REFUSED and POLICY_JOBS so a policy can never run a refused lane or
+    another policy's publication job."""
     if policy not in POLICIES:
         raise ValueError(f"unknown release policy {policy!r}")
-    on = effective(lanes)
-    return {job: needs <= on and POLICY_JOBS.get(job, policy) == policy
+    on = effective(frozenset(lanes) - POLICY_REFUSED[policy])
+    return {job: needs <= on and policy in POLICY_JOBS.get(job, frozenset({policy}))
             for job, needs in JOB_LANES.items()}
 
 

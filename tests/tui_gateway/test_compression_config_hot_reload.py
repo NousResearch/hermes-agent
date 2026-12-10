@@ -295,7 +295,7 @@ def test_post_archive_noop_names_the_actual_reason(tmp_path, monkeypatch, write_
     # The bare stub exactly meets the gate; a successful archive's pointer pushes it below.
     compressor.proactive_prune_min_reclaim_tokens = before - sum(map(_estimate_msg_budget_tokens, candidate))
     if write_fails:
-        monkeypatch.setattr("tools.tool_result_storage.write_pruned_original", lambda *args: None)
+        monkeypatch.setattr("tools.results.write_pruned_original", lambda *args: None)
     with patch.object(compressor, "_warn_reclamation_no_op") as warn:
         result, count = compressor.prune_tool_results_only(messages, current_tokens=600_000)
     assert result is messages and count == 0

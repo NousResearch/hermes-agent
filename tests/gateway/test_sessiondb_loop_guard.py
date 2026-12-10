@@ -24,6 +24,8 @@ KEPT_ON_LOOP = {
     ('gateway/session_local_recovery.py', '_checked_entry'),
     ('gateway/session_local_recovery.py', '_with_untracked_compression'),
     ('gateway/session_local_recovery.py', 'restore_local_session'),
+    # On-demand restore validates then publishes without yielding; startup calls this helper in a worker.
+    ('gateway/session_local_recovery.py', 'prepare_local_session'),
     # Compression-lineage lookups used by the synchronous route helpers.
     ('gateway/session_authority.py', 'logical_owner'), ('gateway/session_authority.py', 'physical_target'),
     # Registered in the same step as the delivery waiter: an await here lets a settled drain hand the
@@ -32,7 +34,7 @@ KEPT_ON_LOOP = {
     # A cron fire's exact-retry check before its off-loop creation commit (``_create``).
     ('gateway/session_cron.py', '_create'),
     # The routing index's one-time load in a fresh process.
-    ('gateway/session_persistence.py', '_load_routing_rows_locked'),
+    ('gateway/session_persistence.py', '_load_routing_rows_into'),
 }
 # The hot paths: a running cron job's poll (every <= 2 s per job) and the FIFO claim's reads (every
 # turn). Their direct reads (the innermost caller of the store) must never be on the loop again.

@@ -232,7 +232,7 @@ def pool_subdir_suite(pool_subdir: str) -> str | None:
     if parse_attempt_ref(pool_subdir) is not None:
         return "hermes-stable"
     match = RELEASE_TAG_RE.fullmatch(pool_subdir) if isinstance(pool_subdir, str) else None
-    if match is not None and match.group("ts") and "\n" not in pool_subdir:
+    if match is not None and match.group("kind") == "canary" and "\n" not in pool_subdir:
         return "hermes-canary"
     return None
 
@@ -524,7 +524,7 @@ def sign(dists: Path, release_path: Path, gpg_key_file: Path) -> None:
         # Publish the signing key's public half at the repo root. The key is
         # exported from the exact key that signed THIS suite, so the two can
         # never drift -- a key rotation re-publishes itself on the next run.
-        # Users verify it by fingerprint (see website/docs/getting-started/
+        # Users verify it by fingerprint (see apps/docs/content/en/getting-started/
         # termux.md); the fingerprint is the trust anchor, not the URL.
         pub = _gpg_run(homedir, ["--armor", "--export", key_id]).stdout
         if not pub.strip():

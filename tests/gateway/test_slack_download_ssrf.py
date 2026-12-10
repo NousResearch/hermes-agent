@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.platforms.base import ssrf_redirect_guard
+from plugins.platforms.slack.file_urls import is_slack_file_url
 
 
 def _ensure_slack_mock():
@@ -30,8 +31,6 @@ def _ensure_slack_mock():
             "slack_sdk.errors",
         ):
             sys.modules.setdefault(name, MagicMock())
-    if "aiohttp" not in sys.modules:
-        sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()
@@ -73,7 +72,7 @@ class _RecordingClient:
     ["_download_slack_file", "_download_slack_file_bytes"],
 )
 def test_unsafe_url_blocked_before_network(monkeypatch, method_name):
-    from tools import url_safety
+    from utils import url_safety
 
     calls = {"checked": []}
 
@@ -104,16 +103,16 @@ def test_unsafe_url_blocked_before_network(monkeypatch, method_name):
     ["_download_slack_file", "_download_slack_file_bytes"],
 )
 def test_redirect_guard_is_wired(monkeypatch, method_name):
-    from tools import url_safety
+    from utils import url_safety
 
     monkeypatch.setattr(url_safety, "is_safe_url", lambda *a, **k: True)
     monkeypatch.setattr("httpx.AsyncClient", _RecordingClient)
 
     self = _fake_adapter()
     method = getattr(self, method_name)
-    args = ("https://files.slack.com/x.jpg", ".jpg") \
+    args = ("https://files.slack.com/files-pri/T1-F1/x.jpg", ".jpg") \
         if method_name == "_download_slack_file" \
-        else ("https://files.slack.com/x.jpg",)
+        else ("https://files.slack.com/files-pri/T1-F1/x.jpg",)
 
     # The fake client raises when .get() is called; we only care that the
     # client was constructed with the redirect guard hook.
@@ -139,6 +138,50 @@ def test_redirect_guard_is_wired(monkeypatch, method_name):
 # generic private-IP SSRF check cannot close. The adapter therefore refuses
 # every non-Slack-CDN https URL up front.
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("url, allowed", [
+    # Every allowlisted host also routes /api/<method> to the Web API (probed live:
+    # invalid_auth JSON for a fake token), so a forged file URL must not reach it.
+    ("https://files-origin.slack.com/api/auth.test", False),
+    ("https://slack.com/api/chat.postMessage", False),
+    ("https://files.slack.com//api/auth.test", False),
+    ("https://acme.slack.com/%61pi/auth.test", False),
+    ("https://slack.com/files-pri/T1-F1/../../api/auth.test", False),
+    ("https://slack.com/API/auth.test", False),
+    # httpx sends a backslash raw and Slack routes it as "/" (probed live: invalid_auth).
+    ("https://slack.com/\\api/auth.test", False),
+    ("https://slack.com/files-pri/T1-F1/..\\..\\api/auth.test", False),
+    # Slack treats ".;x"/"..;x" as dot segments, and urlparse hides a last segment's ";..."
+    # from .path (probed live: invalid_auth).
+    ("https://slack.com/.;/api/auth.test", False),
+    ("https://slack.com/x/..;/api/auth.test", False),
+    ("https://slack.com/x;\\..\\api\\auth.test", False),
+    # Slack strips /intl/<locale>/ before routing (probed live: invalid_auth), so only file
+    # routes pass; any other path on a Slack host is refused.
+    ("https://slack.com/intl/en-gb/api/auth.test", False),
+    ("https://slack.com/files-pri/T1-F1/..;/..;/intl/en-gb/api/auth.test", False),
+    ("https://api.slack.com/scim/v2/Users", False),
+    ("https://files.slack.com/report.pdf", False),
+    # unquote() and urlsplit() under a file root: %-encoded dots, and a ";" hiding the rest.
+    ("https://slack.com/files-pri/T1-F1/%2e%2e/%2e%2e/api/auth.test", False),
+    ("https://slack.com/files-pri/T1-F1;\\..\\..\\api\\auth.test", False),
+    # A bare or ";"-prefixed root reaches Slack's web app, not the file service.
+    ("https://slack.com/files-pri", False),
+    ("https://files.slack.com/files-tmb/", False),
+    ("https://slack.com/;/files-pri/T1-F1/x.png", False),
+    # A file path is not enough: the host must still be Slack's, over https.
+    ("https://evil.example.com/files-pri/T0123-F0456/image.png", False),
+    ("https://files.slack.com.evil.example.com/files-pri/T0123-F0456/image.png", False),
+    ("http://files.slack.com/files-pri/T0123-F0456/image.png", False),
+    ("https://files.slack.com/files-pri/T0123-F0456/api.pdf", True),
+    ("https://files.slack.com/files-pri/T0123-F0456/download/report.pdf", True),
+    ("https://files-origin.slack.com/files-pri/T0123-F0456/image.png", True),
+    ("https://files.slack-files.com/files-tmb/T0123-F0456/x_360.png", True),
+])
+def test_cdn_allowlist_refuses_web_api_paths(url, allowed):
+    """The bot token goes to Slack file paths only, never to a Web API method (centaur#2164)."""
+    assert is_slack_file_url(url) is allowed
 
 
 # ---------------------------------------------------------------------------

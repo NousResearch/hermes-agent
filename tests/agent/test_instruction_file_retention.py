@@ -25,17 +25,31 @@ def _pair(call_id, name, arguments, content):
     ]
 
 
-@pytest.mark.parametrize("filename", ["AGENTS.md", "CLAUDE.md", "AGENTS.override.md", "agents.md", "claude.md", ".cursorrules"])
-def test_cost_prune_keeps_last_instruction_read(tmp_path, filename):
+@pytest.mark.parametrize("filename,offset,cold_cache", [
+    ("AGENTS.md", 1, False),
+    ("CLAUDE.md", 1, False),
+    ("AGENTS.override.md", 1, False),
+    ("agents.md", 1, False),
+    ("claude.md", 1, False),
+    (".cursorrules", 1, False),
+    pytest.param("AGENTS.md", -400, False, id="tail-read-warm-cache"),
+    pytest.param("AGENTS.md", -400, True, id="tail-read-cold-cache"),
+])
+def test_cost_prune_keeps_last_instruction_read(tmp_path, filename, offset, cold_cache):
     instructions = tmp_path / filename
     instructions.write_text("# Project instructions\n" + "Keep changes within the requested scope.\n" * 550)
-    content = read_file_tool(str(instructions), task_id=f"retention-{filename}")
-    assert not json.loads(content).get("error")
+    read_args = {"path": str(instructions), "offset": offset, "limit": 600}
+    content = read_file_tool(**read_args, task_id=f"retention-{filename}")
+    result = json.loads(content)
+    assert not result.get("error")
+    if offset < 0:
+        assert "Project instructions" not in result["content"]
+        assert result["content"].count("Keep changes within the requested scope.") == -offset
     messages = [{"role": "system", "content": "Synthetic system."},
                 {"role": "user", "content": "Begin the synthetic task."},
                 {"role": "assistant", "content": "Ready."},
                 {"role": "user", "content": "Read instructions and continue."}]
-    messages.extend(_pair("instructions", "read_file", {"path": str(instructions)}, content))
+    messages.extend(_pair("instructions", "read_file", read_args, content))
     for i in range(10):
         messages.extend(_pair(f"log-{i}", "terminal", {"command": f"synthetic-{i}"}, str(i) * 10000))
     compressor = ContextCompressor(
@@ -44,7 +58,7 @@ def test_cost_prune_keeps_last_instruction_read(tmp_path, filename):
         proactive_prune_min_result_chars=8000,
     )
     assert not compressor.should_compress(prompt_tokens=120000)
-    pruned, count = compressor.prune_tool_results_only(messages, current_tokens=120000)
+    pruned, count = compressor.prune_tool_results_only(messages, current_tokens=120000, cold_cache=cold_cache)
     assert count > 0, "Ordinary old results must still be pruned."
     retained = next(row for row in pruned if row.get("tool_call_id") == "instructions")
     assert retained["content"] == content, "The only successful instruction read was reduced to metadata."

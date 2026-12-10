@@ -315,6 +315,7 @@ class InMemoryLineageRepository:
         )
         for name in ("git_branch", "git_repo_root", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "origin", "tool_pin"):
             row[name] = parent[name]
+        row["project_id"] = parent.get("project_id") if "_reset_from" not in (child.model_config or {}) else None
         sync_lineage_markers(row)
         return row
 

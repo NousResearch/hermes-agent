@@ -542,6 +542,8 @@ async def test_topic_binding_follows_compression_tip_on_read(tmp_path, monkeypat
         )
 
     runner.session_store.switch_session = MagicMock(side_effect=fake_switch)
+    # The route names whatever the switch set (the binding write checks it still does).
+    runner.session_store.peek_session_id = MagicMock(side_effect=lambda _key: switched_to.get("id", "parent-session"))
     runner._run_agent = AsyncMock(
         return_value={
             "success": True,

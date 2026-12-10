@@ -11,6 +11,8 @@ export const ruModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAggregator: 'Модель-агрегатор',
   moaAggregatorBilled: 'исполняющая модель · на неё приходится стоимость запуска',
   moaReferenceHint: 'по умолчанию советует один раз за ход',
+  moaNotConnected: 'Не подключено',
+  moaOpenProviders: 'Открыть провайдеров',
   setupProviderFallback: 'провайдер',
   setUpProvider: name => `Настроить ${name}`,
   staleAuxBefore: (count, names) => `Вспомогательные задачи (${count}: ${names}) по-прежнему используют `,

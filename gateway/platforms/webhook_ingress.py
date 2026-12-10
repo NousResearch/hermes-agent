@@ -1,6 +1,7 @@
 """Receipt-only adapter ingress: the authority, not an HTTP/WS task, owns execution."""
 import asyncio
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import asdict
 
 from gateway.platforms.api_server_store import authority_store
@@ -141,7 +142,8 @@ async def admit_producer(adapter, event):
         # A relay delivery the chat's running turn or pending prompt may consume
         # (``session_ingress_live_turn``) takes the prepared path: its replay check and
         # ``pre_gateway_dispatch`` run first, as on a direct adapter's ``_handle_message``.
-        live = not webhook and may_answer_live_turn(authority.runner, event)
+        # A /mute'd chat's text takes that path too: dropped there, after any pending prompt answers.
+        live = not webhook and (may_answer_live_turn(authority.runner, event) or authority.runner._mute_drops(event))
         if not (webhook or hooks or live):
             return await _admit_native(authority, event)
         from gateway.session_authority import native_write_started
@@ -270,7 +272,8 @@ async def _webhook_retry(authority, event, payload, rows):
     retained = row['payload']['native_text_v1']
     if 'ingress_sha256' in retained:
         # Committed rewritten: the provider resends the delivery as received.
-        same = retained['ingress_sha256'] == ingress_fingerprint(payload, event.raw_message)
+        same = retained['ingress_sha256'] in {ingress_fingerprint(received, event.raw_message)
+                                              for received in _received_forms(payload)}
     else:
         if 'webhook_delivery' not in retained and 'webhook_route' not in retained:
             # A pre-destination receipt is still a receipt, not permission to infer
@@ -279,13 +282,21 @@ async def _webhook_retry(authority, event, payload, rows):
             payload['native_text_v1'].pop('webhook_route')
             if 'provenance' not in retained:
                 payload['native_text_v1'].pop('provenance', None)
-        same = row['payload'] == payload
+        same = row['payload'] in _received_forms(payload)
     if len(rows) != 1 or not same:
         raise AuthorityRefusal('admission_conflict')
     event._webhook_duplicate = True
     receipt = authority._receipt(row)
     finalize_webhook(authority, receipt)
     return receipt
+
+
+def _received_forms(payload):
+    """This delivery as committed now, and as a build that left the event's control flag on committed
+    it: an unchanged provider retry across that upgrade is the same delivery."""
+    earlier = deepcopy(payload)
+    earlier['native_text_v1']['event']['allow_gateway_control'] = True
+    return payload, earlier
 
 
 def finalize_webhook(authority, receipt):

@@ -163,7 +163,7 @@ def test_last_successful_configuration_is_not_reaped(tmp_path, monkeypatch):
                       "Config": {"Labels": {ownership.OWNER_LABEL: store.namespace,
                                             "hermes-runtime-fingerprint": "a"}}}
             return subprocess.CompletedProcess(cmd, 0, json.dumps(record), "")
-        assert cmd[1:] == ["rm", "cid-a"]
+        assert cmd[1:] == ["rm", "-v", "cid-a"], "no -f, and anonymous volumes go with the container"
         removed.append(cmd[-1])
         return subprocess.CompletedProcess(cmd, 0, "", "")
 

@@ -25,12 +25,21 @@ from awareness.consent import watched_accounts
 from awareness.people import Choice
 from hermes_time import now as _hermes_now
 
-__all__ = ["choice_note", "footer"]
+__all__ = ["choice_note", "footer", "without_footer"]
 
 _MAX_OFFERED = 3
 _NEVER = re.compile(r"^(?:please\s+)?(?:don't|dont|do not)\s+interrupt\s+me\s+for\s+(?P<name>.{1,60}?)[\s.!]*$", re.IGNORECASE)
 _ALWAYS = re.compile(r"^(?:please\s+)?always\s+let\s+(?P<name>.{1,60}?)\s+through[\s.!]*$", re.IGNORECASE)
 _PATTERNS = ((_NEVER, Choice.never), (_ALWAYS, Choice.always))
+
+
+_FOOTER_LINE = re.compile(r"^\s*Reply \"Don't interrupt me for .+\" or \"Always let .+ through\".*$\n?", re.MULTILINE)
+
+
+def without_footer(reply: str) -> str:
+    """``reply`` without any choice line the model wrote itself: it sees the line under its earlier
+    wakes in its history and copies it, and Hermes adds the real one (``footer``), so it showed twice."""
+    return _FOOTER_LINE.sub("", reply).strip()
 
 
 def footer(about: Sequence[tuple[str, str]]) -> str:

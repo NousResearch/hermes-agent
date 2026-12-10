@@ -215,9 +215,10 @@ named profile saved before this is left as it is but does nothing; `hermes aware
 says so. Nothing is moved to your default profile for you: you turn watching on there yourself.
 
 **Where it speaks: the Hermes chat.** Every wake, digest and broken-watcher notice is a message in
-your main Hermes's one ongoing chat, the same chat Bot Mode's Hermes row opens and the pinned
-**Hermes** entry at the top of the Desktop sidebar opens outside Bot Mode (it is found by its name,
-"Bot Chat", and created the first time Hermes has something to say). Each message is its own turn
+your main Hermes's one ongoing chat, the same chat Hermes's own row in the Desktop sidebar opens (it
+is found by its name, "Bot Chat"). When there is none yet, the first message creates it the way a new
+agent's chat is created: hidden from the chat list, with Hermes's introduction as its first message
+and the alert right after. Each message is its own turn
 and opens like your assistant talking to you ("Hey, Dana sent the contract over..."). Posting it
 starts no model turn: its words came from mail someone else sent. Your reply there is an ordinary
 turn in your own words, with your usual tools plus reads of the watched accounts; anything that
@@ -248,6 +249,11 @@ A digest line names its sender without an address. The exception is a mail whose
 verification: it is shown by its raw address marked "unverified sender", never under a name, and when
 it claims one of the people who matter (their address, their name or their organisation's domain) the
 line adds "looks like it's pretending to be Dana Lee: don't act on it". A wake names senders the same way.
+Such a mail is listed in the digest even when triage would have dropped it, so you learn someone is
+posing as that person. The same check rides on every mail Hermes reads in your chat: each item a read
+returns says "verified: from Dana Lee" or "UNVERIFIED: not from Dana Lee's real address", Hermes
+treats only verified mail as being from that person, and a reply into an unverified mail's thread (or
+to an address only it used) shows that warning first on its approval card.
 **Coming back.** The first message you send Hermes after more than 8 hours away, or after quiet
 hours ended (counted from your last session's activity when watching was turned on, or from the
 start of quiet hours if you had none, so the first morning works too), starts the reply with a short "While you were away" summary when something is waiting

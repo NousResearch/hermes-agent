@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator, Optional, Sequence
 
 from awareness import people, queue
-from awareness.choices import footer
+from awareness.choices import footer, without_footer
 from awareness.people_signals import refresh as refresh_people
 from awareness.posts import Post, waiting_count
 from awareness.posts import flush as flush_waiting
@@ -179,7 +179,7 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
         for index, item in enumerate(batch):
             if result.ok and index in result.verdicts:
                 verdict, reason = result.verdicts[index]
-                changes.append(StateChange(item.account, item.item_id, _STATE_FOR[verdict], verdict, reason))
+                changes.append(StateChange(item.account, item.item_id, _state_for(item, verdict), verdict, reason))
             elif result.ok:
                 changes.append(StateChange(item.account, item.item_id, ChangeState.digest, Verdict.digest,
                                            "", Held.unanswered))
@@ -194,6 +194,17 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
     over = queue.hold_untriaged(Held.triage_limit, "Not sorted: the triage limit was reached.")
     for account, n in over.items():
         queue.record_event("triage_limit", account=account, items=n)
+
+
+def _state_for(item: QueuedChange, verdict: Verdict) -> ChangeState:
+    """Where triage's verdict sends ``item``. A mail pretending to be one of the people who matter is
+    never dropped unseen, whatever triage said: the digest lists it with its warning, so the user
+    learns someone is posing as that person."""
+    from awareness.senders import show_sender
+
+    if verdict is Verdict.ignore and show_sender(item).pretends_to_be:
+        return ChangeState.digest
+    return _STATE_FOR[verdict]
 
 
 def _wakes_today(now: datetime) -> int:
@@ -245,7 +256,7 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[Pos
         append_to_turn(store, session_tip(store), choices)
     from cron.inbox_messages import headline_of
 
-    text = "\n\n".join(part for part in (result.reply, choices) if part)
+    text = "\n\n".join(part for part in (without_footer(result.reply), choices) if part)
     return Post(text, result.headline or headline_of(result.reply.split("\n", 1)[0]), _source_of(plan.wake))
 
 

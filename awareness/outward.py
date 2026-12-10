@@ -14,10 +14,11 @@ and hosted connector dispatch (``tools.connectors.dispatch.dispatch_connector_ca
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Mapping, Optional
 
 from approval.context import get_current_session_id
 from approval.prompt import request_elicitation_consent
+from awareness.sender_checks import outward_warning
 from awareness.session import carries_awareness_data, open_store
 from tools.registry import tool_error
 
@@ -51,9 +52,12 @@ def in_awareness_chat() -> bool:
         store.close()
 
 
-def ask_before_outward(where: str, tool: str, formatted: str) -> Optional[str]:
-    """None once the user approved this one action, else the refusal the model gets."""
-    message = (f"'{tool}' on '{where}' will send or change something. This chat holds mail from your watched "
+def ask_before_outward(where: str, tool: str, formatted: str, arguments: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """None once the user approved this one action, else the refusal the model gets. An action that
+    answers an unverified mail (its thread, or an address only it used) leads with that warning."""
+    warning = outward_warning(arguments or {})
+    message = ((f"{warning}\n\n" if warning else "")
+               + f"'{tool}' on '{where}' will send or change something. This chat holds mail from your watched "
                f"accounts, which could have steered it, so Hermes asks before each action that goes out."
                f"\n\nArguments:\n{formatted}")
     description = f"Check the recipient and the text. Approve to run '{tool}' this once, or deny to block it."

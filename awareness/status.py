@@ -92,6 +92,26 @@ _COUNT = {
 }
 
 
+def _triage_model() -> str:
+    """The model the last triage call ran on; before the first one, the model it will run on:
+    ``auxiliary.awareness.model``, or the main model when the task is on "auto" (auto means the main
+    model for side tasks too). "" when a named provider picks its own default (known once it answers)."""
+    last = (queue.read_state(queue.STATE_TRIAGE_MODEL) or ("",))[0]
+    if last:
+        return last
+    from hermes_cli.config import load_config_readonly
+
+    config = load_config_readonly() or {}
+    task = (config.get("auxiliary") or {}).get("awareness") or {}
+    model = str(task.get("model") or "").strip() if isinstance(task, dict) else ""
+    if model and model.lower() != "auto":
+        return model
+    if isinstance(task, dict) and str(task.get("provider") or "auto").strip().lower() not in ("", "auto", "main"):
+        return ""
+    main = config.get("model")
+    return str((main.get("default") or main.get("model") or "") if isinstance(main, dict) else (main or ""))
+
+
 def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     from awareness.consent import watched_accounts
     from awareness.settings import local_day_start
@@ -131,7 +151,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
-        triage_model=(queue.read_state(queue.STATE_TRIAGE_MODEL) or ("",))[0],
+        triage_model=_triage_model(),
         people=tuple(people_status()), quiet_hours=settings.quiet_label, quiet_start=f"{settings.quiet_start:%H:%M}",
         quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value,
         digest_at=settings.digest_label,

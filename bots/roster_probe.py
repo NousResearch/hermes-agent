@@ -35,6 +35,9 @@ def strip_legacy_protocol(text: str) -> str:
 # The only session title that receives the protocol section. Must match the
 # desktop plugin's createCanonicalChat title and the `-c "Bot Chat"` resume target.
 BOT_CHAT_TITLE = "Bot Chat"
+# The first message of a Bot Chat minted outside Desktop: the same prompt New Agent creation sends
+# (apps/desktop hermes-bots ``bot.kickoff``), so the bot's reply to it is its intro.
+BOT_INTRO_PROMPT = "Hey, tell me about yourself!"
 
 _lock = threading.Lock()
 _cached: dict[str, str] = {}

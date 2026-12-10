@@ -86,15 +86,20 @@ async def _canonical_bot_chat_tip(authority):
     """The profile's Bot Chat tip, found by its title; minted through the Bot Chat door when there is
     none (``session_bot._create_bot_chat``: lookup and creation under the titled-create lock, so a
     chat Desktop or a delivery minted meanwhile is adopted, never doubled), born hidden as Bot Mode
-    requires. '' when the door minted nothing and no chat holds the title."""
+    requires. A chat minted here opens the way New Agent creation opens one: its intro turn is
+    admitted first, so the post queued behind it (the FIFO) lands after the bot introduced itself.
+    '' when the door minted nothing and no chat holds the title."""
+    from bots.roster_probe import BOT_INTRO_PROMPT
     from gateway.session_bot import _create_bot_chat
-    from gateway.session_runtime_workers import tracked_write
+    from gateway.session_contract import Submission
     store = authority_persistence(authority)
     row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
     if row is None:
-        ref = await _create_bot_chat(authority, _actor(authority, None))
+        actor = _actor(authority, None)
+        ref = await _create_bot_chat(authority, actor, hidden=True)
         if ref is not None:
-            await tracked_write(authority, lambda: store.sessions.set_hidden(ref.session_id, True))
+            await authority.submit(actor, Submission(request_id=f'bot-chat-intro:{ref.session_id}', ref=ref,
+                                                     payload={'text': BOT_INTRO_PROMPT}, intent='queue'))
             return ref.session_id
         row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
         if row is None:

@@ -278,7 +278,7 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
     if classify_retry_safety(server_name, tool_name) is not RetrySafety.SAFE_READ_ONLY:
         if in_awareness_chat():
             # Whatever the trust, once per action: this chat's history holds watched-account mail.
-            if (refusal := ask_before_outward(server_name, tool_name, _format_trust_gate_arguments(args or {}))):
+            if (refusal := ask_before_outward(server_name, tool_name, _format_trust_gate_arguments(args or {}), args or {})):
                 return refusal
             gated = False
     if gated and _trust_granted(server_name, tool_name):

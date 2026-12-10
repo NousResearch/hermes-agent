@@ -4,6 +4,8 @@ import json
 from dataclasses import asdict
 
 from awareness.outward import ask_before_outward, in_awareness_chat
+from awareness.sender_checks import label_read
+from tools.connectors.read_request import ACCOUNT_ARGUMENT
 from tools.registry import tool_error
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
@@ -16,7 +18,8 @@ def _outward_refusal(planned):
     call a read asks first (awareness.outward); None lets the call run."""
     for plan in planned:
         if in_awareness_chat() and not hosted_is_read(plan.connector, plan.tool):
-            if (refusal := ask_before_outward(plan.connector, plan.tool, _format_trust_gate_arguments(plan.arguments))):
+            if (refusal := ask_before_outward(plan.connector, plan.tool, _format_trust_gate_arguments(plan.arguments),
+                                                 plan.arguments)):
                 return refusal
     return None
 
@@ -32,8 +35,11 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
                          task_id=task_id)
     entry = entries[0]
     record_data_use(entry.get("data_use") or ())
-    return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
-                      ensure_ascii=False)
+    result = {key: value for key, value in entry.items() if key in {"response", "error", "account"}}
+    if "response" in result and len(partition.remote) == 1:  # a watched mail account's senders, checked
+        plan = partition.remote[0]
+        result = label_read(plan.connector, plan.tool, (plan.arguments or {}).get(ACCOUNT_ARGUMENT), False, result)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,

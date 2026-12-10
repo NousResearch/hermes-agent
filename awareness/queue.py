@@ -22,9 +22,9 @@ from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
 __all__ = ["Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
-    "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since",
+    "change_of", "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since",
     "has_rows_in_flight", "hold_untriaged", "known_item_ids", "latest_of_app", "list_changes",
-    "list_in_states", "prune", "read_cursor", "read_state", "record_event", "rekey_account", "resume_key",
+    "list_in_states", "prune", "read_cursor", "read_state", "recent_changes", "record_event", "rekey_account", "resume_key",
     "retire_account", "set_states", "take_for_triage", "transaction", "write_state"]
 
 _lock = threading.RLock()
@@ -322,6 +322,21 @@ def latest_of_app(app: str, *, limit: int = 200) -> list[QueuedChange]:
     with _transaction() as conn:
         rows = conn.execute("SELECT * FROM awareness_changes WHERE app=? ORDER BY received_at DESC, rowid DESC LIMIT ?",
                             (app, int(limit))).fetchall()
+    return [QueuedChange.from_row(row) for row in rows]
+
+
+def change_of(account: str, item_id: str) -> Optional[QueuedChange]:
+    """The row of one item, any state, or None."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT * FROM awareness_changes WHERE account=? AND item_id=?", (account, item_id)).fetchone()
+    return QueuedChange.from_row(row) if row is not None else None
+
+
+def recent_changes(*, limit: int = 500) -> list[QueuedChange]:
+    """The newest ``limit`` rows of every app, any state."""
+    with _transaction() as conn:
+        rows = conn.execute("SELECT * FROM awareness_changes ORDER BY received_at DESC, rowid DESC LIMIT ?",
+                            (int(limit),)).fetchall()
     return [QueuedChange.from_row(row) for row in rows]
 
 

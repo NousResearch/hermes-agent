@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from awareness.accounts import AccountGone, addressed_connection
 from awareness.consent import WatchAccount, watched_accounts
+from awareness.sender_checks import label_read
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.connectors.reads import connector_read
 
@@ -99,4 +100,6 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
                                 session_id=kw.get("session_id"))
     except ConnectorReadError as exc:
         return error_payload(exc)
+    # Each mail item says whether its sender is who it claims (a spoof of a known person says so).
+    result = label_read(request.app, request.tool, request.account, request.mcp, result)
     return json.dumps(result, ensure_ascii=False, default=str)

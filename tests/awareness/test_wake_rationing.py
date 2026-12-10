@@ -290,6 +290,20 @@ def test_status_names_the_model_triage_ran_on(monkeypatch, capsys):
     assert "Sorted by google/gemini-3.6-flash" in capsys.readouterr().out
 
 
+def test_status_names_the_triage_model_before_the_first_triage(monkeypatch):
+    """The panel's "Sorted by" had nothing to show until a triage ran: with auxiliary.awareness on
+    auto it is the main model, a pinned one is shown as pinned."""
+    from awareness.status import status_report
+    from awareness.consent import WatchAccount, set_watching
+
+    set_watching(WatchAccount.parse("gmail"), True)
+    config = {"model": {"provider": "custom", "default": "anthropic/claude-haiku-5.5"}}
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda *a, **k: config)
+    assert status_report().triage_model == "anthropic/claude-haiku-5.5"
+    config["auxiliary"] = {"awareness": {"provider": "openrouter", "model": "google/gemini-3.6-flash"}}
+    assert status_report().triage_model == "google/gemini-3.6-flash"
+
+
 def test_the_cap_is_named_only_once_it_held_something_back(capsys):
     """"0 of 12" asked the user to track a budget guard: status says how often Hermes stepped in,
     with no denominator, and names the limit in one line only once it sent items to the digest,

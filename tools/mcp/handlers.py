@@ -39,6 +39,7 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
     _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
+from awareness.sender_checks import label_mcp_result
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -803,6 +804,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if not reached_server:
                 for charge in booked:
                     charge.refund()
+        if read_only:  # a watched mail server's read says which senders are who they claim
+            text = label_mcp_result(server_name, tool_name, text)
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
     return _handler
 

@@ -169,3 +169,13 @@ def test_arch_from_falls_back_to_the_header_only_when_the_kernel_name_is_unknown
     if elf is not None:
         executable.write_bytes(_elf_header(2, elf) + b"\0" * 128)
     assert facts.arch_from(reported, executable) == expected
+
+
+def test_machine_name_normalizes_case_and_clears_cache(cleared_fact_caches, monkeypatch) -> None:
+    monkeypatch.setattr(facts.platform, "machine", lambda: "  AArch64 ")
+    assert facts.machine_name() == "aarch64"
+
+    monkeypatch.setattr(facts.platform, "machine", lambda: "riscv64")
+    assert facts.machine_name() == "aarch64"
+    facts.clear_caches()
+    assert facts.machine_name() == "riscv64"

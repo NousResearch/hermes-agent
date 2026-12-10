@@ -137,13 +137,15 @@ interface Fixture {
   /** Profile owning the chat on screen; a bot never @s itself. */
   focused?: string
   profiles?: Array<Record<string, unknown>> | null
+  t?: (key: string) => string
 }
 
 /** Register the plugin and hand back its composer contributions. */
 async function contributions({
   cacheKeyConnection = 'local',
   focused = 'default',
-  profiles = ROSTER.profiles
+  profiles = ROSTER.profiles,
+  t
 }: Fixture = {}) {
   vi.resetModules()
   cache.clear()
@@ -164,7 +166,7 @@ async function contributions({
 
   try {
     plugin.register({
-      i18n: { register: () => () => undefined },
+      i18n: { register: () => () => undefined, ...(t ? { t } : {}) },
       onDispose: () => undefined,
       register: (contribution: Contribution) => registered.push(contribution),
       storage: { get: async () => undefined, remove: async () => undefined, set: async () => undefined }
@@ -580,5 +582,29 @@ describe('the local default when a real hermes profile exists', () => {
     expect(toDefault).not.toMatch(/message_agent target: "hermes"/)
     expect(toHermes).toMatch(/@hermes = agent profile "hermes"/)
     expect(toHermes).not.toMatch(/agent profile "default"/)
+  })
+})
+
+describe('@-mention completion wording (HADESK-642)', () => {
+  it('uses the active shell wording (Agent in Portal) instead of hardcoded Bot in completion meta', async () => {
+    const { provide } = await contributions({
+      profiles: [
+        {
+          connectionId: 'girt',
+          connectionKind: 'remote',
+          connectionLabel: 'Girt Aesthetics',
+          handle: 'john',
+          name: 'john',
+          remoteSource: true,
+          sourceScoped: true
+        }
+      ],
+      t: key => (key === 'screen.holderAgent' ? 'Agent' : key)
+    })
+
+    expect(provide('john')[0]).toMatchObject({
+      insert: '@john',
+      meta: 'Agent · John · Girt Aesthetics'
+    })
   })
 })

@@ -1,14 +1,14 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { type NewSessionSplitHandler, startNewSessionDrag } from '@/app/chat/new-session-drag'
 import { Codicon } from '@/components/ui/codicon'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGitWorktree } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
+import { confirm } from '@/store/confirm'
 import {
   $dismissedWorktreeIds,
   $removedWorktreeIds,
@@ -240,9 +240,6 @@ function RepoFlatSection({
   // Removal asks how: actually `git worktree remove` it, or just hide the lane
   // and leave the worktree on disk. A dirty worktree escalates to a force prompt
   // instead of erroring (those changes are usually throwaway).
-  const [removeTarget, setRemoveTarget] = useState<null | SidebarSessionGroup>(null)
-  const [forceTarget, setForceTarget] = useState<null | SidebarSessionGroup>(null)
-
   const removeViaGit = async (group: SidebarSessionGroup, force = false) => {
     if (!repo.path || !group.path) {
       return
@@ -255,7 +252,7 @@ function RepoFlatSection({
       // git refuses a non-force remove on a dirty/locked worktree — offer force
       // rather than dead-ending on an error toast.
       if (!force && /force|modified|untracked|dirty|locked|contains/i.test(String((err as Error)?.message ?? ''))) {
-        setForceTarget(group)
+        await requestForceRemove(group)
       } else {
         notifyError(err, s.projects.removeWorktreeFailed)
       }
@@ -272,7 +269,7 @@ function RepoFlatSection({
           // "new session here" and "remove worktree" have no single target.
           onNewSession={group.isKanban ? undefined : onNewSession}
           onNewSessionSplit={group.isKanban ? undefined : onNewSessionSplit}
-          onRemove={group.isMain || group.isKanban ? undefined : () => setRemoveTarget(group)}
+          onRemove={group.isMain || group.isKanban ? undefined : () => void requestRemove(group)}
           owner={owner}
           renderRows={renderRows}
         />
@@ -280,61 +277,48 @@ function RepoFlatSection({
     </>
   )
 
-  // Both removal prompts share the shape (hide-from-sidebar + cancel + a
-  // destructive action); only the copy and the destructive handler differ.
-  const worktreeDialog = (
-    target: null | SidebarSessionGroup,
-    setTarget: (next: null | SidebarSessionGroup) => void,
-    description: string,
-    destructiveLabel: string,
-    onDestructive: (group: SidebarSessionGroup) => void
-  ) => (
-    <ConfirmDialog
-      confirmLabel={destructiveLabel}
-      description={description}
-      destructive
-      // removeViaGit finishes on its own: it either dismisses the lane, escalates
-      // to the force prompt, or toasts. Nothing left for the dialog to wait on.
-      dismissOnConfirm
-      onClose={() => setTarget(null)}
-      onConfirm={() => {
-        if (target) {
-          onDestructive(target)
-        }
-      }}
-      open={Boolean(target)}
-      secondaryAction={{
+  // Both removal prompts are shell-level confirm()s: this project body is a
+  // sidebar pane, and a dialog mounted here would unmount with the sidebar at
+  // the narrow breakpoint. The primary action closes the question, then the
+  // remove runs; a dirty worktree asks again through the same host.
+  const requestRemove = async (group: SidebarSessionGroup) => {
+    const ok = await confirm({
+      confirmLabel: s.projects.removeWorktree,
+      description: s.projects.removeWorktreeConfirm,
+      destructive: true,
+      secondaryAction: {
         label: s.projects.removeFromSidebar,
-        onClick: () => target && dismissWorktree(laneKey(target))
-      }}
-      title={`${s.projects.removeWorktree} "${target?.label ?? ''}"?`}
-    />
-  )
+        onClick: () => dismissWorktree(laneKey(group))
+      },
+      title: `${s.projects.removeWorktree} "${group.label}"?`
+    })
 
-  const removeDialog = (
-    <>
-      {worktreeDialog(
-        removeTarget,
-        setRemoveTarget,
-        s.projects.removeWorktreeConfirm,
-        s.projects.removeWorktree,
-        group => void removeViaGit(group)
-      )}
-      {worktreeDialog(
-        forceTarget,
-        setForceTarget,
-        s.projects.removeWorktreeDirty,
-        s.projects.forceRemove,
-        group => void removeViaGit(group, true)
-      )}
-    </>
-  )
+    if (ok) {
+      await removeViaGit(group)
+    }
+  }
+
+  const requestForceRemove = async (group: SidebarSessionGroup) => {
+    const ok = await confirm({
+      confirmLabel: s.projects.forceRemove,
+      description: s.projects.removeWorktreeDirty,
+      destructive: true,
+      secondaryAction: {
+        label: s.projects.removeFromSidebar,
+        onClick: () => dismissWorktree(laneKey(group))
+      },
+      title: `${s.projects.removeWorktree} "${group.label}"?`
+    })
+
+    if (ok) {
+      await removeViaGit(group, true)
+    }
+  }
 
   if (!showHeader) {
     return (
       <>
         {body}
-        {removeDialog}
       </>
     )
   }
@@ -381,7 +365,6 @@ function RepoFlatSection({
         title={repo.path ? displayPath(repo.path) : undefined}
       />
       {open && <SidebarRowStack className="pl-2.5">{body}</SidebarRowStack>}
-      {removeDialog}
     </SidebarRowStack>
   )
 }

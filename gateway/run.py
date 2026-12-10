@@ -2274,15 +2274,15 @@ def _resolve_gateway_model_context(
         context_length=context_length, context_source=context_source)
 
 
-def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None) -> dict:
+def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None, base_url: Optional[str] = None) -> dict:
     """Resolve runtime credentials for a specific provider (e.g. from channel override).
 
     ``target_model`` is the model the override will actually send: the ladder's model-keyed rungs
     (Zen/Go relay + api_mode) must see it rather than config's ``default``, or a Go-only override
-    resolves an api_mode/base_url the sent model cannot use (#112600)."""
+    resolves an api_mode/base_url the sent model cannot use (#112600); a bare custom ``base_url`` gets its own key."""
     from hermes_cli.runtime_provider import resolve_runtime_provider, format_runtime_provider_error
     try:
-        runtime = resolve_runtime_provider(requested=provider, target_model=target_model or None)
+        runtime = resolve_runtime_provider(requested=provider, target_model=target_model or None, explicit_base_url=base_url if str(provider).strip().lower() == "custom" else None)
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
     return {
@@ -2303,12 +2303,11 @@ def _deep_merge_request_overrides(base: Optional[dict], override: Optional[dict]
     return _deep_merge(base_dict, override_dict)
 
 
-def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None):
-    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232)."""
-    if not provider or not str(provider).strip():
-        return None
+def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None, base_url: Optional[str] = None):
+    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232), at the override's endpoint."""
+    from gateway.run_turn_prepare import resolve_override_runtime_kwargs  # another endpoint: its own pool (#161848)
     try:
-        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip(), target_model).get("credential_pool")
+        return resolve_override_runtime_kwargs(str(provider).strip(), target_model, base_url).get("credential_pool") if str(provider or "").strip() else None
     except Exception:
         logger.debug("Failed to resolve credential pool for provider=%s", provider, exc_info=True)
         return None
@@ -4175,9 +4174,8 @@ def _housekeeping_deferred_fts_retry() -> None:
     with live_stores() as stores:
         for store in stores:
             if store.search.retry_deferred_search_recovery():
-                logger.info(
-                    "Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
-                    store_location(store.scope))
+                logger.info("Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
+                            store_location(store.scope))
 
 
 def _housekeeping_memory_trim() -> None:
@@ -4210,12 +4208,10 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
         if profile_adapters is None:
             continue
         with _profile_runtime_scope(profile_home or get_hermes_home()):
-            owned = (getattr(runner, "_profile_bot_platforms", None) or {}).get(profile_name)
-            if (profile_name is not None and adapters
-                    and not sched_preflight.has_credential_platform(profile_adapters, owned)):
-                shared = sched_preflight.shared_route_adapters_for_current_home(adapters)
-                if shared:
-                    profile_adapters = shared
+            if profile_name is not None:
+                def _owned(name=profile_name):
+                    return (getattr(runner, "_profile_bot_platforms", None) or {}).get(name)
+                profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, _owned, adapters)
             cron_scheduler.drain_delivery_queue(profile_adapters, loop)
 
 
@@ -4229,7 +4225,7 @@ def _start_gateway_housekeeping(
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
-        housekeeping_media_caches, housekeeping_paste_sweep,
+        housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
         housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
@@ -4249,11 +4245,11 @@ def _start_gateway_housekeeping(
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
-        chores.append((5, "Misfire catch-up sweep", lambda: _housekeeping_misfire_catch_up(cron_provider, adapters, loop)))
+        chores.append((5, "Misfire catch-up sweep", lambda: _housekeeping_misfire_catch_up(getattr(runner, "_cron_provider", cron_provider), adapters, loop)))
     if cron_thread is not None:
         # The ticker's own guards keep its loop alive; this is the outer layer for a thread that has
         # already ended (#111010). Runs every tick so the outage is bounded by one housekeeping interval.
-        chores.append((1, "Cron ticker supervisor", cron_thread.restart_if_dead))
+        chores.append((1, "Cron ticker supervisor", lambda: getattr(runner, "_cron_thread", cron_thread).restart_if_dead()))
     chores += [
         # Per served profile: each has its own skills tree, curator state, Nous login and state.db.
         (60, "Curator tick", profile_scoped_chore(runner, lambda: _housekeeping_curator(idle_fence))),
@@ -4267,13 +4263,14 @@ def _start_gateway_housekeeping(
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
         (1, "Plugin update check", profile_scoped_chore(runner, _housekeeping_plugin_update_check)),
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
+        (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
         # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
         # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
         (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
-        # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
-        (1, "Checkpoint prune tick", _housekeeping_checkpoint_prune)]
+        # Last: a real prune can hold this thread; per served profile, as store and marker are (#145267).
+        (1, "Checkpoint prune tick", profile_scoped_chore(runner, _housekeeping_checkpoint_prune))]
 
     # Between ticks the queue file is watched so a worker's send goes out when it is queued,
     # not up to ``interval`` later (#117307); the tick's drain above remains the fallback.
@@ -4900,8 +4897,6 @@ def main():
         from hermes_cli.gateway_multiplex_mode import log_multiplex_decision, resolve_multiplex_mode
         log_multiplex_decision(resolve_multiplex_mode(config))
 
-    # start_gateway() completes teardown before returning/raising SystemExit; force-exit after so a
-    # wedged non-daemon worker can't block Py_FinalizeEx's join. SystemExit caught so EVERY path exits.
     try:
         # start_gateway() performs the full graceful teardown (adapters disconnected, sessions saved +
         # flushed, SQLite closed, cron/MCP stopped, PID file + runtime lock released) before it returns OR
@@ -4912,8 +4907,9 @@ def main():
         # SystemExit is caught explicitly: start_gateway raises it on the clean-fatal-config (#51228),
         # planned-restart, and service-restart paths, all of which complete teardown first. Routing those
         # codes through the same os._exit backstop means EVERY exit path is wedge-proof, not just the
-        # boolean-return ones.
-        success = asyncio.run(start_gateway(config))
+        # boolean-return ones. exit_after_teardown bounds asyncio.run's own cleanup too (#165416).
+        from gateway.run_exit_backstop import exit_after_teardown
+        success = asyncio.run(exit_after_teardown(start_gateway, config))
         exit_code = 0 if success else 1
     except SystemExit as e:
         # e.code may be None (→ 0), an int, or a str (→ 1, like CPython).

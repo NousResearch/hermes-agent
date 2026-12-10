@@ -726,6 +726,7 @@ class CLIChatTurnMixin:
             pending, _ = self._chat_resolve_interrupt(turn, agent_thread, interrupt_msg, response)
             if pending:
                 self._pending_input.put(pending)
+            deliver_leftover_steer(self, turn)  # muting hides the reply, never the user's /steer
             return None
         # "failed"/"partial" with an empty final_response: no usable answer.
         if turn.result and (turn.result.get("failed") or turn.result.get("partial")) and not response:

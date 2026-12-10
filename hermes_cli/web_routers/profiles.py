@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -43,8 +44,9 @@ from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name,
 )
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
-from persistence import StorageState
-from persistence.conversation.sessions import SessionCountQuery
+from gateway.session_persistence import owner_rule
+from persistence import AuthorityRefusal, SessionId, StorageState
+from persistence.conversation.sessions import SessionCountQuery, SessionQuery, SessionWindow
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
@@ -467,6 +469,104 @@ def _csv_list(value: Optional[str]) -> list[str]:
     return [s.strip() for s in (value or "").split(",") if s.strip()]
 
 
+def _fold_case(text: str) -> str:
+    """Case-fold that matches whatever a client locale lowers to: Turkish dotted/dotless I fold to ``i``, so
+    the server's matches are a superset of the client's own locale-aware filter, which still runs."""
+    return text.casefold().replace("\u0307", "").replace("\u0131", "i")
+
+
+class _PinnedReach:
+    """Whether a listed row's delete would remove a pinned record, by the writer's own target walk
+    (``delete_footprint``: every segment of the conversation, a sibling continuation, a delegate subtree),
+    so no unlisted record escapes the check. A walk the store refuses counts as pinned: a clean-up must not
+    offer what it cannot vouch for.
+
+    The walk scans the store, so it runs only for rows that share a family with a pinned record. Every edge
+    the walk follows (a continuation, a reset segment, a delegate child) is a parent link or a
+    ``_delegate_from`` marker, so one read of those links per profile tells which rows can reach a pin."""
+
+    def __init__(self, store, owner) -> None:
+        self._store, self._owner = store, owner
+        self._hot: Optional[set[str]] = None
+
+    def _families_with_a_pin(self) -> set[str]:
+        entries = self._store.sessions.list_sessions(
+            SessionQuery(include_children=True, include_subagents=True, include_archived=True, include_hidden=True,
+                         include_pinned=True, project_compression_tips=False),
+            SessionWindow(limit=None), compact_rows=True, include_preview=False)
+        link: dict[str, str] = {}  # union-find over parent links and delegate markers
+
+        def root(sid: str) -> str:
+            while (up := link.get(sid, sid)) != sid:
+                link[sid] = link.get(up, up)
+                sid = up
+            return sid
+
+        def join(child: str, parent: Optional[str]) -> None:
+            if parent:
+                link[root(child)] = root(parent)
+
+        pinned = []
+        for entry in entries:
+            record = entry.session
+            join(record.session_id, record.parent_session_id)
+            if record.pinned:
+                pinned.append(record.session_id)
+        for sid in self._store.sessions.session_ids_with_model_config_key("_delegate_from") if pinned else ():
+            record = self._store.sessions.get(sid)
+            marker = None if record is None else record.model_config.get("_delegate_from")
+            join(sid, marker if isinstance(marker, str) else None)
+        hot = {root(sid) for sid in pinned}
+        return {entry.session.session_id for entry in entries if root(entry.session.session_id) in hot}
+
+    def __call__(self, row: dict[str, Any]) -> bool:
+        if row.get("pinned"):
+            return True
+        if self._hot is None:
+            self._hot = self._families_with_a_pin()
+        if row["id"] not in self._hot:
+            return False
+        try:
+            targets = self._store.runtime.delete_footprint(SessionId(row["id"]), owner=self._owner).targets
+        except AuthorityRefusal:
+            return True
+        return any((record := self._store.sessions.get(SessionId(sid))) is not None and record.pinned for sid in targets)
+
+
+@dataclass(frozen=True)
+class _ListRowFilter:
+    """Row predicates a client would otherwise apply over EVERY page (#165272): Desktop's History
+    search (``search`` in a row's title, first-message preview or id, case-insensitive) and its
+    clean-up dry run (``active_before``: last activity before that epoch; ``max_messages``;
+    ``exclude_pinned``: no chat whose delete would remove a pinned record, by the delete's own target walk).
+    While one is set the profile is read once and matched here, ``total`` counts the matches, and the
+    archived view is a predicate (a pinned back-fill row outside it is not a match)."""
+
+    archived: str
+    search: str = ""
+    active_before: Optional[float] = None
+    max_messages: Optional[int] = None
+    exclude_pinned: bool = False
+    #: The owner rule the delete walk reads stored owners by (the canonical delete's own ``owner_rule()``).
+    owner: Any = None
+
+    @property
+    def active(self) -> bool:
+        return (bool(self.search) or self.active_before is not None or self.max_messages is not None
+                or self.exclude_pinned)
+
+    def matches(self, row: dict[str, Any], pinned: Optional[Callable[[dict[str, Any]], bool]]) -> bool:
+        """``pinned``: the profile's :class:`_PinnedReach` while ``exclude_pinned`` is set."""
+        if self.archived != "include" and bool(row.get("archived")) != (self.archived == "only"):
+            return False
+        haystack = _fold_case(f"{row.get('title') or ''}\n{row.get('preview') or ''}\n{row.get('id') or ''}")
+        last_active = row.get("last_active") or row.get("started_at") or 0
+        return ((not self.search or self.search in haystack)
+                and (self.active_before is None or 0 < last_active < self.active_before)
+                and (self.max_messages is None or (row.get("message_count") or 0) <= self.max_messages)
+                and not (pinned is not None and pinned(row)))
+
+
 @sessions_router.get("/api/profiles/sessions")
 def get_profiles_sessions(
     request: Request,
@@ -475,11 +575,14 @@ def get_profiles_sessions(
     # over-fetches ``limit + offset``.
     limit: int = Query(20, ge=0, le=500), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "recent", profile: str = "all",
-    source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False):
+    source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
+    search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
+    exclude_pinned: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
-    projection as ``/api/sessions``.
+    projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
+    ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -504,6 +607,9 @@ def get_profiles_sessions(
     # Otherwise page 3 of a 577-row profile is permanently empty even though ``total``
     # reports the remaining rows.
     per_profile = limit + offset
+    row_filter = _ListRowFilter(archived=archived, search=_fold_case((search or "").strip()),
+                                active_before=active_before, max_messages=max_messages,
+                                exclude_pinned=exclude_pinned, owner=owner_rule() if exclude_pinned else None)
 
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
@@ -516,9 +622,16 @@ def get_profiles_sessions(
                 exclude_sources=filters["exclude_sources"])
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
             rows = _session_rows(
-                store, limit=per_profile, offset=0, order_by_last_active=order == "recent",
+                store, limit=None if row_filter.active else per_profile, offset=0,
+                order_by_last_active=order == "recent",
                 # Same SQL-level blob skip as /api/sessions.
                 compact_rows=not full, include_pinned=True, **scoped)
+            if row_filter.active:
+                pinned = _PinnedReach(store, row_filter.owner) if row_filter.exclude_pinned else None
+                rows = [row for row in rows if row_filter.matches(row, pinned)]
+                totals[name] = len(rows)
+                merged.extend(_tag_rows(rows, name, now))
+                return
             sources_in = [filters["source"]] if filters["source"] else (filters["sources"] or [])
             totals[name] = store.sessions.count_sessions(SessionCountQuery(
                 sources=tuple(sources_in) or None, exclude_sources=tuple(exclude or ()),
@@ -529,7 +642,7 @@ def get_profiles_sessions(
 
     sort_key = "last_active" if order == "recent" else "started_at"
     merged.sort(key=lambda s: s.get(sort_key) or s.get("started_at") or 0, reverse=True)
-    if archived == "only":
+    if archived == "only" and not row_filter.active:
         # Pinned live chats back-fill this view, but cannot consume positions
         # in its archived-only cursor (whose total counts only archived rows).
         window = _pinned_window([s for s in merged if s.get("archived")], offset, limit)
@@ -547,7 +660,8 @@ def get_profiles_sessions(
         request,
         {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
          "limit": limit, "offset": offset, "errors": errors,
-         "storage": _corrupt_profile_stores(targets)})
+         "storage": _corrupt_profile_stores(targets),
+         **({"search": row_filter.search} if row_filter.search else {})})
 
 
 @_sidebar_singleflight_cache(fingerprint=_sidebar_sessions_fingerprint)
@@ -870,7 +984,22 @@ def _read_profiles():
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)
-    return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name"))}
+    return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name")),
+            "unfinished_deletes": scope_to_launch_profile(_unfinished_delete_rows(), lambda row: row["name"])}
+
+
+def _unfinished_delete_rows() -> list[dict[str, str]]:
+    """What ``hermes profile list`` shows as delete incomplete, with its finish-or-keep remedy."""
+    from hermes_cli.profiles_remove import delete_incomplete_message, unfinished_deletes
+    rows = []
+    try:
+        for name, path in unfinished_deletes():
+            if message := delete_incomplete_message(name, path):  # None once a racing delete finished
+                rows.append({"name": name, "path": str(path), "message": message})
+    except OSError:  # never 500 the profile list over the notice beside it
+        _log.exception("GET /api/profiles could not list unfinished profile deletes")
+        return []
+    return rows
 
 
 @router.get("/api/profiles")

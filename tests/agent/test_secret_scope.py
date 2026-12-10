@@ -3,6 +3,7 @@ import pytest
 
 from agent import secret_scope as ss
 from hermes_constants import hermes_home_key
+from hermes_cli import profile_env
 
 
 @pytest.fixture(autouse=True)
@@ -295,13 +296,13 @@ class TestEnvFileParsing:
 
         original = 'tok"en\\with spaces'
         (tmp_path / ".env").write_text(f"MY_TOKEN={_quote_env_value(original)}\n")
-        assert ss.load_env_file(tmp_path / ".env") == {"MY_TOKEN": original}
+        assert profile_env.load_env_file(tmp_path / ".env") == {"MY_TOKEN": original}
 
     def test_load_env_file_single_quotes_and_plain_values(self, tmp_path):
         (tmp_path / ".env").write_text(
             "PLAIN=abc123\nQUOTED='single quoted'\nEMPTY=\n"
         )
-        assert ss.load_env_file(tmp_path / ".env") == {
+        assert profile_env.load_env_file(tmp_path / ".env") == {
             "PLAIN": "abc123",
             "QUOTED": "single quoted",
             "EMPTY": "",
@@ -310,7 +311,7 @@ class TestEnvFileParsing:
     def test_inline_comment_stripped_from_unquoted_value(self, tmp_path):
         """`KEY=value # comment` → `value` (python-dotenv semantics)."""
         (tmp_path / ".env").write_text("KEY=value # comment\nTABBED=foo\t#tabbed\n")
-        assert ss.load_env_file(tmp_path / ".env") == {
+        assert profile_env.load_env_file(tmp_path / ".env") == {
             "KEY": "value",
             "TABBED": "foo",
         }
@@ -318,7 +319,7 @@ class TestEnvFileParsing:
     def test_hash_without_preceding_whitespace_is_not_a_comment(self, tmp_path):
         """`KEY=foo#bar` stays intact — dotenv only strips `#` after whitespace."""
         (tmp_path / ".env").write_text("KEY=foo#bar\nLEAD=#leading\n")
-        assert ss.load_env_file(tmp_path / ".env") == {
+        assert profile_env.load_env_file(tmp_path / ".env") == {
             "KEY": "foo#bar",
             "LEAD": "#leading",
         }
@@ -329,7 +330,7 @@ class TestEnvFileParsing:
             "DQ=\"has # inside\" # trailing\n"
             "SQ='single # inside' # trailing\n"
         )
-        assert ss.load_env_file(tmp_path / ".env") == {
+        assert profile_env.load_env_file(tmp_path / ".env") == {
             "DQ": "has # inside",
             "SQ": "single # inside",
         }
@@ -339,7 +340,7 @@ class TestEnvFileParsing:
         (tmp_path / ".env").write_text(
             'KEY="a \\" quote # x" # trail\n'
         )
-        assert ss.load_env_file(tmp_path / ".env") == {"KEY": 'a " quote # x'}
+        assert profile_env.load_env_file(tmp_path / ".env") == {"KEY": 'a " quote # x'}
 
     def test_round_trip_writer_value_with_trailing_comment(self, tmp_path):
         """A value quoted by the save_env_value writer survives an appended
@@ -349,7 +350,7 @@ class TestEnvFileParsing:
         original = 'we#ird "tok\\en" # not a comment'
         quoted = _quote_env_value(original)
         (tmp_path / ".env").write_text(f"MY_TOKEN={quoted} # rotated 2026-08\n")
-        assert ss.load_env_file(tmp_path / ".env") == {"MY_TOKEN": original}
+        assert profile_env.load_env_file(tmp_path / ".env") == {"MY_TOKEN": original}
 
 
 
@@ -364,7 +365,7 @@ class TestEnvFileParsing:
         env.write_bytes(
             b"\xef\xbb\xbfANTHROPIC_API_KEY=sk-x\nOPENAI_API_KEY=sk-y\n"
         )
-        out = ss.load_env_file(env)
+        out = profile_env.load_env_file(env)
         assert out == {
             "ANTHROPIC_API_KEY": "sk-x",
             "OPENAI_API_KEY": "sk-y",
@@ -425,7 +426,7 @@ class TestEnvFileParsing:
         self, tmp_path, monkeypatch
     ):
         """#135200: a planted launch-only key in the user-writable ``.env`` must not
-        survive into the mapping. ``get_secret`` consults ``_is_global_env`` first, but
+        survive into the mapping. ``get_secret`` consults ``is_global_env`` first, but
         direct ``scope.get`` readers (e.g. ``platform_gate_env`` under multiplexing)
         do not — they would read the planted value as if it were a profile secret."""
         profile = tmp_path / "profile"
@@ -494,7 +495,7 @@ class TestApiServerListenerGlobals:
             assert ss.get_secret("API_SERVER_KEY") is None
         finally:
             ss.reset_secret_scope(token)
-        assert not ss._is_global_env("API_SERVER_KEY")
+        assert not profile_env.is_global_env("API_SERVER_KEY")
 
 
 class TestRelayRoutingStampGlobals:
@@ -554,7 +555,7 @@ class TestRelayRoutingStampGlobals:
             ss.reset_secret_scope(token)
             ss.set_multiplex_active(False)
         for name in self.AUTH_VARS:
-            assert not ss._is_global_env(name), name
+            assert not profile_env.is_global_env(name), name
 
 
 class TestSecretScopeAcrossExecutorThreads:

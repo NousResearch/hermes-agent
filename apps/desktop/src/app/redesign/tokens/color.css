@@ -14,6 +14,8 @@
      for contrast. */
   --portal-surface-brand: var(--portal-raw-accent);
   --portal-text-on-brand: var(--portal-raw-accent-on);
+  /* The loading screen's subtitle (HADESK-464): the slate for this mode (see raw.css). */
+  --portal-loading-subtitle: var(--portal-raw-loading-subtitle-dark);
   /* A brand-filled card under the pointer (the sidebar's Create an Account): a step toward the ink. */
   --portal-surface-brand-hover: color-mix(in srgb, var(--portal-surface-brand) 86%, var(--ui-base));
   --portal-text-brand: var(--portal-raw-accent-ink-dark);
@@ -285,6 +287,17 @@
   --portal-status-pending: var(--portal-raw-orange);
   --portal-status-attention: var(--portal-raw-amber);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
+  /* Status badges (components/ui/badge.tsx success / warn): the status ink on a tint of itself, so
+     each mode's ink brings its own tint. */
+  --portal-badge-online-fill: color-mix(in srgb, var(--portal-status-online) 12%, transparent);
+  --portal-badge-pending-fill: color-mix(in srgb, var(--portal-status-pending) 12%, transparent);
+  /* Alerts (components/ui/alert.tsx): the redesign card, ink 2 under an ink 5 hairline; the variant
+     speaks through its icon's status ink only. */
+  --portal-surface-alert: var(--portal-raw-ink-2);
+  --portal-stroke-alert: var(--portal-raw-ink-5);
+  /* Keycaps (components/ui/kbd.tsx and the New agent row, 1038:7401): ink 4 under a 1px ink 14 rim. */
+  --portal-surface-keycap: var(--portal-raw-ink-4);
+  --portal-stroke-keycap: var(--portal-raw-ink-14);
   /* GitHub pull-request state inks (chat PR link chips and their hover card): merged violet, open green,
      closed red, draft the muted tertiary ink; each is the swatch set's AA ink for its mode. */
   --portal-pr-merged-ink: var(--portal-raw-violet-ink-dark);
@@ -353,6 +366,7 @@
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
 :root[data-shell='portal']:not(.dark) {
   --portal-text-brand: var(--portal-raw-accent-ink-light);
+  --portal-loading-subtitle: var(--portal-raw-loading-subtitle-light);
   --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-brand-selected: var(--portal-raw-brand-12);
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
@@ -472,6 +486,9 @@
   --portal-surface-elevated: var(--ui-bg-elevated);
   --portal-surface-floating: var(--ui-bg-elevated);
   --portal-sidebar-panel-background: var(--portal-sidebar-background);
+  /* The loading screen's subtitle stays the theme's own muted ink: the navy slate would tint a
+     custom theme blue (HADESK-464). */
+  --portal-loading-subtitle: var(--portal-text-secondary);
   --portal-surface-chrome: var(--portal-raw-ink-5);
   --portal-surface-chrome-hover: var(--portal-raw-ink-8);
   --portal-surface-chrome-pressed: var(--portal-raw-ink-10);

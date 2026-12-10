@@ -462,6 +462,8 @@ class MemoryReset(BaseModel):
 
 class BackupRequest(BaseModel):
     output: Optional[str] = None  # defaults to a timestamped zip in the home dir
+    # `hermes backup --routines-paused`: the archive's jobs arrive paused on any receiver (a transfer).
+    routines_paused: bool = False
 
 class ImportRequest(BaseModel):
     archive: str

@@ -5,6 +5,7 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
@@ -12,8 +13,10 @@ import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
+import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
+import type { DesktopSyncReceipt } from './lib/sync-receipt'
 import type { UiPreferencesBridge } from './lib/ui-preferences/sync'
 import type { WakeIndicatorState } from './lib/wake-indicator'
 import type {
@@ -39,7 +42,8 @@ declare global {
       // Resolve a backend connection. Omit `profile` (or pass the primary) for
       // the window's backend; pass a named profile to dial/reuse that profile's
       // cached gateway descriptor.
-      getConnection: (profile?: string | null) => Promise<HermesConnection>
+      /** `wake`: the user's own reconnect, which may re-ask a refused Cloud sign-in. */
+      getConnection: (profile?: string | null, opts?: { wake?: boolean }) => Promise<HermesConnection>
       // Registry-scoped backend resolution: dial (connectionId, profile). An
       // empty/local connectionId delegates to the legacy getConnection path.
       getConnectionFor?: (payload: {
@@ -55,6 +59,10 @@ declare global {
         payload: {
           connectionId?: null | string
           profile?: null | string
+          /** The store's dial says whether it is the user's own open (true) or automatic (false):
+           *  an automatic one never wakes a sleeping Hermes Cloud machine, and only the user's own
+           *  reconnect may re-ask a refused Cloud sign-in. */
+          wake?: boolean
         },
         options?: { signal?: AbortSignal }
       ) => Promise<GatewayWsUrlResult>
@@ -90,8 +98,11 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
-      revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
-      getGatewayWsUrl: (profile?: null | string, options?: { signal?: AbortSignal }) => Promise<GatewayWsUrlResult>
+      revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
+      getGatewayWsUrl: (
+        profile?: null | string,
+        options?: { signal?: AbortSignal; wake?: boolean }
+      ) => Promise<GatewayWsUrlResult>
       // Browser host only: before a pick routes `profile`, re-read the served
       // set when its cached answer does not serve that profile. Bounded, and
       // never rejects: on a timeout or failure the cached set stands.
@@ -132,8 +143,9 @@ declare global {
       // reply). Resolves true for the first window to claim a key, false for
       // peers — so N open windows don't all fire the same cue.
       claimAmbientCue: (key: string) => Promise<boolean>
-      // Renderer-drawn min/max/close for WSLg (`custom` true there only), sent
-      // over hermes:window-control; Electron/OS chrome owns them elsewhere.
+      // Renderer-drawn min/max/close (Windows, Linux and WSLg; `custom` is true there and
+      // false on macOS, which keeps its native traffic lights), sent over
+      // hermes:window-control.
       windowControls: {
         custom: boolean
         minimize: () => void
@@ -313,7 +325,10 @@ declare global {
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>
         setDefault: (route: DesktopProfileRoute) => Promise<DesktopProfileRoute>
-        onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => () => void
+        // `change` says whether a user chose a new default, or a rename/delete rewrote the saved one.
+        onDefaultChanged: (
+          callback: (route: DesktopProfileRoute | null, change?: DesktopDefaultProfileChange) => void
+        ) => () => void
         get: () => Promise<DesktopActiveProfile>
         // Remembers last use without interrupting a live workspace switch or
         // replacing an explicit default route.
@@ -482,6 +497,7 @@ declare global {
         set: (on: boolean) => Promise<{ enabled: boolean; available: boolean }>
         onChanged: (callback: (status: { enabled: boolean; available: boolean }) => void) => () => void
       }
+      gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
       onF12Shortcut?: (
@@ -670,6 +686,7 @@ declare global {
           options?: { maxDepth?: number; enabled?: boolean; excludePaths?: string[] }
         ) => Promise<{ root: string; label: string }[]>
       }
+      userDevice?: UserDeviceBridge
       terminal: {
         attach: (id: string) => Promise<boolean>
         /** Best-effort current working directory of the live PTY child (POSIX
@@ -726,6 +743,15 @@ declare global {
         callback: (payload: { kind: string; name: string; params: Record<string, string> }) => void
       ) => () => void
       signalDeepLinkReady?: () => Promise<{ ok: boolean }>
+      /** A pop-out's Sign in to Nous: the main window runs it. */
+      requestCloudSignIn?: () => void
+      /** The main window's half: whether a pop-out's sign-in request is queued (and take it). */
+      takeCloudSignInRequest?: () => Promise<boolean>
+      onCloudSignInRequested?: (callback: () => void) => () => void
+      /** The main window's Cloud Nous sign-in succeeded: tell every window. */
+      cloudSignInDone?: () => void
+      /** Every window: the Cloud Nous sign-in succeeded (a parked Cloud machine redials). */
+      onCloudSignedIn?: (callback: () => void) => () => void
       probePluginRepo?: (payload: {
         identifier?: string
         repo?: string
@@ -919,36 +945,6 @@ export interface HermesTerminalSession {
 export interface HermesTerminalExit {
   code: number | null
   signal: string | null
-}
-
-/** The pm receipt shape (pm/receipt.py schema 1) — one machine-readable
- *  surface for venv rebuilds, plugin bisects, and update checks. Fields
- *  are optional-typed: older/newer receipts may lack sections; readers
- *  must degrade gracefully (the derive-* module does). */
-export interface DesktopSyncReceipt {
-  schema?: number
-  kind?: string
-  outcome?: string
-  exit_code?: number
-  started_at?: string
-  finished_at?: string
-  steps?: Array<{ name: string; ok: boolean; detail?: string; at?: string }>
-  venv_rebuild?: { ok: boolean; reason?: string } | null
-  pm_sync_outcome?: string
-  pm_steps?: DesktopSyncReceipt['steps']
-  pm_venv_rebuild?: DesktopSyncReceipt['venv_rebuild']
-  pm_plugin_bisect?: DesktopSyncReceipt['plugin_bisect']
-  plugin_bisect?: Array<{ plugin: string; action: string; reason: string }>
-  plugin_checks?: Array<{
-    name: string
-    class?: string
-    current?: string | null
-    latest?: string | null
-    update_available?: boolean | null
-    needs_fixing?: string | null
-    reason?: string
-  }>
-  feature_list?: string[] | null
 }
 
 export interface DesktopVersionInfo {
@@ -1232,6 +1228,8 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
+  // An SSH connection's configured destination; `port` is absent for 22.
+  ssh?: { port?: null | number }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   source?: 'env' | 'local' | 'settings'
@@ -1291,6 +1289,9 @@ export interface DesktopProfileRoute {
   connectionId: null | string
   profile: string
 }
+
+/** Why the saved default route changed: a user chose it, or a profile rename/delete rewrote it. */
+export type DesktopDefaultProfileChange = 'chosen' | 'removed' | 'renamed'
 
 export interface DesktopActiveProfile {
   // The desktop's stored profile preference, or null when unset (legacy launch
@@ -1727,6 +1728,7 @@ export interface DesktopBootProgress {
 }
 
 /** What holds the install while the boot is blocked: one definition, shared with the main process. */
+export type { GatewayServiceBridge, GatewayServiceStatus } from '../electron/gateway-service-types'
 export type { UpdateHoldWire } from '../electron/update-hold-types'
 
 // First-launch install ("bootstrap") event types -- emitted by

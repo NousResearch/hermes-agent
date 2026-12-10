@@ -241,7 +241,8 @@ def test_a_bind_beyond_this_machine_keeps_the_sign_in_gate(world, capsys):
     assert launcher.cmd_webapp(_args(host="0.0.0.0")) == 1
     out = capsys.readouterr().out
     assert "host: 0.0.0.0" in world["config"].read_text(encoding="utf-8")
-    assert "only behind sign-in" in out and "hermes dashboard password" in out and reason in out
+    assert ("only behind sign-in" in out and "hermes webapp register" in out
+            and "hermes webapp password" in out and reason in out)
     assert world["calls"]["opened"] == []
 
 
@@ -309,6 +310,26 @@ def test_the_restart_names_the_gateway_homes_profile_and_runs_in_that_home(monke
     command, kwargs = seen[0]
     assert command[-5:] == ["-p", profile or "default", "gateway", "restart", "--detach"]
     assert kwargs["env"]["HERMES_HOME"] == str(target)
+
+
+@pytest.mark.parametrize("profile", [None, "work"])
+def test_the_restart_keeps_the_launch_dashboard_login_name_for_the_launch_gateway_only(
+        monkeypatch, tmp_path, profile):
+    """The restart command starts the replacement gateway from its own env, so a login name only the
+    launch env holds (its ``password_hash`` in config.yaml) must reach it, or that gateway comes up
+    without password sign-in. A routed profile's gateway never gets the launch profile's login."""
+    root = tmp_path / ".hermes"
+    target = root / "profiles" / profile if profile else root
+    target.mkdir(parents=True)
+    (target / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "operator")
+    seen = []
+    monkeypatch.setattr(launcher.subprocess, "run",
+                        lambda command, **kwargs: seen.append(kwargs["env"])
+                        or subprocess.CompletedProcess(command, 0, "", ""))
+    assert launcher._restart_gateway(target) is None
+    assert seen[0].get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME") == (None if profile else "operator")
 
 
 @pytest.mark.parametrize(("saved", "asked"), [

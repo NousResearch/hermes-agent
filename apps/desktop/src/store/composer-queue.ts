@@ -236,6 +236,15 @@ const save = (state: QueueState) => {
 
 export const $queuedPromptsBySession = atom<QueueState>(load())
 
+/** A lost (`unknown`) owner card: the turn a restart lost, holding the owner FIFO until Discard. */
+export const isLostQueueEntry = (entry: Pick<QueuedPromptEntry, 'serverStatus'>): boolean =>
+  entry.serverStatus === 'unknown'
+
+/** Whether the owner FIFO behind this composer queue key is paused on a lost turn. */
+export function queuePausedOnLostTurn(queueKey: string): boolean {
+  return ($queuedPromptsBySession.get()[queueKey] ?? []).some(isLostQueueEntry)
+}
+
 /** Drop runtime payloads and rehydrate the atom from localStorage (renderer restart). */
 export const simulateComposerQueueReloadForTests = (): void => {
   frozenQueuedTransportById.clear()

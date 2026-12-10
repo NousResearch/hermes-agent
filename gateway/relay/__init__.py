@@ -4,7 +4,7 @@ EXPERIMENTAL gateway side of the "Gateway Gateway" relay design: a generic
 ``RelayAdapter`` plus the wire-serializable ``CapabilityDescriptor`` the connector
 hands it at handshake, and the production ``WebSocketRelayTransport``. The public
 API MAY CHANGE without a deprecation cycle until >=2 real Class-1 platforms have
-shaken out the schema (``website/docs/developer-guide/relay-connector-contract.md``). Activation is
+shaken out the schema (``apps/docs/content/en/developer-guide/relay-connector-contract.md``). Activation is
 config-driven: the relay platform is registered when a connector relay URL is set
 (``GATEWAY_RELAY_URL`` env or ``gateway.relay_url``), like ``gateway.proxy_url``,
 unless the effective relay platform configuration explicitly disables it.
@@ -24,6 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
+from hermes_cli.urllib_security import open_credentialed_url
 
 logger = logging.getLogger("gateway.relay")
 
@@ -270,7 +271,7 @@ def relay_display_name() -> Optional[str]:
     connector stores null and attribution falls back to the instance's linked-owner identity, else skips the
     prefix.
     """
-    value = os.environ.get("GATEWAY_RELAY_DISPLAY_NAME", "").strip()
+    value = _env_or_cfg("GATEWAY_RELAY_DISPLAY_NAME", "relay_display_name")
     if not value:
         try:
             from hermes_cli.skin_engine import get_active_skin  # late import: boot-safe
@@ -314,7 +315,7 @@ def _json_post(url: str, token: str, body: dict, timeout: float):
             "Accept": "application/json",
         },
     )
-    return urllib.request.urlopen(req, timeout=timeout)
+    return open_credentialed_url(req, timeout=timeout)
 
 
 def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
@@ -571,7 +572,8 @@ def self_provision_relay() -> bool:
 
 def relay_provision_pending() -> bool:
     """A relay is configured but this process holds no per-gateway secret yet."""
-    if not relay_url():
+    from hermes_cli.pool_claim import is_pool_unclaimed
+    if is_pool_unclaimed() or not relay_url():
         return False
     existing_id, existing_secret = relay_connection_auth()
     return not (existing_id and existing_secret)
@@ -581,6 +583,9 @@ def _self_provision() -> str:
     """``self_provision_relay`` with the outcome kept: provisioned / skipped (nothing to
     do) / refused (the connector said no, with a reason) / failed (anything else)."""
     global _last_provision_problem
+    from hermes_cli.pool_claim import is_pool_unclaimed
+    if is_pool_unclaimed():
+        return _SKIPPED
     dial_url = relay_url()
     if not dial_url:
         return _SKIPPED

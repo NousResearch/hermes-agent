@@ -709,6 +709,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 |---|---|---|---|
 | `--portal-raw-blue` | `#0000f2` | ″ | Figma primary/blue: fills of primary actions, toggles, checked states, the active tab underline. |
 | `--portal-raw-blue-ink-dark` | `#8585ff` | ″ | The blue lightened to AA for thin marks (rings, links, counts) on navy. |
+| `--portal-raw-loading-subtitle-light` | `#565883` | ″ | The loading screen's subtitle (HADESK-464): a cool slate, one step off the ink ladder so the brand headline keeps the eye. The light mode's slate is ~6:1 on #f2f2f2. |
+| `--portal-raw-loading-subtitle-dark` | `#9ea0c7` | ″ | The dark mode's slate: ~7.9:1 on the navy (#07071a). |
 | `--portal-raw-violet` | `#6d28d9` | ″ | "Make it yours" (Onboarding 18695:18059): the seven other colours the brand gesture can wear, in the swatches' order. Each is a fill, the ink on it, the brand ink on light and the brand ink on navy. Deep fills (violet, pink, red, orange) take white ink and are their own light ink; bright ones (yellow, green, cyan: Figma's secondary colours as drawn) take the navy ink and a darkened light ink. Every set keeps the blue's contrast duties: 4.5:1 for the on-brand ink, the brand ink on every light and dark panel, and the text on a brand selection (portal-accent-contrast.test.ts). |
 | `--portal-raw-violet-ink-dark` | `#b79cff` | ″ |  |
 | `--portal-raw-pink` | `#b0124f` | ″ |  |
@@ -809,6 +811,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-surface-tint` | `var(--portal-raw-blue)` | ″ | The one tint the dark surfaces mix in. The Portal skin paints Figma's navy with it; a custom skin clears it so its own theme supplies an untinted surface (see [data-custom-skin] below). Keeping it a token is what lets the default dark mode stay mathematically identical to Figma while every other theme paints clean. |
 | `--portal-surface-brand` | `var(--portal-raw-accent)` | ″ | Brand, in the accent (blue unless the person picked another). The fill is the same in every theme and mode, and so is the ink on it (white, or the navy on a bright accent); thin rings, underlines and small brand text use the brand ink, which lightens on dark canvases and darkens on light ones for contrast. |
 | `--portal-text-on-brand` | `var(--portal-raw-accent-on)` | ″ |  |
+| `--portal-loading-subtitle` | `var(--portal-raw-loading-subtitle-dark)` | `var(--portal-raw-loading-subtitle-light)` | The loading screen's subtitle (HADESK-464): the slate for this mode (see raw.css). |
 | `--portal-surface-brand-hover` | `color-mix(in srgb, var(--portal-surface-brand) 86%, var(--ui-base))` | ″ | A brand-filled card under the pointer (the sidebar's Create an Account): a step toward the ink. |
 | `--portal-text-brand` | `var(--portal-raw-accent-ink-dark)` | `var(--portal-raw-accent-ink-light)` |  |
 | `--portal-composer-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 8%, color-mix( in srgb, var(--portal-surface-tint) 10%, color-mix(in srgb, var(--portal-raw-black) 80%, var(--ui-chat-surface-background)) ) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 98%, var(--ui-chat-surface-background))` | The composer card (msg 16292:15670): white .05 / blue .10 / black .80 at .94, flattened onto the stage so the transcript never shows through. Figma's card lets 6% of the art through, which lifts it to #171635 on Wing; the opaque card takes white .08 to land there. Light draws it white (16292:27185). Its resting prompt is the card's heading line (16292:15681), a step back from typed text. |
@@ -903,6 +906,12 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-status-pending` | `var(--portal-raw-orange)` | `color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black))` |  |
 | `--portal-status-attention` | `var(--portal-raw-amber)` | `var(--portal-raw-badge-amber)` |  |
 | `--portal-status-error-ink` | `var(--portal-raw-danger-soft)` | `var(--portal-raw-danger)` |  |
+| `--portal-badge-online-fill` | `color-mix(in srgb, var(--portal-status-online) 12%, transparent)` | ″ | Status badges (components/ui/badge.tsx success / warn): the status ink on a tint of itself, so each mode's ink brings its own tint. |
+| `--portal-badge-pending-fill` | `color-mix(in srgb, var(--portal-status-pending) 12%, transparent)` | ″ |  |
+| `--portal-surface-alert` | `var(--portal-raw-ink-2)` | ″ | Alerts (components/ui/alert.tsx): the redesign card, ink 2 under an ink 5 hairline; the variant speaks through its icon's status ink only. |
+| `--portal-stroke-alert` | `var(--portal-raw-ink-5)` | ″ |  |
+| `--portal-surface-keycap` | `var(--portal-raw-ink-4)` | ″ | Keycaps (components/ui/kbd.tsx and the New agent row, 1038:7401): ink 4 under a 1px ink 14 rim. |
+| `--portal-stroke-keycap` | `var(--portal-raw-ink-14)` | ″ |  |
 | `--portal-pr-merged-ink` | `var(--portal-raw-violet-ink-dark)` | `var(--portal-raw-violet)` | GitHub pull-request state inks (chat PR link chips and their hover card): merged violet, open green, closed red, draft the muted tertiary ink; each is the swatch set's AA ink for its mode. |
 | `--portal-pr-open-ink` | `var(--portal-raw-green-ink-dark)` | `var(--portal-raw-green-deep)` |  |
 | `--portal-pr-closed-ink` | `var(--portal-raw-red-ink-dark)` | `var(--portal-raw-red-ink-light)` |  |
@@ -961,6 +970,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans)` | ″ | Every other line of UI. |
 | `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
 | `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
+| `--portal-type-loading-headline-size` | `clamp(30px, 3.2vw, 34px)` | ″ | The loading screen's headline (HADESK-464): Oswald Regular, 34px at a wide window, down to 30 at a narrow one, on the display tracking step. |
+| `--portal-tracking-loading-headline` | `-1px` | ″ |  |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
 | `--portal-type-display-lg-size` | `1.875rem` | ″ | Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). |
 | `--portal-type-display-md-size` | `2.25rem` | ″ | Messaging platform drawer title (HADESK-411, Figma 2937:10668: Oswald Light 36/44). |
@@ -969,7 +980,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-type-body-size` | `0.875rem` | ″ | Row label, button, tab, input value (label 500, body 400); a dialog's body, its field labels and its lists (design review 2026-11-17: 14px body in the redesign). |
 | `--portal-type-ui-size` | `0.875rem` | ″ | Nav row, sidebar row, menu item, description. Figma draws 13px (1036:7410); the designer asked for 14 after seeing it in the app (2026-11-13). |
 | `--portal-type-meta-size` | `0.75rem` | ″ | Timestamps, row meta, the composer's model row (906:19738). |
-| `--portal-type-micro-size` | `0.75rem` | ″ | Nav counts, tags, keycaps, the "You" label (1036:7434). |
+| `--portal-type-micro-size` | `0.75rem` | ″ | Nav counts, tags, the "You" label (1036:7434). |
+| `--portal-type-keycap-size` | `0.6875rem` | ″ | Keycaps (1038:7401): one step under micro, so ⌘ N sits inside its 20px cap. |
 | `--portal-type-composer-size` | `0.9375rem` | ″ | The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the queued line and the sub-row's pills ride the prototype's 13. |
 | `--portal-type-composer-line` | `1.375rem` | ″ |  |
 | `--portal-type-compact-size` | `0.8125rem` | ″ |  |
@@ -1013,10 +1025,11 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-panel-reveal-height` | `2.5rem` | ″ |  |
 | `--portal-panel-reveal-inset` | `1rem` | ″ |  |
 | `--portal-panel-reveal-glyph` | `1.125rem` | ″ |  |
-| `--portal-sheet-width` | `min(var(--sessions-pane-width), 100vw - 3.5rem)` | ″ | Below wide the chat sidebar and page panels are sheets over the stage: the sidebar's width, leaving a 56px strip of scrim to tap. |
+| `--portal-sheet-width` | `min(var(--sessions-pane-width), calc((100vw - 3.5rem) / var(--browser-ui-scale, 1)))` | ″ | Below wide the chat sidebar and page panels are sheets over the stage: the sidebar's width, leaving a 56px strip of scrim to tap. Divide (100vw - 3.5rem) by --browser-ui-scale so Webapp zoom > 100% keeps the dismiss scrim at 56 screen px instead of clipping past the viewport edge or bloating it. |
 | `--portal-sheet-panel-width` | `calc(var(--portal-sheet-width) - var(--portal-rail-width) + var(--portal-rail-reserve))` | ″ | The sheet's panel past the rail: the whole sheet on medium (the rail stays in the layout), the sheet less the rail on compact (the rail rides the sheet). |
 | `--portal-sheet-panel-max-width` | `calc(100vw - 3.5rem - var(--portal-rail-width))` | ″ | The widest a sheet's panel may be: from the rail's edge to the scrim strip. A plugin pane's sheet keeps the width the pane declares, up to this. |
 | `--portal-touch-target` | `2.75rem` | ″ | The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. |
+| `--portal-target-min` | `1.5rem` | ″ | The smallest hit area on a fine pointer (WCAG 2.5.8, HADESK-322): every icon and text control is at least 24px square, however small its glyph; a dense row keeps its rhythm with negative block margins rather than a shrunken target. |
 | `--portal-space-compact` | `0.75rem` | ″ | A phone's tighter rhythm (compact and short windows): the composer's padding and gaps, its dock's floor, and on touch its control rows, whose 44px targets overlap the padding. |
 | `--portal-space-tight` | `0.5rem` | ″ |  |
 | `--portal-composer-single-row` | `3.125rem` | ″ | The simplified composer's resting row (HADESK-378). |
@@ -1049,6 +1062,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--page-content-inset` | `1.5rem` | ″ | The least a page's column keeps clear of its stage's sides, when the stage is narrower than the column. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
+| `--portal-directory-column-gap` | `clamp(1.5rem, calc(10cqw - 2.5rem), 4rem)` | ″ | Two-column directory grids (Agents, Connections › Apps, Connections › Messaging) scale their column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and 64px from 1040px up (HADESK-605). |
 | `--portal-scrollbar-size` | `0.5rem` | ″ | The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling page stage reserves on both sides and gives back from its gutters. |
 | `--portal-page-end-space` | `2rem` | ″ | The space a page scroller keeps below its last row, under its bottom fade. |
 | `--portal-page-top` | `3rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at --portal-page-top-breadcrumb so the H1 never moves. `(max-width: 639.98px)`: `1.5rem`. |
@@ -1066,6 +1080,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-settings-column` | `40rem` | ″ | Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447) and shared page cards (HADESK-379): a 640px column centred in the stage, its header 48px under the stage's top (HADESK-387: the same top as every page), or the page top less the breadcrumb band when a subpage shows one; every card bleeds 24px (16px under 640px) past the text edge with 8px block padding, and rows pad 12px top and bottom with no side padding so every page shares one text edge. `(min-width: 1440px)`: `52rem`; `(min-width: 1760px)`: `58rem`. |
 | `--portal-settings-top` | `3rem` | ″ | `(max-width: 1023.98px)`: `var(--portal-page-top)`. |
 | `--portal-settings-inset` | `1.5rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sheet-bleed` | `1.5rem` | ″ | The Messaging platform sheet's card and banner bleed past its text edge (HADESK-528, Foundations 02/06): 24px at the 640 sheet, 16px under 640, matching the page's cards. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-card-pad-block` | `0.5rem` | ″ |  |
 | `--portal-settings-card-pad` | `1rem` | ″ |  |
 | `--portal-settings-row-pad` | `0.75rem` | ″ |  |
@@ -1080,6 +1095,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-band-trail-inset` | `0.8125rem` | ″ | The band's trailing Agent settings (settings-2 16292:15303) steps 13px in from the trailing cluster's end, which stands 12px off the window or beside the native caption buttons: 25px from the window's end, 10px inside a frame that ends 15px from it. |
 | `--portal-row-chrome` | `1.875rem` | ″ | Row heights: 30 chrome buttons (906:19469), 40 panel list rows (1038:7408). `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
 | `--portal-row-panel` | `2.5rem` | ″ | `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
+| `--portal-row-trim` | `0px` | ″ | What Compact spacing takes off each side of a list row whose height is its padding or its own fixed floor (menus, page panel rows, side panel rows, Agents rows): nothing at the default, so such a row subtracts it twice from its comfortable size and keeps that size exactly. |
 | `--portal-icon-size` | `1rem` | ″ | Shared icon glyph box and chat stage/composer/transcript spacing tokens. |
 | `--portal-composer-dock-floor` | `1.875rem` | ″ |  |
 | `--portal-composer-dock-fade` | `1rem` | ″ |  |
@@ -1098,7 +1114,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-radius-control` | `3px` | ″ | Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). |
 | `--portal-radius-card` | `4px` | ″ | Cards, tables, banners, menus (1036:7576, 878:6044). |
 | `--portal-radius-tile` | `12px` | ″ | Media cards and the collections they sit beside (Library 1163:18113: 12px; its table draws 15, held to the card's step). |
-| `--portal-radius-sheet-tile` | `0.625rem` | ″ | Messaging platform drawer logo (HADESK-411, Figma 2936:10604: 57px tile, 10px radius). |
+| `--portal-radius-sheet-card` | `0.625rem` | ″ | Messaging platform drawer cards and banners (HADESK-528, Foundations 06: 10px). |
 | `--portal-radius-surface` | `6px` | ″ | Chat content (bubble, tool row, code card) and chat-sidebar rows (491:40655, 147:7470). |
 | `--portal-radius-floating` | `8px` | ″ | Popovers, dialogs, choice tiles (616:1685). |
 | `--portal-radius-panel` | `9px` | ″ | The outer top corner of panels, the stage and the composer (906:19804). |
@@ -1213,16 +1229,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--sessions-pane-min-width` | `17.5rem` | ″ | Below this the New-chat split and the agent cards start to truncate (sash drags); the sash reaches 40px past the default. |
 | `--sessions-pane-max-width` | `23.75rem` | ″ |  |
 | `--sessions-pane-collapse-width` | `calc(var(--sessions-pane-min-width) - 4.5rem)` | ″ | Dragging the sash this far under the minimum folds the sidebar away (1054:22350), as ⌘B does; a drag that stops short of it rests at the minimum. Classic has no such width, so it never folds. |
-| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 24px over New chat (its own 12 plus the list's 12px top pad). |
-| `--portal-sidebar-head-bottom` | `1.5rem` | ″ |  |
-| `--portal-sidebar-head-start` | `1.875rem` | ″ |  |
-| `--portal-sidebar-head-end` | `1.75rem` | ″ |  |
-| `--portal-sidebar-wordmark-size` | `2rem` | ″ | Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). |
-| `--portal-sidebar-wordmark-line` | `2.25rem` | ″ |  |
+| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 24px over New chat (its own 12 plus the list's 12px top pad). `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-head-bottom` | `1.5rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-head-start` | `1.875rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-head-end` | `1.75rem` | ″ | `(max-width: 639.98px)`: `0.75rem`. |
+| `--portal-sidebar-wordmark-size` | `2rem` | ″ | Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). `(max-width: 639.98px)`: `1.5rem`. |
+| `--portal-sidebar-wordmark-line` | `2.25rem` | ″ | `(max-width: 639.98px)`: `1.75rem`. |
 | `--portal-sidebar-wordmark-tracking` | `-1px` | ″ |  |
 | `--portal-sidebar-wordmark-gap` | `0.625rem` | ″ |  |
-| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 12px between the actions and the first section. |
-| `--portal-sidebar-bleed` | `0.75rem` | ″ |  |
+| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 12px between the actions and the first section. `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-bleed` | `0.75rem` | ″ | `(max-width: 639.98px)`: `0.375rem`. |
 | `--portal-sidebar-gutter` | `calc(var(--portal-sidebar-inset) - var(--portal-sidebar-bleed))` | ″ |  |
 | `--portal-sidebar-actions-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-row` | `2rem` | ″ | A caption sits 10px under what precedes it and 16px over its first row's text; rows are 20px of text 16px apart (36 pitch, 04 · Workspace/Agent); an agent's chats are 40px (16292:15602). |
@@ -1235,7 +1251,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-label-bottom` | `0.5rem` | ″ |  |
 | `--portal-sidebar-dot` | `0.3125rem` | ″ | The 5px leading dot, 12px before the title (16px past its box in Figma's item). |
 | `--portal-sidebar-dot-gap` | `0.75rem` | ″ |  |
-| `--portal-sidebar-caption` | `0.625rem` | ″ | Tags, ages and statuses: Figma's Nous/Uppercase, the mono signal font at 10px, 0.6px tracking. |
+| `--portal-sidebar-caption` | `var(--portal-type-meta-size)` | ″ | Tags, ages and statuses: Figma's Nous/Uppercase at 0.6px tracking, on the shared 12px meta step (LB-08, HADESK-322: no redesign label under the 11px floor; Figma draws 10). |
 | `--portal-sidebar-caption-tracking` | `0.06em` | ″ |  |
 | `--portal-sidebar-meta-font` | `var(--portal-font-signal)` | ″ |  |
 | `--portal-sidebar-label-font` | `var(--portal-font-signal)` | ″ | Section captions: Nous/Metadata, the mono signal font in sentence case (16292:15526); 14px where Figma draws 13, as every 13px UI step (type.css › --portal-type-ui-size). |
@@ -1271,11 +1287,11 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-inset` | `0.25rem` | ″ | Agent cards (16292:15592): radius 9, 6px leading pad (12 to the name past the 32px tile), 16px trailing, 12px over and under, a soft drop shadow. The open agent is the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 / blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as blue .10 on white .80 under a 1px brand rule, the open one solid brand, the others brand .10 (16292:25188, 16292:25226), the texture at 90%. |
 | `--portal-sidebar-agent-radius` | `9px` | ″ |  |
 | `--portal-sidebar-agent-pad-block` | `0.75rem` | ″ |  |
-| `--portal-sidebar-agent-pad-start` | `0.375rem` | ″ |  |
-| `--portal-sidebar-agent-pad-end` | `1rem` | ″ |  |
-| `--portal-sidebar-agent-gap` | `0.75rem` | ″ |  |
-| `--portal-sidebar-agent-action-gap` | `0.25rem` | ″ |  |
-| `--portal-sidebar-agent-avatar` | `2rem` | ″ |  |
+| `--portal-sidebar-agent-pad-start` | `0.375rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
+| `--portal-sidebar-agent-pad-end` | `1rem` | ″ | `(max-width: 639.98px)`: `0.25rem`. |
+| `--portal-sidebar-agent-gap` | `0.75rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
+| `--portal-sidebar-agent-action-gap` | `0.25rem` | ″ | `(max-width: 639.98px)`: `0`. |
+| `--portal-sidebar-agent-avatar` | `2rem` | ″ | `(max-width: 639.98px)`: `1.75rem`. |
 | `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-round)` | ″ |  |
 | `--portal-sidebar-agent-shadow` | `0 1px 4px var(--portal-raw-shadow-20)` | `0 0 transparent` |  |
 | `--portal-sidebar-agent-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 30%, transparent)) )` | `color-mix( in srgb, var(--portal-raw-blue) 10%, color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent) )` |  |
@@ -1287,21 +1303,24 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-subtitle` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-agent-subtitle-open` | `var(--ui-text-secondary)` | `var(--ui-text-quaternary)` | On the open agent's brand slab the floor needs .7 to hold 4.5:1. |
 | `--portal-sidebar-chats-pad` | `0.375rem` | ″ | An agent's chats (list 1250:37633): 6px over and under, rows as wide as the agent's card, the dot 24px into the row, the title 22px after it, the age 14px from the row's end. |
-| `--portal-sidebar-chat-start` | `0.75rem` | ″ |  |
-| `--portal-sidebar-chat-end` | `0.625rem` | ″ |  |
+| `--portal-sidebar-chat-start` | `0.75rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
+| `--portal-sidebar-chat-end` | `0.625rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
 | `--portal-sidebar-chat-dot-gap` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-title` | `calc( var(--portal-sidebar-chat-start) + var(--portal-sidebar-dot) + var(--portal-sidebar-chat-dot-gap) )` | ″ |  |
 | `--portal-sidebar-branch-indent` | `1.5rem` | ″ | Branched chat rows (Figma 3159:10891 / 3159:10935): indented 24px from the parent's leading edge with zero connector lines/elbows; 32px pill on a 36px pitch (4px gap) and 10px inner horizontal padding. |
 | `--portal-sidebar-branch-row` | `2rem` | ″ |  |
 | `--portal-sidebar-branch-gap` | `0.25rem` | ″ |  |
 | `--portal-sidebar-branch-pad` | `0.625rem` | ″ |  |
+| `--portal-sidebar-branch-arrow-slot` | `1rem` | ″ | The corner arrow before a nested chat's title (3159:10935): a 10x11 glyph in a 16px slot, tertiary ink quieted to Figma's .42 so the marker reads without competing with the title. |
+| `--portal-sidebar-branch-arrow-ink` | `color-mix(in srgb, var(--ui-text-tertiary) 42%, transparent)` | ″ |  |
 | `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A draft row's ring and the project draft chat's dot; a read session row draws no dot. |
 | `--portal-sidebar-label` | `var(--ui-text-quaternary)` | ″ | Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. |
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |
 | `--portal-sidebar-orange` | `var(--portal-status-pending)` | ″ |  |
 | `--portal-device-dot` | `0.375rem` | ″ | Device row (HADESK-435): a 6px dot, the name, the folded count, a reserved 88px status slot, New agent, and the disclosure at the far right. The dropdown is 300 wide with 16px insets and 36px detail/action rows; it borrows the sidebar's popover radius and the floating shadow. |
-| `--portal-device-status-slot` | `5.5rem` | ″ |  |
+| `--portal-device-heading-gap` | `0.25rem` | ″ | `(max-width: 639.98px)`: `0.125rem`. |
+| `--portal-device-status-slot` | `5.5rem` | ″ | `(hover: none), (pointer: coarse)`: `1.75rem`. |
 | `--portal-device-menu-width` | `18.75rem` | ″ |  |
 | `--portal-device-menu-radius` | `var(--portal-sidebar-popover-radius)` | ″ |  |
 | `--portal-device-row` | `2.25rem` | ″ |  |
@@ -1522,8 +1541,10 @@ the composer card, the sidebar's agent slabs) and the skin's own primary (`--dt-
 shared component's default button outside pages and dialogs still paints) stay as they are. Every
 accent keeps the blue's AA duties in both modes (`tokens/portal-accent-contrast.test.ts`).
 
-A newcomer's empty chat is headed like the splash ("Welcome to Hermes", Figma 18695:18388) and the
-composer asks for a task instead of rotating starters (`app/discovery/starter-ideas.tsx`). The
+A newcomer's empty chat is headed in two lines ("Welcome to Hermes Agent" over "What would you like
+your agent to work on?", Figma 18695:18388; the heading names the hosted Portal where sign up is
+required) and the composer asks for a task instead of rotating starters
+(`app/discovery/starter-ideas.tsx`). The
 starter-idea strip the spec drew under it (four ideas with their glyphs, then Hide) was removed
 (HADESK-65). Where the visitor must sign up before anything runs (`store/visitor-access.ts`; no page
 served today asks it), the composer's model
@@ -1566,22 +1587,24 @@ page components at `--portal-sidebar-*`.
 Phase B unified cards (U1: 2% fill, 5% hairline, r4), page rhythm (U2: 32), page tabs (U3), in-card
 dividers (U4: ink 3, light ink 5), row hover outside the sidebar (U5), danger (U10), display-lg (U11),
 the text ladder outside the sidebar (U12), dialogs and drawers (U13: 24 padding and gap, 44px footer
-actions), page focus rings (U16), brand selection (U17: 25% / light 12%) and control and floating
-states (U18). What remains, one reviewable change per row:
+actions), page focus rings (U16), brand selection (U17: 25% / light 12%), control and floating
+states (U18) and units (U19: the guard finds no px or rem font size, line height or radius and its
+baseline is empty; the agent pages, `agent-settings.css` and `settings-editor.css`, state every
+length in rem or a token, with only strokes in px). Keycaps (U9: ink 4 under a 1px ink 14 rim, r3,
+11px, on pages and the New agent row), badges (U21: status tones in `--portal-status-online` /
+`--portal-status-pending`, brand tones in the brand roles), alerts (U22: the ink 2 / ink 5 / r4
+card on pages and in dialogs, one status ink per variant on its icon) and field sizes (U23: 24 /
+28 / 36 / 40px for xs / sm / default / lg, a danger stroke on an invalid field) are unified through
+their data slots in `portal-controls.css`. What remains, one reviewable change per row:
 
 | # | Role | Today: value · where | Winner |
 |---|---|---|---|
 | U6 | Neutral selection | the pane tab-strip's active tab (ink 5, no stroke) | ink 5 + 0.5px ink 5 stroke (1036:7409) |
 | U7 | Caption | new-session picker label 0.08em/500/brand ink; gateway menu `tracking-[0.08em]` | 10/1.4, `--portal-tracking-caption` 0.06em, 400, tertiary (1036:7408) |
 | U8 | Chip and Count | new-session tag 0.06em/500/r3; RUNNING/EMPTY chip line boxes | Chip h14 9/0.04em r2, Count h14 10/500 r2 (1036:7318, 856:3474) |
-| U9 | Keycap | New agent row keycaps (0.5px ink 5 rim, ink 5 fill, `portal-pages.css`) vs `[data-slot=kbd]` field ink 4 + 1px control stroke | ink 4 fill, 1px ink 14, r3, 11px (1038:7401) |
 | U14 | Small text in mixed TSX | 14 sizes between 0.6 and 0.82rem and 0.07–0.2em tracking in the classic/portal branches | caption / micro / meta / ui sizes |
 | U15 | Radius by role | `0.5rem` / `0.375rem` (agent overview menu and items), Tailwind `rounded-*` in redesign TSX (G2 warnings) | the seven `--portal-radius-*` roles |
-| U19 | Units | px font sizes, line heights and radii in `agent-settings.css`, `history.css`, capabilities `page.css` (the guard's baseline lists them) | rem through the type tokens |
-| U20 | Spacing drift | 3/5/7/9/11/13/15/17/22/23px insets (catalog, history, settings editor) | the 4px scale; Figma optical offsets keep `/* token-exempt */` |
-| U21 | Status and brand badges | `Badge` success / warn paint Tailwind emerald / amber; default / solid paint the skin's `--dt-primary` (`components/ui/badge.tsx`) | `--portal-status-online` / `--portal-status-pending` and the brand roles in `color.css` |
-| U22 | Alert | the classic card (`rounded-lg`, `bg-card`, `shadow-xs`); warning and success look the same (`components/ui/alert.tsx`) | the redesign card (ink 2 fill, ink 5 hairline, r4) with one status ink per variant |
-| U23 | Field sizes and invalid | Input xs / sm / default render at one height in the redesign; `aria-invalid` has no visible treatment (`components/ui/control.ts`) | one height per size; a danger stroke on an invalid field |
+| U20 | Spacing drift | off-grid insets: the catalog filter row's 15px gap (`catalog-discovery.css`); the agent sheet's 5px window inset and the agent directory's 35px section gap (`agent-settings.css`, kept exact in rem) | the 4px scale; Figma optical offsets keep `/* token-exempt */` |
 
 ### Rules of thumb
 
@@ -1599,6 +1622,13 @@ states (U18). What remains, one reviewable change per row:
   `rounded-ds-card`, `bg-ds-card`, `text-ds-text-3`, from `tokens/tailwind.css`), not arbitrary
   visual values such as a literal rem size, a px radius or an inline colour mix: the
   `hermes-desktop/no-portal-arbitrary` lint warns on them.
+- Status ink in any TSX, mixed included, is a status role: `ds-success`, `ds-warning`, `ds-danger`
+  (`text-ds-warning`, `bg-ds-success/15`, `border-ds-danger/40`), not Tailwind's emerald / amber /
+  red / rose scale. Under the redesign they read `--portal-status-online`,
+  `--portal-status-attention` and `--portal-text-danger`; classic falls back to `--ui-green`,
+  `--ui-status-warning` and the skin's `--dt-destructive`, each with its own light and dark value,
+  so no `dark:` twin is needed. Diff, syntax, ANSI and chart colours are not statuses and keep
+  their palettes (`app/redesign/status-roles.test.ts` lists each one).
 
 ### How to change a token
 
@@ -1802,8 +1832,12 @@ Notes:
 ## Badges — one component
 
 `src/components/ui/badge.tsx`. Variants: `default` (tinted primary), `muted`,
-`warn`, `destructive`, `outline`, `solid` (primary fill — icon-corner counts).
-Sizes: `default`, `xs`, `overlay` (titlebar glyph counts).
+`success`, `warn`, `destructive`, `outline`, `solid` (primary fill — icon-corner counts).
+Sizes: `default`, `xs`, `overlay` (titlebar glyph counts). The badge carries its
+`data-variant`; the redesign paints the tones from it (`portal-controls.css`): `success` /
+`warn` in the online / pending status inks on their own tint, `default` / `solid` in the
+brand roles, `destructive` in the danger family. Pass a variant, not colour classes: the
+redesign repaints by variant, so a colour override on a call site does not reach it.
 
 ## Profile rail
 
@@ -1823,7 +1857,9 @@ blurred backdrop.
 ## Form controls
 
 - **`controlVariants`** (`src/components/ui/control.ts`) is the shared shape for
-  `Input` / `Textarea` / `SelectTrigger`. New text-entry controls compose it.
+  `Input` / `Textarea` / `SelectTrigger`. New text-entry controls compose it, and carry
+  `data-field-size` (their size): the redesign gives each size its own height from it (xs 24,
+  sm 28, default 36, lg 40px) and strokes an `aria-invalid` field in the danger family.
 - **`SearchField`** — borderless, underline-on-focus, auto-width. The only
   search input. Don't build boxed search bars; don't wrap it in a bordered tile.
   Empty lists hide their search field.

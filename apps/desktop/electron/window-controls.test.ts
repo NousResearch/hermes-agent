@@ -82,17 +82,14 @@ describe('performWindowControl', () => {
   })
 })
 
-test('custom window controls use the same WSL kernel fallback as the main process', () => {
-  assert.equal(
-    customWindowControlsEnabled({ env: {}, kernelRelease: '6.6.87.2-microsoft-standard-WSL2', platform: 'linux' }),
-    true
-  )
+test('custom window controls are the renderer default on Windows, Linux and WSLg', () => {
+  assert.equal(customWindowControlsEnabled('win32'), true)
+  assert.equal(customWindowControlsEnabled('linux'), true)
+  assert.equal(customWindowControlsEnabled(), process.platform !== 'darwin')
 })
 
-test('custom window controls read WSL env vars without touching the filesystem', () => {
-  assert.equal(customWindowControlsEnabled({ env: { WSL_INTEROP: '/run/WSL/1_interop' }, platform: 'linux' }), true)
-  assert.equal(customWindowControlsEnabled({ env: {}, platform: 'linux' }), false)
-  assert.equal(customWindowControlsEnabled({ env: { WSL_DISTRO_NAME: 'Ubuntu' }, platform: 'darwin' }), false)
+test('macOS keeps its native traffic lights', () => {
+  assert.equal(customWindowControlsEnabled('darwin'), false)
 })
 
 describe('registerWindowControlIpc', () => {

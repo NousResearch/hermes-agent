@@ -14,6 +14,7 @@ process that already imported it mount it before the listener starts, exactly as
 """
 
 import asyncio
+import dataclasses
 from dataclasses import dataclass
 import errno
 import logging
@@ -122,6 +123,21 @@ class GatewayDashboardMount:
             self._replaced_session_token = web._SESSION_TOKEN
             web._SESSION_TOKEN = token
 
+    def refresh_public_url(self, public_url: str) -> None:
+        """A warm-pool claim set ``webapp.public_url`` under the running listener: trust its host as
+        the mount did. The sign-in gate was built into the server at start, so a URL that would turn
+        it on or off is refused."""
+        webapp = getattr(self._state, "webapp", None)
+        if webapp is None or self.web is None:
+            return
+        from hermes_cli.web_server_boundary import listener_auth_required, public_url_hosts
+        state, host = self.web.app.state, self._state.bound_host
+        if listener_auth_required(host, public_url_hosts(public_url)) != state.auth_required:
+            raise RuntimeError("this listener needs a restart to change whether its public address requires sign-in")
+        self._state.webapp = dataclasses.replace(webapp, public_url=public_url)
+        state.listener_public_url = public_url
+        self.web._configure_auth_gate(host, False, None, None)
+
     def _unbind_state(self) -> None:
         undo_own_sign_in, self._undo_own_sign_in = self._undo_own_sign_in, None
         if undo_own_sign_in is not None:  # a listener mounted next signs in with the configured client
@@ -155,6 +171,10 @@ class GatewayDashboardMount:
             if self._web_import_error is not None:
                 raise RuntimeError(f"dashboard web module unavailable: {self._web_import_error}")
             import importlib
+            # The gateway is never the headless ``hermes serve`` backend: clear an inherited flag
+            # before importing ``web_server`` so ``mount_spa()`` never disables the Webapp (#158262).
+            for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+                os.environ.pop(key, None)
             try:
                 # import_module, not a sys.modules lookup: the module is listed there while another
                 # thread still runs its body. It returns a loaded module at once and waits for one
@@ -652,6 +672,7 @@ class GatewayRuntimeAPI:
             return
         # The ticket names the served profile; this connection binds to that home's authority.
         scope['hermes.session_authority'] = authority
+        from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
         from gateway.session_authorities import owner_scope
         # Counted before the handler fetch yields: the ticket is already redeemed, so an idle check
@@ -666,5 +687,9 @@ class GatewayRuntimeAPI:
                                                   'profile_id': grant['profile_id'],
                                                   'instance_id': grant['instance_id'],
                                                   'capabilities': grant['capabilities'], 'native_bootstrap': True,
-                                                  'profile_scope': grant.get('scope', 'profile')},
+                                                  'profile_scope': grant.get('scope', 'profile'),
+                                                  # The dashboard relays this socket for a client signed in
+                                                  # to it (the grant's ``via``, set at the mint).
+                                                  **({'relayed_login': True}
+                                                     if grant.get('via') == DASHBOARD_LOGIN else {})},
                                 subprotocol=CANONICAL_GATEWAY_PROTOCOL, operator=operator)

@@ -69,6 +69,7 @@ _log = logging.getLogger(__name__)
 
 from hermes_cli.web_server_lifecycle import (
     _dashboard_forwarded_allow_ips,
+    _announce_launch_link,
     _eager_reconcile_own_session_db,
     _maybe_open_browser,
     _port_bind_conflict,
@@ -114,10 +115,10 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
     secondary profile's jobs silently stopped firing until the user next opened it ("tasks on the
     sleeping profile could be idle" — community report, Aug 2026).
     """
-    from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
+    from cron.scheduler_provider import InProcessCronScheduler, effective_cron_scheduler
     from hermes_constants import get_hermes_home, profile_name_for_home
 
-    provider = resolve_cron_scheduler()
+    provider = effective_cron_scheduler()
     own_home = Path(get_hermes_home())
     own_name = profile_name_for_home(own_home) or "default"
     # Ownership is re-checked every tick, not once at startup, so Desktop takes over when the
@@ -228,8 +229,8 @@ from hermes_cli.memory_oauth import router as _memory_oauth_router
 app.include_router(_memory_oauth_router)
 
 # Session token for sensitive endpoints. Resolution lives in the
-# web_server_session_token sibling; it dies with the process and is injected
-# into the SPA HTML so only the web UI can use it.
+# web_server_session_token sibling; it dies with the process unless provisioned. No page carries
+# it: a browser receives it through a one-use launch link (``web_routers.webapp``).
 _SESSION_TOKEN = resolve_session_token()
 _SESSION_HEADER_NAME = "X-Hermes-Session-Token"
 _SSH_OWNER_NONCE: Optional[str] = None
@@ -498,6 +499,9 @@ async def _token_auth_seam(request: Request, call_next):
     + ``token_authenticated`` so downstream gates skip enforcement. Non-token
     routes pass through untouched. ``/api/peer/`` is owned by the peer-pass check instead.
     """
+    if request.url.path == "/api/pool/claim":  # only a warm-pool slot's launch secret opens it; nothing else is tried
+        from hermes_cli.pool_claim import pool_claim_auth_middleware
+        return await pool_claim_auth_middleware(request, call_next)
     from hermes_cli.dashboard_auth.peer_pass import is_peer_path, peer_pass_middleware
     if is_peer_path(request.url.path):  # only a peer pass opens it; nothing else is tried
         return await peer_pass_middleware(request, call_next)
@@ -829,12 +833,13 @@ from hermes_cli.web_routers import (
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
+    pool_claim as _pool_claim_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
 import hermes_cli.web_routers.uploads as _upload_routes
 from fastapi import Depends as _Depends
-from hermes_cli.web_server_surface import route_on as _route_on
+from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
 app.include_router(_files_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
@@ -877,6 +882,7 @@ app.include_router(_webapp_routes.router)
 # The saved-connections proxy checks its surface per request (WebSocket routes take no Request).
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
+app.include_router(_pool_claim_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])
@@ -941,16 +947,21 @@ def _no_auth_provider_message(host: str) -> str:
         gate_reason = f"the auth gate engages on non-loopback binds ({host})"
         fix_hint = ""
 
-    fix_hint += (
-        "Configure an auth provider before exposing the dashboard:\n"
-        "  • Password: set dashboard.basic_auth.username + "
-        "password_hash in config.yaml\n"
-        "    (hash with: python -c \"from "
-        "plugins.dashboard_auth.basic import hash_password; "
-        "print(hash_password('your-password'))\")\n"
-        "  • OAuth: run `hermes dashboard register` (Nous Portal) or "
+    oauth_hint = (
+        "  • OAuth: run `hermes webapp register` (Nous Portal) or "
         "install a DashboardAuthProvider plugin.\n"
-        "  • Deployment token: provision HERMES_DASHBOARD_SESSION_TOKEN "
+        if own_url is not None
+        else "  • OAuth: set dashboard.oauth.client_id / HERMES_DASHBOARD_OAUTH_CLIENT_ID "
+        "(or run `hermes dashboard register` for the legacy standalone dashboard, or "
+        "`hermes webapp register` for the gateway Webapp), or install a "
+        "DashboardAuthProvider plugin.\n"
+    )
+    fix_hint += (
+        "Configure an auth provider before exposing the Webapp or dashboard:\n"
+        "  • Password: run `hermes webapp password` (stores a password hash "
+        "under dashboard.basic_auth in config.yaml).\n"
+        + oauth_hint
+        + "  • Deployment token: provision HERMES_DASHBOARD_SESSION_TOKEN "
         "(a literal token, or 'file:<path>' naming a secret-manager-decrypted "
         "token file) — the bundled session-token provider then authorizes "
         "bearer REST + /api/ws ?token= for token-mode clients such as the "
@@ -1371,7 +1382,10 @@ def _on_server_started(
         print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
     from hermes_cli.subcommands.dashboard import print_deprecation_notice  # after the sentinel: it stays line 1
     print_deprecation_notice(headless=headless, isolated=isolated)
-    _maybe_open_browser(host, actual_port, open_browser, initial_profile)
+    if not headless and private_launch(app.state):
+        _announce_launch_link(app.state, host, actual_port, open_browser, initial_profile)
+    else:
+        _maybe_open_browser(host, actual_port, open_browser, initial_profile)
 
     if start_mcp_discovery_after_bind:
         # Desktop `serve`: the ~350ms `mcp` SDK import holds the GIL while the
@@ -1540,6 +1554,8 @@ def _start_server_runtime(
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
+    if headless:  # the JSON-RPC/WS backend: none of the browser surface's handoff routes
+        app.state.ui_surface = "serve"
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())

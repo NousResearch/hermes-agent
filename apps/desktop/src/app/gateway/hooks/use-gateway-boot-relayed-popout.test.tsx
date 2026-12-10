@@ -340,3 +340,32 @@ it('boots the URL opened by notification-worker.js for a cold relayed click onto
   expect(wsUrl.searchParams.get('profile')).toBe('research')
   expect(requests.some(url => url.pathname === '/hermes/api/profiles')).toBe(false)
 })
+
+it('boots a full-chrome relayed agent peer window onto the relayed gateway', async () => {
+  await bootTab('/hermes/?peer=1&profileWindow=1&connectionId=mini&profile=research#/')
+
+  expect(secondaryWindowOwnerRoute()).toBeNull()
+  expect($desktopBoot.get().running).toBe(false)
+  expect($desktopBoot.get().error).toBeNull()
+  expect($connection.get()).toMatchObject({
+    connectionId: 'mini',
+    mode: 'remote',
+    profile: 'research',
+    registryScoped: true
+  })
+  expect(FakeWebSocket.instances).toHaveLength(1)
+  const wsUrl = new URL(FakeWebSocket.instances[0]!.url)
+  expect(wsUrl.pathname).toBe('/hermes/api/relay/mini/api/ws')
+  expect(wsUrl.searchParams.get('profile')).toBe('research')
+  expect(requests.some(url => url.pathname === '/hermes/api/profiles')).toBe(false)
+})
+
+it('fails closed on a relayed agent peer window when the saved connection was removed', async () => {
+  savedGateways = []
+  await bootTab('/hermes/?peer=1&profileWindow=1&connectionId=mini&profile=research#/')
+
+  expect($desktopBoot.get().running).toBe(false)
+  expect($desktopBoot.get().error).toContain('No connection with id "mini"')
+  expect(FakeWebSocket.instances).toHaveLength(0)
+  expect($connection.get()).toBeNull()
+})

@@ -1228,7 +1228,7 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     repo: `https://github.com/example/${name}`
   }))
 
-  it('keeps the tab row to tabs and puts the tab tools on the row below', async () => {
+  it('puts the tab actions on the tab row and the query toolbar on the row below', async () => {
     queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', library))
     await renderCapabilities()
 
@@ -1238,20 +1238,82 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     const toolsRow = slot('page-sticky-row-secondary')!
 
     expect(tabLabels(tabRow)).toEqual(['Plugins', 'Skills'])
-    // The redesigned catalog has no list view: row 1 is tabs only, its trailing slot stays empty.
+    // The redesigned catalog has no list view: row 1 is tabs plus the tab's own actions.
     expect(within(tabRow).queryByRole('button', { name: 'List view' })).toBeNull()
     expect(within(tabRow).queryByRole('button', { name: 'Card view' })).toBeNull()
-    expect(tabRow.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
+    const tabActions = tabRow.querySelector<HTMLElement>('[data-slot="page-sticky-row-tab-trailing"]')!
+    expect(within(tabActions).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
+    expect(within(tabActions).getByRole('button', { name: 'Plugin options' })).toBeTruthy()
+
+    // HADESK-624: row 2 is the read-only query toolbar — never the tab's management actions.
     expect(within(tabRow).queryByRole('textbox')).toBeNull()
     expect(within(tabRow).queryByRole('button', { name: 'Filters' })).toBeNull()
     expect(within(tabRow).queryByRole('button', { name: 'Sort by' })).toBeNull()
 
     expect(within(toolsRow).getByRole('textbox', { name: 'Search plugins' })).toBeTruthy()
+    expect(within(toolsRow).getByRole('button', { name: 'All' })).toBeTruthy()
     expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
-    expect(within(toolsRow).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
-    expect(within(toolsRow).getByRole('button', { name: 'Show more' })).toBeTruthy()
-    // Plugins has no sort options of its own: the control stays out of its row.
-    expect(within(toolsRow).queryByRole('button', { name: 'Sort by' })).toBeNull()
+    expect(within(toolsRow).getByRole('button', { name: 'Sort by' })).toBeTruthy()
+    expect(within(toolsRow).queryByRole('button', { name: 'Install from Git' })).toBeNull()
+  })
+
+  it('rides the profile scope on the page header, above the tab row', async () => {
+    getProfiles.mockResolvedValue({
+      profiles: [
+        { name: 'default', is_default: true },
+        { name: 'researcher', is_default: false }
+      ]
+    })
+    await renderCapabilities()
+
+    const scope = await waitFor(() => globalThis.document.querySelector<HTMLElement>('[data-slot="capability-scope"]')!)
+
+    // HADESK-624: the inventory's scope governs every tab, so it sits on the H1 row…
+    expect(scope.closest('.portal-page-header-actions')).not.toBeNull()
+    expect(within(scope).getByRole('combobox')).toBeTruthy()
+    // …above the tab row, and outside both sticky rows.
+    expect(slot('page-sticky-row')!.contains(scope)).toBe(false)
+    expect(slot('page-sticky-row-secondary')!.contains(scope)).toBe(false)
+  })
+
+  it('keeps the scope selector hidden while only one profile exists', async () => {
+    await renderCapabilities()
+
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('swaps the tab actions with the tab, leaving the tab row otherwise alone', async () => {
+    await renderCapabilities()
+
+    const actions = () => within(slot('page-sticky-row-tab-trailing')!)
+    expect(actions().getByRole('button', { name: 'Install from Git' })).toBeTruthy()
+    expect(actions().getByRole('button', { name: 'Plugin options' })).toBeTruthy()
+
+    fireEvent.click(within(slot('page-sticky-row')!).getByRole('tab', { name: /^Skills/ }))
+
+    await waitFor(() =>
+      expect(actions().getByRole('button', { name: TRANSLATIONS.en.skills.hub.updateAll })).toBeTruthy()
+    )
+    expect(actions().queryByRole('button', { name: 'Install from Git' })).toBeNull()
+    expect(actions().queryByRole('button', { name: 'Plugin options' })).toBeNull()
+  })
+
+  it('groups the plugin options menu into Updates and Local Files', async () => {
+    await renderCapabilities()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Plugin options' }), {
+      button: 0,
+      pointerType: 'mouse'
+    })
+
+    const p = TRANSLATIONS.en.skills.plugins
+    expect(await screen.findByRole('menuitem', { name: p.checkForUpdates })).toBeTruthy()
+    expect(screen.getByText(p.updatesSection)).toBeTruthy()
+    expect(screen.getByText(p.localFilesSection)).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: new RegExp(p.reloadLocalPlugins) })).toBeTruthy()
+    expect(
+      screen.getByRole('menuitem', { name: TRANSLATIONS.en.settings.plugins.openFolder })
+    ).toBeTruthy()
   })
 
   it('changes only the tools row when the tab changes, leaving the tab row alone', async () => {
@@ -1334,8 +1396,9 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(panel.contains(sort)).toBe(false)
     expect(within(panel).queryByRole('button', { name: 'Sort by' })).toBeNull()
     expect(within(panel).queryByText('Sort by')).toBeNull()
-    // The tab's own groups stay inside the popover.
-    expect(within(panel).getByRole('button', { name: 'Installed' })).toBeTruthy()
+    // Installed lives in the toolbar's segmented control, not duplicated inside the popover.
+    expect(within(panel).queryByRole('button', { name: 'Installed' })).toBeNull()
+    expect(within(toolsRow).getByRole('button', { name: /^Installed / })).toBeTruthy()
     expect(within(panel).getByText('Source')).toBeTruthy()
     expect(within(panel).getByText('Category')).toBeTruthy()
     expect(within(panel).getByText('Tags')).toBeTruthy()
@@ -1354,6 +1417,12 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
   })
 
   it('mounts the second row for Plugins and Skills only, keeping Connections at one row', async () => {
+    getProfiles.mockResolvedValue({
+      profiles: [
+        { name: 'default', is_default: true },
+        { name: 'ops', is_default: false }
+      ]
+    })
     const renderTab = async (path: string, View: ComponentType) => {
       await act(async () => {
         render(

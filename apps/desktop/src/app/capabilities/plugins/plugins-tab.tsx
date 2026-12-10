@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { createElement, memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -7,24 +7,21 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
 import { $pluginRecords, enablePackageDesktopHalf, type PluginRecord, setPluginEnabled } from '@/contrib/plugins-store'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-loader'
 import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw, Trash2 } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import {
@@ -33,7 +30,6 @@ import {
   isAgentPluginRestartRequired,
   pendingRestartKeysInScope
 } from '@/store/agent-plugin-restart'
-import { removeDesktopPluginHalf } from '@/store/agent-plugins'
 import {
   $agentPluginBusy,
   $agentPlugins,
@@ -44,14 +40,10 @@ import {
   type AgentPluginRow,
   type AgentPluginServerState,
   type AgentPluginToggleResult,
-  type GatewayRequest,
-  isCurrentAgentPluginRequest,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
-  removeAgentPlugin,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
-import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { openCatalogPluginInstall } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
@@ -60,8 +52,7 @@ import {
   $pluginUpdateAllRunning,
   isPluginUpdateAllRunning,
   loadPluginAutoUpdate,
-  setPluginAutoUpdate,
-  updateAllAgentPlugins
+  setPluginAutoUpdate
 } from '@/store/plugin-update-all'
 import { $connection, $gatewayState } from '@/store/session'
 import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
@@ -81,12 +72,32 @@ import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
-import { runPluginUpdate } from './plugin-update'
-import { PluginUpdateAllActions } from './plugin-update-all'
+import {
+  removableAgentPlugin,
+  rescanAll,
+  runAgentPluginUninstall,
+  runDesktopPluginUninstall
+} from './plugin-uninstall'
+import { runPluginUpdate, updateTargetLabel } from './plugin-update'
+import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './plugin-update-all'
 
 /** Deep-link anchor for a package row (`/capabilities?tab=plugins&plugin=<key>`).
  *  Accepts the agent key, the agent name, or the desktop record id. */
 export const pluginElementId = (target: string) => `plugin-${target}`
+
+/** Join a row's optional controls: none renders nothing, one renders as-is, and several share a
+ *  single inline flex group so a catalog card header never stacks or crowds them. */
+export function pluginControlGroup(controls: (ReactNode | false | null | undefined)[]): ReactNode {
+  const present = controls.filter((control): control is ReactNode => Boolean(control))
+
+  if (present.length === 0) {
+    return null
+  }
+
+  return present.length === 1
+    ? present[0]
+    : createElement('span', { className: 'inline-flex shrink-0 items-center gap-2' }, ...present)
+}
 
 /** Derive the bare profile name a `plugins.manage` call should target. */
 function profileParam(scope: ProfileScope): null | string {
@@ -121,24 +132,6 @@ async function revealPluginsDir() {
   } catch (err) {
     notifyError(err, 'Could not resolve the plugins folder')
   }
-}
-
-/** Copy any changed unified desktop halves into the app root FIRST, then
- *  rescan the root — a concurrent scan would read the pre-copy state. */
-async function rescanAll(requestGateway: GatewayRequest, scope: null | string) {
-  if (!isCurrentAgentPluginRequest(requestGateway)) {
-    return
-  }
-
-  if (requestGateway.ownerKey) {
-    await loadAgentPlugins(requestGateway, scope)
-
-    return
-  }
-
-  await window.hermesDesktop?.reconcileDesktopPlugins?.().catch(() => undefined)
-  await discoverRuntimePlugins()
-  await loadAgentPlugins(requestGateway, scope)
 }
 
 /** Open the dual-target install modal pre-filled to install ONLY the agent
@@ -182,14 +175,6 @@ const SERVER_TONE = {
   missing_app: 'destructive',
   unsupported_gpu: 'destructive'
 } as const satisfies Record<AgentPluginServerState, 'destructive' | 'success' | 'warn'>
-
-/** What the Update button moves to: the catalog's version label or short pin, else a git install's target. */
-const updateTargetLabel = (agent: AgentPluginRow) =>
-  agent.catalog_version ?? agent.catalog_sha?.slice(0, 8) ?? shortTarget(agent.update_target)
-
-/** A full commit shortens to 8 characters; a feed version stays as it is. */
-const shortTarget = (target?: string) =>
-  target && /^[0-9a-f]{40}$/i.test(target) ? target.slice(0, 8) : (target ?? '')
 
 function KindBadge({ kind }: { kind: PackageKind }) {
   const { t } = useI18n()
@@ -266,11 +251,6 @@ function Dash() {
     </span>
   )
 }
-
-// Only what lives under the profile's plugins dir ("user", or "git" when it was cloned there) can
-// be uninstalled: bundled plugins are refused by the backend and entrypoint (pip-installed) ones go
-// with their package.
-const removableAgentPlugin = (agent: AgentPluginRow) => agent.source === 'user' || agent.source === 'git'
 
 function UninstallRow({
   name,
@@ -396,7 +376,7 @@ function PluginRestartBanner({
   return (
     <Alert
       className={cn(
-        'items-center border-amber-500/40 bg-amber-500/10 text-foreground [&>svg]:mt-0 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300',
+        'items-center border-ds-warning/40 bg-ds-warning/10 text-foreground [&>svg]:mt-0 [&>svg]:text-ds-warning',
         !agentLayout && 'mx-6 mt-3 w-auto shrink-0'
       )}
       data-slot="plugin-restart-banner"
@@ -420,12 +400,12 @@ function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () =>
 
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-ds-warning/40 bg-ds-warning/10 px-3 py-2 text-xs text-foreground"
       data-slot="plugin-restart-notice"
       role="status"
     >
       <span className="inline-flex min-w-0 items-center gap-2">
-        <AlertTriangle aria-hidden className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+        <AlertTriangle aria-hidden className="size-3.5 shrink-0 text-ds-warning" />
         <span>{p.restartRequiredTip}</span>
       </span>
       <Button disabled={restarting} onClick={onRestart} size="xs" variant="secondary">
@@ -658,23 +638,42 @@ function PackageRow({
 export function PluginActions({
   profile,
   install = true,
-  checkForUpdates = false
+  checkForUpdates = false,
+  pendingUpdates = 0
 }: {
   profile: ProfileScope
   install?: boolean
   /** The agent's own Plugins page: offer the on-demand update check (never the classic header). */
   checkForUpdates?: boolean
+  /** Installed plugins with an upstream update; the `···` menu badges Update all when > 0. */
+  pendingUpdates?: number
 }) {
   const { t } = useI18n()
   const portal = usePortalShell()
   const d = t.settings.plugins
   const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
+  const owner = useSettingsOwner()
   const gatewayState = useStore($gatewayState)
   const scope = profileParam(profile)
   const auto = useStore($pluginAutoUpdate)
   const autoForScope = auto && auto.profile === scope && auto.ownerKey === requestGateway.ownerKey ? auto : null
   const updateRunning = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope, requestGateway.ownerKey)
+  const [checking, setChecking] = useState(false)
+
+  const runCheckForUpdates = async () => {
+    if (checking) {
+      return
+    }
+
+    setChecking(true)
+
+    try {
+      await checkPluginUpdates(requestGateway, scope, p)
+    } finally {
+      setChecking(false)
+    }
+  }
 
   useEffect(() => {
     if (portal && !checkForUpdates && gatewayState === 'open') {
@@ -682,86 +681,101 @@ export function PluginActions({
     }
   }, [checkForUpdates, gatewayState, portal, requestGateway, scope])
 
-  // Foundations 03.1 / HADESK-262: in the redesigned 48px tab bar, keep one secondary action
-  // ("Install from Git") and fold Auto-update, Update all, Open folder, and Rescan into `···`
-  // so the bar stays strictly one row and never floats Auto-update above it.
+  // Foundations 03.1 / HADESK-624: the redesigned tab row keeps two 32px icon controls — `+`
+  // (Install from Git) and `···` (this menu), grouped into Updates and Local Files so the actions
+  // read as the groups they belong to.
   if (portal && !checkForUpdates) {
     const runUpdateAll = async () => {
       if (updateRunning) {
         return
       }
 
-      try {
-        const result = await updateAllAgentPlugins(requestGateway, scope)
-
-        if (result.rows.length === 0) {
-          notify({ kind: 'success', message: p.updateAllNone })
-
-          return
-        }
-
-        const message = p.updateAllDone(result.updated, result.review, result.failed)
-
-        if (result.failed > 0) {
-          notifyError(new Error(message), p.updateAllFailed)
-        } else {
-          notify({ kind: result.updated > 0 ? 'success' : 'info', message })
-        }
-      } catch (err) {
-        notifyError(err, p.updateAllFailed)
-      }
+      await updateAllPlugins(requestGateway, scope, owner, p)
     }
+
+    const sectionClass =
+      'px-2 pb-1 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)'
 
     return (
       <>
         {install && (
-          <Button
-            aria-label={d.installModal.installFromGit}
-            className="plugin-install-action h-9 shrink-0 whitespace-nowrap"
-            onClick={() =>
-              openPluginInstallRequest({
-                profile: scope,
-                repo: '',
-                ...(requestGateway.ownerKey ? { legacyHint: 'agent' as const } : {})
-              })
-            }
-            size="sm"
-            type="button"
-            variant="secondary"
-          >
-            <Codicon name="add" />
-            <span>{d.installModal.installFromGit}</span>
-          </Button>
+          <Tip label={d.installModal.installFromGit}>
+            <Button
+              aria-label={d.installModal.installFromGit}
+              onClick={() =>
+                openPluginInstallRequest({
+                  profile: scope,
+                  repo: '',
+                  ...(requestGateway.ownerKey ? { legacyHint: 'agent' as const } : {})
+                })
+              }
+              size="icon-sm"
+              type="button"
+              variant="ghost"
+            >
+              <Codicon name="add" />
+            </Button>
+          </Tip>
         )}
         <DropdownMenu>
-          <Tip label={t.catalog.more}>
+          <Tip label={p.pluginOptions}>
             <DropdownMenuTrigger asChild>
-              <Button aria-label={t.catalog.more} className="h-9 w-9 shrink-0" size="icon-sm" type="button" variant="ghost">
+              <Button aria-label={p.pluginOptions} size="icon-sm" type="button" variant="ghost">
                 <MoreHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
           </Tip>
-          <DropdownMenuContent align="end">
+          <DropdownMenuContent align="end" className="w-64">
+            <DropdownMenuLabel className={sectionClass}>{p.updatesSection}</DropdownMenuLabel>
             {autoForScope && (
-              <>
-                <DropdownMenuCheckboxItem
-                  checked={autoForScope.autoApply}
-                  onCheckedChange={enable =>
-                    void setPluginAutoUpdate(requestGateway, scope, enable).catch(err =>
-                      notifyError(err, p.autoUpdateFailed)
-                    )
-                  }
-                  onSelect={event => event.preventDefault()}
+              <DropdownMenuItem
+                aria-checked={autoForScope.autoApply}
+                onSelect={event => {
+                  // Keep the menu open so the switch is seen flipping.
+                  event.preventDefault()
+                  void setPluginAutoUpdate(requestGateway, scope, !autoForScope.autoApply).catch(err =>
+                    notifyError(err, p.autoUpdateFailed)
+                  )
+                }}
+                role="menuitemcheckbox"
+              >
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span>{p.autoUpdate}</span>
+                  <span className="text-(--ui-text-tertiary)">{p.autoUpdateHint}</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors',
+                    autoForScope.autoApply
+                      ? 'border-transparent bg-primary'
+                      : 'border-[color-mix(in_srgb,var(--dt-foreground)_18%,transparent)] bg-[color-mix(in_srgb,var(--dt-background)_58%,var(--dt-input))]'
+                  )}
                 >
-                  {p.autoUpdate}
-                </DropdownMenuCheckboxItem>
-                <DropdownMenuSeparator />
-              </>
+                  <span
+                    className={cn(
+                      'block size-3 rounded-full transition-transform',
+                      autoForScope.autoApply ? 'translate-x-3.5 bg-background' : 'translate-x-0 bg-foreground'
+                    )}
+                  />
+                </span>
+              </DropdownMenuItem>
             )}
+            <DropdownMenuItem disabled={checking} onSelect={() => void runCheckForUpdates()}>
+              <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
+              <span>{checking ? p.checkingForUpdates : p.checkForUpdates}</span>
+            </DropdownMenuItem>
             <DropdownMenuItem disabled={updateRunning} onSelect={() => void runUpdateAll()}>
               <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
               <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
+              {pendingUpdates > 0 && (
+                <span className="ms-auto rounded-full bg-(--ui-bg-tertiary) px-1.5 text-[0.625rem] tabular-nums text-(--ui-text-secondary)">
+                  {pendingUpdates}
+                </span>
+              )}
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className={sectionClass}>{p.localFilesSection}</DropdownMenuLabel>
             {!requestGateway.ownerKey && (
               <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
                 <FolderOpen className="size-3.5" />
@@ -771,11 +785,14 @@ export function PluginActions({
             <DropdownMenuItem
               onSelect={() => {
                 triggerHaptic('selection')
-                void rescanAll(requestGateway, scope)
+                void rescanAll(requestGateway, scope, owner)
               }}
             >
               <RefreshCw className="size-3.5" />
-              <span>{d.rescan}</span>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span>{p.reloadLocalPlugins}</span>
+                <span className="text-(--ui-text-tertiary)">{p.reloadLocalPluginsHint}</span>
+              </span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -813,7 +830,7 @@ export function PluginActions({
           aria-label={d.rescan}
           onClick={() => {
             triggerHaptic('selection')
-            void rescanAll(requestGateway, scope)
+            void rescanAll(requestGateway, scope, owner)
           }}
           size="icon-xs"
           variant="ghost"
@@ -964,11 +981,11 @@ export const PluginsTab = memo(function PluginsTab({
     (row: AgentPluginRow) => {
       void runPluginUpdate(requestGateway, row, scope, p).then(outcome => {
         if (outcome.kind === 'applied') {
-          void rescanAll(requestGateway, scope)
+          void rescanAll(requestGateway, scope, owner)
         }
       })
     },
-    [p, requestGateway, scope]
+    [owner, p, requestGateway, scope]
   )
 
   const installedEntries = useMemo(() => {
@@ -1026,62 +1043,13 @@ export const PluginsTab = memo(function PluginsTab({
   const isInstalled = useCallback((entry: CatalogEntry) => packageById.has(entry.id), [packageById])
 
   const handleAgentRemove = useCallback(
-    (row: AgentPluginRow, desktop: null | PluginRecord) => {
-      void confirm({
-        confirmLabel: p.uninstall,
-        description: p.uninstallConfirmBody(row.name, label),
-        destructive: true,
-        title: p.uninstallConfirmTitle(row.name)
-      }).then(async ok => {
-        if (!ok) {
-          return
-        }
-
-        if (
-          (await removeAgentPlugin(requestGateway, row.name, p.uninstallFailed(row.name), scope)) &&
-          isCurrentAgentPluginRequest(requestGateway)
-        ) {
-          notify({ kind: 'success', message: p.uninstalled(row.name) })
-
-          // Prunes the app-level desktop half whose source package just went
-          // away; its folder grants go with it, and only then (another profile
-          // may still install the package).
-          void rescanAll(requestGateway, scope)
-            .then(() => desktop && revokeGrantsIfUninstalled(desktop.id))
-            .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
-        }
-      })
-    },
-    [label, p, requestGateway, scope]
+    (row: AgentPluginRow, desktop: null | PluginRecord) =>
+      void runAgentPluginUninstall(requestGateway, row, desktop, { owner, scope, scopeLabel: label }, p),
+    [label, owner, p, requestGateway, scope]
   )
 
   const handleDesktopRemove = useCallback(
-    (record: PluginRecord) => {
-      void confirm({
-        confirmLabel: p.uninstall,
-        description: p.uninstallDesktopConfirmBody(record.name),
-        destructive: true,
-        title: p.uninstallConfirmTitle(record.name)
-      }).then(async ok => {
-        if (!ok) {
-          return
-        }
-
-        // A browser-hosted tab has no Electron to delete the folder: the host that serves it does.
-        const result = await uninstallDiskPlugin(
-          record.id,
-          isBrowserHostedDesktop()
-            ? ({ name }) => removeDesktopPluginHalf(requestGateway, { name, profile: scope })
-            : undefined
-        )
-
-        if (result.ok) {
-          notify({ kind: 'success', message: p.uninstalledDesktop(record.name) })
-        } else {
-          notifyError(result.error, p.uninstallFailed(record.name))
-        }
-      })
-    },
+    (record: PluginRecord) => void runDesktopPluginUninstall(requestGateway, record, scope, p),
     [p, requestGateway, scope]
   )
 
@@ -1185,83 +1153,104 @@ export const PluginsTab = memo(function PluginsTab({
     [scope]
   )
 
+  // Card/row controls for an installed plugin: Update whenever its catalog or git target moved (the
+  // market shows it on the card too). Removal is not a neighbourly click away from the switch: it
+  // lives in the row's ⋯ menu, and every entry point confirms first.
+  const installedRowUpdate = useCallback(
+    (pkg: PluginPackage) => {
+      const { agent, desktop } = pkg
+      const busy = agent
+        ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+        : Boolean(desktop && desktopBusyId === desktop.id)
+      const updateLabel = agent ? p.updateToPin(updateTargetLabel(agent)) : ''
+
+      return agent && agent.update_available ? (
+        <Button
+          aria-label={updateLabel}
+          className={installedOnly ? undefined : 'whitespace-nowrap'}
+          disabled={busy}
+          key="update"
+          onClick={() => handleAgentUpdate(agent)}
+          size="xs"
+          variant="textStrong"
+        >
+          {/* The market's narrow cards get the short label; the agent page spells out the target. */}
+          {installedOnly ? updateLabel : t.common.update}
+        </Button>
+      ) : null
+    },
+    [busyKey, desktopBusyId, handleAgentUpdate, installedOnly, p, t.common.update]
+  )
+
+  // Uninstall lives behind the row's ⋯ menu, after the switch: removing a plugin must not sit one
+  // stray click from turning it off. Only the agent page's row and a standalone desktop plugin own
+  // removal here; the detail panel keeps its full-width UninstallRow.
+  const installedRowMenu = useCallback(
+    (pkg: PluginPackage) => {
+      const { agent, desktop } = pkg
+      const canUninstall = Boolean(installedOnly && agent && removableAgentPlugin(agent))
+      const desktopRemovable = Boolean(
+        installedOnly && desktop && desktop.kind === 'disk' && !desktop.packageName && !agent
+      )
+
+      if (!canUninstall && !desktopRemovable) {
+        return null
+      }
+
+      const busy = agent
+        ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+        : Boolean(desktop && desktopBusyId === desktop.id)
+      const uninstall = () => {
+        if (canUninstall && agent) {
+          handleAgentRemove(agent, desktop ?? null)
+        } else if (desktopRemovable && desktop) {
+          handleDesktopRemove(desktop)
+        }
+      }
+
+      return (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              aria-label={`${t.catalog.more}: ${pkg.name}`}
+              disabled={busy}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              <MoreHorizontal className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={busy} onSelect={uninstall} variant="destructive">
+              <Trash2 className="size-3.5" />
+              <span>{p.uninstall}</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )
+    },
+    [busyKey, desktopBusyId, handleAgentRemove, handleDesktopRemove, installedOnly, p.uninstall, t.catalog.more]
+  )
+
   const renderInstalledAction = useCallback(
-    (entry: CatalogEntry) => {
+    (entry: CatalogEntry, surface: 'detail' | 'item' = 'item') => {
       const pkg = packageById.get(entry.id)
 
       if (!pkg) {
         return null
       }
 
-      const { agent, desktop } = pkg
-      // The agent's own page is its control surface: update and uninstall live on the row, not only
-      // in the detail pane (which keeps them too). A standalone desktop plugin's own Uninstall is the
-      // app-wide one — uninstalling its agent half would leave this row's folder behind.
-      const canUpdate = Boolean(installedOnly && agent?.update_available)
-      const canUninstall = Boolean(installedOnly && agent && removableAgentPlugin(agent))
-      const desktopRemovable = Boolean(
-        installedOnly && desktop && desktop.kind === 'disk' && !desktop.packageName && !agent
-      )
-      const busy = agent
-        ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
-        : Boolean(desktop && desktopBusyId === desktop.id)
+      // The detail's own panel spells out update and uninstall; a row keeps them in its controls,
+      // with removal after the switch in its ⋯ menu.
+      const controls =
+        surface === 'item'
+          ? [installedRowUpdate(pkg), packageSwitch(pkg), installedRowMenu(pkg)]
+          : [packageSwitch(pkg)]
 
-      if (agent && (canUpdate || canUninstall)) {
-        return (
-          <>
-            {canUpdate && (
-              <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
-                {p.updateToPin(updateTargetLabel(agent))}
-              </Button>
-            )}
-            {canUninstall && (
-              <Button
-                aria-label={`${p.uninstall}: ${pkg.name}`}
-                className="text-destructive hover:text-destructive"
-                disabled={busy}
-                onClick={() => handleAgentRemove(agent, desktop ?? null)}
-                size="xs"
-                variant="text"
-              >
-                {p.uninstall}
-              </Button>
-            )}
-            {packageSwitch(pkg)}
-          </>
-        )
-      }
-
-      if (desktopRemovable && desktop) {
-        return (
-          <>
-            <Button
-              aria-label={`${p.uninstall}: ${pkg.name}`}
-              className="text-destructive hover:text-destructive"
-              disabled={busy}
-              onClick={() => handleDesktopRemove(desktop)}
-              size="xs"
-              variant="text"
-            >
-              {p.uninstall}
-            </Button>
-            {packageSwitch(pkg)}
-          </>
-        )
-      }
-
-      return packageSwitch(pkg)
+      return pluginControlGroup(controls)
     },
-    [
-      busyKey,
-      desktopBusyId,
-      handleAgentRemove,
-      handleAgentUpdate,
-      handleDesktopRemove,
-      installedOnly,
-      p,
-      packageById,
-      packageSwitch
-    ]
+    [installedRowMenu, installedRowUpdate, packageById, packageSwitch]
   )
 
   const renderInstalledDetail = useCallback(
@@ -1335,15 +1324,26 @@ export const PluginsTab = memo(function PluginsTab({
     ]
   )
 
+  const pendingUpdateCount = useMemo(
+    () => installedEntries.filter(entry => entry.updateAvailable).length,
+    [installedEntries]
+  )
+  const updateAllRunning = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope, requestGateway.ownerKey)
+  const onUpdateAll = useCallback(
+    () => void updateAllPlugins(requestGateway, scope, owner, p),
+    [owner, p, requestGateway, scope]
+  )
+
   const headerActions = useMemo(
     () => (
       <PluginActions
         checkForUpdates={installedOnly}
         install={!installedOnly || settingsOwnerElsewhere(owner)}
+        pendingUpdates={pendingUpdateCount}
         profile={profile}
       />
     ),
-    [installedOnly, owner, profile]
+    [installedOnly, owner, pendingUpdateCount, profile]
   )
 
   const pendingRestartNames = useMemo(() => {
@@ -1416,10 +1416,12 @@ export const PluginsTab = memo(function PluginsTab({
       // CatalogEntry has no `tier` field, so don't "fix" this to entry.tier.
       onInstall={handleInstall}
       onQueryChange={onQueryChange}
+      onUpdateAll={onUpdateAll}
       query={query}
       renderInstalledAction={renderInstalledAction}
       renderInstalledDetail={renderInstalledDetail}
       selectedEntryId={selectedEntryId}
+      updateAllRunning={updateAllRunning}
     />
   )
 })

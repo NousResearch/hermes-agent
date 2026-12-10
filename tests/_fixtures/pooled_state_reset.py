@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import queue
 import ssl
 import sys
 import types
@@ -400,6 +401,19 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
+def _reset_completion_queue() -> None:
+    """Start the next file on an empty ``process_registry.completion_queue``, as a solo process does.
+
+    Background delegations, cron ``run`` dispatches and watched processes push their completion
+    events onto this process-wide queue; most tests that dispatch one never drain it, so the next
+    file's ``completion_queue.empty()`` assertions read another file's events.
+    """
+    pr = sys.modules.get("terminal_backends.process_registry")
+    registry = getattr(pr, "process_registry", None) if pr is not None else None
+    if registry is not None:
+        registry.completion_queue = queue.Queue()
+
+
 def _reset_update_attempt() -> None:
     """End the ``hermes update`` attempt a test left armed past its commit point.
 
@@ -467,6 +481,19 @@ def _reset_contextvars() -> None:
         session_context._session_context_engaged = False
 
 
+def _reset_speech_interrupt_latch() -> None:
+    """Drop a barge-in latch a test set but no turn consumed.
+
+    ``speech.synthesis.streaming`` keeps one process-wide "the user interrupted the spoken reply"
+    latch (120 s TTL) that the next submitted turn takes and prepends as a model note. A test that
+    latches it (``prompt.submit`` with ``interrupted``, a TTS cut, a listener trip) without running
+    a turn leaves it set, and the next file's first turn sees ``[Note: ...]`` before its prompt.
+    """
+    streaming = sys.modules.get("speech.synthesis.streaming")
+    if streaming is not None:
+        streaming._interrupted_at = None
+
+
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
     """Reset leaked process singletons after *item*'s fixtures have torn down."""
     is_e2e = "e2e" in item.path.parts
@@ -477,6 +504,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     _reset_version_info(is_e2e)
     _reset_i18n()
     _reset_update_attempt()
+    _reset_speech_interrupt_latch()
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)
@@ -486,5 +514,6 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         _reset_relay_and_pools()
         _reset_approval_state()
         _reset_retirement_and_receipts()
+        _reset_completion_queue()
         _reset_contextvars()
         _reset_truststore_injection()

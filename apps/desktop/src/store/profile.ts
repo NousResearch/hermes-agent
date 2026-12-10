@@ -19,6 +19,7 @@ import {
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
+import { beginProfilePick } from '@/store/default-profile'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -42,7 +43,7 @@ import {
 } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
-import type { ProfileInfo } from '@/types/hermes'
+import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { $sessionListSpansProfiles } from './shell-policy'
 
@@ -84,11 +85,17 @@ export const $activeProfile = atom<string>('default')
 const NO_PROFILES: ProfileInfo[] = []
 export const $profiles = atom<ProfileInfo[]>(NO_PROFILES)
 
+// The active backend's unfinished profile deletes, which $profiles never lists (see UnfinishedDeletesNotice).
+const NO_UNFINISHED_DELETES: UnfinishedProfileDelete[] = []
+export const $unfinishedProfileDeletes = atom<UnfinishedProfileDelete[]>(NO_UNFINISHED_DELETES)
+
 // Successful lists belong to their source, not whichever gateway is active
 // when a rail renders. A re-home repaints from this cache until the incoming
 // source serves its own list, so a failed incoming read can neither borrow the
 // outgoing source's profiles nor blank a source we already know.
 export const $profilesByConnection = atom<ReadonlyMap<string, ProfileInfo[]>>(new Map())
+// The same per-source cache for unfinished deletes, so a source's notices come back with its list.
+export const $unfinishedDeletesByConnection = atom<ReadonlyMap<string, UnfinishedProfileDelete[]>>(new Map())
 
 // Registry descriptors carry their connection id (a slug, so it never contains
 // ':'); legacy primaries are keyed by endpoint. Null is a reconnect blip (see
@@ -153,15 +160,19 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        const { profiles } = await getProfiles()
+        const response = await getProfiles()
+        const profiles = Array.isArray(response?.profiles) ? response.profiles : []
+        const unfinished = response?.unfinished_deletes?.length ? response.unfinished_deletes : NO_UNFINISHED_DELETES
 
-        if (epoch === profileListEpoch) {
+        if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
           batch(() => {
             if (source !== null) {
               $profilesByConnection.set(new Map($profilesByConnection.get()).set(source, profiles))
+              $unfinishedDeletesByConnection.set(new Map($unfinishedDeletesByConnection.get()).set(source, unfinished))
             }
 
             $profiles.set(profiles)
+            $unfinishedProfileDeletes.set(unfinished)
           })
         }
 
@@ -224,6 +235,7 @@ $connection.subscribe(connection => {
 
   invalidateProfileListFetches()
   $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+  $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────
@@ -1097,6 +1109,9 @@ export function selectProfile(name: string): void {
   // fresh; re-tapping the profile you're already in leaves your session be.
   const switching = $showAllProfiles.get() || target !== normalizeProfileKey($activeGatewayProfile.get())
   $showAllProfiles.set(false)
+  // Until this switch lands the window has not moved, so New session keeps the
+  // default meanwhile (and after a failure) instead of the profile it may never reach.
+  const commitPick = beginProfilePick()
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   // Clearing the agent route must NOT discard the registry identity: the pick
@@ -1124,6 +1139,9 @@ export function selectProfile(name: string): void {
   const shouldRememberStartupProfile = remembersProfilePick(target)
 
   runRailSwitch(target, `Failed to switch to profile "${target}"`, async () => {
+    // The switch landed: the window now works in `target`.
+    commitPick()
+
     if (await shouldRememberStartupProfile) {
       await window.hermesDesktop?.profile?.remember(target)
     }
@@ -1228,11 +1246,13 @@ export function pinNewChatProfile(name: string): string {
 // is in. Points new chats at the profile and opens its backend so the next
 // message lands in the right place.
 export function newSessionInProfile(name: string): void {
+  // The pick counts once the profile opened (a Retry that lands included).
+  const commitPick = beginProfilePick()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
-  runRailSwitch(target, `Failed to open profile "${target}"`)
+  runRailSwitch(target, `Failed to open profile "${target}"`, async () => commitPick())
 }
 
 /** Pin the next new chat to an exact registry agent; session.create reads this route. */
@@ -1259,13 +1279,17 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
 export function newSessionInAgent(route: AgentProfileRoute): void {
+  // The pick counts once the agent's backend opened.
+  const commitPick = beginProfilePick()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
-  void ensureGatewayAgent(captured.connectionId, captured.profile).catch((error: unknown) => {
-    notifyError(error, `Failed to open profile "${captured.profile}"`)
-  })
+  void ensureGatewayAgent(captured.connectionId, captured.profile, { rejectIfNotActivated: true })
+    .then(commitPick)
+    .catch((error: unknown) => {
+      notifyError(error, `Failed to open profile "${captured.profile}"`)
+    })
 }
 
 export function setShowAllProfiles(value: boolean): void {

@@ -25,6 +25,7 @@ import contextlib
 import logging
 import os
 import ssl
+import sys
 import threading
 import weakref
 from pathlib import Path
@@ -51,7 +52,7 @@ def install_truststore() -> bool:
     try:
         import truststore
 
-        truststore.inject_into_ssl()
+        _inject_into_ssl(truststore)
         _memoize_openssl_bundle_reload()
         _installed = True
         logger.debug("TLS trust: platform store (truststore)")
@@ -66,7 +67,76 @@ def install_truststore() -> bool:
     return _installed
 
 
-_openssl_bundle_state: weakref.WeakKeyDictionary[ssl.SSLContext, tuple] = weakref.WeakKeyDictionary()
+# The HTTP clients ``truststore.inject_into_ssl()`` re-points, importing each to do it.
+_INJECTED_CLIENTS = ("urllib3", "requests")
+
+
+def _inject_into_ssl(truststore: Any) -> None:
+    """``truststore.inject_into_ssl()``, its client half deferred to the first client import.
+
+    The full injection imports urllib3 and requests (~60 ms) to rebind their copies of the class,
+    which most CLI commands never load. Rebinding ``ssl.SSLContext`` is the injection's first step
+    (truststore is pinned) and all a not-yet-imported client needs; the whole injection runs again
+    as soon as one of them has loaded, so a process that uses either ends in the same state.
+    """
+    if any(name in sys.modules for name in _INJECTED_CLIENTS):
+        truststore.inject_into_ssl()
+        return
+    ssl.SSLContext = truststore.SSLContext  # type: ignore[misc]
+    sys.meta_path.insert(0, _InjectOnClientImport(truststore.inject_into_ssl))
+
+
+def _initializing(name: str) -> bool:
+    return bool(getattr(getattr(sys.modules.get(name), "__spec__", None), "_initializing", False))
+
+
+class _InjectOnClientImport:
+    """Meta-path hook: run ``inject`` once a client in ``_INJECTED_CLIENTS`` has executed.
+
+    A client imported inside the other's import (requests loads urllib3) waits for the outer one,
+    since ``inject`` imports both. The hook leaves ``sys.meta_path`` before injecting, and the module
+    keeps its own loader.
+    """
+
+    def __init__(self, inject: Any) -> None:
+        self._inject = inject
+
+    def find_spec(self, name: str, path: Any = None, target: Any = None) -> Any:
+        if name not in _INJECTED_CLIENTS:
+            return None
+        for finder in sys.meta_path:
+            find = getattr(finder, "find_spec", None) if finder is not self else None
+            spec = find(name, path, target) if find is not None else None
+            if spec is not None:
+                break
+        else:
+            return None
+        if spec.loader is not None and hasattr(spec.loader, "exec_module"):
+            spec.loader = _ExecThenInject(spec.loader, name, self)
+        return spec
+
+    def loaded(self, name: str) -> None:
+        if any(_initializing(other) for other in _INJECTED_CLIENTS if other != name):
+            return
+        with contextlib.suppress(ValueError):
+            sys.meta_path.remove(self)
+        self._inject()
+
+
+class _ExecThenInject:
+    def __init__(self, loader: Any, name: str, hook: _InjectOnClientImport) -> None:
+        self._loader, self._name, self._hook = loader, name, hook
+
+    def create_module(self, spec: Any) -> Any:
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module: Any) -> None:
+        module.__loader__ = module.__spec__.loader = self._loader
+        self._loader.exec_module(module)
+        self._hook.loaded(self._name)
+
+
+_openssl_bundle_state:weakref.WeakKeyDictionary[ssl.SSLContext, tuple] = weakref.WeakKeyDictionary()
 
 
 def _stat_identity(path: Optional[str]) -> Optional[tuple]:

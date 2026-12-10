@@ -433,6 +433,13 @@ def apply_plugin_yaml_hooks(
             _dict_slot(_dict_slot(platforms_data, entry.name), "extra").update(seeded)
 
 
+def telegram_inherits_require_mention(yaml_cfg: dict) -> bool:
+    """Whether the top-level ``require_mention`` applies to Telegram (its ``telegram:`` section sets none).
+    Raises on a truthy non-container ``telegram:``, which makes the gateway loader fall back to gateway.json;
+    ``read_systemd_watchdog_setting`` asks it too, so its unit agrees with that fallback."""
+    return yaml_cfg.get("require_mention") is not None and "require_mention" not in (yaml_cfg.get("telegram") or {})
+
+
 def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     """The YAML→env bridges that stay in core (per-platform ones live in plugin hooks).
 
@@ -475,7 +482,7 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
         else:
             os.environ.pop("GATEWAY_ALLOW_ALL_USERS", None)
     tl_require_mention = yaml_cfg.get("require_mention")
-    if tl_require_mention is not None and "require_mention" not in (yaml_cfg.get("telegram") or {}):
+    if telegram_inherits_require_mention(yaml_cfg):
         tg_plat = platforms_data.setdefault(Platform.TELEGRAM.value, {})
         tg_plat.setdefault("extra", {}).setdefault("require_mention", tl_require_mention)
         # Also bridge to the TELEGRAM_REQUIRE_MENTION env var that the adapter reads at runtime. This used
@@ -564,11 +571,12 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
     Same fallbacks as the loader: a non-mapping gateway.json leaves the setting off (the loader's
     YAML merge cannot land on it and ``GatewayConfig.from_dict`` drops it), and a config.yaml that
     ``_yaml_platform_blocks`` cannot merge (a platform block with ``extra: null``, including a
-    ``gateway.<name>`` shorthand of a platform that left core) leaves the gateway.json value.
-    Not seen here, because only the loader's side-effecting steps raise them: a failure in a
-    discovered plugin's YAML hook, or in the core env bridge (``bridge_core_env_settings``: a
-    non-mapping top-level ``telegram:`` next to a top-level ``require_mention``); the loader then
-    falls back to gateway.json while this reader keeps config.yaml's value.
+    ``gateway.<name>`` shorthand of a platform that left core) leaves the gateway.json value, as does
+    one the core env bridge rejects (``telegram_inherits_require_mention``: a non-mapping top-level
+    ``telegram:`` next to a top-level ``require_mention``). Not seen here, because only the loader's
+    plugin activation raises it: a failure merging a discovered plugin's YAML hook result; the loader
+    then falls back to gateway.json while this reader keeps config.yaml's value. This account's own
+    active home therefore goes through the loader itself (``gateway_service_owner.watchdog_setting``).
     """
     from hermes_cli.left_core_migration import LEFT_CORE
 
@@ -581,6 +589,7 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
     def overlay() -> dict:
         layered = copy.deepcopy(gw_data)
         _yaml_platform_blocks(home, moved, layered, local_file=local_file)
+        telegram_inherits_require_mention(read_yaml_layers(home, local_file=local_file) or {})  # raises as the env bridge does
         return layered
 
     data = with_yaml_fallback(home, overlay, lambda: gw_data)

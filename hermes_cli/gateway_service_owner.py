@@ -266,6 +266,20 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
     return (uid is not None and uid != os.geteuid()) or bool(foreign_service_home_account(home))  # windows-footgun: ok — systemd only
 
 
+def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
+    """``systemd_watchdog_seconds`` for the unit of the service home *home* run by *uid*. This account's
+    active home goes through *load_gateway_config*, as the runner does: it sends READY=1 only when its own
+    value is positive, so a unit made Type=notify by any other reading would never become ready. Any other
+    home is read without writing there (``read_systemd_watchdog_setting``; its config.yaml on disk when it
+    is another account's, ``reads_local_config_only``)."""
+    from gateway.config_loader import read_systemd_watchdog_setting
+    from hermes_constants import get_hermes_home
+    local_only = reads_local_config_only(home, uid)
+    if local_only or Path(home).resolve() != get_hermes_home().resolve():
+        return read_systemd_watchdog_setting(Path(home), local_file=local_only)
+    return load_gateway_config().systemd_watchdog_seconds
+
+
 def timeout_config(read_raw_config) -> dict:
     """config.yaml for a gateway timeout lookup (read only, never mutated), from *read_raw_config*. In
     another account's adopted home (``adopted_foreign_service_account``) the file on disk, read directly:

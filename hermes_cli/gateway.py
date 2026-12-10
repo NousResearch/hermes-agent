@@ -32,7 +32,6 @@ if os.name == "posix":
 PROJECT_ROOT = Path(_startup_fast.project_root_str())
 
 from gateway.config import coerce_systemd_watchdog_seconds, load_gateway_config
-from gateway.config_loader import read_systemd_watchdog_setting
 from gateway.status import terminate_pid
 from agent.deadline import poll_until
 from gateway.restart import (
@@ -2932,9 +2931,9 @@ def _stable_service_working_dir() -> str:
 
 
 def _systemd_watchdog_seconds(hermes_home: str | Path, uid: int | None = None) -> int:
-    """Resolve the managed-overlay-aware watchdog setting for a service home run by *uid*, writing nothing there."""
+    """Resolve the managed-overlay-aware watchdog setting for a service home run by *uid* (``watchdog_setting``)."""
     try:
-        return coerce_systemd_watchdog_seconds(read_systemd_watchdog_setting(Path(hermes_home), local_file=gateway_service_owner.reads_local_config_only(hermes_home, uid)))
+        return coerce_systemd_watchdog_seconds(gateway_service_owner.watchdog_setting(hermes_home, uid, load_gateway_config))
     except Exception:
         logger.debug("Could not resolve effective systemd watchdog configuration", exc_info=True)
         return 0

@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from gateway import config_loader
 from gateway.config import load_gateway_config
 from hermes_cli import gateway as gateway_cli
 
@@ -36,7 +37,8 @@ def test_watchdog_falls_back_to_legacy_gateway_json(tmp_path, monkeypatch):
 
 
 
-def test_system_unit_reads_watchdog_from_target_home(tmp_path, monkeypatch):
+@pytest.mark.parametrize("uid_offset", [0, 1], ids=["same-account", "another-account"])
+def test_system_unit_reads_watchdog_from_target_home(tmp_path, monkeypatch, uid_offset):
     caller_home = tmp_path / "caller"
     target_home = tmp_path / "target"
     caller_home.mkdir()
@@ -53,7 +55,7 @@ def test_system_unit_reads_watchdog_from_target_home(tmp_path, monkeypatch):
     monkeypatch.setattr(
         gateway_cli,
         "_system_service_identity",
-        lambda _user: ("service", "service", str(tmp_path / "account"), 1001),
+        lambda _user: ("service", "service", str(tmp_path / "account"), os.geteuid() + uid_offset),
     )
     monkeypatch.setattr(
         gateway_cli,
@@ -106,16 +108,28 @@ def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkey
         (["abc"], "gateway: {systemd_watchdog_seconds: 52}\n", 0),
         # Shorthand block of a platform that left core with ``extra: null``: gateway.json alone applies.
         ({"systemd_watchdog_seconds": 41}, "gateway: {systemd_watchdog_seconds: 52, weixin: {extra: null}}\n", 41),
+        # A non-mapping top-level ``telegram:`` next to ``require_mention`` fails the core env bridge.
+        ({"systemd_watchdog_seconds": 41}, "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\ntelegram: 1\n", 41),
+        ({}, "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\ntelegram: true\n", 0),
     ],
-    ids=["malformed-platform-block", "non-mapping-gateway-json", "malformed-left-core-shorthand"],
+    ids=["malformed-platform-block", "non-mapping-gateway-json", "malformed-left-core-shorthand",
+         "env-bridge-rejects-telegram", "env-bridge-rejects-telegram-watchdog-off"],
 )
 def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch, legacy, yaml_text, expected):
-    (tmp_path / "gateway.json").write_text(json.dumps(legacy), encoding="utf-8")
-    (tmp_path / "config.yaml").write_text(yaml_text, encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    """Another account's service home goes through the read-only reader; it must fall back as the loader does."""
+    home, caller = tmp_path / "service", tmp_path / "caller"
+    home.mkdir()
+    caller.mkdir()
+    (home / "gateway.json").write_text(json.dumps(legacy), encoding="utf-8")
+    (home / "config.yaml").write_text(yaml_text, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(caller))
+    monkeypatch.setattr(gateway_cli, "_system_service_identity",
+                        lambda _user: ("service", "service", str(tmp_path / "account"), os.geteuid() + 1))
+    monkeypatch.setattr(gateway_cli, "_hermes_home_for_target_user", lambda _home: str(home))
 
-    unit = gateway_cli.generate_systemd_unit(system=False)
+    unit = gateway_cli.generate_systemd_unit(system=True, run_as_user="service")
 
+    monkeypatch.setenv("HERMES_HOME", str(home))
     assert load_gateway_config().systemd_watchdog_seconds == expected
     if expected:
         assert f"WatchdogSec={expected}s" in unit
@@ -123,16 +137,39 @@ def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch
         assert "WatchdogSec" not in unit and "Type=notify" not in unit
 
 
-def test_unit_watchdog_keeps_config_yaml_where_only_the_loaders_env_bridge_fails(tmp_path, monkeypatch):
-    """Documented divergence: a non-mapping top-level ``telegram:`` next to a top-level
-    ``require_mention`` fails only the loader's core env bridge, which this reader never runs (it
-    writes no env), so the unit keeps config.yaml's value while the gateway falls back to gateway.json."""
-    (tmp_path / "gateway.json").write_text(json.dumps({"systemd_watchdog_seconds": 41}), encoding="utf-8")
+@pytest.mark.parametrize("legacy", [None, {"systemd_watchdog_seconds": 41}], ids=["no-gateway-json", "gateway-json"])
+def test_own_unit_watchdog_follows_the_gateway_where_only_the_loaders_env_bridge_fails(tmp_path, monkeypatch, legacy):
+    """A non-mapping top-level ``telegram:`` next to a top-level ``require_mention`` fails only the
+    loader's core env bridge, and the gateway falls back to gateway.json. This account's own unit follows
+    the gateway: it sends READY=1 only for its own positive value, so a Type=notify unit over a gateway
+    resolving 0 would time out on every start."""
+    if legacy is not None:
+        (tmp_path / "gateway.json").write_text(json.dumps(legacy), encoding="utf-8")
     (tmp_path / "config.yaml").write_text(
         "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\ntelegram: 1\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     unit = gateway_cli.generate_systemd_unit(system=False)
 
-    assert "WatchdogSec=52s" in unit
-    assert load_gateway_config().systemd_watchdog_seconds == 41
+    expected = load_gateway_config().systemd_watchdog_seconds
+    assert expected == (legacy or {}).get("systemd_watchdog_seconds", 0)
+    if expected:
+        assert f"WatchdogSec={expected}s" in unit
+    else:
+        assert "WatchdogSec" not in unit and "Type=notify" not in unit
+
+
+def test_own_unit_has_no_watchdog_when_a_plugin_step_makes_the_gateway_fall_back(tmp_path, monkeypatch):
+    """A failure only the loader's plugin activation can hit (no read-only reader runs plugins) falls the
+    gateway back to gateway.json, here without a watchdog; this account's own unit must not be Type=notify."""
+    def plugin_step_fails(*_a, **_k):
+        raise RuntimeError("plugin YAML hook result could not be merged")
+
+    (tmp_path / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 52}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(config_loader, "apply_plugin_yaml_hooks", plugin_step_fails)
+
+    unit = gateway_cli.generate_systemd_unit(system=False)
+
+    assert load_gateway_config().systemd_watchdog_seconds == 0
+    assert "WatchdogSec" not in unit and "Type=notify" not in unit

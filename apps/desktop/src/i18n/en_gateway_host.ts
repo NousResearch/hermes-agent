@@ -6,11 +6,11 @@ export const enGatewayHost: GatewayHostTranslations = {
   unavailableDesc: 'Connection settings can only be changed from the Hermes Desktop app on the computer running it.',
   webappHostTitle: 'Hermes host',
   webappHostDesc:
-    'The Webapp always runs on the Hermes host that serves it. The saved connections below are this machine\'s list, shared with the Hermes Desktop app; other gateways are reached through this host.',
+    "The Webapp always runs on the Hermes host that serves it. The saved connections below are this machine's list, shared with the Hermes Desktop app; other gateways are reached through this host.",
   webappOauthPaste: {
     title: 'Finish signing in',
     description:
-      'If the sign-in tab ended on an address that would not load (this browser is not on the gateway\'s machine), paste that address here.',
+      "If the sign-in tab ended on an address that would not load (this browser is not on the gateway's machine), paste that address here.",
     placeholder: 'http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…',
     finish: 'Finish',
     failed: 'Could not finish signing in'
@@ -67,8 +67,7 @@ export const enGatewayHost: GatewayHostTranslations = {
       'Let remote and Cloud agents run commands, edit files, and use apps on this computer. Command approvals still apply.',
     modes: { off: 'Off', ask: 'Ask every time', always: 'Always allow' },
     status: (os, shell) => `${os} · ${shell}`,
-    noGitBash:
-      'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
+    noGitBash: 'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
     computerUseOn: 'Computer use available',
     computerUseOff: 'Computer use unavailable',
     failed: 'Could not change this setting'

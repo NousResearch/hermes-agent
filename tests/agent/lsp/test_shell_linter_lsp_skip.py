@@ -12,11 +12,11 @@ PatchResult.
 
 These tests pin the contract:
 
-  - When LSP is active AND ``enabled_for(path)`` for a ``.ts`` / ``.go``
-    / ``.rs`` file, ``_check_lint`` returns ``skipped`` without invoking
-    the shell linter at all.
-  - When LSP is inactive or disabled-for-path, the shell linter runs
-    exactly as before (regression guard for the default config).
+  - When a language server will check a ``.ts`` / ``.go`` / ``.rs`` file
+    (``resolve_server(path).runnable``, a runnable binary included),
+    ``_check_lint`` returns ``skipped`` without invoking the shell linter.
+  - When LSP is inactive, or no server for the path can run, the shell
+    linter runs exactly as before.
   - The skip only applies to extensions in
     ``_SHELL_LINTER_LSP_REDUNDANT`` — ``node --check`` keeps running
     unconditionally because it's fast, file-local, and correct.
@@ -44,7 +44,7 @@ def _make_fops():
 
 @pytest.mark.parametrize("ext", [".ts", ".go", ".rs"])
 def test_shell_linter_skipped_when_lsp_will_handle(ext, tmp_path):
-    """When LSP is active and enabled_for(path), shell linter is skipped.
+    """When a language server will check the path, the shell linter is skipped.
 
     The shell linter's _exec must NOT be called — that's the whole
     point.  We assert by patching ``_exec`` to raise, so any accidental
@@ -68,16 +68,16 @@ def test_shell_linter_skipped_when_lsp_will_handle(ext, tmp_path):
     assert "LSP" in (result.message or "")
 
 
-def test_lsp_will_handle_swallows_enabled_for_exception(tmp_path):
+def test_lsp_will_handle_swallows_resolve_exception(tmp_path):
     """A flaky LSP service must never break the shell-linter fallback —
-    if ``enabled_for`` raises, we treat the file as "not handled" so the
+    if ``resolve_server`` raises, we treat the file as "not handled" so the
     shell linter still runs."""
     fops = _make_fops()
     src = tmp_path / "foo.ts"
     src.write_text("const x = 1\n")
 
     fake_svc = MagicMock()
-    fake_svc.enabled_for.side_effect = RuntimeError("server crashed")
+    fake_svc.resolve_server.side_effect = RuntimeError("server crashed")
 
     with patch.object(fops, "_lsp_local_only", return_value=True), \
          patch("agent.lsp.get_service", return_value=fake_svc):

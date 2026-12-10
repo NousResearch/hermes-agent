@@ -168,9 +168,11 @@ lsp:
   wait_timeout: 5.0
 
   # 处理缺失服务器二进制文件的策略。
-  #   auto    — 通过 npm/pip/go install 安装到 <HERMES_HOME>/lsp/bin
-  #   manual  — 仅使用已在 PATH 上的二进制文件
-  install_strategy: auto
+  #   manual  — 只使用已存在的服务器（<HERMES_HOME>/lsp/bin、Hermes 工具环境、
+  #             PATH 或 servers.<id>.command），不下载任何内容（默认）
+  #   auto    — 首次使用时通过 npm/pip/go install 安装缺失的服务器到 <HERMES_HOME>/lsp
+  #   off     — 等同于 manual
+  install_strategy: manual
 
   # 允许语言服务器加载项目自带代码的目录（见上文“工作区信任”）。
   # 支持 ~ 展开，条目下的所有子目录均算在内。启动 Hermes 或打开会话时
@@ -204,7 +206,7 @@ lsp:
 
 ## 安装位置
 
-当 `install_strategy: auto` 时，Hermes 将二进制文件安装到 `<HERMES_HOME>/lsp/bin/`。
+`hermes lsp install`（以及 `install_strategy: auto`）将二进制文件安装到 `<HERMES_HOME>/lsp/bin/`。
 NPM 包安装到 `<HERMES_HOME>/lsp/node_modules/`，bin 符号链接位于上一级目录。
 Go 二进制文件通过 `go install` 安装，`GOBIN` 指向暂存目录。
 
@@ -244,7 +246,8 @@ lsp:
 **`hermes lsp status` 显示某服务器为"missing"**
 
 该二进制文件不在 PATH 上，也不在 `<HERMES_HOME>/lsp/bin/` 中。运行
-`hermes lsp install <server_id>` 尝试自动安装，或通过该语言的常规工具链手动安装。
+`hermes lsp install <server_id>` 安装，或通过该语言的常规工具链手动安装。默认的
+`install_strategy: manual` 下 Hermes 不会自行下载。
 
 **`hermes lsp status` 中出现 `Backend warnings` 部分**
 

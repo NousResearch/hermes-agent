@@ -29,7 +29,25 @@ user's home directory and there's no project to diagnose.
 The check is layered: in-process syntax check first (microseconds),
 then LSP diagnostics second when syntax is clean. A flaky or missing
 language server can never break a write — every LSP failure path
-falls back silently to the syntax-only result.
+falls back silently to the syntax-only result. For `.ts`, `.go` and
+`.rs` files with no runnable language server, the per-file shell
+linter (`npx tsc`, `go vet`, `rustfmt --check`) runs instead.
+
+## Installing servers
+
+Hermes downloads nothing by default (`lsp.install_strategy: manual`).
+It uses a language server that is already present:
+
+- staged by an earlier `hermes lsp install` (in `<HERMES_HOME>/lsp/bin/`,
+  or Hermes' managed tool environment for the Python servers),
+- on `PATH`, or
+- pinned with `lsp.servers.<id>.command`.
+
+To get a missing server, run `hermes lsp install <server_id>` (or
+`hermes lsp install-all`), or set `lsp.install_strategy: auto` to let
+Hermes install a missing server the first time a file in that
+language is edited. `hermes lsp status` shows which servers are
+installed.
 
 Concretely, on every successful `write_file` or `patch`:
 
@@ -265,7 +283,8 @@ require the `typescript` SDK importable from the same `node_modules`
 tree — Hermes installs `typescript@6` (the last JavaScript-based line;
 TypeScript 7 is the Go port and ships no `tsserver.js`) together with
 the server when you run `hermes lsp install typescript` /
-`hermes lsp install vue-language-server` or auto-install fires on first use.
+`hermes lsp install vue-language-server` (or `install_strategy: auto`
+installs it on first use).
 
 Vue is pinned to `@vue/language-server@2`, started with
 `vue.hybridMode: false` so it hosts its own TypeScript service. The 3.x
@@ -347,9 +366,13 @@ lsp:
   # trusted_workspaces: ["~/code/my-app"]
 
   # How to handle missing server binaries.
-  #   auto    — install via npm/pip/go install into <HERMES_HOME>/lsp/bin
-  #   manual  — only use binaries already on PATH
-  install_strategy: auto
+  #   manual  — use servers already in <HERMES_HOME>/lsp/bin (or
+  #             Hermes' managed tool environments), on PATH or pinned
+  #             with servers.<id>.command; download nothing (default)
+  #   auto    — also install a missing server via npm/pip/go install
+  #             into <HERMES_HOME>/lsp on first use
+  #   off     — same as manual
+  install_strategy: manual
 
   # Node package manager for the npm-based servers: npm (default), pnpm
   # or yarn. Installs still land in <HERMES_HOME>/lsp/node_modules; a
@@ -428,7 +451,7 @@ affecting the other servers.
 
 ## Installation locations
 
-When `install_strategy: auto`, Hermes installs binaries into
+`hermes lsp install` (and `install_strategy: auto`) installs binaries into
 `<HERMES_HOME>/lsp/bin/`. NPM packages land in
 `<HERMES_HOME>/lsp/node_modules/` with bin symlinks one level up.
 Go binaries come from `go install` with `GOBIN` pointed at the
@@ -521,8 +544,9 @@ lsp:
 **`hermes lsp status` shows a server as "missing"**
 
 The binary isn't on PATH and isn't in `<HERMES_HOME>/lsp/bin/`. Run
-`hermes lsp install <server_id>` to attempt an auto-install, or
-install the binary manually through the language's normal toolchain.
+`hermes lsp install <server_id>` to install it, or install the binary
+through the language's normal toolchain. With the default
+`install_strategy: manual` Hermes never downloads it on its own.
 
 **`Backend warnings` section in `hermes lsp status`**
 

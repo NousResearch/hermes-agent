@@ -6,14 +6,11 @@ linters are pure functions importable from this module.
 
 import ast
 import json
-import logging
 import os
 import tomllib
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from tools.file_operations_common import ExecuteResult, LintResult
-
-logger = logging.getLogger(__name__)
 
 # Shell linters by extension (external toolchain). ``.tsx`` is deliberately absent:
 # it hits the "No linter" skip and LSP covers it when enabled.
@@ -31,8 +28,8 @@ _MANAGED_NODE_LINTERS = {'.js': ('node', '--check'), '.ts': ('npx', 'tsc', '--no
 
 # Per-file shell linters that flood phantom errors on real projects (single-file
 # ``tsc`` ignores tsconfig, ``go vet`` fails outside a module, ``rustfmt --check``
-# is style-only): skipped when an LSP server claims the file. node --check is
-# file-local and correct so always runs.
+# is style-only): skipped when a language server will check the file instead
+# (``agent.lsp.check.resolve_server``). node --check is file-local and correct so always runs.
 _SHELL_LINTER_LSP_REDUNDANT = frozenset({'.ts', '.go', '.rs'})
 
 # Shell linters that resolve the toolchain from the checkout they run in: ``npx tsc`` runs the
@@ -271,31 +268,10 @@ class LintMixin:
         trusted = parse_trusted_workspaces(lsp_cfg.get("trusted_workspaces") if isinstance(lsp_cfg, dict) else None)
         return not is_trusted_workspace(getattr(self.env, "cwd", None) or self.cwd, trusted, operator_workspace_roots())
 
-    def _lsp_service(self):
-        """The active LSPService, or None on a non-local backend / any failure.
-        LSP is an enrichment layer and must never break a write."""
-        if not self._lsp_local_only():
-            return None
-        try:
-            from agent.lsp import get_service
-            return get_service()
-        except Exception:
-            return None
-
     def _lsp_handles_extension(self, ext: str) -> bool:
-        """True iff the active service (config-declared servers included) or, without one,
-        the static registry claims ``ext``. Decides whether pre-write content is worth
-        capturing for the line-shift map."""
-        if not ext:
-            return False
-        try:
-            svc = self._lsp_service()
-            if svc is not None:
-                return svc.handles_extension(ext)
-            from agent.lsp.servers import SERVERS
-        except Exception:
-            return False
-        return any(ext.lower() in srv.extensions for srv in SERVERS)
+        """True iff a language server claims ``ext``: decides whether pre-write content is worth capturing."""
+        from agent.lsp.check import handles_extension  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
+        return handles_extension(ext, local=self._lsp_local_only())
 
     def _has_ancestor_tsconfig(self, path: str) -> bool:
         """True iff a tsconfig.json exists in ``path``'s directory or any ancestor.
@@ -314,22 +290,13 @@ class LintMixin:
         except Exception:
             return False
 
-    def _lsp_call(self, method: str, path: str, default):
-        """``svc.<method>(path)`` on the active service; ``default`` when there is
-        no service or the call raises (LSP never breaks a write)."""
-        svc = self._lsp_service()
-        if svc is None:
-            return default
-        try:
-            return getattr(svc, method)(path)
-        except Exception:
-            return default
-
     def _lsp_will_handle(self, path: str) -> bool:
-        """True iff the LSP service is active AND ``enabled_for(path)`` (workspace
-        detection, disabled-server set, broken-pair short-circuit). Any failure →
-        False so the shell linter still runs."""
-        return bool(self._lsp_call("enabled_for", path, False))
+        """True iff a language server will check ``path`` (a runnable binary included); False sends the
+        file to the shell linter."""
+        if not self._lsp_local_only():
+            return False
+        from agent.lsp.check import resolve_server  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
+        return resolve_server(path).runnable
 
     def _record_tool_write(self, path: str, content: str) -> None:
         """Note every successful host-side file-tool write, lint verdict or not: a queued late LSP
@@ -341,94 +308,9 @@ class LintMixin:
 
     def _maybe_lsp_diagnostics(self, path: str, *, pre_content: Optional[str] = None,
                                post_content: Optional[str] = None, started: Optional[float] = None) -> str:
-        """Formatted LSP diagnostics this edit introduced, or "" when LSP is unavailable/disabled/clean
-        OR the verdict is not ready yet.  Never blocks the write on the language server: the check
-        (``agent.lsp.edit_check``) diagnoses ``post_content`` (the bytes this write produced) against
-        ``pre_content`` (None = new file) on the LSP loop: those snapshots, not a later read of the
-        file, which another session may already have rewritten.  The write waits for the verdict only until ``inline_deadline(started)`` (what is
-        left of the write's latency budget; ``started`` = ``time.monotonic()`` at write entry); a slower
-        verdict reaches the model with a later tool result of the same session (``agent.lsp.deferred``)."""
-        svc = self._lsp_service()
-        if svc is None or not self._lsp_will_handle(path):
+        """Formatted LSP diagnostics this edit introduced (``agent.lsp.check.check_edit``); "" on a
+        backend whose files the host-side servers cannot see."""
+        if not self._lsp_local_only():
             return ""
-        try:
-            from agent.lsp import deferred
-            from agent.lsp.edit_check import inline_wait
-            abs_path = os.path.abspath(path)
-            owner = deferred.current_owner()
-            # This session's undelivered verdict for the file: the new check takes it over (diffs
-            # against its baseline) and hands it back in ``result.carry`` only if it gets no verdict.
-            older = deferred.take(owner, abs_path)
-            carry = (older,) if older is not None else ()
-            future = svc.start_edit_check(path, pre_text=pre_content, post_text=post_content, owner=owner,
-                                          carry=carry)
-        except Exception:
-            return ""
-        if future is None:
-            deferred.restore(owner, abs_path, carry)
-            return ""
-        import concurrent.futures
-        try:
-            result = future.result(timeout=inline_wait(started))
-        except concurrent.futures.TimeoutError:
-            if owner:
-                token = deferred.track_pending(owner)
-                future.add_done_callback(lambda f: _post_deferred(owner, abs_path, f, carry, token))
-            return ""
-        except Exception:  # LSP never breaks a write
-            logger.debug("LSP edit check failed for %s", path, exc_info=True)
-            deferred.restore(owner, abs_path, carry)
-            return ""
-        if result.superseded:
-            return ""
-        if result.diagnostics is None:
-            deferred.restore(owner, abs_path, result.carry)
-            return ""
-        return _format_lsp_block(path, result.diagnostics, "LSP diagnostics introduced by this edit:\n")
-
-
-def _format_lsp_block(path: str, diagnostics, header: str) -> str:
-    if not diagnostics:
-        return ""
-    try:
-        from agent.lsp.reporter import report_for_file, truncate
-        block = report_for_file(path, diagnostics)
-        return truncate(header + block) if block else ""
-    except Exception:  # LSP never breaks a write
-        logger.debug("formatting LSP diagnostics for %s failed", path, exc_info=True)
-        return ""
-
-
-def _post_deferred(owner: str, abs_path: str, future, carry, token) -> None:
-    """Done-callback (LSP loop thread): queue a late verdict for the session that made the edit, then
-    release a turn end waiting on it (``agent.lsp.deferred.settle_for_agent``)."""
-    from agent.lsp import deferred
-    try:
-        _queue_late_verdict(owner, abs_path, future, carry)
-    finally:
-        deferred.settled(owner, token)
-
-
-def _queue_late_verdict(owner: str, abs_path: str, future, carry) -> None:
-    """A superseded check posts nothing: the newer check owns its verdict AND the notes it carried.
-    No verdict hands back only what the check still holds (``result.carry``), never the caller's copy."""
-    from agent.lsp import deferred
-    try:
-        result = None if future.cancelled() else future.result()
-    except Exception:  # a failed check reports nothing; the older note goes back
-        logger.debug("deferred LSP edit check failed for %s", abs_path, exc_info=True)
-        deferred.restore(owner, abs_path, carry)
-        return
-    if result is None:
-        deferred.restore(owner, abs_path, carry)
-        return
-    if result.superseded:
-        return
-    if result.diagnostics is None:
-        deferred.restore(owner, abs_path, result.carry)
-        return
-    text = _format_lsp_block(abs_path, result.diagnostics, (
-        f"LSP diagnostics introduced by your earlier edit of {abs_path} "
-        "(the language server answered after that tool result returned):\n"))
-    if text:
-        deferred.post(owner, abs_path, text, result.baseline_text)
+        from agent.lsp.check import check_edit  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
+        return check_edit(path, pre_content=pre_content, post_content=post_content, started=started)

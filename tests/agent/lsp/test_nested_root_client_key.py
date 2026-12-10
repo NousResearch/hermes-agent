@@ -1,8 +1,8 @@
-"""``_current_diags_async`` must find a single-root client under the root it was spawned with.
+"""A single-root client spawned for a nested project root is found under that root again.
 
 ``_get_or_spawn`` keys single-root servers by ``srv.resolve_root(...)`` (a nested ``package.json``
-project), but the current-diagnostics lookup keyed by the enclosing workspace root, so the delta
-baseline was refreshed from ``[]`` while the live client held diagnostics.
+project), not the enclosing workspace root; ``resolve_server`` must look the running client up under
+the same key, or every edit would re-probe the server's binary as if nothing were running.
 """
 from __future__ import annotations
 
@@ -11,11 +11,12 @@ import sys
 from pathlib import Path
 
 from agent.lsp import manager, servers
+from tests.agent.lsp.test_service import check_edit
 
 MOCK_SERVER = str(Path(__file__).parent / "_mock_lsp_server.py")
 
 
-def test_nested_single_root_client_is_found_by_current_lookup(tmp_path, monkeypatch):
+def test_nested_single_root_client_is_found_under_its_own_root(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     nested = repo / "package"
@@ -27,8 +28,10 @@ def test_nested_single_root_client_is_found_by_current_lookup(tmp_path, monkeypa
 
     original = next(s for s in servers.SERVERS if s.server_id == "typescript")
     assert original.resolve_root(str(src), str(repo)) == str(nested) and not original.multi_root
+    builds = []
 
     def spawn(root, ctx):
+        builds.append(root)
         return servers.SpawnSpec(command=[sys.executable, MOCK_SERVER], workspace_root=root, cwd=root,
                                  env={"MOCK_LSP_SCRIPT": "errors"}, initialization_options={})
 
@@ -37,9 +40,11 @@ def test_nested_single_root_client_is_found_by_current_lookup(tmp_path, monkeypa
 
     svc = manager.LSPService(enabled=True, wait_mode="document", wait_timeout=5, install_strategy="manual")
     try:
-        svc.snapshot_baseline(str(src))
-        live = svc.get_diagnostics_sync(str(src), delta=False)
-        assert live
-        assert svc._loop.run(svc._current_diags_async(str(src)), timeout=5) == live
+        check_edit(svc, src)
+        assert list(svc._clients) == [("typescript", str(nested))]
+        cold = len(builds)
+        resolved = svc.resolve_server(str(src))
+        assert resolved.runnable and resolved.root == str(nested)
+        assert len(builds) == cold, "a running client's binary must not be probed again"
     finally:
         svc.shutdown()

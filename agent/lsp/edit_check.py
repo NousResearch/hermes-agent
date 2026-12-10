@@ -1,11 +1,8 @@
 """Post-write LSP check that never holds the write.
 
-``write_file`` / ``patch`` used to block on two language-server round trips per edit: a pre-write
-baseline (open + wait) and the post-write verdict (open + save + wait), each up to ``lsp.wait_timeout``.
-A push-only server that stays silent on a clean edit (typescript-language-server publishes nothing
-when a file's diagnostics stay empty) ran both waits to the deadline: 10s per clean TypeScript edit.
-
-Here the check is one coroutine on the service loop: sync the edit's post-edit snapshot and wait for
+A push-only server stays silent on a clean edit (typescript-language-server publishes nothing when a
+file's diagnostics stay empty), so a write that waited for it would run every wait to the deadline.
+The check is one coroutine on the service loop: sync the edit's post-edit snapshot and wait for
 its verdict; only when that verdict has diagnostics, get the verdict on the pre-edit snapshot (or reuse
 the one an earlier check left for exactly that text) and return the diagnostics the edit introduced.
 Both snapshots are the bytes the write itself held, never a later read of the file: by the time a
@@ -106,10 +103,12 @@ def _digest(text: str) -> str:
     return hashlib.sha256(as_disk_read(text).encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def start(svc: LSPService, path: str, *, pre_text: Optional[str], post_text: Optional[str] = None,
-          owner: Optional[str] = None, carry: tuple = ()) -> Optional[concurrent.futures.Future]:
+def start(svc: LSPService, path: str, *, server: Optional[ServerDef] = None, pre_text: Optional[str],
+          post_text: Optional[str] = None, owner: Optional[str] = None,
+          carry: tuple = ()) -> Optional[concurrent.futures.Future]:
     """Schedule the check of ``path`` (already written) on the service loop; the Future resolves to a
-    :class:`CheckResult`.  ``pre_text`` None = the file is new; ``post_text`` = the content this edit
+    :class:`CheckResult`.  ``server`` = the one ``LSPService.resolve_server`` picked (None: pick when the
+    check runs).  ``pre_text`` None = the file is new; ``post_text`` = the content this edit
     wrote (None: read the file when the check runs).  ``owner`` = the editing session (None:
     no later delivery, nothing to take over); ``carry`` = that session's undelivered notes for this
     file (``agent.lsp.deferred``) this edit supersedes: the oldest one's baseline becomes ours."""
@@ -124,11 +123,11 @@ def start(svc: LSPService, path: str, *, pre_text: Optional[str], post_text: Opt
     else:
         checks.newest.pop(abs_path, None)
     return safe_schedule_threadsafe(
-        _serialized(svc, abs_path, pre_text, post_text, owner, tuple(carry)), loop)
+        _serialized(svc, abs_path, server, pre_text, post_text, owner, tuple(carry)), loop)
 
 
-async def _serialized(svc: LSPService, abs_path: str, pre_text: Optional[str], post_text: Optional[str],
-                      owner: Optional[str], carry: tuple) -> CheckResult:
+async def _serialized(svc: LSPService, abs_path: str, server: Optional[ServerDef], pre_text: Optional[str],
+                      post_text: Optional[str], owner: Optional[str], carry: tuple) -> CheckResult:
     """Run after any unfinished check of the same file; take over the same session's unfinished check:
     its baseline and carried notes become ours, and its result is ours to report when we get no
     verdict.  Never cancelled: cancelling mid-spawn would restart a cold server on every rapid edit."""
@@ -162,14 +161,14 @@ async def _serialized(svc: LSPService, abs_path: str, pre_text: Optional[str], p
             # baseline and owns our carried notes, so our own round trip would only delay it.
             return CheckResult(prev_result.diagnostics if prev_result else None,
                                prev_result.baseline_text if prev_result else baseline_text, True)
-        budget = svc._wait_budget(abs_path)
-        used = [svc._server_for(abs_path)]  # the server serving this check: a failure marks it, not a fallback
+        used = [server or svc._server_for(abs_path)]  # the server serving this check: a failure marks it, not a fallback
+        budget = svc._wait_budget(abs_path, used[0])
         try:
             diags = await asyncio.wait_for(_check(svc, abs_path, baseline_text, post_text, budget, used),
                                            timeout=2 * budget + _SPAWN_CEILING)
         except asyncio.CancelledError:
             raise
-        except Exception as e:  # timeout / dead server: same treatment as the old blocking path
+        except Exception as e:  # timeout / dead server: the pair is marked broken
             logger.debug("LSP edit check failed for %s", abs_path, exc_info=True)
             await svc._mark_broken_for_file_async(abs_path, e, used[0])
             diags = None

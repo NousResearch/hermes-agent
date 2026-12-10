@@ -1810,15 +1810,19 @@ class TestConcurrentApprovalCoalescing:
         yield threads
 
         def _settled():
-            # Deny every pending entry each pass: a worker may enqueue (or re-prompt) after a pass.
-            mod.resolve_gateway_approval(self.SESSION_KEY, "deny", resolve_all=True)
+            # Deny every pending entry each pass (a worker may enqueue or re-prompt after one). The queue
+            # lock is taken with the remaining deadline: a stuck holder fails teardown instead of hanging it.
+            if not mod._lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                raise AssertionError("teardown: approval queue lock still held at the 10 s deadline")
+            mod.resolve_gateway_approval(self.SESSION_KEY, "deny", resolve_all=True)  # re-enters the RLock
+            mod._lock.release()
             return not any(t.is_alive() for t in threads)
-        wait_until(_settled, what="the approval workers to exit")
+        deadline = time.monotonic() + 10
+        wait_until(_settled, timeout=10, what="the approval workers to exit")
 
     def _spawn_waits(self, mod, monkeypatch, workers, notified, n=2, command="rm -rf .git"):
-        # A follower announces itself with a coalesced pre_approval_request only after it found the
-        # leader under the queue lock, so an answer given from then on reaches it. Answering any
-        # earlier lets a slow follower miss the leader and enqueue a prompt of its own.
+        # A follower announces itself with a coalesced pre_approval_request only after it found the leader
+        # under the queue lock, so an answer from then on reaches it; earlier, a slow one enqueues its own.
         coalesced = []
         fire = approval_context._fire_approval_hook
 
@@ -1831,10 +1835,8 @@ class TestConcurrentApprovalCoalescing:
         results = [None] * n
         for i in range(n):
             def _run(idx=i):
-                results[idx] = mod._await_gateway_decision(
-                    self.SESSION_KEY, notified.append, self._data(command)
-                )
-            t = threading.Thread(target=_run)
+                results[idx] = mod._await_gateway_decision(self.SESSION_KEY, notified.append, self._data(command))
+            t = threading.Thread(target=_run, daemon=True)  # daemon: last resort if teardown cannot settle it
             workers.append(t)
             t.start()
             if i == 0:
@@ -1905,12 +1907,10 @@ class TestConcurrentApprovalCoalescing:
         results = [None, None]
 
         def _run(idx, cmd):
-            results[idx] = mod._await_gateway_decision(
-                self.SESSION_KEY, notified.append, self._data(cmd)
-            )
+            results[idx] = mod._await_gateway_decision(self.SESSION_KEY, notified.append, self._data(cmd))
 
-        t1 = threading.Thread(target=_run, args=(0, "rm -rf .git"))
-        t2 = threading.Thread(target=_run, args=(1, "rm -rf /tmp/x"))
+        t1 = threading.Thread(target=_run, args=(0, "rm -rf .git"), daemon=True)
+        t2 = threading.Thread(target=_run, args=(1, "rm -rf /tmp/x"), daemon=True)
         workers.extend((t1, t2))
         t1.start()
         wait_until(lambda: mod._gateway_queues.get(self.SESSION_KEY), what="the first command's prompt")

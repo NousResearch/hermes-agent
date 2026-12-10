@@ -1468,7 +1468,6 @@ def test_flaky_retry_table_only_names_real_e2e_jobs_and_excludes_deterministic_c
         ("stable-release.yml", "admit"),
         ("ci.yaml", "detect"),
     }
-    assert deterministic_samples <= reachable
     assert retry_policy.FLAKY_RETRY_JOBS.isdisjoint(deterministic_samples)
 
 

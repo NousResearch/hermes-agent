@@ -27,6 +27,7 @@ from gateway.hosted_room_peer import (
 from tui_gateway import hosted_room_prepare_stall as prepare_stall
 from tui_gateway import hosted_room_router_call as router_call
 from tui_gateway.hosted_room_driver import HostedRoomBinding, HostedRoomRuntime
+from tui_gateway.hosted_room_children import RoomChildActivity
 from tui_gateway.hosted_room_member_activity import (
     forget_task_progress, record_task_progress, task_is_active, task_progress)
 from tui_gateway.hosted_room_server_rpc import HostedRoomServerRPC
@@ -206,10 +207,13 @@ class HostedRoomService:
         # lock: nothing is called while holding it, so Desktop's room status never waits behind a
         # room's preparation, which holds ``_policy_lock`` across its log and checkpoint work.
         self._state_lock = threading.Lock()
+        self._children = RoomChildActivity(self._child_attempts, self._observe_children)
         self.policy_checkpoint = HostedRoomPolicyCheckpoint(
             self.store, placement=self.placement,
-            # Every Continue grants one more budget, so one discussion's projection holds up to that many.
-            max_active_events=(1 + 2 * discussion.MAX_DISCUSSION_MEMBERS * self.discussion_limits.max_rounds + 2)
+            # One native turn can commit a public reply, a handoff, a read receipt and its
+            # terminal. Reporting turns share the visible message cap, even after a Continue.
+            max_active_events=(4 * discussion.MAX_DISCUSSION_MEMBERS * self.discussion_limits.max_rounds
+                               + 3 * self.discussion_limits.max_messages + 5)
             * (router.MAX_DISCUSSION_CONTINUES + 1))
         self.rpc = self._make_rpc(server)
         self._link_load_error = None
@@ -327,6 +331,7 @@ class HostedRoomService:
         self.runtime.start()
 
     def stop(self, *, timeout: float = 5.0) -> bool:
+        self._children.clear()
         return self.runtime.stop(timeout=timeout)
 
     def wakeup(self) -> None:
@@ -490,6 +495,7 @@ class HostedRoomService:
     def _maintain(self) -> bool:
         """The runtime's per-cycle maintenance: True while revokes may still be owed, so their retries
         keep the base poll cadence on a profile whose last room just went."""
+        self._children.maintain()
         self.retry_owed_revokes()
         return self._may_owe_revokes
 
@@ -526,7 +532,7 @@ class HostedRoomService:
             self._may_owe_revokes = bool(self.peer_routes) or hosted_rooms.owes_room_grant_revokes(self.store, placement=self.placement)
         return settled
 
-    def _resolve_member_transport(self, binding: HostedRoomBinding, task: Mapping[str, Any]):
+    def _resolve_member_transport(self, binding: HostedRoomBinding, task: Mapping[str, Any], *, observe_only=False):
         payload = task.get("payload", {})
         member_id = str(payload.get("target_member_id") or payload.get("target_profile") or "")
         key = (binding.room_id, member_id)
@@ -540,6 +546,12 @@ class HostedRoomService:
             raise RuntimeError("peer room client is unavailable")
         identity = task.get("identity")
         execution_generation = int(task.get("execution_generation") or 0)
+        if observe_only:
+            # A status read may only observe an already-admitted run. It never performs admission
+            # recovery, changes the shared client's current observation, or upgrades route status.
+            return PeerHostedRoomTransport(binding=binding, route=route, client=client,
+                                           source_event_seq=int(payload["source_event_seq"]), task_id=identity.task_id,
+                                           execution_generation=execution_generation)
         bind_observation = _hook(client, "bind_observation")
         if (
             bind_observation is not None and isinstance(identity, HostedTaskIdentity)
@@ -579,7 +591,8 @@ class HostedRoomService:
         dispatch = build_member_dispatch(
             binding=binding, route=route, room_id=identity.room_id, task_id=identity.task_id,
             target_profile=route.target_profile, execution_generation=execution_generation,
-            source_event_seq=source_event_seq, prompt=prompt, trace_id=route.trace_id)
+            source_event_seq=source_event_seq, prompt=prompt, trace_id=route.trace_id,
+            thread_id=identity.thread_id, room_followup=payload.get("room_followup"))
         refresh = _hook(client, "refresh_receipt")
         if task.get("status") == "deferred" and refresh is not None:
             refresh(dispatch=dispatch.as_mapping(), grant=route.grant)
@@ -602,7 +615,7 @@ class HostedRoomService:
             binding=binding, route=route, room_id=identity.room_id, task_id=identity.task_id,
             target_profile=route.target_profile, execution_generation=int(task["execution_generation"]),
             source_event_seq=int(payload["source_event_seq"]), prompt=str(payload["prompt"]),
-            trace_id=route.trace_id)
+            trace_id=route.trace_id, thread_id=identity.thread_id, room_followup=payload.get("room_followup"))
         result = close(dispatch=dispatch.as_mapping(), grant=route.grant)
         return isinstance(result, Mapping) and result.get("closed") is True
 
@@ -725,15 +738,14 @@ class HostedRoomService:
         return self.policy_checkpoint.snapshot(
             room_id=str(room["room_id"]), latest_seq=int(room["latest_seq"]))
 
-    def _publish_terminal_tasks(self, room: Mapping[str, Any]) -> bool:
+    def _publish_terminal_tasks(self, room: Mapping[str, Any], snapshot=None, *, waiting_sources=None) -> bool:
         changed, room_id, local_profiles = False, str(room["room_id"]), self.room_profiles(room)
         cursor = int(room["latest_seq"])
-        for task in self._list_tasks(room_id, _TERMINAL_STATUSES):
+        from tui_gateway.hosted_room_parallel_results import publishable
+        terminals = self._list_tasks(room_id, _TERMINAL_STATUSES)
+        for task, mode in publishable(self, room, terminals, snapshot or self._policy_snapshot(room),
+                                      waiting_sources=waiting_sources):
             status, execution_generation = task["status"], int(task["execution_generation"])
-            if self.policy_checkpoint.publication_exists(
-                room_id=room_id, task_id=task["identity"].task_id, status=status,
-                execution_generation=execution_generation):
-                continue
             task_events = self.policy_checkpoint.events_for_task(
                 room_id=room_id, source_event_seq=int(task["payload"]["source_event_seq"]),
                 input_context=task["payload"].get("input_context"), task_id=task["identity"].task_id)
@@ -742,12 +754,19 @@ class HostedRoomService:
             message_id = f"dmessage:{task['identity'].task_id.removeprefix('dtask:')}"
             if any(event.get("event_id") == message_id and event["kind"] == "message.member" for event in task_events):
                 # Finish an already visible immutable reply even if a later request arrived.
+                mode = "normal"  # finish an already published final reply across a concurrent Stop
                 task_events = [event for event in task_events if event["kind"] != "message.user"
                                or int(event["seq"]) <= int(task["payload"]["source_event_seq"])]
+            result = task.get("result")
+            if mode == "cancel":
+                status,result = "cancelled",{"reason":"The independent assignment was stopped or superseded."}
+            elif mode == "lost":
+                status,result = "failed",{"error":"The delegated result for this member is unavailable."}
             publication = discussion.plan_publication(
-                room, task_events, plan, status=status, result=task.get("result"),
+                room, task_events, plan, status=status, result=result, suppress_reply=(mode == "silent"),
                 execution_generation=execution_generation if status == "deferred" else None,
-                local_profiles=local_profiles)
+                local_profiles=local_profiles,room_context=(room_context(self.store,placement=self.placement,room_id=room_id,
+                    before_seq=task["payload"]["source_event_seq"])))
             for event in publication.events:
                 appended = hosted_rooms.append_event(
                     self.store, placement=self.placement, **event.append_kwargs(room_id),
@@ -770,12 +789,14 @@ class HostedRoomService:
         return max(cursor, int(appended["seq"]))
 
     def _append_room_status(
-        self, room: Mapping[str, Any], decision: discussion.DiscussionDecision) -> None:
+        self, room: Mapping[str, Any], decision: discussion.DiscussionDecision, *, expected_latest_seq=None) -> None:
         if decision.discussion_event_id is None:
             return
         gateway_id, epoch = _authority(room)
         # A continued discussion completes again under a new id; the first completion keeps the legacy one.
         suffix = f":c{decision.continues}" if decision.continues else ""
+        if decision.handoff_seq is not None:
+            suffix += f":h{decision.handoff_seq}"
         hosted_rooms.append_event(
             self.store, placement=self.placement, room_id=str(room["room_id"]),
             event_id=f"dactivity:{decision.discussion_event_id}:{decision.reason}{suffix}",
@@ -784,25 +805,55 @@ class HostedRoomService:
                 "status": decision.status, "reason_code": decision.reason,
                 "thread_id": decision.thread_id,
                 "discussion_event_id": decision.discussion_event_id},
-            authority_gateway_id=gateway_id, authority_epoch=epoch)
+            authority_gateway_id=gateway_id, authority_epoch=epoch, expected_latest_seq=expected_latest_seq)
 
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
             room = self._room(binding.room_id)
             snapshot = self._policy_snapshot(room)  # sync() side effect feeds the publish below
+            waiting_sources = set()
             try:
-                changed = self._publish_terminal_tasks(room)
+                changed = self._publish_terminal_tasks(room, snapshot, waiting_sources=waiting_sources)
             except EventCursorConflictError:
                 # Rebuild publication next poll; the settled task is never readmitted.
                 return
-            if changed:
+            if changed or waiting_sources:
                 room = self._room(binding.room_id)
-                snapshot = self._policy_snapshot(room)
+                # Results stay held for this batch. Its waiting children must not own a different
+                # thread's foreground slot; select another pending source before polling them.
+                snapshot = self.policy_checkpoint.snapshot(room_id=binding.room_id,
+                    latest_seq=int(room["latest_seq"]), defer_sources=frozenset(waiting_sources))
             self.policy_checkpoint.compact_completed(room_id=binding.room_id)
             driver.prune_published_terminal_tasks(
                 self.store, placement=self.placement, room_id=binding.room_id, clock=self.runtime.clock)
-            if next(iter(self._list_tasks(binding.room_id, _LIVE_STATUSES)), None) is not None:
-                return
+            live = list(self._list_tasks(binding.room_id, _LIVE_STATUSES))
+            repairing = None
+            if live:
+                first = live[0]
+                pending_host = next((t for t in live if t["status"]=="queued" and t["payload"].get("host_assignment")),None)
+                if pending_host:
+                    key = pending_host["identity"]
+                    src = pending_host["payload"]["source_event_seq"]
+                    events = self.policy_checkpoint.events_for_task(room_id=binding.room_id,source_event_seq=src,
+                        input_context=pending_host["payload"]["input_context"],task_id=key.task_id)
+                    if snapshot.stopped_through_seq>src or any(e["kind"]=="message.user" and e["seq"]>src
+                            and e["payload"]["thread_id"]==key.thread_id for e in events):
+                        for t in live:
+                            if (t["status"]=="queued" and t["payload"].get("host_assignment")
+                                    and t["identity"].thread_id==key.thread_id and t["payload"]["source_event_seq"]==src):
+                                self.runtime.cancel(t["identity"], cancel_id="superseded:"+t["identity"].task_id,acknowledge=False)
+                        return
+                # A crash between durable sibling admissions leaves just part of a batch queued.
+                # The executor refuses to start it. Rebuild the missing seats from the same source.
+                repairable = (first["status"] == "queued" and first["payload"].get("parallel_members")
+                              and all(t["status"] == "queued" and t["payload"].get("parallel_members")
+                                      == first["payload"]["parallel_members"]
+                                      and t["payload"].get("host_assignment") == first["payload"].get("host_assignment")
+                                      and t["payload"]["source_event_seq"] == first["payload"]["source_event_seq"]
+                                      for t in live))
+                if not repairable or len(live) >= len(first["payload"]["parallel_members"]):
+                    return
+                repairing = first
             # The snapshot holds one active discussion; its latest user message opened it.
             source_seq = max(
                 (int(event["seq"]) for event in snapshot.events if event.get("kind") == "message.user"), default=None)
@@ -811,36 +862,55 @@ class HostedRoomService:
                 initial_watermarks=snapshot.watermarks, freeze_input_context=True, limits=self.discussion_limits,
                 room_context=None if source_seq is None else room_context(
                     self.store, placement=self.placement, room_id=binding.room_id, before_seq=source_seq))
+            if repairing is not None and (
+                    not decision.tasks or decision.source_event_seq != repairing["payload"]["source_event_seq"] or
+                    decision.tasks[0].payload.get("host_assignment") != repairing["payload"].get("host_assignment") or
+                    decision.tasks[0].payload["parallel_members"] != repairing["payload"]["parallel_members"]):
+                for item in live:
+                    self.runtime.cancel(item["identity"], cancel_id="superseded:" + item["identity"].task_id,
+                                        acknowledge=False)
+                return
             if decision.status == "task" and decision.task is not None:
-                existing = driver.get_task_for_turn(self.store, decision.task.identity, placement=self.placement)
-                legacy_payload = dict(decision.task.payload)
-                legacy_payload.pop("input_context", None)
-                if existing is not None and "input_context" in existing["payload"]:
-                    # A rebuilt cache may add older committed context. The slot
-                    # already belongs to its original, frozen admission.
-                    prior_events = self.policy_checkpoint.events_for_task(
-                        room_id=binding.room_id, source_event_seq=existing["payload"]["source_event_seq"],
-                        input_context=existing["payload"]["input_context"], task_id=existing["identity"].task_id)
-                    discussion.reconstruct_task_plan(room, prior_events, existing, local_profiles=self.room_profiles(room))
-                    admitted = existing
-                elif existing is not None and existing["payload"] == legacy_payload:
-                    discussion.reconstruct_task_plan(room, list(snapshot.events), existing,
-                                                     local_profiles=self.room_profiles(room))
-                    admitted = existing
-                else:
-                    admitted = driver.admit_task(
-                        self.store, decision.task.identity, placement=self.placement,
-                        payload=decision.task.payload, clock=time.time)
-                # A stop can race the policy read from another process: re-read after admission
-                # and cancel a task whose source event is now behind the room stop fence.
-                fence = self._policy_snapshot(self._room(binding.room_id)).stopped_through_seq
-                if decision.source_event_seq is not None and decision.source_event_seq < fence:
-                    self.runtime.cancel(
-                        admitted["identity"], cancel_id=f"stop-fence:{fence}", acknowledge=False)
+                for plan in decision.tasks or (decision.task,):
+                    existing = driver.get_task_for_turn(self.store, plan.identity, placement=self.placement)
+                    legacy_payload = dict(plan.payload)
+                    legacy_payload.pop("input_context", None)
+                    if existing is not None and "input_context" in existing["payload"]:
+                        # A rebuilt cache may add older committed context. The slot
+                        # already belongs to its original, frozen admission.
+                        prior_events = self.policy_checkpoint.events_for_task(
+                            room_id=binding.room_id, source_event_seq=existing["payload"]["source_event_seq"],
+                            input_context=existing["payload"]["input_context"], task_id=existing["identity"].task_id)
+                        discussion.reconstruct_task_plan(room, prior_events, existing, local_profiles=self.room_profiles(room))
+                        admitted = existing
+                    elif existing is not None and existing["payload"] == legacy_payload:
+                        discussion.reconstruct_task_plan(room, list(snapshot.events), existing,
+                                                         local_profiles=self.room_profiles(room))
+                        admitted = existing
+                    elif decision.reason == "peer_handoff" or plan.payload.get("host_assignment"):
+                        from persistence.gateway.hosted_rooms import StaleTaskError
+                        try:
+                            admitted = self.store.hosted_room_driver.admit_task(plan.identity, placement=self.placement,
+                                payload=plan.payload,now=self.runtime.clock(),expected_latest_seq=snapshot.through_seq)
+                        except StaleTaskError:
+                            return
+                    else:
+                        admitted = driver.admit_task(
+                            self.store, plan.identity, placement=self.placement,
+                            payload=plan.payload, clock=time.time)
+                    # A stop can race the policy read from another process: re-read after admission
+                    # and cancel a task whose source event is now behind the room stop fence.
+                    fence = self._policy_snapshot(self._room(binding.room_id)).stopped_through_seq
+                    if decision.source_event_seq is not None and decision.source_event_seq < fence:
+                        self.runtime.cancel(
+                            admitted["identity"], cancel_id=f"stop-fence:{fence}", acknowledge=False)
             elif decision.status in {"settled", "bounded"}:
-                self._append_room_status(room, decision)
+                self._append_room_status(room, decision, expected_latest_seq=(snapshot.through_seq if decision.handoff_seq is not None else None))
             elif decision.status == "route":
                 self._start_router(binding, room, snapshot, decision)
+        if decision.status in {"settled", "idle", "bounded"} or decision.reason == "parallel_assignments":
+            from tui_gateway.hosted_room_followups import prepare_followups
+            prepare_followups(self, binding)
 
     def profile_homes(self) -> Mapping[str, Path]:
         """Profile name -> home, for the router's member roles (``profile.yaml`` descriptions)."""
@@ -1248,6 +1318,38 @@ class HostedRoomService:
         cards: Retry each retryable one."""
         return [attempt_action("retry", task) for task in tasks_shown if task["status"] in _RETRYABLE_STATUSES]
 
+    def _child_scope(self, room):
+        members = tuple((m["member_id"], m["profile"], id(self.peer_routes.get((room["room_id"], m["member_id"]))))
+                        for m in room["members"])
+        return (*_authority(room), room["revision"], members)
+
+    def child_activity(self, room):
+        return self._children.read(room["room_id"], self._child_scope(room))
+
+    def _child_attempts(self, room_id, scope):
+        room = self._room(room_id)
+        if (self._child_scope(room) != scope or room.get("disbanded_at") is not None or
+                room["authority_gateway_id"] != hosted_rooms.local_authority_gateway_id()):
+            return {}
+        attempts = {}
+        for member, profile, _ in scope[3]:
+            for task in self.store.hosted_room_driver.delegation_activity_attempts(
+                    placement=self.placement, room_id=room_id, member_id=member):
+                identity = task["identity"]
+                if identity.room_id == room_id and task["payload"].get("target_profile") == profile:
+                    attempts[(member, identity.task_id, task["execution_generation"], identity.thread_id)] = task
+        return attempts
+
+    def _observe_children(self, room_id, scope, task):
+        binding = HostedRoomBinding(room_id, scope[0], scope[1])
+        transport = self._resolve_member_transport(binding, task, observe_only=True)
+        observe = getattr(transport, "room_children", None)
+        if callable(observe):
+            identity = task["identity"]
+            return observe(task_id=identity.task_id, execution_generation=task["execution_generation"],
+                           thread_id=identity.thread_id, turn_id=identity.turn_id)
+        return None
+
     def live_status_sig(self) -> dict[str, tuple]:
         """Per room, the parts of ``status(room_id)`` that only this service holds (no store write follows
         them): pending approvals, peer route states, a preparation's stall and last error, a blocked room;
@@ -1267,6 +1369,8 @@ class HostedRoomService:
             rooms.setdefault(room_id, []).append(("blocked",))
         for room_id, (stalled, error) in self._prepare_stalls.states().items():
             rooms.setdefault(room_id, []).append(("prepare", stalled, error or ""))
+        for room_id, version in self._children.signatures().items():
+            rooms.setdefault(room_id, []).append(("children", version))
         running = bool(runtime["running"]) and not runtime["stopping"]
         return {room_id: tuple(sorted(rows)) for room_id, rows in rooms.items()} | {"": (running,)}
 

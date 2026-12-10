@@ -562,3 +562,30 @@ def test_a_failed_start_whose_hand_back_also_failed_still_reports_once_after_the
             tick(_scheduler(parent, dispatched), capacity=3, now=time.time() + 30 * 86400)
     events = _events(unit) + [e for d in dispatched for e in _events(d)]
     assert len(events) == 1 and events[0]["results"][0]["status"] == "failed", (events, _db_rows(parent)[sid])
+
+
+def test_room_scheduler_owns_limited_child_without_a_second_generic_auto_resume(tmp_path):
+    import asyncio
+    from dataclasses import asdict
+    from agent.subagents.auto_resume import tick
+    from gateway import room_delegations
+    from persistence_assembly import open_persistence, profile_scope
+
+    _enable()
+    parent, dispatched = _parent(), []
+    sid = parent.session_id
+    with open_persistence(profile_scope()) as store:
+        epoch = store.runtime.begin_epoch(instance_id='room-target')
+        store.admissions.admit(epoch=epoch, principal_id='room', session_id=sid, request_id='parent',
+                               payload={'text':'work','room_delegation_tracking_v1':True})
+        row = store.admissions.claim(session_id=sid, epoch=epoch)
+        async def limited_child():
+            async with room_delegations.admission_scope(sid, asdict(row)):
+                return _silent_stop(tmp_path, parent)
+        child_id, unit = asyncio.run(limited_child())
+        state, _, child = _db_rows(parent)[child_id]
+        assert state == 'resumable' and not child['auto_promised']
+        assert room_delegations.describe(store, session_id=sid, admission_id=row.admission_id) == {
+            'ready': True, 'delegation_ids': [unit]}
+        assert tick(_scheduler(parent, dispatched), capacity=3, now=time.time()+3600) == []
+        assert dispatched == [] and _events(unit) == []

@@ -21090,7 +21090,8 @@
                 "enum": [
                   "everyone",
                   "lead",
-                  "auto"
+                  "auto",
+                  "orchestrator"
                 ],
                 "type": "string"
               },
@@ -38066,7 +38067,8 @@
             "enum": [
               "everyone",
               "lead",
-              "auto"
+              "auto",
+              "orchestrator"
             ],
             "title": "Routing",
             "type": "string"
@@ -38082,6 +38084,95 @@
           "notes"
         ],
         "title": "RoomContext",
+        "type": "object"
+      },
+      "RoomDelegatedChild": {
+        "additionalProperties": false,
+        "description": "Metadata of an exact room member admission's child. Times are Unix seconds.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Completed At"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "RoomDelegatedChild",
+        "type": "object"
+      },
+      "RoomDelegationActivity": {
+        "additionalProperties": false,
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "thread_id": {
+            "title": "Thread Id",
+            "type": "string"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/RoomDelegatedChild"
+            },
+            "title": "Children",
+            "type": "array"
+          }
+        },
+        "required": [
+          "member_id",
+          "task_id",
+          "execution_generation",
+          "thread_id",
+          "children"
+        ],
+        "title": "RoomDelegationActivity",
         "type": "object"
       },
       "RoomDriverStatus": {
@@ -38121,6 +38212,18 @@
             },
             "title": "Member Activity",
             "type": "array"
+          },
+          "delegation_activity": {
+            "items": {
+              "$ref": "#/components/schemas/RoomDelegationActivity"
+            },
+            "title": "Delegation Activity",
+            "type": "array"
+          },
+          "delegation_activity_truncated": {
+            "default": false,
+            "title": "Delegation Activity Truncated",
+            "type": "boolean"
           },
           "last_error": {
             "anyOf": [

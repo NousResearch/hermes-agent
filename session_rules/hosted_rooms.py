@@ -128,7 +128,7 @@ _CONTROL_EVENT_KINDS = frozenset({"authority.claimed", "authority.lost", "room.d
 _EVENT_KINDS_BY_ACTOR = {
     "user": frozenset({"message.user"}), "member": frozenset({"message.member"}),
     "gateway": frozenset({
-        "member.unavailable", "room.activity", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
+        "room.host_assignment", "member.unavailable", "room.activity", "room.peer_handoff", "room.peer_seen", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
         "turn.deferred", "turn.reassigned",
         "turn.cancelled", "turn.failed", "turn.settled", "turn.started", "turn.tools"}),
     "system": frozenset({
@@ -246,7 +246,7 @@ def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, An
                 old["member_id"] != member["member_id"] or old["profile"] != member["profile"]
                 or (old.get("target") and old["target"] != member.get("target")) or old["handle"] != member["handle"]):
             raise RoomMembershipIdentityError("A former member's identity cannot be reused for a different Bot.")
-    if context["routing"] == "lead" and context["lead_member_id"] not in {member["member_id"] for member in members}:
+    if context["routing"] in {"lead", "orchestrator"} and context["lead_member_id"] not in {member["member_id"] for member in members}:
         raise RoomMembershipLeadError("Change the room's lead before removing it.")
 
 
@@ -293,7 +293,7 @@ CONTEXT_EVENT_KIND = "room.context_set"
 _CONTEXT_ACTOR = {"kind": "system", "id": "room-control"}
 MAX_PURPOSE_CHARS = 500
 MAX_NOTES_BYTES = 4 * 1024
-ROUTING_MODES = ("everyone", "lead", "auto")
+ROUTING_MODES = ("everyone", "lead", "auto", "orchestrator")
 _EMPTY_CONTEXT = {"purpose": "", "notes": "", "routing": "everyone", "lead_member_id": ""}
 
 
@@ -309,11 +309,11 @@ def validate_context(purpose: Any, notes: Any, routing: Any = "everyone", lead_m
     if len(notes.encode("utf-8")) > MAX_NOTES_BYTES:
         raise HostedRoomError(f"notes must be at most {MAX_NOTES_BYTES} bytes")
     if routing not in ROUTING_MODES:
-        raise HostedRoomError("routing must be 'everyone', 'lead' or 'auto'")
-    if routing == "lead" and not lead_member_id.strip():
-        raise HostedRoomError("lead routing needs a lead_member_id")
+        raise HostedRoomError(f"routing must be one of: {', '.join(ROUTING_MODES)}")
+    if routing in {"lead", "orchestrator"} and not lead_member_id.strip():
+        raise HostedRoomError(f"{routing} routing needs a lead_member_id")
     return {"purpose": purpose, "notes": notes, "routing": routing,
-            "lead_member_id": lead_member_id.strip() if routing == "lead" else ""}
+            "lead_member_id": lead_member_id.strip() if routing in {"lead", "orchestrator"} else ""}
 
 
 def context_from_payload(payload: Mapping[str, Any] | None) -> dict[str, str]:

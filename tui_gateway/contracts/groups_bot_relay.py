@@ -240,6 +240,22 @@ class RoomMemberActivity(Result):
     progress_at: float | None = None
 
 
+class RoomDelegatedChild(Result):
+    """Metadata of an exact room member admission's child. Times are Unix seconds."""
+    id: str
+    status: Literal["queued", "running", "completed", "failed", "cancelled", "unknown"]
+    started_at: float | None = None
+    completed_at: float | None = None
+
+
+class RoomDelegationActivity(Result):
+    member_id: str
+    task_id: str
+    execution_generation: int
+    thread_id: str
+    children: list[RoomDelegatedChild]
+
+
 class RoomDriverStatus(Result):
     """``HostedRoomService.status(room_id)``; ``pending_actions`` rows are the exact attempt
     (``hosted_room_service.attempt_action``: ``kind`` + ``member_id``/``task_id``/``execution_generation``)
@@ -254,6 +270,9 @@ class RoomDriverStatus(Result):
     counts: dict[str, int]
     pending_actions: list[dict[str, JsonValue]]
     member_activity: list[RoomMemberActivity] = Field(default_factory=list)
+    #: Recent children of room-owned member attempts. Independent of whether a member's own turn is running.
+    delegation_activity: list[RoomDelegationActivity] = Field(default_factory=list)
+    delegation_activity_truncated: bool = False
     last_error: str | None = None
     max_rounds: int | None = None
     #: How many times one discussion paused at its cap may Continue (absent from older gateways).
@@ -271,7 +290,7 @@ class RoomContext(Result):
     notes: str
     #: ``everyone`` (every member answers an unaddressed message), ``lead`` (the lead assigns it) or ``auto``
     #: (one ``auxiliary.group_router`` call picks who answers; recorded as ``room.routed``).
-    routing: Literal["everyone", "lead", "auto"] = "everyone"
+    routing: Literal["everyone", "lead", "auto", "orchestrator"] = "everyone"
     lead_member_id: str = ""
 
 
@@ -335,7 +354,7 @@ class GroupsContextParams(RoomParams):
     purpose: str
     notes: str
     #: Omitted routing fields keep the room's current routing.
-    routing: Literal["everyone", "lead", "auto"] | None = None
+    routing: Literal["everyone", "lead", "auto", "orchestrator"] | None = None
     lead_member_id: str | None = None
 
 

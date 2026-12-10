@@ -92,3 +92,37 @@ it('offers no routing choice to a runtime that does not report one', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Group chat settings' }))
   expect(screen.queryByLabelText('routing')).toBeNull()
 })
+
+it('saves host orchestration in the room context and restores the designated host on reopening', async () => {
+  const seats = members.map((m, i) => ({ ...m, target: { kind: i === 1 ? 'local' : 'peer', profile: m.profile } }))
+  const props = { binding, context: { purpose: 'Pairing', notes: 'Shared', routing: 'everyone' as const }, members: seats, hostAssignments: true }
+  const view = render(<CanonicalGroupRoomSettings {...props} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Group chat settings' }))
+  const toggle = screen.getByRole('switch', { name: 'Host orchestrates' }) as HTMLInputElement
+  expect(toggle.checked).toBe(false)
+  fireEvent.click(toggle)
+  expect((screen.getByLabelText('routing') as HTMLSelectElement).value).toBe('m-linus')
+  fireEvent.change(screen.getByLabelText('routing'), { target: { value: 'm-ada' } })
+  fireEvent.click(screen.getByText('Save'))
+  await waitFor(() => expect(request).toHaveBeenCalledWith(binding, 'groups.context', {
+    room_id: 'room-1', event_id: 'uuid-1', purpose: 'Pairing', notes: 'Shared', routing: 'orchestrator', lead_member_id: 'm-ada' }))
+  view.unmount()
+  render(<CanonicalGroupRoomSettings {...props} context={{ ...props.context, routing: 'orchestrator', lead_member_id: 'm-ada' }} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Group chat settings' }))
+  expect((screen.getByRole('switch', { name: 'Host orchestrates' }) as HTMLInputElement).checked).toBe(true)
+  expect((screen.getByLabelText('routing') as HTMLSelectElement).value).toBe('m-ada')
+  fireEvent.click(screen.getByRole('switch', { name: 'Host orchestrates' }))
+  fireEvent.click(screen.getByText('Save'))
+  await waitFor(() => expect(request).toHaveBeenLastCalledWith(binding, 'groups.context', {
+    room_id: 'room-1', event_id: 'uuid-1', purpose: 'Pairing', notes: 'Shared', routing: 'everyone', lead_member_id: '' }))
+})
+
+
+it('requires a host selection when multiple local seats could orchestrate', () => {
+  render(<CanonicalGroupRoomSettings binding={binding} context={{ purpose: '', notes: '', routing: 'everyone' }} hostAssignments members={members} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Group chat settings' }))
+  fireEvent.click(screen.getByRole('switch', { name: 'Host orchestrates' }))
+  expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText('routing'), { target: { value: 'm-grace' } })
+  expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
+})

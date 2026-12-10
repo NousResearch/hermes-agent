@@ -180,7 +180,7 @@ class HostedRoomLogMixin:
             settings = [row for row in room_events(tables, room_id) if row["kind"] == CONTEXT_EVENT_KIND]
             current = {**_EMPTY_CONTEXT, **original} if original is not None else context_from_payload(json.loads(settings[-1]["payload_json"]) if settings else None)
             context = validate_context(purpose, notes, current["routing"] if routing is None else routing, current["lead_member_id"] if lead_member_id is None else lead_member_id)
-            if first is None and context["routing"] == "lead":
+            if first is None and context["routing"] in {"lead", "orchestrator"}:
                 active = {member["member_id"] for member in json.loads(room_row(tables, room_id, include_disbanded=False)["members_json"])}
                 if context["lead_member_id"] not in set(seated_member_ids) & active:
                     raise HostedRoomError("the lead must be a member of this Group Chat")

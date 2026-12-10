@@ -36,10 +36,10 @@ MAX_ACTIVE_POLICY_EVENTS = 64
 # budget, so they are bounded on their own: sizing the reply budget exactly must leave room.
 MAX_ACTIVE_RETRY_RECEIPTS = 64
 MAX_THREAD_TRANSCRIPT_EVENTS = 24
-_TRANSCRIPT_SCHEMA_VERSION = 5  # 5: rebuild threads an old settle closed under a newer message
+_TRANSCRIPT_SCHEMA_VERSION = 6  # Rebuild read positions that advanced across unseen same-thread replies.
 _TERMINAL_KINDS = frozenset({"turn.settled", "turn.failed", "turn.cancelled", "turn.deferred"})
 # What a Continue restores into a reopened discussion's active projection (the cap's activity is not one).
-_REOPENED_KINDS = (*sorted(_TERMINAL_KINDS), "message.member", "room.assignment", "room.routed", "room.continued")
+_REOPENED_KINDS = (*sorted(_TERMINAL_KINDS), "message.member", "room.host_assignment", "room.assignment", "room.routed", "room.continued", "room.peer_handoff", "room.peer_seen")
 
 _SCHEMA_DDL = (
     """CREATE TABLE IF NOT EXISTS hosted_room_policy_capacity (
@@ -284,8 +284,29 @@ def _apply_discussion_event(conn: sqlite3.Connection, event: Mapping[str, Any], 
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(conn, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
-            seen_through_seq = max(seen_through_seq, int(committed["seq"]))
+            # A member sees the inputs frozen at admission. Its later public message may be safely
+            # skipped by this member, but never by advancing across another same-thread message.
+            unread = conn.execute("""SELECT 1 FROM hosted_room_events WHERE room_id=? AND seq>? AND seq<?
+                                  AND json_extract(payload_json,'$.thread_id')=? AND (kind='message.user'
+                                  OR (kind='message.member' AND json_extract(payload_json,'$.member_id')!=?)) LIMIT 1""",
+                                  (room_id,seen_through_seq,committed["seq"],thread_id,member_id)).fetchone()
+            if not unread:
+                seen_through_seq = max(seen_through_seq, int(committed["seq"]))
             _store_transcript_event(conn, event=committed, thread_id=thread_id, settled_seq=seq)
+            # A new owner explicitly recorded this ordinary report's intended recipients. It
+            # reopens a settled discussion only when the paired post and settlement are committed.
+            marker = conn.execute("""SELECT 1 FROM hosted_room_events WHERE room_id=? AND event_id IN (?,?)
+                    AND kind IN ('room.peer_handoff','room.host_assignment') AND seq>? AND seq<? AND json_extract(payload_json,'$.message_event_id')=?
+                    AND json_extract(payload_json,'$.discussion_event_id')=?""",(room_id,"dpeer:"+task_id.removeprefix("dtask:"),"dhost:"+task_id.removeprefix("dtask:"),
+                    committed["seq"],seq,committed["event_id"],discussion_event_id)).fetchone()
+            if marker and not conn.execute("SELECT 1 FROM hosted_room_policy_threads WHERE room_id=? AND thread_id=?",
+                                            (room_id,thread_id)).fetchone():
+                closed = conn.execute(f"""SELECT {_ROOM_EVENT_COLUMNS} FROM hosted_room_events WHERE room_id=? AND
+                    seq<? AND kind IN ('room.activity','room.continued') AND json_extract(payload_json,'$.discussion_event_id')=?
+                    ORDER BY seq DESC LIMIT 1""",(room_id,seq,discussion_event_id)).fetchone()
+                if closed and closed["seq"]<committed["seq"] and json.loads(closed["payload_json"]).get("status")=="settled":
+                    _apply_continued(conn,event,payload)
+
     else:
         # Non-visible receipts still supply historical reconstruction watermarks.
         _store_transcript_event(conn, event=event, thread_id=thread_id)
@@ -331,6 +352,14 @@ def _apply_continued(conn: sqlite3.Connection, event: Mapping[str, Any], payload
                discussion_event_id=excluded.discussion_event_id,
                latest_user_seq=excluded.latest_user_seq, completed=0""",
         (room_id, thread_id, discussion_event_id, int(source_event["seq"])))
+    # Remember the last explicit settlement for a late handoff. A human Continue never
+    # invents an intent: the planner also requires a later marked, committed member post.
+    previous = conn.execute(f"""SELECT {_ROOM_EVENT_COLUMNS} FROM hosted_room_events WHERE room_id=? AND seq<?
+            AND kind='room.activity' AND json_extract(payload_json,'$.discussion_event_id')=?
+            AND json_extract(payload_json,'$.status')='settled' ORDER BY seq DESC LIMIT 1""",
+            (room_id,int(event["seq"]),discussion_event_id)).fetchone()
+    if previous:
+        _store_active_event(conn,event=_event_from_room_row(previous),thread_id=thread_id,discussion_event_id=discussion_event_id)
     _store_active_event(conn, event=source_event, thread_id=thread_id, discussion_event_id=discussion_event_id)
     for row in conn.execute(f"""SELECT {_ROOM_EVENT_COLUMNS} FROM hosted_room_events
             WHERE room_id=? AND seq>? AND seq<=? AND kind IN ({",".join("?" * len(_REOPENED_KINDS))})
@@ -351,7 +380,7 @@ _APPLY_BY_KIND: dict[str, Callable[..., None]] = {
     "message.user": _apply_user_message, "message.member": _apply_discussion_event,
     **dict.fromkeys(_TERMINAL_KINDS, _apply_discussion_event), "room.activity": _apply_room_activity,
     # The lead's assignment joins its discussion's projection so the planner sees who takes round 0.
-    "room.assignment": _apply_discussion_event,
+    "room.peer_seen": _apply_discussion_event, "room.peer_handoff": _apply_discussion_event, "room.host_assignment": _apply_discussion_event, "room.assignment": _apply_discussion_event,
     "room.routed": _apply_discussion_event, "room.continued": _apply_continued,
     "room.stop_requested": _apply_stop_requested}
 
@@ -472,8 +501,8 @@ class SQLiteHostedRoomPolicyRepository:
         return cursor
 
     def snapshot(self, *, placement: HostedPlacement, room_id: str, latest_seq: int,
-                 max_active_events: int = MAX_ACTIVE_POLICY_EVENTS) -> PolicySnapshot:
-        """Return only the oldest active discussion and its watermark set."""
+                 max_active_events: int = MAX_ACTIVE_POLICY_EVENTS, defer_sources: frozenset[int] = frozenset()) -> PolicySnapshot:
+        """Select the oldest runnable discussion. With only deferred work, keep polling the oldest."""
         def _read(conn: sqlite3.Connection) -> PolicySnapshot:
             cursor = conn.execute(
                 "SELECT through_seq, stopped_through_seq FROM hosted_room_policy_cursors WHERE room_id=?", (room_id,)).fetchone()
@@ -481,9 +510,12 @@ class SQLiteHostedRoomPolicyRepository:
                 raise RoomNotFoundError("hosted room checkpoint not found")
             through_seq = int(cursor["through_seq"])
             stopped_through_seq = int(cursor["stopped_through_seq"])
-            thread = conn.execute("""SELECT thread_id, discussion_event_id FROM hosted_room_policy_threads
+            candidates = conn.execute("""SELECT thread_id, discussion_event_id, latest_user_seq FROM hosted_room_policy_threads
                    WHERE room_id=? AND completed=0 AND latest_user_seq>?
-                   ORDER BY latest_user_seq, thread_id LIMIT 1""", (room_id, stopped_through_seq)).fetchone()
+                   ORDER BY latest_user_seq, thread_id LIMIT ?""", (room_id, stopped_through_seq, len(defer_sources)+1))
+            first = candidates.fetchone()
+            thread = (next((t for t in candidates if t["latest_user_seq"] not in defer_sources), first)
+                      if first is not None and first["latest_user_seq"] in defer_sources else first)
             if thread is None:
                 return PolicySnapshot(
                     through_seq=through_seq, stopped_through_seq=stopped_through_seq, events=(), watermarks={})

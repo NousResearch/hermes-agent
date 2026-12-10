@@ -52,6 +52,7 @@ class _SlashWire:
                 self.status = status
 
             async def __aenter__(self):
+                await asyncio.sleep(0)  # the round trip: an overlapping send of the invocation runs meanwhile
                 return self
 
             async def __aexit__(self, *exc):
@@ -168,7 +169,7 @@ class TestSlashInvocationPrivateReply:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("row", [
         "ack-then-final", "retry", "plain-fallback", "chunk-2-fails", "chunk-3-fails",
-        "partial-then-retry", "dm-control", "dm-partial-then-retry"])
+        "partial-then-retry", "dm-control", "dm-partial-then-retry", "overlapping-acks", "overlap-at-cap"])
     async def test_every_reply_of_a_slash_invocation_stays_private(self, adapter, monkeypatch, row):
         """Every reply of one native slash invocation in a channel stays private, through the
         real delivery path: an acknowledgement before the final, a retry or plain-text fallback
@@ -188,7 +189,7 @@ class TestSlashInvocationPrivateReply:
         monkeypatch.setattr(adapter, "_send_with_retry", functools.partial(
             SlackAdapter._send_with_retry, adapter, base_delay=0))
         monkeypatch.setattr(_base.random, "uniform", lambda lo, _hi: lo)
-        split = row.startswith(("chunk", "partial", "dm-partial"))
+        split = row.startswith(("chunk", "partial", "dm-partial", "overlap-at-cap"))
         if split:
             monkeypatch.setattr(adapter, "_format_chunks", lambda content: content.split("|"))
         channel = "D1" if row.startswith("dm-") else "C1"
@@ -196,6 +197,15 @@ class TestSlashInvocationPrivateReply:
         async def runner(event):
             if row in ("ack-then-final", "dm-control"):
                 await adapter.send(channel, "ack", metadata={"slack_team_id": "T1"})
+            if row == "overlapping-acks":  # e.g. a progress line and an interim message at once
+                await asyncio.gather(*(adapter.send(channel, text, metadata={"slack_team_id": "T1"})
+                                       for text in ("ack", "progress")))
+            if row == "overlap-at-cap":  # three POSTs spent, then two 2-chunk sends at once
+                for text in ("a1", "a2", "a3"):
+                    await adapter.send(channel, text, metadata={"slack_team_id": "T1"})
+                await asyncio.gather(*(adapter.send(channel, text, metadata={"slack_team_id": "T1"})
+                                       for text in ("P|Q", "R|S")))
+                return "final"
             return "A|B|C" if split else "final"
 
         adapter._message_handler = runner
@@ -212,6 +222,11 @@ class TestSlashInvocationPrivateReply:
             "partial-then-retry": url[:1],  # the retry must not resend what the user has seen
             "dm-control": [("url", "cmd", "ack"), ("public", "final")],
             "dm-partial-then-retry": url[:1] + [("public", "A|B|C")],  # the retry lands in history
+            "overlapping-acks": [("url", "cmd", "ack"), ("url", "cmd", "progress"), ("url", "cmd", "final")],
+            # Two POSTs left for two overlapping 2-chunk sends: never a sixth POST.
+            "overlap-at-cap": [("url", "cmd", text) for text in ("a1", "a2", "a3", "P")] + [
+                ("url", "cmd", "R" + _slack_mod.t("platform.slack.slash.reply_truncated", count="1")),
+                ("ephemeral", "U1", "Q"), ("ephemeral", "U1", "final")],
         }[row]
         assert wire.replaced[:1] == ([True] if wire.replaced else [])
         assert not any(wire.replaced[1:])

@@ -1446,8 +1446,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         try:
             async with aiohttp.ClientSession(trust_env=gateway_trust_env()) as session:
                 for chunk in chunks:
-                    payload = {"response_type": "ephemeral", "replace_original": not ctx["posts"],
-                               "text": chunk}
+                    if ctx["posts"] >= self._SLASH_URL_POSTS:
+                        break  # an overlapping send spent the rest: chat.postEphemeral takes the remainder
+                    # Reserved before the await: an overlapping send of this invocation must not
+                    # also replace the ack, nor spend the same POST.
+                    replace, ctx["posts"] = not ctx["posts"], ctx["posts"] + 1
+                    payload = {"response_type": "ephemeral", "replace_original": replace, "text": chunk}
                     async with session.post(
                         ctx["response_url"], json=payload, timeout=aiohttp.ClientTimeout(total=10)
                     ) as resp:
@@ -1457,7 +1461,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                                 "[Slack] response_url POST returned %s: %s", resp.status, body[:200]
                             )
                             return delivered, f"response_url POST returned {resp.status}"
-                    ctx["posts"] += 1
                     delivered += 1
             return delivered, ""
         except Exception as e:

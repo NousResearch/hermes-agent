@@ -272,3 +272,50 @@ def test_resume_snapshot_carries_the_resident_agents_own_readouts():
         stored = snapshot_usage(authority, ref, agent)
         assert stored['cache_hit_pct'] == 80 and stored['calls'] == 3 and 'avg_tps' not in stored
     assert snapshot_usage(authority, SimpleNamespace(session_id='gone'), None) is None
+
+
+def test_conversation_usage_survives_runtime_id_changes(tmp_path, monkeypatch):
+    """Live ticks and cold resume snapshots sum every runtime id belonging to the conversation."""
+    import sqlite3
+    from gateway.session_usage import durable_ledger_usage, publish_usage, snapshot_usage
+
+    db_path = tmp_path / 'state.db'
+    with sqlite3.connect(db_path) as conn:
+        conn.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, user_id TEXT)')
+        conn.execute('''CREATE TABLE session_model_usage (
+            session_id TEXT, input_tokens INTEGER, output_tokens INTEGER,
+            cache_read_tokens INTEGER, cache_write_tokens INTEGER, api_call_count INTEGER)''')
+        conn.executemany('INSERT INTO sessions VALUES (?, ?, ?)', [
+            ('runtime-old', 'one conversation', 'owner'),
+            ('runtime-new', 'one conversation', 'owner'),
+            ('unrelated', 'another conversation', 'owner'),
+        ])
+        conn.executemany('INSERT INTO session_model_usage VALUES (?, ?, ?, ?, ?, ?)', [
+            ('runtime-old', 100, 40, 10, 5, 1),
+            ('runtime-new', 200, 60, 20, 15, 2),
+            ('unrelated', 999, 999, 999, 999, 99),
+        ])
+    row = {'input_tokens': 0, 'output_tokens': 0, 'cache_read_tokens': 0,
+           'cache_write_tokens': 0, 'api_call_count': 0, 'model': 'm'}
+    record = SimpleNamespace(as_session_row=lambda: row)
+    authority = SimpleNamespace(
+        sessions={'runtime-new': SimpleNamespace(compression_count=0)},
+        persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path), sessions=SimpleNamespace(
+            get=lambda sid: record if sid == 'runtime-new' else None)))
+    monkeypatch.setattr('gateway.session_persistence.authority_persistence', lambda candidate: candidate.persistence)
+
+    durable = durable_ledger_usage(authority, 'runtime-new')
+    assert durable == {'input_tokens': 300, 'output_tokens': 100, 'cache_read_tokens': 30,
+                       'cache_write_tokens': 20, 'total_tokens': 450, 'api_calls': 3}
+
+    published = []
+    turn = _turn(Platform.LOCAL, published, _agent())
+    turn._approval_owner = (authority, 'runtime-new', 1)
+    publish_usage(turn, _agent())
+    frame = published[-1][1]
+    assert frame['total_tokens'] == 450 and frame['api_calls'] == 3
+    assert frame['usage']['total'] == 450 and frame['usage']['calls'] == 3
+
+    cold = snapshot_usage(authority, SimpleNamespace(session_id='runtime-new'), None)
+    assert cold['total'] == 450 and cold['calls'] == 3
+    assert (cold['input'], cold['output']) == (300, 100)

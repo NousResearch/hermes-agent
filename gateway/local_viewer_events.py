@@ -45,8 +45,9 @@ def wire(turn, agent) -> dict:
     agent.reaction_callback = lambda kind: publish("reaction", {"kind": str(kind or "")})
     owner = getattr(turn, "_approval_owner", None)
     if owner is not None:
-        from gateway.session_usage import seed_compression_count
+        from gateway.session_usage import seed_compression_count, seed_usage_counters
         seed_compression_count(owner[0].sessions.get(owner[1]), agent)
+        seed_usage_counters(owner[0], owner[1], agent)
     if show_reasoning(turn) or _config_default_launch():
         # A reasoning sink makes the agent ask the provider for reasoning; each delta re-checks the
         # session's display so /reasoning show|hide applies mid-turn.

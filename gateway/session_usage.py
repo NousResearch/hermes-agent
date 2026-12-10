@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import logging
 import time
+
+logger = logging.getLogger(__name__)
 
 _COUNTERS = (("input_tokens", "session_input_tokens"), ("output_tokens", "session_output_tokens"),
              ("cache_read_tokens", "session_cache_read_tokens"),
@@ -127,6 +130,46 @@ def seed_compression_count(live, agent) -> None:
             compressor.compression_count = carried_compression_count(live, agent)
 
 
+def seed_usage_counters(authority, session_id, agent) -> None:
+    """Carry the session's cumulative token counters across an agent rebuild (a canonical
+    compress evicts the gateway's agent, so the successor starts from zero and the status bar's
+    "total" silently restarts). Reads the append-only usage LEDGER (every API call queues into
+    it, cache reads included) rather than the session row — desktop / local-viewer turns never
+    settle into the row, so the row answers ~zero for them. Only a fresh agent (no API call yet)
+    is seeded, so a live agent's own counters are never reverted."""
+    if agent is None or not session_id or getattr(agent, "session_api_calls", 0):
+        return
+    from gateway.session_persistence import authority_persistence
+    try:
+        # insight_model_usage reads the append-only ledger (session_model_usage —
+        # every API call queues into it); insight_sessions reads the sessions
+        # table, whose token columns stay ~zero for desktop sessions.
+        rows = authority_persistence(authority).usage.insight_model_usage(started_since=0)
+    except Exception:
+        return
+    mine = [row for row in rows if row.get("session_id") == session_id]
+    if not mine:
+        logger.info("[seed-usage] no ledger rows for session %s", session_id)
+        return
+    counts = {key: sum(int(row.get(key) or 0) for row in mine) for key in (
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")}
+    logger.info("[seed-usage] session=%s in=%s out=%s cache=%s calls=%s",
+                session_id, counts["input_tokens"], counts["output_tokens"], counts["cache_read_tokens"],
+                sum(int(row.get("api_call_count") or 0) for row in mine))
+    stored = {**counts, "prompt_tokens": counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"],
+              "completion_tokens": counts["output_tokens"],
+              "total_tokens": counts["input_tokens"] + counts["output_tokens"],
+              "api_calls": sum(int(row.get("api_call_count") or 0) for row in mine)}
+    for key, attr in (("input_tokens", "session_input_tokens"), ("output_tokens", "session_output_tokens"),
+                      ("cache_read_tokens", "session_cache_read_tokens"),
+                      ("cache_write_tokens", "session_cache_write_tokens"),
+                      ("reasoning_tokens", "session_reasoning_tokens"),
+                      ("prompt_tokens", "session_prompt_tokens"), ("completion_tokens", "session_completion_tokens"),
+                      ("total_tokens", "session_total_tokens"), ("api_calls", "session_api_calls")):
+        with contextlib.suppress(Exception):
+            setattr(agent, attr, int(stored.get(key) or 0))
+
+
 def tui_usage(stats: dict) -> dict:
     """``stats`` in main's TUI ``Usage`` shape (``tui_gateway/server.py::_get_usage``): the fields its
     status bar (context used/max/bar, ``◷`` latency, ``t/s``, ``cmp`` badge, cache hit) and ``/usage``
@@ -186,6 +229,50 @@ def usage_frame(stats: dict) -> dict:
     return {"usage": tui_usage(stats), **stats}
 
 
+def durable_ledger_usage(authority, session_id) -> dict | None:
+    """The CONVERSATION's true cumulative from the append-only ledger (every API call queues
+    into it, cache reads included) — None when unreadable or nothing recorded yet. A
+    conversation spans several session IDs (each gateway restart mints a new one while the
+    transcript continues), so the total sums every session row sharing this conversation's
+    title and user — not just the current ID's slice. The agent's in-memory counters reset
+    when a rebuild swaps the agent, so durable figures ride the session.usage frame."""
+    if not session_id:
+        return None
+    from gateway.session_persistence import authority_persistence
+    try:
+        import sqlite3
+
+        persistence = authority_persistence(authority)
+        db_path = persistence.scope.profile_dir / 'state.db'
+        with sqlite3.connect(str(db_path)) as conn:
+            row = conn.execute("SELECT title, user_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is not None and row[0]:
+                # Same conversation = same title + same user across every session ID it spans.
+                totals = conn.execute(
+                    "SELECT COALESCE(sum(u.input_tokens),0), COALESCE(sum(u.output_tokens),0),"
+                    " COALESCE(sum(u.cache_read_tokens),0), COALESCE(sum(u.cache_write_tokens),0),"
+                    " COALESCE(sum(u.api_call_count),0)"
+                    " FROM session_model_usage u JOIN sessions s ON s.id = u.session_id"
+                    " WHERE s.title = ? AND s.user_id = ?",
+                    (row[0], row[1])).fetchone()
+            else:
+                totals = None
+            if totals is None or not any(totals):
+                totals = conn.execute(
+                    "SELECT COALESCE(sum(input_tokens),0), COALESCE(sum(output_tokens),0),"
+                    " COALESCE(sum(cache_read_tokens),0), COALESCE(sum(cache_write_tokens),0),"
+                    " COALESCE(sum(api_call_count),0) FROM session_model_usage WHERE session_id = ?",
+                    (session_id,)).fetchone()
+    except Exception:
+        return None
+    if totals is None or not any(totals):
+        return None
+    return {"input_tokens": int(totals[0]), "output_tokens": int(totals[1]),
+            "cache_read_tokens": int(totals[2]), "cache_write_tokens": int(totals[3]),
+            "total_tokens": int(totals[0]) + int(totals[1]) + int(totals[2]) + int(totals[3]),
+            "api_calls": int(totals[4])}
+
+
 def publish_usage(turn, agent, *, record: bool = False) -> None:
     """One ``session.usage`` frame on the viewer's stream; never breaks the turn. At turn end
     (``record``) the same dict rides the captured execution result, so the turn's
@@ -194,6 +281,13 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
         return
     with contextlib.suppress(Exception):
         stats = usage_stats(agent)
+        owner = getattr(turn, "_approval_owner", None)
+        if owner is not None:
+            durable = durable_ledger_usage(owner[0], owner[1])
+            if durable is not None:
+                stats = {**stats, **durable}
+                logger.info("[durable-usage] session=%s total=%s calls=%s",
+                            owner[1], durable["total_tokens"], durable["api_calls"])
         turn._publish_execution("session.usage", usage_frame(stats))
         if record:
             from gateway.session_results import execution_result
@@ -218,14 +312,21 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     """The status-bar ``usage`` a resume / ``session.info`` snapshot carries, so a viewer switching to the
     session paints its own cache hit and ``t/s`` instead of the last-viewed session's. An agent that has
     called the model answers as its ``session.usage`` frames do; otherwise (no agent since a restart, or one
-    not used yet) the stored row answers, with no ``t/s`` since latency is not stored."""
+    not used yet) the stored row answers, with no ``t/s`` since latency is not stored. In both cases the
+    cumulative counters come from the durable conversation ledger, not the current runtime agent/id."""
     if agent is not None and getattr(agent, "session_api_calls", 0):
         result = usage_stats(agent)
         result["compression_count"] = carried_compression_count(authority.sessions.get(ref.session_id), agent)
-        return tui_usage(result)
-    from gateway.session_persistence import authority_persistence
-    row = authority_persistence(authority).sessions.get(ref.session_id)
-    return tui_usage(_stored_stats(row.as_session_row())) if row else None
+    else:
+        from gateway.session_persistence import authority_persistence
+        row = authority_persistence(authority).sessions.get(ref.session_id)
+        if row is None:
+            return None
+        result = _stored_stats(row.as_session_row())
+    durable = durable_ledger_usage(authority, ref.session_id)
+    if durable is not None:
+        result = {**result, **durable}
+    return tui_usage(result)
 
 
 async def account_usage(connection, ref, params):
@@ -271,4 +372,7 @@ async def stats(connection, ref, params):
     agent = connection.authority.agent(ref)
     result = usage_stats(agent)
     result["compression_count"] = carried_compression_count(connection.authority.sessions.get(ref.session_id), agent)
+    durable = durable_ledger_usage(connection.authority, ref.session_id)
+    if durable is not None:
+        result = {**result, **durable}
     return result

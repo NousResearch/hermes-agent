@@ -8,11 +8,16 @@ the host side of ``/workspace``: that would hand out host files the container ne
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from gateway.platforms.base import BasePlatformAdapter, _translate_docker_container_media_path
 from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
+from gateway.session_context import scoped_current_session_id, scoped_session_key
+from gateway.session_policy import bind_turn_workspace, unbind_turn_workspace
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tools.connectors.gateway.files import _readable_file
 from tools.terminal_tool import workspace_key_for
 
 
@@ -104,6 +109,50 @@ def test_session_lookup_for_a_refused_workspace_uses_its_sandbox_only(docker_med
     assert translate("/workspace/out.txt") == (own / "out.txt").resolve()
     named = "/workspace/notes/marker.txt" if bound == "home" else "/workspace/memories/marker.txt"
     assert translate(named) is None
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_a_turn_that_bound_a_refused_workspace_delivers_from_its_own_container(docker_media, monkeypatch, routed):
+    """A local (Desktop/CLI-gateway) turn launched from the home binds its workspace, so its container
+    is ``default:ws:<digest>`` and /workspace is that container's sandbox. In-turn checks with no digest
+    (a connector file input) must not hand out the profile container's same-named file instead."""
+    home = str(docker_media["home"])
+    monkeypatch.setenv("TERMINAL_CWD", home)
+    policy = SimpleNamespace(cwd=home, terminal_json=json.dumps(
+        {"TERMINAL_ENV": "docker", "TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE": "true"}))
+    session_id = "desktop-turn"
+    monkeypatch.setenv("HERMES_SESSION_ID", session_id)  # a process value is not a turn binding
+    if routed:
+        other = docker_media["hermes_home"] / "profiles" / "work"
+        other.mkdir(parents=True)
+        bind_turn_workspace(SimpleNamespace(cwd=str(docker_media["project"]), terminal_json=policy.terminal_json),
+                            session_id)
+    token = set_hermes_home_override(other) if routed else None
+    try:
+        profile = _session_sandbox(docker_media, "") if routed else docker_media["workspace"]
+        own = _session_sandbox(docker_media, workspace_key_for(home))
+        bind_turn_workspace(policy, session_id)
+        with scoped_current_session_id(session_id), scoped_session_key("agent:main"):
+            assert _readable_file("/workspace/out.txt", session_id) == str((own / "out.txt").resolve())
+        assert _deliver("/workspace/out.txt") == str((profile / "out.txt").resolve())
+    finally:
+        unbind_turn_workspace(session_id)
+        if token is not None:
+            reset_hermes_home_override(token)
+            unbind_turn_workspace(session_id)
+
+
+def test_a_refused_shared_container_miss_does_not_fall_through_to_the_profile_sandbox(docker_media, monkeypatch):
+    """With a shared container key, /workspace is the shared sandbox; the profile sandbox's
+    same-named file is another container's."""
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["home"]))
+    monkeypatch.setenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "team")
+    shared = docker_media["sandbox"] / "docker" / _docker_sandbox_dir_candidates()[0] / "workspace"
+    shared.mkdir(parents=True)
+    (shared / "made.txt").write_text("made in the shared container\n")
+
+    assert _deliver("/workspace/made.txt") == str((shared / "made.txt").resolve())
+    assert _deliver("/workspace/out.txt") is None
 
 
 def test_session_lookup_for_a_project_workspace_uses_the_project(docker_media, monkeypatch):

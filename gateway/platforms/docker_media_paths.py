@@ -14,6 +14,8 @@ import os
 import re
 from pathlib import Path
 
+from gateway.session_context import bound_session_env
+
 logger = logging.getLogger(__name__)
 
 _WORKSPACE_KEY_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -66,7 +68,7 @@ def _docker_sandbox_dir_candidates(session_key: str = "", workspace_key: str = "
 
 
 def _docker_persistent_sandbox_roots(
-    session_key: str, leaf: str, workspace_key: str = "",
+    session_key: str, leaf: str, workspace_key: str = "", *, own_only: bool = False,
 ) -> list[Path]:
     """Existing ``<sandbox>/docker/<candidate>/<leaf>`` dirs, candidate order.
 
@@ -79,7 +81,8 @@ def _docker_persistent_sandbox_roots(
     try:
         from terminal_backends.environment import get_sandbox_dir
         base = get_sandbox_dir() / "docker"
-        return [cand for name in _docker_sandbox_dir_candidates(session_key, workspace_key)
+        names = _docker_sandbox_dir_candidates(session_key, workspace_key)
+        return [cand for name in (names[:1] if own_only else names)
                 if (cand := (base / name / leaf).resolve(strict=False)).is_dir()]
     except Exception:  # health: allow BLE001 -- path translation fails closed; a miss is a 404, not a 500
         return []
@@ -159,6 +162,20 @@ def _workspace_volume_taken() -> bool:
     return _container_mount_taken(specs, "/workspace")
 
 
+def _turn_workspace_key() -> str:
+    """The ``:ws:`` digest the calling turn's session registered (``bind_turn_workspace``), or "".
+
+    Bound only inside a turn (a connector file input, an inline MEDIA check); delivery after the turn
+    has no session id and keeps the profile container, the one a session without a workspace runs in.
+    """
+    from tools.terminal_tool import resolve_task_overrides
+
+    session_id = bound_session_env("HERMES_SESSION_ID")
+    overrides = resolve_task_overrides(session_id) if session_id else {}
+    digest = overrides.get("workspace_key") if overrides.get("cwd_source") == "session" else ""
+    return digest if isinstance(digest, str) and _WORKSPACE_KEY_RE.fullmatch(digest) else ""
+
+
 def _default_docker_workspace_host_roots(
     session_key: str = "", workspace_key: str = "", workspace_cwd: str = "",
 ) -> list[Path]:
@@ -167,8 +184,8 @@ def _default_docker_workspace_host_roots(
     A cwd mount is tried first. With no workspace digest that mount is the
     profile's cwd and the only candidate, so MEDIA delivery (which has no
     session) stays cwd-only; when the terminal refused to bind that cwd, the
-    container's ``/workspace`` is the profile sandbox and that is searched
-    instead. A download that names a digest mounts that
+    container's ``/workspace`` is its own sandbox (the turn's workspace container
+    when the turn bound one) and only that is searched. A download that names a digest mounts that
     session's own cwd (``workspace_cwd``) instead, unless its container is a
     shared one (``_shared_cwd_mount_guess``), then tries that session's
     sandbox: the container key can be ``default:ws:<digest>`` while
@@ -184,9 +201,10 @@ def _default_docker_workspace_host_roots(
         if not _WORKSPACE_KEY_RE.fullmatch(workspace_key or ""):
             if mounted := _mounted_workspace_cwd():
                 return mounted
-            # Refused cwd: the profile container's own sandbox. The legacy per-session layout
-            # predates the refusal, so it is not this container's /workspace.
-            session_key = ""
+            # Refused cwd: the producing container's own sandbox and nothing else. A turn that bound
+            # its workspace runs in that workspace's container, not the profile's; a profile or
+            # legacy per-session copy is another container's /workspace.
+            return _docker_persistent_sandbox_roots("", "workspace", _turn_workspace_key(), own_only=True)
         elif tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
             roots.extend(_shared_cwd_mount_guess(workspace_key))
         else:

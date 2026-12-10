@@ -12,7 +12,7 @@ from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_c
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.messages import _carry_parent_timestamps, _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.sql_common import (
-    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _DELEGATE_CHILD_SQL, _ENDED_ROW_SQL, _sql_session_last_active,
+    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _SUBAGENT_CHILD_CLAUSE, _sql_session_last_active,
 )
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 
@@ -25,15 +25,6 @@ _COOLDOWN_ROW_SQL = (
 )
 
 
-# A worker run's own segment, however an older row records it: ``created_source`` is unset on a row from
-# before schema history 29 (nothing backfills it), and the peer stamp may have relabelled ``source``. A row a chat
-# adopted is the chat's conversation: its continuation carries ``_chat_adopted``, its new workers do not.
-_WORKER_PARENT_SQL = ("((COALESCE(parent.created_source, '') = 'subagent' OR COALESCE(parent.source, '') = 'subagent'"
-    f" OR COALESCE({_sql_json_extract('parent.model_config', '$._delegate_from')}, '') <> '')"
-    f" AND {_sql_json_extract('parent.model_config', '$._chat_adopted')} IS NULL)")
-# A chat's continuation is never a row its subagent created; a worker's own segments continue each other
-# (compression copies ``created_source`` from the parent, so a subagent parent's continuation is one too).
-_SUBAGENT_CHILD_CLAUSE = f"AND NOT (NOT {_WORKER_PARENT_SQL} AND {_DELEGATE_CHILD_SQL.format(a='child')})"
 _CHAIN_STEP_SQL = f"""
                     SELECT child.id
                     FROM sessions parent

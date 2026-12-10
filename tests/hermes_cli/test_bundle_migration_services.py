@@ -345,6 +345,19 @@ def test_windows_scheduled_task_xml_wscript_flags_accepts_own_home_and_rejects_f
     assert conflict is not None
     assert conflict[1] == foreign_home
 
+    # A4: Bare forward-slash UNC paths with spaces (in share or subdir) stay intact while wscript `//B //Nologo` stays excluded.
+    unc_xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        "<Actions><Exec><Command>wscript.exe</Command>"
+        "<Arguments>//server/Team Share/Jane Doe/gateway-service/Hermes_Gateway.vbs</Arguments>"
+        "</Exec></Actions></Task>"
+    )
+    assert (
+        services_mod._launcher_ref_from_task_xml(unc_xml)
+        == "//server/Team Share/Jane Doe/gateway-service/Hermes_Gateway.vbs"
+    )
+
 
 def test_windows_startup_discovery_follows_chained_target_for_foreign_and_own_homes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

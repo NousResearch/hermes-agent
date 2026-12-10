@@ -232,11 +232,13 @@ def _private_lock(lock: Path) -> None:
     Main created the inode with ``open(path, "a+")`` under the umask (0644), and lock inodes are
     never replaced, so without this an upgraded home reads ``inaccessible`` forever and nothing
     auto-starts its owner. Only the mode is touched, only on a regular single-link inode this user
-    owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises."""
+    owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises. In another
+    account's service home (``gateway_service_owner.inspects_only``) nothing is narrowed: it raises."""
+    from hermes_cli import gateway_service_owner
     try:
         _private_node(lock, kind="file")
     except DiscoveryError as exc:
-        if exc.reason != "unsafe_control_permissions":
+        if exc.reason != "unsafe_control_permissions" or gateway_service_owner.inspects_only(lock.parent):
             raise
         from gateway.runtime_ownership import tighten_lock_mode
         fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # windows-footgun: ok — POSIX lock only

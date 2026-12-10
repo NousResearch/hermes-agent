@@ -422,6 +422,13 @@ def foreign_service_home_account(home: str | Path) -> str | None:
     return _home_decision(home)[1]
 
 
+def inspects_only(home: str | Path) -> bool:
+    """Whether a check of *home* must not change it: this operation judged it another account's (or
+    could not confirm whose), as for a service home adopted from a unit systemd runs as another uid.
+    Endpoint discovery then reads its ``gateway.lock`` without narrowing the mode."""
+    return foreign_service_home_account(home) is not None
+
+
 def _home_decision(home: str | Path) -> tuple[bool, str | None]:
     """(whether this operation judged *home*, ``foreign_service_home_account``'s answer for it)."""
     operation = _operation.get()

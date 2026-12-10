@@ -1956,3 +1956,28 @@ def test_a_unit_of_another_home_is_not_adopted_because_its_account_is_unknown(se
 
     assert adopted == []
     assert "Refusing to rewrite" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("verb", ["status", "start", "stop", "restart"])
+def test_lifecycle_verbs_leave_every_file_in_another_accounts_home_as_it_was(service_account, monkeypatch, verb):
+    """The manager reports another uid: the adopted home is inspected only. An operator-owned 0644
+    ``gateway.lock`` left there keeps its mode (endpoint discovery does not narrow it to 0600), and
+    no entry under the home changes mode, inode, mtime or content."""
+    _install(False)
+    service_account.manager.user = str(os.geteuid() + 1)
+    monkeypatch.delenv("HERMES_HOME")  # sudo strips it: the unit's home is adopted
+    home = service_account.target_home
+    (home / "gateway.lock").touch()
+    (home / "gateway.lock").chmod(0o644)
+    monkeypatch.setattr(gw, "_read_systemd_unit_properties",
+                        lambda *a, **k: {"MainPID": "0", "ActiveState": "active", "SubState": "running"})
+    monkeypatch.setattr(gw, "run_gateway", lambda *a, **k: None)
+
+    def tree():
+        return [(str(p.relative_to(home)), p.lstat().st_mode, p.lstat().st_ino, p.lstat().st_mtime_ns,
+                 p.read_bytes() if p.is_file() and not p.is_symlink() else None) for p in sorted(home.rglob("*"))]
+
+    before = tree()
+    _cli(verb, "--system")
+
+    assert tree() == before

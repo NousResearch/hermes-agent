@@ -124,12 +124,14 @@ def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkey
         ({}, 'gateway: {systemd_watchdog_seconds: 52}\nsignal: {require_mention: "a\\0b"}\n', 0),
         ({}, 'gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: "\\ud800"\n', 0),
         ({}, 'gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: "\\udcff"\n', 0),
+        # Only gateway.json's nested ``gateway:`` section sets it: the loader reads it there.
+        ({"gateway": {"systemd_watchdog_seconds": 33}}, "model: {default: x}\n", 33),
     ],
     ids=["malformed-platform-block", "non-mapping-gateway-json", "malformed-left-core-shorthand",
          "env-bridge-rejects-telegram", "env-bridge-rejects-telegram-watchdog-off",
          "env-bridge-legacy-telegram-extra-null", "env-bridge-legacy-telegram-not-a-mapping",
          "legacy-signal-extra-null-control", "env-write-rejects-nul", "env-write-rejects-nul-signal",
-         "env-write-rejects-lone-surrogate", "env-write-rejects-surrogateescape-byte"],
+         "env-write-rejects-lone-surrogate", "env-write-rejects-surrogateescape-byte", "legacy-nested-gateway-section"],
 )
 @pytest.mark.platforms("linux")
 def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch, legacy, yaml_text, expected):

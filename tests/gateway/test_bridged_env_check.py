@@ -65,3 +65,16 @@ def test_setter_rejects_an_unwritable_value_even_when_it_would_keep_the_operator
     with pytest.raises(ValueError):
         yaml_env_setter()(NAME, "a\0b")
     assert os.environ[NAME] == "operator"
+
+
+def test_setter_rejects_an_unwritable_value_even_where_it_exports_nothing(monkeypatch):
+    """A load that skips the export (a multiplexed secondary's scope, another home's load) still fails on a
+    value its own gateway's load fails on."""
+    from gateway.platforms import _shared
+
+    monkeypatch.delenv(NAME, raising=False)
+    monkeypatch.setattr(_shared, "bridge_env_skipped", lambda: True)
+
+    with pytest.raises(ValueError):
+        yaml_env_setter()(NAME, "a\0b")
+    assert NAME not in os.environ

@@ -5,6 +5,12 @@ export const deThemePicker: ThemePickerCopy = {
   layout: 'Layout',
   mode: 'Darstellung',
   customColor: 'Eigene Farbe',
+  accentControls: {
+    hue: 'Farbton',
+    saturation: 'Sättigung',
+    lightness: 'Helligkeit',
+    eyedropper: 'Pipette'
+  },
   themeAccent: 'Standard des Themes',
   basic: 'Basic',
   basicDetail: 'Zum Chatten mit Hermes.',

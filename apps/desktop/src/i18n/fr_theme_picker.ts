@@ -5,6 +5,12 @@ export const frThemePicker: ThemePickerCopy = {
   layout: 'Disposition',
   mode: 'Apparence',
   customColor: 'Couleur personnalisée',
+  accentControls: {
+    hue: 'Teinte',
+    saturation: 'Saturation',
+    lightness: 'Luminosité',
+    eyedropper: 'Pipette'
+  },
   themeAccent: 'Par défaut du thème',
   basic: 'Basique',
   basicDetail: 'Pour discuter avec Hermes.',

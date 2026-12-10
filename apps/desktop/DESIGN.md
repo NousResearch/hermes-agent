@@ -830,7 +830,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-surface-brand` | `var(--portal-raw-accent)` | ″ | Brand, in the accent (blue unless the person picked another). The fill is the same in every theme and mode, and so is the ink on it (white, or the navy on a bright accent); thin rings, underlines and small brand text use the brand ink, which lightens on dark canvases and darkens on light ones for contrast. |
 | `--portal-text-on-brand` | `var(--portal-raw-accent-on)` | ″ |  |
 | `--portal-loading-subtitle` | `var(--portal-raw-loading-subtitle-dark)` | `var(--portal-raw-loading-subtitle-light)` | The loading screen's subtitle (HADESK-464): the slate for this mode (see raw.css). |
-| `--portal-surface-brand-hover` | `color-mix(in srgb, var(--portal-surface-brand) 86%, var(--ui-base))` | ″ | A brand-filled card under the pointer (the sidebar's Create an Account): a step toward the ink. |
+| `--portal-surface-brand-hover` | `color-mix(in srgb, var(--portal-surface-brand) 86%, var(--portal-custom-accent-state-pole, var(--ui-base)))` | ″ | A brand-filled card under the pointer (the sidebar's Create an Account): a step toward the ink. |
 | `--portal-text-brand` | `var(--portal-raw-accent-ink-dark)` | `var(--portal-raw-accent-ink-light)` |  |
 | `--portal-thumb-canvas` | `var(--portal-raw-thumb-canvas-dark)` | `var(--portal-raw-thumb-canvas-light)` | Appearance thumbnails (settings/appearance-thumbnails.css, HADESK-644): canvas, the schematic's row pills and their stroke, its strong and quiet bars, the unselected frame and the selected one (brand ink: AA on either canvas) with its soft ring. |
 | `--portal-thumb-pill` | `var(--portal-raw-highlight-5)` | `var(--portal-raw-pure-white)` |  |
@@ -955,10 +955,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--msg-chip-brand-fill` | `var(--portal-surface-brand)` | `var(--portal-raw-brand-12)` |  |
 | `--msg-chip-brand-ink` | `var(--portal-text-on-brand)` | `var(--portal-raw-accent-ink-light)` |  |
 | `--portal-focus-ring-color` | `var(--portal-text-brand)` | ″ |  |
-| `--portal-surface-brand-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black))` | ″ | Interactive control state fills and strokes. |
-| `--portal-surface-brand-tile-hover` | `color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-raw-black))` | ″ |  |
-| `--portal-surface-brand-tile-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 70%, var(--portal-raw-black))` | ″ |  |
-| `--portal-surface-brand-chip-hover` | `color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-text-on-brand))` | ″ |  |
+| `--portal-surface-brand-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-custom-accent-state-pole, var(--portal-raw-black)))` | ″ | Interactive control state fills and strokes. |
+| `--portal-surface-brand-tile-hover` | `color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-custom-accent-state-pole, var(--portal-raw-black)))` | ″ |  |
+| `--portal-surface-brand-tile-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 70%, var(--portal-custom-accent-state-pole, var(--portal-raw-black)))` | ″ |  |
+| `--portal-surface-brand-chip-hover` | `color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-custom-accent-state-pole, var(--portal-text-on-brand)))` | ″ |  |
 | `--portal-surface-control-toggled` | `color-mix(in srgb, var(--portal-surface-brand) 22%, transparent)` | ″ |  |
 | `--portal-surface-switch-hover` | `color-mix(in srgb, var(--ui-base) 20%, transparent)` | ″ |  |
 | `--portal-stroke-checkbox-hover` | `color-mix(in srgb, var(--ui-base) 45%, transparent)` | ″ |  |

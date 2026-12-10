@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { contrastRatio, mix } from '@hermes/shared/color'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -75,6 +76,44 @@ describe('the redesign’s accent', () => {
     window.localStorage.setItem('hermes.desktop.portalAccent.v1', 'chartreuse')
 
     expect((await load()).$portalAccent.get()).toBe('blue')
+  })
+
+  it('paints and reloads a custom hex, then removes its overrides when a preset is picked', async () => {
+    const root = document.createElement('div')
+    const first = await load()
+    const stop = first.installPortalAccentAttribute(root)
+
+    first.pickPortalAccent('#CB7862')
+    expect(root.dataset.portalAccent).toBe('custom')
+    expect(root.style.getPropertyValue('--portal-custom-accent')).toBe('#cb7862')
+    stop()
+
+    const second = await load()
+    const stopReload = second.installPortalAccentAttribute(root)
+    expect(second.$portalAccent.get()).toBe('#cb7862')
+    second.pickPortalAccent('cyan')
+    expect(root.dataset.portalAccent).toBe('cyan')
+    expect(root.style.getPropertyValue('--portal-custom-accent')).toBe('')
+    stopReload()
+  })
+
+  it.each(['#000000', '#ffffff', '#777777', '#edcc00', '#0000ff'])('derives readable ink for %s', async fill => {
+    const root = document.createElement('div')
+    const { installPortalAccentAttribute, pickPortalAccent } = await load()
+    const stop = installPortalAccentAttribute(root)
+    pickPortalAccent(fill)
+    const ink = root.style.getPropertyValue('--portal-custom-accent-on')
+    const pole = root.style.getPropertyValue('--portal-custom-accent-state-pole')
+    for (const amount of [0, 0.14, 0.15, 0.2, 0.3]) {
+      expect(contrastRatio(ink, mix(fill, pole, amount))).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(
+      contrastRatio(root.style.getPropertyValue('--portal-custom-accent-ink-light'), '#d9d9e3')
+    ).toBeGreaterThanOrEqual(4.5)
+    expect(
+      contrastRatio(root.style.getPropertyValue('--portal-custom-accent-ink-dark'), '#3e3e55')
+    ).toBeGreaterThanOrEqual(4.5)
+    stop()
   })
 
   it('counts a pick by its colour’s code, behind consent', async () => {

@@ -5,6 +5,12 @@ export const ruThemePicker: ThemePickerCopy = {
   layout: 'Макет',
   mode: 'Оформление',
   customColor: 'Свой цвет',
+  accentControls: {
+    hue: 'Оттенок',
+    saturation: 'Насыщенность',
+    lightness: 'Светлота',
+    eyedropper: 'Пипетка'
+  },
   themeAccent: 'Цвет темы',
   basic: 'Базовый',
   basicDetail: 'Для общения с Hermes.',

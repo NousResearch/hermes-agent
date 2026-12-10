@@ -5,6 +5,12 @@ export const zhThemePicker: ThemePickerCopy = {
   layout: '布局',
   mode: '外观',
   customColor: '自定义颜色',
+  accentControls: {
+    hue: '色相',
+    saturation: '饱和度',
+    lightness: '明度',
+    eyedropper: '吸管'
+  },
   themeAccent: '主题默认',
   basic: '基础',
   basicDetail: '用于与 Hermes 对话。',

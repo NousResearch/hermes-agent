@@ -111,12 +111,40 @@ KANBAN_COMPLETE_SCHEMA = _schema(
                 "Run History on the dashboard and in downstream "
                 "workers' context."
         )),
-        "metadata": _prop("object", (
-                "Free-form dict of structured facts about this "
-                "attempt — {\"changed_files\": [...], \"tests_run\": 12, "
-                "\"findings\": [...]}. Surfaced to downstream "
-                "workers alongside ``summary``."
-        )),
+        "metadata": {
+            "type": "object",
+            "description": (
+                "Free-form dict of structured facts about this attempt "
+                "(changed_files, tests_run, findings, …). Surfaced to "
+                "downstream workers alongside ``summary``. "
+                "REQUIRED key when this card's completion_contract declares "
+                "a repository or PR: ``published_pr`` — the FULL PR URL "
+                "(https://github.com/OWNER/REPO/pull/N), as a string. An "
+                "empty metadata object on such a card is refused by the "
+                "acceptance gate, so pass at least "
+                "{\"published_pr\": \"<url>\"}."
+            ),
+            "additionalProperties": True,
+            "properties": {
+                "published_pr": {
+                    "type": "string",
+                    "description": (
+                        "Full PR URL that closes this card's completion "
+                        "contract. Mandatory for OWNER/REPO and PR-URL "
+                        "contracts; ignored on local-only cards."
+                    ),
+                },
+                "changed_files": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Files touched by this attempt.",
+                },
+                "tests_run": {
+                    "type": ["integer", "array"],
+                    "description": "Test count, or the list of test files/commands run.",
+                },
+            },
+        },
         "result": _prop("string", (
                 "Short result log line (legacy field, maps to "
                 "task.result). Use ``summary`` instead when "

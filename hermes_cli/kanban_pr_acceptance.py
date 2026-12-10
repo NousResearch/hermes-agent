@@ -147,7 +147,9 @@ def collect_acceptance(contract: str, published_pr: str | None,
         url = contract if declared else published_pr
         match = _PR.fullmatch(url or "")
         if not match or (not declared and match[1] != contract) or (declared and published_pr and published_pr != contract):
-            receipt["detail"] = "Supply metadata.published_pr matching the persisted completion contract."
+            receipt["detail"] = ("Supply metadata.published_pr matching the persisted completion contract: "
+                                 "pass metadata={\"published_pr\": \"<full PR URL>\"} — an empty metadata "
+                                 "object is refused on a card whose contract declares a repository.")
             return receipt
         repo, number = match[1], int(match[2])
         receipt["pr_url"] = url

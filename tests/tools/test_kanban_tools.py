@@ -1484,3 +1484,31 @@ class TestDefaultTaskId:
         assert kt._default_task_id("") == worker_env
         assert kt._default_task_id("   ") == worker_env
         assert kt._default_task_id(None) == worker_env
+
+
+class TestCoerceMetadata:
+    """A model that serialises ``metadata`` into the string slot must not lose the
+    payload: on a PR-contract card that used to surface as "PR acceptance missing"
+    while the object sat in ``arguments`` as JSON text."""
+
+    def test_json_object_string_is_parsed(self):
+        from tools import kanban_tools as kt
+        payload = {"published_pr": "https://github.com/acme/repo/pull/7", "tests_run": 12}
+        assert kt._coerce_metadata(json.dumps(payload)) == payload
+
+    def test_dict_passes_through_unchanged(self):
+        from tools import kanban_tools as kt
+        payload = {"published_pr": "https://github.com/acme/repo/pull/7"}
+        assert kt._coerce_metadata(payload) is payload
+
+    def test_non_object_string_still_fails_the_type_check(self):
+        from tools import kanban_tools as kt
+        with pytest.raises(Exception):
+            kt._require_dict_metadata(kt._coerce_metadata("[1, 2, 3]"))
+        with pytest.raises(Exception):
+            kt._require_dict_metadata(kt._coerce_metadata("not json"))
+
+    def test_none_and_blank_stay_none(self):
+        from tools import kanban_tools as kt
+        assert kt._coerce_metadata(None) is None
+        assert kt._coerce_metadata("") == ""

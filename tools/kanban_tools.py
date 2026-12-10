@@ -395,6 +395,27 @@ def _require_dict_metadata(metadata: Any) -> None:
            f"metadata must be an object/dict, got {type(metadata).__name__}")
 
 
+def _coerce_metadata(metadata: Any) -> Any:
+    """Accept a JSON-encoded ``metadata`` string as well as a dict.
+
+    Models sometimes serialise the whole object into the string slot instead of passing
+    an object (``"{\\"published_pr\\": \\"https://…\\"}"``). That used to fail the type
+    check and, on a PR-contract card, surface as "PR acceptance missing" — the payload
+    existed, the gate never saw it. Parse a JSON object string here so the two shapes
+    behave identically; anything else keeps the strict error.
+    """
+    if isinstance(metadata, str):
+        text = metadata.strip()
+        if text:
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return metadata  # let _require_dict_metadata raise the type error
+            if isinstance(parsed, dict):
+                return parsed
+    return metadata
+
+
 def _merge_artifacts(metadata: Any, artifacts: list[str]) -> dict:
     """Fold ``artifacts`` into ``metadata["artifacts"]`` (merged with, never overwriting, a
     list the worker passed manually). Artifacts ride inside metadata so the completed-event
@@ -747,7 +768,7 @@ def _handle_complete(args: dict, **kw) -> str:
     tid = _worker_guard("kanban_complete", args)
     summary = _redact_opt(args.get("summary"))
     result = _redact_opt(args.get("result"))
-    metadata = args.get("metadata")
+    metadata = _coerce_metadata(args.get("metadata"))
     if isinstance(metadata, dict):
         metadata = _redact_metadata(metadata)
     created_cards = _coerce_str_list(

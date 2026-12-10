@@ -50,6 +50,7 @@ it('leaves a live home, a home without a record, the root home and paths outside
   rmSync(live, { recursive: true })
   const elsewhere = join(root, 'exports')
   mkdirUnderHome(elsewhere, live)
+  mkdirUnderHome(join(root, 'profiles'), live) // the home's own parent is outside it
   expect(existsSync(elsewhere)).toBe(true)
   expect(existsSync(live)).toBe(false)
 

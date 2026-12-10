@@ -6,11 +6,20 @@ executes: it never runs a slash command (``/new``, ``/approvals off``) and is ne
 Each test drives the real producer into the real FIFO and restores the committed row the way
 ``execute_admission`` does.
 """
+import hashlib
+import hmac
+import json
 from dataclasses import asdict
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
+from gateway.config import PlatformConfig
+from gateway.platforms.webhook import WebhookAdapter
 from gateway.session_envelope import restore_native
+from tests.fixtures.storage_holder import raw_holder
+from tests.gateway.fixtures.webhook_route_authority import mount_authority
 from tests.gateway.test_automation_notification_category import _authority, _native_owner
 
 
@@ -55,3 +64,27 @@ async def test_plugin_sent_slash_text_restores_as_text_on_a_local_session(tmp_pa
         assert executed.get_command() is None
     finally:
         runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('coalesce', [None, {'key': 'issue', 'window_seconds': 60}])
+async def test_webhook_prompt_with_leading_slash_runs_as_text(coalesce):
+    route = {'prompt': '{text}', **({'coalesce': coalesce} if coalesce else {})}
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
+        'secret': 'owned-secret', 'routes': {'fixture': route}}))
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        body = json.dumps({'text': '/approvals off', 'issue': 7}).encode()
+        headers = {'X-GitHub-Delivery': 'slash-text', 'X-Hub-Signature-256':
+                   'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+        response = await client.post('/webhooks/fixture', data=body, headers=headers)
+        assert response.status == 202, await response.text()
+        await adapter._coalescer.flush()  # the coalesced delivery admits once its group settles
+        runner = adapter._message_handler.__self__
+        row = raw_holder(runner.session_authority.persistence)._read_one(
+            'SELECT payload_json FROM session_admissions')
+        executed = restore_native(json.loads(row['payload_json']))
+    assert executed.text.startswith('/approvals off')
+    assert executed.get_command() is None

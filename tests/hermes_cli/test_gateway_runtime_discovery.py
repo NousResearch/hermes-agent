@@ -374,3 +374,47 @@ def test_an_operation_that_adopted_another_accounts_home_repairs_no_lock(tmp_pat
         assert owner_rules.may_repair_lock(tmp_path / "anywhere")
         owner_rules._operation.get().unit_homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
         assert not owner_rules.may_repair_lock(tmp_path / "anywhere")
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("foreign", [False, True], ids=["own-home", "another-accounts-home"])
+def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_path, foreign):
+    """A running gateway can keep the previous ``gateway.control_resolve`` across ``hermes update`` and
+    import this runtime later. Its ``resolve-profile`` calls, made without ``repair=``, neither raise
+    nor decide differently from a current caller: own homes are repaired, another account's are not."""
+    import os
+    import stat
+
+    import hermes_cli.gateway_runtime as runtime
+    from hermes_cli import gateway_service_owner as owner_rules
+
+    def upgraded(caller):
+        owner, overlay, unserved = (tmp_path / caller / name for name in ("owner", "overlay", "unserved"))
+        for home in (owner, overlay, unserved):
+            home.mkdir(parents=True, mode=0o700)
+        for lock in (owner / "gateway.lock", unserved / "gateway.lock"):
+            lock.touch()
+            os.chmod(lock, 0o644)
+        (overlay / "gateway.lock").symlink_to(owner / "gateway.lock")
+        return overlay, unserved
+
+    def mode(path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    old_overlay, old_unserved = upgraded("old")
+    new_overlay, new_unserved = upgraded("new")
+    with owner_rules.service_operation():
+        if foreign:
+            owner_rules._operation.get().unit_homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
+        # The calls of 0eede3c076's gateway/control_resolve.py, as a cached module makes them.
+        old_owner = runtime._overlay_owner_home(old_overlay, within=lambda target: True)
+        runtime._missing_owner_verdict(old_unserved)
+        with runtime.lock_decision(new_overlay) as repair:
+            new_owner = runtime._overlay_owner_home(new_overlay, repair=repair, within=lambda target: True)
+        with runtime.lock_decision(new_unserved) as repair:
+            runtime._missing_owner_verdict(new_unserved, repair=repair)
+
+    expected = 0o644 if foreign else 0o600
+    assert (old_owner.name, mode(old_overlay / "gateway.lock"), mode(old_unserved / "gateway.lock")) == (
+        new_owner.name, mode(new_overlay / "gateway.lock"), mode(new_unserved / "gateway.lock"))
+    assert (mode(new_overlay / "gateway.lock"), mode(new_unserved / "gateway.lock")) == (expected, expected)

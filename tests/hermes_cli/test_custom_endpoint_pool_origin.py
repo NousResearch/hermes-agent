@@ -265,7 +265,10 @@ def test_switch_model_onto_a_moved_bare_slug_reloads_no_old_origin_row(client, m
 
     def _switched_pool(base_url):
         agent = SimpleNamespace(_credential_pool=None, _credential_pool_entry_id=None,
-                                _read_reasoning_echo_from_config=lambda: False)
+                                _read_reasoning_echo_from_config=lambda: False,
+                                # The fix for #166205 added _reasoning_replay_scope to the swap
+                                # snapshot; the fake needs the matching reader or the swap raises.
+                                _read_reasoning_replay_scope_from_config=lambda: "all")
         arh._swap_switch_runtime(agent, "m", "myep", "", base_url, "chat_completions", "openrouter", "openrouter", "myep")
         return {e.access_token for e in agent._credential_pool.entries()} if agent._credential_pool else set()
 

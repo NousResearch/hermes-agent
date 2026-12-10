@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- #166205 adds one config key (plus its 3-line comment) to DEFAULT_CONFIG; the +4 net lines cannot be offset without touching unrelated defaults
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -274,6 +275,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `reasoning_echo: true` on a `model:` or `fallback_providers:` entry for a custom gateway
         # proxying one of them. Strict providers (Mistral, Groq, Cerebras) never get the field.
         "reasoning_echo": False,
+        # Stored reasoning replay scope for servers that force preserve_thinking (LM Studio):
+        # "all" replays every prior turn's reasoning; "current_turn" strips prior-turn carriers
+        # from the wire copy before the newest user message (#166205).
+        "reasoning_replay": "all",
         # Turn liveness watchdog: a turn with no observable progress for `timeout_s` seconds is
         # logged, force-interrupted so the UI can retry, and its lease stops renewing so stale-turn
         # cleanup can reclaim the session even if the interrupt can't unwind a wedged frame.

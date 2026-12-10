@@ -1541,7 +1541,16 @@ def build_api_messages(
     # rather than silently un-freezing it.
     turn_now = agent._current_turn_timestamp
     split = current_turn_user_idx if has_current else 0
-    canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
+    # Canonicalization can DELETE rows from the persisted prefix (interrupted
+    # read-only tool blocks, dangling tails), so the prefix's canonical length
+    # — not the raw split index — is the true prior-turn boundary. Comparing
+    # against ``split`` would over-strip current-turn rows whenever the prefix
+    # shortens (review finding on #166205).
+    canonical_prefix = canonicalize_replay_history(messages[:split], now=turn_now)
+    canonical_messages = canonical_prefix + messages[split:]
+
+    from agent.message_sanitization import REASONING_CARRIERS
+    _replay_scope_current_turn = getattr(agent, "_reasoning_replay_scope", "all") == "current_turn"
 
     api_messages = []
     for idx, msg in enumerate(canonical_messages):
@@ -1588,6 +1597,13 @@ def build_api_messages(
         # Replay stored reasoning on every carrier the active route reads (and strip the
         # rest): message_sanitization.reasoning_replay_route owns the decision.
         agent._copy_reasoning_content_for_api(msg, api_msg)
+        # ``model.reasoning_replay: current_turn`` (#166205): a server that forces
+        # preserve_thinking re-renders EVERY prior turn's reasoning from the wire copy;
+        # scope the replay to the current tool loop by stripping the carrier keys from
+        # rows before the newest user message. Wire copy only — history keeps them.
+        if _replay_scope_current_turn and idx < len(canonical_prefix):
+            for _carrier in REASONING_CARRIERS:
+                api_msg.pop(_carrier, None)
         # finish_reason is rejected by strict APIs (e.g. Mistral).
         api_msg.pop("finish_reason", None)
         # Fill empty non-final user/assistant wire copies so the pre-call sanitizer

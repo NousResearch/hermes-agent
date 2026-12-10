@@ -331,6 +331,21 @@ describe('pages opened from a shared folder load only themselves', () => {
     expect(await load(at('spaced', 'hermes ', 'attachments', 'other-chat.txt'), 'xhr', guest)).toBe(false)
   })
 
+  it('an empty HOME names no shared folder, so a page in the working directory keeps its siblings', async () => {
+    write('cwd-project/index.html')
+    write('cwd-project/style.css')
+    stubHome('')
+    vi.spyOn(process, 'cwd').mockReturnValue(at('cwd-project'))
+
+    try {
+      const { guest, load } = await openedAt(at('cwd-project', 'index.html'))
+
+      expect(await load(at('cwd-project', 'style.css'), 'stylesheet', guest)).toBe(true)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
   it('a profile linked in after the gate was installed', async context => {
     if (!linked) {
       context.skip('Windows symlinks require Developer Mode or elevation')

@@ -81,12 +81,17 @@ function isSharedFolder(root: string): boolean {
     homes.push(home, ...profiles)
   }
 
-  return folders.map(realFolder).includes(root) || homes.map(realFolder).some(home => pathIsWithin(root, home, process.platform))
+  return folders.map(realFolder).includes(root) || homes.map(realFolder).some(home => home !== null && pathIsWithin(root, home, process.platform))
 }
 
 // These folders come from the app, not from a page: resolve them as they are on disk, without the
-// request parser (which trims, so a home named with a trailing space would never match).
-function realFolder(folder: string): string {
+// request parser (which trims, so a home named with a trailing space would never match). An empty or
+// relative value (HOME set to '') names no folder; resolving it would pick the working directory.
+function realFolder(folder: string): null | string {
+  if (!folder || !path.isAbsolute(folder)) {
+    return null
+  }
+
   try {
     return fs.realpathSync.native(folder)
   } catch {

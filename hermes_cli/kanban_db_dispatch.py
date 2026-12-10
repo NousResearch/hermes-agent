@@ -1522,6 +1522,64 @@ def _clear_failure_counter(conn: sqlite3.Connection, task_id: str) -> None:
         )
 
 
+def _is_completed_parent_pr_citation(
+    conn: sqlite3.Connection, task_id: str, body: str, url: str,
+) -> bool:
+    """Distinguish a linked parent's completed PR from the child's own PR.
+
+    Require a linked, completed parent's run to identify the PR by its full
+    URL, or an explicit provenance comment on that parent recording the full
+    URL and the run's merge commit. A PR number alone can collide across repos.
+    The child's comment must also reference that parent. Ambiguous or missing
+    evidence stays guarded; no network request is made in the dispatcher.
+    """
+    normalized_url = url.rstrip("/").lower()
+    pr_number = int(url.rsplit("/", 1)[-1])
+    # The card's own run always wins over a parent citation, even when both
+    # reference the same PR or a legacy run only records its number.
+    for own in conn.execute("SELECT metadata FROM task_runs WHERE task_id = ?", (task_id,)):
+        own_meta = _kb._json_dict(own["metadata"])
+        own_url = own_meta.get("published_pr") or own_meta.get("pr_url")
+        if isinstance(own_url, str) and own_url.rstrip("/").lower() == normalized_url:
+            return False
+        if str(own_meta.get("pr", "")) == str(pr_number):
+            return False
+    for row in conn.execute(
+        "SELECT l.parent_id, r.metadata FROM task_links l "
+        "JOIN tasks p ON p.id = l.parent_id AND p.status = 'done' "
+        "JOIN task_runs r ON r.task_id = l.parent_id AND r.outcome = 'completed' "
+        "WHERE l.child_id = ?",
+        (task_id,),
+    ):
+        parent_id = row["parent_id"]
+        if not re.search(r"(?<![\w])" + re.escape(parent_id) + r"(?![\w])", body):
+            continue
+        metadata = _kb._json_dict(row["metadata"])
+        recorded_url = metadata.get("published_pr") or metadata.get("pr_url")
+        if isinstance(recorded_url, str) and recorded_url.rstrip("/").lower() == normalized_url:
+            return True
+        merge_commit = metadata.get("main_commit")
+        if str(metadata.get("pr", "")) != str(pr_number) or not isinstance(merge_commit, str):
+            continue
+        # Legacy numeric-only handoffs require a corroborated audit comment on
+        # the *parent*, with the exact URL and the completed run's merge hash.
+        # Plain child comments and numeric metadata alone never lift the guard.
+        if len(merge_commit) < 8 or not re.fullmatch(r"[0-9a-fA-F]+", merge_commit):
+            continue
+        for evidence in conn.execute(
+            "SELECT body FROM task_comments WHERE task_id = ?", (parent_id,),
+        ):
+            for match in re.finditer(
+                r"(?m)^PR provenance: (https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+) "
+                r"merge_commit=([0-9a-fA-F]{40})\s*$",
+                _kb._lossy_text(evidence["body"]),
+            ):
+                if (match.group(1).rstrip("/").lower() == normalized_url
+                        and match.group(2).lower().startswith(merge_commit.lower())):
+                    return True
+    return False
+
+
 def check_respawn_guard(
     conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
 ) -> Optional[str]:
@@ -1632,7 +1690,11 @@ def check_respawn_guard(
         (task_id, pr_cutoff),
     ).fetchall():
         body = _kb._lossy_text(c["body"])
-        if not (body and _RESPAWN_GUARD_PR_URL_RE.search(body)):
+        if not body:
+            continue
+        own_prs = [m.group(0) for m in _RESPAWN_GUARD_PR_URL_RE.finditer(body)
+                   if not _is_completed_parent_pr_citation(conn, task_id, body, m.group(0))]
+        if not own_prs:
             continue
         events = conn.execute(
             # Strictly after: a same-second tie stays guarded (fail closed).

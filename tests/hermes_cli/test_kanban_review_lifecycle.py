@@ -493,6 +493,90 @@ def _backdate_comments(conn, tid, seconds=60):
         )
 
 
+def test_parent_pr_handoff_does_not_guard_consumer_card(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed parent's PR cited in a consumer handoff is not its PR."""
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    url = "https://github.com/example/repo/pull/195"
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="routing fix", assignee="dev")
+        kb.claim_task(conn, parent)
+        assert kb.complete_task(conn, parent, summary="PR #195 merged", metadata={"pr": 195, "published_pr": url})
+        child = kb.create_task(conn, title="reply to client", assignee="operator", parents=[parent])
+        kb.add_comment(conn, child, author="dev", body=f"Handoff from {parent}: {url}")
+        assert kbd.check_respawn_guard(conn, child) is None
+        res = kbd.dispatch_once(conn, dry_run=True)
+        assert child in [s[0] for s in res.spawned]
+
+        own = kb.create_task(conn, title="new PR", assignee="dev", parents=[parent])
+        kb.add_comment(conn, own, author="dev", body=f"Handoff from {parent}: {url}; own PR https://github.com/example/repo/pull/196")
+        assert kbd.check_respawn_guard(conn, own) == "active_pr"
+
+        unlinked = kb.create_task(conn, title="unlinked", assignee="dev")
+        kb.add_comment(conn, unlinked, author="dev", body=f"Handoff from {parent}: {url}")
+        assert kbd.check_respawn_guard(conn, unlinked) == "active_pr"
+
+        wrong_pr = kb.create_task(conn, title="different parent PR", assignee="dev", parents=[parent])
+        kb.add_comment(conn, wrong_pr, author="dev", body=f"Handoff from {parent}: https://github.com/example/repo/pull/196")
+        assert kbd.check_respawn_guard(conn, wrong_pr) == "active_pr"
+
+        collision = kb.create_task(conn, title="same number different repository", assignee="dev", parents=[parent])
+        kb.add_comment(conn, collision, author="dev", body=(
+            f"Handoff from {parent}: {url}; own PR "
+            "https://github.com/unrelated/repo/pull/195"
+        ))
+        assert kbd.check_respawn_guard(conn, collision) == "active_pr"
+
+        other = kb.create_task(conn, title="other routing fix", assignee="dev")
+        kb.claim_task(conn, other)
+        other_url = "https://github.com/other/repo/pull/195"
+        assert kb.complete_task(conn, other, summary="Other PR merged", metadata={"pr": 195, "pr_url": other_url})
+        multi = kb.create_task(conn, title="two parents and own PR", assignee="dev", parents=[parent, other])
+        kb.add_comment(conn, multi, author="dev", body=(
+            f"Handoff from {parent}: {url}; {other}: {other_url}; "
+            "own PR https://github.com/unrelated/repo/pull/195"
+        ))
+        assert kbd.check_respawn_guard(conn, multi) == "active_pr"
+
+        legacy = kb.create_task(conn, title="numeric only parent", assignee="dev")
+        kb.claim_task(conn, legacy)
+        assert kb.complete_task(conn, legacy, summary="Legacy PR merged", metadata={"pr": 195})
+        legacy_child = kb.create_task(conn, title="ambiguous parent URL", assignee="operator", parents=[legacy])
+        kb.add_comment(conn, legacy_child, author="dev", body=f"Handoff from {legacy}: {url}")
+        assert kbd.check_respawn_guard(conn, legacy_child) == "active_pr"
+        # A verified parent-side provenance note corroborates the old run's
+        # numeric PR and merge commit without rewriting historical metadata.
+        merge_sha = "8a4e4e5623400ea9fe562bf0b5435aed6f732327"
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE task_runs SET metadata = ? WHERE task_id = ? AND outcome = 'completed'",
+                (json.dumps({"pr": 195, "main_commit": merge_sha[:8]}), legacy),
+            )
+        kb.add_comment(conn, legacy, author="dev", body=(
+            f"Verified merged PR\nPR provenance: {url} merge_commit={merge_sha}"
+        ))
+        assert kbd.check_respawn_guard(conn, legacy_child) is None
+        # Same number in another repository cannot borrow provenance.
+        same_number = kb.create_task(conn, title="different repo", assignee="operator", parents=[legacy])
+        kb.add_comment(conn, same_number, author="dev", body=(
+            f"Handoff from {legacy}: https://github.com/other/repo/pull/195"
+        ))
+        assert kbd.check_respawn_guard(conn, same_number) == "active_pr"
+        # A PR recorded on the child's own run takes precedence over the parent.
+        own_number = kb.create_task(conn, title="own same-number PR", assignee="operator", parents=[legacy])
+        kb.add_comment(conn, own_number, author="dev", body=f"Handoff from {legacy}: {url}")
+        with kb.write_txn(conn):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, metadata, started_at) "
+                "VALUES (?, 'operator', 'blocked', 'blocked', ?, strftime('%s','now'))",
+                (own_number, json.dumps({"pr": 195})),
+            )
+        assert kbd.check_respawn_guard(conn, own_number) == "active_pr"
+
+
 def test_active_pr_guard_lifts_for_profile_handed_the_card_after_the_pr(
     kanban_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

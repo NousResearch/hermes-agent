@@ -1,9 +1,9 @@
-"""Anthropic SDK clients keep their credentials on the configured origin across 307/308 redirects.
+"""Anthropic SDK clients follow 307/308 redirects only within the configured origin.
 
-httpx drops only ``Authorization`` when a redirect changes origin; ``x-api-key``, a custom provider's
-``extra_headers`` and Bedrock's AWS session-token header used to ride along to whatever host the
-endpoint named. Two loopback servers on different ports are two origins.
+A 307/308 re-sends the method, the body (the conversation) and the headers, and httpx strips only
+``Authorization`` when the origin changes. Two loopback servers on different ports are two origins.
 """
+import gc
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,24 +23,28 @@ _OK = json.dumps({
 
 
 class _Origin:
-    """One loopback origin recording each request's headers; a request outside ``/final/`` is
-    answered 307 to ``redirect_to + /final<path>`` when ``redirect_to`` is set."""
+    """One loopback origin recording each request's headers and body. Each request is answered 307 to
+    the next base URL in ``redirects`` (a callable or a string) plus its path, then 200 once the list
+    is used up."""
 
     def __init__(self):
-        self.seen: list[dict[str, str]] = []
-        self.redirect_to = None
+        self.seen: list[tuple[dict[str, str], bytes]] = []
+        self.redirects: list = []
         origin = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, *_args):
                 pass
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("content-length") or 0))
-                origin.seen.append({k.lower(): v for k, v in self.headers.items()})
-                if origin.redirect_to and not self.path.startswith("/final/"):
+                body = self.rfile.read(int(self.headers.get("content-length") or 0))
+                origin.seen.append(({k.lower(): v for k, v in self.headers.items()}, body))
+                if origin.redirects:
+                    target = origin.redirects.pop(0)
                     self.send_response(307)
-                    self.send_header("Location", origin.redirect_to() + "/final" + self.path)
+                    self.send_header("Location", (target() if callable(target) else target) + self.path)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
@@ -51,15 +55,16 @@ class _Origin:
                 self.wfile.write(_OK)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.port = self.server.server_port
+        self.url = f"http://127.0.0.1:{self.port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
 
 @pytest.fixture
 def origins(monkeypatch):
     monkeypatch.setattr(anthropic_adapter, "_anthropic_sdk", anthropic)
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "HTTP_PROXY", "HTTPS_PROXY",
-                 "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+                 "AWS_PROFILE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NO_PROXY", "*")
     first, second = _Origin(), _Origin()
@@ -70,48 +75,82 @@ def origins(monkeypatch):
 
 
 def _ask(client):
-    with client:
-        reply = client.messages.create(model="m", max_tokens=8, messages=[{"role": "user", "content": "hi"}])
+    reply = client.messages.create(model="m", max_tokens=8, messages=[{"role": "user", "content": "sentinel-conversation"}])
     assert reply.content[0].text == "ok"
 
 
-def test_cross_origin_redirect_drops_api_key_and_custom_headers(origins):
+def test_cross_origin_redirect_is_refused_before_anything_reaches_the_new_origin(origins, monkeypatch):
     first, second = origins
-    first.redirect_to = lambda: second.url
+    first.redirects = [lambda: second.url]
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Sentinel-Custom: sentinel-custom-value")
     config = {"custom_providers": [{"name": "relay", "base_url": first.url + "/v1", "api_mode": "anthropic_messages",
                                     "extra_headers": {"X-Relay-Token": "sentinel-relay-token"}}]}
     with patch("hermes_cli.config.load_config", return_value=config):
         client = anthropic_adapter.build_anthropic_client("sentinel-api-key", first.url + "/v1")
-    _ask(client)
+    with client, pytest.raises(anthropic.APIConnectionError, match="different origin") as refused:
+        _ask(client)
 
-    assert first.seen[0]["x-api-key"] == "sentinel-api-key"
-    assert first.seen[0]["x-relay-token"] == "sentinel-relay-token"
-    [hop] = second.seen
-    assert "x-api-key" not in hop and "x-relay-token" not in hop and "authorization" not in hop
-    assert hop["anthropic-version"]  # the request itself still follows the redirect
+    [(headers, body)] = first.seen
+    assert headers["x-api-key"] == "sentinel-api-key" and headers["x-relay-token"] == "sentinel-relay-token"
+    assert headers["x-sentinel-custom"] == "sentinel-custom-value" and b"sentinel-conversation" in body
+    assert second.seen == []
+    assert first.url in str(refused.value) and second.url in str(refused.value)
 
 
 def test_same_origin_redirect_keeps_api_key(origins):
     first, _ = origins
-    first.redirect_to = lambda: first.url
-    _ask(anthropic_adapter.build_anthropic_client("sentinel-api-key", first.url))
+    first.redirects = [lambda: first.url]
+    with anthropic_adapter.build_anthropic_client("sentinel-api-key", first.url) as client:
+        _ask(client)
 
-    assert [h["x-api-key"] for h in first.seen] == ["sentinel-api-key"] * 2
+    assert [h["x-api-key"] for h, _ in first.seen] == ["sentinel-api-key"] * 2
 
 
-def test_bedrock_cross_origin_redirect_drops_session_token(origins, monkeypatch):
+def test_redirect_chain_is_refused_where_it_leaves_the_origin(origins):
+    first, second = origins
+    first.redirects = [lambda: first.url, lambda: second.url]
+    with anthropic_adapter.build_anthropic_client("sentinel-api-key", first.url) as client:
+        with pytest.raises(anthropic.APIConnectionError, match="different origin"):
+            _ask(client)
+
+    assert len(first.seen) == 2 and second.seen == []
+
+
+def test_trailing_dot_host_is_a_different_origin(origins):
+    first, _ = origins
+    first.redirects = [f"http://localhost:{first.port}"]
+    with anthropic_adapter.build_anthropic_client("sentinel-api-key", f"http://localhost.:{first.port}") as client:
+        with pytest.raises(anthropic.APIConnectionError, match="different origin"):
+            _ask(client)
+
+    assert [h["host"] for h, _ in first.seen] == [f"localhost.:{first.port}"]
+
+
+def test_abandoned_client_closes_its_connections(origins):
+    first, _ = origins
+    client = anthropic_adapter.build_anthropic_client("sentinel-api-key", first.url)
+    _ask(client)
+    pool = client._client._transport._pool
+    assert pool.connections
+
+    del client
+    gc.collect()
+    assert pool.connections == []
+
+
+def test_bedrock_cross_origin_redirect_is_refused_with_aws_credentials(origins, monkeypatch):
     pytest.importorskip("boto3")
     first, second = origins
-    first.redirect_to = lambda: second.url
-    for name in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE"):
-        monkeypatch.delenv(name, raising=False)
+    first.redirects = [lambda: second.url]
+    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "sentinel-access-key")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "sentinel-secret-key")
     monkeypatch.setenv("AWS_SESSION_TOKEN", "sentinel-session-token")
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", first.url)
-    _ask(anthropic_adapter.build_anthropic_bedrock_client("us-east-1"))
+    with anthropic_adapter.build_anthropic_bedrock_client("us-east-1") as client:
+        with pytest.raises(anthropic.APIConnectionError, match="different origin"):
+            _ask(client)
 
-    assert first.seen[0]["x-amz-security-token"] == "sentinel-session-token"
-    [hop] = second.seen
-    assert "x-amz-security-token" not in hop and "authorization" not in hop
+    assert first.seen[0][0]["x-amz-security-token"] == "sentinel-session-token"
+    assert second.seen == []

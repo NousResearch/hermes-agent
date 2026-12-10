@@ -216,3 +216,18 @@ def test_a_move_beside_a_gateway_task_whose_state_cannot_be_read_is_refused(move
     out = " ".join(capsys.readouterr().out.split())
     assert code == engine.EXIT_BLOCKED and _files(home) == before and host.calls == [], out
     assert "Whether the gateway's sign-in task Hermes_Gateway is enabled cannot be read" in out
+
+
+@pytest.mark.parametrize(("rc", "xml", "expected"), [
+    (0, '<?xml version="1.0" encoding="UTF-16"?><Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        '<Settings><Enabled>true</Enabled></Settings></Task>', "enabled"),
+    (0, '<?xml version="1.0" encoding="UTF-16"?><Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        '<Settings></Settings></Task>', "enabled"),
+    (0, '<?xml version="1.0" encoding="UTF-16"?><Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        '<Settings><Enabled>false</Enabled></Settings></Task>', "disabled"),
+    (0, "<Task><Settings>", None),
+    (1, "", None),
+])
+def test_task_state_reads_task_xml_with_defusedxml(monkeypatch, rc, xml, expected):
+    monkeypatch.setattr(gw, "_schtasks", lambda args: (rc, xml, ""))
+    assert gw.task_state("Hermes_Gateway") == expected

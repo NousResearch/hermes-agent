@@ -223,6 +223,66 @@ async def test_watcher_keeps_draining_while_orphan_sweep_holds_ledger_lock(
 
 
 @pytest.mark.asyncio
+async def test_watcher_keeps_draining_when_the_ledger_lock_is_taken_between_sweeps(
+    monkeypatch, isolated_registry,
+):
+    """#160366: a stalled file read held the SQLite registry lock after a sweep had finished, so the
+    durable claim blocked and every later notice waited for the lock."""
+    from agent.subagents import background as async_delegation
+    from hermes_cli import sqlite_safe_read
+    from tests.waiting import async_wait_until
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    pending = isolated_registry.completion_queue
+    event = _distinct_async_event("deleg_between_sweeps")
+    _persist_pending_completion(event)
+    monkeypatch.setenv("HERMES_BACKGROUND_NOTIFICATIONS", "all")
+    monkeypatch.setattr(async_delegation, "ORPHAN_SWEEP_INTERVAL_S", 60)
+
+    def texts():
+        return [call.args[0].text for call in adapter.handle_message.await_args_list]
+
+    held, release = Event(), Event()
+
+    def stalled_read():
+        with sqlite_safe_read._live_lock:
+            held.set()
+            release.wait(15)
+
+    holder = Thread(target=stalled_read, daemon=True)
+    watcher = asyncio.create_task(runner._async_delegation_watcher(interval=0.01))
+    try:
+        await async_wait_until(lambda: getattr(runner, "_orphan_sweep_finished_at", None) is not None,
+                               what="first orphan sweep finished")
+        holder.start()
+        assert held.wait(5)
+        pending.put(dict(event))
+        pending.put({"type": "watch_match", "session_id": "proc_between_sweeps",
+                     "session_key": "agent:main:telegram:dm:123:42", "pattern": "READY"})
+        await async_wait_until(lambda: any('watch pattern "READY"' in t for t in texts()),
+                               what="first notice")
+        pending.put({"type": "watch_match", "session_id": "proc_between_sweeps",
+                     "session_key": "agent:main:telegram:dm:123:42", "pattern": "LATER"})
+        await async_wait_until(lambda: any('watch pattern "LATER"' in t for t in texts()), timeout=5,
+                               what="a notice queued while the durable claim is blocked")
+        assert not any("deleg_between_sweeps" in t for t in texts())
+
+        release.set()
+        await async_wait_until(lambda: any("deleg_between_sweeps" in t for t in texts()),
+                               what="durable completion after the lock is released")
+        runner._running = False
+        await asyncio.wait_for(watcher, timeout=5)
+    finally:
+        release.set()
+        watcher.cancel()
+        await asyncio.gather(watcher, *runner._background_tasks, return_exceptions=True)
+
+    row = async_delegation.get_durable_delegation("deleg_between_sweeps")
+    assert (row["delivery_state"], row["delivery_attempts"]) == ("delivered", 1)
+
+
+@pytest.mark.asyncio
 async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypatch):
     """A cancelled caller waits only a bounded time for a ledger claim stuck behind a held lock; the
     claim that lands later is deferred so its row does not sit claimed until the lease expires."""

@@ -7,7 +7,9 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
+  $freshSessionRequest,
   $gatewaySwapTarget,
+  $newChatProfile,
   $newChatRoute,
   currentNewChatIntent,
   ensureGatewayAgent,
@@ -15,7 +17,7 @@ import {
   pinNewChatRoute
 } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
-import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $activeSessionId, $freshDraftKey, $selectedStoredSessionId } from '@/store/session'
 
 function matchesOwner(
   route: null | { connectionId: string; profile: string; targetProfile?: string },
@@ -53,7 +55,17 @@ export function adoptRoutedNewChatOwner(owner: ParsedSessionRouteOwner): void {
 
   const intent = currentNewChatIntent()
   const activation = new AbortController()
+  const abort = () => activation.abort()
+  const stopDraft = $freshDraftKey.listen(abort)
+  const stopFreshRequest = $freshSessionRequest.listen(abort)
+  const stopRoute = $newChatRoute.listen(abort)
+  const stopProfile = $newChatProfile.listen(abort)
   const stopSession = $selectedStoredSessionId.listen(sessionId => {
+    if (sessionId) {
+      activation.abort()
+    }
+  })
+  const stopActiveSession = $activeSessionId.listen(sessionId => {
     if (sessionId) {
       activation.abort()
     }
@@ -82,6 +94,11 @@ export function adoptRoutedNewChatOwner(owner: ParsedSessionRouteOwner): void {
       }
     })
     .finally(() => {
+      stopDraft()
+      stopFreshRequest()
+      stopRoute()
+      stopProfile()
       stopSession()
+      stopActiveSession()
     })
 }

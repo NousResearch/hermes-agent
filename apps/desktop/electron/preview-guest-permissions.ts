@@ -1,5 +1,7 @@
 import type { Session } from 'electron'
 
+import { installSessionPermissionPolicy } from './session-permission-policy'
+
 /**
  * Permissions a preview guest may use.
  *
@@ -17,20 +19,7 @@ export function isPreviewGuestPermissionAllowed(permission: string): boolean {
   return ALLOWED_PREVIEW_PERMISSIONS.has(permission)
 }
 
-/**
- * Install the preview permission policy on one preview-family session.
- *
- * Both hooks are needed: the async request handler covers the prompt-style path
- * and the synchronous check handler covers getUserMedia on Windows, where the
- * check can run without a request handler. Re-installing on the same session is
- * harmless; Session handlers are last-writer-wins.
- */
+/** Install the preview permission policy on one preview-family session. */
 export function installPreviewGuestPermissionPolicy(session: Session): void {
-  session.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(isPreviewGuestPermissionAllowed(permission as string))
-  })
-
-  session.setPermissionCheckHandler((_webContents, permission) => {
-    return isPreviewGuestPermissionAllowed(permission as string)
-  })
+  installSessionPermissionPolicy(session, isPreviewGuestPermissionAllowed)
 }

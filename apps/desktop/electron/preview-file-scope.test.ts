@@ -346,6 +346,21 @@ describe('pages opened from a shared folder load only themselves', () => {
     }
   })
 
+  it.skipIf(process.platform === 'win32')('a temp folder given as a relative path is still shared', async () => {
+    write('cwd-root/rel-tmp/page.html')
+    write('cwd-root/rel-tmp/other.txt')
+    vi.spyOn(process, 'cwd').mockReturnValue(at('cwd-root'))
+    vi.spyOn(os, 'tmpdir').mockReturnValue('rel-tmp')
+
+    try {
+      const { guest, load } = await openedAt(at('cwd-root', 'rel-tmp', 'page.html'))
+
+      expect(await load(at('cwd-root', 'rel-tmp', 'other.txt'), 'xhr', guest)).toBe(false)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
   it('a profile linked in after the gate was installed', async context => {
     if (!linked) {
       context.skip('Windows symlinks require Developer Mode or elevation')

@@ -85,10 +85,10 @@ function isSharedFolder(root: string): boolean {
 }
 
 // These folders come from the app, not from a page: resolve them as they are on disk, without the
-// request parser (which trims, so a home named with a trailing space would never match). An empty or
-// relative value (HOME set to '') names no folder; resolving it would pick the working directory.
+// request parser (which trims, so a home named with a trailing space would never match). An empty
+// value (HOME set to '') names no folder; resolving it would pick the working directory.
 function realFolder(folder: string): null | string {
-  if (!folder || !path.isAbsolute(folder)) {
+  if (!folder) {
     return null
   }
 

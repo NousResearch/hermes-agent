@@ -149,6 +149,7 @@ _jwks_miss_lock = Lock()
 @dataclass
 class _WebhookAdmission:
     release: Callable[[], None]
+    checked_token: str | None
     retry_after: int = 0
 
 
@@ -174,7 +175,7 @@ def _check_key_lookup() -> bool:
     return retry_after == 0
 
 
-def _offload_webhook_validation(app: Any, bridge: Optional[_AiohttpBridgeAdapter] = None) -> None:
+def _offload_webhook_validation(app: Any, bridge: _AiohttpBridgeAdapter) -> None:
     # The Teams extra supplies PyJWT. SDK 2.1.1 does synchronous key lookup inside
     # its async validator; move only validation, not activity dispatch, off-loop.
     import jwt
@@ -250,18 +251,22 @@ def _offload_webhook_validation(app: Any, bridge: Optional[_AiohttpBridgeAdapter
         ):
             raise jwt.InvalidTokenError("Unexpected Teams token issuer or tenant")
 
-    def precheck_headers(headers: Any) -> bool:
-        auth = headers.get("Authorization") or headers.get("authorization") or ""
-        if not isinstance(auth, str) or not auth.startswith("Bearer "):
-            return False
+    def precheck_headers(headers: dict[str, str]) -> str | None:
+        # Match SDK 2.1.1's lookup on the same plain header dictionary.
+        auth = headers.get("authorization") or headers.get("Authorization") or ""
+        if not auth.startswith("Bearer "):
+            return None
+        raw_token = auth.removeprefix("Bearer ")
         try:
-            precheck_token(auth.removeprefix("Bearer "))
+            precheck_token(raw_token)
         except jwt.PyJWTError:
-            return False
-        return True
+            return None
+        return raw_token
 
     async def precheck_and_validate(raw_token: str, service_url: Optional[str] = None) -> dict:
-        precheck_token(raw_token)
+        admission = _webhook_admission.get()
+        if admission is None or admission.checked_token != raw_token:
+            precheck_token(raw_token)
 
         # The SDK mutates its key caches during validation. Keep one worker per adapter
         # even if a caller disconnects during lookup.
@@ -269,14 +274,12 @@ def _offload_webhook_validation(app: Any, bridge: Optional[_AiohttpBridgeAdapter
         worker = asyncio.create_task(asyncio.to_thread(validate_in_worker, raw_token, service_url))
         worker.add_done_callback(finished)
         claims = await asyncio.shield(worker)
-        if (admission := _webhook_admission.get()) is not None:
+        if admission is not None:
             admission.release()
         return claims
 
     validator.validate_token = precheck_and_validate
-    target_bridge = bridge if bridge is not None else getattr(app.server, "adapter", None)
-    if isinstance(target_bridge, _AiohttpBridgeAdapter):
-        target_bridge.set_auth_precheck(precheck_headers)
+    bridge.set_auth_precheck(precheck_headers)
 
 
 class _AiohttpBridgeAdapter:
@@ -286,9 +289,9 @@ class _AiohttpBridgeAdapter:
     def __init__(self, aiohttp_app: web.Application):
         self._aiohttp_app = aiohttp_app
         self._pending = 0
-        self._auth_precheck: Optional[Callable[[Any], bool]] = None
+        self._auth_precheck: Callable[[dict[str, str]], str | None] | None = None
 
-    def set_auth_precheck(self, check: Callable[[Any], bool]) -> None:
+    def set_auth_precheck(self, check: Callable[[dict[str, str]], str | None]) -> None:
         self._auth_precheck = check
 
     def register_route(self, method: HttpMethod, path: str, handler: HttpRouteHandler) -> None:
@@ -306,8 +309,12 @@ class _AiohttpBridgeAdapter:
             return await dispatch(await request.json(), dict(request.headers))
 
         async def admitted(request: Request) -> Response:
-            if self._auth_precheck is not None and not self._auth_precheck(request.headers):
-                return Response(status=401, body=json.dumps({"error": "Unauthorized"}), content_type="application/json")
+            headers = dict(request.headers)
+            checked_token = None
+            if self._auth_precheck is not None:
+                checked_token = self._auth_precheck(headers)
+                if checked_token is None:
+                    return Response(status=401, text='{"error": "Unauthorized"}', content_type="application/json")
             if self._pending >= _WEBHOOK_MAX_PENDING:
                 return Response(status=503, headers={"Retry-After": "1"})
             try:
@@ -328,10 +335,10 @@ class _AiohttpBridgeAdapter:
 
             # The SDK maps validator exceptions to 401. Carry budget refusal separately
             # across the worker boundary so only that case becomes a retryable response.
-            admission = _WebhookAdmission(release)
+            admission = _WebhookAdmission(release, checked_token)
             token = _webhook_admission.set(admission)
             try:
-                response = await dispatch(body, dict(request.headers))
+                response = await dispatch(body, headers)
                 if admission.retry_after:
                     return Response(status=503, headers={"Retry-After": str(admission.retry_after)})
                 return response

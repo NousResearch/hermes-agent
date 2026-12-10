@@ -310,7 +310,7 @@ def webhook(monkeypatch):
         assert call is not None
         web_app = call.args[1]
 
-        async def post(token, *, on_body=None, body_gate=None):
+        async def post(token, *, on_body=None, body_gate=None, headers=None):
             async def body():
                 if on_body:
                     on_body()
@@ -318,7 +318,8 @@ def webhook(monkeypatch):
                     await body_gate.wait()
                 return {"type": "message"}
 
-            headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+            if headers is None:
+                headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
             request = make_mocked_request("POST", "/api/messages", headers, app=web_app)
             monkeypatch.setattr(request, "json", body)
             return await web_app._handle(request)
@@ -484,10 +485,77 @@ async def test_webhook_slow_bodies_do_not_starve_valid_requests(webhook):
         assert (await asyncio.wait_for(post(token), 2)).status == 200
     finally:
         release_bodies.set()
-        await asyncio.gather(*stalled, return_exceptions=True)
+        responses = await asyncio.gather(*stalled)
+    assert [response.status for response in responses] == [200] * 4
     parsed = MagicMock()
     assert (await post(None, on_body=parsed)).status == 401
     parsed.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,scheme,status", [
+    ("Authorization", "Bearer ", 200), ("authorization", "Bearer ", 200),
+    ("AUTHORIZATION", "Bearer ", 401), ("Authorization", "bearer ", 401),
+    ("authorization", "Bearer  ", 401),
+])
+async def test_webhook_uses_one_header_precheck(webhook, monkeypatch, name, scheme, status):
+    post, fetch, _ = await webhook()
+    import jwt
+
+    check = MagicMock(wraps=jwt.get_unverified_header)
+    monkeypatch.setattr(jwt, "get_unverified_header", check)
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    parsed = MagicMock()
+    response = await post(None, headers={name: scheme + token}, on_body=parsed)
+    assert response.status == status
+    if status == 200:
+        check.assert_called_once_with(token)
+        fetch.assert_called_once_with(False)
+    else:
+        parsed.assert_not_called()
+        fetch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_webhook_body_deadline_returns_408_without_validation(webhook, monkeypatch):
+    post, fetch, _ = await webhook()
+    monkeypatch.setattr(_teams_mod, "_WEBHOOK_BODY_TIMEOUT", 0.0)
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    assert (await asyncio.wait_for(post(token, body_gate=asyncio.Event()), 2)).status == 408
+    fetch.assert_not_called()
+    assert (await post(token)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_webhook_rechecks_capacity_after_body_arrives(webhook):
+    post, fetch, _ = await webhook()
+    reading, body_ready, lookup_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    unblock = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def block_lookup(_):
+        loop.call_soon_threadsafe(lookup_started.set)
+        assert unblock.wait(5)
+
+    fetch.side_effect = block_lookup
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    slow = asyncio.create_task(post(token, on_body=reading.set, body_gate=body_ready))
+    requests = [slow]
+    try:
+        await asyncio.wait_for(reading.wait(), 2)
+        requests.extend(asyncio.create_task(post(token)) for _ in range(3))
+        full = asyncio.Event()
+        requests.append(asyncio.create_task(post(token, on_body=full.set)))
+        await asyncio.wait_for(full.wait(), 2)
+        await asyncio.wait_for(lookup_started.wait(), 2)
+        body_ready.set()
+        response = await asyncio.wait_for(slow, 2)
+        assert response.status == 503
+        assert response.headers["Retry-After"] == "1"
+    finally:
+        body_ready.set()
+        unblock.set()
+        await asyncio.gather(*requests, return_exceptions=True)
 
 
 @pytest.mark.asyncio

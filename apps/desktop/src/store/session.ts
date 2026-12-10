@@ -10,7 +10,8 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import {
   activeConnectionScopeSuffix,
   connectionScopeSuffix,
-  rescopeConnectionScopedStores
+  rescopeConnectionScopedStores,
+  runConnectionScopeTransition
 } from '@/lib/connection-scoped'
 import { hostHas } from '@/lib/host-capabilities'
 import { isMessagingSource } from '@/lib/session-source'
@@ -1522,22 +1523,29 @@ export function clearComposerSelectionOwner(): void {
 }
 
 export const setConnection = (next: Updater<HermesConnection | null>) => {
-  updateAtom($connection, next)
-  // Repoint connection-scoped persistence (pins, manual session order,
-  // remembered navigation) at the new backend's storage scope before any
-  // consumer reconciles against it. A null descriptor (reconnect blip)
-  // keeps the current scope.
-  rescopeConnectionScopedStores($connection.get())
+  const resolved = typeof next === 'function' ? next($connection.get()) : next
 
   // Null descriptor = reconnect blip; keep the last resolved mode (same
-  // contract as rescopeConnectionScopedStores above).
-  const mode = $connection.get()?.mode
+  // contract as rescopeConnectionScopedStores below).
+  const mode = resolved?.mode
 
   if (mode) {
     setApiRequestLocalMode(mode === 'local')
   }
 
-  rescopeComposerSelection(composerScopeForConnection($connection.get()))
+  // Repoint connection-scoped persistence (pins, manual session order,
+  // remembered navigation) and composer selection at the new backend's
+  // storage scope BEFORE publishing `$connection`, inside an atomic
+  // transition. Synchronous `$connection.subscribe` listeners (such as
+  // sidebar-snapshot boot hydration -> `setSessions`) then see the new
+  // backend's scope instead of the previous/bare local scope, and pin-sync
+  // reconciles once after both `$connection` and `$pinnedSessionIds` settle.
+  // A null descriptor (reconnect blip) keeps the current scope.
+  runConnectionScopeTransition(() => {
+    rescopeConnectionScopedStores(resolved)
+    rescopeComposerSelection(composerScopeForConnection(resolved))
+    $connection.set(resolved)
+  })
 }
 
 export const setGatewayState = (next: Updater<ConnectionState>) => updateAtom($gatewayState, next)

@@ -25,7 +25,11 @@ import { atom } from 'nanostores'
 
 import { ambientOwnerConnectionId } from '@/api/client'
 import { setSessionPinnedRemote } from '@/hermes'
-import { onConnectionScopeChange } from '@/lib/connection-scoped'
+import {
+  isConnectionScopeTransitioning,
+  onConnectionScopeChange,
+  onConnectionScopeTransitionEnd
+} from '@/lib/connection-scoped'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
@@ -342,12 +346,19 @@ function pullRemotePins(): void {
 // overflows nanostores' shared listenerQueue and crashes the renderer with
 // `RangeError: Invalid array length`.
 let reconciling = false
+let deferredTransitionReconcile = false
 
 function reconcile(): void {
+  if (isConnectionScopeTransitioning()) {
+    deferredTransitionReconcile = true
+    return
+  }
+
   if (reconciling) {
     return
   }
 
+  deferredTransitionReconcile = false
   reconciling = true
 
   try {
@@ -358,6 +369,15 @@ function reconcile(): void {
     // retires them, and re-entrant calls above returned without touching either.
     publishUnconfirmed()
   }
+}
+
+function flushDeferredTransitionReconcile(): void {
+  if (!deferredTransitionReconcile) {
+    return
+  }
+
+  deferredTransitionReconcile = false
+  reconcile()
 }
 
 function reconcileInner(): void {
@@ -421,6 +441,7 @@ export function watchSessionPins(): void {
   // storage scope; the mirrored/pending/unconfirmed bookkeeping describes
   // the PREVIOUS backend and must reset before that reload reconciles.
   onConnectionScopeChange(resetSessionPinMirror)
+  onConnectionScopeTransitionEnd(flushDeferredTransitionReconcile)
   reconcile()
   $pinnedSessionIds.listen(reconcile)
   $sessions.listen(reconcile)

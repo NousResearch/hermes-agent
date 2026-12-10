@@ -86,6 +86,9 @@ let activeGatewaySuffix = ''
 
 const registry: ScopedEntry<any>[] = []
 const scopeListeners = new Set<() => void>()
+const transitionEndListeners = new Set<() => void>()
+
+let transitionDepth = 0
 
 function suffixFor(entry: Pick<ScopedEntry<unknown>, 'includeProfile'>): string {
   return connectionScopeSuffix(activeConnection, entry.includeProfile)
@@ -94,6 +97,41 @@ function suffixFor(entry: Pick<ScopedEntry<unknown>, 'includeProfile'>): string 
 /** The suffix for the connection the window is currently on. */
 export function activeConnectionScopeSuffix(): string {
   return activeSuffix
+}
+
+/** True while `setConnection` is atomically switching `$connection` and all
+ *  connection-scoped atoms to a new backend. Sync observers that read both
+ *  `$connection` and a `connectionScopedAtom` (such as session-pin-sync) skip
+ *  mid-transition emissions and reconcile once after the transition ends. */
+export function isConnectionScopeTransitioning(): boolean {
+  return transitionDepth > 0
+}
+
+/** Observe the end of an atomic `runConnectionScopeTransition` — once both
+ *  `$connection` and every `connectionScopedAtom` point at the same backend. */
+export function onConnectionScopeTransitionEnd(listener: () => void): () => void {
+  transitionEndListeners.add(listener)
+
+  return () => void transitionEndListeners.delete(listener)
+}
+
+/** Run `fn` inside an atomic connection-scope transition so listeners reading
+ *  both `$connection` and connection-scoped atoms never see a half-switched
+ *  pair. Fires `onConnectionScopeTransitionEnd` once the outermost call exits. */
+export function runConnectionScopeTransition(fn: () => void): void {
+  transitionDepth += 1
+
+  try {
+    fn()
+  } finally {
+    transitionDepth -= 1
+
+    if (transitionDepth === 0) {
+      for (const listener of transitionEndListeners) {
+        listener()
+      }
+    }
+  }
 }
 
 /** Observe gateway-identity changes (fires BEFORE scoped atoms that

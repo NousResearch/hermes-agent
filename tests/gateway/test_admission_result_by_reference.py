@@ -14,6 +14,7 @@ from gateway.session_api_turn import _settled_api_result
 from gateway.session_bot import _admission_outcome
 from gateway.session_results import _redacted, admission_result, finish_result, retain_result
 from persistence.core.canonical import canonical_json as _json
+from persistence.authority.runtime import Delete
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.state_growth import (
     MEDIA_ROOT, admin, new_store, create, append, prune, auto_prune, admit, claim, age, flush,
@@ -169,10 +170,19 @@ def test_a_reference_follows_out_of_band_transcript_changes(owner, delete_row):
     assert saved['usage'] == {'input_tokens': 11, 'output_tokens': 7}
 
 
-def test_a_deleted_session_keeps_the_exact_retry_reply_without_its_transcript(owner):
+@pytest.mark.parametrize('delete_route', ['direct', 'runtime'])
+def test_a_deleted_session_keeps_the_exact_retry_reply_without_its_transcript(owner, delete_route):
     row, result = _flushed_turn(owner, 'gone')
     retain_result(owner.persistence, epoch=owner.epoch, row=row, result=result)
-    owner.persistence.sessions.delete('gone', media_root=MEDIA_ROOT)
+    if delete_route == 'direct':
+        owner.persistence.sessions.delete('gone', media_root=MEDIA_ROOT)
+    else:
+        current = owner.persistence.sessions.get('gone')
+        owner.persistence.runtime.mutate(owner.epoch, principal_id='api', session_id='gone', request_id='delete',
+                                         expected_revision=current.runtime_revision,
+                                         expected_generation=current.runtime_generation,
+                                         command=Delete(), media_root=MEDIA_ROOT, owner=None)
+    assert owner.persistence.sessions.get('gone') is None
     retired = admission_result(owner.persistence, row['admission_id'])
     assert retired['result']['final_response'] == REPLY and retired['result']['messages'] == []
     assert retired['usage'] == {'input_tokens': 11, 'output_tokens': 7}

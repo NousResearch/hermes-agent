@@ -8,6 +8,9 @@ the 7-day horizon). The deletion tombstones and their fence are unchanged.
 import time
 from contextlib import closing
 
+import pytest
+
+from persistence.authority.runtime import Delete
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.state_growth import (
     MEDIA_ROOT, admin, new_store, create, append, prune, auto_prune, admit, claim, age, flush,
@@ -55,7 +58,8 @@ def _age_tombstone(db, admission_id, at):
     raw_holder(db)._conn.commit()
 
 
-def test_a_deleted_session_keeps_its_retry_result_as_long_as_its_tombstone(tmp_path):
+@pytest.mark.parametrize('delete_route', ['direct', 'runtime'])
+def test_a_deleted_session_keeps_its_retry_result_as_long_as_its_tombstone(tmp_path, delete_route):
     """A shorter retention caps live sessions' results, not the delete fence: while the tombstone
     stands, an exact retry of the deleted session's turn replays its reply instead of a 409."""
     from types import SimpleNamespace
@@ -66,7 +70,15 @@ def test_a_deleted_session_keeps_its_retry_result_as_long_as_its_tombstone(tmp_p
         create(db, 'gone', source='api_server')
         append(db, 'gone', 'user', 'hello')
         admission = _settled(db, epoch, 'gone')
-        db.sessions.delete('gone', media_root=MEDIA_ROOT)
+        if delete_route == 'direct':
+            db.sessions.delete('gone', media_root=MEDIA_ROOT)
+        else:
+            current = db.sessions.get('gone')
+            db.runtime.mutate(epoch, principal_id='api', session_id='gone', request_id='delete',
+                              expected_revision=current.runtime_revision,
+                              expected_generation=current.runtime_generation,
+                              command=Delete(), media_root=MEDIA_ROOT, owner=None)
+        assert db.sessions.get('gone') is None
 
         def _rows():
             return [raw_holder(db)._conn.execute('SELECT 1 FROM state_meta WHERE key=?', (k + admission,)).fetchone() is not None

@@ -433,13 +433,6 @@ def apply_plugin_yaml_hooks(
             _dict_slot(_dict_slot(platforms_data, entry.name), "extra").update(seeded)
 
 
-def telegram_inherits_require_mention(yaml_cfg: dict) -> bool:
-    """Whether the top-level ``require_mention`` applies to Telegram (its ``telegram:`` section sets none).
-    Raises on a truthy non-container ``telegram:``, which makes the gateway loader fall back to gateway.json;
-    ``read_systemd_watchdog_setting`` asks it too, so its unit agrees with that fallback."""
-    return yaml_cfg.get("require_mention") is not None and "require_mention" not in (yaml_cfg.get("telegram") or {})
-
-
 def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     """The YAML→env bridges that stay in core (per-platform ones live in plugin hooks).
 
@@ -481,8 +474,17 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
             )
         else:
             os.environ.pop("GATEWAY_ALLOW_ALL_USERS", None)
+    seed_core_bridge_extra(yaml_cfg, platforms_data, set_env)
+
+
+def seed_core_bridge_extra(yaml_cfg: dict, platforms_data: dict, set_env: Callable[[str, str], Any]) -> None:
+    """``bridge_core_env_settings``' platform part: seed the top-level / Signal ``require_mention`` into
+    the platform's ``extra`` in *platforms_data* and hand each env value to *set_env*. Raises where that
+    bridge does (a non-mapping ``telegram:`` section, a legacy platform slot or ``extra`` that is not a
+    mapping), which falls the gateway loader back to gateway.json; ``read_systemd_watchdog_setting`` runs
+    it with a no-op *set_env* so its unit agrees with that fallback."""
     tl_require_mention = yaml_cfg.get("require_mention")
-    if telegram_inherits_require_mention(yaml_cfg):
+    if tl_require_mention is not None and "require_mention" not in (yaml_cfg.get("telegram") or {}):
         tg_plat = platforms_data.setdefault(Platform.TELEGRAM.value, {})
         tg_plat.setdefault("extra", {}).setdefault("require_mention", tl_require_mention)
         # Also bridge to the TELEGRAM_REQUIRE_MENTION env var that the adapter reads at runtime. This used
@@ -572,8 +574,9 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
     YAML merge cannot land on it and ``GatewayConfig.from_dict`` drops it), and a config.yaml that
     ``_yaml_platform_blocks`` cannot merge (a platform block with ``extra: null``, including a
     ``gateway.<name>`` shorthand of a platform that left core) leaves the gateway.json value, as does
-    one the core env bridge rejects (``telegram_inherits_require_mention``: a non-mapping top-level
-    ``telegram:`` next to a top-level ``require_mention``). Not seen here, because only the loader's
+    one the core env bridge rejects (``seed_core_bridge_extra`` on the same parsed document, writing no
+    env: a non-mapping ``telegram:`` next to a top-level ``require_mention``, or a legacy Telegram /
+    Signal slot it cannot seed). Not seen here, because only the loader's
     plugin activation raises it: a failure merging a discovered plugin's YAML hook result; the loader
     then falls back to gateway.json while this reader keeps config.yaml's value. This account's own
     active home therefore goes through the loader itself (``gateway_service_owner.watchdog_setting``).
@@ -588,8 +591,10 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
 
     def overlay() -> dict:
         layered = copy.deepcopy(gw_data)
-        _yaml_platform_blocks(home, moved, layered, local_file=local_file)
-        telegram_inherits_require_mention(read_yaml_layers(home, local_file=local_file) or {})  # raises as the env bridge does
+        yaml_cfg = read_yaml_layers(home, local_file=local_file)
+        platforms = _merge_yaml_platform_blocks(yaml_cfg, moved, layered)
+        if yaml_cfg:  # the loader runs its bridges only for a non-empty config.yaml
+            seed_core_bridge_extra(yaml_cfg, platforms, lambda _name, _value: None)
         return layered
 
     data = with_yaml_fallback(home, overlay, lambda: gw_data)
@@ -690,9 +695,13 @@ def platform_blocks(home: Path, *, also: frozenset = frozenset()) -> dict[str, d
 def _yaml_platform_blocks(home: Path, also: frozenset, gw_data: dict, *, local_file: bool = False) -> dict:
     """:func:`platform_blocks`' merged map over every layer, in the loader's order (:func:`_load_yaml_layer`);
     raises where it would. *local_file*: as :func:`read_yaml_layers`."""
+    return _merge_yaml_platform_blocks(read_yaml_layers(home, local_file=local_file), also, gw_data)
+
+
+def _merge_yaml_platform_blocks(yaml_cfg: Any, also: frozenset, gw_data: dict) -> dict:
+    """:func:`_yaml_platform_blocks` over an already parsed config.yaml document *yaml_cfg*."""
     from gateway.config import platform_value
     from hermes_cli import managed_scope
-    yaml_cfg = read_yaml_layers(home, local_file=local_file)
     yaml_cfg = yaml_cfg if isinstance(yaml_cfg, dict) else {}
     gateway_section = yaml_cfg.get("gateway")
     bridge_toplevel_keys(yaml_cfg, gateway_section, gw_data)

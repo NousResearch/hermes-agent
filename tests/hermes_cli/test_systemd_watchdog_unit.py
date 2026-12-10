@@ -111,9 +111,16 @@ def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkey
         # A non-mapping top-level ``telegram:`` next to ``require_mention`` fails the core env bridge.
         ({"systemd_watchdog_seconds": 41}, "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\ntelegram: 1\n", 41),
         ({}, "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\ntelegram: true\n", 0),
+        # A legacy platform slot the core env bridge cannot seed ``require_mention`` into.
+        ({"platforms": {"telegram": {"extra": None}}}, "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\n", 0),
+        ({"platforms": {"telegram": True}}, "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\n", 0),
+        # Control: the loader keeps config.yaml's value here, and so must the unit.
+        ({"platforms": {"signal": {"extra": None}}}, "gateway: {systemd_watchdog_seconds: 52}\nsignal: {require_mention: true}\n", 52),
     ],
     ids=["malformed-platform-block", "non-mapping-gateway-json", "malformed-left-core-shorthand",
-         "env-bridge-rejects-telegram", "env-bridge-rejects-telegram-watchdog-off"],
+         "env-bridge-rejects-telegram", "env-bridge-rejects-telegram-watchdog-off",
+         "env-bridge-legacy-telegram-extra-null", "env-bridge-legacy-telegram-not-a-mapping",
+         "legacy-signal-extra-null-control"],
 )
 def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch, legacy, yaml_text, expected):
     """Another account's service home goes through the read-only reader; it must fall back as the loader does."""
@@ -135,6 +142,26 @@ def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch
         assert f"WatchdogSec={expected}s" in unit
     else:
         assert "WatchdogSec" not in unit and "Type=notify" not in unit
+
+
+def test_another_accounts_unit_reads_the_bridged_settings_without_exporting_them(tmp_path, monkeypatch):
+    """The reader runs the core bridge's seeding for its fallback decision but exports nothing into this process."""
+    home, caller = tmp_path / "service", tmp_path / "caller"
+    home.mkdir()
+    caller.mkdir()
+    (home / "config.yaml").write_text(
+        "gateway: {systemd_watchdog_seconds: 52}\nrequire_mention: true\nsignal: {require_mention: true}\n", encoding="utf-8")
+    for name in ("TELEGRAM_REQUIRE_MENTION", "SIGNAL_REQUIRE_MENTION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(caller))
+    monkeypatch.setattr(gateway_cli, "_system_service_identity",
+                        lambda _user: ("service", "service", str(tmp_path / "account"), os.geteuid() + 1))
+    monkeypatch.setattr(gateway_cli, "_hermes_home_for_target_user", lambda _home: str(home))
+
+    unit = gateway_cli.generate_systemd_unit(system=True, run_as_user="service")
+
+    assert "WatchdogSec=52s" in unit
+    assert "TELEGRAM_REQUIRE_MENTION" not in os.environ and "SIGNAL_REQUIRE_MENTION" not in os.environ
 
 
 @pytest.mark.parametrize("legacy", [None, {"systemd_watchdog_seconds": 41}], ids=["no-gateway-json", "gateway-json"])

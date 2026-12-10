@@ -120,3 +120,33 @@ def test_one_reload_applies_a_dotenv_value_config_yaml_terminal_settings_referen
     assert reload_env() == 2  # the .env value and the terminal setting it feeds
     assert terminal_tool._get_env_config()["ssh_host"] == "new.invalid"
     assert reload_env() == 0
+
+
+@pytest.mark.platforms("windows")
+def test_reload_env_matches_mixed_case_dotenv_and_terminal_ref_on_windows(monkeypatch):
+    env_path = get_env_path()
+    (env_path.parent / "config.yaml").write_text(
+        'terminal:\n  backend: ssh\n  ssh_host: "${sentinel_Ref_host}"\n', encoding="utf-8")
+    monkeypatch.setenv("SENTINEL_REF_HOST", "old.invalid")
+    assert terminal_tool._get_env_config()["ssh_host"] == "old.invalid"
+
+    env_path.write_text("Sentinel_Ref_Host=new.invalid\n", encoding="utf-8")
+    assert reload_env() == 2
+    assert os.environ["SENTINEL_REF_HOST"] == "new.invalid"
+    assert terminal_tool._get_env_config()["ssh_host"] == "new.invalid"
+    assert reload_env() == 0
+
+
+@pytest.mark.platforms("posix")
+def test_reload_env_keeps_differently_cased_names_separate_on_posix(monkeypatch):
+    env_path = get_env_path()
+    (env_path.parent / "config.yaml").write_text(
+        'terminal:\n  backend: ssh\n  ssh_host: "${SENTINEL_REF_HOST}"\n', encoding="utf-8")
+    monkeypatch.setenv("SENTINEL_REF_HOST", "upper.invalid")
+    monkeypatch.delenv("sentinel_ref_host", raising=False)
+    assert terminal_tool._get_env_config()["ssh_host"] == "upper.invalid"
+
+    env_path.write_text("sentinel_ref_host=lower.invalid\n", encoding="utf-8")
+    assert reload_env() == 1
+    assert os.environ["sentinel_ref_host"] == "lower.invalid"
+    assert terminal_tool._get_env_config()["ssh_host"] == "upper.invalid"

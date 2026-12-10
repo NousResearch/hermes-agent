@@ -19,6 +19,13 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 _STAGED_ENVIRON: ContextVar[Optional[Mapping[str, str]]] = ContextVar("hermes_staged_environ", default=None)
 
 
+def process_env_key(name: str) -> str:
+    """Use the live environment's key codec for detached snapshots (uppercase on Windows)."""
+    env = os.environ
+    encode, decode = getattr(env, "encodekey", None), getattr(env, "decodekey", None)
+    return decode(encode(name)) if encode is not None and decode is not None else name
+
+
 @contextmanager
 def refs_read_from(env: Mapping[str, str]) -> Iterator[None]:
     """Resolve unscoped refs on this context against *env* instead of ``os.environ``: ``reload_env``
@@ -46,7 +53,7 @@ def _env_ref_lookup(name: str) -> Optional[str]:
                 ss.override_names_routed_home()):
             return ss.override_home_secret(name)
         staged = _STAGED_ENVIRON.get()
-        return (os.environ if staged is None else staged).get(name)
+        return os.environ.get(name) if staged is None else staged.get(process_env_key(name))
     return ss.get_secret(name)
 
 

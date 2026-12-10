@@ -120,6 +120,9 @@ def _resolved_https_context() -> ssl.SSLContext | None:
 def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None):
     """Clone the installed opener's handlers, replacing redirect policy only.
 
+    A plaintext ``http://`` loopback URL is opened without a proxy: its headers travel in
+    clear text, so they go to the local server itself, never to a proxy on the way.
+
     When ``ssl_context`` is provided, the cloned HTTPS handler is replaced with
     one bound to that context so per-provider TLS settings (``ssl_ca_cert`` /
     ``ssl_verify``) apply to this request. When it is None, Hermes-owned
@@ -133,12 +136,17 @@ def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None)
 
     _https_handler_cls = getattr(urllib.request, "HTTPSHandler", None)
     replace_https = ssl_context is not None and _https_handler_cls is not None
+    parsed = urllib.parse.urlsplit(original_url)
+    direct = parsed.scheme.lower() == "http" and is_loopback_host(parsed.hostname)
     handlers = [
         copy.copy(handler)
         for handler in getattr(installed, "handlers", ())
         if not isinstance(handler, urllib.request.HTTPRedirectHandler)
         and not (replace_https and isinstance(handler, _https_handler_cls))
+        and not (direct and isinstance(handler, urllib.request.ProxyHandler))
     ]
+    if direct:
+        handlers.append(urllib.request.ProxyHandler({}))
     if replace_https:
         handlers.append(_https_handler_cls(context=ssl_context))
     handlers.append(SafeCredentialRedirectHandler(original_url))

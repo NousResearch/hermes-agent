@@ -504,6 +504,10 @@ class WebSocketRelayTransport:
         kwargs: dict[str, Any] = {"ping_interval": 30, "ping_timeout": 60, "happy_eyeballs_delay": 0.25}
         if headers:
             kwargs["additional_headers"] = headers
+            if self._url.lower().startswith("ws://"):
+                # Plaintext is allowed only to loopback (checked above): dial it directly so
+                # the bearer never reaches an HTTP proxy in clear text.
+                kwargs["proxy"] = None
         self._ws = await websockets.connect(self._url, **kwargs)  # type: ignore[union-attr]
         if self._auth_retry_pending:
             # The upgrade was ACCEPTED, so this connection's freshly minted token

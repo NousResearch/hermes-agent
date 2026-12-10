@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+import urllib.request
 from argparse import Namespace
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -72,7 +73,10 @@ class _Connector(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def test_enroll_over_loopback_plaintext_still_works(tmp_path):
+def test_enroll_over_loopback_plaintext_still_works(tmp_path, monkeypatch):
+    # A proxy in front of loopback would get the tokens in clear text; it must be skipped.
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": "http://127.0.0.1:9"})))
     server = HTTPServer(("127.0.0.1", 0), _Connector)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     _Connector.seen = []

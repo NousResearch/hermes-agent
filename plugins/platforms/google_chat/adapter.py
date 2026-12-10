@@ -45,7 +45,13 @@ def _adc_would_borrow_foreign_credentials() -> bool:
 # start). ``_load_google_modules()`` rebinds these; ``HttpError = Exception`` keeps
 # ``except HttpError`` valid meanwhile.
 GOOGLE_CHAT_AVAILABLE: bool = False
-httplib2 = pubsub_v1 = gax_exceptions = service_account = AuthorizedHttp = build_service = MediaFileUpload = None  # type: ignore
+httplib2: Any = None
+pubsub_v1: Any = None
+gax_exceptions: Any = None
+service_account: Any = None
+AuthorizedHttp: Any = None
+build_service: Any = None
+MediaFileUpload: Any = None
 HttpError: Any = Exception  # type: ignore
 
 _google_modules_loaded: bool = False
@@ -345,8 +351,9 @@ class _ThreadCountStore:
 
     def _save(self) -> None:
         """Atomic write; failure is non-fatal (in-memory counts stay consistent)."""
+        from hermes_constants import mkdir_under_hermes_home
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_under_hermes_home(self._path.parent)  # a dead profile home: skipped, not recreated
             tmp = self._path.with_suffix(self._path.suffix + ".tmp")
             tmp.write_text(json.dumps(self._counts, separators=(",", ":")), encoding="utf-8")
             os.replace(tmp, self._path)
@@ -404,7 +411,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # Load here (not only in connect()) so direct method calls see real
         # ``MediaFileUpload`` / ``HttpError`` classes. Idempotent.
         _load_google_modules()
-        self._subscriber = self._chat_api = self._credentials = self._streaming_pull_future = None
+        self._subscriber: Any = None
+        self._chat_api: Any = None
+        self._credentials: Any = None
+        self._streaming_pull_future: Any = None
         self._project_id = self._subscription_path = self._bot_user_id = None  # bot id is users/{id}
         self._supervisor_task: Optional[asyncio.Task] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -553,9 +563,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
             return None
 
     def _save_cached_bot_id(self, bot_user_id: str) -> None:
+        from hermes_constants import mkdir_under_hermes_home
         try:
             path = self._bot_id_cache_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_under_hermes_home(path.parent)  # a dead profile home: skipped, not recreated
             path.write_text(json.dumps({"bot_user_id": bot_user_id}), encoding="utf-8")
         except OSError:
             logger.debug("[GoogleChat] Could not persist bot_user_id cache", exc_info=True)
@@ -916,8 +927,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
             if event is None:
                 return
             text = (event.text or "").strip()
+            # The intercept skips the runner's allowlist, so it serves only a sender that check
+            # accepts; anyone else goes to handle_message and gets the runner's deny/pairing path.
             # The sender email (user_id_alt) is the per-user OAuth token key.
-            if text.startswith("/setup-files") and event.source is not None and await self._handle_setup_files_command(
+            if text.startswith("/setup-files") and event.source is not None and self._is_sender_authorized(
+                event.source.user_id, event.source.chat_type, event.source.chat_id,
+            ) is True and await self._handle_setup_files_command(
                 chat_id=event.source.chat_id, thread_id=event.source.thread_id, raw_text=text,
                 sender_email=event.source.user_id_alt or None,
             ):
@@ -954,25 +969,6 @@ class GoogleChatAdapter(BasePlatformAdapter):
             if command_id and not text.startswith("/"):
                 text = f"/cmd_{command_id} {text}".strip()
 
-        media_urls: list[str] = []
-        media_types: list[str] = []
-        message_type = MessageType.TEXT
-        for att in msg.get("attachment") or []:
-            try:
-                local_path, mime = await self._download_attachment(att)
-            except Exception as exc:
-                logger.error("[GoogleChat] attachment download failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
-                continue
-            if not local_path:
-                continue
-            media_urls.append(local_path)
-            media_types.append(mime or "application/octet-stream")
-            # Prefer the first-seen type for MessageType if no text present.
-            if message_type == MessageType.TEXT and not text:
-                message_type = _mime_for_message_type(mime or "")
-        if slash:
-            message_type = MessageType.COMMAND
-
         # PRE-increment count (persisted) drives the main-flow-vs-side-thread heuristic.
         prev_thread_count = self._thread_count_store.incr(space_name, thread_name) if thread_name and space_name else 0
         # DMs: prev_count == 0 → Chat auto-created this thread for a top-level message: share one
@@ -990,6 +986,31 @@ class GoogleChatAdapter(BasePlatformAdapter):
             session_thread_id = thread_name
             if thread_name and space_name:
                 self._last_inbound_thread[space_name] = thread_name
+
+        media_urls: list[str] = []
+        media_types: list[str] = []
+        message_type = MessageType.TEXT
+        # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
+        # True permits it. The message still dispatches so the runner applies denial/pairing.
+        attachments = msg.get("attachment") or []
+        if attachments and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
+                                                      thread_id=session_thread_id) is not True:
+            attachments = []
+        for att in attachments:
+            try:
+                local_path, mime = await self._download_attachment(att)
+            except Exception as exc:
+                logger.error("[GoogleChat] attachment download failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
+                continue
+            if not local_path:
+                continue
+            media_urls.append(local_path)
+            media_types.append(mime or "application/octet-stream")
+            # Prefer the first-seen type for MessageType if no text present.
+            if message_type == MessageType.TEXT and not text:
+                message_type = _mime_for_message_type(mime or "")
+        if slash:
+            message_type = MessageType.COMMAND
         source = self.build_source(
             chat_id=space_name, chat_name=space.get("displayName") or space.get("name") or "", chat_type=chat_type,
             # Email is the canonical id (allowlists use emails); the ``users/{id}``
@@ -1652,7 +1673,7 @@ Walkthrough:
      point at the topic, enable 1:1 + group, restrict visibility.
   8. Install the bot in a space (fires ADDED_TO_SPACE and resolves its user_id).
 
-Full guide: website/docs/user-guide/messaging/google_chat.md
+Full guide: apps/docs/content/en/user-guide/messaging/google_chat.md
 """
 
 

@@ -1,33 +1,20 @@
 """Fence an unsettled claim in a live owner without inventing a terminal result."""
 import asyncio
 import logging
-import sqlite3
 
+from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
-from hermes_state_runtime import RuntimeStoreError, _admission, _epoch, get_session_admission, settle_steer_transfers
+from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
+from storage_errors import is_disk_full_error
 
 logger = logging.getLogger(__name__)
 
 
 def _mark_unknown(authority, row):
+    # A steer it carried is never replayed: interrupted if delivered, else queued again.
     transfers = _transfers(authority, authority.sessions.get(row['target_session_id']), row)
-
-    def write(conn):
-        _epoch(conn, authority.epoch)
-        current = _admission(conn, row['admission_id'])
-        if current['owner_epoch'] != authority.epoch or current['generation'] != row['generation']:
-            raise RuntimeStoreError('stale_generation')
-        if current['status'] in {'terminal', 'unknown'}:
-            return current['status']
-        if current['status'] != 'started':
-            raise RuntimeStoreError('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (row['admission_id'],))
-        # A steer it carried is never replayed: interrupted if delivered, else queued again.
-        settle_steer_transfers(conn, epoch=authority.epoch, generation=row['generation'],
-                               transfers=transfers, outcome='unknown')
-        conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
-        return 'unknown'
-    return authority.db._execute_write(write)
+    return authority_persistence(authority).admissions.mark_unknown(
+        epoch=authority.epoch, admission_id=row['admission_id'], generation=row['generation'], transfers=transfers)
 
 
 def _transfers(authority, live, row):
@@ -47,8 +34,20 @@ async def recover_failed_settlement(authority, row):
             from gateway.session_runtime_workers import track_mutation
             writer = track_mutation(authority, asyncio.to_thread(_mark_unknown, authority, row))
             return await asyncio.shield(writer)
-        except (OSError, sqlite3.Error):
+        except (OSError, *STORE_FAILURES):
             await asyncio.sleep(1)
+
+
+def _local_viewer_streamed_final(response, captured_result):
+    """Final reply text for a streamed local-viewer turn whose handler returned ``None`` to
+    suppress messaging-adapter resend, matching tui_gateway's ``message.complete`` contract."""
+    if response is not None or captured_result.get('_notification_reply_muted'):
+        return None
+    final = captured_result.get('final_response')
+    if not isinstance(final, str) or not final:
+        return None
+    from gateway.response_filters import is_intentional_silence_agent_result
+    return None if is_intentional_silence_agent_result(captured_result, final) else final
 
 
 def completion_payload(row, settled, response, captured):
@@ -72,17 +71,13 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
-    if response and captured_result.get('response_reused'):
-        complete['response_reused'] = True
     if captured_result.get('local_viewer'):
+        if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
+            complete['text'] = complete['content'] = final
         if captured_result.get('response_previewed'):
             complete['response_previewed'] = True
         if captured_result.get('response_transformed'):
             complete['response_transformed'] = True
-            # The stream carried the raw reply and the turn counts as delivered (``response`` is
-            # None): this frame is the only carrier of the rewrite the session stored.
-            if not response and (final := captured_result.get('final_response')):
-                complete['text'] = complete['content'] = final
         if isinstance(captured_result.get('warning'), str) and captured_result['warning']:
             complete['warning'] = captured_result['warning']
         if isinstance(captured_result.get('billing_block'), dict):
@@ -91,6 +86,8 @@ def completion_payload(row, settled, response, captured):
             complete['failure_reason'] = captured_result['failure_reason']
         if isinstance(captured_result.get('last_reasoning'), str) and captured_result['last_reasoning'].strip():
             complete['reasoning'] = captured_result['last_reasoning'].strip()
+    if complete.get('text') and captured_result.get('response_reused'):
+        complete['response_reused'] = True
     # The committed row addresses of the turn: a viewer binds the streamed reply to
     # its stored row, so a transcript read racing this frame never paints it twice.
     # ``submission_id`` names whose turn it is: the sending viewer binds its optimistic
@@ -106,14 +103,17 @@ def completion_payload(row, settled, response, captured):
     return complete
 
 
-def _publish_completion(authority, live, ref, row, settled, response, captured):
+def _publish_completion(authority, live, ref, row, settled, response, captured, unsaved=None):
     """Thread-safe half of terminal publication; the caller holds the stream lock. No SQLite write
-    happens here: loop-side readers wait on this lock, so it never spans storage I/O."""
+    happens here: loop-side readers wait on this lock, so it never spans storage I/O. ``unsaved`` is
+    the notice of a reply the full disk would not let settlement store (``_settle_when_space_returns``)."""
     try:
         live.controls.snapshot(ref.session_id, None)
     except Exception:
         logger.exception('Terminal control cleanup failed for admission %s', row['admission_id'])
     complete = completion_payload(row, settled, response, captured)
+    if unsaved:
+        complete.update(warning=unsaved, failure_reason='disk_full')
     notice = owner_stop_notice(captured, settled['outcome'], row)
     if notice and not complete.get('warning'):
         # ``warning`` is the slot every surface already renders on message.complete (Ink activity
@@ -163,7 +163,7 @@ def _release_media(authority, admission_id):
     """Terminal media cleanup: its own write txn after publication, never under the stream lock."""
     try:
         from gateway.session_ingress_media import release_admission_media
-        release_admission_media(authority.db, admission_id)
+        release_admission_media(authority_persistence(authority), admission_id)
     except Exception:
         logger.exception('Terminal media cleanup failed for admission %s', admission_id)
 
@@ -180,8 +180,9 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     The caller publishes idle ``session.info`` on the loop afterwards (bot receipt wakeups are tasks).
     """
     from gateway.session_results import finish_result, prepare_result
-    # Compaction, redaction and outcome flags are CPU-only.
-    prepared = prepare_result(row, response, outcome, captured)
+    # Compaction, redaction and outcome flags are CPU-only; a retried write reuses them.
+    prepared = settlement.get('prepared') or prepare_result(row, response, outcome, captured)
+    settlement['prepared'] = prepared
     admission_id = row['admission_id']
     # ``live`` is the drain's own entry: a delete committing on the loop after this write may
     # already have dropped it from ``authority.sessions``.
@@ -190,19 +191,30 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     transfers = _transfers(authority, live, row)
     try:
         settlement['settled'], settlement['response'] = finish_result(
-            authority.db, epoch=authority.epoch, row=row, response=response, outcome=outcome,
+            authority_persistence(authority), epoch=authority.epoch, row=row, response=response, outcome=outcome,
             result=captured, prepared=prepared, transfers=transfers)
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
-            _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
+            live.shown.pop(admission_id, None)  # the committed row answers its readers from here on
+            if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
+                _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
     finally:
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
 
 
 # Pauses between settlement attempts after a transient storage error (held writer past its
-# patience, full disk). Bounded: the attempts after the last one fall back to the unknown fence.
+# patience, full disk). Bounded: the attempts after the last one fall back to the unknown fence,
+# except on a full disk (``_settle_when_space_returns``).
 _SETTLE_RETRY_DELAYS_S = (0.5, 2.0)
+# The pace of the settlement retry while the disk stays full: how soon a freed disk lets the FIFO move on.
+_FULL_DISK_RETRY_S = 2.0
+
+
+def _attempt(authority, live, ref, row, response, outcome, captured, settlement):
+    from gateway.session_runtime_workers import track_mutation
+    return asyncio.shield(track_mutation(authority, asyncio.to_thread(
+        commit_and_publish, authority, live, ref, row, response, outcome, captured, settlement)))
 
 
 async def settle_with_retry(authority, live, ref, row, response, outcome, captured, settlement):
@@ -211,25 +223,93 @@ async def settle_with_retry(authority, live, ref, row, response, outcome, captur
     One locked or full write must not turn a finished answer into an ``unknown`` turn whose result
     lives only in memory. Retrying is exact: a write that committed before reporting failure is
     read back by ``finish_result``, and a failure after the commit (``settled`` set) never retries.
-    A fence refusal (``RuntimeStoreError``) is not transient and is raised at once."""
-    from gateway.session_runtime_workers import track_mutation
+    A fence refusal (``AuthorityRefusal``) is not transient and is raised at once."""
     for delay in (*_SETTLE_RETRY_DELAYS_S, None):
         try:
-            return await asyncio.shield(track_mutation(authority, asyncio.to_thread(
-                commit_and_publish, authority, live, ref, row, response, outcome, captured, settlement)))
-        except (OSError, sqlite3.Error) as exc:
-            if delay is None or 'settled' in settlement:
+            return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
+        except (OSError, *STORE_FAILURES) as exc:
+            if 'settled' in settlement or (delay is None and not is_disk_full_error(exc)):
                 raise
+            if delay is None:
+                break
             logger.warning('Settlement of admission %s deferred by storage (%r); retrying in %.1fs',
                            row['admission_id'], exc, delay)
             await asyncio.sleep(delay)
+    await _settle_when_space_returns(authority, live, ref, row, response, outcome, captured, settlement)
 
 
-def publish_terminal(authority, ref, row, settled, response, captured):
-    """Cleanup cannot withhold a committed outcome; publication is attempted once."""
+def _reply_row_committed(captured) -> bool:
+    """The agent's own flush committed the reply's transcript row (``persisted_turn`` names it
+    only once that row committed)."""
+    persisted = ((captured or {}).get('result') or {}).get('persisted_turn')
+    return isinstance(persisted, dict) and persisted.get('final_assistant_row_id') is not None
+
+
+def full_disk_notice(authority, captured):
+    """What the full disk cost this reply. Only the settlement write is known to have failed: the
+    agent's own flush may already have committed the reply's transcript row."""
+    from hermes_constants import display_hermes_home
+    home = display_hermes_home(authority_persistence(authority).scope.profile_dir)
+    if _reply_row_committed(captured):
+        return (f'The disk holding {home} is full, so Hermes could not record how this turn ended. '
+                'The reply is in the session history; Hermes will record the rest once some disk space is free.')
+    return (f'The disk holding {home} is full, so this reply was not saved to the session history. '
+            'Free some disk space before you send another message.')
+
+
+async def _settle_when_space_returns(authority, live, ref, row, response, outcome, captured, settlement):
+    """The disk is full: every write, the unknown fence's stamp included, fails until space is freed.
+
+    Waiting on a write here kept the viewer's turn running with no end (its ``message.complete``
+    follows the commit). The viewers get the reply's terminal frame now, saying it is not saved,
+    while this owner keeps the claim started and retries the exact settlement: once space is freed
+    it commits ``completed`` and the FIFO moves on, so the next message runs with no ``/discard``.
+    External delivery and the waiter still follow the commit (``settle_and_deliver``).
+
+    A viewer that missed that frame (a replay gap, a resume while the disk is still full) recovers
+    the turn from its receipt: ``live.shown`` answers receipt and pending readers with the outcome and
+    the stored-to-be result until the commit lands, so it never waits on a frame that is not coming
+    and its exit code still reads the result (``completed: False`` of a ``--max-turns`` stop)."""
+    logger.warning('Admission %s: the disk is full; its reply is shown unsaved and settlement retries '
+                   'every %.0fs until space is freed', row['admission_id'], _FULL_DISK_RETRY_S)
+    shown_outcome, stored = settlement['prepared']
+    notice = full_disk_notice(authority, captured)
+    # The receipt's result carries it too: a viewer that recovers the turn from its receipt prints
+    # what its peers read on the frame. The stored result keeps it only for a reply that is lost
+    # for good; "will record the rest" is stale once the settlement lands.
+    shown = {**stored, 'result': {**stored['result'], 'storage_warning': notice}}
+    if not _reply_row_committed(captured):
+        stored['result']['storage_warning'] = notice
+    with live.event_stream.lock:
+        _publish_completion(authority, live, ref, row, {'outcome': shown_outcome}, response,
+                            captured, unsaved=notice)
+        settlement['shown'] = True
+        live.shown[row['admission_id']] = ({**row, 'status': 'terminal', 'outcome': shown_outcome}, shown)
+    if authority.sessions.get(ref.session_id) is live:
+        authority._publish_pending(ref)  # attached viewers stop listing it as running
+    # Its viewers were shown this end: any storage error now (a held writer, the disk still full)
+    # waits for the exact settlement, never the unknown fence, which would revoke that end.
+    last = None
+    while True:
+        await asyncio.sleep(_FULL_DISK_RETRY_S)
+        try:
+            return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
+        except (OSError, *STORE_FAILURES) as exc:
+            if 'settled' in settlement:
+                raise
+            if type(exc) is not last:
+                last = type(exc)
+                logger.warning('Settlement of admission %s still deferred by storage (%r); retrying every %.0fs',
+                               row['admission_id'], exc, _FULL_DISK_RETRY_S)
+
+
+def publish_terminal(authority, ref, row, settled, response, captured, *, shown=False):
+    """Cleanup cannot withhold a committed outcome; publication is attempted once (``shown``: the
+    full-disk frame already ended the turn for its viewers)."""
     live = authority.sessions[ref.session_id]
     with live.event_stream.lock:
-        _publish_completion(authority, live, ref, row, settled, response, captured)
+        if not shown:
+            _publish_completion(authority, live, ref, row, settled, response, captured)
     # Idle follows the completion so a viewer cannot mistake a settled turn for a lost frame.
     authority._publish_pending(ref)
 
@@ -262,17 +342,22 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
         except Exception:
             logger.exception(
                 'Settlement or publication of admission %s failed', admission_id)
+            with live.event_stream.lock:
+                live.shown.pop(admission_id, None)  # its recovery decides what readers see now
             if settled is None:
-                authority.pending_results.setdefault(admission_id, {
+                kept = authority.pending_results.setdefault(admission_id, {
                     'result': {'final_response': response, 'failed': outcome == 'failed'}, 'usage': {}})
+                if settlement.get('shown'):
+                    kept['shown'] = True  # a later /discard commits it without a second frame
                 try:
                     status = await recover_failed_settlement(authority, row)
-                except RuntimeStoreError:
+                except AuthorityRefusal:
                     # Ownership moved; this owner may only release its process-local observers.
                     authority._pause(ref, 'unknown_execution')
                     return False
                 # Discard can race the off-loop recovery stamp; its terminal decision wins.
-                current = get_session_admission(authority.db, admission_id=admission_id)
+                from gateway.session_authority import admission_row
+                current = admission_row(authority_persistence(authority).admissions.get(admission_id=admission_id))
                 status = current['status']
                 if status == 'unknown':
                     from gateway.session_ingress import retain_unsettled_delivery
@@ -283,8 +368,10 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 # A write can commit before reporting failure. Re-read its exact result,
                 # then publish the terminal outcome rather than inventing uncertainty.
                 from gateway.session_results import admission_result
+                # Read before the lock (no storage I/O under it: persistence.core.io_guard). A discard
+                # commits outside that lock too, so holding it across the read ordered nothing.
+                captured = admission_result(authority_persistence(authority), admission_id)
                 with live.event_stream.lock:
-                    captured = admission_result(authority.db, admission_id)
                     authority.pending_results.pop(admission_id, None)
                     settled = current
                     if captured is None:
@@ -293,17 +380,19 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                         authority.pending_deliveries.pop(admission_id, None)
                         waiter = authority.waiters.pop(admission_id, None)
                         if waiter is not None and not waiter.done():
-                            waiter.set_exception(RuntimeStoreError('unknown_execution'))
+                            waiter.set_exception(AuthorityRefusal('unknown_execution'))
                         discarded = True
                         return True
                     response = captured['result'].get('final_response') or ''
-                    publish_terminal(authority, ref, row, settled, response, captured)
+                publish_terminal(authority, ref, row, settled, response, captured,
+                                 shown=bool(settlement.get('shown')))
         finally:
             # The stamp names a claimed, unsettled execution. Left in place, idle
             # mutations (session.updated) would carry a terminal generation and
             # a versioned viewer fence would discard them as late frames.
             with live.event_stream.lock:
                 live.event_stream.execution = {}
+                live.event_stream.turn_segments = None
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)
             authority.pending_steers.pop(ref.session_id, None)

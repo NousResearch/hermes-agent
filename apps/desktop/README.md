@@ -13,7 +13,7 @@
 > Apple Silicon (arm64) only, so on an Intel Mac it reports "not supported on
 > this Mac". No release builds a native `darwin-x64` bundle; install the
 > [CLI](../../README.md) and run `hermes desktop`. See
-> [Platform Support](../../website/docs/getting-started/platform-support.md#build-targets-and-support-priority).
+> [Platform Support](../../apps/docs/content/en/getting-started/platform-support.md#build-targets-and-support-priority).
 
 <table>
 <tr><td><b>Chat with the full agent</b></td><td>Streaming responses, live tool activity, structured tool summaries, and the same conversation history as every other Hermes surface.</td></tr>
@@ -115,7 +115,8 @@ pnpm run pack         # unpacked app under release/ (no installer)
 These are ordinary packaging commands, not complete tagged payload builds.
 Use [BUILDING.md](BUILDING.md) for the native bundled builder, Azure/Apple
 signing, R2 artifact publication, and release gates. The current release matrix
-publishes Windows and macOS packages; Linux desktop legs are disabled.
+publishes Windows and macOS packages; Linux AppImages build on canary tags as
+unpublished diagnostic artifacts.
 
 ### How it works
 

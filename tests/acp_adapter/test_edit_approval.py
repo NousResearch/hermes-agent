@@ -15,7 +15,7 @@ from acp_adapter.edit_approval import (
     set_edit_approval_requester,
     should_auto_approve_edit,
 )
-from model_tools import handle_function_call
+from tools.calls import handle_function_call
 
 
 def teardown_function() -> None:
@@ -144,6 +144,14 @@ def test_multifile_v4a_patch_checks_every_real_path_not_the_joined_display_strin
     all_safe = f"*** Update File: {tmp_path}/a.py\n@@\n+a\n*** Update File: {tmp_path}/b.py\n@@\n+b\n"
     proposal = build_edit_proposal("patch", {"mode": "patch", "patch": all_safe})
     assert should_auto_approve_edit(proposal, "workspace_session", str(tmp_path))
+
+
+def test_v4a_without_mode_is_permissioned_per_header_path(tmp_path):
+    """A V4A call that omits ``mode`` (#156764) is still a V4A proposal, checked per header path."""
+    hidden_env = "*** Update File: .env\n@@\n+SECRET=x\n*** Update File: src/ok.py\n@@\n+ok\n"
+    proposal = build_edit_proposal("patch", {"patch": hidden_env, "path": "", "old_string": ""})
+    assert [Path(p).name for p in proposal.paths] == [".env", "ok.py"]
+    assert not should_auto_approve_edit(proposal, "session", str(tmp_path))
 
 
 def test_multifile_v4a_env_write_reaches_permission_prompt_e2e(tmp_path):

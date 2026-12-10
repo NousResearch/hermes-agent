@@ -104,6 +104,68 @@ def test_plugins_and_bundled_skills_are_not_judged(tmp_path):
         "the curator's archive holds USER skills and is judged"
 
 
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["home-profiles", "profiles-dir"])
+def test_a_rebuilt_profile_cache_is_advisory_but_its_kept_subdirs_stay_judged(tmp_path, external):
+    # profiles/<p>/cache/schema_columns.json is rewritten whenever a release changes
+    # the session schema, so it must not fail the check; the citations ledger under
+    # the same cache/ is durable (hermes_cli/backup.py keeps it), so losing it must.
+    home = _home(tmp_path)
+    profiles_dir = str(tmp_path / "ext-profiles") if external else None
+    base = profiles_dir or os.path.join(home, "profiles")
+    memo = os.path.join(base, "second", "cache", "schema_columns.json")
+    ledger = os.path.join(base, "second", "cache", "citations", "ledger.json")
+    _write(memo, '{"schema_hash": "old"}')
+    _write(ledger, '{"claims": [1]}')
+    snap = vus.snapshot_home(str(home), profiles_dir)
+    if profiles_dir:
+        snap["_profiles_dir"] = profiles_dir
+    assert "profiles/second/cache/schema_columns.json" in snap["advisory"]
+    assert "profiles/second/cache/citations/ledger.json" in snap["entries"]
+
+    _write(memo, '{"schema_hash": "new"}')
+    report = _verify(home, snap)
+    assert report["ok"], report
+    assert "profiles/second/cache/schema_columns.json" in report["advisory"]["modified"]
+
+    os.remove(ledger)
+    report = _verify(home, snap)
+    assert not report["ok"]
+    assert "profiles/second/cache/citations/ledger.json" in report["deleted"]
+
+
+@pytest.mark.parametrize("name", ["second", "profiles"])
+@pytest.mark.parametrize("external", [False, True], ids=["home-profiles", "profiles-dir"])
+def test_a_profile_log_the_gateway_appends_to_is_advisory(tmp_path, external, name):
+    # A gateway serving every profile appends to profiles/<p>/logs/agent.log on its own
+    # schedule, so a line landing inside the verified window must not fail the upgrade
+    # (observed on a Windows desktop-installer leg). Its sibling state stays judged.
+    home = _home(tmp_path)
+    profiles_dir = str(tmp_path / "ext-profiles") if external else None
+    base = profiles_dir or os.path.join(home, "profiles")
+    log = os.path.join(base, name, "logs", "agent.log")
+    soul = os.path.join(base, name, "SOUL.md")
+    _write(log, "boot\n")
+    _write(soul, "me\n")
+    snap = vus.snapshot_home(str(home), profiles_dir)
+    if profiles_dir:
+        snap["_profiles_dir"] = profiles_dir
+    assert f"profiles/{name}/logs/agent.log" in snap["advisory"]
+
+    _write(log, "boot\nanother line\n")
+    report = _verify(home, snap)
+    assert report["ok"], report
+    assert f"profiles/{name}/logs/agent.log" in report["advisory"]["modified"]
+
+    _write(soul, "someone else\n")
+    assert not _verify(home, snap)["ok"]
+
+
 # --- the contract -----------------------------------------------------------
 
 def test_verify_passes_when_nothing_changed(tmp_path):
@@ -603,3 +665,269 @@ def test_a_retired_var_removed_outright_still_fails(tmp_path):
 
     assert report["ok"] is False
     assert report["modified"][".env"]["key_diff"]["keys_removed"] == ["LLM_MODEL"]
+
+
+# --- rotating config.yaml.good backups --------------------------------------
+
+def _write_good_backup(base_dir, stamp, body="model: a\n"):
+    path = os.path.join(base_dir, "backups", "config", f"config.yaml.good.{stamp}")
+    _write(path, body)
+    return path
+
+
+@pytest.mark.parametrize("name", ["work", "profiles"])
+@pytest.mark.parametrize("external", [False, True], ids=["home-profiles", "profiles-dir"])
+def test_real_config_backup_rotation_is_tolerated_and_named(tmp_path, monkeypatch, external, name):
+    from hermes_cli.config_backups import DEFAULT_KEEP, backup_config
+
+    home = _home(tmp_path)
+    profiles_dir = str(tmp_path / "ext-profiles") if external else None
+    profile_dir = tmp_path / ("ext-profiles" if external else "home/profiles") / name
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    cfg = profile_dir / "config.yaml"
+    stamps = iter(f"20261207-21120{i}" for i in range(1, DEFAULT_KEEP + 3))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+
+    cfg.write_text("step: 1\n", encoding="utf-8")
+    first = backup_config(cfg, "good")
+    cfg.write_text("step: 2\n", encoding="utf-8")
+    backup_config(cfg, "good")
+    assert first is not None
+
+    snap = vus.snapshot_home(str(home), profiles_dir)
+    if profiles_dir:
+        snap["_profiles_dir"] = profiles_dir
+
+    for step in range(3, DEFAULT_KEEP + 2):
+        cfg.write_text(f"step: {step}\n", encoding="utf-8")
+        backup_config(cfg, "good")
+    assert not first.exists()
+
+    report = vus.verify_home(str(home), snap)
+    rotated_rel = f"profiles/{name}/backups/config/{first.name}"
+    assert report["ok"] is True, vus._render(report)
+    assert report["deleted"] == []
+    assert rotated_rel in report["tolerated_deleted"]
+    assert report["rotated_config_backups"] == [rotated_rel]
+    assert f"tolerated (config backup rotation) {rotated_rel}" in vus._render(report)
+
+
+def test_deleting_all_good_config_backups_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    first = _write_good_backup(str(profile), "20261207-211201")
+    second = _write_good_backup(str(profile), "20261207-211202")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(first)
+    os.remove(second)
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert sorted(report["deleted"]) == [
+        "profiles/work/backups/config/config.yaml.good.20261207-211201",
+        "profiles/work/backups/config/config.yaml.good.20261207-211202",
+    ]
+
+
+def test_pruning_good_backups_below_retention_cap_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 6)]
+    snap = vus.snapshot_home(str(home))
+
+    for old in paths[:4]:
+        os.remove(old)
+    _write_good_backup(str(profile), "20261207-211206", "v: 6\n")
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert len(report["deleted"]) == 4
+
+
+def test_deleting_good_backup_without_new_backup_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 7)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[0])
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_deleting_newer_good_backup_out_of_order_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 6)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[3])
+    _write_good_backup(str(profile), "20261207-211206", "v: 6\n")
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211204"]
+
+
+def test_replacing_good_backups_with_empty_files_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    first = _write_good_backup(str(profile), "20261207-211201", "v: 1\n")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(first)
+    for i in range(2, 7):
+        _write_good_backup(str(profile), f"20261207-21120{i}", "")
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_rotation_in_another_profile_does_not_excuse_deletion(tmp_path):
+    home = _home(tmp_path)
+    work = home / "profiles" / "work"
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    first = _write_good_backup(str(work), "20261207-211201", "v: 1\n")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(first)
+    for i in range(2, 7):
+        _write_good_backup(str(other), f"20261207-21120{i}", f"v: {i}\n")
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_modifying_good_backup_and_deleting_other_backups_still_fail(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    kept = _write_good_backup(str(profile), "20261207-211202", "v: 2\n")
+    user_copy = str(profile / "backups" / "config" / "config.yaml.bak-my-note")
+    pre_setup = str(profile / "backups" / "config" / "config.yaml.pre-setup.20261207-211201")
+    user_zip = str(profile / "backups" / "manual.zip")
+    nested = str(profile / "notes" / "backups" / "config" / "config.yaml.good.20261207-211201")
+    _write(user_copy, "hand copy\n")
+    _write(pre_setup, "pre-setup\n")
+    _write(user_zip, "zip\n")
+    _write(nested, "nested user note\n")
+    snap = vus.snapshot_home(str(home))
+
+    for i in range(3, 8):
+        _write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n")
+    _write(kept, "tampered\n")
+    os.remove(user_copy)
+    os.remove(pre_setup)
+    os.remove(user_zip)
+    os.remove(nested)
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert "profiles/work/backups/config/config.yaml.good.20261207-211202" in report["modified"]
+    assert sorted(report["deleted"]) == [
+        "profiles/work/backups/config/config.yaml.bak-my-note",
+        "profiles/work/backups/config/config.yaml.pre-setup.20261207-211201",
+        "profiles/work/backups/manual.zip",
+        "profiles/work/notes/backups/config/config.yaml.good.20261207-211201",
+    ]
+
+
+@pytest.mark.platforms("posix")
+def test_deleting_symlink_named_like_good_backup_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    target = tmp_path / "external.yaml"
+    target.write_text("external: 1\n", encoding="utf-8")
+    backups_cfg = profile / "backups" / "config"
+    backups_cfg.mkdir(parents=True, exist_ok=True)
+    link = backups_cfg / "config.yaml.good.20261207-211201"
+    link.symlink_to(target)
+    snap = vus.snapshot_home(str(home))
+
+    link.unlink()
+    for i in range(2, 7):
+        _write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n")
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+@pytest.mark.platforms("posix")
+def test_replacing_good_backup_with_symlinks_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    target = tmp_path / "external.yaml"
+    target.write_text("external: 1\n", encoding="utf-8")
+    first = _write_good_backup(str(profile), "20261207-211201", "v: 1\n")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(first)
+    backups_cfg = profile / "backups" / "config"
+    for i in range(2, 7):
+        (backups_cfg / f"config.yaml.good.20261207-21120{i}").symlink_to(target)
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_config_backup_keep_comes_from_source_and_fails_closed(tmp_path, monkeypatch):
+    from hermes_cli.config_backups import DEFAULT_KEEP
+
+    assert vus.config_backup_keep() == DEFAULT_KEEP
+    assert vus.config_backup_keep(tmp_path / "absent.py") is None
+    broken = tmp_path / "broken.py"
+    broken.write_text("def (:\n", encoding="utf-8")
+    assert vus.config_backup_keep(broken) is None
+    bool_cap = tmp_path / "bool_cap.py"
+    bool_cap.write_text("DEFAULT_KEEP = True\n", encoding="utf-8")
+    assert vus.config_backup_keep(bool_cap) is None
+
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    first = _write_good_backup(str(profile), "20261207-211201", "v: 1\n")
+    snap = vus.snapshot_home(str(home))
+    os.remove(first)
+    for i in range(2, DEFAULT_KEEP + 2):
+        _write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n")
+
+    monkeypatch.setattr(vus, "CONFIG_BACKUPS_SOURCE", tmp_path / "absent.py")
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_multiple_rotated_good_backups_and_sidecar_render_with_distinct_reasons(tmp_path):
+    from hermes_cli.config_backups import DEFAULT_KEEP
+
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    first = _write_good_backup(str(profile), "20261207-211201", "v: 1\n")
+    second = _write_good_backup(str(profile), "20261207-211202", "v: 2\n")
+    wal = home / "cron" / "executions.db-wal"
+    wal.write_text("wal\n", encoding="utf-8")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(first)
+    os.remove(second)
+    wal.unlink()
+    for i in range(3, DEFAULT_KEEP + 3):
+        _write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n")
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is True, vus._render(report)
+    expected_rotated = [
+        "profiles/work/backups/config/config.yaml.good.20261207-211201",
+        "profiles/work/backups/config/config.yaml.good.20261207-211202",
+    ]
+    assert report["rotated_config_backups"] == expected_rotated
+    rendered = vus._render(report)
+    for rel in expected_rotated:
+        assert f"tolerated (config backup rotation) {rel}" in rendered
+    assert "tolerated (sidecar or lock) cron/executions.db-wal" in rendered

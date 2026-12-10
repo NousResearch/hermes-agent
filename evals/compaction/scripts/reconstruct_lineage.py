@@ -64,7 +64,8 @@ for sid in chain:
             continue  # synthetic compaction artifact, not organic history
         h = hashlib.md5(
             (r["role"] + "\x00" + c + "\x00" + (r["tool_calls"] or "")).encode(
-                "utf-8", "replace")
+                "utf-8", "replace"),
+            usedforsecurity=False,
         ).hexdigest()
         if h in seen:
             continue

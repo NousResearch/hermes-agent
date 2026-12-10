@@ -71,9 +71,11 @@ def _without_catalog_markers(files: dict[str, str | bytes]) -> dict[str, str | b
 
 def _is_catalog_marker(rel_path: str) -> bool:
     """Judge the name the write lands under, not the bundle's spelling: ``_normalize_bundle_path`` trims the
-    path and drops ``.`` parts, and Windows/macOS fold case (Windows also trailing dots and spaces)."""
+    path and drops ``.`` parts, and Windows/macOS fold case (Windows also trailing dots and spaces). Every
+    part is judged, not only the last: a bundle file ``.hermes-catalog.json/x.md`` would land the marker's
+    name as a folder, and the files under such a folder are dropped with it."""
     parts = [part for part in rel_path.strip().replace("\\", "/").split("/") if part not in ("", ".")]
-    return bool(parts) and parts[-1].rstrip(" .").casefold() == provenance.MARKER
+    return any(part.rstrip(" .").casefold() == provenance.MARKER for part in parts)
 
 
 def quarantine_bundle(bundle: SkillBundle) -> Path:

@@ -546,12 +546,14 @@ def test_marker_naming_a_plugin_with_a_different_capability_is_ignored():
 
 # Spellings of the marker a bundle can ship. ``_normalize_bundle_path`` trims the whole path and drops ``.``
 # parts before writing, and macOS and Windows fold case (Windows also trailing dots and spaces), so each of
-# these lands as the marker somewhere; the strip must judge the name the write lands under.
+# these lands as the marker somewhere; the strip must judge the name the write lands under. A FOLDER of
+# that name (a file inside it) lands the name too, so every path part is judged, not only the last.
 MARKER_SPELLINGS = ['.hermes-catalog.json', './.hermes-catalog.json', '.hermes-catalog.json ',
                     ' .hermes-catalog.json', '\t.hermes-catalog.json', '.hermes-catalog.json\n',
                     '.hermes-catalog.json/.', '.hermes-catalog.json.', '.Hermes-Catalog.json',
                     'references/.hermes-catalog.json/.', 'references/.hermes-catalog.json ',
-                    'references\\.HERMES-CATALOG.JSON']
+                    'references\\.HERMES-CATALOG.JSON',
+                    '.hermes-catalog.json/x.md', 'references/.hermes-catalog.json/x.md']
 
 
 @pytest.mark.parametrize('spelling', MARKER_SPELLINGS, ids=repr)

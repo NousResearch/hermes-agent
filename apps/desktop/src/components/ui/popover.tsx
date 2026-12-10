@@ -4,6 +4,7 @@ import * as React from 'react'
 
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
 import { menuSurfaceClass } from '@/components/ui/menu'
+import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
 function Popover({ ...props }: React.ComponentProps<typeof PopoverPrimitive.Root>) {
@@ -67,6 +68,7 @@ function PopoverContent({
   // Portal into the enclosing dialog when nested in one (keeps focus inside so
   // the dialog doesn't close on dismiss); document.body otherwise.
   const container = usePopoverPortalContainer()
+  const padding = useWindowChromeCollisionPadding(collisionPadding)
 
   return (
     <PopoverPrimitive.Portal container={container}>
@@ -74,7 +76,7 @@ function PopoverContent({
         align={align}
         arrowPadding={arrowPadding}
         className={cn(popoverContentVariants({ variant }), className)}
-        collisionPadding={collisionPadding}
+        collisionPadding={padding}
         data-slot="popover-content"
         data-variant={variant ?? 'default'}
         sideOffset={sideOffset}

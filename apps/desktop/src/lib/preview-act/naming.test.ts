@@ -191,6 +191,26 @@ describe('labelOf', () => {
 
   // A mirror of what the box holds, spread over many nodes, must not lend the
   // box a name made of the part read before the walk stopped.
+  it('takes no part of a copy that a very large tied element was cut short in', () => {
+    document.body.innerHTML =
+      '<div id="wrap"><span id="hint">Made-Up-' + '<i></i>'.repeat(2500) + 'Secret-123</span></div>' +
+      '<input id="pw" type="password" aria-describedby="hint" /><div id="plain">Made-Up-' + '<i></i>'.repeat(2500) + '</div>'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+
+    expect(naming().labelOf(document.getElementById('wrap')!)).toBe('')
+    expect(naming().labelOf(document.getElementById('hint')!)).toBe('')
+    expect(naming().labelOf(document.getElementById('plain')!)).toBe('Made-Up-')
+  })
+
+  it('lends another element no name from a hint that repeats its password field', () => {
+    document.body.innerHTML =
+      '<button aria-labelledby="hint" title="Check">Go</button><p id="hint">Made-Up-Secret-123</p>' +
+      '<input id="pw" type="password" aria-describedby="hint" />'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Check')
+  })
+
   it('takes no part of a long mirrored label as a password box name', () => {
     for (const filler of ['<span> \n </span>'.repeat(395), '']) {
       const tail = filler ? '' : '<span></span>'.repeat(2000)
@@ -229,6 +249,15 @@ describe('valueOf', () => {
 
   // An unlabelled element is named after its value and its ref is coined from
   // that name, so a password box must never answer with what it holds.
+  it('reports no value that repeats the password field an output is for', () => {
+    document.body.innerHTML = '<input id="pw" type="password" /><output for="pw">Made-Up-Secret-123</output><output>ok</output>'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+    const [tied, free] = Array.from(document.querySelectorAll('output'))
+
+    expect(naming().valueOf(tied)).toBe('')
+    expect(naming().valueOf(free)).toBe('ok')
+  })
+
   it('reports a password box as filled, never as its contents', () => {
     const box = el('<input type="password" />') as HTMLInputElement
 

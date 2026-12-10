@@ -197,6 +197,154 @@ describe('secret-shaped fields', () => {
   })
 })
 
+describe('elements tied to a password field by markup', () => {
+  // A page can copy what a password field holds into the field's label, hint,
+  // output or legend. Those are listed as entries of their own, so the copy
+  // must not become their name, value, ref or locate description.
+  const held = 'Made-Up-Secret-123'
+  const leaks = (result: unknown) => /made-?up-?secret/i.test(JSON.stringify(result))
+  const injected = () => new Function('return ' + actEngineSource())() as typeof actInPage
+
+  const ties: [string, string][] = [
+    ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
+    ['a wrapping label', '<label id="target" tabindex="0">@ <input /><input id="pw" type="password" /></label>'],
+    ['an aria-labelledby source', '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'],
+    ['an aria-describedby hint', '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'],
+    [
+      'a focusable child of a hint',
+      '<p id="hint">Strength <a id="target" href="#x">@</a></p><input id="pw" type="password" aria-describedby="hint" />'
+    ],
+    [
+      'a focusable wrapper around a hint',
+      '<div id="target" tabindex="0"><span id="hint">@</span></div><input id="pw" type="password" aria-describedby="hint" />'
+    ],
+    ['output[for]', '<input id="pw" type="password" /><output id="target" for="no pw" tabindex="0">@</output>'],
+    [
+      'a legend',
+      '<fieldset><legend><button id="target" type="button">@</button></legend><fieldset><input id="pw" type="password" /></fieldset></fieldset>'
+    ]
+  ]
+
+  const show = (html: string, copy: string, value = held) => {
+    page(html.replace('@', copy))
+    ;(document.getElementById('pw') as HTMLInputElement).value = value
+  }
+
+  it.each(ties)('keeps the contents out of the entry for %s', (_kind, html) => {
+    show(html, held)
+
+    for (const engine of [actInPage, injected()]) {
+      const listed = engine(document, {}, { kind: 'elements', full: true })
+
+      expect(listed.success).toBe(true)
+      expect(leaks(listed)).toBe(false)
+      expect(listed.elements?.map(e => e.value)).toContain('filled')
+      expect(leaks(engine(document, {}, { kind: 'locate', selector: '#target' }))).toBe(false)
+    }
+  })
+
+  it.each(ties)('names %s as before when it does not repeat the contents', (_kind, html) => {
+    show(html, 'Password')
+
+    expect(inventory({}).elements?.map(e => e.label)).toContain('Password')
+    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(/^looking at \w+ "Password"$/)
+  })
+
+  it('falls back to the next name the element offers', () => {
+    show('<label id="target" for="pw" title="Password">@</label><input id="pw" type="password" />', held)
+
+    expect(inventory({}).elements?.map(e => [e.ref, e.label])).toEqual([
+      ['el-password', 'Password'],
+      ['inp-filled', '']
+    ])
+
+    show('<label id="target" for="pw" aria-label="@">Password</label><input id="pw" type="password" />', held)
+
+    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled'])
+  })
+
+  it('leaves an element with no tie to the field alone, whatever the field holds', () => {
+    show('<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>', 'x', '1')
+
+    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled', 'btn-step-1-of-2'])
+  })
+
+  // A hidden input, or a field that only has a secret-sounding name, often
+  // holds a short ordinary value. Its own contents stay unreported, but text
+  // near it that happens to repeat them is still a name.
+  it('still names a form and a label after text that a hidden or secret-named field happens to repeat', () => {
+    page(`
+      <form id="target" onclick="void 0" aria-describedby="target">
+        <input type="hidden" name="step" value="1" data-secret aria-describedby="target" />
+        <label for="key">Key 1</label><input id="key" name="api_key" value="1" />
+        <button>Step 1: Continue</button>
+      </form>
+    `)
+
+    expect(inventory({}).elements?.map(e => [e.ref, e.value])).toEqual([
+      ['el-key-1-step-1-continue', undefined],
+      ['el-key-1', undefined],
+      ['inp-api-key', 'filled'],
+      ['btn-step-1-continue', undefined]
+    ])
+    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toBe(
+      'looking at form "Key 1 Step 1: Continue"'
+    )
+  })
+
+  it('takes the inventory of a page whose ids are not valid selectors', () => {
+    const odd = 'target\nnext "x"] [y'
+    show('<button>Save changes</button><button>Close</button><input id="pw" type="password" />', held)
+    document.querySelectorAll('button').forEach(button => (button.id = odd))
+    document.getElementById('pw')!.setAttribute('aria-describedby', 'gone ' + (odd + ' ').repeat(300))
+
+    for (const engine of [actInPage, injected()]) {
+      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual(['Save changes', 'Close', ''])
+      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe('looking at button "Save changes"')
+    }
+  })
+
+  // Recorded from the engine before this rule existed: a page with no password
+  // field, and an ordinary filled login form, read exactly as they did.
+  it('reads ordinary pages exactly as before', () => {
+    page(`
+      <nav aria-label="Main"><a href="/a" id="home">Home</a><a href="/b">Docs</a></nav>
+      <form aria-label="Search"><label for="q">Query</label><input id="q" value="cats" /><output for="q">cats</output>
+        <fieldset><legend>Scope</legend><input type="radio" name="s" checked /><select><option>All</option></select></fieldset>
+        <button aria-describedby="tip">Go</button><p id="tip" tabindex="0">Searches everything</p></form>
+    `)
+
+    expect(injected()(document, {}, { kind: 'elements' }).elements).toEqual([
+      { label: 'Home', ref: 'lnk-home', role: 'a', selector: '#home' },
+      { label: 'Docs', ref: 'lnk-docs', role: 'a' },
+      { label: 'Query', ref: 'el-query', role: 'label' },
+      { label: 'cats', ref: 'inp-cats', role: 'input:text', selector: '#q', value: 'cats' },
+      { label: 's', ref: 'rdo-s', role: 'input:radio', value: 'checked' },
+      { label: 'All', ref: 'sel-all', role: 'select', value: 'All' },
+      { label: 'Go', ref: 'btn-go', role: 'button' },
+      { label: 'Searches everything', ref: 'el-searches-everything', role: 'p', selector: '#tip' }
+    ])
+
+    page(`
+      <form aria-label="Sign in"><label for="user">Email</label><input id="user" type="email" value="a@example.test" />
+        <label for="pw">Password</label><input id="pw" type="password" aria-describedby="rule" />
+        <p id="rule" tabindex="0">At least 8 characters</p>
+        <label><input type="checkbox" checked /> Remember me</label><button>Sign in</button></form>
+    `)
+    ;(document.getElementById('pw') as HTMLInputElement).value = held
+
+    expect(injected()(document, {}, { kind: 'elements' }).elements).toEqual([
+      { label: 'Email', ref: 'el-email', role: 'label' },
+      { label: 'a@example.test', ref: 'inp-a-example-test', role: 'input:email', selector: '#user', value: 'a@example.test' },
+      { label: 'Password', ref: 'el-password', role: 'label' },
+      { label: '', ref: 'inp-filled', role: 'input:password', selector: '#pw', value: 'filled' },
+      { label: 'At least 8 characters', ref: 'el-at-least-8-characters', role: 'p', selector: '#rule' },
+      { label: '', ref: 'chk-checked', role: 'input:checkbox', value: 'checked' },
+      { label: 'Sign in', ref: 'btn-sign-in', role: 'button' }
+    ])
+  })
+})
+
 describe('elements', () => {
   // The handle says what the thing is and which one it is, so a delta line the
   // agent reads ten turns later needs no lookup to make sense of.

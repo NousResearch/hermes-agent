@@ -291,7 +291,7 @@ export function isSinglePassNotarize(env = process.env, targets = []) {
   return Array.isArray(targets) && targets.some(target => target?.name === 'dmg')
 }
 
-export function registerDeferredAppNotarization(outDir, appPath, { cancellationToken } = {}) {
+export function registerDeferredAppNotarization(outDir, appPath, { cancellationToken, dmgTarget } = {}) {
   const key = path.resolve(outDir)
   let resolve
   let reject
@@ -302,12 +302,38 @@ export function registerDeferredAppNotarization(outDir, appPath, { cancellationT
   // Prevent unhandledRejection if DMG notarization fails before a zip target awaits the gate.
   promise.catch(() => {})
   const gate = { appPath, promise, resolve, reject, claimed: false, settled: false }
+  const failGate = error => {
+    if (gate.settled) return
+    gate.settled = true
+    gate.reject(error)
+  }
   if (typeof cancellationToken?.onCancel === 'function') {
     cancellationToken.onCancel(() => {
-      if (gate.settled) return
-      gate.settled = true
-      gate.reject(new Error(`Build cancelled before single-pass DMG notarization stapled ${appPath}`))
+      failGate(new Error(`Build cancelled before single-pass DMG notarization stapled ${appPath}`))
     })
+  }
+  // AsyncTaskManager.awaitTasks() waits for every queued task (including zip.finishBuild())
+  // before checking errors and does not cancel cancellationToken on a task failure. Guard
+  // dmgTarget.build() so a pre-artifactBuildCompleted error or early return settles the gate
+  // immediately instead of deadlocking the waiting zip target.
+  if (typeof dmgTarget?.build === 'function') {
+    const originalBuild = dmgTarget.build
+    dmgTarget.build = async function guardedDmgBuild(...args) {
+      try {
+        const result = await originalBuild.apply(this, args)
+        if (!gate.settled) {
+          failGate(new Error(`DMG target finished without stapling ${appPath}`))
+        }
+        return result
+      } catch (error) {
+        failGate(error)
+        throw error
+      } finally {
+        if (dmgTarget.build === guardedDmgBuild) {
+          dmgTarget.build = originalBuild
+        }
+      }
+    }
   }
   deferredAppNotarizations.set(key, gate)
   return gate
@@ -367,8 +393,10 @@ export default async function notarize(context, {
   if (isSinglePassNotarize(env, targets)) {
     try {
       const gateOutDir = outDir || path.dirname(appOutDir)
+      const dmgTarget = targets.find(target => target?.name === 'dmg')
       registerDeferredAppNotarization(gateOutDir, appPath, {
-        cancellationToken: packager?.info?.cancellationToken
+        cancellationToken: packager?.info?.cancellationToken,
+        dmgTarget
       })
       log(`[notarize] deferring app notarization for canary single-pass DMG submission: ${appPath}`)
     } finally {

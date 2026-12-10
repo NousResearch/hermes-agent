@@ -101,8 +101,9 @@ function findRule(rules: { body: string; prelude: string }[], prelude: string): 
 
 /** Evaluate `clamp(minRem, calc(pct*cqw - offsetRem), maxRem)` at 16px root for a container width. */
 function evalColumnGapClamp(expr: string, containerWidthPx: number, rootPx = 16): number {
-  const match =
-    /^clamp\(\s*([\d.]+)rem\s*,\s*calc\(\s*([\d.]+)cqw\s*-\s*([\d.]+)rem\s*\)\s*,\s*([\d.]+)rem\s*\)$/.exec(expr)
+  const match = /^clamp\(\s*([\d.]+)rem\s*,\s*calc\(\s*([\d.]+)cqw\s*-\s*([\d.]+)rem\s*\)\s*,\s*([\d.]+)rem\s*\)$/.exec(
+    expr
+  )
 
   expect(match, `Unexpected clamp expression: ${expr}`).not.toBeNull()
 

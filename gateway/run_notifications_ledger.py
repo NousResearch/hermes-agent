@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Any, Callable, Iterable, Optional
 
 from agent.daemon_pool import DaemonThreadPoolExecutor
@@ -36,6 +35,8 @@ def _submit(fn: Callable[[], Any]) -> asyncio.Future:
 
 # How long a cancelled caller waits for its in-flight ledger op before leaving it to finish alone.
 CANCEL_LAND_TIMEOUT_S = 5.0
+# How long a watcher tick waits for the orphan sweep or the batch in delivery before draining on.
+WATCHER_WAIT_S = 1.0
 _NOT_LANDED = object()
 
 
@@ -148,7 +149,9 @@ async def claim_async_delegation_siblings(runner, deliverable) -> Optional[list[
     return claimed if complete else None
 
 
-async def run_orphan_sweep(runner) -> None:
+async def run_orphan_sweep(runner, monotonic: Callable[[], float]) -> None:
+    """One best-effort orphan sweep on its own daemon thread; ``monotonic`` is the watcher's clock,
+    so the next sweep's interval is measured on the same clock as the check that schedules it."""
     from agent.daemon_pool import DaemonThreadPoolExecutor
     # A stuck best-effort sweep must not hold asyncio.run() open at shutdown.
     executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="orphan-sweep")
@@ -157,11 +160,12 @@ async def run_orphan_sweep(runner) -> None:
             await asyncio.get_running_loop().run_in_executor(executor, runner._sweep_orphaned_completion_ledgers)
     finally:
         executor.shutdown(wait=False)
-        runner._orphan_sweep_finished_at = time.monotonic()  # Leave time to drain before the next sweep.
+        runner._orphan_sweep_finished_at = monotonic()  # Leave time to drain before the next sweep.
 
 
-async def deliver_async_events(runner, async_events: list[dict], _pr) -> None:
-    """Group one drained batch of async completions by route and deliver each group."""
+async def deliver_async_events(runner, async_events: list[dict], _pr, monotonic: Callable[[], float]) -> None:
+    """Group one drained batch of async completions by route and deliver each group; ``monotonic``
+    is the watcher's clock, the one the retry backoff was stamped with."""
     groups: dict[tuple[str, ...], list[dict]] = {}
     # Dequeued but not yet admitted: a restart waiting for idle still counts these.
     runner._async_notices_in_delivery = list(async_events)
@@ -170,11 +174,11 @@ async def deliver_async_events(runner, async_events: list[dict], _pr) -> None:
             for evt in async_events:
                 runner._enrich_async_delegation_routing(evt)
                 groups.setdefault(runner._event_route_key(evt, runner._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
-            await deliver_async_delegation_groups(runner, groups, _pr)
+            await deliver_async_delegation_groups(runner, groups, _pr, monotonic)
     finally:
         runner._async_notices_in_delivery = []
 
-async def deliver_async_delegation_groups(runner, groups: dict, _pr) -> None:
+async def deliver_async_delegation_groups(runner, groups: dict, _pr, monotonic: Callable[[], float]) -> None:
     """Deliver each route group as one turn; a refused or failed group goes back on the queue."""
     from agent.subagents.background import is_interim_delegation_event
     sweep = getattr(runner, "_orphan_sweep_task", None)
@@ -183,7 +187,7 @@ async def deliver_async_delegation_groups(runner, groups: dict, _pr) -> None:
         wait_for_sweep = sweep is not None and not sweep.done() and any(
             evt.get("delegation_id") and not is_interim_delegation_event(evt) for evt in group
         )
-        if wait_for_sweep or any(evt.get("_watch_next_retry_at", 0) > time.monotonic() for evt in group):
+        if wait_for_sweep or any(evt.get("_watch_next_retry_at", 0) > monotonic() for evt in group):
             for evt in group:
                 _pr.completion_queue.put(evt)
             continue

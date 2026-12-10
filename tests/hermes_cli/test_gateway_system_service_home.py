@@ -11,6 +11,7 @@ import argparse
 import builtins
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -159,8 +160,8 @@ def _me() -> str:
 @pytest.mark.parametrize(
     ("unit_user", "manager_user", "checked"),
     [
-        (_me, "", True),                             # named: this account
-        (lambda: str(os.geteuid()), "", True),       # numeric: this account's uid
+        (_me, None, True),                           # named: this account
+        (lambda: str(os.geteuid()), None, True),     # numeric: this account's uid
         (_me, SERVICE_USER, False),                  # a manager drop-in runs it as another account
         (lambda: None, "", False),                   # no User= anywhere, home is not this account's
     ],
@@ -741,20 +742,26 @@ def test_live_stop_leaves_the_planned_stop_marker_to_the_service_account(service
 
     assert service_account.snapshot() == before
     assert not (service_account.target_home / status._PLANNED_STOP_MARKER_FILENAME).exists()
-    assert f"ExecStop writes it as {SERVICE_USER}" in capsys.readouterr().out
+    assert f"ExecStop= writes it as {SERVICE_USER}" in capsys.readouterr().out
     assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
 
 
-@pytest.mark.parametrize("manager_user", [None, ""], ids=["no-user-anywhere", "manager-reports-no-user"])
-def test_live_stop_of_a_root_service_writes_the_marker_as_this_process(service_account, monkeypatch,
-                                                                      manager_user):
-    """systemd runs a unit whose effective ``User=`` is empty as root: the stopping process writes the
-    marker, as before. The manager's empty ``User=`` wins over the unit file's."""
+@pytest.mark.parametrize("manager_user", [None, "", lambda: str(os.geteuid())],
+                         ids=["root-no-user-anywhere", "root-manager-reports-no-user", "manager-reports-this-uid"])
+def test_live_stop_of_this_accounts_service_writes_the_marker_as_this_process(service_account, monkeypatch,
+                                                                             manager_user):
+    """systemd runs a unit whose effective ``User=`` is empty as root: root stopping it writes the
+    marker, as before, and so does the account systemd reports the unit runs as. The manager's
+    ``User=`` wins over the unit file's."""
     from gateway import status
 
     _install(False)
     if manager_user is None:
         _without_unit_user()
+    if callable(manager_user):
+        manager_user = manager_user()
+    else:
+        monkeypatch.setattr(os, "geteuid", lambda: 0)  # root runs the verb
     service_account.manager.user = manager_user
 
     _live_stop(service_account, monkeypatch)
@@ -820,7 +827,7 @@ def test_an_unconfirmed_service_stop_leaves_the_service_accounts_gateway_to_syst
         _cli(*argv)
 
     assert exit_info.value.code == 1
-    assert "Left to systemd" in capsys.readouterr().out
+    assert "no safe manual stop" in capsys.readouterr().out
     assert not (service_account.target_home / status._PLANNED_STOP_MARKER_FILENAME).exists()
 
 
@@ -870,14 +877,18 @@ def test_restart_leaves_a_stale_pid_file_in_the_service_home_to_the_service(serv
     _cli("restart", "--system", "--yes")
 
     assert pid_file.read_text(encoding="utf-8") == '{"pid": 4194000}'
-    assert f"{SERVICE_USER}'s gateway replaces it" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"{SERVICE_USER}'s gateway replaces it" in out
+    assert shlex.split(out.split("To remove it now, run `")[1].split("`")[0]) == [
+        "sudo", "-u", SERVICE_USER, "--", "rm", "--", str(pid_file)]
     assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
 
 
 def test_restart_of_a_unit_naming_no_account_still_clears_a_stale_pid_file(service_account, monkeypatch):
-    """systemd runs a unit without ``User=`` as root: its stale PID file is cleared as before."""
+    """systemd runs a unit without ``User=`` as root: root clears its stale PID file as before."""
     _install(False)
     _without_unit_user()
+    monkeypatch.setattr(os, "geteuid", lambda: 0)  # root runs the verb
     monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
     monkeypatch.setattr(gso, "unit_belongs_to_caller", lambda *a, **k: True)
     pid_file = service_account.target_home / "gateway.pid"
@@ -980,3 +991,139 @@ def test_system_install_publishes_into_a_tree_only_this_process_controls(service
 
     assert sorted(p.name for p in (repo / ".hermes" / "bin").iterdir()) == ["hermes", "hermes-acp"]
     assert chowns == []
+
+
+def _same_uid_unit_with_a_broken_config(service_account) -> None:
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", f"User={os.geteuid()}\n"))
+    (service_account.target_home / "config.yaml").write_text("agent: [\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("answer", ["no-answer", "dynamic-user", "no-dynamic-user-in-reply"])
+def test_status_without_a_complete_manager_answer_leaves_the_unit_home_alone(service_account, monkeypatch,
+                                                                            answer):
+    """The unit file names this account, but systemd did not confirm it (no answer, ``DynamicUser=``,
+    or a reply without ``DynamicUser``): the config diagnostics treat the home as another account's and
+    write no skeleton or parse-error copy there."""
+    _same_uid_unit_with_a_broken_config(service_account)
+    if answer == "no-answer":
+        service_account.manager.answers = False
+    elif answer == "dynamic-user":
+        service_account.manager.user, service_account.manager.dynamic = str(os.geteuid()), "yes"
+    else:
+        monkeypatch.setattr(gw, "_systemctl_show",
+                            lambda props, **k: {"User": str(os.geteuid())} if "User" in props else {})
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    before = service_account.snapshot()
+
+    _cli("status", "--system")
+
+    assert service_account.snapshot() == before
+
+
+@pytest.mark.parametrize("which", ["confirmed-this-uid", "unconfirmed-own-home"])
+def test_a_unit_running_as_this_account_keeps_its_planned_stop_marker(service_account, monkeypatch, which):
+    from gateway import status
+
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    raw, home = unit.read_text(), service_account.target_home
+    if which == "unconfirmed-own-home":
+        raw, home = raw.replace(str(home), str(service_account.caller_home)), service_account.caller_home
+        service_account.manager.answers = False
+    unit.write_text(raw.replace(f"User={SERVICE_USER}\n", f"User={os.geteuid()}\n"))
+
+    _live_stop(service_account, monkeypatch)
+
+    assert (home / status._PLANNED_STOP_MARKER_FILENAME).is_file()
+
+
+@pytest.mark.parametrize("route_mode", [0o777, 0o1777, 0o755], ids=["writable", "sticky", "protected"])
+def test_system_install_checks_the_route_to_the_checkout_not_only_its_target(service_account, monkeypatch,
+                                                                            tmp_path, route_mode):
+    """The code root is a link to a checkout only root controls, in a directory the service account can
+    write: it could replace the link. In a sticky one it cannot replace a link root owns."""
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    trusted, chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    route = tmp_path / "account-route"
+    route.mkdir()
+    alias = route / "checkout"
+    alias.symlink_to(trusted, target_is_directory=True)
+    route.chmod(route_mode)
+    monkeypatch.setattr(gw, "PROJECT_ROOT", alias)
+
+    if route_mode != 0o777:
+        _install(False)
+        assert (trusted / ".hermes" / "bin" / "hermes").is_file()
+    else:
+        with pytest.raises(RuntimeError, match="Not publishing the gateway launcher"):
+            _install(False)
+        assert not (trusted / ".hermes").exists()
+    assert chowns == []
+
+
+def test_launcher_route_check_follows_a_link_to_its_target_route(service_account, monkeypatch, tmp_path):
+    """A link (in a protected directory) whose target passes through an account-writable directory."""
+    import pwd
+
+    owned = tmp_path / "owned"
+    (owned / "repo").mkdir(parents=True)
+    owned.chmod(0o777)
+    protected = tmp_path / "protected"
+    protected.mkdir()
+    (protected / "repo").symlink_to(owned / "repo")
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=0o7654321))
+
+    assert gso.launcher_controlled_by(protected / "repo" / ".hermes" / "bin", (os.geteuid() + 1, SERVICE_USER))
+    owned.chmod(0o755)
+    assert not gso.launcher_controlled_by(protected / "repo" / ".hermes" / "bin", (os.geteuid() + 1, SERVICE_USER))
+
+
+@pytest.mark.parametrize("which", ["sticky-output-dir", "sticky-parent-missing-child", "sticky-parent-existing-child",
+                                   "account-group-writable", "other-group-writable"])
+def test_launcher_output_directory_permissions(service_account, monkeypatch, tmp_path, which):
+    """Sticky protects an existing entry from replacement, not a directory from new entries: the
+    directory the launchers are created in (or their missing parents are) must not be writable."""
+    import pwd
+
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    repo, chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    local = repo / ".hermes" / "bin"
+    if which in ("sticky-output-dir", "sticky-parent-existing-child"):
+        local.mkdir(parents=True)
+    if which == "sticky-output-dir":
+        local.chmod(0o1777)
+    if which.startswith("sticky-parent"):
+        repo.chmod(0o1777)
+    if which.endswith("group-writable"):
+        repo.chmod(0o775)
+        group = repo.stat().st_gid
+        monkeypatch.setattr(os, "getgrouplist", lambda *a: [group if which.startswith("account") else group + 1])
+    account = pwd.getpwnam(SERVICE_USER)
+
+    refused = which in ("sticky-output-dir", "sticky-parent-missing-child", "account-group-writable")
+    assert gso.launcher_controlled_by(local, (account.pw_uid, SERVICE_USER)) is refused
+    assert chowns == []
+
+
+def test_the_printed_launcher_command_keeps_each_argument(service_account, monkeypatch, tmp_path):
+    shared = tmp_path / "shared install"
+    shared.mkdir(mode=0o755)
+    repo, _chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    repo.chmod(0o777)
+    override = tmp_path / "root-only runtime"  # this process's runtime store, not the service's
+    (override / "py" / "bin").mkdir(parents=True)
+    (override / "py" / "bin" / "python3").write_text("", encoding="utf-8")
+    (override / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "py"}}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(override))
+
+    with pytest.raises(RuntimeError, match="Not publishing") as raised:
+        _install(False)
+
+    argv = shlex.split(str(raised.value).split("Run `")[1].split("`, then retry.")[0])
+    assert argv[:4] == ["sudo", "-u", SERVICE_USER, "--"]
+    assert argv[5:] == ["-I", str(repo / "hermes_cli" / "_launchers.py"), str(repo / ".hermes" / "bin")]
+    assert "root-only runtime" not in argv[4]

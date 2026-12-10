@@ -3020,6 +3020,7 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
         local = root / ".hermes" / "bin"
         if gateway_service_owner.launcher_controlled_by(local, owner):
             return gateway_service_owner.keep_account_launcher(root, owner[1])
+        root, local = root.resolve(), local.resolve()  # publish through the route just checked
         paths = ensure_install_launchers(root, local)
         if len(paths) != len(ENTRY_POINTS):
             raise RuntimeError("Could not publish the gateway installation launcher")

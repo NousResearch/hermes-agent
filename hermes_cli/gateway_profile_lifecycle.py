@@ -67,7 +67,9 @@ def unserve_profile(host_home, name, *, settle: float = SETTLE_SECONDS):
 
 def mark_planned_stop(pid: int | None = None) -> None:
     """Best-effort planned-stop marker for ``pid`` (default: the recorded gateway PID)."""
-    if gateway_service_owner.skips_write("the planned-stop marker", "The unit's ExecStop writes it as {account}."):
+    if gateway_service_owner.skips_write("the planned-stop marker", "No step needed: the unit's ExecStop= writes "
+                                         "it as {account}. A unit without that hook has no safe manual equivalent; "
+                                         "`hermes gateway install --system --force` adds it."):
         return
     try:
         from gateway.status import get_running_pid, write_planned_stop_marker
@@ -153,8 +155,8 @@ def restart_all_verb_scope(owner):
     from gateway.restart_notice import write_planned_restart_marker
     with host_scope_for_all_verb(owner):
         yield lambda: gateway_service_owner.skips_write(
-            "the restart notice marker", "{account}'s gateway starts without its online notice to home "
-            "channels.") or write_planned_restart_marker()
+            "the restart notice marker", "There is no safe manual equivalent: {account}'s gateway starts "
+            "without its online notice to home channels.") or write_planned_restart_marker()
 
 
 def profile_lifecycle(command: str, args) -> bool:

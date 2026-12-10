@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -145,5 +146,119 @@ describe('Desktop MCP client callback lifecycle', () => {
     )
     expect(rpc.mock.calls.every(call => call[0] === 'remote-gateway' && call[1] === 'origin-profile')).toBe(true)
     expect(api).not.toHaveBeenCalled()
+  })
+
+  it('uses a local backend-owned pinned loopback callback without relaying to the native listener', async () => {
+    const { bridge, openExternal, rpc } = harness()
+    const pinnedRedirectUri = 'http://localhost:8765/callback'
+    setApiRequestConnection('local')
+    rpc.mockImplementation(async (_connection, _profile, method) => {
+      if (method.endsWith('.start')) {
+        return {
+          ...started,
+          auth_url: `https://idp.example/authorize?state=expected&redirect_uri=${encodeURIComponent(pinnedRedirectUri)}`
+        }
+      }
+
+      if (method.endsWith('.poll')) {
+        return { ok: true, status: 'approved', tools }
+      }
+
+      return { ok: true }
+    })
+
+    await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })).resolves.toMatchObject({
+      status: 'approved',
+      tools
+    })
+
+    expect(openExternal).toHaveBeenCalledOnce()
+    expect(bridge.wait).not.toHaveBeenCalled()
+    expect(bridge.cancel).toHaveBeenCalledWith('listener-1')
+    expect(bridge.cancel.mock.invocationCallOrder[0]).toBeLessThan(openExternal.mock.invocationCallOrder[0])
+  })
+
+  it('opens no browser when the pinned sign-in is cancelled while the unused listener is released', async () => {
+    const { bridge, openExternal, rpc } = harness()
+    let cancelled = false
+    setApiRequestConnection('local')
+    setApiRequestProfile('origin-profile')
+    bridge.cancel.mockImplementation(async () => {
+      cancelled = true
+
+      return true
+    })
+    rpc.mockImplementation(async (_connection, _profile, method) => {
+      if (method.endsWith('.start')) {
+        return { ...started, auth_url: 'https://idp.example/authorize?redirect_uri=http://localhost:8765/callback' }
+      }
+
+      return { ok: true }
+    })
+
+    const action = completeMcpDesktopOAuth({ serverName: 'reports', cancelled: () => cancelled })
+
+    await expect(action).rejects.toBeInstanceOf(McpOAuthCancelled)
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(rpc).toHaveBeenCalledWith(
+      'local',
+      'origin-profile',
+      'mcp.servers.oauth.cancel',
+      { name: 'reports', session_id: 'flow-1' },
+      60_000
+    )
+  })
+
+  it.each([
+    ['remote-gateway', undefined],
+    ['local', 'remote']
+  ])(
+    'names the backend-host login for a pinned callback on a %s connection whose profile routes %s',
+    async (connectionId, profileMode) => {
+      const { bridge, openExternal, rpc } = harness()
+      const getConnectionConfig = vi.fn(async () => ({ mode: profileMode ?? 'local' }))
+      Object.assign(window.hermesDesktop, { getConnectionConfig })
+      setApiRequestConnection(connectionId)
+      setApiRequestProfile('research')
+      rpc.mockImplementation(async (_connection, _profile, method) => {
+        if (method.endsWith('.start')) {
+          return { ...started, auth_url: 'https://idp.example/authorize?redirect_uri=http://localhost:8765/callback' }
+        }
+
+        return { ok: true }
+      })
+
+      const action = completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })
+
+      await expect(action).rejects.toThrow('Run `hermes --profile research mcp login reports` on that machine')
+      expect(openExternal).not.toHaveBeenCalled()
+      expect(bridge.cancel).toHaveBeenCalledWith('listener-1')
+      expect(rpc).toHaveBeenCalledWith(
+        connectionId,
+        'research',
+        'mcp.servers.oauth.cancel',
+        { name: 'reports', session_id: 'flow-1' },
+        60_000
+      )
+    }
+  )
+
+  it('HADESK-136: reports browser-accurate copy in Webapp mode and keeps Desktop copy natively when mcpOauth is absent', async () => {
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {} })
+    setApiRequestConnection('remote-gateway')
+
+    await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })).rejects.toThrow(
+      'Update Hermes Desktop to support MCP OAuth callbacks.'
+    )
+
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })).rejects.toThrow(
+        'MCP sign-in from a browser on another device is not supported yet.'
+      )
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+    }
   })
 })

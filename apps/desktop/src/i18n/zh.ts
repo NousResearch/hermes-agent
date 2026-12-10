@@ -1,17 +1,20 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, Large/Free tags, the limit card), one key per string
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZh } from './intro-zh'
+import { portalComposerCopy } from './portal-composer-copy'
+import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhApproval } from './zh_approval'
 import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
 import { zhCronControl } from './zh_cron_control'
+import { zhErrorCard } from './zh_error_card'
 import { zhErrorCodes } from './zh_error_codes'
-import { zhErrorLayers } from './zh_error_layers'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
+import { zhInbox } from './zh_inbox'
 import { zhLocalModels } from './zh_local_models'
 import { zhMemoryLayers } from './zh_memory_layers'
 import { zhModelMenu } from './zh_model_menu'
@@ -19,6 +22,7 @@ import { zhModelSettings } from './zh_model_settings'
 import { zhNotices } from './zh_notices'
 import { zhNotifications } from './zh_notifications'
 import { zhOnboarding } from './zh_onboarding'
+import { zhPersonalities } from './zh_personalities'
 import { zhPluginPreviewAccess } from './zh_plugin_preview_access'
 import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
@@ -27,12 +31,37 @@ import { zhProjects } from './zh_projects'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
+import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  githubPrLink: {
+    stateMerged: '已合并',
+    stateOpen: '开放',
+    stateDraft: '草稿',
+    stateClosed: '已关闭',
+    branch: '分支',
+    privateRepo: '私有仓库'
+  },
+  linearIssueLink: {
+    stateTriage: '分诊',
+    stateBacklog: '待办池',
+    stateUnstarted: '待处理',
+    stateStarted: '进行中',
+    stateCompleted: '已完成',
+    stateCanceled: '已取消',
+    priorityUrgent: '紧急',
+    priorityHigh: '高',
+    priorityMedium: '中',
+    priorityLow: '低',
+    priority: '优先级',
+    assignee: '负责人',
+    labels: '标签'
+  },
+  simplifiedAgents: simplifiedAgentsCopy['zh'],
   gatewayGroupOpen: {
-    opening: "正在打开群聊…",
+    opening: '正在打开群聊…',
     lookupFailed: "无法在网关上查找此群组，请重试。",
-    missing: "此群聊已不存在。"
+    missing: '此群聊已不存在。'
   },
   catalog: zhCatalog,
   externalOpenFailed: {
@@ -42,6 +71,7 @@ export const zhOverrides = {
     close: '关闭'
   },
   sharedMetrics: zhSharedMetrics,
+  inbox: zhInbox,
   firstRun: zhFirstRun,
   intro: introZh,
   connectors: zhConnectorCard,
@@ -121,6 +151,11 @@ export const zhOverrides = {
     off: '关'
   },
 
+  chatAgentChip: {
+    hideAgentName: '隐藏智能体名称',
+    showAgentName: '显示智能体名称'
+  },
+
   fileMenu: {
     revealFinder: '在访达中显示',
     revealExplorer: '在文件资源管理器中显示',
@@ -143,6 +178,8 @@ export const zhOverrides = {
 
   boot: {
     ready: 'Hermes 桌面版已就绪',
+    loadingDesktopHeadline: '正在加载桌面应用…',
+    loadingSubtitle: '代理就绪后即可在此打开。这可能需要一点时间。',
     desktopBootFailedWithMessage: message => `桌面启动失败：${message}`,
     steps: {
       connectingGateway: '正在连接桌面网关',
@@ -152,14 +189,22 @@ export const zhOverrides = {
       startingDesktopConnection: '正在启动桌面连接',
       startingHermesDesktop: '正在启动 Hermes 桌面版…'
     },
+    // Webapp 的启动文字：浏览器标签页不称作桌面应用（lib/boot-copy）。
+    webapp: {
+      ready: 'Hermes 已就绪',
+      loadingHeadline: '正在加载网页应用…',
+      steps: {
+        startingConnection: '正在启动连接',
+        startingHermes: '正在启动 Hermes…'
+      }
+    },
     errors: {
       backgroundExited: 'Hermes 后台进程已退出。',
       backgroundExitedDuringStartup: 'Hermes 后台进程在启动期间退出。',
       backendStopped: '后端已停止',
       desktopBootFailed: '桌面启动失败',
       gatewayConnectionLost: '与网关的连接已断开',
-      gatewayConnectionLostDetail:
-        'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       gatewaySignInRequired: '需要登录网关',
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },
@@ -235,6 +280,10 @@ export const zhOverrides = {
       disabledMessage: name => `已禁用 ${name} MCP。可随时在「能力 → MCP」中重新启用。`,
       disableFailed: name => `无法禁用 ${name} MCP。`
     },
+    configIssues: {
+      title: 'config.yaml 存在问题',
+      message: (count: number) => `Hermes 在 config.yaml 中发现 ${count} 个问题。修复前这些设置可能会被忽略。`
+    },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT 需要 ELEVENLABS_API_KEY。',
       elevenLabsRejectedKey: 'ElevenLabs 拒绝了该 API key (401)。',
@@ -242,6 +291,8 @@ export const zhOverrides = {
       gatewayAuthFailed: '网关认证失败 — 请检查你的 API_SERVER_KEY。',
       methodNotAllowed: '桌面后端拒绝了该请求 (405 Method Not Allowed)。请尝试重启 Hermes Desktop。',
       microphonePermission: '麦克风权限已被拒绝。',
+      errorPage: (status: null | number) =>
+        status === null ? '服务器返回了错误。请重试。' : `服务器返回了错误 (${status})。请重试。`,
       openaiRejectedApiKey: 'OpenAI 拒绝了该 API key。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
       codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。'
@@ -371,6 +422,8 @@ export const zhOverrides = {
       'nav.artifacts': '打开制品',
       'nav.cron': '打开定时任务',
       'nav.agents': '打开智能体',
+      'nav.back': '后退',
+      'nav.forward': '前进',
       'session.new': '新建会话',
       'session.newTab': '新建会话标签',
       'session.newWindow': '新建窗口',
@@ -441,6 +494,7 @@ export const zhOverrides = {
       'profile.prev': '上一个配置',
       'profile.toggleAll': '切换全部配置视图',
       'profile.create': '创建配置',
+      'agents.new': '新建配置档案（配置档案页面）',
       'composer.send': '发送消息',
       'composer.newline': '插入换行',
       'composer.steer': '引导正在运行的回合',
@@ -471,6 +525,7 @@ export const zhOverrides = {
 
   settings: {
     memoryLayers: zhMemoryLayers,
+    personalities: zhPersonalities,
     subpages: {
       appearanceTheme: '主题',
       appearanceTypography: '字体与缩放',
@@ -548,9 +603,12 @@ export const zhOverrides = {
       keybinds: '键盘快捷键',
       keysTools: '工具',
       keysSettings: '设置',
+      keysCustom: '自定义',
       mcp: 'MCP',
-      archivedChats: '已归档对话',
+      archivedChats: '已归档会话',
       sessions: '会话',
+      usage: '用量',
+      system: '系统',
       backup: '备份与迁移',
       backupOnly: '备份',
       about: '关于',
@@ -602,6 +660,14 @@ export const zhOverrides = {
       optional: '（可选）',
       createdOn: date => `添加于 ${date}`,
       deleteAction: '移除已保存项',
+      editAction: '编辑已保存项',
+      editTitle: '编辑已保存项',
+      editDescription: '已保存的密钥不会再次显示。将密钥字段留空即可保留已保存的值。',
+      editConfirm: '保存更改',
+      saving: '正在保存…',
+      updated: '已更新保存项',
+      keepSecretPlaceholder: '留空则保持不变',
+      editUnsupported: '此版本的 Hermes 尚不能编辑已保存项。请更新 Hermes，或删除此项后重新添加。',
       otpField: '验证器密钥',
       otpPlaceholder: 'Base32 密钥或 otpauth:// 链接',
       otpHint: '启用两步验证时网站显示的“设置密钥”。保存后 Hermes 会自动生成验证码。',
@@ -639,6 +705,7 @@ export const zhOverrides = {
       failed: '失败',
       kinds: { bundled: '内置', disk: '磁盘', runtime: '运行时' },
       installModal: {
+        runInBackground: '在后台运行',
         installFromGit: '从 Git 安装',
         reviewRepository: '检查仓库',
         repoPlaceholder: 'https://github.com/owner/repo',
@@ -727,9 +794,16 @@ export const zhOverrides = {
     modeOptions: {
       light: { label: '明亮', description: '明亮的桌面界面' },
       dark: { label: '暗色', description: '低眩光工作区' },
-      system: { label: '跟随系统', description: '跟随系统外观' }
+      system: { label: '自动', description: '跟随系统外观' }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: '工具调用',
+        toolViewDesc: '简洁模式隐藏原始工具数据；技术模式显示完整输入/输出。',
+        product: '简洁',
+        introSplashTitle: '欢迎界面',
+        embedsTitle: '链接预览'
+      },
       chatTextScaleTitle: '聊天文字大小',
       chatTextScaleDesc: '相对于界面缩放调整对话文字和消息输入框的字号。侧边栏和控件大小保持不变。',
       title: '外观',
@@ -801,7 +875,7 @@ export const zhOverrides = {
         '设置聊天消息和输入框的文字方向。“自动”根据每段的第一个字母判断；混合文本排列不对时，可手动选择方向。代码始终从左到右显示。',
       textDirection: { auto: '自动', rtl: '从右到左', ltr: '从左到右' },
       introSplashTitle: '开场标识',
-      introSplashDesc: '空白对话中显示的字标和提示语。',
+      introSplashDesc: '空白对话中显示的标志和提示语。',
       modelPricingTitle: '模型价格',
       modelPricingDesc: '在模型选择器中显示每百万 token 的输入、输出和缓存读取价格。',
       reactionsTitle: '消息回应',
@@ -1230,7 +1304,13 @@ export const zhOverrides = {
       screenRecording: '屏幕录制',
       driverHealth: '驱动健康状态'
     },
-    about: { updates: '更新', channel: zhUpdateChannel },
+    about: {
+      updates: '更新',
+      channel: zhUpdateChannel,
+      prestageTitle: '在后台准备更新',
+      prestageDesc: '在 Hermes 运行时下载并准备应用更新，以便数秒内完成重启更新。',
+      prestageFailed: '无法保存后台更新设置'
+    },
     config: {
       minimizeToTrayTitle: '最小化到托盘',
       minimizeToTrayDesc:
@@ -1366,14 +1446,17 @@ export const zhOverrides = {
       updateAllRunning: '正在更新所有实例…',
       updateAllDone: '更新已分发',
       updateAllFailed: '批量更新失败',
+      updateAllConfirmTitle: '要在所有地方更新 Hermes 吗？',
+      updateAllConfirmDesc: 'Hermes 将在以下每一项上更新并重启。正在运行的轮次会停止，直到它恢复。',
       updateSkippedCloud: '由 Hermes Cloud 托管',
+      updateSkippedTargetChanged: '未更新：它现在指向的地址与你确认的不同',
       kindLocal: '本地',
       kindRemote: '远程网关',
       kindCloud: 'Hermes Cloud',
       kindSsh: 'SSH',
       kindLocalDesc: '由本应用管理的 Hermes 运行时。',
       kindRemoteDesc: '可通过 HTTP(S) 访问的 Hermes 网关——局域网、Tailscale 或互联网。',
-      kindCloudDesc: '通过你的 Hermes Cloud 账户发现的托管实例。',
+      kindCloudDesc: 'Hermes Cloud 机器，登录后自动保存。',
       kindSshDesc: '通过 SSH 访问的 Hermes 安装。',
       labelTitle: '名称',
       labelDesc: '必填。此实例出现的所有位置都会显示该名称；必须唯一（例如“家庭服务器”、“工作笔记本”）。',
@@ -1392,7 +1475,8 @@ export const zhOverrides = {
       duplicateSsh: (label: string) => `已存在指向此 SSH 主机的连接（“${label}”）。`,
       sameBackendHint: (label: string) => `与“${label}”是同一后端`,
       localAddHint: '“本地”不可用：应用管理的本地连接已存在（永远只有一个）。',
-      cloudAddHint: '提示：在上方登录 Hermes Cloud 可自动发现你的智能体——此表单仅用于手动注册已知的实例 URL。',
+      cloudAddHint:
+        '提示：在上方登录 Hermes Cloud 可自动添加你的机器——此表单仅用于手动注册已知的机器 URL。',
       save: '保存连接',
       saving: '保存中…',
       cancel: '取消',
@@ -1400,8 +1484,7 @@ export const zhOverrides = {
     },
     managedUpdates: {
       title: '托管更新',
-      intro:
-        '以事务方式更新由桌面端托管的 SSH 安装：先排空会话，再更新远端检出，最后恢复每个 profile，并生成关联回执。',
+      intro: '以事务方式更新由桌面端托管的 SSH 安装：先排空会话，再更新远端检出，最后恢复每个 profile，并生成关联回执。',
       sshConnection: '桌面端托管的 SSH 安装',
       update: '更新',
       updating: '更新中…',
@@ -1433,39 +1516,8 @@ export const zhOverrides = {
       remoteAuthHint: '托管网关使用 OAuth 或用户名密码；自托管网关也可能使用会话 token。',
       cloudTitle: 'Hermes Cloud',
       cloudDesc: '只需登录 Hermes Cloud 一次，即可从你账户下的智能体中选择——无需粘贴 URL。',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: '登录 Hermes Cloud',
-      cloudSignedIn: '已登录 Hermes Cloud',
-      cloudNeedsSignIn: '登录 Hermes Cloud 以发现你账户下的智能体。',
-      cloudSignedInDesc: '你已登录。在下方选择一个智能体；会话会自动刷新。',
-      cloudAgentsTitle: '你的智能体',
-      cloudOrgPickerTitle: '选择一个组织',
-      cloudOrgSelect: '选择',
-      cloudOrgChange: '切换组织',
-      cloudOrgRole: role => `角色：${role}`,
-      cloudLoadingAgents: '正在加载你的智能体…',
-      cloudNoAgents: {
-        before: '此账户下未找到智能体。请在',
-        linkText: 'Nous 门户',
-        after: '中创建一个，然后刷新。'
-      },
-      cloudRefresh: '刷新',
-      cloudConnect: '连接',
-      cloudSavedTitle: '已保存的云网关',
-      cloudSavedDesc: '使用已保存的网关，不更改默认网关。在下方登录以添加实例。在已保存的连接列表中管理名称和登录。',
-      cloudUseSaved: '使用网关',
-      cloudActive: '当前窗口正在使用',
-      cloudConnecting: '正在连接…',
-      cloudDiscoverFailed: '无法加载你的 Hermes Cloud 智能体',
       cloudConnectFailed: '无法连接到该智能体',
       cloudSignInFailed: 'Hermes Cloud 登录失败',
-      cloudSignedOutTitle: '已退出 Hermes Cloud',
-      cloudSignedOutMessage: '已清除 Hermes Cloud 会话。',
-      cloudConnectedTitle: '已连接',
-      cloudConnectedPill: '已连接',
-      cloudConnectedTo: name => `已连接到 ${name}。`,
-      cloudAgentProvisioning: '正在配置…',
-      cloudStatusLabel: status => `状态：${status}`,
       remoteUrlTitle: '远程 URL',
       remoteUrlDesc: '远程 dashboard 后端的基础 URL。支持路径前缀，例如 /hermes。',
       probing: '正在检查此网关的认证方式…',
@@ -1562,11 +1614,27 @@ export const zhOverrides = {
     keys: {
       loading: '正在加载 API 密钥和凭据...',
       failedLoad: 'API 密钥加载失败',
-      empty: '此类别暂时没有配置项。'
+      empty: '此类别暂时没有配置项。',
+      customTitle: '自定义密钥',
+      customHint:
+        '.env 中、Hermes 本身未定义的环境变量。可用于技能、脚本、MCP 服务器或你自己的工具。',
+      addCustomKey: '添加自定义密钥',
+      customKeyName: '变量名',
+      customKeyNamePlaceholder: '例如 MY_SERVICE_API_KEY',
+      customKeyExists: '已存在同名的变量。',
+      invalidKeyName: '只能使用字母、数字和下划线（必须以字母或下划线开头）。',
+      add: '添加'
     },
     search: {
       placeholder: '搜索所有设置...',
-      pill: '搜索'
+      pill: '搜索',
+      menuPlaceholder: '搜索设置...',
+      menuLabel: '搜索设置',
+      appearancePlaceholder: '搜索外观...',
+      advancedPlaceholder: '搜索高级设置...',
+      noResults: query => `没有匹配「${query}」的设置。`,
+      searchAll: '搜索所有设置',
+      agentPrefix: '智能体'
     },
     profileScope: {
       appliesTo: '应用于',
@@ -1585,9 +1653,6 @@ export const zhOverrides = {
       serverJson: '服务器 JSON',
       remove: '移除',
       test: '测试连接',
-      catalogLoading: '正在加载 MCP 目录…',
-      catalogInstallFailed: name => `安装 ${name} 失败`,
-      catalogEnvRequired: '安装前请填写必需的值。',
       capabilitySummary: (tools, prompts, resources) =>
         `已启用 ${[`${tools} 个工具`, ...(prompts ? [`${prompts} 个提示`] : []), ...(resources ? [`${resources} 个资源`] : [])].join('、')}`,
       costTokens: tokens => `每次调用约 ${tokens} token`,
@@ -1621,7 +1686,7 @@ export const zhOverrides = {
       perMonth: amount => `${amount}/月`,
       creditsPerMonth: amount => `${amount} 额度/月`,
       usageLabel: label => `${label}用量`,
-      freeTier: {
+  freeTier: {
         signIn: '登录',
         title: '你正在使用 Nous 免费服务',
         message: '登录 Nous 账户以解锁更多模型和工具。',
@@ -1674,9 +1739,9 @@ export const zhOverrides = {
         invoices: '发票',
         plan: '套餐',
         paymentAndCredits: '支付与额度',
-        usage: '用量'
+        usage: '套餐限额'
       },
-      usage: { title: '用量' },
+      usage: { title: '套餐限额' },
       buyCredits: {
         customAmount: '自定义充值金额',
         title: '立即购买额度',
@@ -1881,6 +1946,14 @@ export const zhOverrides = {
       removeTerminalRunning: provider => `正在终端中断开 ${provider}…`,
       removedTitle: '账号已移除',
       removedMessage: provider => `${provider} 已移除。`,
+      revokeFailedTitle: '已移除本地凭据 — 远程撤销失败',
+      revokeFailedMessage: provider => `已移除 ${provider} 的本地登录，但远程撤销失败。`,
+      revokeFailedMessageWithUrl: (provider, url) => `已移除 ${provider} 的本地登录，但远程撤销失败。请在 ${url} 撤销访问权限。`,
+      manageConnections: '管理已关联的应用',
+      signOutLocal: '在此设备上退出登录',
+      disconnectAccount: '断开账户连接',
+      signOutConfirm: '登录此账户的其他设备将保持连接。',
+      disconnectConfirm: '这将在服务提供方处撤销 Hermes 的访问权限，并移除此设备上的凭据。',
       failedRemove: provider => `无法移除 ${provider}`,
       noProviderKeys: '没有可用的提供方 API 密钥。',
       searchKeys: '搜索提供方…',
@@ -1921,6 +1994,10 @@ export const zhOverrides = {
       deleteFailed: '删除失败',
       updateDirFailed: '无法更新默认目录',
       clearDirFailed: '无法清除默认目录'
+    },
+    backup: {
+      unavailableHere:
+        '此智能体不可用：它的设置保存在远程配置中，而不是其机器上的设置文件，而备份和迁移需要复制该文件。'
     },
     toolsets: {
       loadingConfig: '正在加载配置',
@@ -2004,6 +2081,10 @@ export const zhOverrides = {
         needsSetupConfirmAction: '仍然选择'
       },
       browserRealProfile: {
+        unavailable:
+          '不可用：运行 Hermes 的机器没有将 Chrome、Edge、Brave 或 Chromium 设为默认浏览器，因此没有可复制的配置文件。云端智能体始终没有。',
+        unavailableNoProfile:
+          '暂不可用：运行 Hermes 的机器上的默认浏览器从未打开过，因此没有可复制的配置文件。请先打开一次以创建配置文件，然后再回来。',
         label: '使用我的真实浏览器配置文件',
         description:
           '将默认浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
@@ -2033,6 +2114,15 @@ export const zhOverrides = {
 
   skillDeepLink: zhSkillDeepLink,
   skills: {
+    inventoryScopeHint:
+      '安装项适用于所选智能体及机器。各智能体的工具启用状态和覆盖设置在智能体设置中管理。使用同一 Nous 账户的智能体会共享托管连接器账户。',
+    agentScopeHint: '更改仅适用于此智能体。现有对话会保留当前工具。',
+    toolSecretsHint:
+      '此智能体使用的 API 密钥、端点和提供商。提供商登录凭据可能在智能体之间共享；使用同一 Nous 账户的智能体会共享托管连接器账户。',
+    openAgentSettings: '配置档案设置',
+    openToolLibrary: '浏览工具库',
+    remotePluginHint: '在此配置档案所属的网关上打开它以管理插件。插件安装使用已连接的网关。',
+    showAllToolsets: (count: number) => `显示全部 ${count} 项`,
     tabSkills: '技能',
     tabToolsets: '工具集',
     configuringProfile: '正在配置：',
@@ -2119,6 +2209,13 @@ export const zhOverrides = {
       emptyHint: '在下方目录中浏览，一键安装经过审核的插件。',
       loadFailed: '无法加载 agent 插件',
       toggleFailed: (name: string) => `无法切换 ${name}`,
+      restartRequired: '需要重启',
+      restartRequiredTip: '重启 Hermes 后此插件才会生效。',
+      restartRequiredToast: (name: string) => `${name} 已开启。重启 Hermes 后生效。`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} 需要重启 Hermes 才能生效。`
+          : `${count} 个插件需要重启 Hermes 才能生效：${names}。`,
       legacyBackend: '此后端版本较旧，不支持按键名切换插件 — 请更新 Hermes 后再在此管理。',
       portableBadge: '便携',
       alreadyInstalled: (name: string) => `${name} 已安装在此配置中。`,
@@ -2282,6 +2379,15 @@ export const zhOverrides = {
     commandCenter: '命令中心',
     appearance: '外观',
     settings: '设置',
+    allAgents: '所有智能体',
+    agentLabel: '智能体',
+    portalBilling: '账单和额度在门户中管理',
+    status: '状态',
+    troubleshooting: '故障排查',
+    logs: '日志',
+    thisDevice: '此设备',
+    activeChats: '活跃对话',
+    versionLabel: '版本',
     changeTheme: '更改主题',
     changeColorMode: '更改颜色模式…',
     pets: {
@@ -2353,7 +2459,7 @@ export const zhOverrides = {
     },
     sectionEntries: {
       sessions: { title: '会话面板', detail: '搜索、置顶与管理会话' },
-      system: { title: '系统面板', detail: '网关状态、日志、重启/更新' },
+      system: { title: '系统面板', detail: '网关状态、日志和诊断' },
       usage: { title: '用量面板', detail: '词元、成本与技能活动' }
     },
     providerNavigate: '导航',
@@ -2454,6 +2560,32 @@ export const zhOverrides = {
   },
 
   messaging: {
+    sections: { setUp: '已设置', notSetUp: '未设置' },
+    manage: '管理',
+    setUp: '设置',
+    filter: '筛选',
+    filterShow: '显示',
+    clearSearch: '清除搜索',
+    waitingChip: count => `${count} 个等待中`,
+    turnOn: name => `开启 ${name}`,
+    noChanges: '没有要保存的更改',
+    emptyTitle: '未找到消息平台',
+    emptyQuery: query => `没有平台与“${query}”匹配。`,
+    emptyBody: '请尝试其他搜索或筛选条件。',
+    catalog: {
+      sectionTitle: '可安装',
+      badges: { official: '官方', verified: '已验证' },
+      notInstalled: '未安装',
+      intro: (name: string) => `${name} 是 Hermes 目录中的插件。安装后即启用，然后可在此填写凭据。`,
+      disclosure: '披露：',
+      install: '安装',
+      installing: '正在安装…',
+      installed: (name: string) => `已安装 ${name}`,
+      installedDetail: '填写凭据以完成连接。',
+      installFailed: (name: string) => `无法安装 ${name}`,
+      lazyOff: '插件自动安装已关闭（security.allow_lazy_installs），因此 Hermes 不会在此安装。',
+      runCommand: '在终端中安装：',
+    },
     search: '搜索消息平台…',
     statusFilter: {
       all: '全部',
@@ -2497,6 +2629,8 @@ export const zhOverrides = {
     replaceValue: '替换当前值',
     openDocs: '打开文档',
     clearField: key => `清除 ${key}`,
+    clearConfirmTitle: key => `要清除 ${key} 吗？`,
+    clearConfirmDesc: platform => `${platform} 将失去这个已保存的值。要恢复，请重新粘贴。`,
     addListEntry: '再添加一个',
     removeListEntry: '移除',
     listEntryPlaceholder: '输入 ID',
@@ -2538,12 +2672,15 @@ export const zhOverrides = {
     relayLink: {
       title: 'Team Gateway',
       badge: '无需机器人令牌',
-      intro: (platform: string) => `${platform} 通过共享的 Hermes 机器人连接到此智能体。关联你的 ${platform} 账号，然后给机器人发消息即可与智能体对话。`,
+      intro: (platform: string) =>
+        `${platform} 通过共享的 Hermes 机器人连接到此智能体。关联你的 ${platform} 账号，然后给机器人发消息即可与智能体对话。`,
       link: (platform: string) => `关联 ${platform}`,
       linkAnother: (platform: string) => `关联另一个 ${platform} 账号`,
       linkedAccounts: '已关联账号',
       unlink: '取消关联',
       unlinkFailed: '无法取消关联该账号',
+      unlinkConfirmTitle: '要取消关联此账号吗？',
+      unlinkConfirmDesc: (account, platform) => `重新关联之前，${account} 将无法在 ${platform} 上给 Hermes 发消息。`,
       stepOpen: (platform: string) => `1. 用手机扫描二维码，或在 ${platform} 中打开机器人。`,
       stepSend: '2. 用要关联的账号向机器人发送这条消息：',
       open: (platform: string) => `打开 ${platform}`,
@@ -2559,7 +2696,8 @@ export const zhOverrides = {
       managedNote: (platform: string) => `此实例的消息由 Team Gateway 承载，因此网关每次启动都会关闭 ${platform} 的直连。若要与中继同时使用，请在网关环境中设置 GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true（直连会使实例无法缩容到零，并可能重复投递消息）。`,
       managedIntro: '此代理的账号在 Nous Portal 中关联。',
       openPortal: '在 Nous Portal 中关联账号',
-      noNewAccount: (platform: string) => `该代码已失效，且没有出现新账号。如果你的 ${platform} 账号不在列表中，请获取新代码后重试。`
+      noNewAccount: (platform: string) =>
+        `该代码已失效，且没有出现新账号。如果你的 ${platform} 账号不在列表中，请获取新代码后重试。`
     },
     telegramQr: {
       title: '选择连接 Telegram 机器人的方式',
@@ -2886,6 +3024,7 @@ export const zhOverrides = {
     failedDelete: '删除配置档案失败',
     failedCopy: '复制安装命令失败',
     failedLoadSoul: '加载 SOUL.md 失败',
+    unfinishedDelete: '删除未完成',
     failedSaveSoul: '保存 SOUL.md 失败',
     failedCreate: '创建配置档案失败',
     failedRename: '重命名配置档案失败'
@@ -3104,6 +3243,9 @@ export const zhOverrides = {
       profile: '配置档案',
       project: '项目',
       archived: '已归档',
+      source: '来源',
+      hideMessagingChats: '隐藏消息应用对话',
+      messagingChatsHidden: '已隐藏消息应用对话',
       resetToDefaults: '重置为默认',
       expandAll: '全部展开',
       collapseAll: '全部折叠',
@@ -3142,7 +3284,8 @@ export const zhOverrides = {
       capabilities: '技能与工具',
       messaging: '消息平台',
       artifacts: '产物',
-      cron: '定时任务'
+      cron: '定时任务',
+      inbox: '收件箱'
     },
     searchAria: '搜索会话',
     searchPlaceholder: '搜索会话…',
@@ -3174,6 +3317,7 @@ export const zhOverrides = {
     showMoreIn: (count, label) => `在 ${label} 中再显示 ${count} 个`,
     loading: '加载中…',
     loadMore: '加载更多',
+    loadOlder: '加载更早对话',
     loadCount: step => `再加载 ${step} 个`,
     messageCount: count => `${count} 条消息`,
     toolCallCount: count => `${count} 次工具调用`,
@@ -3186,6 +3330,7 @@ export const zhOverrides = {
       copyId: '复制 ID',
       export: '导出',
       branchFrom: '分支',
+      branchTag: branch => `分支 ${branch}`,
       rename: '重命名…',
       archive: '归档',
       unarchive: '取消归档',
@@ -3194,6 +3339,8 @@ export const zhOverrides = {
       hideTabBar: '隐藏标签栏',
       openInNewTab: '在新标签页中打开',
       openInSplit: '在分屏中打开',
+      alreadyOpen: '已打开',
+      openInNewTabAlreadyOpen: '在新标签页中打开，不可用，已打开',
       copyIdFailed: '无法复制会话 ID',
 
       sessionActions: '会话操作',
@@ -3203,6 +3350,26 @@ export const zhOverrides = {
       finishedUnread: '已完成 — 未读',
       backgroundRunning: '后台任务运行中',
       draftSession: '草稿 — 尚未发送',
+      statusWorking: '处理中',
+      statusNeedsYou: '需要你',
+      statusNeedsInput: '需要输入',
+      statusDelegatingSimple: count => `${count} 个运行中`,
+      statusDelegatingAdvanced: count => `${count} 个子代理`,
+      statusBackgroundSimple: '运行中',
+      statusBackgroundAdvanced: '后台任务',
+      popoverWorkingSimple: count => `正在撰写回复 · ${count} 个任务运行中`,
+      popoverWorkingAdvanced: count => `正在撰写回复 · ${count} 个子代理运行中`,
+      popoverDelegatingSimple: count => `正在收尾 · 剩余 ${count} 个任务`,
+      popoverDelegatingAdvanced: count => `${count} 个子代理运行中`,
+      taskStatusRunning: '运行中',
+      taskStatusDone: '已完成',
+      srDelegatingSimple: count => `回复已就绪，仍有 ${count} 个任务在运行`,
+      srDelegatingAdvanced: count => `回复已就绪，仍有 ${count} 个子代理在运行`,
+      srAllTasksDoneSimple: '所有任务已完成',
+      srAllTasksDoneAdvanced: '所有子代理已完成',
+      rollupNeedsYou: count => `${count} 个需要你`,
+      rollupWorking: count => `${count} 个处理中`,
+      rollupRunning: count => `${count} 个运行中`,
       handoffOrigin: platform => `从 ${platform} 转接`,
       ownedByProfile: profile => `配置档：${profile}`,
       renamed: '已重命名',
@@ -3237,6 +3404,7 @@ export const zhOverrides = {
   },
 
   composer: {
+    ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,
     switchingProfileSlow: '仍在连接。现在发送的消息会等待连接完成后发给此智能体。',
@@ -3245,6 +3413,7 @@ export const zhOverrides = {
     placeholderStarting: '正在启动 Hermes…',
     placeholderReconnecting: '正在重新连接 Hermes…',
     placeholderFollowUp: '发送后续消息',
+    browseAllSessions: '浏览所有会话…',
     newSessionPlaceholders: [
       '我们要构建什么？',
       '给 Hermes 一个任务',
@@ -3284,6 +3453,7 @@ export const zhOverrides = {
     stopDictation: '停止听写',
     transcribingDictation: '正在转写听写',
     voiceControls: '语音',
+    sessionControls: '会话控制',
     voiceEngine: '语音聊天引擎',
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
@@ -3336,24 +3506,18 @@ export const zhOverrides = {
       '/queue': '排队、查看、编辑、移除、移动或清空下一轮提示词',
       '/steer': '在下一次工具调用后插入消息，不会中断当前工作',
       '/goal': '设置持续目标，让 Hermes 跨回合工作直到完成',
-      '/heartbeat': '设置周期性提示词，在空闲时重新进入此会话',
       '/refine': '立即检查此对话，并将心得保存到记忆或技能',
       '/review': '生成独立子代理，审查刚才讨论的工作（PR、代码、文档）',
       '/loop': '在此会话中以固定间隔重新运行提示词',
       '/plan': '将 Markdown 实施计划写入 .hermes/plans/，不执行任何操作',
       '/moa': '使用默认的 Mixture of Agents 组合运行提示词，完成后还原模型',
-      '/subgoal': '添加或管理活跃目标的额外条件',
       '/status': '显示当前会话状态',
-      '/egress': '显示 Docker 对外连接代理状态',
       '/context': '显示详细的上下文窗口，包括用量、分类明细、压缩统计与吞吐量',
       '/whoami': '显示你的斜线命令访问权限（admin / user）',
       '/profile': '切换活跃的 Hermes 配置档案',
-      '/codex-runtime': '切换 OpenAI/Codex 模型使用的 Codex app-server runtime',
       '/personality': '设置预定义人格',
-      '/battery': '切换状态栏中的彩色电池指示器',
       '/timestamps': '切换消息与 /history 上的 [HH:MM] 时间戳',
       '/diff': '显示工作目录中的 Git 更改',
-      '/focus': '切换专注视图 — 只显示你的提示词与最终回复',
       '/yolo': '切换 YOLO — 自动批准危险命令',
       '/approvals': '显示或设置持久化的危险命令批准模式',
       '/reasoning': '管理推理强度和显示方式',
@@ -3371,8 +3535,6 @@ export const zhOverrides = {
       '/browser': '管理智能体浏览器 [connect|disconnect|status]',
       '/palette': '打开模糊搜索命令面板（也可使用 Ctrl+P）',
       '/usage': '显示 Token 用量与速率限制；`reset` 可兑换保留的 Codex 限额重置',
-      '/subscription': '查看你的 Nous 方案，并在浏览器中更改',
-      '/topup': '显示你的 Nous 余额，并在 Portal 管理账务',
       '/platform': '暂停、恢复或列出故障的网关平台',
       '/version': '显示 Hermes Agent 版本',
       '/debug': '调试报告（版本、配置键名、错误计数；不含日志文本）：先显示隐私声明；/debug upload 分享链接',
@@ -3472,6 +3634,8 @@ export const zhOverrides = {
     showStack: '显示状态面板',
     agents: '代理',
     background: count => `${count} 个后台任务`,
+    backgroundTask: '后台任务',
+    subagent: '子代理',
     goalActive: '目标进行中',
     goalBlocked: '目标受阻',
     goalDone: '目标已完成',
@@ -3481,6 +3645,7 @@ export const zhOverrides = {
     todos: (done, total) => `任务 ${done}/${total}`,
     previousTodos: (done, total) => `以往任务 ${done}/${total}`,
     running: '运行中',
+    tasksRunning: count => `${count} 个任务运行中`,
     stop: '停止',
     dismiss: '关闭',
     exit: code => `退出码 ${code}`,
@@ -3617,6 +3782,10 @@ export const zhOverrides = {
       branchOffFrom: base => `从 ${base} 新建分支`,
       switchTo: branch => `切换到 ${branch}`,
       switchFailed: branch => `无法切换到 ${branch}`,
+      branchInFolder: (branch, folder) => `${folder} 中检出的 ${branch}`,
+      sessionBranches: count => `${count} 个分支`,
+      sessionBranchesTitle: '此对话正在处理的分支',
+      mainLane: '此对话',
       worktrees: '工作树'
     }
   },
@@ -3651,6 +3820,8 @@ export const zhOverrides = {
     gitUnusable: 'Hermes 无法在这台电脑上运行 Git，因此无法检查更新。',
     latestBody: '你正在运行最新版本。',
     latestBodyBackend: '后端正在运行最新版本。',
+    latestBodyBackendTrack: track => `后端正在运行最新版本（${track}）。`,
+    latestBodyBackendAhead: track => `后端领先于最新发布版本（${track}）。`,
     allSetTitle: '已是最新',
     availableTitle: '有可用更新',
     availableBody: '新版 Hermes 已可安装。',
@@ -3659,6 +3830,9 @@ export const zhOverrides = {
     availableBodyNoChangelog: '已有新版本可用。此安装方式无法显示更新日志。',
     availableBodyAppInstaller: 'Hermes 新版本已就绪。Hermes 会关闭，Windows 完成更新后自动重新打开。',
     updateNow: '立即更新',
+    restartToUpdate: '重启以更新',
+    updateStagedReady: '更新已就绪 — 重启即可应用',
+    updatePreparingBackground: '正在后台准备更新…',
     maybeLater: '稍后再说',
     moreChanges: count => `另有 ${count} 项更改。`,
     copyFullLog: '复制完整更新日志',
@@ -3710,6 +3884,7 @@ export const zhOverrides = {
     changeLogOther: '其他改进',
     changeLogFallbackLabel: '本次更新',
     changeLogFallbackItem: '改进与修复',
+    wait: zhUpdateWait,
     applyStatus: {
       preparing: '正在更新后端…',
       pulling: '后端更新中…',
@@ -3845,6 +4020,16 @@ export const zhOverrides = {
 
   onboarding: zhOnboarding,
 
+  pageDescriptions: {
+    library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
+    agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
+    providers: '你的智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
+    toolsKeys: '让你的智能体使用外部工具（如网页搜索或语音）的密钥。',
+    mainModel: '新对话开始使用的模型，以及它的思考强度。',
+    behavior: '你的智能体如何与你交流，以及在对话中显示什么。',
+    projectsDiscovery: '你的智能体在这台电脑上的工作位置，以及 Hermes 检查哪些文件夹来查找项目。'
+  },
+
   // Not yet translated — English fallbacks so the free-tier surfaces stay
   // readable until a zh pass lands.
   freeTier: {
@@ -3931,10 +4116,12 @@ export const zhOverrides = {
     limitThenWaitLarge: '在此之前大型模型已暂停',
     percentUsed: percent => `已用 ${percent}`,
     resetsIn: duration => `${duration}后重置`,
-    usageLevels: { free: '免费', top_tier: '大' },
+    usageFree: '免费',
+    usageBasis: model => `1× = ${model} 的价格`,
+    usageMultiplierTip: (multiplier, model) => `每次请求消耗的套餐用量约为 ${model} 的 ${multiplier}×。`,
+    usageLessTip: model => `每次请求消耗的套餐用量少于 ${model}。`,
     sectionRecommended: '推荐',
-    sectionOther: '其他模型',
-    largeFootnote: '大型模型也会消耗你的每月大型模型额度。'
+    sectionOther: '其他模型'
   },
 
   modelVisibility: {
@@ -3974,9 +4161,12 @@ export const zhOverrides = {
       updateFailed: '模型选项更新失败',
       fastFailed: '快速模式更新失败',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak 更新失败'
+      daybreakFailed: 'Daybreak 更新失败',
+      extendedContext: (size: string) => `${size} 上下文`
     },
     gatewayMenu: {
+      connectionLabel: '连接',
+      inferenceLabel: '推理',
       gateway: '网关',
       connected: '已连接',
       connecting: '连接中',
@@ -3990,9 +4180,27 @@ export const zhOverrides = {
       connection: label => `连接：${label}`,
       recentActivity: '最近活动',
       viewAllLogs: '查看全部日志 →',
-      messagingPlatforms: '消息平台'
+      messagingPlatforms: '消息平台',
+      machineStatus: (machine, status) => `${machine} 状态：${status}`,
+
+      address: '地址',
+      deviceActions: device => `${device} 的设备详情和操作`,
+      expandAgentsFor: device => `展开 ${device} 的智能体`,
+      collapseAgentsFor: device => `收起 ${device} 的智能体`,
+      openInSettings: '在设置中打开',
+      ordering: '排序',
+      troubleshootConnection: '排查连接问题',
+      viewActivity: '查看活动',
+      reconnectDevice: '重新连接此设备',
+      checkAgain: '重新检查',
+      switchToMachine: '切换到这个网关',
+      machineSettings: '网关',
+      restartTitle: '重启网关？',
+      restartBody: '这个网关上正在运行的回复会停止。几秒后它会恢复并自动重新连接。'
     },
     approvalMode: {
+      perProfile: '按配置档案设置',
+      perProfileDescription: '审批模式按配置档案单独设置。打开对应的机器人或配置档案以更改其模式。',
       title: '审批模式',
       ariaLabel: mode => `审批模式：${mode}`,
       manual: '手动',
@@ -4024,6 +4232,12 @@ export const zhOverrides = {
       closeCommandCenter: '关闭命令中心',
       openCommandCenter: '打开命令中心',
       showTerminal: '显示终端',
+      promptCacheLive: '缓存有效',
+      promptCacheCold: '缓存失效',
+      promptCacheLiveTitle: until =>
+        `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
+      promptCacheColdTitle: '提示缓存已失效 — 下一条消息会按全价重新处理完整提示',
+      togglePromptCache: '提示缓存',
       hideTerminal: '隐藏终端',
       gateway: '网关',
       backend: '后端',
@@ -4166,12 +4380,9 @@ export const zhOverrides = {
     terminalCloseAll: '关闭全部',
     terminalNewOn: '新建终端于…',
     terminalGatewayRemoved: '已移除的网关',
-    terminalGatewayRemovedBody:
-      '此终端所在的网关已被移除，无法重新打开。请关闭此标签页。',
-    terminalGatewayNoShellBody:
-      '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
-    terminalDisconnectedBody:
-      '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
+    terminalGatewayRemovedBody: '此终端所在的网关已被移除，无法重新打开。请关闭此标签页。',
+    terminalGatewayNoShellBody: '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
+    terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
     addToChat: '添加到对话'
   },
 
@@ -4248,6 +4459,12 @@ export const zhOverrides = {
     advanced: {
       label: '高级',
       description: '面向开发者。终端、文件、差异、状态栏和布局，按你的设置显示。'
+    },
+    actions: {
+      switchToAdvanced: '切换到高级模式',
+      switchToSimple: '切换到简洁模式',
+      currentlySimple: '当前为简洁模式',
+      currentlyAdvanced: '当前为高级模式'
     }
   },
 
@@ -4258,6 +4475,7 @@ export const zhOverrides = {
     hideStripTab: title => `隐藏 ${title}`,
     zoneMenuLabel: title => `${title} 的区域选项`,
     lastTabKeptTitle: '保留最后一个标签',
+    resizePanes: '调整窗格大小',
     lastTabKeptBody: '该区域至少需要一个可见标签。请先显示另一个标签，或折叠整个侧边栏。',
     toggleStripTab: title => `切换 ${title} 标签`,
     minimize: '最小化',
@@ -4329,6 +4547,7 @@ export const zhOverrides = {
     thread: {
       loadingSession: '正在加载会话',
       showEarlier: '显示更早的消息',
+      showNewer: '显示更新的消息',
       loadingResponse: 'Hermes 正在加载回复',
       loadingLocalModel: model => `正在将 ${model} 载入内存`,
       processingPrompt: '正在处理提示词',
@@ -4338,6 +4557,8 @@ export const zhOverrides = {
       thought: '已思考',
       thoughtBriefly: '思考了片刻',
       thoughtFor: duration => `思考了 ${duration}`,
+      worked: '已工作',
+      workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本轮耗时 ${duration}`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
@@ -4348,7 +4569,7 @@ export const zhOverrides = {
       react: '回应',
       dismissError: '关闭错误',
       errorGenericProvider: 'AI 服务',
-      ...zhErrorLayers,
+      ...zhErrorCard,
       errorCodes: {
         ...zhErrorCodes,
         provider_policy_blocked: {
@@ -4399,7 +4620,7 @@ export const zhOverrides = {
         },
         usage_window: {
           title: '包含用量已用完',
-          body: '你的方案包含的用量已用完，将在重置后恢复。在 /topup 中添加额度即可继续。'
+          body: '你的方案包含的用量已用完，将在重置后恢复。在 /billing topup 中添加额度即可继续。'
         }
       },
       errorAuthKinds: {
@@ -4435,6 +4656,7 @@ export const zhOverrides = {
       errorRetryScheduledCancel: '取消',
       errorStartNewSession: '开始新会话',
       errorSwitchProvider: '切换服务商',
+      errorConnectProvider: '使用其他服务商',
       errorSignInAgain: provider => `重新登录 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登录已过期或被撤销。请重新登录以继续聊天。`,
       errorOpenLogs: '打开日志',
@@ -4450,8 +4672,15 @@ export const zhOverrides = {
       copyFullResponse: '复制完整回复',
       readAloudFullResponseHint: '按住 Shift 点击：朗读完整回复',
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
+      failedTurnRetry: {
+        before: '你的请求未被处理。',
+        action: '再次发送',
+        after: '，如果你仍希望我执行它。'
+      },
       editMessage: '编辑消息',
       expandMessage: '展开消息',
+      pinPrompts: '固定提示',
+      unpinPrompts: '取消固定提示',
       scrollToBottom: '滚动到底部',
       stop: '停止',
       restorePrevious: '恢复上一个检查点',
@@ -4524,6 +4753,7 @@ export const zhOverrides = {
       copyFile: '复制文件',
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
+      notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',
@@ -4550,6 +4780,12 @@ export const zhOverrides = {
       resultUnavailable: '结果不可用',
       resultInterrupted: '已中断',
       memoryWriteNoted: '已记下记忆写入',
+      previewSummary: size => `当前为预览（共 ${size}）`,
+      previewSummaryUnknown: '当前为预览',
+      showAllOutput: '显示全部',
+      loadingFullOutput: '加载中…',
+      loadFullOutputFailed: '无法加载完整输出',
+      retryLoadFullOutput: '重试',
       actions: {
         read: '已读取',
         reading: '正在读取',
@@ -4606,9 +4842,10 @@ export const zhOverrides = {
   prompts: {
     gatewayDisconnected: 'Hermes 网关未连接',
     sudoSendFailed: '无法发送 sudo 密码',
+    sudoRequestClosed: '命令已不再等待密码。请再运行一次。',
     secretSendFailed: '无法发送密钥',
     sudoTitle: '管理员密码',
-    sudoDesc: '输入 sudo 密码前，请先检查命令。密码会发送给执行命令的 agent，并在本次会话中缓存。',
+    sudoDesc: '输入 sudo 密码前，请先检查命令。Hermes 将密码保存在内存中，并传给 sudo 而不是模型，用于此命令及本次会话中之后的任何 sudo 命令。命令的输出仍会发送给模型。',
     sudoCommandUnavailable: '此 agent 未提供命令。如果无法在对话中确认，请取消。',
     sudoInstallDesc:
       'Hermes 需要你的 sudo 密码，以在网关主机上安装 Bot Screen 软件包（TigerVNC + Xfce）。它只会发送到该主机。',
@@ -4645,13 +4882,18 @@ export const zhOverrides = {
 
   desktop: {
     audioReadFailed: '无法读取录制的音频',
+    sessionOpenFailed: '无法打开此会话',
     sessionUnavailable: '会话不可用',
+    sessionOwnerConflictTitle: '无法打开此聊天',
+    sessionOwnerConflictBody:
+      '已打开另一个具有相同 ID 的聊天。请先关闭它，或在新窗口中打开此聊天。',
     createSessionFailed: '无法创建新会话',
     promptFailed: '提示词发送失败',
     providerCredentialRequired: '发送第一条消息前请先添加提供方凭据。',
     emptySlashCommand: '空 slash 命令',
     slashCommandIgnoredTitle: '命令未发送',
     slashCommandIgnoredBody: 'Slash 命令不能与附件同时使用。请移除附件或单独发送命令。',
+    steerAttachmentsIgnoredBody: '引导消息无法携带附件；请使用 /queue，或在本轮结束后发送。',
     desktopCommands: '桌面端命令',
     skillCommandsAvailable: count => `${count} 个技能命令可用。`,
     warningLine: message => `警告：${message}`,
@@ -4667,6 +4909,7 @@ export const zhOverrides = {
     setProfileFailed: '设置配置档案失败',
     sttDisabled: '设置中已禁用语音转文字。',
     stopFailed: '停止失败',
+    stopRetry: '重试',
     regenerateFailed: '重新生成失败',
     editFailed: '编辑失败',
     editTurnUnavailable: '此回合已不在服务器历史中（可能已被压缩移除）。',
@@ -4714,6 +4957,8 @@ export const zhOverrides = {
     openImage: '打开图片',
     downloadImage: '下载图片',
     savingImage: '正在保存图片',
+    previousImage: '上一张图片',
+    nextImage: '下一张图片',
     zoomIn: '放大',
     zoomOut: '缩小',
     resetZoom: '重置缩放',

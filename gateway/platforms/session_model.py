@@ -26,7 +26,7 @@ def _display_base_url(value: str) -> str:
         parts = urlsplit(value)
         if not parts.scheme or not parts.hostname:
             return ""
-        parts.port  # Reject malformed ports rather than echoing possible credentials.
+        _ = parts.port  # Reject malformed ports rather than echoing possible credentials.
     except ValueError:
         return ""
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))

@@ -9,16 +9,27 @@ import logging
 import os
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 # Kept at module level on purpose: importing this module must fail when the dotenv install is
 # wiped (#57828) so early recovery provably runs before third-party imports (test_early_recovery).
-# The parser internals are imported lazily below because gateway tests stub ``sys.modules["dotenv"]``.
-import dotenv
+# The parser internals live in ``hermes_cli.dotenv_parser`` because gateway tests stub ``sys.modules["dotenv"]``.
+import dotenv  # dotenv-reader: ok — #57828 early-recovery import sentinel
+from hermes_cli.dotenv_parser import (
+    dotenv_assigned,
+    dotenv_has_quoted_name as _quoted_name,
+    dotenv_multiline,
+    load_dotenv_dict,
+    parse_dotenv_bindings_text,
+    parse_dotenv_file as _parse_dotenv_file,
+    resolve_dotenv_assignments as _resolve_dotenv_assignments,
+)
 from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
+from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +95,13 @@ _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
 _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
+# The environment this process was launched with, copied by the first ``load_hermes_dotenv()`` (every entry
+# point runs it before anything else writes ``os.environ``). ``docker -e`` / compose ``env_file`` credentials
+# live only here, never in ``.env``, so ``reload_env()`` must not drop them for their absence (#69738).
+# None until that first load: nothing is known to be launch-supplied, and reload keeps its old removal.
+# ``environ_before_dotenv`` cannot serve: it peels back only what dotenv passes published, so a value
+# code or a save wrote later would read as launch-supplied and a deleted .env line would never drop.
+_LAUNCH_ENVIRON: dict[str, str] | None = None
 
 # Per-process credentials a parent mints and injects into the child's environment (the Desktop shell /
 # a link-style launcher spawns `hermes dashboard` with a fresh HERMES_DASHBOARD_SESSION_TOKEN and keeps
@@ -106,8 +124,6 @@ _PROFILE_MANAGED_ENV_KEYS: frozenset[str] = frozenset({
 def _env_keys_defined_in_dotenv(path: Path) -> set[str]:
     """KEY names assigned in a dotenv file (including empty ``KEY=``), via the same tokenizer that installs
     profile scopes — a key the installer sees is a key the dashboard scrub sees (BOM'd first line included)."""
-    from agent.secret_scope import load_env_file
-
     return set(load_env_file(path))
 
 
@@ -254,10 +270,9 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         return {}
 
     try:
-        from agent.secret_scope import _is_global_env, load_env_file
         from agent.secret_sources.registry import apply_all
 
-        local_env = {name: value for name, value in os.environ.items() if _is_global_env(name)}
+        local_env = {name: value for name, value in os.environ.items() if is_global_env(name)}
         local_env.update(load_env_file(home / ".env"))
         # Mirror load_hermes_dotenv()'s .op.env bootstrap (1Password token lives in gitignored .op.env)
         # or cold profiles fail 1Password hydration. .env wins.
@@ -366,6 +381,13 @@ def _format_offending_chars(value: str, limit: int = 3) -> str:
     return ", ".join(seen)
 
 
+def _cleaned_credential(key: str, value: str) -> str:
+    """*value* as ``_sanitize_loaded_credentials`` leaves it: non-ASCII stripped from a credential name."""
+    if value.isascii() or not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
+        return value
+    return value.encode("ascii", errors="ignore").decode("ascii")
+
+
 def _sanitize_loaded_credentials() -> None:
     """Strip non-ASCII from credential env vars (``_CREDENTIAL_SUFFIXES``) so the codebase never sees them.
 
@@ -374,11 +396,9 @@ def _sanitize_loaded_credentials() -> None:
     provider-side "invalid API key" errors (see #6843).
     """
     for key, value in list(os.environ.items()):
-        if not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
+        cleaned = _cleaned_credential(key, value)
+        if cleaned == value:
             continue
-        if value.isascii():
-            continue
-        cleaned = value.encode("ascii", errors="ignore").decode("ascii")
         os.environ[key] = cleaned
         if key in _WARNED_KEYS:
             continue
@@ -399,51 +419,71 @@ def _sanitize_loaded_credentials() -> None:
         )
 
 
-def _parse_dotenv_file(path: Path) -> list[tuple[str, str | None]]:
-    """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order."""
-    raw = path.read_bytes()
-    try:
-        # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
-        # first key name and silently drop it from os.environ under its canonical name.
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raw = raw.removeprefix(codecs.BOM_UTF8)
-        text = raw.decode("latin-1")
-    # Imported here, not at module level: gateway tests stub ``sys.modules["dotenv"]`` with a bare module
-    # exposing only ``load_dotenv``, and ``gateway.run`` imports this module at import time.
-    from dotenv.main import DotEnv
-
-    return list(DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=False).parse())
-
-
 def _dotenv_lookup_env(load_pass: int | None) -> dict[str, str]:
     """``os.environ`` with every value an earlier pass (any pass, for ``None``) published peeled back to
     its baseline — what ``${VAR}`` resolves against (see ``_DOTENV_PUBLISHED``). Caller holds the lock."""
-    lookup_env = dict(os.environ)
-    for name, (baseline, published, published_pass) in _DOTENV_PUBLISHED.items():
-        if published_pass != load_pass and lookup_env.get(name) == published:
+    return _peel_dotenv_output(dict(os.environ), _DOTENV_PUBLISHED, load_pass)
+
+
+def _peel_dotenv_output(env: dict[str, str], published: dict[str, tuple[str | None, str, int]],
+                        load_pass: int | None) -> dict[str, str]:
+    """*env* with every value *published* records from a pass other than *load_pass* peeled back to its
+    baseline, in place."""
+    for name, (baseline, value, published_pass) in published.items():
+        if published_pass != load_pass and env.get(name) == value:
             if baseline is None:
-                del lookup_env[name]  # absent, so ``${VAR:-default}`` takes the default again
+                del env[name]  # absent, so ``${VAR:-default}`` takes the default again
             else:
-                lookup_env[name] = baseline
-    return lookup_env
+                env[name] = baseline
+    return env
 
 
-def _resolve_dotenv_assignments(
-    assignments: list[tuple[str, str | None]], lookup_env: dict[str, str], *, override: bool,
-) -> dict[str, str | None]:
-    """Expand ``${VAR}`` / ``${VAR:-default}`` like ``dotenv.main.resolve_variables``, minus the live
-    ``os.environ``: a line sees *lookup_env* and the file's earlier lines (earlier lines win under
-    *override*, the environment otherwise)."""
-    from dotenv.variables import parse_variables
+def dotenv_publication_lock() -> threading.RLock:
+    """The lock a dotenv load holds while it publishes into ``os.environ`` and ``_DOTENV_PUBLISHED``.
+    Holding it, a copy of both is one moment's (``launch_profile_policy``'s capture). Lock order: this
+    lock before ``launch_profile_policy``'s own; this module never calls into that one while holding it."""
+    return _DOTENV_LOCK
 
-    resolved: dict[str, str | None] = {}
-    for name, value in assignments:
-        if value is not None:
-            lookup = {**lookup_env, **resolved} if override else {**resolved, **lookup_env}
-            value = "".join(atom.resolve(lookup) for atom in parse_variables(value))
-        resolved[name] = value
-    return resolved
+
+def dotenv_publication_record() -> dict[str, tuple[str | None, str, int]]:
+    """A copy of this process's dotenv publication record (``_DOTENV_PUBLISHED``)."""
+    with _DOTENV_LOCK:
+        return dict(_DOTENV_PUBLISHED)
+
+
+def dotenv_lookup_from(env: dict[str, str], record: dict[str, tuple[str | None, str, int]]) -> dict[str, str]:
+    """What ``${VAR}`` resolves against in *env*, a copy of ``os.environ`` taken with *record*: this
+    process's dotenv output peeled back by that record (a later reload's record no longer matches it)."""
+    return _peel_dotenv_output(dict(env), record, None)
+
+
+def _capture_launch_environ() -> None:
+    global _LAUNCH_ENVIRON
+    with _DOTENV_LOCK:
+        if _LAUNCH_ENVIRON is None:
+            _LAUNCH_ENVIRON = dict(os.environ)
+
+
+def disown_launch_value(name: str) -> None:
+    """Hand *name* to ``.env``: a save, a removal, or a reload that reads it there ends its launch claim,
+    even when the value matches what the process was launched with — or deleting the line later would
+    keep it, unlike the same line present at startup (``_LOADED_DOTENV_KEYS``)."""
+    with _DOTENV_LOCK:
+        if _LAUNCH_ENVIRON is not None:
+            _LAUNCH_ENVIRON.pop(name, None)
+
+
+def launch_supplied(name: str) -> bool:
+    """Whether ``os.environ[name]`` still holds the value this process was launched with (before its first
+    dotenv load; credential cleanup by ``_sanitize_loaded_credentials`` included). A value set or replaced
+    since — by a dotenv file, a save, or code — is not. Neither is a name a non-managed dotenv file
+    defined (``_LOADED_DOTENV_KEYS``): ``.env`` owns it, even when the launch environment already held the
+    same value, as in the ``hermes --tui`` gateway child, which inherits its parent's loaded ``.env``."""
+    with _DOTENV_LOCK:
+        if name in _LOADED_DOTENV_KEYS:
+            return False
+        launch = (_LAUNCH_ENVIRON or {}).get(name)
+        return launch is not None and os.environ.get(name) in (launch, _cleaned_credential(name, launch))
 
 
 def environ_before_dotenv(name: str) -> str | None:
@@ -451,6 +491,12 @@ def environ_before_dotenv(name: str) -> str | None:
     process's dotenv passes published peeled back. None when it was not set there."""
     with _DOTENV_LOCK:
         return _dotenv_lookup_env(None).get(name)
+
+
+def environ_before_dotenv_all() -> dict[str, str]:
+    """:func:`environ_before_dotenv` for every name at once, as a copy."""
+    with _DOTENV_LOCK:
+        return _dotenv_lookup_env(None)
 
 
 def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[str] = frozenset()) -> dict[str, str]:
@@ -479,18 +525,30 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
             if value is not None and (override or name not in lookup_env)}
 
 
-def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None) -> dict[str, str]:
+def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
+                        live_names: Callable[[str], bool] | None = None) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the home's
     ``.env`` then the administrator-managed ``.env``, both with override and ``${VAR}`` expanded by the
     same rules against the process's own environment (this process's dotenv output peeled back), each
     layer seeing the one before. External secret sources and the project ``.env`` are not included.
-    *lookup_env* replaces that environment: another profile's file must not resolve against this one's."""
+    *lookup_env* replaces that environment: another profile's file must not resolve against this one's.
+    With it, *live_names* marks the names that read the process's own environment instead: a line naming one
+    sees its live value, set or unset, and one a line assigns takes what the live resolution gives it (what a
+    load published), which later lines then see. ``HERMES_HOME`` reads *home* in both, as the load of *home*
+    saw it: an embedding host mirrors the active turn's profile into the live env's."""
     from hermes_cli import managed_scope
 
     managed_dir = managed_scope.get_managed_dir()
     layers = [home / ".env", *([managed_dir / ".env"] if managed_dir is not None else [])]
+    live_env = None
     if lookup_env is not None:
         lookup_env = dict(lookup_env)
+        if live_names is not None:
+            with _DOTENV_LOCK:
+                live_env = _dotenv_lookup_env(None)
+            lookup_env = {k: v for k, v in lookup_env.items() if not live_names(k)}
+            lookup_env.update((k, v) for k, v in live_env.items() if live_names(k))
+            live_env["HERMES_HOME"] = lookup_env["HERMES_HOME"] = str(home)
     else:
         with _DOTENV_LOCK:
             lookup_env = _dotenv_lookup_env(None)
@@ -500,10 +558,53 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None)
             assignments = _parse_dotenv_file(path)
         except OSError:
             continue
-        for name, value in _resolve_dotenv_assignments(assignments, lookup_env, override=True).items():
+        resolved = _resolve_dotenv_assignments(assignments, lookup_env, override=True, live_env=live_env,
+                                               live_names=live_names)
+        for name, value in resolved.items():
             if value is not None:
                 lookup_env[name] = out[name] = value
     return out
+
+
+def profile_dotenv_lookup(home: Path) -> dict[str, str]:
+    """Isolated ``${VAR}`` fallback mapping for *home* (peeled launch env vs process-global-only)."""
+    home_path = Path(home)
+
+    if is_process_home(home_path):
+        with _DOTENV_LOCK:
+            return _dotenv_lookup_env(None)
+    return global_env_snapshot(home_path)
+
+
+def resolve_profile_dotenv(home: Path, *, include_managed: bool = True) -> dict[str, str]:
+    """Read-only resolved dotenv dict for *home* with launch-vs-satellite ``${VAR}`` isolation.
+
+    * Respects ``profiles_run_elsewhere``: skips *home*'s own ``.env`` for a home run elsewhere
+      (still reads the host's admin-managed ``.env`` when *include_managed=True*, matching
+      ``_bootstrap_env`` and ``build_profile_secret_scope``).
+    * For this process's launch home, ``${VAR}`` falls back to the peeled launch environment.
+    * For any other (routed/satellite) home, ``${VAR}`` falls back only to process-global vars
+      (``is_global_env``) plus ``HERMES_HOME=str(home)``, never the launch profile's secrets.
+    * Set *include_managed=False* for single-file checks (e.g. per-profile channel credential
+      collision detection) where an admin-managed ``.env`` overlay should not be attributed to
+      the profile's own file.
+    """
+    home_path = Path(home)
+    runs_elsewhere = _home_runs_elsewhere(home_path)
+    if runs_elsewhere and not include_managed:
+        return {}
+    lookup = profile_dotenv_lookup(home_path)
+
+    if runs_elsewhere:
+        from hermes_cli import managed_scope
+
+        managed_dir = managed_scope.get_managed_dir()
+        if managed_dir is None:
+            return {}
+        return load_dotenv_dict(managed_dir / ".env", lookup_env=lookup, override=True)
+    if include_managed:
+        return resolve_home_dotenv(home_path, lookup_env=lookup)
+    return load_dotenv_dict(home_path / ".env", lookup_env=lookup, override=True)
 
 
 def _release_bridge_claim(name: str) -> None:
@@ -589,30 +690,7 @@ def _dotenv_assignments(path: Path) -> list:
     """``(name, raw value)`` pairs of one dotenv file as the loader will see it once
     ``_sanitize_env_file_if_needed`` has run: :func:`_parse_dotenv_file` plus the sanitizer's UTF-16
     rewrite and NUL strip, for the pre-boot bootstrap reads that run before the sanitizer."""
-    raw = path.read_bytes()
-    if raw.startswith(codecs.BOM_UTF16_LE) or raw.startswith(codecs.BOM_UTF16_BE):
-        # Notepad "Unicode": ``_sanitize_env_file_if_needed`` rewrites it as UTF-8 before the loader
-        # reads it, so parse it as that rewrite will -- bootstrap / stage2 run before the sanitizer
-        # and must select the same backend the runtime then boots.
-        try:
-            with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16", newline=None) as f:
-                text = f.read()
-        except UnicodeDecodeError:
-            text = raw.decode("latin-1")
-    else:
-        try:
-            # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
-            # first key name and silently drop it from os.environ under its canonical name.
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raw = raw.removeprefix(codecs.BOM_UTF8)
-            text = raw.decode("latin-1")
-    text = text.replace("\x00", "")  # the sanitizer strips NULs too (BOM-less UTF-16 / NUL-padded ASCII)
-    # Imported here, not at module level: gateway tests stub ``sys.modules["dotenv"]`` with a bare module
-    # exposing only ``load_dotenv``, and ``gateway.run`` imports this module at import time.
-    from dotenv.main import DotEnv
-
-    return list(DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=False).parse())
+    return _parse_dotenv_file(path, decode_utf16=True, strip_nul=True)
 
 
 def _home_runs_elsewhere(home: Path) -> bool:
@@ -803,33 +881,6 @@ class DotenvNotUtf8(OSError):
     re-encode every other byte, so it is refused."""
 
 
-def _dotenv_bindings(raw: bytes) -> list:
-    """*raw*'s assignments, comments and errors as python-dotenv (this loader's parser) reads them, in file
-    order, decoded as latin-1 like a file that is not UTF-8 (every line break and quote is ASCII); their
-    ``original.string`` values joined give the text back."""
-    from dotenv.parser import parse_stream
-    return list(parse_stream(io.StringIO(raw.decode("latin-1").removeprefix("\u00ef\u00bb\u00bf"))))
-
-
-def dotenv_multiline(raw: bytes) -> bool:
-    """Whether the ``.env`` *raw* holds a quoted value over several lines, which a line-by-line edit would cut
-    after its first line (or remove a look-alike line from)."""
-    return any(b.key is not None and not b.error and "\n" in b.original.string.strip() for b in _dotenv_bindings(raw))
-
-
-def dotenv_assigned(raw: bytes) -> list[str]:
-    """The names python-dotenv reads as assignments in the ``.env`` *raw* (a look-alike line inside another
-    quoted value is not one)."""
-    return [b.key for b in _dotenv_bindings(raw) if b.key is not None and not b.error]
-
-
-def _quoted_name(raw: bytes, key: str) -> bool:
-    """Whether *raw* assigns *key* under a quoted name (``'KEY'=value``), which python-dotenv reads as *key* and
-    the line-by-line reader does not see."""
-    return any(b.key == key and not b.error and b.original.string.strip().removeprefix("export").lstrip()[:1] == "'"
-               for b in _dotenv_bindings(raw))
-
-
 def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | None:
     """Remove every assignment of *key* from the ``.env`` at *env_path* whole, as python-dotenv reads it, when the
     file holds a quoted value over several lines or assigns *key* under a quoted name; every other byte stays
@@ -848,8 +899,7 @@ def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | N
         return False
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     kept, found = [bom], False
-    from dotenv.parser import parse_stream
-    for binding in parse_stream(io.StringIO(text[len(bom):])):
+    for binding in parse_dotenv_bindings_text(text[len(bom):]):
         if binding.key == key and not binding.error:
             lead = binding.original.string[:len(binding.original.string) - len(binding.original.string.lstrip())]
             kept.append(lead[:lead.rfind("\n") + 1])
@@ -892,11 +942,16 @@ def load_hermes_dotenv(
     fallback that only fills gaps when the user env exists (and overrides shell vars when it does not).
     *home_elsewhere* is a caller's answer to :func:`_home_runs_elsewhere` for the home; None asks."""
     from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.terminal_notify import claim_osc7577_token
 
+    # Every entry point loads its env here first: the pane's OSC 7577 token leaves os.environ before a
+    # secret source (or anything after it) can start a child that inherits it.
+    claim_osc7577_token()
     # The private bootstrap supplies credentials explicitly; do not rehydrate
     # profile behavior, external secret plugins, or managed env in this worker.
     if worker_config_snapshot() is not None:
         return []
+    _capture_launch_environ()
     # Process home on purpose (never the per-turn override): a startup .env load must not follow a routed
     # profile — see the multiplex guard below.
     from hermes_constants import get_process_hermes_home
@@ -1075,8 +1130,6 @@ def _revoke_secret_source_writes(home_path: Path, *, keep) -> None:
     if not writes and not claims:
         return
     try:
-        from agent.secret_scope import load_env_file
-
         owned_by_dotenv = set(load_env_file(Path(home_path) / ".env")) | _MANAGED_DOTENV_KEYS
     except Exception:
         owned_by_dotenv = set(_MANAGED_DOTENV_KEYS)
@@ -1377,7 +1430,9 @@ def _record_secret_source_writes(home_key: str, report, supplied: set[str], envi
         earlier = previous.get(name)
         # Re-applied over our own earlier write: the pre-source value is the one recorded then.
         prior = earlier[2] if earlier is not None and earlier[1] == before else before
-        writes[name] = (applied.source, _published_value(name, staged), prior)
+        pub = _published_value(name, staged)
+        assert pub is not None
+        writes[name] = (applied.source, pub, prior)
         if os.environ[name] == writes[name][1]:
             held.append(name)
     if writes:
@@ -1415,12 +1470,16 @@ def _load_secrets_config(home_path: Path) -> dict:
         return {}
     # Prefer the shared raw-config cache: this is the first config.yaml read of a normal startup, so
     # populating it lets main.py's early bridge and hermes_logging reuse one parse instead of 3-4.
+    # read_raw_config() reads get_config_path(), which follows a routed task's home override, so it
+    # is only this home's config when that path is ours; a routed task asking for the launch home
+    # would otherwise get its own profile's secrets: section.
     if home_path == _process_hermes_home():
         try:
-            from hermes_cli.config import read_raw_config
+            from hermes_cli.config import get_config_path, read_raw_config
 
-            data = read_raw_config() or {}
-            return data.get("secrets") or {}
+            if get_config_path() == config_path:
+                data = read_raw_config() or {}
+                return data.get("secrets") or {}
         except Exception:
             pass
     # Routed profiles re-enter their scope on every poll/turn; only re-parse after the file changed.

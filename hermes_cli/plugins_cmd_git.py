@@ -265,8 +265,12 @@ def _run_plugin_git(
     a network verb talks to; it runs anonymously first and a stored user credential for that host
     is attached only when the remote refuses anonymous access (private repos)."""
     from hermes_cli.git_credentials import run_git_with_credential_fallback
+    from hermes_cli.update_custody import GIT_NO_DETACH
+
+    # Fetches (including lazy ones during checkout) must not leave a repack writing
+    # into a staging or preview clone after its caller starts removing it.
     return run_git_with_credential_fallback(
-        [git_exe, *args], auth_url, env=noninteractive_git_env(), capture_output=True, text=True,
+        [git_exe, *GIT_NO_DETACH, *args], auth_url, env=noninteractive_git_env(), capture_output=True, text=True,
         encoding='utf-8', errors='replace', timeout=timeout, cwd=str(target))
 
 

@@ -14,7 +14,6 @@ sign-in gate:
 
 from __future__ import annotations
 
-import html
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -24,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_ssh as ssh
+from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
 
 router = APIRouter()
 
@@ -35,7 +35,6 @@ _STATUS: tuple[tuple[type, int], ...] = (
     (oauth.OAuthSignInError, 502),
     (ssh.SshReachError, 502),
 )
-_NO_STORE = {"Cache-Control": "no-store"}
 
 
 def http_error(exc: Exception) -> HTTPException | None:
@@ -59,7 +58,7 @@ async def _call(fn: Callable[[], Any]) -> Any:
 
 
 def _ssh_entry(connection_id: str) -> dict:
-    entry = next((c for c in store.read_registry()["connections"] if c["id"] == connection_id), None)
+    entry = store.find_connection(connection_id)
     if entry is None:
         raise store.NoSuchConnection(f'No connection with id "{connection_id}".')
     if entry.get("kind") != "ssh":
@@ -102,11 +101,6 @@ async def oauth_sign_out(connection_id: str) -> dict:
     return {"ok": True}
 
 
-_PAGE = ('<!doctype html><meta charset="utf-8"><title>{title}</title>'
-         '<body style="font:15px system-ui;margin:3rem;text-align:center">'
-         '<h2>{title}</h2><p>{body}</p>')
-
-
 @router.get(oauth.CALLBACK_PATH)
 async def oauth_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
     """The loopback redirect the remote sends the browser to. Answers a page only: the tokens stay
@@ -116,10 +110,20 @@ async def oauth_callback(code: str = "", state: str = "", error: str = "", error
             code=code, state=state, error=error, error_description=error_description))
     except (oauth.OAuthSignInError, store.NoSuchConnection, store.ConnectionStoreError,
             store.ConnectionStoreBusy) as exc:
-        page = _PAGE.format(title="Sign-in failed", body=html.escape(str(exc)))
-        return HTMLResponse(page, status_code=400, headers=_NO_STORE)
-    page = _PAGE.format(title="&#10003; Signed in", body="You can close this tab and return to Hermes.")
-    return HTMLResponse(page, headers=_NO_STORE)
+        page = render_oauth_callback_page(
+            heading="Sign-in failed.",
+            subtitle=str(exc),
+            status="error",
+            pill="Gateway connection",
+        )
+        return HTMLResponse(page, status_code=400, headers=CALLBACK_SECURITY_HEADERS)
+    page = render_oauth_callback_page(
+        heading="Signed in.",
+        subtitle="You can close this tab and return to Hermes Agent.",
+        status="success",
+        pill="Gateway connection",
+    )
+    return HTMLResponse(page, headers=CALLBACK_SECURITY_HEADERS)
 
 
 # ── SSH ──────────────────────────────────────────────────────────────────────

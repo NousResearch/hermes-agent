@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.releases import handoff
 from scripts.releases import lanes as lane_set
 from tests.ci import workflow_steps
 from tests.ci.desktop_release_roles import (
@@ -101,9 +102,11 @@ def test_untrusted_claims_route_only_to_read_only_native_legs_and_skip_linux(unt
                 assert evaluate(jobs[gates[target]]["env"]["SELECTED_BUILD_SUCCEEDED"],
                                 untrusted_inputs, bad_needs, job_if=False) is False, (target, bad)
 
-    for target, name in linux_builds(jobs).items():
+    linux_jobs = _workflow("desktop-release-linux.yml")["jobs"]
+    for target, name in linux_builds(linux_jobs).items():
         assert target in LINUX_TARGETS
-        assert not gate(jobs[name]["if"], untrusted_inputs, needs), name
+        if untrusted_inputs.get("tag"):
+            assert not gate(linux_jobs[name]["if"], untrusted_inputs, needs), name
 
 
 @pytest.mark.parametrize("trusted_tag", ["v0.33.0", CANARY_TAG])
@@ -319,6 +322,7 @@ def test_claim_staging_runs_the_controller_recorder_on_the_built_artifacts(
     extra_bin = tmp_path / "bin"
     extra_bin.mkdir()
     _built_packages(staged, target)
+    built = {path.relative_to(staged).as_posix() for path in staged.rglob("*") if path.is_file()}
     if target == "darwin-arm64":
         ditto = extra_bin / "ditto"
         ditto.write_text("#!/usr/bin/env bash\nset -e\n[ \"$1\" = -x ] && [ \"$2\" = -k ] && mkdir -p \"$4/Hermes.app\"\n", encoding="utf-8")
@@ -349,6 +353,13 @@ def test_claim_staging_runs_the_controller_recorder_on_the_built_artifacts(
                 assert path.is_relative_to(staged.resolve()), (flag, call)
     (record,) = [call for call in calls if call["module"] == "scripts.bundles.release_artifacts"]
     assert ("--legacy-commit-build" in record["argv"]) == (legacy == "true")
+    # The upload's patterns select exactly the built packages and the metadata the record step wrote.
+    metadata = Path(record["cwd"], record["argv"][record["argv"].index("--out") + 1])
+    metadata.write_text("{}", encoding="utf-8")
+    (upload,) = [call for call in calls if call["module"] == "scripts.releases.handoff"]
+    root = Path(upload["cwd"], upload["argv"][upload["argv"].index("--root") + 1])
+    includes = [upload["argv"][i + 1] for i, arg in enumerate(upload["argv"]) if arg == "--include"]
+    assert set(handoff._select_files(root, includes)) == built | {metadata.relative_to(staged).as_posix()}
 
 
 @pytest.mark.parametrize("target", [*NATIVE_TARGETS, "termux"])
@@ -372,18 +383,20 @@ def test_claim_staging_reads_the_unreviewed_packages_without_the_r2_secrets(targ
 
 # What a build leg that rewrote its own upload could add next to its packages: a sidecar the
 # recorder would trust, a metadata file or a package the recorder never reads (Store, another
-# arch, a second DMG, a stray blockmap, any of them hidden), a nested package, or a symlinked
-# deb directory.
+# arch, a second DMG, a stray blockmap, any of them hidden), a nested package, a blockmap whose
+# package isn't there, or a symlink in place of a package or the deb directory.
 _PLANTED = {"win32-x64": ("version-info-x64.json", "nested/HermesBundled-0.33.0-win-x64.msix",
-                          "Store-HermesBundled-0.33.0-win-x64.msix", "HermesBundled-0.33.0-win-arm64.msix"),
+                          "Store-HermesBundled-0.33.0-win-x64.msix", "HermesBundled-0.33.0-win-arm64.msix",
+                          "<package symlink>"),
             "win32-arm64": ("version-info-arm64.json", "metadata-windows-arm64.json",
                             ".Other-0.33.0-win-arm64.msix"),
             "darwin-arm64": ("metadata-macos-arm64.json", "nested/HermesBundled-0.33.0-mac-arm64.zip",
                              "Other-0.33.0-mac-arm64.dmg", "HermesBundled-0.33.0-mac-x64.dmg", "evil.blockmap",
                              ".Other-0.33.0-mac-arm64.dmg", ".evil.blockmap",
-                             "HermesBundled-0.33.0-mac-arm64.dmg.blockmap.blockmap"),
+                             "HermesBundled-0.33.0-mac-arm64.dmg.blockmap.blockmap",
+                             "Other-0.33.0-mac-arm64.dmg.blockmap", "<package symlink>"),
             "termux": ("metadata-termux-aarch64.json", "deb/nested/hermes-agent_0.33.0_aarch64.deb", "<deb symlink>",
-                       "deb/.other_0.33.0_aarch64.deb")}
+                       "deb/.other_0.33.0_aarch64.deb", "<package symlink>")}
 
 
 @pytest.mark.parametrize("target,planted", [(t, p) for t, paths in _PLANTED.items() for p in paths])
@@ -401,6 +414,10 @@ def test_claim_staging_refuses_anything_but_the_built_packages(tmp_path, target,
     if planted == "<deb symlink>":
         (staged / "deb").rename(tmp_path / "elsewhere")
         (staged / "deb").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    elif planted == "<package symlink>":
+        package = min(path for path in staged.rglob("*") if path.is_file())
+        package.rename(tmp_path / package.name)
+        package.symlink_to(tmp_path / package.name)
     else:
         (staged / planted).parent.mkdir(parents=True, exist_ok=True)
         (staged / planted).write_text("{}", encoding="utf-8")
@@ -590,13 +607,40 @@ def test_every_cache_save_step_skips_commit_and_channel_claims():
 
 
 def test_win32_assembly_cache_uses_exact_key_without_prefix_restore_keys():
-    jobs = _workflow("desktop-bundled-release.yml")["jobs"]
-    assembler = jobs[universal_assembler(jobs)]
-    assert assembler["cache-mode"] == "read"
-    restore = next(step for step in assembler["steps"]
-                   if step.get("name") == "Restore the bundle-assembly caches")
-    assert "win32-assembly-v1-" in restore["with"]["key"]
-    assert "restore-keys" not in restore["with"]
+    # Both candidate (desktop-release-win32-bundle.yml) and direct-dispatch (desktop-bundled-release.yml)
+    # assemblers keep inline post-checkout setup so older maintenance commits without new local actions
+    # still check out and assemble; keep their cache, install, and OIDC signing steps in lockstep order.
+    tracked_names = {
+        "Set up the locked build toolchain",
+        "Restore the bundle-assembly caches",
+        "Install the locked Windows bundle tooling",
+        "Azure login (OIDC)",
+        "Mint federated token for the signing dlib",
+    }
+    shared_sequences: dict[str, list[dict]] = {}
+    for workflow_name in ("desktop-release-win32-bundle.yml", "desktop-bundled-release.yml"):
+        jobs = _workflow(workflow_name)["jobs"]
+        assembler = jobs[universal_assembler(jobs)]
+        assert assembler["cache-mode"] == "read", workflow_name
+        sequence: list[dict] = []
+        for step in assembler["steps"]:
+            name = step.get("name")
+            if name not in tracked_names:
+                continue
+            if name == "Restore the bundle-assembly caches":
+                assert "win32-assembly-v1-" in step["with"]["key"], workflow_name
+                assert "restore-keys" not in step["with"], workflow_name
+            if name == "Set up the locked build toolchain":
+                assert step["with"]["save-tools-cache"] is False, workflow_name
+                assert step["with"]["cache-node"] is False, workflow_name
+                # Direct-dispatch gates archive-inputs on disposable inputs; candidate always sets true.
+                normalized = {**step, "with": {k: v for k, v in step["with"].items() if k != "archive-inputs"}}
+                sequence.append(normalized)
+            else:
+                sequence.append(step)
+        assert {step["name"] for step in sequence} == tracked_names, workflow_name
+        shared_sequences[workflow_name] = sequence
+    assert shared_sequences["desktop-release-win32-bundle.yml"] == shared_sequences["desktop-bundled-release.yml"]
 
 
 def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_sandbox():
@@ -614,8 +658,11 @@ def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_
     assert with_termux == frozenset({"windows", "macos-arm64", "smoke", "termux"})
     runs = lane_set.jobs_to_run(with_termux, "commit")
     assert {job for job, active in runs.items() if active} == {
+        "archive-inputs",
         "candidates-darwin-arm64", "candidates-win32-arm64", "candidates-win32-x64",
-        "candidates-win32-bundle", "candidates-termux", "candidate-manifest", "publish-commit",
+        "candidates-win32-bundle", "candidates-termux",
+        "smoke-darwin-arm64", "smoke-win32-arm64", "smoke-win32-x64",
+        "candidate-manifest", "publish-commit",
     }
 
     # Commit concurrency isolates per claim tag; stable/sandbox/reconciler ignore Commit release runs.
@@ -640,10 +687,11 @@ def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_
     assert gate(sandbox_wf["jobs"]["build"]["if"], {}, {}, github=stable_wf_run)
 
     # Desktop store submission never runs on commit claims, and post-build receipt tag step is retired.
-    desktop = _workflow("desktop-bundled-release.yml")["jobs"]
-    store_if = desktop["stable-store"]["if"]
-    assert not gate(store_if, {"release-phase": "publish", "skip-store": False, "tag": COMMIT_TAG},
+    publish_jobs = _workflow("desktop-release-publish.yml")["jobs"]
+    store_if = publish_jobs["stable-store"]["if"]
+    assert not gate(store_if, {"skip-store": False, "tag": COMMIT_TAG},
                     {"validate": {"result": "success"}})
+    desktop = _workflow("desktop-bundled-release.yml")["jobs"]
     assert not any("commit_build receipt" in step.get("run", "")
                    for step in desktop["commit-builds-summary"]["steps"])
     assert desktop["stage-receipt-darwin-arm64"]["cache-mode"] == "read"

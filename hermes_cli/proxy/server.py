@@ -133,6 +133,11 @@ async def _open_upstream(request: web.Request, rel_path: str, body: bytes, cred:
     if request.query_string:  # preserved verbatim
         upstream_url = f"{upstream_url}?{request.query_string}"
     fwd_headers = _filter_headers(request.headers)
+    if cred.extra_headers:
+        present = {key.lower() for key in fwd_headers}
+        for key, value in cred.extra_headers:
+            if key.lower() not in present:
+                fwd_headers[key] = value
     fwd_headers["Authorization"] = f"{cred.token_type} {cred.bearer}"
     logger.debug("proxy: forwarding %s %s -> %s (body=%d bytes)", request.method, rel_path, upstream_url, len(body))
     try:

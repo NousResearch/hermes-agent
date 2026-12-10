@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tools import file_operations
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from tools.file_operations import ShellFileOperations
 from tools.file_operations_search import _macos_protected_search_exclusions
 

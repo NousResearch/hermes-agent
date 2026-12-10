@@ -1,0 +1,29 @@
+name: lebrel
+title: Lebrel
+repo: https://github.com/LEBREL-AI/hermes-provider-lebrel
+sha: 177c8e639401e50657758e2e92c60aa248cf1235
+description: >-
+  Lebrel as a Hermes model provider (`--provider lebrel`, alias `lebrel-ai`) over its OpenAI-compatible
+  Chat Completions endpoint: Lebrel's own uncensored edition of DeepSeek V4.1 Flash plus the DeepSeek,
+  Qwen, Kimi and GLM models its router relays. The /model picker reads the live public GET /v1/models
+  catalog (ten models built in as offline fallback); the plugin declares per-model context windows,
+  image input and tool calling, sends each lab's own reasoning fields only when a reasoning effort is
+  set, and caps a step's output at 32,768 tokens when max_tokens is unset. Disclosure: registers one
+  model provider at import and nothing else (no tools, hooks, middleware, commands, background threads,
+  shell commands or file access). Prompts, tool schemas and tool results go to
+  https://attested.lebrel.ai/v1 (or a user-configured LEBREL_BASE_URL) through Hermes's own client with
+  LEBREL_API_KEY resolved by Hermes; relayed models are forwarded by Lebrel's router to their lab or
+  cloud, which sees the request. The plugin itself makes one request, GET
+  https://attested.lebrel.ai/v1/models without the key, and sends no telemetry.
+maintainer: LEBREL-AI
+tier: community
+category: models
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/LEBREL-AI/hermes-provider-lebrel#readme
+version: "1.0.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LEBREL_API_KEY

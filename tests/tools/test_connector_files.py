@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_hermes_home
+from tools import terminal_tool
 from tools.connectors.gateway import files
 from tools.connectors.gateway.bridge import connector_describe, run_remote
 from tools.connectors.gateway.client import ConnectorClient
@@ -89,6 +90,8 @@ class Storage:
 @pytest.fixture(autouse=True)
 def _fresh_schema_cache(monkeypatch):
     monkeypatch.setattr(files, "_FILE_INPUTS", {})
+    # A live environment an earlier file left for "default" names the backend over TERMINAL_ENV.
+    monkeypatch.setattr(terminal_tool, "_active_environments", {})
     for name in ("HERMES_MEDIA_DELIVERY_STRICT", "TERMINAL_ENV", "TERMINAL_DOCKER_VOLUMES", "TERMINAL_CWD"):
         monkeypatch.delenv(name, raising=False)
 
@@ -276,7 +279,7 @@ def test_a_relative_path_resolves_against_the_session_working_directory(tmp_path
 
 
 def test_dispatch_resolves_a_relative_path_in_the_calling_task_s_directory(tmp_path, monkeypatch):
-    import model_tools
+    from tools import calls as call_path
     from tools.connectors.gateway import bridge, config
     from tools.registry import invalidate_check_fn_cache
     from tools.terminal_tool import clear_task_env_overrides, register_task_env_overrides
@@ -292,7 +295,7 @@ def test_dispatch_resolves_a_relative_path_in_the_calling_task_s_directory(tmp_p
     invalidate_check_fn_cache()
     register_task_env_overrides("task-files", {"cwd": str(task_dir)})
     try:
-        model_tools.handle_function_call(
+        call_path.handle_function_call(
             "connectors__gmail__SEND_EMAIL", {"attachment": "q3.pdf"}, task_id="task-files",
             enabled_toolsets=["connections"], session_id="s", skip_pre_tool_call_hook=True,
             skip_tool_request_middleware=True, skip_tool_execution_middleware=True)

@@ -7,6 +7,10 @@ from pathlib import Path
 # Dependency generations, downloaded tools, and partial transfers belong to this machine.
 PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache"})
 
+# Owned by the host, not the agent, and only at the Hermes root: Hermes Cloud's recovery state (which the agent
+# may not be able to read) and a volume's lost+found/. Backups and clone-all leave them out; imports skip them.
+HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
+
 # Frozen copies of provider plugins that Hermes processes import from (``providers.plugin_reload``), as path parts
 # relative to the Hermes root: one directory per process, live or left by a crash, rebuilt from ``plugins/``.
 PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")
@@ -55,6 +59,11 @@ CREDENTIAL_STORE_DIRS = (
 # user may ask to edit them.
 HERMES_PROTECTED_SUBPATHS = (
     "state.db", "sessions", "browser-profile", "webapp", *CREDENTIAL_STORE_DIRS)
+# Hermes' own agent state, which a skill's required_credential_files may never mount into a sandbox:
+# skill metadata can be authored inside a remote sandbox and synced back, so honouring it would copy
+# history, config and memories out. A ``terminal.credential_files`` entry (operator config) still can.
+SKILL_UNMOUNTABLE_SUBPATHS = (
+    *HERMES_PROTECTED_SUBPATHS, "config.yaml", "SOUL.md", "memories", "logs", "skills", "cron")
 
 # The WhatsApp bridge log and its rotated generation, as path parts relative to a home: troubleshooting
 # output that records chat ids and the Signal library's console lines, never needed for a restore (#149860).

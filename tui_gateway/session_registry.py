@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
+from .resume import read_with_retry as _resume_read_with_retry
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -122,7 +123,7 @@ def _wire_session_agent(sid: str, key: str, agent) -> bool:
     display.memory_notifications."""
     notify_registered = False
     with contextlib.suppress(Exception):
-        from tools.approval import load_permanent_allowlist, register_gateway_notify
+        from approval.gate import load_permanent_allowlist, register_gateway_notify
         register_gateway_notify(key, lambda data: _emit_approval_request(sid, data))
         notify_registered = True
         load_permanent_allowlist()
@@ -171,6 +172,7 @@ def _attach_built_agent(sid: str, current: dict, agent) -> bool:
         if _sessions.get(sid) is not current:
             return False
         current["agent"] = agent
+        current["agent_error_surface"] = None
     # A workspace move can land while construction is still in flight.
     _register_session_cwd(current)
     _session_todo_state(current)
@@ -206,7 +208,7 @@ def _finish_agent_build(sid: str, key: str, current: dict, *, notify_registered:
         replaced = _sessions.get(sid) is not current
     if replaced and notify_registered:
         with contextlib.suppress(Exception):
-            from tools.approval import unregister_gateway_notify
+            from approval.gate import unregister_gateway_notify
             unregister_gateway_notify(key)
     # Dedicated profile handle: hand it to the agent that will be torn down, else close it (build
     # failed, or `replaced`: this agent is discarded and _teardown_session never reaches it).
@@ -242,6 +244,7 @@ def _start_agent_build(sid: str, session: dict) -> None:
             # Closed/reaped before the build started: nothing will ever attach an agent to this
             # record, yet ``agent_ready`` must be set so a prompt waiting on it fails instead of hanging.
             session["agent_error"] = AGENT_BUILD_ABANDONED
+            session["agent_error_surface"] = None
             ready.set()
             return
         notify_registered, scopes, session_db, persistence = False, None, None, None
@@ -255,6 +258,7 @@ def _start_agent_build(sid: str, session: dict) -> None:
                 # Replaced mid-build: the finally still sets ``agent_ready`` with ``agent`` None, so record
                 # why — a turn admitted against this record refuses with the real reason (#111531).
                 current["agent_error"] = AGENT_BUILD_ABANDONED
+                current["agent_error_surface"] = None
                 return
             tokens = _set_session_context(key, cwd=_session_cwd(current))
             # Global-remote: bind the session profile's HERMES_HOME and hand the agent that profile's db —
@@ -281,6 +285,7 @@ def _start_agent_build(sid: str, session: dict) -> None:
                 # Same contract as the replaced-before-attach exit above: a turn admitted against
                 # this record must refuse with the real reason rather than a generic missing agent.
                 current["agent_error"] = AGENT_BUILD_ABANDONED
+                current["agent_error_surface"] = None
                 with contextlib.suppress(Exception):
                     if hasattr(agent, "close"):
                         agent.close()
@@ -291,13 +296,18 @@ def _start_agent_build(sid: str, session: dict) -> None:
             _announce_built_agent(sid, key, current, agent)
         except (Exception, ConfigBackendUnavailable) as e:  # health: allow BLE001 -- reported as agent_error + error event
             from agent.auxiliary_unavailable import ProviderNotConfiguredError
+            from agent.error_surface import build_error_surface_from_exception
             current["agent_error"] = str(e)
+            surface = None if isinstance(e, ProviderNotConfiguredError) else build_error_surface_from_exception(e)
+            auth_or_provider_surface = surface if isinstance(surface, dict) and surface.get("layer") in ("auth", "provider") else None
+            current["agent_error_surface"] = auth_or_provider_surface
             # A client can route "no provider is set up" to its setup flow instead of a dead-end
             # error toast — but only if it can tell. The sentence is for the reader, the code is
             # for the client; older clients keep matching the text.
             _emit("error", sid, {
                 "message": agent_init_failed_message(e),
-                **({"code": "provider_not_configured"} if isinstance(e, ProviderNotConfiguredError) else {})})
+                **({"code": "provider_not_configured"} if isinstance(e, ProviderNotConfiguredError) else {}),
+                **({"error_surface": auth_or_provider_surface} if auth_or_provider_surface is not None else {})})
         finally:
             _finish_agent_build(
                 sid, key, current, notify_registered=notify_registered, scopes=scopes, session_db=session_db,
@@ -462,7 +472,7 @@ def _deferred_session_record(
     """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent."""
     now = time.time()
     return {
-        "agent": None, "agent_error": None, "agent_ready": threading.Event(), "attached_images": [],
+        "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
         "close_on_disconnect": close_on_disconnect, "active_session_lease": lease, "cols": cols,
         "created_at": now, "cwd": cwd, "display_history_prefix": display_history_prefix or [],
         "edit_snapshots": {}, "explicit_cwd": bool(explicit_cwd), "history": history,
@@ -597,10 +607,11 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 # the first real turn (prompt.submit) reopens it. But a restart discarded the
                 # busy-queue, so retire never-drained accept rows (#125577) before the read —
                 # with #128508 the reopen (and its retire) no longer runs on this path.
-                if handle is not None:
-                    handle.sessions.retire_undrained_queue_rows(stored_id)
-                raw_history, display_history, prefix = _load_resume_transcript(
-                    handle, stored_id, model_history_only=model_history_only)
+                def read():
+                    if handle is not None:
+                        handle.sessions.retire_undrained_queue_rows(stored_id)
+                    return _load_resume_transcript(handle, stored_id, model_history_only=model_history_only)
+                raw_history, display_history, prefix = _resume_read_with_retry(read)
             # Display keeps the full transcript; the model-fed history uses the
             # same canonicalization as gateway resume and the send path.
             history = canonicalize_replay_history(raw_history)
@@ -623,7 +634,7 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
             if _sessions.get(sid) is not session:
                 return
             message = resume_failed_message(exc)
-            session.update(resume_hydrating=False, resume_history_error=message, agent_error=message)
+            session.update(resume_hydrating=False, resume_history_error=message, agent_error=message, agent_error_surface=None)
             session["resume_history_ready"].set()
             session["agent_ready"].set()
             _emit("session.resume_progress", sid, {"message": message, "phase": "history", "status": "failed"})

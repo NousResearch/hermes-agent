@@ -3,7 +3,7 @@ import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from 
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
-import { prepareDefaultNewSession } from '@/app/session/new-session-route'
+import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
@@ -13,12 +13,15 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import {
   type CommandsCatalogLike,
   type DesktopActionId,
+  desktopCatalogAdvertises,
   type DesktopCommandSurface,
   type DesktopPickerId,
+  desktopRetiredSlashNotice,
   desktopSlashUnavailableMessage,
   desktopSubcommandUnavailableMessage,
   isDesktopSlashCommand,
-  resolveDesktopCommand
+  resolveDesktopCommand,
+  submittedDesktopSlashName
 } from '@/lib/desktop-slash-commands'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
@@ -27,8 +30,9 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
+import { beginProfilePick } from '@/store/default-profile'
 import { applyGoalStatusText } from '@/store/goals'
-import { dismissNotification, notify, notifyError } from '@/store/notifications'
+import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -53,6 +57,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -71,6 +76,7 @@ import type {
   SessionTitleResponse,
   SlashExecResponse
 } from '../../../types'
+import type { BranchTarget } from '../use-session-actions/options'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
@@ -98,6 +104,9 @@ import {
 // host is still compressing (#97948).
 export const SESSION_COMPRESS_TIMEOUT_MS = 660_000
 const WAKE_START_TIMEOUT_MS = 180_000
+
+const compressNoticeAction = (summary: NonNullable<SessionCompressResponse['summary']>) =>
+  summary.blocked_by_data_policy ? { action: RECOVERY_ACTIONS.openCompressionModel() } : {}
 
 const wakeDeviceLabel = (device?: WakeInputDeviceStatus): string => {
   if (!device) {
@@ -152,7 +161,8 @@ interface SlashCommandDeps {
     text: string,
     storedSessionId?: string | null
   ) => void
-  branchCurrentSession: () => Promise<boolean>
+  // Forks the chat the command resolved against, never the foreground one.
+  branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
   createBackendSessionForSend: (preview?: string | null) => Promise<string | null>
@@ -168,7 +178,7 @@ interface SlashCommandDeps {
   requestGateway: GatewayRequest
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
   selectedStoredSessionIdRef: MutableRefObject<string | null>
-  startFreshSessionDraft: () => void
+  startFreshSessionDraft: (options?: { title?: string }) => void
   submitPromptText: (rawText: string, options?: SubmitTextOptions) => Promise<boolean>
   updateSessionState: (
     sessionId: string,
@@ -177,8 +187,23 @@ interface SlashCommandDeps {
   ) => ClientSessionState
 }
 
+/** Local rows kept only for backends that predate a retirement (`/hatch` is now `/pet hatch`). */
+const OLDER_BACKEND_ACTIONS: ReadonlySet<string> = new Set(['hatch'])
+
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
+
+/** `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
+function openPetGenerator(arg: string): void {
+  const concept = arg.trim()
+
+  // Open first: opening on a clean slate resets the generator, which would wipe a seeded prompt.
+  openPetGenerate()
+
+  if (concept) {
+    $petGenInput.set(concept)
+  }
+}
 
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
   const projected = 'display' in dispatch ? dispatch.display?.trim() : ''
@@ -648,12 +673,33 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           withSlashOutput
         }),
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
-        new: async () => {
-          prepareDefaultNewSession()
-          startFreshSessionDraft()
+        // `/new <name>` titles the new chat, as in the CLI and TUI.
+        new: async ({ arg }) => {
+          // `/new` typed in a chat starts the next chat with that chat's agent,
+          // like the sidebar's New chat on a viewed chat; only an ownerless
+          // composer (a blank draft) falls back to the generic default.
+          const owner = destination.owner
+
+          if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {
+            prepareNewSessionFor(
+              typeof owner === 'string' ? { profile: owner, route: null } : { profile: owner.profile, route: owner },
+              beginProfilePick()
+            )
+          } else {
+            prepareDefaultNewSession()
+          }
+
+          startFreshSessionDraft({ title: arg })
         },
-        branch: async () => {
-          await branchCurrentSession()
+        // Same target ladder as every other session command: a split tile's
+        // `/branch` forks the tile's chat on the tile's machine and profile, not
+        // the foreground's. Never mints a session: a bare draft has nothing to fork.
+        branch: async ({ sessionHint }) => {
+          await branchCurrentSession(
+            sessionHint
+              ? { owner: destination.owner, runtimeId: sessionHint, storedSessionId: initialStoredId }
+              : undefined
+          )
         },
         // Desktop owns the active turn, while the historical slash worker
         // only stops background terminal processes. Interrupt the exact chat
@@ -953,6 +999,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               }
 
               notify({
+                ...compressNoticeAction(result.summary),
                 durationMs: 5_000,
                 id: noticeId,
                 kind: aborted ? 'error' : 'success',
@@ -1194,6 +1241,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
+            const commitPick = beginProfilePick()
             const key = pinNewChatProfile(match.name)
             intent = currentNewChatIntent()
             await ensureGatewayProfile(key)
@@ -1201,6 +1249,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             if (intent !== currentNewChatIntent()) {
               return
             }
+
+            commitPick()
 
             // Capture the source the swap landed on (null on the v1 profile path)
             // so the draft's owner matches the socket that will mint it.
@@ -1262,8 +1312,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             await refreshSessions().catch(() => undefined)
             renderSlashOutput(
               finalTitle
-                ? `Session title set: ${finalTitle}${queued ? ' (queued while session initializes)' : ''}`
-                : 'Session title cleared.'
+                ? translateNow('promptNotices.sessionCommands.titleSet', finalTitle, queued)
+                : translateNow('promptNotices.sessionCommands.titleCleared')
             )
           } catch (err) {
             renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
@@ -1293,21 +1343,17 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         journey: async () => {
           openMemoryGraph()
         },
-        // /hatch opens the pet generator overlay (the desktop's rich, multi-step
-        // generate→pick→hatch→adopt flow). A typed description seeds the prompt
-        // so `/hatch a cyber fox` lands on the composer step prefilled.
-        hatch: async ({ arg }) => {
-          const concept = arg.trim()
-
-          if (concept) {
-            $petGenInput.set(concept)
-          }
-
-          openPetGenerate()
-        },
+        // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
+        hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
           const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
           const lower = sub.toLowerCase()
+
+          // `/pet hatch <description>` opens the pet generator overlay (the desktop's multi-step
+          // generate→pick→hatch→adopt flow); `/pet hatch a cyber fox` lands on the composer step prefilled.
+          if (lower === 'hatch') {
+            return openPetGenerator(ctx.arg.trim().slice(sub.length))
+          }
 
           if (lower === 'list' || lower === 'gallery' || lower === 'browse' || lower === 'all') {
             openCommandPalettePage('pets')
@@ -1459,16 +1505,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // The whole dispatcher: resolve the command's desktop surface, then act on
       // its kind. No per-command ladder — behavior lives in the registry.
       async function runSlash(commandText: string, sessionHint?: string, recordInput = true): Promise<void> {
-        const command = commandText.trim()
-        const { name, arg } = parseSlashCommand(command)
+        const typedCommand = commandText.trim()
+        const { name: typedName, arg } = parseSlashCommand(typedCommand)
 
-        if (!name) {
+        if (!typedName) {
           // The composer draft was already cleared on submit, and slash input
           // never lands in the Up-arrow history ring (it derives from sent user
           // messages) — so without this restore, any payload after a degenerate
           // slash (`/ text`, `/` + newline) is lost forever. Hand it back.
-          if (command.replace(/^\/+/, '').trim()) {
-            setComposerDraft(command)
+          if (typedCommand.replace(/^\/+/, '').trim()) {
+            setComposerDraft(typedCommand)
           }
 
           const sessionId = await ensureSessionId(sessionHint)
@@ -1476,6 +1522,23 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           if (sessionId) {
             appendSessionTextMessage(sessionId, 'system', copy.emptySlashCommand)
           }
+
+          return
+        }
+
+        // A plugin's `/my_tool` typed as `/my-tool` runs under the spelling THIS session's catalog
+        // registered (`_` and `-` are one character); the argument text is kept verbatim.
+        const submittingSession = sessionHint || initialRuntimeId
+        const name = submittedDesktopSlashName(`/${typedName}`, submittingSession).slice(1)
+        const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
+        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
+        // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
+        // skill routing. Without a catalog, slash.exec answers it the same way.
+        const retiredNotice = desktopRetiredSlashNotice(`/${name}`, submittingSession)
+
+        if (retiredNotice) {
+          const resolved = await withSlashOutput(ctx)
+          resolved?.render(retiredNotice)
 
           return
         }
@@ -1493,7 +1556,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }).catch(() => undefined)
         }
 
-        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         const surface = resolveDesktopCommand(`/${name}`)?.surface
 
         switch (surface?.kind) {
@@ -1508,6 +1570,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return openPicker(surface.picker, ctx)
 
           case 'action':
+            // An older backend's fallback row runs only when that backend's loaded catalog lists the
+            // command; an unloaded catalog or a current backend gets the command, and answers it.
+            if (OLDER_BACKEND_ACTIONS.has(surface.action) && !desktopCatalogAdvertises(`/${name}`, submittingSession)) {
+              return runExec(ctx)
+            }
+
             return actionHandlers[surface.action](ctx)
 
           case 'rpc':

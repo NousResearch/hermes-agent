@@ -78,6 +78,17 @@ def test_one_plugin_cannot_take_over_or_clear_another_plugins_marker(root):
     assert pre.run_elsewhere("ops").plugin == "sandbox-plugin"
 
 
+def test_mark_publishes_the_marker_on_a_python_without_os_link(root, monkeypatch):
+    """Termux's bionic CPython has no ``os.link`` at all (#158513): the missing attribute takes
+    the same path as a filesystem without hard links."""
+    monkeypatch.delattr(os, "link", raising=False)
+
+    entry = pre.mark_profile_run_elsewhere("ops", "sandbox-plugin")
+
+    assert pre.run_elsewhere("ops").plugin == "sandbox-plugin"
+    assert [item.name for item in entry.path.parent.iterdir()] == ["ops.json"]
+
+
 @pytest.mark.parametrize("profile, plugin", [("../evil", "sandbox-plugin"), ("ops", ""), ("ops", None)])
 def test_mark_rejects_bad_profile_ids_and_plugin_names(root, profile, plugin):
     with pytest.raises(ValueError):
@@ -188,7 +199,7 @@ def test_worktree_sweep_reads_the_pins_of_a_marked_profile(root, tmp_path):
     import sqlite3
     import time
 
-    from tools import delegate_tool_resumable as resumable
+    from agent.subagents import resumable
 
     def record(db, sid, document, *, state, pinned):
         assert resumable._write(db, lambda ledger: resumable._upsert(
@@ -594,11 +605,12 @@ def test_no_agent_is_built_in_the_directory_of_a_marked_link(root, linked):
 
 def test_no_env_value_is_read_from_the_directory_of_a_marked_link(root, linked):
     from agent import secret_scope
+    from hermes_cli import profile_env
 
     (linked / ".env").write_text("LINKED_KEY=written-by-the-backend-elsewhere\n", encoding="utf-8")
-    assert secret_scope.load_env_file(linked / ".env") == {"LINKED_KEY": "written-by-the-backend-elsewhere"}
+    assert profile_env.load_env_file(linked / ".env") == {"LINKED_KEY": "written-by-the-backend-elsewhere"}
     pre.mark_profile_run_elsewhere("linked", "sandbox-plugin")
-    assert secret_scope.load_env_file(linked / ".env") == {}
+    assert profile_env.load_env_file(linked / ".env") == {}
     assert "LINKED_KEY" not in secret_scope.build_profile_secret_scope(linked)
 
 

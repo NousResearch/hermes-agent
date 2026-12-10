@@ -35,7 +35,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Generator, List, Optional, Tuple
 
 from persistence.sqlite._state.common import path_is_under as _path_is_under
 from persistence.sqlite._state.common import stat_db_file_identity as _stat_db_file_identity
@@ -469,6 +469,22 @@ def other_generations_for_path(
         ]
 
 
+def wal_active(db_path: Path) -> bool:
+    """Whether the live shared holder for *db_path* writes in WAL mode, read from its open state without a
+    connection; False when no holder for that file is open, or when the file now at *db_path* is not the one the
+    holder opened (replaced out of band, or its identity unreadable)."""
+    try:
+        path = Path(db_path).resolve()
+    except OSError:
+        path = Path(db_path)
+    with _lock:
+        generation = _generations.get(path)
+        if generation is None or generation.retired or not generation.db._wal_active:
+            return False
+        identity = generation.identity
+    return identity is not None and _stat_db_file_identity(path) == identity
+
+
 def live_shared_session_dbs() -> list[StoreHolder]:
     """Snapshot of every live (non-retired) shared StoreHolder (refcounts untouched), for
     in-process maintenance. A concurrent final release may close an instance, in which
@@ -478,7 +494,7 @@ def live_shared_session_dbs() -> list[StoreHolder]:
 
 
 @contextlib.contextmanager
-def borrow_live_shared_session_dbs() -> Iterator[list[StoreHolder]]:
+def borrow_live_shared_session_dbs() -> Generator[list[StoreHolder], None, None]:
     """Borrow live handles with registry references pinned for the whole block.
 
     Maintenance must not operate on the unowned snapshot returned by

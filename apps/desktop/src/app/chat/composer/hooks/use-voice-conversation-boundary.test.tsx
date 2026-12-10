@@ -57,6 +57,7 @@ afterEach(() => {
   stopVoicePlayback()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.clearAllMocks()
   vi.restoreAllMocks()
 })
 

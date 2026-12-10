@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
-from persistence.sqlite._schema_ddl import _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _sql_json_extract, _sql_literal
+from persistence.sqlite._schema_ddl import (
+    _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
+)
 from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, EPOCH_MAX, EPOCH_MIN, SKILL_SCAFFOLD_SQL_LIKE,
 )
@@ -134,15 +136,14 @@ _RECOVERABLE_END_REASONS = ("agent_close", "ws_orphan_reap", "superseded_by_resu
 _RECOVERABLE_END_REASONS_SQL = ", ".join(f"'{reason}'" for reason in _RECOVERABLE_END_REASONS)
 
 
-def _non_continuation_child_sql(child: str = "", parent: str = "?") -> str:
-    """``  AND ...`` clauses rejecting children that are NOT compression continuations of *parent*
-    (branch/delegate/reset forks, tool sessions).  Markers are bound to the parent id: continuations
-    inherit ``model_config`` verbatim, so a marker naming another row is inherited, not a fork.
-    ``child`` is the column prefix (``""``, ``"c."``); single owner so prune and compression agree."""
-    return "".join(
-        f"  AND COALESCE({_sql_json_extract(f'{child}model_config', f'$.{marker}')}, '') != {parent}\n"
-        for marker in ("_branched_from", "_delegate_from", "_reset_from")
-    ) + f"  AND COALESCE({child}source, '') != 'tool'\n"
+
+# A row a subagent created: the ``_delegate_from`` marker, or ``created_source`` (which the peer stamp never
+# rewrites), unless the chat owns it (a /new continuation, or a row the user switched onto). The Python twin is
+# ``gateway.session_lifecycle.is_delegate_child_row``; format with ``a`` = the sessions alias.
+_DELEGATE_CHILD_SQL = (f"((COALESCE({_sql_json_extract('{a}.model_config', '$._delegate_from')}, '') <> ''"
+    " OR COALESCE({a}.created_source, '') = 'subagent')"
+    f" AND {_sql_json_extract('{a}.model_config', '$._reset_from')} IS NULL"
+    f" AND {_sql_json_extract('{a}.model_config', '$._chat_adopted')} IS NULL)")
 
 
 # Picker-visible rows: roots + branch/reset children (not subagent runs or compression continuations).
@@ -261,3 +262,24 @@ def _in_one_read(holder, read):
             if began and conn.in_transaction:
                 conn.execute("ROLLBACK")
     return holder._read_retrying_ioerr(run)
+
+
+# Child ``c`` continues compression-ended ``p`` (same predicate as compression's child lookup).
+_CONTINUATION_EDGE_SQL = "p.end_reason = 'compression'\n" + _non_continuation_child_sql("c.", "p.id")
+
+
+# A pin covers the whole conversation, but a store can hold a pinned segment whose later
+# continuations were published unpinned; those still belong to the pinned chat.
+_PINNED_TAIL_SQL = ("WITH RECURSIVE tail(id) AS ("
+                    " SELECT c.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id"
+                    f" WHERE COALESCE(p.pinned, 0) = 1 AND {_CONTINUATION_EDGE_SQL}"
+                    " UNION"
+                    " SELECT c.id FROM tail t JOIN sessions p ON p.id = t.id JOIN sessions c ON c.parent_session_id = p.id"
+                    f" WHERE {_CONTINUATION_EDGE_SQL}"
+                    ") SELECT id FROM tail")
+
+
+def _not_pinned_sql(alias: str = "s") -> str:
+    """Predicate sparing pinned rows and the unpinned continuations a pinned segment covers: pinned is a
+    durable keep flag, so every bulk prune, sweep and archive (``delete_empty_sessions`` too) applies it."""
+    return f"COALESCE({alias}.pinned, 0) = 0 AND {alias}.id NOT IN ({_PINNED_TAIL_SQL})"

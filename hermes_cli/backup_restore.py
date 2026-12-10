@@ -33,6 +33,7 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
@@ -473,6 +474,10 @@ class _Undeclared(ValueError):
     """No installed memory provider declares the path."""
 
 
+class _ProxyToken(ValueError):
+    """The path is a profile's proxy token, which an import never restores, whoever declares it."""
+
+
 _RERUN_REASON = ("left out because no memory provider installed when this import started declares this path; "
                  "this import installed memory provider plugin{} {}, so running the same import again may restore "
                  "this file")
@@ -516,19 +521,26 @@ class ExternalRestoreRoots:
 
     home: Path
     roots: frozenset[Path]  # resolved, under ``home``
+    hermes_root: Path  # the Hermes home the import restores into; its installation's proxy tokens are never written
     installed: frozenset[str] = frozenset()  # the memory providers installed when the import started
 
     def target(self, rel: str) -> Path:
         """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
-        the one the file lands in; ``ValueError`` naming why it may not be restored."""
+        the one the file lands in; ``ValueError`` naming why it may not be restored. A proxy token is
+        judged first (:class:`_ProxyToken`), so it is never reported as an undeclared path."""
         try:
             lexical = self.home.joinpath(*normalize_archive_parts(rel))
             target = lexical.parent.resolve() / lexical.name
             inside = target.resolve().is_relative_to(self.home)
-        except (OSError, RuntimeError, ValueError):
-            inside = False
+            token = inside and external_lands_on_proxy_token(target.relative_to(self.home).as_posix(), self.hermes_root)
+        except OSError as exc:  # a folder that cannot be resolved: reported with its own error
+            raise ValueError(str(exc)) from exc
+        except (RuntimeError, ValueError):
+            inside = token = False
         if not inside:
             raise ValueError("path traversal blocked")
+        if token:
+            raise _ProxyToken("a profile's proxy token is never restored")
         if not any(target.is_relative_to(root) for root in self.roots):
             raise _Undeclared("no installed memory provider declares this path; "
                               "install the provider, then re-run the import")
@@ -539,14 +551,17 @@ class ExternalRestoreRoots:
         targets: dict[str, Path] = {}
         refused: dict[str, str] = {}
         undeclared: set[str] = set()
+        skipped: set[str] = set()
         for member in (m for m in members if m.startswith(prefix)):
             try:
                 targets[member] = self.target(member[len(prefix):])
+            except _ProxyToken:
+                skipped.add(member)
             except ValueError as exc:
                 refused[member] = str(exc)
                 if isinstance(exc, _Undeclared):
                     undeclared.add(member)
-        return ExternalPlan(self, prefix, targets, refused, frozenset(undeclared))
+        return ExternalPlan(self, prefix, targets, refused, frozenset(undeclared), skipped=frozenset(skipped))
 
 
 @dataclass(frozen=True)
@@ -559,6 +574,7 @@ class ExternalPlan:
     targets: Mapping[str, Path]  # member -> the path it is written to
     refused: Mapping[str, str]  # member -> why it is not restored
     undeclared: frozenset[str] = frozenset()  # refused: no installed memory provider declares them
+    skipped: frozenset[str] = frozenset()  # proxy tokens: left out without a warning, as on a plain restore
     rerun: frozenset[str] = frozenset()  # undeclared members a second run of the same import may restore
     arrived: tuple[str, ...] = ()  # memory provider plugin folders this import added
 
@@ -659,7 +675,7 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
             roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
         except Exception as exc:  # one broken plugin must not block the rest of the restore
             logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
-    return ExternalRestoreRoots(home, frozenset(roots), frozenset(names))
+    return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
 
 
 def _default_new_file_mode() -> Optional[int]:

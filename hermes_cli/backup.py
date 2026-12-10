@@ -32,7 +32,7 @@ from hermes_cli.config_backend import drop_other_access, require_file_tooling, s
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
+    is_proxy_token_path, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -633,16 +633,12 @@ def _import_skipped(rel: str) -> bool:
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
 
 
-def _import_member_rel(member: str, prefix: str, hermes_root: Path) -> tuple[str, bool]:
+def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
     """Classify a member exactly as the restore does, for the integrity pre-flight: ``(rel, skipped)``. ``_external/``
-    members are home-relative, skipped here only on a proxy token (the import's :class:`ExternalPlan` decides the
-    rest); the others are HERMES_HOME-relative after ``prefix``."""
+    members are home-relative and left to the import's :class:`ExternalPlan` (declared paths, proxy tokens); the
+    others are HERMES_HOME-relative after ``prefix``."""
     if member.startswith(_EXTERNAL_PREFIX):
-        rel = member[len(_EXTERNAL_PREFIX):]
-        try:
-            return rel, external_lands_on_proxy_token(rel, hermes_root)
-        except OSError:
-            return rel, False  # checked like a kept member; the restore reports it
+        return member[len(_EXTERNAL_PREFIX):], False
     rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
     return rel, _import_skipped(rel)
 
@@ -713,7 +709,7 @@ def run_import(args) -> Optional[int]:
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
         live_records = _records_of_live_profiles(members, prefix, hermes_root)
-        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix, hermes_root)[1]
+        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]
                                              and _archived_record_name(m, prefix) not in live_records])
         if corrupt:
             _print_capped(f"Error: backup archive is damaged ({len(corrupt)} member(s) fail to "
@@ -847,16 +843,15 @@ def _import_members(
 
 
 def _import_external_member(
-    zf: zipfile.ZipFile, member: str, external: ExternalPlan, new_file_mode: int, errors: list[str], hermes_root: Path
+    zf: zipfile.ZipFile, member: str, external: ExternalPlan, new_file_mode: int, errors: list[str]
 ) -> bool:
-    """Publish one ``_external/`` member under the user's home; False when it is a profile's proxy token (never restored,
-    whoever declares it), or (with ``errors`` appended) when the plan made before the import refused it, its folder
-    changed since, or it cannot be written."""
+    """Publish one ``_external/`` member under the user's home; False when the plan left it out as a proxy token, or
+    (with ``errors`` appended) refused it, its folder changed since, or it cannot be written."""
+    if member in external.skipped:
+        return False
     try:
-        if external_lands_on_proxy_token(member[len(_EXTERNAL_PREFIX):], hermes_root):
-            return False
         target = external.confirm(member)
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
         errors.append(external.refusal(member, exc))
         return False
     try:
@@ -899,7 +894,7 @@ def _import_members_exclusive(
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
                 continue
-            if _import_external_member(zf, member, external, new_file_mode, errors, hermes_root):
+            if _import_external_member(zf, member, external, new_file_mode, errors):
                 restored += 1
                 restored_external += 1
             if restored % 500 == 0:

@@ -316,6 +316,7 @@ from hermes_cli.subcommands.egress import build_egress_parser
 from hermes_cli.subcommands.migrate import build_migrate_parser
 from hermes_cli.subcommands.checkpoints import build_checkpoints_parser
 from hermes_cli.subcommands.bundles import build_bundles_parser
+from hermes_cli._parser import attach_from, lone_group_command, parse_cli_args, parse_one_group
 from hermes_cli.subcommands.curator import build_curator_parser
 from hermes_cli.subcommands.pets import build_pets_parser
 from hermes_cli.subcommands.clipboard import build_clipboard_parser
@@ -2462,7 +2463,7 @@ def cmd_console(args):
 
 # Top-level subcommands known WITHOUT plugin discovery (which costs 500ms+ of
 # eager plugin imports). Keep in sync with the add_parser calls in
-# _build_cli_parser: a missing entry only costs a one-time discovery; an extra
+# _CLI_GROUPS: a missing entry only costs a one-time discovery; an extra
 # entry would let a plugin command silently fail to parse.
 _BUILTIN_SUBCOMMANDS = frozenset(
     {
@@ -2994,156 +2995,119 @@ def _register_plugin_cli_commands(subparsers) -> None:
         logging.getLogger(__name__).debug("Plugin CLI discovery failed: %s", _exc)
 
 
-def _build_cli_parser():
-    """Build the full ``hermes`` argparse tree -> ``(parser, subparsers)``.
+def _attach_lsp(subparsers) -> None:
+    """LSP is optional — a registration failure must not break the CLI."""
+    try:
+        from agent.lsp.cli import register_subparser as _lsp_register
+        _lsp_register(subparsers)
+    except Exception as _lsp_err:  # health: allow BLE001 -- moved as-is: optional LSP must never break the CLI
+        logger.debug("LSP CLI registration failed: %s", _lsp_err)
 
-    Registration ORDER is the ``hermes --help`` order; keep it stable. Groups
-    live in ``hermes_cli/subcommands/<group>.py`` with handlers injected so
-    those modules never import main.
+
+# (top-level names it registers, attach(subparsers, parser)) per command group. Order is the
+# ``hermes --help`` order; keep it stable. Groups live in ``hermes_cli/subcommands/<group>.py``
+# with handlers injected so those modules never import main. No names: plugin commands, which
+# a run of one built-in never needs.
+_CLI_GROUPS = (
+    (("model",), lambda sp, p: build_model_parser(sp, cmd_model=cmd_model)),
+    (("moa",), lambda sp, p: build_moa_parser(sp)),
+    (("fallback",), lambda sp, p: build_fallback_parser(sp)),
+    (("worktree",), lambda sp, p: build_worktree_parser(sp)),
+    (("browser",), lambda sp, p: build_browser_parser(sp)),
+    (("secrets",), lambda sp, p: build_secrets_parser(sp)),
+    # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
+    (("egress",), lambda sp, p: build_egress_parser(sp)),
+    (("migrate",), lambda sp, p: build_migrate_parser(sp)),
+    (("codex-runtime",), lambda sp, p: build_codex_runtime_parser(sp)),
+    (("gateway", "proxy"), lambda sp, p: build_gateway_parser(
+        sp, cmd_gateway=cmd_gateway, cmd_proxy=cmd_proxy, cmd_gateway_enroll=cmd_gateway_enroll)),
+    (("lsp",), lambda sp, p: _attach_lsp(sp)),
+    (("setup",), lambda sp, p: build_setup_parser(sp, cmd_setup=cmd_setup)),
+    (("whatsapp",), lambda sp, p: build_whatsapp_parser(sp, cmd_whatsapp=cmd_whatsapp)),
+    (("whatsapp-cloud",), lambda sp, p: build_whatsapp_cloud_parser(sp, cmd_whatsapp_cloud=cmd_whatsapp_cloud)),
+    (("slack",), lambda sp, p: build_slack_parser(sp, cmd_slack=cmd_slack)),
+    (("send",), lambda sp, p: attach_from("hermes_cli.send_cmd", "register_send_subparser", sp)),
+    (("login",), lambda sp, p: build_login_parser(sp, cmd_login=cmd_login)),
+    (("logout",), lambda sp, p: build_logout_parser(sp, cmd_logout=cmd_logout)),
+    (("auth",), lambda sp, p: build_auth_parser(sp, cmd_auth=cmd_auth)),
+    (("status",), lambda sp, p: build_status_parser(sp, cmd_status=cmd_status)),
+    (("pause", "resume"), lambda sp, p: build_pause_parser(sp)),
+    (("cron",), lambda sp, p: build_cron_parser(sp, cmd_cron=cmd_cron)),
+    (("webhook",), lambda sp, p: build_webhook_parser(sp, cmd_webhook=cmd_webhook)),
+    (("peer",), lambda sp, p: attach_from("hermes_cli.subcommands.peer", "build_peer_parser", sp)),
+    (("portal",), lambda sp, p: attach_from("hermes_cli.portal_cli", "add_parser", sp)),
+    (("kanban",), lambda sp, p: attach_from("hermes_cli.kanban", "build_parser", sp).set_defaults(func=cmd_kanban)),
+    (("project",), lambda sp, p: attach_from("hermes_cli.projects_cmd", "build_parser", sp).set_defaults(
+        func=cmd_project)),
+    (("hooks",), lambda sp, p: build_hooks_parser(sp, cmd_hooks=cmd_hooks)),
+    (("doctor",), lambda sp, p: build_doctor_parser(sp, cmd_doctor=cmd_doctor)),
+    (("verify",), lambda sp, p: build_verify_parser(sp, cmd_verify=cmd_verify)),
+    (("security",), lambda sp, p: build_security_parser(sp, cmd_security=cmd_security)),
+    (("approvals",), lambda sp, p: build_approvals_parser(sp, cmd_approvals=cmd_approvals)),
+    (("dump",), lambda sp, p: build_dump_parser(sp, cmd_dump=cmd_dump)),
+    (("debug",), lambda sp, p: build_debug_parser(sp, cmd_debug=cmd_debug)),
+    (("backup",), lambda sp, p: build_backup_parser(sp, cmd_backup=cmd_backup)),
+    (("checkpoints",), lambda sp, p: build_checkpoints_parser(sp)),
+    (("import",), lambda sp, p: build_import_cmd_parser(sp, cmd_import=cmd_import)),
+    (("cloud",), lambda sp, p: build_cloud_parser(sp)),
+    (("config",), lambda sp, p: build_config_parser(sp, cmd_config=cmd_config)),
+    (("skin",), lambda sp, p: build_skin_parser(sp, cmd_skin=cmd_skin)),
+    (("console",), lambda sp, p: build_console_parser(sp, cmd_console=cmd_console)),
+    (("pairing",), lambda sp, p: build_pairing_parser(sp, cmd_pairing=cmd_pairing)),
+    (("skills",), lambda sp, p: build_skills_parser(sp, cmd_skills=cmd_skills)),
+    (("bundles",), lambda sp, p: build_bundles_parser(sp)),
+    (("plugins",), lambda sp, p: build_plugins_parser(sp, cmd_plugins=cmd_plugins)),
+    ((), lambda sp, p: _register_plugin_cli_commands(sp)),
+    (("curator",), lambda sp, p: build_curator_parser(sp)),
+    (("pets",), lambda sp, p: build_pets_parser(sp)),
+    (("clipboard",), lambda sp, p: build_clipboard_parser(sp)),
+    (("journey", "learning", "memory-graph"), lambda sp, p: build_journey_parser(sp)),
+    (("memory",), lambda sp, p: build_memory_parser(sp, cmd_memory=cmd_memory)),
+    (("tools",), lambda sp, p: build_tools_parser(sp, cmd_tools=cmd_tools)),
+    (("computer-use",), lambda sp, p: build_computer_use_parser(sp)),
+    (("mcp",), lambda sp, p: build_mcp_parser(sp, cmd_mcp=cmd_mcp)),
+    (("connectors",), lambda sp, p: build_connectors_parser(sp)),
+    (("sessions",), lambda sp, p: build_sessions_parser(sp, cmd_sessions=cmd_sessions_lazy)),
+    (("insights",), lambda sp, p: build_insights_parser(sp, cmd_insights=cmd_insights)),
+    (("usage",), lambda sp, p: build_usage_parser(sp)),
+    (("monitoring",), lambda sp, p: build_monitoring_parser(sp, cmd_monitoring=cmd_monitoring)),
+    (("vault",), lambda sp, p: build_vault_parser(sp)),
+    (("update",), lambda sp, p: build_update_parser(sp, cmd_update=cmd_update)),
+    (("uninstall",), lambda sp, p: build_uninstall_parser(sp, cmd_uninstall=cmd_uninstall)),
+    (("acp",), lambda sp, p: build_acp_parser(sp, cmd_acp=cmd_acp)),
+    (("profile",), lambda sp, p: build_profile_parser(sp, cmd_profile=cmd_profile)),
+    (("completion",), lambda sp, p: build_completion_parser(sp, cmd_completion=cmd_completion, parser=p)),
+    (("dashboard", "serve"), lambda sp, p: build_dashboard_parser(
+        sp, cmd_dashboard=cmd_dashboard, cmd_dashboard_register=cmd_dashboard_register)),
+    (("webapp",), lambda sp, p: build_webapp_parser(sp, cmd_webapp=cmd_webapp)),
+    # "desktop" is canonical (Hermes-Setup.exe tells users to run it, so it
+    # must be the name --help shows); "gui" is a deprecated alias.
+    (("desktop", "gui"), lambda sp, p: build_gui_parser(sp, cmd_gui=cmd_gui)),
+    (("logs",), lambda sp, p: build_logs_parser(sp, cmd_logs=cmd_logs)),
+    (("prompt-size",), lambda sp, p: build_prompt_size_parser(sp, cmd_prompt_size=cmd_prompt_size)),
+)
+
+# Built-ins a tree holding only their own group parses exactly as the full tree does: a run of one
+# skips plugin discovery anyway, and ``completion`` prints the whole tree.
+_LONE_GROUP_COMMANDS = (
+    frozenset(name for names, _ in _CLI_GROUPS for name in names) & _BUILTIN_SUBCOMMANDS
+) - {"completion"}
+
+
+def _build_cli_parser(command: str | None = None):
+    """Build the ``hermes`` argparse tree -> ``(parser, subparsers)``.
+
+    With *command*, only the group that registers it: building every group costs ~0.15 s a run,
+    mostly the imports their handlers' modules pull in (:func:`hermes_cli._parser.lone_group_command`).
     """
     from hermes_cli._parser import build_top_level_parser
 
     parser, subparsers, chat_parser = build_top_level_parser()
     chat_parser.set_defaults(func=cmd_chat)
-
-    build_model_parser(subparsers, cmd_model=cmd_model)
-    build_moa_parser(subparsers)
-    build_fallback_parser(subparsers)
-    build_worktree_parser(subparsers)
-    build_browser_parser(subparsers)
-    build_secrets_parser(subparsers)
-    # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
-    build_egress_parser(subparsers)
-    build_migrate_parser(subparsers)
-    build_codex_runtime_parser(subparsers)
-    build_gateway_parser(
-        subparsers, cmd_gateway=cmd_gateway, cmd_proxy=cmd_proxy, cmd_gateway_enroll=cmd_gateway_enroll
-    )
-
-    # LSP is optional — a registration failure must not break the CLI.
-    try:
-        from agent.lsp.cli import register_subparser as _lsp_register
-        _lsp_register(subparsers)
-    except Exception as _lsp_err:
-        logger.debug("LSP CLI registration failed: %s", _lsp_err)
-
-    build_setup_parser(subparsers, cmd_setup=cmd_setup)
-    build_whatsapp_parser(subparsers, cmd_whatsapp=cmd_whatsapp)
-    build_whatsapp_cloud_parser(subparsers, cmd_whatsapp_cloud=cmd_whatsapp_cloud)
-    build_slack_parser(subparsers, cmd_slack=cmd_slack)
-
-    from hermes_cli.send_cmd import register_send_subparser
-    register_send_subparser(subparsers)
-
-    build_login_parser(subparsers, cmd_login=cmd_login)
-    build_logout_parser(subparsers, cmd_logout=cmd_logout)
-    build_auth_parser(subparsers, cmd_auth=cmd_auth)
-    build_status_parser(subparsers, cmd_status=cmd_status)
-    build_pause_parser(subparsers)
-    build_cron_parser(subparsers, cmd_cron=cmd_cron)
-    build_webhook_parser(subparsers, cmd_webhook=cmd_webhook)
-
-    from hermes_cli.subcommands.peer import build_peer_parser
-    build_peer_parser(subparsers)
-
-    from hermes_cli.portal_cli import add_parser as _add_portal_parser
-    _add_portal_parser(subparsers)
-
-    from hermes_cli.kanban import build_parser as _build_kanban_parser
-    _build_kanban_parser(subparsers).set_defaults(func=cmd_kanban)
-
-    from hermes_cli.projects_cmd import build_parser as _build_project_parser
-    _build_project_parser(subparsers).set_defaults(func=cmd_project)
-
-    build_hooks_parser(subparsers, cmd_hooks=cmd_hooks)
-    build_doctor_parser(subparsers, cmd_doctor=cmd_doctor)
-    build_verify_parser(subparsers, cmd_verify=cmd_verify)
-    build_security_parser(subparsers, cmd_security=cmd_security)
-    build_approvals_parser(subparsers, cmd_approvals=cmd_approvals)
-    build_dump_parser(subparsers, cmd_dump=cmd_dump)
-    build_debug_parser(subparsers, cmd_debug=cmd_debug)
-    build_backup_parser(subparsers, cmd_backup=cmd_backup)
-    build_checkpoints_parser(subparsers)
-    build_import_cmd_parser(subparsers, cmd_import=cmd_import)
-    build_cloud_parser(subparsers)
-    build_config_parser(subparsers, cmd_config=cmd_config)
-    build_skin_parser(subparsers, cmd_skin=cmd_skin)
-    build_console_parser(subparsers, cmd_console=cmd_console)
-    build_pairing_parser(subparsers, cmd_pairing=cmd_pairing)
-    build_skills_parser(subparsers, cmd_skills=cmd_skills)
-    build_bundles_parser(subparsers)
-    build_plugins_parser(subparsers, cmd_plugins=cmd_plugins)
-
-    _register_plugin_cli_commands(subparsers)
-
-    build_curator_parser(subparsers)
-    build_pets_parser(subparsers)
-    build_clipboard_parser(subparsers)
-    build_journey_parser(subparsers)
-    build_memory_parser(subparsers, cmd_memory=cmd_memory)
-    build_tools_parser(subparsers, cmd_tools=cmd_tools)
-    build_computer_use_parser(subparsers)
-    build_mcp_parser(subparsers, cmd_mcp=cmd_mcp)
-    build_connectors_parser(subparsers)
-    build_sessions_parser(subparsers, cmd_sessions=cmd_sessions_lazy)
-    build_insights_parser(subparsers, cmd_insights=cmd_insights)
-    build_usage_parser(subparsers)
-    build_monitoring_parser(subparsers, cmd_monitoring=cmd_monitoring)
-    build_vault_parser(subparsers)
-    build_update_parser(subparsers, cmd_update=cmd_update)
-    build_uninstall_parser(subparsers, cmd_uninstall=cmd_uninstall)
-    build_acp_parser(subparsers, cmd_acp=cmd_acp)
-    build_profile_parser(subparsers, cmd_profile=cmd_profile)
-    build_completion_parser(subparsers, cmd_completion=cmd_completion, parser=parser)
-    build_dashboard_parser(
-        subparsers, cmd_dashboard=cmd_dashboard, cmd_dashboard_register=cmd_dashboard_register)
-    build_webapp_parser(subparsers, cmd_webapp=cmd_webapp)
-    # "desktop" is canonical (Hermes-Setup.exe tells users to run it, so it
-    # must be the name --help shows); "gui" is a deprecated alias.
-    build_gui_parser(subparsers, cmd_gui=cmd_gui)
-    build_logs_parser(subparsers, cmd_logs=cmd_logs)
-    build_prompt_size_parser(subparsers, cmd_prompt_size=cmd_prompt_size)
+    for names, attach in _CLI_GROUPS:
+        if command is None or command in names:
+            attach(subparsers, parser)
     return parser, subparsers
-
-
-def _parse_cli_args(parser, subparsers, argv):
-    """Parse ``argv`` with the bpo-9338 subparser-routing workaround.
-
-    On Python <3.11 argparse fails to route subcommand tokens when the parent
-    has nargs='?' optionals (--continue): "unrecognized arguments: model". When
-    argv holds a known subcommand token, set subparsers.required=True to force
-    routing; if that fails (``hermes -c model`` — 'model' is the session name)
-    fall back to the default behaviour.
-    """
-    import io as _io
-
-    _processed_argv = _coalesce_session_name_args(argv)
-    _known_cmds = (
-        set(subparsers.choices.keys()) if hasattr(subparsers, "choices") else set()
-    )
-    _has_cmd_token = any(
-        t in _known_cmds for t in _processed_argv if not t.startswith("-")
-    )
-    if not _has_cmd_token:
-        subparsers.required = False
-        return parser.parse_args(_processed_argv)
-
-    from contextlib import redirect_stderr, redirect_stdout
-
-    subparsers.required = True
-    speculative_stdout = _io.StringIO()
-    try:
-        with redirect_stderr(_io.StringIO()), redirect_stdout(speculative_stdout):
-            args = parser.parse_args(_processed_argv)
-    except SystemExit as exc:
-        if exc.code == 0:
-            print(speculative_stdout.getvalue(), end="")
-            raise
-        # Discard speculative diagnostics, including structured errors on stdout.
-        subparsers.required = False
-        return parser.parse_args(_processed_argv)
-    print(speculative_stdout.getvalue(), end="")
-    return args
 
 
 def _default_to_chat(args) -> None:
@@ -3230,9 +3194,15 @@ def main():
     if _try_fast_chat_launch():
         return
 
-    parser, subparsers = _build_cli_parser()
+    command = lone_group_command(sys.argv[1:], _LONE_GROUP_COMMANDS)
+    parser, subparsers = _build_cli_parser(command)
 
-    args = _parse_cli_args(parser, subparsers, sys.argv[1:])
+    argv = _coalesce_session_name_args(sys.argv[1:])
+    args = None if command is None else parse_one_group(lambda: parse_cli_args(parser, subparsers, argv))
+    if args is None:
+        if command is not None:
+            parser, subparsers = _build_cli_parser()
+        args = parse_cli_args(parser, subparsers, argv)
     _enable_cpu_profile(args)
 
     if args.version:

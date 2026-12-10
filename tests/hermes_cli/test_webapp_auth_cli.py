@@ -575,29 +575,30 @@ class TestWebappPassword:
 class TestWebappArgparse:
     def test_full_cli_parser_routes_bare_webapp_and_nested_subcommands(self):
         from hermes_cli import main as cli_main
+        from hermes_cli._parser import parse_cli_args
         from hermes_cli.subcommands import webapp as webapp_subcmd
 
         parser, subparsers = cli_main._build_cli_parser()
 
-        bare = cli_main._parse_cli_args(parser, subparsers, ["webapp"])
+        bare = parse_cli_args(parser, subparsers, ["webapp"])
         assert bare.func is cli_main.cmd_webapp
         assert bare.host is None and bare.status is False
 
-        hosted = cli_main._parse_cli_args(parser, subparsers, ["webapp", "--host", "0.0.0.0"])
+        hosted = parse_cli_args(parser, subparsers, ["webapp", "--host", "0.0.0.0"])
         assert hosted.func is cli_main.cmd_webapp
         assert hosted.host == "0.0.0.0"
 
-        status = cli_main._parse_cli_args(parser, subparsers, ["webapp", "--status"])
+        status = parse_cli_args(parser, subparsers, ["webapp", "--status"])
         assert status.func is cli_main.cmd_webapp
         assert status.status is True
 
-        reg_lan = cli_main._parse_cli_args(
+        reg_lan = parse_cli_args(
             parser, subparsers, ["webapp", "register", "--lan", "--name", "my_box"]
         )
         assert reg_lan.func is webapp_subcmd._cmd_webapp_register
         assert reg_lan.lan is True and reg_lan.name == "my_box"
 
-        reg_pub = cli_main._parse_cli_args(
+        reg_pub = parse_cli_args(
             parser,
             subparsers,
             [
@@ -613,18 +614,18 @@ class TestWebappArgparse:
         assert reg_pub.public_url == "https://h.example.test"
         assert reg_pub.portal_url == "https://p.example.test"
 
-        reg_cb = cli_main._parse_cli_args(
+        reg_cb = parse_cli_args(
             parser, subparsers, ["webapp", "register", "--redirect-uri", "https://h.example.test/auth/callback"]
         )
         assert reg_cb.func is webapp_subcmd._cmd_webapp_register
         assert reg_cb.redirect_uri == "https://h.example.test/auth/callback"
 
         with pytest.raises(SystemExit):
-            cli_main._parse_cli_args(
+            parse_cli_args(
                 parser, subparsers, ["webapp", "register", "--lan", "--public-url", "https://h.example.test"]
             )
 
-        pw = cli_main._parse_cli_args(
+        pw = parse_cli_args(
             parser, subparsers, ["webapp", "password", "--username", "ops", "--password-stdin"]
         )
         assert pw.func is webapp_subcmd._cmd_webapp_password

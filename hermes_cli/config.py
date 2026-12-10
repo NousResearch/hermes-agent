@@ -2616,17 +2616,19 @@ def save_env_value_secure(key: str, value: str) -> dict[str, Any]:
 def reload_env() -> int:
     """Re-read .env into os.environ (returns the change count); drop a removed var Hermes knows, unless unreadable."""
     from hermes_cli.config_env_routing import loaded_plugin_env
-    from hermes_cli.env_loader import _reapply_terminal_config_bridge, disown_launch_value, dotenv_unreadable, launch_supplied
+    from hermes_cli.env_loader import _reapply_terminal_config_bridge, disown_launch_value, dotenv_unreadable, launch_supplied, publish_env_changes
     env_vars, before = load_env(), dict(os.environ)
-    for key in (k for k in env_vars if not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
-        disown_launch_value(key)  # .env names it, even at the launch value: deleting the line drops it
-        os.environ[key] = env_vars[key]
     known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | loaded_plugin_env()
     dropped = {key for key in known - set(env_vars)  # launch-only and launch-supplied (docker -e, #69738): not .env's to drop
-               if not is_launch_only_env_key(key) and not launch_supplied(key) and os.environ.pop(key, None) is not None}
-    # config.yaml owns terminal.*: re-assert it over the drops and stale .env values above, as load_hermes_dotenv does.
-    _reapply_terminal_config_bridge(get_hermes_home())  # No-op for a routed home: never bridge another profile here.
-    return sum(os.environ.get(key) != before.get(key) for key in dropped | set(env_vars))  # net changes only
+               if key in before and not is_launch_only_env_key(key) and not launch_supplied(key)}
+    staged = {key: value for key, value in before.items() if key not in dropped}
+    for key in (k for k in env_vars if not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
+        disown_launch_value(key)  # .env names it, even at the launch value: deleting the line drops it
+        staged[key] = env_vars[key]
+    # config.yaml owns terminal.* (as in load_hermes_dotenv): settle it in the staged env before publishing, so no
+    # concurrent terminal lookup sees a dropped or stale backend mid-reload. No-op for a routed home.
+    _reapply_terminal_config_bridge(get_hermes_home(), env=staged)
+    return publish_env_changes(before, staged, set(env_vars))  # net changes, config.yaml terminal settings included
 
 
 def _scoped_environ_get(key: str) -> Optional[str]:

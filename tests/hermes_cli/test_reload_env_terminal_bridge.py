@@ -69,3 +69,39 @@ def test_reload_env_under_a_routed_home_does_not_bridge_that_profile_into_proces
         reset_hermes_home_override(token)
 
     assert os.environ.get("TERMINAL_ENV") != "docker"
+
+
+def test_terminal_lookup_while_reload_reads_config_yaml_still_sees_the_configured_backend(monkeypatch):
+    """The bridge's config.yaml read can wait on the config lock; a terminal lookup in that window
+    (the gateway reloads off-thread) must not resolve a backend the reload has dropped or not settled yet."""
+    from hermes_cli import config as config_mod
+
+    env_path = get_env_path()
+    (env_path.parent / "config.yaml").write_text(_SSH_CONFIG, encoding="utf-8")
+    env_path.write_text("TERMINAL_ENV=local\n", encoding="utf-8")  # stale value config.yaml overrides
+    assert terminal_tool._get_env_config()["env_type"] == "ssh"
+    real_bridge, seen = config_mod.apply_terminal_config_to_env, []
+
+    def bridge_with_concurrent_lookup(**kwargs):
+        seen.append(terminal_tool._get_env_config()["env_type"])
+        return real_bridge(**kwargs)
+
+    monkeypatch.setattr(config_mod, "apply_terminal_config_to_env", bridge_with_concurrent_lookup)
+    reload_env()
+
+    assert seen == ["ssh"]
+    assert terminal_tool._get_env_config()["env_type"] == "ssh"
+
+
+def test_reload_env_counts_a_terminal_setting_changed_only_in_config_yaml():
+    env_path = get_env_path()
+    config_path = env_path.parent / "config.yaml"
+    config_path.write_text(_SSH_CONFIG + "  timeout: 60\n", encoding="utf-8")
+    env_path.write_text("", encoding="utf-8")
+    assert terminal_tool._get_env_config()["timeout"] == 60
+    assert reload_env() == 0
+
+    config_path.write_text(_SSH_CONFIG + "  timeout: 120\n", encoding="utf-8")
+
+    assert reload_env() == 1
+    assert terminal_tool._get_env_config()["timeout"] == 120

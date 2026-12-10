@@ -464,6 +464,17 @@ def _capture_launch_environ() -> None:
             _LAUNCH_ENVIRON = dict(os.environ)
 
 
+def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
+    """Make ``os.environ`` go from *before* to *staged* and return how many names changed. New values are
+    set before any name is removed, so a concurrent reader never sees a name missing that *staged* keeps.
+    A name neither set before nor read from ``.env`` (a first-time default backfill) is not counted."""
+    changed = {name for name in before.keys() | staged.keys() if staged.get(name) != before.get(name)}
+    os.environ.update({name: staged[name] for name in changed if name in staged})
+    for name in changed - staged.keys():
+        os.environ.pop(name, None)
+    return sum(name in before or name in dotenv_names for name in changed)
+
+
 def disown_launch_value(name: str) -> None:
     """Hand *name* to ``.env``: a save, a removal, or a reload that reads it there ends its launch claim,
     even when the value matches what the process was launched with — or deleting the line later would
@@ -1077,16 +1088,16 @@ def load_hermes_dotenv(
     return loaded
 
 
-def _reapply_terminal_config_bridge(home_path: Path) -> None:
+def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None = None) -> None:
     """Re-assert config.yaml's explicit ``terminal.*`` keys over reloaded .env via the single shared bridge
     ``apply_terminal_config_to_env`` (also used by terminal_tool and the TUI/dashboard launchers) so the
-    semantics can't drift between sites."""
+    semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``."""
     try:
         if Path(home_path).resolve() != _process_hermes_home().resolve():
             return
         from hermes_cli.config import apply_terminal_config_to_env
 
-        apply_terminal_config_to_env(env=None)
+        apply_terminal_config_to_env(env=env)
     except Exception:
         pass
 

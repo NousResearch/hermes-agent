@@ -750,8 +750,9 @@ def _bot_relay_outbox_sig():
     signal, exactly like the pairing store. See #92760, #93091.
     """
     global _bot_relay_outbox_seen
-    home = _watcher_home()
-    root = home.parent.parent if home.parent.name == "profiles" else home
+    from hermes_constants import profile_layout_root
+
+    root = profile_layout_root(_watcher_home())
     with contextlib.suppress(OSError):
         for entry in (root / "bot_relay" / "outbox").iterdir():
             if entry.name.endswith(".json"):

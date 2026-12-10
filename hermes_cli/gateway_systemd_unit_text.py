@@ -8,7 +8,9 @@ so the set of keys Hermes writes is read from the renderer itself.
 from __future__ import annotations
 
 import functools
+import shlex
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,17 @@ StandardError=journal
 [Install]
 WantedBy={"multi-user.target" if u.identity else "default.target"}
 """
+
+
+def repair_command_prefix(unit_path: Path) -> str | None:
+    """Keep a non-default unit selected when sudo clears the environment."""
+    from hermes_cli import gateway as gw
+
+    if unit_path.name == "hermes-gateway.service":
+        return "sudo"
+    if unit_path != gw.get_systemd_unit_path(system=True):
+        return None
+    return shlex.join(("sudo", "env", f"HERMES_HOME={gw.get_hermes_home().resolve()}"))
 
 
 @functools.cache

@@ -221,8 +221,8 @@ An installed system unit without `User=` is compared and refreshed as root's onl
 `[Service]` section holds nothing but keys Hermes writes, with `PrivateUsers=` and `DynamicUser=`
 absent or set to `0`, `no`, `false` or `off` (any case). Another key (`ProtectSystem=`, ...), any other
 `PrivateUsers=` or `DynamicUser=` value, or a `User=` line Hermes cannot read leaves the
-unit untouched: `install --system` exits 1 and prints the repair,
-`sudo hermes gateway install --system --force --run-as-user <account>`.
+unit untouched: `install --system` exits 1. Use the printed repair instructions: the forced reinstall
+needs the intended account and, for a non-default unit, the same service home.
 
 ### Stack dump on demand (`SIGUSR2`)
 

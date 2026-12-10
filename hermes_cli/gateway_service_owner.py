@@ -27,6 +27,7 @@ from xml.parsers.expat import ExpatError
 
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
+from hermes_cli.gateway_systemd_unit_text import repair_command_prefix
 
 
 def pinned_home(definition_path: Path) -> str | None:
@@ -487,9 +488,14 @@ def refuse_unknown_unit_account(unit_path: Path) -> bool:
     if readable:
         return False
     named = hint if hint and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*\$?", hint) else None
+    prefix = repair_command_prefix(unit_path)
+    if prefix is None:
+        print(f"✗ Not rewriting {unit_path}: unknown service account. Select this unit's original home "
+              "before reinstalling with --system --force --run-as-user <account>.")
+        return True
     print(f"✗ Not rewriting {unit_path}: its [Service] User= or DynamicUser= could not be read, so the "
           "account it runs as is "
-          "unknown. Fix that line, or reinstall the unit for its account:\n  sudo hermes gateway install "
+          f"unknown. Fix that line, or reinstall the unit for its account:\n  {prefix} hermes gateway install "
           f"--system --force --run-as-user {shlex.quote(named) if named else '<account>'}")
     return True
 

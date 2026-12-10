@@ -1749,6 +1749,24 @@ def test_status_as_root_does_not_compare_a_dynamic_user_unit_as_roots(service_ac
     assert "--force --run-as-user <account>" in capsys.readouterr().out
 
 
+def test_repair_command_selects_the_refused_unit_after_sudo_clears_home(tmp_path, monkeypatch, capsys):
+    selected = tmp_path / "custom home"
+    monkeypatch.setenv("HERMES_HOME", str(selected))
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
+    assert gso.refuse_unknown_unit_account(unit)
+    command = shlex.split(capsys.readouterr().out.split("\n  sudo ", 1)[1])
+
+    monkeypatch.delenv("HERMES_HOME")  # default sudo environment, before applying any explicit assignment
+    if command[0] == "env":
+        key, value = command[1].split("=", 1)
+        monkeypatch.setenv(key, value)
+        command = command[2:]
+    assert command == ["hermes", "gateway", "install", "--system", "--force", "--run-as-user", "daemon"]
+    assert gw.get_systemd_unit_path(system=True) == unit
+
+
 def test_refresh_as_root_leaves_a_private_users_unit_alone(service_account, monkeypatch, capsys):
     """Root operator, no SUDO_USER: a ``PrivateUsers=managed`` unit without ``User=`` is neither compared
     nor regenerated as static root; the repair note is printed."""

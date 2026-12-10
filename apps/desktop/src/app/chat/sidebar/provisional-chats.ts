@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
 import { useMemo } from 'react'
 
 import { $workspaceIsPage } from '@/app/routes'
@@ -19,6 +20,7 @@ import {
 import {
   $activeSessionId,
   $cronSessions,
+  $freshDraftKey,
   $freshDraftReady,
   $messagingSessions,
   $selectedStoredSessionId,
@@ -35,6 +37,15 @@ import { sessionRowKey } from './simplified-session-identity'
  *  ids never start with this prefix, and nothing sends it to a backend: the row
  *  only focuses the main pane and vanishes when its first send mints a session. */
 export const NEW_SESSION_DRAFT_ID = '__hermes-new-session-draft__'
+
+/** The fresh-draft lifecycle (`$freshDraftKey`) whose sidebar row the user
+ *  deleted. The main tab's sessionless draft has nothing stored to delete, so
+ *  Delete only takes its row out of the list; the next New chat rotates the key
+ *  and brings a row back, and the first send lists the real chat as usual. */
+export const $dismissedMainDraftKey = atom<null | string>(null)
+
+const mainDraftDismissed = (dismissedKey: null | string, freshDraftKey: string) =>
+  dismissedKey !== null && dismissedKey === freshDraftKey
 
 interface DraftOwner {
   connectionId: string | null
@@ -137,7 +148,8 @@ export function mainDraftOwner(): DraftOwner | null {
     !$freshDraftReady.get() ||
     $selectedStoredSessionId.get() ||
     $activeSessionId.get() ||
-    $workspaceIsPage.get()
+    $workspaceIsPage.get() ||
+    mainDraftDismissed($dismissedMainDraftKey.get(), $freshDraftKey.get())
   ) {
     return null
   }
@@ -197,12 +209,20 @@ export function useProvisionalChats(): SessionInfo[] {
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const activeSessionId = useStore($activeSessionId)
   const workspaceIsPage = useStore($workspaceIsPage)
+  const freshDraftKey = useStore($freshDraftKey)
+  const dismissedMainDraftKey = useStore($dismissedMainDraftKey)
 
   return useMemo(() => {
     // The envelope (fresh draft, page, pin) lives in the same atoms the hook
     // subscribes to, so a session picked mid-render already closes the row.
     const mainDraft =
-      freshDraftReady && !selectedStoredSessionId && !activeSessionId && !workspaceIsPage ? draftOwner : null
+      freshDraftReady &&
+      !selectedStoredSessionId &&
+      !activeSessionId &&
+      !workspaceIsPage &&
+      !mainDraftDismissed(dismissedMainDraftKey, freshDraftKey)
+        ? draftOwner
+        : null
 
     return collectProvisionalChats({
       mainDraft,
@@ -215,7 +235,9 @@ export function useProvisionalChats(): SessionInfo[] {
   }, [
     activeSessionId,
     cron,
+    dismissedMainDraftKey,
     draftOwner,
+    freshDraftKey,
     freshDraftReady,
     messaging,
     removed,
@@ -226,6 +248,26 @@ export function useProvisionalChats(): SessionInfo[] {
     untitledLabel,
     workspaceIsPage
   ])
+}
+
+/** Delete a provisional chat from the sidebar.
+ *
+ *  - The main tab's sessionless draft has no session anywhere: its row is
+ *    dismissed locally and nothing reaches a backend.
+ *  - An unlisted draft tab already minted a 0-message session, so it goes
+ *    through the ordinary delete (`removeSession`), which routes to its owner,
+ *    tombstones the id, drops its stub and closes its tab. */
+export function deleteProvisionalChat(
+  row: SessionInfo,
+  removeSession: (id: string, row?: SessionInfo) => void
+): void {
+  if (row.id === NEW_SESSION_DRAFT_ID) {
+    $dismissedMainDraftKey.set($freshDraftKey.get())
+
+    return
+  }
+
+  removeSession(row.id, row)
 }
 
 /** Switch to a provisional chat's own surface: its draft tab, or the main

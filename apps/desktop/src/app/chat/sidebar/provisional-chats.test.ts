@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $workspaceIsPage } from '@/app/routes'
 import { $draftTitles } from '@/store/composer'
@@ -8,6 +8,7 @@ import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatR
 import {
   $sessions,
   $unlistedSessionOwnerRows,
+  rotateFreshDraftKey,
   setActiveSessionId,
   setCronSessions,
   setFreshDraftReady,
@@ -20,7 +21,13 @@ import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID, useProvisionalChats } from './provisional-chats'
+import {
+  $dismissedMainDraftKey,
+  collectCurrentProvisionalChats,
+  deleteProvisionalChat,
+  NEW_SESSION_DRAFT_ID,
+  useProvisionalChats
+} from './provisional-chats'
 
 const LABEL = 'Untitled chat'
 
@@ -40,6 +47,7 @@ const reset = () => {
   $sessionTiles.set([])
   $draftTitles.set({})
   $removedSessionIds.set(new Set())
+  $dismissedMainDraftKey.set(null)
 }
 
 beforeEach(reset)
@@ -209,5 +217,82 @@ describe('provisional new-chat rows (HADESK-587)', () => {
     const { result } = renderHook(() => useProvisionalChats())
 
     expect(result.current).toMatchObject([{ connection_id: 'remote-x', profile: 'default' }])
+  })
+})
+
+describe('deleting a provisional row', () => {
+  const draftStub = () =>
+    makeSessionInfo({ connection_id: 'local', id: 'draft-1', last_active: 10, profile: 'research', started_at: 10 })
+
+  it('dismisses the sessionless main draft locally and never hands its synthetic id to a delete', () => {
+    setFreshDraftReady(true)
+    const key = rotateFreshDraftKey()
+    const [row] = collectCurrentProvisionalChats(LABEL)
+    const removeSession = vi.fn()
+
+    deleteProvisionalChat(row, removeSession)
+
+    expect(removeSession).not.toHaveBeenCalled()
+    expect($dismissedMainDraftKey.get()).toBe(key)
+    expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
+  })
+
+  it('brings the main draft row back for the next fresh draft (a new lifecycle key)', () => {
+    setFreshDraftReady(true)
+    rotateFreshDraftKey()
+    deleteProvisionalChat(collectCurrentProvisionalChats(LABEL)[0], vi.fn())
+
+    expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
+
+    rotateFreshDraftKey()
+
+    expect(collectCurrentProvisionalChats(LABEL).map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
+  })
+
+  it('keeps open draft tabs listed when only the main draft is dismissed', () => {
+    setFreshDraftReady(true)
+    rotateFreshDraftKey()
+    setUnlistedSessionOwnerRows([draftStub()])
+    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
+
+    deleteProvisionalChat(
+      collectCurrentProvisionalChats(LABEL).find(row => row.id === NEW_SESSION_DRAFT_ID)!,
+      vi.fn()
+    )
+
+    expect(collectCurrentProvisionalChats(LABEL).map(row => row.id)).toEqual(['draft-1'])
+  })
+
+  it('hands a minted draft tab to the ordinary delete with its owner-stamped row', () => {
+    setUnlistedSessionOwnerRows([draftStub()])
+    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
+    const [row] = collectCurrentProvisionalChats(LABEL)
+    const removeSession = vi.fn()
+
+    deleteProvisionalChat(row, removeSession)
+
+    expect(removeSession).toHaveBeenCalledTimes(1)
+    expect(removeSession).toHaveBeenCalledWith('draft-1', row)
+    expect(row).toMatchObject({ connection_id: 'local', profile: 'research' })
+    // Nothing dismissed locally: the main draft is untouched.
+    expect($dismissedMainDraftKey.get()).toBeNull()
+  })
+
+  it('drops the main draft row from the subscribed sidebar hook when dismissed', () => {
+    setFreshDraftReady(true)
+    rotateFreshDraftKey()
+    const { result } = renderHook(() => useProvisionalChats())
+
+    expect(result.current.map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
+
+    act(() => deleteProvisionalChat(result.current[0], vi.fn()))
+
+    expect(result.current).toEqual([])
+
+    act(() => {
+      rotateFreshDraftKey()
+    })
+
+    expect(result.current.map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
   })
 })

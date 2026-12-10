@@ -234,7 +234,7 @@ def _group(authority, actor, method, params, *, host_scope=False):
         return {'rooms': found, 'next_offset': next_offset}
 
     def create():
-        from gateway.hosted_room_discussion import DiscussionValidationError, validate_roster
+        from gateway.hosted_room_discussion import DiscussionValidationError, member_records, validate_roster
         from gateway.session_hosted_members import member_roster, refuse_unseatable
         # Only a host-scoped grant, the one that may address siblings directly
         # (``AuthorityConnection._sibling_for``), seats served siblings with no entry; a
@@ -249,9 +249,7 @@ def _group(authority, actor, method, params, *, host_scope=False):
         except DiscussionValidationError as exc:
             # Name the refused member; the bare code left Desktop and gateway.log silent (#139002).
             raise AuthorityRefusal('invalid_params', field='members', detail=str(exc)) from exc
-        normalized = [{'member_id': m.member_id, 'profile': m.profile, 'handle': m.handle,
-                       'target': dict(m.target or {}),
-                       **({'display_name': m.display_name} if m.display_name else {})} for m in members]
+        normalized = member_records(members)
         if owner is not None:
             return {'room': authority.hosted_room_service.insert_room(
                 room_id=params.get('room_id'), name=params.get('name'), members=normalized, owner=owner)}

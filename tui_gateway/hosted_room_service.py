@@ -951,12 +951,7 @@ class HostedRoomService:
         normalized = discussion.validate_roster(members, local_profiles=self.local_profiles())
         room = hosted_rooms.create_room(
             self.store, placement=self.placement, room_id=room_id, name=name,
-            members=[
-                {
-                    "member_id": member.member_id, "profile": member.profile,
-                    "handle": member.handle, "target": dict(member.target or {}),
-                    **({"display_name": member.display_name} if member.display_name else {})}
-                for member in normalized],
+            members=discussion.member_records(normalized),
             authority_gateway_id=hosted_rooms.local_authority_gateway_id())
         self.runtime.wakeup()
         return room

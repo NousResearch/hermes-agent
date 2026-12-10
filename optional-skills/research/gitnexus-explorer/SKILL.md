@@ -139,7 +139,7 @@ function serveStatic(req, res) {
   const base = path.resolve(DIST_DIR);
   let filePath = path.resolve(base, urlPath === '/' ? 'index.html' : '.' + urlPath);
   // Serve only paths that resolve inside the dist dir.
-  if (filePath !== base && !filePath.startsWith(base + path.sep)) {
+  if (filePath !== base && !filePath.startsWith(path.join(base, path.sep))) {
     res.writeHead(403); res.end('Forbidden'); return;
   }
   if (!fs.existsSync(filePath)) filePath = path.join(base, 'index.html');

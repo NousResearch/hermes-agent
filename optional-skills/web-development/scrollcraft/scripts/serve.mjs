@@ -36,7 +36,7 @@ http.createServer((req, res) => {
   // Refuse to serve outside the root even if the path walks up. Compare with a
   // separator so a sibling whose name shares the root prefix (root=/a/app,
   // file=/a/app-secret/x) is not mistaken for a path inside the root.
-  if (file !== ROOT && !file.startsWith(ROOT + path.sep)) { res.writeHead(403).end("forbidden"); return; }
+  if (file !== ROOT && !file.startsWith(path.join(ROOT, path.sep))) { res.writeHead(403).end("forbidden"); return; }
   if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
   if (!fs.existsSync(file)) { res.writeHead(404).end("not found"); return; }
 

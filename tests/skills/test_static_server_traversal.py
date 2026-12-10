@@ -155,3 +155,27 @@ def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
     assert _status(malformed) == 400, malformed
     assert _status(root_index) == 200 and "INDEX" in root_index, root_index
     assert _status(style) == 200 and "body{}" in style, style
+
+
+def test_scrollcraft_serve_with_filesystem_root_serves_files(tmp_path):
+    """`--root /` must still serve ordinary files, not refuse every path."""
+    target = tmp_path / "page.html"
+    target.write_text("ROOTSERVED", encoding="utf-8")
+
+    port = _free_port()
+    with _serving([str(SERVE), "--root", "/", "--port", str(port)], tmp_path, port):
+        response = _raw_get(port, target.as_posix())
+
+    assert _status(response) == 200 and "ROOTSERVED" in response, response
+
+
+@pytest.mark.parametrize("proxy", [_shipped_proxy, _skill_md_proxy], ids=["scripts-proxy.mjs", "SKILL.md-proxy"])
+def test_gitnexus_proxy_with_filesystem_root_serves_files(tmp_path, proxy):
+    target = tmp_path / "page.css"
+    target.write_text("ROOTSERVED", encoding="utf-8")
+
+    port = _free_port()
+    with _serving([str(proxy(tmp_path)), "/", str(port)], tmp_path, port):
+        response = _raw_get(port, target.as_posix())
+
+    assert _status(response) == 200 and "ROOTSERVED" in response, response

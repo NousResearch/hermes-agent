@@ -73,7 +73,7 @@ function serveStatic(req, res) {
   let filePath = path.resolve(base, urlPath === '/' ? 'index.html' : '.' + urlPath);
 
   // Serve only paths that resolve inside the dist dir.
-  if (filePath !== base && !filePath.startsWith(base + path.sep)) {
+  if (filePath !== base && !filePath.startsWith(path.join(base, path.sep))) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     res.end('Forbidden');
     return;

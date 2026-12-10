@@ -489,6 +489,26 @@ class TestSlashOwnerScope:
         assert wire.out == [("url", "plan", "opening ack"), ("public", "follow-up reply")]
 
     @pytest.mark.asyncio
+    async def test_stop_leaves_the_parked_wake_it_inspects_as_it_was(self, adapter):
+        """/stop only inspects a parked internal wake and leaves it for the post-command drain:
+        the event stays exactly as it was parked, with no reply owner or raw message added."""
+        from gateway.config import GatewayConfig, Platform
+        from gateway.platforms.event import MessageType
+        from gateway.run import _INTERRUPT_REASON_STOP, GatewayRunner
+
+        runner = object.__new__(GatewayRunner)
+        runner.config = GatewayConfig()
+        runner.adapters = {Platform.SLACK: adapter}
+        source = adapter.build_source(chat_id="C1", chat_type="group", user_id="U1", scope_id="T1")
+        wake = MessageEvent(text="delegation done", message_type=MessageType.TEXT, source=source, internal=True)
+        key = adapter._event_session_key(wake)
+        adapter._pending_messages[key] = wake
+        await runner._interrupt_and_clear_session(
+            key, source, interrupt_reason=_INTERRUPT_REASON_STOP, invalidation_reason="stop_command")
+        assert adapter._pending_messages[key] is wake
+        assert wake.raw_message is None
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["delayed", "retry"])
     async def test_dm_slash_reply_after_the_first_attempt_stays_in_history(
             self, adapter, monkeypatch, row):

@@ -20,6 +20,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from agent.proxy_bypass import is_loopback_host
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.session import SessionSource
 from gateway.relay.descriptor import CapabilityDescriptor
@@ -30,10 +31,25 @@ logger = logging.getLogger(__name__)
 
 try:  # lazy/optional dep — mirrors gateway/platforms/feishu.py
     import websockets
+    from websockets.asyncio.client import ClientConnection as _ClientConnection
 except ImportError:  # pragma: no cover - exercised only when the extra is absent
     websockets = None  # type: ignore[assignment]
+    _ClientConnection = object  # type: ignore[assignment,misc]
 
 WEBSOCKETS_AVAILABLE = websockets is not None
+
+
+class _TlsOrLoopbackHops(_ClientConnection):  # type: ignore[misc,valid-type]
+    """Connection for a credentialed dial: every handshake carries the bearer, and websockets
+    re-sends it on each redirect hop. It only refuses wss:// -> ws://, so a hop to plaintext
+    ws:// off loopback is refused here, after the TCP connect and before the request."""
+
+    async def handshake(self, *args: Any, **kwargs: Any) -> None:
+        uri = self.protocol.uri
+        if not uri.secure and not is_loopback_host(uri.host):
+            raise ConnectionError(
+                f"relay redirect to ws://{uri.host} refused: credentials go only over wss:// or to localhost")
+        await super().handshake(*args, **kwargs)
 
 _HANDSHAKE_TIMEOUT_S = 30.0
 _OUTBOUND_TIMEOUT_S = 30.0
@@ -504,6 +520,7 @@ class WebSocketRelayTransport:
         kwargs: dict[str, Any] = {"ping_interval": 30, "ping_timeout": 60, "happy_eyeballs_delay": 0.25}
         if headers:
             kwargs["additional_headers"] = headers
+            kwargs["create_connection"] = _TlsOrLoopbackHops
             if self._url.lower().startswith("ws://"):
                 # Plaintext is allowed only to loopback (checked above): dial it directly so
                 # the bearer never reaches an HTTP proxy in clear text.

@@ -39,10 +39,10 @@ description: "设置并使用 1Password CLI (op)"
 - 在 Hermes 终端中使用 `op`：桌面应用集成（在应用中授权访问）
 - `tmux` 可用，用于在 Hermes 终端调用期间保持稳定的已认证会话
 
-Hermes 绝不会把 1Password 凭据传给终端、`execute_code` 或 agent 启动的其他进程：不传
-`OP_SERVICE_ACCOUNT_TOKEN`，不传 Connect 凭据（`OP_CONNECT_HOST`、`OP_CONNECT_TOKEN`），也不传
+模型运行的命令（终端、`execute_code`、MCP 服务器）不会继承 1Password 凭据：不继承
+`OP_SERVICE_ACCOUNT_TOKEN`，不继承 Connect 设置（`OP_CONNECT_HOST`、`OP_CONNECT_TOKEN`），也不继承
 `op signin` 的会话变量（`OP_SESSION`、`OP_SESSION_<account>`），即使它们位于 `.env`、Hermes 启动时的环境
-或 `terminal.env_passthrough` 中。每一项都能解锁整个保险库。Hermes 自身的 `op`（为其提供商密钥解析
+或 `terminal.env_passthrough` 中。令牌或会话可读取其账户被授予的全部内容。Hermes 自身的 1Password 查询（为其提供商密钥解析
 `op://` 引用，`hermes secrets onepassword setup`）仍会使用它们；如需自己用它们运行 `op`，请在你自己的 shell 中进行。
 
 ## 使用场景
@@ -74,7 +74,7 @@ op whoami  # verify — should show Type: SERVICE_ACCOUNT
 
 ### Connect 服务器（自托管；你自己的 shell）
 
-与服务账户令牌一样，Connect 凭据不会传给 Hermes 终端。请在 Hermes 之外你自己的 shell 中设置：
+与服务账户令牌一样，Connect 设置不会传给 Hermes 终端。请在 Hermes 之外你自己的 shell 中设置：
 
 ```bash
 export OP_CONNECT_HOST="http://localhost:8080"
@@ -109,7 +109,7 @@ op --version
 Hermes 终端命令默认为非交互式，且在多次调用之间可能丢失认证上下文。
 若要在桌面应用集成下可靠使用 `op`，请在专用 tmux 会话中执行登录和密钥操作。
 
-注意：Hermes 启动前 `op signin` 产生的会话变量、服务账户令牌和 Connect 凭据在这里都不可用（见前置要求）。请在 tmux 会话中登录。
+注意：Hermes 启动前 `op signin` 产生的会话变量、服务账户令牌和 Connect 设置在这里都不可用（见前置要求）。请在 tmux 会话中登录。
 
 ```bash
 SOCKET_DIR="${TMPDIR:-/tmp}/hermes-tmux-sockets"

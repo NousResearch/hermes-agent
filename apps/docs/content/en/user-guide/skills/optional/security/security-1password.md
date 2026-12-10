@@ -39,12 +39,12 @@ Use this skill when the user wants secrets managed through 1Password instead of 
 - For `op` in the Hermes terminal: desktop app integration (you approve access in the app)
 - `tmux` available for stable authenticated sessions during Hermes terminal calls
 
-Hermes never passes 1Password credentials to the terminal, `execute_code` or other processes the agent
-starts: not `OP_SERVICE_ACCOUNT_TOKEN`, not Connect (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`) and not the
-`op signin` session variables (`OP_SESSION`, `OP_SESSION_<account>`), even when they are in `.env`, the
-environment Hermes was started from, or `terminal.env_passthrough`. Each one unlocks a whole vault.
-Hermes' own `op`, which resolves `op://` references for its provider keys (`hermes secrets onepassword
-setup`), still uses them; to run `op` with them yourself, use your own shell.
+Commands the model runs (terminal, `execute_code`, MCP servers) do not inherit 1Password credentials:
+not `OP_SERVICE_ACCOUNT_TOKEN`, not the Connect settings (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`) and not
+the `op signin` session variables (`OP_SESSION`, `OP_SESSION_<account>`), even when they are in `.env`,
+the environment Hermes was started from, or `terminal.env_passthrough`. A token or session reads
+whatever its account is granted. Hermes' own 1Password lookups (`op://` references for its provider
+keys, `hermes secrets onepassword setup`) keep them; to run `op` with them yourself, use your own shell.
 
 ## When to Use
 
@@ -76,7 +76,7 @@ op whoami  # verify — should show Type: SERVICE_ACCOUNT
 
 ### Connect Server (self-hosted; your own shell)
 
-Like the service-account token, Connect credentials are not passed to the Hermes terminal. Set them
+Like the service-account token, the Connect settings are not passed to the Hermes terminal. Set them
 in your own shell, outside Hermes:
 
 ```bash
@@ -113,7 +113,7 @@ Hermes terminal commands are non-interactive by default and can lose auth contex
 For reliable `op` use with desktop app integration, run sign-in and secret operations inside a dedicated tmux session.
 
 Note: session variables from an `op signin` run before Hermes started, a service-account token and
-Connect credentials are never available here (see Requirements). Sign in inside the tmux session.
+the Connect settings are never available here (see Requirements). Sign in inside the tmux session.
 
 ```bash
 SOCKET_DIR="${TMPDIR:-${HERMES_HOME:-$HOME/.hermes}/cache/scratch}/hermes-tmux-sockets"

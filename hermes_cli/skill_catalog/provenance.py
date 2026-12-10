@@ -18,10 +18,15 @@ def installed_plugins():
 
 
 def _marker_file(directory):
-    """The marker path when it can be a marker: a regular file, or a symlink (followed by ``read_text``;
-    dangling or pointing at a directory, it stays an unreadable marker). A directory of that name is not a
-    marker: it names no owner, so its folder is an ordinary local skill."""
+    """The marker path when it can be a marker: at a skill root (a ``SKILL.md`` beside it, which a provider
+    publishes together with the marker) and a regular file, or a symlink (followed by ``read_text``; dangling
+    or pointing at a directory, it stays an unreadable marker). Anywhere else the name is an ordinary path:
+    a directory of that name names no owner, and a file below a skill root (a reference, a plugin tree kept
+    under ``templates/`` with main's own ``.hermes-catalog.json`` sidecar) or at the skills root claims
+    nothing, so its skill is an ordinary local skill."""
     marker = directory / MARKER
+    if not (directory / 'SKILL.md').is_file():
+        return None
     return marker if marker.is_file() or marker.is_symlink() else None
 
 
@@ -57,7 +62,7 @@ def refuse(*paths, name=None):
         return
     for marker in root.rglob(MARKER):
         directory = marker.parent
-        if _marker_file(directory) is None:  # a folder of the marker's name is not a marker
+        if _marker_file(directory) is None:  # only a marker FILE at a skill root is a marker
             continue
         if any(part.startswith('.') for part in directory.relative_to(root).parts):
             continue

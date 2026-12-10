@@ -550,26 +550,84 @@ def test_marker_named_folder_is_an_ordinary_local_skill(plugin_present):
     assert not target.exists()
 
 
-def test_local_write_creating_a_marker_named_folder_does_not_lock_the_skill():
-    home = get_hermes_home()
-    make_plugin(home)
-    assert create('managed')['success']
-    target = home / 'skills/managed'
+def assert_skill_stays_editable(target, planted):
+    """The skill at ``target`` is an ordinary local skill: plain installed row, edit, a new file, removing the
+    planted path, archive and restore, and delete all succeed."""
+    from hermes_cli.skill_catalog import installed
     from tools.skill_manager_tool import skill_manage
-    result = json.loads(skill_manage(action='write_file', name='managed',
-                                     file_path='references/.hermes-catalog.json/x.md', file_content='x'))
-    assert result['success'], result
-    assert (target / 'references/.hermes-catalog.json').is_dir()
-    result = json.loads(skill_manage(action='write_file', name='managed', file_path='references/other.md',
-                                     file_content='Other'))
-    assert result['success'], result
+    from tools.skill_usage import archive_skill, restore_skill
+    row, = installed.extend_installed_rows([dict(name='managed')])
+    assert 'provenance' not in row, row
     changed = '---\nname: managed\ndescription: Local\n---\nChanged'
     result = json.loads(skill_manage(action='edit', name='managed', content=changed))
     assert result['success'], result
     assert (target / 'SKILL.md').read_text() == changed
-    from hermes_cli.skill_catalog import installed
-    row, = installed.extend_installed_rows([dict(name='managed')])
-    assert 'provenance' not in row, row
+    result = json.loads(skill_manage(action='write_file', name='managed', file_path='references/other.md',
+                                     file_content='Other'))
+    assert result['success'], result
+    assert (target / 'references/other.md').read_text() == 'Other'
+    ok, message = archive_skill('managed')
+    assert ok, message
+    ok, message = restore_skill('managed')
+    assert ok, message
+    result = json.loads(skill_manage(action='remove_file', name='managed', file_path=planted))
+    assert result['success'], result
+    assert not (target / planted).exists()
+    result = json.loads(skill_manage(action='delete', name='managed'))
+    assert result['success'], result
+    assert not target.exists()
+
+
+# A marker is honoured only at a skill root, beside the SKILL.md a provider publishes with it. Below the root
+# the name is an ordinary path: a folder (what the hub left behind before the strip judged every path part), a
+# file that is not a marker (``{``, ``{}``), a valid marker naming the installed provider with ``local_edits:
+# refuse``, or a plugin tree kept under ``templates/`` with main's own ``.hermes-catalog.json`` sidecar.
+@pytest.mark.parametrize('plugin_present', [True, False])
+@pytest.mark.parametrize('planted, content', [
+    ('references/.hermes-catalog.json/x.md', 'x'),
+    ('references/.hermes-catalog.json', '{'),
+    ('references/.hermes-catalog.json', '{}'),
+    ('templates/deep/.hermes-catalog.json', '{'),
+    ('references/.hermes-catalog.json', 'provider-marker'),
+], ids=['folder', 'brace', 'empty-object', 'deep-brace', 'provider-marker'])
+def test_marker_named_path_below_the_skill_root_does_not_lock_the_skill(plugin_present, planted, content):
+    home = get_hermes_home()
+    if plugin_present:
+        make_plugin(home)
+    if content == 'provider-marker':
+        content = json.dumps(dict(schema_version=1, plugin_id='fixture-catalog',
+            source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'], local_edits='refuse'))
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    (target / planted).parent.mkdir(parents=True, exist_ok=True)
+    (target / planted).write_text(content)
+    assert_skill_stays_editable(target, planted)
+
+
+def test_plugin_sidecar_under_templates_is_an_ordinary_file():
+    from hermes_cli.plugins_cmd_catalog import CATALOG_SIDECAR, write_catalog_sidecar_record
+    home = get_hermes_home()
+    make_plugin(home)
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    (target / 'templates/my-plugin').mkdir(parents=True)
+    (target / 'templates/my-plugin/plugin.yaml').write_text('name: my-plugin\nversion: 1.0.0\n')
+    write_catalog_sidecar_record(target / 'templates/my-plugin',
+                                 dict(name='my-plugin', repo='org/my-plugin', tier='community'), 'abc123')
+    assert json.loads((target / 'templates/my-plugin' / CATALOG_SIDECAR).read_text())['repo'] == 'org/my-plugin'
+    assert_skill_stays_editable(target, 'templates/my-plugin/' + CATALOG_SIDECAR)
+
+
+def test_marker_file_at_the_skills_root_is_not_a_marker():
+    home = get_hermes_home()
+    make_plugin(home)
+    (home / 'skills').mkdir(exist_ok=True)
+    (home / 'skills/.hermes-catalog.json').write_text('{')  # no SKILL.md beside it: no skill, no claim
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    (target / 'references').mkdir()
+    (target / 'references/ok.md').write_text('ok')
+    assert_skill_stays_editable(target, 'references/ok.md')
 
 
 def test_marker_naming_a_plugin_with_a_different_capability_is_ignored():

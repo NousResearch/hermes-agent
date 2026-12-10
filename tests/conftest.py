@@ -1340,7 +1340,13 @@ def _configure_hypothesis(config) -> None:
         storage = config._tmp_path_factory.getbasetemp() / "hypothesis"
         set_hypothesis_home_dir(str(storage))
     # Registered after the plugin applied --hypothesis-profile, so it inherits that profile.
-    settings.register_profile("hermes", database=None, deadline=None)
+    settings.register_profile(
+        "hermes",
+        database=None,
+        deadline=None,
+        derandomize=True,
+        print_blob=True,
+    )
     settings.load_profile("hermes")
 
 

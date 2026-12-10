@@ -277,9 +277,5 @@ class TestParseHalogenOutputCap:
                "262144, leaving room for 5455.")
         assert is_output_cap_error(msg)
         assert parse_available_output_tokens_from_error(msg) == 5455
-
-    def test_neither_wording_is_mistaken_for_an_input_overflow(self):
-        # The input fits in both; compressing would be the wrong recovery.
-        assert parse_context_limit_from_error(
-            "max_tokens 8192 does not fit: prompt is 256689 tokens and the context is "
-            "262144, leaving room for 5455.") is None
+        # The input fits; compressing would be the wrong recovery.
+        assert parse_context_limit_from_error(msg) is None

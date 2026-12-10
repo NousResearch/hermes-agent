@@ -1329,8 +1329,8 @@ _OUTPUT_CAP_SIGNALS = (
     ("output limit",), ("maximum allowed number of output tokens",),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
     ("limited to",),  # Scaleway: "max_completion_tokens is limited to 16384 for <model>" (#67453)
-    # Halogen: cap de politica ("exceeds this server's cap of N") y hueco insuficiente
-    # ("leaving room for N"). Both name max_tokens as the binding constraint.
+    # Halogen: server policy cap ("exceeds this server's cap of N") and not enough room left
+    # ("leaving room for N"). Both name max_tokens as the binding constraint (#167307).
     ("max_tokens", "cap of"), ("max_tokens", "leaving room for"),
 )
 _INPUT_OVERFLOW_SIGNALS = (

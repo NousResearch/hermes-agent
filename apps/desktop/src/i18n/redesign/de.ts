@@ -669,6 +669,8 @@ export const deRedesign: RedesignOverlay = {
       grouping: 'Rechner & Agent',
       aliasHint: 'Nur der Anzeigename; Rechner- und Agentenname bleiben unverändert.'
     },
+    hidePinnedDetails: 'Agent und Rechner ausblenden',
+    showPinnedDetails: 'Agent und Rechner einblenden',
     profileRail: 'Agenten-Leiste',
     nav: {
       cron: 'Routinen',

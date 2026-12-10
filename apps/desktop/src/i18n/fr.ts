@@ -3836,6 +3836,8 @@ export const frOverrides = {
     results: 'Résultats',
     pinned: 'Épinglées',
     resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
+    hidePinnedDetails: 'Masquer le profil et le gateway',
+    showPinnedDetails: 'Afficher le profil et le gateway',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Fichiers',

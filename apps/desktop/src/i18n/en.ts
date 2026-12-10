@@ -3371,6 +3371,8 @@ export const en: Translations = {
     results: 'Results',
     pinned: 'Pinned',
     resizePinned: 'Resize Pinned (double-click to reset)',
+    hidePinnedDetails: 'Hide profile and gateway',
+    showPinnedDetails: 'Show profile and gateway',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Files',

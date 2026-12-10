@@ -620,6 +620,28 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
+/* Pinned's details eye: out of sight until the caption is hovered or keyboard-focused, and always
+   in view while it hides the rows' agent and machine. Without a fine hovering pointer (touch) it
+   always shows, the same split the agent rows' actions use. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-sidebar [data-slot='pinned-section']:not([data-details-hidden]) .portal-pinned-details-toggle {
+    opacity: 0;
+  }
+
+  .portal-sidebar
+    [data-slot='pinned-section']:not([data-details-hidden])
+    .portal-section-header:is(:hover, :has(:focus-visible))
+    .portal-pinned-details-toggle {
+    opacity: 1;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .portal-sidebar .portal-pinned-details-toggle {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
 /* An action that waits (a machine that cannot take an agent yet) stays in place, stepped back. */
 .portal-sidebar .portal-section-action[aria-disabled='true'] {
   background: none;

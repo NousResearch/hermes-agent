@@ -2405,6 +2405,8 @@ export const jaOverrides = {
     results: '結果',
     pinned: 'ピン留め',
     resizePinned: 'ピン留めのサイズを変更（ダブルクリックでリセット）',
+    hidePinnedDetails: 'プロファイルとゲートウェイを隠す',
+    showPinnedDetails: 'プロファイルとゲートウェイを表示',
     sessions: 'セッション',
     terminal: 'ターミナル',
     files: 'ファイル',

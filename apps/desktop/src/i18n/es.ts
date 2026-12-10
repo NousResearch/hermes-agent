@@ -3820,6 +3820,8 @@ export const esOverrides = {
     results: 'Resultados',
     pinned: 'Fijadas',
     resizePinned: 'Redimensionar Fijadas (doble clic para restablecer)',
+    hidePinnedDetails: 'Ocultar perfil y gateway',
+    showPinnedDetails: 'Mostrar perfil y gateway',
     sessions: 'Sesiones',
     terminal: 'Terminal',
     files: 'Archivos',

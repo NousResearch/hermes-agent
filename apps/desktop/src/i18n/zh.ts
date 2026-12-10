@@ -3294,6 +3294,8 @@ export const zhOverrides = {
     results: '结果',
     pinned: '已置顶',
     resizePinned: '调整置顶区域大小（双击重置）',
+    hidePinnedDetails: '隐藏配置档和网关',
+    showPinnedDetails: '显示配置档和网关',
     sessions: '会话',
     terminal: '终端',
     files: '文件',

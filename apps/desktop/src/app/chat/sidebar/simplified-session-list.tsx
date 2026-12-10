@@ -238,6 +238,8 @@ interface SimplifiedSessionListProps {
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
+  /** With `showAgent`: false leaves only the age, giving the title the rest of the row. */
+  agentDetails?: boolean
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -403,6 +405,7 @@ interface SessionRowTrailingMetaProps {
   row: SessionInfo
   showAgent?: boolean
   agentLabel?: (row: SessionInfo) => null | string
+  agentDetails?: boolean
 }
 
 function SessionSourceBadge({ source }: { source: string }) {
@@ -434,6 +437,7 @@ function SessionSourceBadge({ source }: { source: string }) {
 
 function SessionRowTrailingMeta({
   activeSubagents,
+  agentDetails = true,
   agentLabel,
   dotState,
   mode,
@@ -447,7 +451,8 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const profile =
+    showAgent && agentDetails && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const messagingSource = messagingSessionSource(row.source)
   const label = (
     <PortalTypeLabel
@@ -799,6 +804,7 @@ function StoredSessionRow({
       </span>
       <SessionRowTrailingMeta
         activeSubagents={activeSubagents}
+        agentDetails={props.agentDetails}
         agentLabel={props.agentLabel}
         dotState={dotState}
         mode={mode}

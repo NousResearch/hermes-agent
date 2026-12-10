@@ -345,10 +345,12 @@ class GatewayGoalsMixin:
 
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
-        run_generation: int | None = None,
+        run_generation: int | None = None, turn_received_at: float | None = None,
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
-        continuation through the adapter FIFO so a simultaneous real user message takes priority."""
+        continuation through the adapter FIFO so a simultaneous real user message takes priority.
+        A goal set after the turn arrived (a local mid-run /goal) is not judged by it: its client
+        submits the kickoff once the turn settles."""
         def _load():
             from hermes_cli.goals import GoalManager
             max_turns = self._goal_max_turns_from_config()
@@ -356,6 +358,8 @@ class GatewayGoalsMixin:
 
         mgr = await self._post_turn_manager(session_entry, "goal continuation", "goals", _load)
         if mgr is None or not mgr.is_active():
+            return
+        if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
 
         _bg_procs, _active_deleg = None, 0
@@ -428,7 +432,8 @@ class GatewayGoalsMixin:
         tick = loop_tick_id(event) or (None if is_internal and not getattr(event, "message_id", None) else "")
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         if final_text.strip() and not failed:
-            hooks.insert(0, ("goal continuation", self._post_turn_goal_continuation))
+            hooks.insert(0, ("goal continuation", functools.partial(
+                self._post_turn_goal_continuation, turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:
                 # Both hooks may defer a notice into this turn's post-delivery slot: each needs

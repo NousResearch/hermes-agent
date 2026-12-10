@@ -15,7 +15,10 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
@@ -456,49 +459,108 @@ _TRAILING_AMP_ONLY_RE = re.compile(r"\s&\s*$")
 _EXECUTABLE_SUBSTITUTION_MARKERS = ("$(", "`", "<(", ">(")
 
 
-# Words that end (or replace) the shell when they run in command position. One of them between the
-# first background job and the final `wait` would let the shell exit with a job still running.
-_SHELL_ENDING_WORD_RE = re.compile(
-    r"(?:^|[;&|\n\r{(!])\s*(?:(?:then|do|else|elif|time)\s+)*(?:exit|exec|return|eval|logout)(?![\w.-])")
-# `set -e` / `set -o errexit` (any spelling): a failing command would end the shell before `wait`.
-_ERREXIT_RE = re.compile(r"(?:^|[;&|\n\r{(!])\s*set\b[^;&|\n\r]*(?:\s-[A-Za-z]*e|errexit)")
-_FINAL_BARE_WAIT_RE = re.compile(r"(?:^|[;&\n\r])\s*wait\s*;?\s*$")
+# --- Jobs a command waits for itself (`a & b & wait`; Muse Code 1.4.28) ---------------------------
+# Before scoping, `&&` becomes two NULs (still a conditional link, never a job), `|&` becomes `| `
+# (still a pipe) and fd redirects become spaces, so every `&` left is a job operator.
+_AND_LINK = "\x00\x00"
+_WORD_START = r"(?<![^\s;&|\x00])"
+_WORD_END = r"(?![^\s;&|\x00])"
+# Refused anywhere: options that can end the shell on an error (`set -e`, `set -u`), fatal
+# expansions (`${x:?}`), function definitions and builtins that redefine what `wait` means.
+_UNPROVABLE_ANYWHERE_RE = re.compile(
+    r"(?<![\w./-])(?:set\s+[-+]|(?:function|enable|alias|shopt)(?![\w./-]))|:\?|\(\s*\)")
+# Refused after a scope's first job: anything that can end or replace that shell, or run text this
+# check cannot see, before its `wait`. Bare words anywhere, not only in command position, so
+# `command exit`, `true && exit` and `then exit` are all caught; a mere mention costs a refusal.
+_SHELL_ENDING_RE = re.compile(
+    r"(?<![\w./-])(?:exit|exec|return|eval|logout|source|coproc|trap|kill)(?![\w./-])"
+    r"|" + _WORD_START + r"\.(?=\s)|\$\$")
+_COMPOUND_WORD_RE = re.compile(
+    _WORD_START + r"(?:\{|\}|do|done|if|then|else|elif|fi|for|while|until|select|case|esac)" + _WORD_END)
+_COMPOUND_CLOSER_RE = re.compile(_WORD_START + r"(?:\}|done|fi|esac)" + _WORD_END)
+_PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
+_FINAL_WAIT_RE = re.compile(_WORD_START + r"wait\s*;?\s*$")
+# A newline after one of these continues the list or compound, so a `wait` on the next line is
+# conditional (or not the last statement at all).
+_CONTINUES_ONTO_NEXT_LINE_RE = re.compile(r"(?:\x00|\||\\|!|" + _WORD_START + r"(?:then|do|else|elif|if|while|until))$")
+
+
+def _final_wait_always_runs(scope: str) -> bool:
+    """The scope's last statement is a bare `wait` that runs whatever came before it."""
+    match = _FINAL_WAIT_RE.search(scope)
+    if not match:
+        return False
+    before = scope[:match.start()].rstrip(" \t")
+    if before.endswith((";", "&")):  # `&` here is a job operator: and-links are NULs by now
+        return True
+    return before.endswith(("\n", "\r")) and not _CONTINUES_ONTO_NEXT_LINE_RE.search(before.rstrip())
+
+
+def _job_statement(scope: str, amp: int) -> str:
+    """The text the `&` at *amp* backgrounds, back to the previous list operator."""
+    start = max(scope.rfind(sep, 0, amp) for sep in (";", "\n", "\r", "&", "|", "\x00"))
+    return scope[start + 1:amp]
 
 
 def _scope_waits_for_its_jobs(scope: str) -> bool:
-    """One shell scope (top level or one subshell, nested subshells blanked): no `&` job, or its
-    last statement is a bare `wait` and nothing in command position after its first job can end
-    that shell first."""
-    first_job = scope.find("&")
-    if first_job < 0:
+    """One shell scope (top level or one subshell, nested subshells blanked): it starts no job, or
+    its last statement is an unconditional bare `wait`, nothing after its first job can end the
+    shell first, and every job is a child of THIS shell. Compound commands (`{ }`, loops, `if`)
+    run in their own subshell when piped or backgrounded, so a scope mixing them with a pipe, or
+    backgrounding one, is refused."""
+    jobs = [index for index, char in enumerate(scope) if char == "&"]
+    if not jobs:
         return True
-    return bool(_FINAL_BARE_WAIT_RE.search(scope)) and not _SHELL_ENDING_WORD_RE.search(scope[first_job:])
+    if not _final_wait_always_runs(scope) or _SHELL_ENDING_RE.search(scope[jobs[0]:]):
+        return False
+    if not _COMPOUND_WORD_RE.search(scope):
+        return True
+    if _PIPE_RE.search(scope):
+        return False
+    return not any(_COMPOUND_CLOSER_RE.search(_job_statement(scope, amp)) for amp in jobs)
+
+
+def _bash_parses(command: str) -> bool:
+    """`bash -n` accepts *command*. Bash reads a script line by line, so a syntax error on a later
+    line ends the shell after earlier lines started their jobs. No bash on the host (or Windows,
+    where `bash` may be a WSL launcher) keeps the refusal."""
+    bash = shutil.which("bash")
+    if not bash or sys.platform == "win32":
+        return False
+    try:
+        return subprocess.run([bash, "-n", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def waits_for_every_job(command: str, unquoted: str) -> bool:
-    """True when every shell that starts an `&` job in *command* ends with a bare `wait`, so the
-    call returns only after all of them exit (`a & b & wait`, `(a & b & wait) 2>&1`).
+    """True when every shell that starts an `&` job in *command* ends with an unconditional bare
+    `wait`, so the call returns only after all of them exit (`a & b & wait`,
+    `for f in *; do x "$f" & done; wait`, `(a & b & wait) 2>&1`).
 
     Inspired by Muse Code 1.4.28 ("shell commands that start and wait for a job in the same
     command now run instead of being refused"). Bash's bare `wait` blocks until every background
-    child of the CURRENT shell exits, so the rule is applied per scope: the top level and each
-    `( ... )` subshell are judged on their own text, nested subshells blanked out. A whole
-    `( ... ) &` subshell is a job of its parent scope, so the parent needs the `wait`. Only that
-    provable shape is excused; a false refusal is today's behaviour, a false excuse leaves an
-    untracked process. The refusal stands when:
-      * an executable substitution, heredoc or comment could hide a job or the real last line;
+    child of the CURRENT shell exits, so the rule is judged per shell: the top level and each
+    `( ... )` subshell on its own text, nested subshells blanked out (a whole `( ... ) &` is one
+    job of its parent). Only that provable shape is excused; a false refusal is today's
+    behaviour, a false excuse leaves an untracked process. The refusal stands when:
+      * an executable substitution, heredoc or comment could hide a job or the real last line,
+        or `bash -n` rejects the command;
       * parentheses do not balance (`case` patterns included);
-      * a scope with a job ends in anything but a bare `wait` (`wait $!` waits for one job,
-        `x && wait` may skip it, `wait &` backgrounds it);
-      * `exit`/`exec`/`return`/`eval`/`logout` in command position after a scope's first job, or
-        any errexit `set`, could end that shell before its `wait` runs.
+      * a shell with a job ends in anything but a bare `wait` that always runs (`wait $!` waits
+        for one job, `x && wait` / `x &&<newline>wait` may skip it, `wait &` backgrounds it);
+      * something could end that shell before its `wait` (`exit`, `exec`, `kill`, `set -e`,
+        `${x:?}`, a function, ...), see the two word lists above;
+      * a job is not this shell's child: a piped or backgrounded compound command.
     *unquoted* is ``_strip_quotes(command)``.
     """
     if any(marker in command for marker in _EXECUTABLE_SUBSTITUTION_MARKERS):
         return False
-    if "#" in unquoted or "<<" in unquoted or _ERREXIT_RE.search(unquoted):
+    if "#" in unquoted or "<<" in unquoted or _UNPROVABLE_ANYWHERE_RE.search(unquoted):
         return False
-    text = _NON_BACKGROUND_AMP_RE.sub(lambda m: " " * len(m.group()), unquoted)
+    text = unquoted.replace("&&", _AND_LINK).replace("|&", "| ")
+    text = _NON_BACKGROUND_AMP_RE.sub(lambda m: " " * len(m.group()), text)
     scopes: list[list[str]] = [[]]
     for char in text:
         if char == "(":
@@ -510,7 +572,7 @@ def waits_for_every_job(command: str, unquoted: str) -> bool:
             scopes[-1].append(" ")
         else:
             scopes[-1].append(char)
-    return len(scopes) == 1 and _scope_waits_for_its_jobs("".join(scopes[0]))
+    return len(scopes) == 1 and _scope_waits_for_its_jobs("".join(scopes[0])) and _bash_parses(command)
 
 
 def _strip_trailing_amp(command: str) -> str:

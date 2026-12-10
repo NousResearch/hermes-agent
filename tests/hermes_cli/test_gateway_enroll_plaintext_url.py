@@ -46,14 +46,17 @@ def _enroll(connector_url: str) -> tuple[int, str]:
 
 @pytest.mark.parametrize("url", ["ws://relay.example/relay", "http://relay.example"])
 def test_enroll_refuses_a_plaintext_remote_connector_before_sending_tokens(monkeypatch, url):
-    sent = []
+    sent, resolved = [], []
     monkeypatch.setattr(gateway_enroll, "open_tls_or_loopback_url",
                         lambda req, timeout=None: sent.append(req.full_url) or pytest.fail("request sent"))
+    # Resolving the identity token may refresh it with the IdP: not for a URL that is refused anyway.
+    monkeypatch.setattr("gateway.relay._resolve_relay_identity_token",
+                        lambda: resolved.append(1) or "sentinel-identity")
 
     code, out = _enroll(url)
 
     assert code == 1
-    assert sent == []
+    assert sent == [] and resolved == []
     assert "wss://" in out and "https://" in out
 
 

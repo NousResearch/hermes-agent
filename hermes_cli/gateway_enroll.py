@@ -59,14 +59,8 @@ def _post_enroll(
     timeout: float = 15.0,
 ) -> dict:
     """POST to the connector's ``/relay/enroll``; return ``{secret, deliveryKey, tenant, gatewayId}``.
-    Raises RuntimeError with a user-facing message on any non-2xx / transport failure."""
-    try:
-        require_tls_or_loopback(connector_base_url)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"connector URL {exc}. Enrollment sends your identity and enrollment tokens and "
-            "receives the relay secret; use the connector's wss:// or https:// address."
-        ) from exc
+    Raises RuntimeError with a user-facing message on any non-2xx / transport failure (the opener
+    refuses a plaintext URL or redirect hop off loopback as a transport failure)."""
     url = f"{connector_base_url.rstrip('/')}/relay/enroll"
     data = json.dumps({"enrollmentToken": enrollment_token, "gatewayId": gateway_id}).encode("utf-8")
     req = urllib.request.Request(
@@ -141,6 +135,15 @@ def cmd_gateway_enroll(args) -> None:
         _fail(
             "✗ No connector URL. Pass --connector-url <url> (or set GATEWAY_RELAY_URL "
             "/ gateway.relay_url in config.yaml)."
+        )
+    # Before the identity token is resolved: that may refresh it with the IdP.
+    try:
+        require_tls_or_loopback(connector_base_url)
+    except ValueError as exc:
+        _fail(
+            f"✗ Enrollment failed: connector URL {exc}. Enrollment sends your identity and "
+            "enrollment tokens and receives the relay secret; use the connector's wss:// or "
+            "https:// address."
         )
 
     gateway_id = (getattr(args, "gateway_id", None) or _default_gateway_id()).strip()

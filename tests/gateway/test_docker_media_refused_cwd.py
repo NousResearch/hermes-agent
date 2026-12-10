@@ -14,11 +14,16 @@ import pytest
 
 from gateway.platforms.base import BasePlatformAdapter, _translate_docker_container_media_path
 from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
+from gateway.run_turn import GatewayTurnMixin
 from gateway.session_context import scoped_current_session_id, scoped_session_key
 from gateway.session_policy import bind_turn_workspace, unbind_turn_workspace
+from gateway.stream_consumer import GatewayStreamConsumer
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from tools.connectors.gateway.files import _readable_file
-from tools.terminal_tool import workspace_key_for
+from terminal_backends.terminal_scope import bind_terminal_task
+from tools.connectors.gateway.files import FileInputError, _readable_file
+from tools.terminal_tool import (
+    clear_task_env_overrides, register_container_alias, register_task_env_overrides, workspace_key_for,
+)
 
 
 @pytest.fixture
@@ -132,7 +137,7 @@ def test_a_turn_that_bound_a_refused_workspace_delivers_from_its_own_container(d
         profile = _session_sandbox(docker_media, "") if routed else docker_media["workspace"]
         own = _session_sandbox(docker_media, workspace_key_for(home))
         bind_turn_workspace(policy, session_id)
-        with scoped_current_session_id(session_id), scoped_session_key("agent:main"):
+        with scoped_current_session_id(session_id), scoped_session_key("agent:main"), bind_terminal_task(session_id):
             assert _readable_file("/workspace/out.txt", session_id) == str((own / "out.txt").resolve())
         assert _deliver("/workspace/out.txt") == str((profile / "out.txt").resolve())
     finally:
@@ -140,6 +145,69 @@ def test_a_turn_that_bound_a_refused_workspace_delivers_from_its_own_container(d
         if token is not None:
             reset_hermes_home_override(token)
             unbind_turn_workspace(session_id)
+
+
+@pytest.mark.parametrize("surface", ["child", "tui-distinct-id", "tui-same-id"])
+def test_connector_uses_the_terminal_workspace_of_the_current_task(docker_media, monkeypatch, surface):
+    cwd = str(docker_media["home"])
+    monkeypatch.setenv("TERMINAL_CWD", cwd)
+    own = _session_sandbox(docker_media, workspace_key_for(cwd)) / "out.txt"
+    task_id = "tool-task"
+    session_id = task_id if surface == "tui-same-id" else "durable-session"
+    session_key = "parent-route" if surface == "child" else task_id
+    owner = "parent-task" if surface == "child" else task_id
+    register_task_env_overrides(owner, {"cwd": cwd, "cwd_source": "session"})
+    if surface == "child":
+        register_container_alias(task_id, owner)
+    try:
+        with scoped_current_session_id(session_id), scoped_session_key(session_key):
+            with bind_terminal_task(task_id):
+                assert _deliver("/workspace/out.txt") == str(own.resolve())
+                assert _readable_file("/workspace/out.txt", task_id) == str(own.resolve())
+                own.with_name("README").touch()
+                assert GatewayStreamConsumer._display_text("Here\nMEDIA:/workspace/README") == "Here"
+            assert _deliver("/workspace/out.txt") == str(docker_media["workspace"] / "out.txt")
+    finally:
+        clear_task_env_overrides(task_id)
+        clear_task_env_overrides(owner)
+
+
+@pytest.mark.asyncio
+async def test_gateway_stream_uses_the_turn_workspace(docker_media, monkeypatch):
+    cwd = str(docker_media["home"])
+    monkeypatch.setenv("TERMINAL_CWD", cwd)
+    own = _session_sandbox(docker_media, workspace_key_for(cwd))
+    (own / "README").touch()
+    task_id = "stream-task"
+    register_task_env_overrides(task_id, {"cwd": cwd, "cwd_source": "session"})
+
+    async def consume():
+        assert GatewayStreamConsumer._display_text("Here\nMEDIA:/workspace/README") == "Here"
+
+    try:
+        with scoped_session_key("stream-route"):
+            turn = SimpleNamespace(session_id=task_id, stream_consumer_holder=[SimpleNamespace(run=consume)])
+            await GatewayTurnMixin._run_agent_stream_consumer_task(None, turn)
+            assert GatewayStreamConsumer._display_text("Here\nMEDIA:/workspace/README") != "Here"
+    finally:
+        clear_task_env_overrides(task_id)
+
+
+def test_connector_cannot_select_another_tasks_workspace(docker_media, monkeypatch):
+    home = str(docker_media["home"])
+    hermes_home = str(docker_media["hermes_home"])
+    monkeypatch.setenv("TERMINAL_CWD", home)
+    _session_sandbox(docker_media, workspace_key_for(hermes_home))
+    register_task_env_overrides("foreign", {"cwd": hermes_home, "cwd_source": "session"})
+    try:
+        with scoped_current_session_id("foreign"), scoped_session_key("current-route"):
+            with bind_terminal_task("current"):
+                assert _deliver("/workspace/out.txt") == str(docker_media["workspace"] / "out.txt")
+                with pytest.raises(FileInputError):
+                    _readable_file("/workspace/out.txt", "foreign")
+            assert _readable_file("/workspace/out.txt", "foreign") == str(docker_media["workspace"] / "out.txt")
+    finally:
+        clear_task_env_overrides("foreign")
 
 
 def test_a_refused_shared_container_miss_does_not_fall_through_to_the_profile_sandbox(docker_media, monkeypatch):

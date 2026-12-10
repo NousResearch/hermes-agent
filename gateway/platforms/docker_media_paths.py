@@ -14,7 +14,7 @@ import os
 import re
 from pathlib import Path
 
-from gateway.session_context import bound_session_env
+from terminal_backends.terminal_scope import bound_terminal_task
 
 logger = logging.getLogger(__name__)
 
@@ -162,30 +162,33 @@ def _workspace_volume_taken() -> bool:
     return _container_mount_taken(specs, "/workspace")
 
 
-def _turn_workspace_key() -> str:
-    """The ``:ws:`` digest the calling turn's session registered (``bind_turn_workspace``), or "".
+def _task_workspace_roots(task_id: str) -> list[Path]:
+    """Use the same mount source and sandbox directory as this task's Docker terminal."""
+    from gateway.platforms.base import _resolve_path
+    from terminal_backends.environment import get_sandbox_dir
+    from terminal_backends.path_utils import sanitize_task_id_for_path
+    from tools.terminal_tool import _resolve_config_cwd, _resolve_container_task_id, _resolve_task_host_cwd
 
-    Bound only inside a turn (a connector file input, an inline MEDIA check); delivery after the turn
-    has no session id and keeps the profile container, the one a session without a workspace runs in.
-    """
-    from tools.terminal_tool import resolve_task_overrides
-
-    session_id = bound_session_env("HERMES_SESSION_ID")
-    overrides = resolve_task_overrides(session_id) if session_id else {}
-    digest = overrides.get("workspace_key") if overrides.get("cwd_source") == "session" else ""
-    return digest if isinstance(digest, str) and _WORKSPACE_KEY_RE.fullmatch(digest) else ""
+    _, launch_cwd = _resolve_config_cwd("docker", True)
+    source = _resolve_task_host_cwd({
+        "env_type": "docker", "docker_mount_cwd_to_workspace": True, "host_cwd": launch_cwd,
+    }, task_id)
+    if source and (mounted := _mounted_workspace_cwd(source)):
+        return mounted
+    name = sanitize_task_id_for_path(_resolve_container_task_id(task_id))
+    root = _resolve_path(get_sandbox_dir() / "docker" / name / "workspace")
+    return [root] if root is not None and root.is_dir() else []
 
 
 def _default_docker_workspace_host_roots(
     session_key: str = "", workspace_key: str = "", workspace_cwd: str = "",
+    *, terminal_task_id: str | None = None,
 ) -> list[Path]:
     """Host dirs that stand in for ``/workspace``.
 
-    A cwd mount is tried first. With no workspace digest that mount is the
-    profile's cwd and the only candidate, so MEDIA delivery (which has no
-    session) stays cwd-only; when the terminal refused to bind that cwd, the
-    container's ``/workspace`` is its own sandbox (the turn's workspace container
-    when the turn bound one) and only that is searched. A download that names a digest mounts that
+    In-turn MEDIA follows its terminal task's cwd mount or its sandbox. After
+    the turn, MEDIA uses the profile's cwd or its sandbox if that bind was
+    refused. A download that names a digest mounts that
     session's own cwd (``workspace_cwd``) instead, unless its container is a
     shared one (``_shared_cwd_mount_guess``), then tries that session's
     sandbox: the container key can be ``default:ws:<digest>`` while
@@ -199,12 +202,15 @@ def _default_docker_workspace_host_roots(
     roots: list[Path] = []
     if _cwd_mount_enabled():
         if not _WORKSPACE_KEY_RE.fullmatch(workspace_key or ""):
+            task_id = bound_terminal_task()
+            if task_id:
+                # An explicit connector ID is only authoritative inside its owning turn.
+                if terminal_task_id is not None and terminal_task_id != task_id:
+                    return []
+                return _task_workspace_roots(terminal_task_id or task_id)
             if mounted := _mounted_workspace_cwd():
                 return mounted
-            # Refused cwd: the producing container's own sandbox and nothing else. A turn that bound
-            # its workspace runs in that workspace's container, not the profile's; a profile or
-            # legacy per-session copy is another container's /workspace.
-            return _docker_persistent_sandbox_roots("", "workspace", _turn_workspace_key(), own_only=True)
+            return _docker_persistent_sandbox_roots("", "workspace", own_only=True)
         elif tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
             roots.extend(_shared_cwd_mount_guess(workspace_key))
         else:

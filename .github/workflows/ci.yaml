@@ -101,7 +101,7 @@ jobs:
     steps:
       # Upstream checkout, not Blacksmith's: Blacksmith's post step refreshes its git mirror
       # (ls-remote of ~3,800 refs, then a repack), 1-38 s with a 9 s mean, and this job sits
-      # in front of every lane. A depth-1 blobless sparse fetch of four paths gains nothing
+      # in front of every lane. A depth-1 blobless sparse fetch of these paths gains nothing
       # from the mirror.
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -110,6 +110,7 @@ jobs:
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
+            scripts/ci/desktop_core_deflake.py
             hermes_agent/__init__.py
             hermes_agent/compat/
           sparse-checkout-cone-mode: false

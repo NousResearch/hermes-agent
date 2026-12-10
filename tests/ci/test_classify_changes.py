@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from scripts.ci import desktop_core_deflake as _deflake
 
 _PATH = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "classify_changes.py"
 _spec = importlib.util.spec_from_file_location("classify_changes", _PATH)
@@ -660,6 +663,23 @@ def test_classifier_runs_in_the_detect_jobs_sparse_checkout(tmp_path):
     assert "python=true" in run.stdout.splitlines()
     assert "e2e_upgrade=true" in run.stdout.splitlines()
 
+    pr_env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "GITHUB_EVENT_PATH", "GITHUB_STEP_SUMMARY")}
+    pr_env["EVENT_NAME"] = "pull_request"
+    pr_run = subprocess.run(
+        [sys.executable, "-I", "-S", "scripts/ci/classify_changes.py"],
+        cwd=tmp_path,
+        env=pr_env,
+        input="apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tmodified\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert pr_run.returncode == 0, pr_run.stderr
+    pr_lines = pr_run.stdout.splitlines()
+    assert "desktop_core_deflake=true" in pr_lines
+    assert 'desktop_core_deflake_specs=["apps/desktop/e2e/core/boot-lifecycle.spec.ts"]' in pr_lines
+
 
 def test_ci_jobs_only_gate_on_detect_outputs_that_detect_actually_declares():
     """An ``if`` that reads an undeclared output resolves to the empty string.
@@ -903,13 +923,13 @@ def test_a_list_at_the_compare_cap_runs_every_lane(monkeypatch, capsys):
 
 
 def test_core_e2e_deflake_selects_sorted_existing_touched_specs():
-    entries = _mod.parse_changed_files([
+    entries = _deflake.parse_changed_files([
         "apps/desktop/e2e/core/no-idle-reap.spec.ts\t\tmodified",
         "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tadded",
         "apps/desktop/e2e/core/new-name.spec.ts\tapps/desktop/e2e/core/old-name.spec.ts\trenamed",
         "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tmodified",
     ])
-    selection = _mod.select_core_e2e_deflake_specs(entries, event_name="pull_request")
+    selection = _deflake.select_core_e2e_deflake_specs(entries, event_name="pull_request")
     assert selection.enabled is True
     assert selection.skipped_reason == ""
     assert selection.touched_count == 3
@@ -921,7 +941,7 @@ def test_core_e2e_deflake_selects_sorted_existing_touched_specs():
 
 
 def test_core_e2e_deflake_ignores_deleted_unit_tests_helpers_and_other_suites():
-    entries = _mod.parse_changed_files([
+    entries = _deflake.parse_changed_files([
         "apps/desktop/e2e/core/deleted.spec.ts\t\tremoved",
         "apps/desktop/e2e/core/unchanged.spec.ts\t\tunchanged",
         "apps/desktop/e2e/core/process-census.unit.test.ts\t\tmodified",
@@ -933,7 +953,7 @@ def test_core_e2e_deflake_ignores_deleted_unit_tests_helpers_and_other_suites():
         "apps/desktop/e2e/core/nested/sub.spec.ts\t\tadded",
         "apps/desktop/e2e/core/-flag.spec.ts\t\tadded",
     ])
-    selection = _mod.select_core_e2e_deflake_specs(entries, event_name="pull_request")
+    selection = _deflake.select_core_e2e_deflake_specs(entries, event_name="pull_request")
     assert selection.enabled is False
     assert selection.specs == ()
     assert selection.skipped_reason == ""
@@ -951,10 +971,10 @@ def test_core_e2e_deflake_ignores_deleted_unit_tests_helpers_and_other_suites():
     ],
 )
 def test_core_e2e_deflake_is_empty_on_non_pr_and_release_events(event_name, release):
-    entries = _mod.parse_changed_files([
+    entries = _deflake.parse_changed_files([
         "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tmodified",
     ])
-    selection = _mod.select_core_e2e_deflake_specs(
+    selection = _deflake.select_core_e2e_deflake_specs(
         entries, event_name=event_name, release=release,
     )
     assert selection.enabled is False
@@ -963,17 +983,17 @@ def test_core_e2e_deflake_is_empty_on_non_pr_and_release_events(event_name, rele
 
 
 def test_core_e2e_deflake_cap_and_over_cap_notice_and_summary(tmp_path, monkeypatch, capsys):
-    at_cap = _mod.parse_changed_files([
+    at_cap = _deflake.parse_changed_files([
         f"apps/desktop/e2e/core/spec-{i}.spec.ts\t\tmodified"
-        for i in range(_mod.MAX_CORE_E2E_DEFLAKE_SPECS)
+        for i in range(_deflake.MAX_CORE_E2E_DEFLAKE_SPECS)
     ])
-    selected = _mod.select_core_e2e_deflake_specs(at_cap, event_name="pull_request")
+    selected = _deflake.select_core_e2e_deflake_specs(at_cap, event_name="pull_request")
     assert selected.enabled is True
-    assert len(selected.specs) == _mod.MAX_CORE_E2E_DEFLAKE_SPECS
+    assert len(selected.specs) == _deflake.MAX_CORE_E2E_DEFLAKE_SPECS
 
     over_cap_lines = [
         f"apps/desktop/e2e/core/spec-{i}.spec.ts\t\tmodified"
-        for i in range(_mod.MAX_CORE_E2E_DEFLAKE_SPECS + 1)
+        for i in range(_deflake.MAX_CORE_E2E_DEFLAKE_SPECS + 1)
     ]
     gh_output = tmp_path / "github_output.txt"
     gh_summary = tmp_path / "step_summary.md"
@@ -988,10 +1008,10 @@ def test_core_e2e_deflake_cap_and_over_cap_notice_and_summary(tmp_path, monkeypa
     outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
     assert outputs["desktop_core_deflake"] == "false"
     assert outputs["desktop_core_deflake_specs"] == ""
-    assert f"::notice::PR touched {_mod.MAX_CORE_E2E_DEFLAKE_SPECS + 1} Desktop core E2E specs" in stdout
+    assert f"::notice::PR touched {_deflake.MAX_CORE_E2E_DEFLAKE_SPECS + 1} Desktop core E2E specs" in stdout
     summary = gh_summary.read_text(encoding="utf-8")
     assert "Desktop core E2E PR deflake" in summary
-    assert f"cap: {_mod.MAX_CORE_E2E_DEFLAKE_SPECS}" in summary
+    assert f"cap: {_deflake.MAX_CORE_E2E_DEFLAKE_SPECS}" in summary
     assert "--repeat-each=5 --retries=0" in summary
 
 

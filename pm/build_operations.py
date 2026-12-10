@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import sys
+import threading
 import time
 from types import MappingProxyType
 
@@ -99,10 +102,72 @@ def build_requirements_environment(
     return environment.executable
 
 
+def _tool_workers(count: int) -> int:
+    return min(count, max(1, min(8, os.cpu_count() or 1)))
+
+
+def _is_tool_current(package, lock, facts, store, target: str) -> bool:
+    """Read-only check: True when the store entry already satisfies the lock without writes."""
+    from pm.install import _entry_verified, _identity
+    from pm.store import fetch_entry_name
+
+    if getattr(package, "pin_only", False):
+        return False
+    version = lock.version(package.name)
+    if version is None or package.missing_reason(target) or package.native_abi_reason(target):
+        return False
+    entry_name = package.store_entry(version, target)
+    entry = store.entry(entry_name)
+    previous_entry = store.entry(f".previous-{entry_name}")
+    if previous_entry.exists():
+        return False
+    selected = facts.get(package.name)
+    if not selected or selected.get("entry") != entry_name:
+        return False
+    if not facts.installed(package.name, version, store.root, _identity(lock, package.name, target)):
+        return False
+    if facts.env_for(package.name, store.root) != package.env(entry, target):
+        return False
+    artifacts = lock.artifacts(package.name, target)
+    if any(store.entry(fetch_entry_name(a["sha256"])).exists() for a in artifacts):
+        return False
+    return _entry_verified(package, selected, store, target)
+
+
+def _verify_one_tool(package, lock, facts, source_store: Path, target: str) -> tuple[str, InstalledPackage, dict]:
+    from pm.install import _identity
+    from pm.store import digest_matches
+
+    version = lock.version(package.name)
+    identity = _identity(lock, package.name, target)
+    if not version or identity is None:
+        raise InstallError(package.name, "tool source failed verification: missing pin")
+    fact = facts.get(package.name)
+    expected = package.store_entry(version, target)
+    entry = source_store / expected
+    if (not fact or fact.get("entry") != expected
+            or not entry.is_dir() or not entry.resolve().is_relative_to(source_store)
+            or not facts.installed(package.name, version, source_store, identity)
+            or not digest_matches(entry, fact.get("digest"))):
+        raise InstallError(package.name, "tool source failed verification", "run preparation again")
+    _copy_links(package, entry)
+    binary = package.binary(entry, target)
+    env = package.env(entry, target)
+    if ((binary is not None and (not binary.is_file() or not binary.resolve().is_relative_to(entry)))
+            or facts.env_for(package.name, source_store) != env):
+        raise InstallError(package.name, "tool source failed verification: binary or environment")
+    # The selection leaves PM (bundle scripts compare and execute it): ordinary spelling.
+    return (
+        package.name,
+        InstalledPackage(Path(native(entry)), version, Path(native(binary)) if binary is not None else None),
+        env,
+    )
+
+
 def prepare_tools(names: Sequence[str], *, out: Path, target: str,
                   cache: Path | None = None) -> Path:
     """Realize an explicit tool closure in a build-owned store, not live state."""
-    from pm.install import _install, _lockfile
+    from pm.install import _install, _lockfile, _reclaim_set_aside
     from pm.lock import Facts
     from pm.package import StatePackage
     from pm.registry import walk
@@ -117,13 +182,23 @@ def prepare_tools(names: Sequence[str], *, out: Path, target: str,
     store, lock = Store(out), _lockfile()
     with store.install_lock():
         facts = Facts(out / "facts.json", strict=True)
-        for package in packages:
-            _install(package, lock, facts, store, target, _lock_held=True)
+        _reclaim_set_aside(store)
+        workers = _tool_workers(len(packages))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                current = list(pool.map(
+                    lambda pkg: _is_tool_current(pkg, lock, facts, store, target),
+                    packages,
+                ))
+        else:
+            current = [_is_tool_current(pkg, lock, facts, store, target) for pkg in packages]
+        for package, is_current in zip(packages, current):
+            if not is_current:
+                _install(package, lock, facts, store, target, _lock_held=True)
     return out
 
 
 def _copy_links(package, entry: Path) -> None:
-    import os
     from pm.filesystem import is_junction
 
     for directory, dirs, files in os.walk(entry):
@@ -154,11 +229,10 @@ def verified_tools(names: Sequence[str], *, source_store: Path, target: str,
     digest to the canonical entry, lock and declared environment; it does not
     rerun arbitrary version probes just to read a previously published tool.
     """
-    from pm.install import _identity, _lockfile
+    from pm.install import _lockfile
     from pm.lock import Facts
     from pm.package import StatePackage
     from pm.registry import walk
-    from pm.store import digest_matches
 
     if isinstance(names, str):
         raise TypeError("names must be a sequence, not a string")
@@ -172,32 +246,18 @@ def verified_tools(names: Sequence[str], *, source_store: Path, target: str,
     source_store = long_root(source_store)
     facts = Facts(source_store / "facts.json", strict=True)
     lock = lock if lock is not None else _lockfile()
-    entries, envs = {}, []
-    for package in packages:
-        if getattr(package, "pin_only", False):
-            continue
-        version = lock.version(package.name)
-        identity = _identity(lock, package.name, target)
-        if not version or identity is None:
-            raise InstallError(package.name, "tool source failed verification: missing pin")
-        fact = facts.get(package.name)
-        expected = package.store_entry(version, target)
-        entry = source_store / expected
-        if (not fact or fact.get("entry") != expected
-                or not entry.is_dir() or not entry.resolve().is_relative_to(source_store)
-                or not facts.installed(package.name, version, source_store, identity)
-                or not digest_matches(entry, fact.get("digest"))):
-            raise InstallError(package.name, "tool source failed verification", "run preparation again")
-        _copy_links(package, entry)
-        binary = package.binary(entry, target)
-        env = package.env(entry, target)
-        if ((binary is not None and (not binary.is_file() or not binary.resolve().is_relative_to(entry)))
-                or facts.env_for(package.name, source_store) != env):
-            raise InstallError(package.name, "tool source failed verification: binary or environment")
-        # The selection leaves PM (bundle scripts compare and execute it): ordinary spelling.
-        entries[package.name] = InstalledPackage(Path(native(entry)), version,
-                                                 Path(native(binary)) if binary is not None else None)
-        envs.append(env)
+    realized = [package for package in packages if not getattr(package, "pin_only", False)]
+    workers = _tool_workers(len(realized))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            checked = list(pool.map(
+                lambda pkg: _verify_one_tool(pkg, lock, facts, source_store, target),
+                realized,
+            ))
+    else:
+        checked = [_verify_one_tool(pkg, lock, facts, source_store, target) for pkg in realized]
+    entries = {name: installed for name, installed, _env in checked}
+    envs = [env for _name, _installed, env in checked]
     return VerifiedTools(MappingProxyType(entries), tuple(envs))
 
 
@@ -208,7 +268,7 @@ def stage_tools(names: Sequence[str], *, source_store: Path, out: Path, target: 
     the ordinary installer owns verification, independent copies and fresh facts.
     """
     from contextlib import ExitStack
-    from pm.install import _entry_verified, _install, _lockfile
+    from pm.install import _install, _lockfile
     from pm.lock import Facts
     from pm.package import StatePackage
     from pm.registry import walk
@@ -231,20 +291,44 @@ def stage_tools(names: Sequence[str], *, source_store: Path, out: Path, target: 
             stack.enter_context(store.install_lock())
         selection = verified_tools(names, source_store=source_store, target=target, lock=lock)
         facts = Facts(source_store / "facts.json", strict=True)
-        for package in packages:
-            if package.name not in selection.entries:
-                continue
+        selected = [pkg for pkg in packages if pkg.name in selection.entries]
+
+        def _verify_source_package(package) -> None:
             fact = facts.get(package.name)
             assert fact is not None  # Admission requires the selected fact under the same store lock.
-            if not _entry_verified(package, fact, source, target):
+            try:
+                reason = package.verify(source.entry(fact["entry"]), target)
+            except OSError as exc:
+                raise InstallError(package.name, "tool copy source failed verification", "run preparation again") from exc
+            if reason:
                 raise InstallError(package.name, "tool copy source failed verification", "run preparation again")
+
+        workers = _tool_workers(len(selected))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_verify_source_package, selected))
+        else:
+            for package in selected:
+                _verify_source_package(package)
+
         staged = Facts(out / "facts.json", strict=True)
-        for package in packages:
+        commit_lock = threading.Lock()
+
+        def _stage_one(package) -> None:
             started = time.monotonic()
             _install(package, lock, staged, destination, target,
-                     copy_from=(facts, source), _lock_held=True, _fresh_copy=True)
+                     copy_from=(facts, source), _lock_held=True, _fresh_copy=True,
+                     _source_verified=True, _commit_lock=commit_lock)
             # Copy plus re-digest of a large tree runs silently for minutes on Windows.
             print(f"    copied {package.name} ({time.monotonic() - started:.1f}s)", flush=True)
+
+        copy_workers = _tool_workers(len(packages))
+        if copy_workers > 1:
+            with ThreadPoolExecutor(max_workers=copy_workers) as pool:
+                list(pool.map(_stage_one, packages))
+        else:
+            for package in packages:
+                _stage_one(package)
     return out
 
 

@@ -27,6 +27,8 @@ export let pendingInputRevision = 0
 // Ids (unique submissionIds) of queued items not yet on disk: memory holds their only copy, so a
 // rebuild from disk keeps them. A save's rename or a remove hands the id back to the disk.
 const unsaved = new Set<string>()
+// Errors a save threw after its rename (see pendingInputPublished).
+const published = new WeakSet<object>()
 
 export function markPendingInputUnsaved(submissionId?: string): void {
   if (submissionId) {
@@ -133,8 +135,20 @@ export function savePendingInput(item: QueueItem): void {
   renameSync(temporary, path)
   // The rename published the record; a directory sync error below still escapes to the caller.
   unsaved.delete(submissionId)
-  syncDirectory(dir)
+
+  try {
+    syncDirectory(dir)
+  } catch (error) {
+    if (error instanceof Object) {
+      published.add(error)
+    }
+
+    throw error
+  }
 }
+
+/** Whether `error`, thrown by savePendingInput, came after its rename had already published the record. */
+export const pendingInputPublished = (error: unknown): boolean => error instanceof Object && published.has(error)
 
 export function removePendingInput(item: QueueItem, retainInMemory = false): void {
   if (!item.submissionId) {

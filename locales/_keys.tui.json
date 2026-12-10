@@ -120,6 +120,7 @@
   "canonical.queue.journalCleanupFailed",
   "canonical.queue.lostRow",
   "canonical.queue.notSavedDraftKept",
+  "canonical.queue.notSavedOrderNotRestored",
   "canonical.queue.notSavedQueueKept",
   "canonical.queue.pasteNotApplied",
   "canonical.queue.serverRow",

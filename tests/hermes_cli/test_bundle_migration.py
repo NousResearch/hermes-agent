@@ -1880,3 +1880,19 @@ def test_find_running_source_gateway_pids_excludes_foreign_and_unverifiable_home
     #     so it never truncates to `C:\Hermes`; empty/flattened argv returns None.
     assert _argv_hermes_home(["HERMES_HOME=C:\\Hermes Team", "python.exe"], "win32") == Path("C:\\Hermes Team")
     assert _argv_hermes_home([], "win32") is None
+
+    # Exact _process_argv must be used on Windows/macOS too (not only Linux) so spaced paths match
+    # both discovery (_process_matches_source) and stop-time checks (_verify_live_pid_matches_source).
+    import hermes_cli.bundle_migration.launchers as launchers_mod
+    import hermes_cli.bundle_migration.service_handoff as handoff_mod
+
+    spaced_home = tmp_path / "Users" / "Jane Doe" / "AppData" / "Local" / "hermes"
+    spaced_source = spaced_home / "hermes-agent"
+    spaced_source.mkdir(parents=True)
+    win_argv = [str(spaced_source / ".venv" / "Scripts" / "python.exe"), "-m", "hermes_cli.main", "gateway", "run"]
+    monkeypatch.setattr(launchers_mod, "_process_argv", lambda _pid, _plat: win_argv)
+    monkeypatch.setattr(launchers_mod, "_process_cmdline", lambda _pid, _plat: " ".join(win_argv))
+    monkeypatch.setattr(handoff_mod, "_process_argv", lambda _pid, _plat: win_argv)
+    monkeypatch.setattr(handoff_mod, "_process_cmdline", lambda _pid, _plat: " ".join(win_argv))
+    assert launchers_mod._process_matches_source(99123, spaced_source, spaced_home, "win32") is True
+    assert handoff_mod._verify_live_pid_matches_source(99123, spaced_source, spaced_home, "win32") is True

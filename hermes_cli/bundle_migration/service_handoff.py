@@ -229,10 +229,9 @@ def _verify_live_pid_matches_source(
     platform: str,
 ) -> bool | None:
     """Return True if live PID matches *source_root*, False if verified unrelated, None if unreadable."""
-    if platform == "linux":
-        argv = _process_argv(pid, platform)
-        if argv:
-            return _argv_references_source(argv, source_root, hermes_home, platform=platform)
+    argv = _process_argv(pid, platform)
+    if argv:
+        return _argv_references_source(argv, source_root, hermes_home, platform=platform)
     cmd = _process_cmdline(pid, platform)
     if not cmd:
         return None

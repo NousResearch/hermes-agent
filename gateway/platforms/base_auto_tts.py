@@ -10,10 +10,61 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Optional
 
+from gateway.config import Platform
+from gateway.platforms.event import MessageEvent, MessageType
+
 logger = logging.getLogger(__name__)
+
+
+def platform_name(platform) -> str:
+    """Normalize a Platform enum / raw string into a lowercase name."""
+    value = getattr(platform, "value", platform)
+    return str(value or "").lower()
+
+
+def tts_caption_for(adapter, text_content: str, first: bool) -> Optional[str]:
+    """The reply text when it rides along as the audio file's caption (first file, Telegram,
+    ≤1024 chars) so it is not sent twice; ``None`` otherwise. Asked by the delivery loop
+    BEFORE synthesis: with a caption the audio IS the text, without one the text goes first."""
+    if first and adapter.platform == Platform.TELEGRAM and text_content and text_content[:1024] == text_content:
+        return text_content
+    return None
+
+
+def build_auto_tts_output_path(platform) -> str:
+    """Unique temp output path for gateway auto-TTS: ``.ogg`` for ``OPUS_VOICE_PLATFORMS``
+    (the tool's ``_repair_ogg_container`` then guarantees real Opus bytes), else ``.mp3``.
+    Platform-awareness lives HERE because ``_clear_session_env`` wipes the TTS tool's
+    ``HERMES_SESSION_PLATFORM`` contextvar before the post-handler auto-TTS block runs.
+
+    Platforms whose native voice bubbles require Ogg/Opus (``tools.tts_tool.OPUS_VOICE_PLATFORMS`` — the
+    single source of truth) get an explicit ``.ogg`` path; the tool's central container repair
+    (``_repair_ogg_container``) then guarantees real Ogg/Opus bytes for every provider, including MP3-only
+    backends like Edge TTS. Everything else keeps the MP3 default. See #36685, #57049.
+    """
+    from tools.tts_tool import wants_opus_voice
+    ext = "ogg" if wants_opus_voice(platform_name(platform)) else "mp3"
+    audio_path = os.path.join(
+        tempfile.gettempdir(), "hermes_voice", f"tts_reply_{uuid.uuid4().hex[:12]}.{ext}")
+    os.makedirs(os.path.dirname(audio_path), exist_ok=True)
+    return audio_path
+
+
+def wants_auto_tts(adapter, event: MessageEvent, session_key: str, interrupt_event: asyncio.Event,
+                   text_content: str, media_files: list) -> bool:
+    """Auto-TTS on voice input (voice-first), gated by /voice or voice.auto_tts;
+    skipped when streaming TTS already delivered audio this turn."""
+    generation = getattr(interrupt_event, "_hermes_run_generation", None)
+    return bool(
+        adapter._should_auto_tts_for_chat(event.source.chat_id)
+        and event.message_type == MessageType.VOICE and text_content and not media_files
+        and not adapter._streaming_tts_turn_completed(session_key, generation, event=event))
 
 
 def _profile_scope(adapter, source) -> contextlib.AbstractAsyncContextManager:

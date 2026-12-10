@@ -1324,3 +1324,74 @@ def test_systemd_is_asked_once_per_unit_in_an_operation(service_account, monkeyp
             gso.note_system_unit_home(home)
 
     assert asked == ["hermes-gateway-a", "hermes-gateway-b"]
+
+
+def test_same_uid_install_with_a_linked_output_leaves_the_link_targets_parent_alone(service_account, monkeypatch, tmp_path):
+    """The service account is this process's: the checkout's ``.hermes`` and the output directory get
+    its group as before; the directory holding the linked output's target does not."""
+    shared = tmp_path / 'shared-output'
+    shared.mkdir()
+    same_uid = os.geteuid()
+    repo, chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    import pwd
+    getpwnam = pwd.getpwnam
+    def same_account(name):
+        entry = getpwnam(name)
+        return SimpleNamespace(pw_name=name, pw_uid=same_uid, pw_gid=entry.pw_gid,
+                               pw_dir=entry.pw_dir) if name == SERVICE_USER else entry
+    monkeypatch.setattr(pwd, 'getpwnam', same_account)
+    monkeypatch.setattr(gw, '_system_service_identity', lambda run_as_user=None: (
+        SERVICE_USER, SERVICE_USER, str(service_account.target_home.parent), same_uid))
+    output = shared / 'group-project' / 'launcher-dir'
+    output.mkdir(parents=True)
+    local = repo / '.hermes'
+    local.mkdir()
+    (local / 'bin').symlink_to(output)
+    _install(False)
+    assert (output / 'hermes').is_file()
+    targets = {Path(args[0]) for args in chowns}
+    assert output.parent not in targets, chowns
+    assert {repo / '.hermes', output} <= targets
+
+
+_REAL_FOREIGN_UNIT_REFUSAL = gso.refuse_foreign_systemd_unit
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_stop_preflight_and_adoption_share_the_home_decision(service_account, monkeypatch, tmp_path, capsys, move):
+    """``stop --system`` reaches the live-work preflight and then adopts the unit home without
+    rewriting the unit. systemd reports this uid; the home is a link to the caller's home at the
+    preflight and (moved) to the service account's at adoption: no marker is written then."""
+    from gateway import status
+    from hermes_cli import gateway_lifecycle_guards as guards
+
+    _install(False)
+    alias = tmp_path / 'service-home-alias'
+    alias.symlink_to(service_account.caller_home)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(str(service_account.target_home), str(alias)))
+    service_account.manager.user = str(os.geteuid())
+    monkeypatch.setattr(gw, '_installed_service_kind', lambda: 'systemd')
+    monkeypatch.setattr(gw, '_host_multiplexer_for_all_verb', lambda: None)
+    monkeypatch.setattr(gw, '_dispatch_via_service_manager_if_s6', lambda *_: False)
+    monkeypatch.setattr(gw, 'stop_profile_gateway', lambda: pytest.fail('unexpected manual stop'))
+    monkeypatch.setattr(gso, 'refuse_foreign_systemd_unit', _REAL_FOREIGN_UNIT_REFUSAL)
+    monkeypatch.setattr('gateway.status.get_running_pid', lambda **kw: 4242)
+    seen = []
+    after_move = []
+    def no_live_work(home, profile):
+        if not seen:
+            seen.append(gso.foreign_service_home_account(home))
+            if move:
+                alias.unlink()
+                alias.symlink_to(service_account.target_home)
+                after_move.append(gso.foreign_service_home_account(alias))
+    monkeypatch.setattr(guards, 'live_work', no_live_work)
+    _cli('stop', '--system', '--yes')
+
+    marker = status._PLANNED_STOP_MARKER_FILENAME
+    assert seen == [None]
+    assert after_move == ([gso.UNKNOWN_ACCOUNT] if move else [])
+    assert 'service stopped' in capsys.readouterr().out
+    assert (service_account.caller_home / marker).is_file() is not move
+    assert not (service_account.target_home / marker).exists()

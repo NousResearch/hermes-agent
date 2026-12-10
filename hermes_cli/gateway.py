@@ -3026,7 +3026,7 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
         if owner is not None and owner[0] == os.geteuid():  # windows-footgun: ok — another account's stays root's
             import pwd
             gid = pwd.getpwnam(owner[1]).pw_gid
-            for path in (local.parent, local, *map(Path, paths)):
+            for path in (root / ".hermes", local, *map(Path, paths)):  # the checkout's, not a link target's parent
                 os.chown(path, owner[0], gid)
     finally:
         reset_hermes_home_override(token)

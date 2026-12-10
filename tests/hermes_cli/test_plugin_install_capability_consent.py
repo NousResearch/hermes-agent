@@ -342,3 +342,50 @@ def test_portable_manifest_capabilities_are_disclosed_nowhere(tmp_path, caplog):
     assert plugins_cmd._declared_capabilities_from_manifest(installed, "portable") == []
     assert plugins_cmd_inspect.detect_components(root, "portable") == {
         "agent": True, "desktop": False, "agent_name": "portable"}
+
+
+def test_subdir_plugin_install_grants_reviewed_capabilities(tmp_path, monkeypatch, plugin_world):
+    """Subdirectory installs publish without ``.git``; consent re-validation must still verify and grant."""
+    repo = tmp_path / "monorepo"
+    sub = repo / "plugins" / "subcap"
+    sub.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.invalid")
+    (sub / "plugin.yaml").write_text("name: subcap\nversion: 1.0.0\ncapabilities:\n  - conversation.cards\n")
+    (sub / "__init__.py").write_text("def register(ctx):\n    pass\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "initial subdir")
+    monkeypatch.setattr(plugins_cmd_catalog, "raise_if_removed", lambda *a: None)
+    plugins_cmd_inspect._inspections.clear()
+    observations = []
+    monkeypatch.setattr("hermes_cli.plugins_activation.activate_plugin_now", lambda name, **_: (
+        observations.append(granted_capabilities(name)) or
+        {"gateway_reloaded": False, "activation": None, "restart_required": False}))
+    monkeypatch.setattr(plugins_cmd, "_set_plugin_enabled", lambda *a, **k: True)
+
+    ident = f"{repo.as_uri()}#plugins/subcap"
+    inspected = plugins_cmd_inspect.inspect_plugin_source(ident)
+    consent = {"sha": inspected["sha"], "hash": inspected["capabilities"]["hash"]}
+    result = plugins_cmd.dashboard_install_plugin(
+        ident, force=False, enable=True, inspected_sha=inspected["sha"], capability_consent=consent)
+    assert result["ok"], result
+    assert observations == [frozenset({"conversation.cards"})]
+    assert granted_capabilities("subcap") == {"conversation.cards"}
+
+
+@pytest.mark.parametrize(
+    ("sha", "consent"),
+    [
+        ("", {"sha": "", "hash": capability_set_hash(["conversation.cards"])}),
+        ("   ", {"sha": "   ", "hash": capability_set_hash(["conversation.cards"])}),
+        ("a" * 40, "not-a-mapping"),
+        ("a" * 40, ["sha", "hash"]),
+    ],
+)
+def test_validate_install_consent_fails_closed_on_empty_sha_or_non_mapping(sha, consent):
+    from hermes_cli.plugin_capabilities import validate_install_consent
+
+    manifest = {"name": "demo", "capabilities": ["conversation.cards"]}
+    with pytest.raises(plugins_cmd.PluginSourceMoved):
+        validate_install_consent(manifest, sha, consent)  # type: ignore[arg-type]

@@ -997,7 +997,7 @@ def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assu
         if capability_consent is not None:
             from hermes_cli.plugin_capabilities import validate_install_consent
             try:
-                validate_install_consent(on_disk[1], _pc()._read_install_metadata()[on_disk[2]]["revision"],
+                validate_install_consent(on_disk[1], _installed_revision_for_consent(on_disk[0], on_disk[2]),
                                          capability_consent)
             except _pc().PluginSourceMoved as exc:
                 return {"ok": False, "error": str(exc), "source_moved": True}
@@ -1091,6 +1091,27 @@ def dashboard_install_plugin(
                                          enable=enable, unattended=unattended, capability_consent=capability_consent)
 
 
+def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
+    """Installed commit SHA for consent re-validation under ``plugin_update_lock``.
+
+    Full-repo checkouts hold their own ``.git``; subdirectory installs publish only the subdirectory
+    and record their commit in ``.install-metadata.json``. Requiring ``(target / ".git").exists()``
+    stops ``git rev-parse HEAD`` from walking up to an unrelated ancestor repo.
+    """
+    if (target / ".git").exists():
+        git_exe = _pc()._resolve_git_executable()
+        if not git_exe:
+            return ""
+        try:
+            return _pc()._git_head_revision(target, git_exe)
+        except _pc().PluginOperationError:
+            return ""
+    meta = _pc()._read_install_metadata()
+    record = meta.get(installed_name) or meta.get(target.name)
+    revision = record.get("revision") if isinstance(record, dict) else None
+    return revision.strip().lower() if isinstance(revision, str) else ""
+
+
 def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
                               unattended: bool, capability_consent: Optional[dict]) -> dict[str, Any]:
     """Re-read the published tree under the existing update lock through consent and activation."""
@@ -1098,8 +1119,7 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     if capability_consent is not None:
         from hermes_cli.plugin_capabilities import pending_capabilities, record_consent, validate_install_consent
         installed_manifest = _pc()._read_manifest(target)
-        git_exe = _pc()._resolve_git_executable()
-        installed_sha = _pc()._git_head_revision(target, git_exe) if git_exe else ""
+        installed_sha = _installed_revision_for_consent(target, installed_name)
         try:
             validate_install_consent(installed_manifest, installed_sha, capability_consent)
         except _pc().PluginSourceMoved as exc:

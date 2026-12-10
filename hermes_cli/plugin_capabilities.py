@@ -104,7 +104,13 @@ def capability_disclosure(manifest: Mapping[str, Any]) -> dict[str, Any]:
 def validate_install_consent(manifest: Mapping[str, Any], sha: str, consent: Mapping[str, Any]) -> None:
     """Reject a stale commit or declaration review before publication."""
     disclosure = capability_disclosure(manifest)
-    if consent.get("sha") != sha or consent.get("hash") != disclosure["hash"]:
+    if (
+        not isinstance(consent, Mapping)
+        or not isinstance(sha, str)
+        or not sha.strip()
+        or consent.get("sha") != sha
+        or consent.get("hash") != disclosure["hash"]
+    ):
         from hermes_cli.plugins_cmd import PluginSourceMoved
         raise PluginSourceMoved("The source or capability review changed. Re-open the install dialog to review it again.")
 

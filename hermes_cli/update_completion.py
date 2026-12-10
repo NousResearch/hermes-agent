@@ -505,6 +505,13 @@ def _resume_paused_before_build(request: dict) -> None:
     if not token or not token.get("resume_needed") or token.get("platform") != "posix":
         return
     from hermes_cli.update_cmd import _m
+    try:  # A default plugin's dependency sync starts a new environment: land it before the gateways (#166693).
+        from hermes_cli.default_plugins import install_and_record
+        from hermes_cli.update_cmd_maint import _invalidate_live_plugin_catalog_caches
+        _invalidate_live_plugin_catalog_caches()
+        install_and_record()
+    except Exception as exc:  # health: allow BLE001 -- never keeps the gateways stopped; maintenance retries it
+        print(f"  ⚠ Default plugin install before the gateway restart failed ({exc}); retrying after the build")
     try:
         _m()._resume_windows_gateways_after_update(token)
     except Exception as exc:  # health: allow BLE001 -- retried (and recorded) after the build

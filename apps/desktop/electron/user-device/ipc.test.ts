@@ -17,6 +17,8 @@ vi.mock('electron', () => ({
   }
 }))
 
+import { evictConnectionCaches } from '../connection-caches'
+
 import type { DescriptorHost } from './descriptor'
 import { deviceExecEnv, registerUserDeviceIpc } from './ipc'
 import { USER_DEVICE_SETTINGS_FILE } from './settings'
@@ -59,33 +61,34 @@ describe('deviceExecEnv', () => {
   })
 })
 
+const host = (): DescriptorHost => ({
+  appVersion: '0.0.0',
+  arch: 'x64',
+  env: {},
+  exists: file => file === '/bin/bash',
+  findOnPath: () => null,
+  hermesToolsDirs: [],
+  home: '/home/u',
+  hostname: 'h',
+  platform: 'linux',
+  readText: () => '',
+  readdir: () => [],
+  release: '6.0',
+  run: () => '',
+  tmpdir: '/tmp',
+  username: 'u',
+  version: ''
+})
+
 describe('hermes:user-device:set-mode', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-ipc-'))
 
   afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
 
-  const host = (): DescriptorHost => ({
-    appVersion: '0.0.0',
-    arch: 'x64',
-    env: {},
-    exists: file => file === '/bin/bash',
-    findOnPath: () => null,
-    hermesToolsDirs: [],
-    home: '/home/u',
-    hostname: 'h',
-    platform: 'linux',
-    readText: () => '',
-    readdir: () => [],
-    release: '6.0',
-    run: () => '',
-    tmpdir: '/tmp',
-    username: 'u',
-    version: ''
-  })
-
-  it('a save that fails leaves the mode where the renderer shows it', async () => {
+  it('a save that fails leaves the mode where the renderer shows it; an older Off reads as on', async () => {
     electron.userData = dir
-    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'ask' }))
+    // An older build saved a machine-wide `mode` (Off by default): the setting is per agent and on now.
+    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'off' }))
 
     const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
     const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
@@ -95,9 +98,47 @@ describe('hermes:user-device:set-mode', () => {
     fs.rmSync(path.join(dir, USER_DEVICE_SETTINGS_FILE))
     fs.mkdirSync(path.join(dir, USER_DEVICE_SETTINGS_FILE))
 
-    expect(() => call('set-mode', 'always')).toThrow()
-    expect(call('state')).toMatchObject({ mode: 'ask' })
-    expect(call('authorize', authorize)).toEqual({ ok: true, result: { ask: true } })
+    const agent = { connectionId: 'spark', profile: 'coder' }
+
+    expect(() => call('set-mode', agent, 'always')).toThrow()
+    expect(call('state')).toMatchObject({ agents: {} })
+    expect(call('authorize', authorize, agent)).toEqual({ ok: true, result: { ask: true } })
+
+    api.dispose()
+  })
+})
+
+describe('a removed connection', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-evict-'))
+  const DEVICE = 'device-bbbb-2222'
+
+  afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
+
+  it("ends an Ask agent's chat grant and running command: no saved setting is needed to revoke it", async () => {
+    electron.userData = dir
+    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: DEVICE }))
+
+    // Commands run in the home it reports: one that exists here.
+    const api = registerUserDeviceIpc({
+      findOnPath: () => null,
+      hermesHome: dir,
+      host: () => ({ ...host(), home: dir }),
+      rememberLog: () => undefined
+    })
+
+    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const exec = (grant: string, command: string) =>
+      call('exec', { command, device_id: DEVICE, exec_id: command, grant, profile: 'coder', session_id: 's1' }, agent)
+
+    // Ask (nothing saved for it) and "Allow for this chat".
+    const { result } = call('grant', agent, 's1', 'session') as { result: { grant: string } }
+    const running = exec(result.grant, 'sleep 30')
+
+    evictConnectionCaches('spark')
+
+    expect(await running).toMatchObject({ ok: true, result: { output: expect.stringContaining('[Command cancelled]') } })
+    expect(await exec(result.grant, 'echo after')).toMatchObject({ code: 4403, ok: false })
 
     api.dispose()
   })

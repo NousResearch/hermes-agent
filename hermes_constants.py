@@ -4,6 +4,7 @@ Import-safe, stdlib-only — importable from anywhere without circular-import ri
 """
 
 import contextlib
+import contextvars
 import errno
 import os
 import re
@@ -278,7 +279,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     ``os.environ["HERMES_HOME"]`` for legacy readers (Hermes WebUI) otherwise makes every turn's own
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
-    launch-home checks (``secret_scope._is_process_home``, ``terminal_backends.local._is_routed_home``,
+    launch-home checks (``profile_env.is_process_home``, ``terminal_backends.local._is_routed_home``,
     ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
@@ -403,6 +404,11 @@ def profile_tombstone_path(profile_home: Path) -> Path:
     return profile_home.parent / _DELETED_PROFILES_DIR / profile_home.name
 
 
+def archived_tombstone_name(parts: tuple[str, ...]) -> str | None:
+    """The profile name a backup member's normalized *parts* record as deleted or renamed, else None."""
+    return parts[2] if len(parts) == 3 and parts[:2] == ("profiles", _DELETED_PROFILES_DIR) else None
+
+
 def named_profile_is_deleted(profile_home: str | Path) -> bool:
     return profile_tombstone_path(Path(profile_home)).exists()
 
@@ -479,6 +485,79 @@ def mark_named_profile_deleted(profile_home: str | Path, *, incomplete: bool = F
 
 def clear_named_profile_deleted(profile_home: str | Path) -> None:
     profile_tombstone_path(Path(profile_home)).unlink(missing_ok=True)
+
+
+_RESTORING = contextvars.ContextVar("_RESTORING", default=False)
+
+
+@contextlib.contextmanager
+def restoring_profile_homes():
+    """A backup restore in this context writes into retired homes as it did before the guard below: the
+    guard does not refuse it and clears no record (which records the restore extracts is up to the
+    restore). Other threads and processes are still guarded."""
+    token = _RESTORING.set(True)
+    try:
+        yield
+    finally:
+        _RESTORING.reset(token)
+
+
+def _refuse_retired_profile_home(event: str, args: tuple) -> None:
+    """Audit hook: an ``os.mkdir`` in this process does not create a missing named profile home of this
+    process's root whose delete or rename left its record in ``profiles/.deleted/``. ``Path.mkdir``,
+    ``os.makedirs``, ``shutil.copytree`` and ``make_user_dir`` all end in ``os.mkdir``, so a writer still
+    bound to the old home gets ``FileNotFoundError`` for an absolute or cwd-relative path, within the
+    limits below. Best effort, not a security boundary: when this root cannot be read it allows the
+    mkdir. Create, import and distribution install clear the record when they bring a name back, as
+    before this guard. A backup restore runs with the guard off
+    (:func:`restoring_profile_homes`), as before it. Only this process's own root is guarded. Not
+    covered: a ``dir_fd``-relative mkdir, a path through a symlink to ``profiles/`` under another name, a
+    custom-root ``HERMES_HOME`` spelled ``<root>/profiles/x/../<name>`` (its own root to every caller), a
+    process that never imports this module, and a delete that lands between this check and the mkdir.
+    A home one of those makes keeps its record: list and serve skip
+    it, and create replaces it after a delete when it holds no identity files, else (and always after a
+    rename) names it as an unfinished delete.
+
+    Installed at import, the one side effect besides tool registration that AGENTS.md allows: it guards
+    every process that imports this module, where an explicit install per entry point would leave each
+    entry point that misses it unguarded."""
+    if event != "os.mkdir" or _RESTORING.get():
+        return
+    try:
+        path = os.fsdecode(args[0])
+    except TypeError:
+        return
+    if os.path.isabs(path):
+        if "profiles" not in path:  # fast path: most mkdirs are nowhere near a profiles dir
+            return
+    elif args[2] != -1:  # relative to a dir_fd; no Hermes creator uses one
+        return
+    raw, path = path, os.path.normpath(os.path.abspath(path))
+    if os.name != "nt" and os.pardir in raw.split(os.sep):  # POSIX mkdir resolves ".." after symlinks (Windows
+        spelled = raw.rstrip(os.sep) or raw  # collapses it first, as normpath did): resolve the parent as it will
+        path = os.path.join(os.path.realpath(os.path.dirname(spelled) or os.curdir), os.path.basename(spelled))
+    parent, name = os.path.split(path)
+    if os.path.basename(parent) != "profiles" or name.startswith(".") or not name:
+        return
+    home = Path(path)  # an existing home is left to EEXIST: an unfinished delete keeps its home and record
+    if (not os.path.lexists(path) and os.path.lexists(profile_tombstone_path(home))
+            and named_profile_home(home) == home and _is_this_hermes_root(os.path.dirname(parent))):
+        raise FileNotFoundError(errno.ENOENT, f"Profile '{name}' was deleted or renamed; create it again with "
+                                f"`hermes profile create {name}`", path)
+
+
+def _is_this_hermes_root(root: str) -> bool:
+    """*root* is this process's Hermes root, through any symlink: a ``profiles/.deleted`` tree elsewhere
+    (a user's own project, another install) is not this guard's to refuse."""
+    try:
+        return os.path.samefile(root, get_default_hermes_root())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+if not getattr(sys, "_hermes_retired_profile_guard", False):  # once per process: tests reload this module
+    sys.addaudithook(_refuse_retired_profile_home)
+    sys._hermes_retired_profile_guard = True  # ty: ignore[missing-attribute] -- a per-process marker that survives reloads
 
 
 def assert_named_profile_home_live(path: str | Path) -> Path | None:
@@ -938,7 +1017,7 @@ def socket_safe_tmpdir() -> str:
 # ``skipped_protected``) and ``onepassword.apply_onepassword_secrets``; refused by the ``.env``
 # writers (``validate_env_var_name_for_write``) and never mirrored by ``_publish_env_value``.
 LAUNCH_ONLY_ENV_KEYS = frozenset({"HERMES_MANAGED_DIR", "HERMES_HOME", "GATEWAY_STATUS_REPORT_URL",
-                                  "HERMES_INSTALL_STATE_DIR"})
+                                  "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET"})
 
 
 def is_launch_only_env_key(name: str) -> bool:

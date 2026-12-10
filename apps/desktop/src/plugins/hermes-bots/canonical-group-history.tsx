@@ -12,6 +12,7 @@ import type { GroupReasonMessages } from './group-reason-locales'
 import { groupReasonText } from './group-reason-text'
 import { type RoomHandoff, roomHandoffs, type RoomLogEvent } from './group-room-status'
 import { fill, ROOM_AVATAR_SIZE, RoomActivityRow, RoomMessage, RoomNoticeRow } from './group-room-ui'
+import { botsText } from './i18n'
 
 const MessageTextContent = typeof sdk === 'undefined' ? undefined : sdk.MessageTextContent
 // Feature-detected like the renderer above: an embedding without the shared tool rows keeps today's history.
@@ -206,6 +207,7 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
 
 export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
+  const b = botsText()
   const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
     ? event.payload.previous_members as CanonicalRoomMember[] : [])
 
@@ -216,9 +218,9 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
 
     return groupMentionText(
       members.map(member => ({ name: member.handle || member.profile || member.member_id })),
-      { mentionBot: 'Bot', mentionEveryone: 'Everyone', mentionUser: labels.you }
+      { mentionBot: b.group.mentionBot, mentionEveryone: b.group.mentionEveryone, mentionUser: labels.you }
     )
-  }, [labels.you, members])
+  }, [b.group.mentionBot, b.group.mentionEveryone, labels.you, members])
   const maxContinues = pause?.maxContinues
   const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(events, maxContinues) : undefined, [events, maxContinues])
   const toolRecords = useMemo(() => ToolRecordRows ? toolRecordsByMessage(events) : undefined, [events])

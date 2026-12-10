@@ -3557,6 +3557,7 @@ export const deOverrides = {
     failedDelete: 'Profil konnte nicht gelöscht werden',
     failedCopy: 'Setup-Befehl konnte nicht kopiert werden',
     failedLoadSoul: 'SOUL.md konnte nicht geladen werden',
+    unfinishedDelete: 'Löschen nicht abgeschlossen',
     failedSaveSoul: 'SOUL.md konnte nicht gespeichert werden',
     failedCreate: 'Profil konnte nicht erstellt werden',
     failedRename: 'Profil konnte nicht umbenannt werden'
@@ -3777,6 +3778,9 @@ export const deOverrides = {
       profile: 'Profil',
       project: 'Projekt',
       archived: 'Archiviert',
+      source: 'Quelle',
+      hideMessagingChats: 'Messaging-Chats ausblenden',
+      messagingChatsHidden: 'Messaging-Chats ausgeblendet',
       resetToDefaults: 'Auf Standard zurücksetzen',
       expandAll: 'Alle ausklappen',
       collapseAll: 'Alle einklappen',

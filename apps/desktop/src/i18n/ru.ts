@@ -2367,6 +2367,7 @@ export const ruOverrides = {
     failedDelete: 'Не удалось удалить профиль',
     failedCopy: 'Не удалось скопировать команду установки',
     failedLoadSoul: 'Не удалось загрузить SOUL.md',
+    unfinishedDelete: 'Удаление не завершено',
     failedSaveSoul: 'Не удалось сохранить SOUL.md',
     failedCreate: 'Не удалось создать профиль',
     failedRename: 'Не удалось переименовать профиль'
@@ -2580,6 +2581,9 @@ export const ruOverrides = {
       profile: 'Профиль',
       project: 'Проект',
       archived: 'Архивные',
+      source: 'Источник',
+      hideMessagingChats: 'Скрыть чаты из мессенджеров',
+      messagingChatsHidden: 'Чаты из мессенджеров скрыты',
       expandAll: 'Развернуть все',
       collapseAll: 'Свернуть все',
       updated: 'Обновление',

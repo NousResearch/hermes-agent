@@ -77,6 +77,10 @@ describe('persistAccent', () => {
     act(() => persistAccent('#e0218a'))
     act(() => persistAccent(null))
     expect(theme.themeName).toBe('one-dark')
+    view.unmount()
+    // The backend skin registered here must not leak into other tests: upstream's
+    // ThemeProvider now falls back to $backendProfileSkins when a profile has no pick.
+    __resetBackendSkinSync()
   })
 
   it('saves an accent as the profile theme and returns to Nous on null', () => {

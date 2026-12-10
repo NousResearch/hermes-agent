@@ -3,11 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { $botMeta, botMetaKey } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import type * as ScreenOpen from '@/plugins/hermes-bots/screen-open'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
+import * as profileStore from '@/store/profile'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
@@ -52,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $botMeta.set({})
+  vi.restoreAllMocks()
 })
 
 it('opens this agent’s Screen, whichever chat is in front', async () => {
@@ -99,4 +102,39 @@ it('files this agent into a section from Move to, as the Bots pane’s row menu 
     expect($botMeta.get()[botMetaKey(LAB_OPS)]).toMatchObject({ sectionId: 'w', sectionName: 'Writing' })
   )
   $botSections.set([])
+})
+
+it('offers "New chat with this agent" on touch pointers where the row + is hidden, and omits it on hover desktop (#166495)', async () => {
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+  const newSessionSpy = vi.spyOn(profileStore, 'newSessionInAgent').mockImplementation(() => {})
+  const stubPointer = (touch: boolean) => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        addEventListener: () => {},
+        matches: touch && query === TOUCH_POINTER_QUERY,
+        media: query,
+        removeEventListener: () => {}
+      })
+    })
+  }
+
+  try {
+    stubPointer(true)
+    openMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat with this agent' }))
+    expect(newSessionSpy).toHaveBeenCalledExactlyOnceWith({ connectionId: 'lab', profile: 'ops' })
+
+    cleanup()
+    stubPointer(false)
+    openMenu()
+    await screen.findByRole('menu')
+    expect(screen.queryByRole('menuitem', { name: 'New chat with this agent' })).toBeNull()
+  } finally {
+    if (originalMatchMedia) {
+      Object.defineProperty(window, 'matchMedia', originalMatchMedia)
+    } else {
+      Reflect.deleteProperty(window, 'matchMedia')
+    }
+  }
 })

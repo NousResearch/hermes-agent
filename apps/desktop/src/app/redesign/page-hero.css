@@ -5,7 +5,9 @@
    so the band fades into whatever veil the stage paints with no mask, filter or gradient at paint
    time. It sits still while the page scrolls (no fixed attachment). A control drawn over the band
    needs a solid fill of its own: a translucent one vanishes over the art's brightest part. Only the
-   redesign renders it; every rule gates on the root through :where(), which adds no specificity. */
+   redesign renders it; every rule gates on the root through :where(), which adds no specificity.
+   The one extra paint is the top scrim below: the page's surface fades back over the crests where
+   the breadcrumb, title and header actions sit, so their ink keeps AA contrast. */
 
 :where(:root[data-shell='portal']) .portal-page-hero {
   /* Each art sets its Figma box: --page-hero-min-width (the panel width Figma draws it on) and
@@ -31,6 +33,27 @@
    stage's following children join it as positioned (relative) boxes. */
 :where(:root[data-shell='portal']) .portal-page-hero ~ :where(*) {
   position: relative;
+}
+
+/* The artwork's crests sit behind the breadcrumb and the header's actions, which open the stage at
+   the band's top edge: left bare, a bright crest drops the trail and the `⋯` control below AA. The
+   scrim fades the page's own surface back in over that title band, in whichever theme is painting;
+   the page's ink and the art keep their relationship everywhere below it. It is a sibling of the art
+   because the art's blend mode would otherwise blend this veil into its own pixels. Content after it
+   is positioned, so it still paints above the veil. */
+:where(:root[data-shell='portal']) .portal-page-hero-scrim {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: var(--page-stage-nav, 0px) 0;
+  height: calc(var(--portal-page-top) + var(--portal-page-title-block));
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--portal-page-background) 90%, transparent) 0%,
+    color-mix(in srgb, var(--portal-page-background) 70%, transparent) 65%,
+    transparent 100%
+  );
+  border-start-end-radius: var(--portal-radius-frame);
+  pointer-events: none;
 }
 
 :where(:root[data-shell='portal'].dark) .portal-page-hero {

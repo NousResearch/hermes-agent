@@ -41,4 +41,6 @@ def test_async_delegations_hold_busy_accounting_through_finalization(tmp_path, m
         release.set()
         if async_delegation._executor is not None:
             async_delegation._executor.shutdown(wait=True)
+        # Drop the shut-down executor: kept, it refuses every later dispatch in this process.
+        async_delegation._reset_for_tests()
     assert fence.prepare()["ok"] is True

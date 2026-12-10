@@ -47,6 +47,7 @@ import type { BrowserWindowConstructorOptions, Session } from 'electron'
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { ExpectedApiNotFound } from './api-expected-404'
 import { destroyKeepaliveAgents, htmlResponseError, httpStatusError, jsonAgentFor, withRetry } from './api-transport'
+import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
@@ -212,7 +213,6 @@ import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } 
 import { buildRemoteBlock } from './connection-remote-block'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
-import { adoptServedDashboardToken } from './dashboard-token'
 import { resolveDesktopUserData } from './data-paths'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
@@ -250,6 +250,7 @@ import { createAmbientClaimArbiter } from './event-dedupe'
 import { openExternalUrl as externalOpen, type ExternalOpenDeps, reportPreOpenStatFailure } from './external-open'
 import {
   buildTerminalScript,
+  isOpenInTerminalRequest,
   resolveTerminalLaunch,
   terminalScriptEnv,
   terminalScriptExtension,
@@ -534,6 +535,7 @@ import {
   ensureHealthyPooledRemoteBackendForDispatch,
   REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS,
   RemoteLivenessTracker,
+  type RemoteRevalidateOptions,
   RemoteRevalidationCoordinator,
   revalidatePooledRemoteBackends,
   revalidateRemoteConnection,
@@ -4610,6 +4612,12 @@ function resolveRendererIndex() {
   return resolveRendererIndexWithMissing().index
 }
 
+// The index.html copies resolveRendererIndexWithMissing picks from, minus its asset walk.
+const appEntry = () => ({
+  devServer: DEV_SERVER,
+  rendererIndexes: [path.join(APP_ROOT, 'dist', 'index.html'), path.join(resolveWebDist(), 'index.html')]
+})
+
 function resolvePrimaryRenderer(bootRenderer?: { index: string; missing: string[] } | null) {
   return bootRenderer !== undefined ? bootRenderer : DEV_SERVER ? null : resolveRendererIndexWithMissing()
 }
@@ -8222,10 +8230,9 @@ async function saveRegistryConnection(input: any = {}) {
   // connection's pooled backends/tunnels and tell renderers to dispose+redial
   // their secondaries for this connection id.
   if (existing && connectionDialFieldsChanged(existing, entry)) {
-    await stopRegistryConnectionBackends(entry.id)
-    // The id now names a different machine: its cached roster/identity describe the old one,
-    // and a cached ssh inventory is never retried (`shouldRetrySshInventory`).
-    evictConnectionCaches(entry.id)
+    // The id now names a different machine: its cached roster/identity (and agents' grants) describe the old
+    // one, even if the teardown throws; a cached ssh inventory is never retried (`shouldRetrySshInventory`).
+    await stopRegistryConnectionBackends(entry.id).finally(() => evictConnectionCaches(entry.id))
     broadcastConnectionsChanged({ connectionId: entry.id, reason: 'updated' })
   } else {
     // Every OTHER successful save (a brand-new connection, a label rename)
@@ -9062,7 +9069,6 @@ async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
     pickLocalPort,
     waitForHermes: (baseUrl, token) => waitForHermes(baseUrl, token, lease.signal, 'token'),
     probeReuseProof: sshProbeReuseProof,
-    adoptServedToken: adoptServedDashboardToken,
     rememberLog: sshRememberLog,
     devServer: DEV_SERVER,
     signal: lease.signal
@@ -11386,7 +11392,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
 // (the primary plus any secondary session windows). Factored out of
 // createWindow() so secondary windows can't drift from the main window's
 // security posture: external links open in the OS browser, in-app navigation
-// stays confined to the dev server / packaged file URL, and the preview /
+// stays on the dev server origin / packaged index.html, and the preview /
 // devtools / zoom / context-menu affordances behave identically everywhere.
 //
 // `zoom` is opt-out for the pet overlay: it sizes its own OS window to fit the
@@ -11427,14 +11433,7 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
   // links arrive via `hermes:openExternal`, not here. See window-open-policy.ts.
   win.webContents.setWindowOpenHandler(createWindowOpenHandler(origin => rememberLog(`[window-open] denied: ${origin}`)))
-  win.webContents.on('will-navigate', (event, url) => {
-    if ((DEV_SERVER && url.startsWith(DEV_SERVER)) || (!DEV_SERVER && url.startsWith('file:'))) {
-      return
-    }
-
-    event.preventDefault()
-    void openExternalUrl(url)
-  })
+  installAppEntryNavigationGuard(win.webContents, appEntry, openExternalUrl)
 }
 
 /**
@@ -13376,64 +13375,61 @@ function recordWindowConnectionRoute(sender: Electron.WebContents, route: unknow
 }
 
 ipcMain.on('hermes:connection:active-route', (event, route) => recordWindowConnectionRoute(event.sender, route))
-// Reconnect-after-wake recovery. A REMOTE primary backend has no child process,
-// so the 'exit'/'error' handlers that would clear a dead connection promise never
-// fire — once the remote becomes unreachable across a sleep/wake the renderer
-// re-dials the same dead descriptor forever and the composer stays stuck on
-// "Starting Hermes…". Before the renderer's backoff loop reconnects, it asks us
-// to confirm the cached PRIMARY backend is still reachable; if a remote one is
-// not, we drop the cache so the next getConnection() rebuilds it. Local backends
-// self-heal via their child 'exit' handler, so we never touch them here.
-ipcMain.handle('hermes:connection:revalidate', async () => {
-  const connectionPromise = backendConnectionState.getPromise()
+// Reconnect-after-wake / auth-recovery revalidation for cached REMOTE descriptors.
+ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteRevalidateOptions) => {
+  const force = opts?.force === true
+  const targetId = typeof opts?.connectionId === 'string' && opts.connectionId.trim() ? opts.connectionId.trim() : null
+  const connectionPromise = !force || opts?.primary !== false ? backendConnectionState.getPromise() : null
+  const poolOpts = force
+    ? { force: true, matchKey: (k: string) => (targetId ? parseBackendScopeKey(k).connectionId === targetId : !parseBackendScopeKey(k).connectionId) }
+    : undefined
 
   if (!connectionPromise) {
-    await revalidatePool()
+    const { dropped } = await revalidatePool(poolOpts)
 
-    return { ok: true, rebuilt: false }
+    return { ok: true, rebuilt: force && dropped.length > 0 }
   }
 
-  // Main and every session pop-out have their own renderer reconnect loop but
-  // share this primary connection. Coalesce simultaneous requests so one outage
-  // produces one failure observation rather than exhausting the whole streak.
-  return remoteRevalidation.run(connectionPromise, async () => {
-    const [result] = await Promise.all([
+  const run = async () => {
+    const [result, pool] = await Promise.all([
       revalidateRemoteConnection({
         connectionPromise,
         currentConnectionPromise: () => backendConnectionState.getPromise(),
+        force,
+        // A window's primary route may be another machine: never force-reset a process primary known to be different.
+        matchesForcedTarget: c => !targetId || [null, targetId].includes(resolvedConnectionId(readDesktopConnectionsRegistry(), c)),
         log: rememberLog,
         probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
         resetConnection: () => resetHermesConnectionState({ soft: true }),
         tracker: remoteLiveness
       }),
-      revalidatePool()
+      revalidatePool(poolOpts)
     ])
 
-    // A rebuilt SSH connection must also tear down its tunnel/master before the
-    // renderer re-dials (which only happens after this handler resolves), so the
-    // fresh bootstrap can't reattach to a dying transport.
     if (result.rebuilt) {
-      const conn = await connectionPromise.catch(() => null)
-
-      if (conn?.remoteKind === 'ssh') {
+      if ((await connectionPromise.catch(() => null))?.remoteKind === 'ssh') {
         const profile = primaryProfileKey()
         await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(profile), () => teardownSshConnection(profile))
       }
     }
 
-    return result
-  })
+    return force ? { ok: true, rebuilt: result.rebuilt || pool.dropped.length > 0 } : result
+  }
+
+  return force ? run() : remoteRevalidation.run(connectionPromise, run)
 })
 
-// Pooled remote descriptors get the same treatment as the primary: they have no
-// child process to signal their host's death, so nothing else can retire a dead
-// one.
-function revalidatePool() {
+function revalidatePool(opts?: { force?: boolean; matchKey?: (poolKey: string) => boolean }) {
   return revalidatePooledRemoteBackends({
     entries: backendPool.entries(),
+    force: opts?.force,
     log: rememberLog,
+    matchKey: opts?.matchKey,
     probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
-    stopBackend: stopPoolBackend,
+    stopBackend: async poolKey => {
+      await stopPoolBackend(poolKey)
+      await (opts?.force && sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey)))
+    },
     tracker: pooledRemoteLiveness
   })
 }
@@ -13538,13 +13534,12 @@ ipcMain.on('hermes:window:relay', (event, payload) => {
 // never ensureRuntime(), which would kick off a first-run install from a menu
 // click; an unresolved runtime is reported instead.
 ipcMain.handle('hermes:window:openInTerminal', async (_event, sessionId, opts) => {
-  if (typeof sessionId !== 'string' || !sessionId.trim()) {
+  if (!isOpenInTerminalRequest(sessionId, opts)) {
     return { ok: false, error: 'invalid-session-id' }
   }
 
   try {
-    const profile = typeof opts?.profile === 'string' ? opts.profile.trim() : ''
-    const backend = await resolveHermesBackend(tuiResumeArgs(sessionId.trim(), profile || undefined))
+    const backend = await resolveHermesBackend(tuiResumeArgs(sessionId.trim(), opts?.profile))
 
     if (!backend.command) {
       return { ok: false, error: 'Hermes is not installed yet' }
@@ -13920,10 +13915,9 @@ ipcMain.handle('hermes:connections:remove', async (_event, id) => {
     writeRegistry: writeDesktopConnectionsRegistry
   })
 
-  // Tear down owned backends/tunnels and evict per-id metadata: label slugs
+  // Tear down owned backends/tunnels and evict per-id metadata (even if the teardown throws): label slugs
   // are recycled, so cached profiles must not follow a re-added connection.
-  await stopRegistryConnectionBackends(key)
-  evictConnectionCaches(key)
+  await stopRegistryConnectionBackends(key).finally(() => evictConnectionCaches(key))
   // Secondary windows must close remote/cloud sockets with no process to stop.
   broadcastConnectionsChanged({ connectionId: key, reason: 'removed' })
   desktopProfilePreferences.connectionRemoved(key)

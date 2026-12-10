@@ -40,6 +40,231 @@
   overscroll-behavior: auto;
   scrollbar-gutter: auto;
 }
+/* HADESK-624: the active tab's own management actions (`+`, `···`, `↻`) end the tab row, above the
+   view/filter toolbar they act on. Empty for tabs that own no actions. */
+.page-redesigned .portal-page-sticky-controls .page-sticky-tab-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.page-redesigned .portal-page-sticky-controls .page-sticky-tab-actions:empty {
+  display: none;
+}
+
+.page-redesigned .capability-header-scope [data-slot='select-trigger'] {
+  height: 2rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-control);
+  background-color: var(--portal-surface-control);
+}
+
+.page-redesigned .capability-scope-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex: none;
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-status-online);
+}
+
+/* ── The catalog toolbar (HADESK-624) ──
+   One read-only row: the search and the quick filters at the start, the Filters/Sort icon controls
+   at the end, every control 32px tall. The active constraints and the contextual updates bar take
+   their own lines under it. */
+.page-redesigned .portal-page-sticky-controls-secondary .catalog-toolbar {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 100%;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.page-redesigned .catalog-toolbar-main {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.page-redesigned .catalog-toolbar .catalog-toolbar-search {
+  height: 2rem;
+  min-width: 8rem;
+  max-width: 24rem;
+  flex: 1 1 14rem;
+  padding-block: 0;
+  border-color: var(--portal-stroke-control);
+  border-radius: var(--portal-radius-control);
+}
+
+.page-redesigned .catalog-quick-filters {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.page-redesigned .catalog-quick-filters [data-slot='segmented-control'] {
+  height: 2rem;
+  padding: 0.125rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-control);
+  background-color: transparent;
+}
+
+.page-redesigned .catalog-quick-filters [data-slot='segmented-control'] > button {
+  height: 100%;
+  gap: 0.375rem;
+  padding-inline: 0.625rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.page-redesigned .catalog-quick-filters [data-slot='segmented-control'] > button[aria-pressed='true'] {
+  background-color: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+  box-shadow: none;
+}
+
+.page-redesigned .catalog-quick-filters .catalog-dot {
+  background-color: var(--portal-status-pending);
+}
+
+.page-redesigned .catalog-count {
+  color: var(--portal-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.page-redesigned .catalog-toolbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+}
+
+.page-redesigned .catalog-toolbar-icon {
+  position: relative;
+}
+
+.page-redesigned .catalog-toolbar-icon[data-active] {
+  background-color: var(--portal-surface-control-pressed);
+  color: var(--ui-text-primary);
+}
+
+.page-redesigned
+  :is(.catalog-toolbar-icon, .page-sticky-tab-actions button):is([aria-expanded='true'], [data-state='open']) {
+  background-color: var(--portal-surface-control-hover);
+  color: var(--ui-text-primary);
+}
+
+.page-redesigned .catalog-toolbar-badge {
+  position: absolute;
+  inset-block-start: -0.125rem;
+  inset-inline-end: -0.125rem;
+  display: inline-flex;
+  min-width: 1rem;
+  height: 1rem;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 0.25rem;
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+  font-size: var(--portal-type-keycap-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* The non-colour cue beside an active Updates filter and a non-default sort. */
+.page-redesigned .catalog-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex: none;
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-surface-brand);
+}
+
+.page-redesigned .catalog-toolbar-icon > .catalog-dot {
+  position: absolute;
+  inset-block-start: 0.25rem;
+  inset-inline-end: 0.25rem;
+}
+
+.page-redesigned .catalog-constraints {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.page-redesigned .catalog-chip {
+  display: inline-flex;
+  height: 1.5rem;
+  align-items: center;
+  padding-inline-start: 0.5rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-surface-control);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  white-space: nowrap;
+}
+
+.page-redesigned .catalog-chip-label {
+  padding-inline-end: 0.125rem;
+}
+
+.page-redesigned .catalog-chip-remove {
+  display: inline-flex;
+  width: 1.5rem;
+  height: 1.5rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--portal-radius-round);
+  color: var(--ui-text-tertiary);
+  cursor: pointer;
+}
+
+.page-redesigned .catalog-chip-remove:hover {
+  background-color: var(--portal-surface-control-hover);
+  color: var(--ui-text-primary);
+}
+
+.page-redesigned .catalog-updates-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-control);
+  background-color: var(--portal-surface-control);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.page-redesigned .catalog-updates-bar-label {
+  min-width: 0;
+  flex: 1;
+}
+
+/* A narrow pane wraps the toolbar: the search takes its own line, the quick filters and the icon
+   controls share the next one (HADESK-624). */
+@container page-tab-bar (max-width: 42.5rem) {
+  .page-redesigned .catalog-toolbar-main {
+    flex-wrap: wrap;
+  }
+
+  .page-redesigned .catalog-toolbar .catalog-toolbar-search {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+}
+
 /* The bar's row is the page column (the header's), so its controls line up with the H1 above. */
 .page-redesigned .portal-page-sticky-row {
   width: 100%;

@@ -28,9 +28,9 @@ NOT_CONNECTED_ERROR = (
     "computer\" turned on must be open and connected to this chat. Ask the user to open it, or use "
     "device=\"agent\".")
 WITHDRAWN_ERROR = (
-    "The user turned off \"Execution on this computer\" in the Hermes Desktop app, so nothing can run on their "
-    "computer right now. Tell them they can turn it back on in Settings ▸ Machines ▸ Your computer, or use "
-    "device=\"agent\".")
+    "The user turned off \"Execution on this computer\" for you in the Hermes Desktop app, so nothing can run on "
+    "their computer right now. Tell them they can turn it back on in your agent settings (Safety ▸ Your "
+    "computer), or use device=\"agent\".")
 _AUTHORIZE_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
@@ -103,7 +103,7 @@ def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrup
     grant = answer.get("grant") if isinstance(answer, dict) else None
     if not grant or answer.get("denied"):
         reason = (answer or {}).get("reason") if isinstance(answer, dict) else None
-        why = (" because \"Execution on this computer\" is turned off in the Hermes Desktop app" if reason == "off"
+        why = (" because \"Execution on this computer\" is turned off for you in the Hermes Desktop app" if reason == "off"
                else f" ({reason})" if reason else "")
         raise _Refused(_failure(
             f"The user declined to let you {summary[:1].lower()}{summary[1:]} on their computer{why}. "

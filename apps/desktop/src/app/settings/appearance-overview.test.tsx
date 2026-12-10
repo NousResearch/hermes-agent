@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $portalSidebarStyle, setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 
@@ -95,5 +96,31 @@ describe('Appearance overview text size', () => {
     expect(CSS).toMatch(/@container \(max-width: 36rem\) \{[\s\S]*?\.appearance-text-size-row/)
     expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/)
     expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?justify-self: stretch/)
+  })
+})
+
+describe('Appearance overview sidebar view', () => {
+  afterEach(() => setPortalSidebarStyle('cards'))
+
+  it('picks the sidebar look from its pictures, and the line under the title follows the one pointed at', () => {
+    const view = renderOverview()
+    const row = view.container.querySelector<HTMLElement>(`[id="${settingElementId(SETTING_IDS.appearance.sidebarStyle)}"]`)!
+    const line = (text: string) => within(row).queryByText(text)
+
+    expect(within(row).getByRole('radio', { name: 'Default' })).toHaveProperty('checked', true)
+    expect(line('Spacious cards, best if you run a few agents on one device.')).not.toBeNull()
+
+    fireEvent.click(within(row).getByRole('radio', { name: 'Compact' }))
+    expect($portalSidebarStyle.get()).toBe('slim')
+
+    const extra = within(row).getByText('Extra compact').closest('label')!
+    fireEvent.pointerEnter(extra)
+    expect(line('Maximum density to fit as many chats on screen as possible.')).not.toBeNull()
+
+    fireEvent.pointerLeave(extra.parentElement!)
+    expect(line('Slimmer rows that still leave comfortable breathing room.')).not.toBeNull()
+
+    fireEvent.click(within(row).getByRole('radio', { name: 'Extra compact' }))
+    expect($portalSidebarStyle.get()).toBe('rows')
   })
 })

@@ -402,3 +402,45 @@ def test_restored_pnpm_store_installs_offline_and_excludes_job_secrets(tmp_path)
     warm = run(restored_source, restored_cache, "--source", str(restored_source), "--workspace", "editor", "--reuse", offline=True)
     assert warm.returncode == 0, warm.stdout + warm.stderr
     assert (restored_source / "node_modules/left-pad/package.json").is_file()
+
+
+def test_prepare_save_skips_unchanged_exact_hit_and_prunes_stale_runtime_partitions(tmp_path):
+    from scripts.ci.desktop_build_cache import prepare_save, record_restore, restore_state_path
+
+    cache = tmp_path / "cache"
+    work = tmp_path / "work"
+    runtime = cache / "python/runtime"
+    active = "a" * 32
+    stale = "b" * 32
+    (runtime / active).mkdir(parents=True)
+    (runtime / active / "wheel.whl").write_bytes(b"cached")
+    (runtime / "archive-v0").mkdir(parents=True)
+    (runtime / "archive-v0/bootstrap").write_bytes(b"keep")
+    paths = [cache / "tools", runtime]
+    prefix = "desktop-inputs-v1-prod-target-host-deadbeef-"
+
+    state = record_restore(work, paths, matched_key=f"{prefix}run1", input_prefix=prefix)
+    assert state["exact_input_hit"] is True
+    assert not work.exists()
+    assert restore_state_path(work).is_file()
+
+    unchanged = prepare_save(cache, work, paths, input_prefix=prefix)
+    assert unchanged["needs_save"] is False
+    assert unchanged["pruned"] == 0
+
+    (runtime / active / "new-wheel.whl").write_bytes(b"added")
+    updated = prepare_save(cache, work, paths, input_prefix=prefix)
+    assert updated["needs_save"] is True
+
+    (runtime / stale).mkdir(parents=True)
+    (runtime / stale / "dead.whl").write_bytes(b"old")
+    work.mkdir(parents=True)
+    (work / "prepared.json").write_text(json.dumps({"native_toolchain": active}), encoding="utf-8")
+    record_restore(work, paths, matched_key=f"{prefix}run1", input_prefix=prefix)
+    pruned = prepare_save(cache, work, paths, input_prefix=prefix)
+    assert pruned["pruned"] == 1
+    assert pruned["needs_save"] is True
+    assert not (runtime / stale).exists()
+    assert (runtime / active).is_dir()
+    assert (runtime / "archive-v0/bootstrap").is_file()
+

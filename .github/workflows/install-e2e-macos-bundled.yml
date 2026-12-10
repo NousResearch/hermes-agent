@@ -1,0 +1,140 @@
+name: install-e2e macos bundled leg
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Commit to test and build. Empty keeps the triggering commit.
+        type: string
+        default: ''
+      install-method:
+        description: Expected to be packaged-app.
+        required: true
+        type: string
+      update-method:
+        description: Expected to be open-app-update.
+        required: true
+        type: string
+      install-ref:
+        description: Baseline tag being upgraded from.
+        required: false
+        type: string
+        default: refs/heads/main
+      leg-id:
+        description: Artifact-safe matrix leg id naming this leg's proof and log uploads.
+        required: true
+        type: string
+      bundle-manifest-url:
+        type: string
+        required: true
+      bundle-manifest-sha256:
+        description: Pinned transition manifest digest for stable acceptance.
+        type: string
+        default: ''
+      bundle-arch:
+        description: Architecture of the bundled pair; only arm64 is supported.
+        required: false
+        type: string
+        default: arm64
+      timeout-minutes:
+        type: number
+        default: 60
+
+permissions:
+  contents: read
+
+env:
+  HERMES_TESTED_COMMIT: ${{ inputs.commit || github.sha }}
+
+jobs:
+  bundled-e2e:
+    name: macOS packaged bundle (open-app-update)
+    if: inputs.install-method == 'packaged-app' && inputs.update-method == 'open-app-update'
+    runs-on: blacksmith-12vcpu-macos-15
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Reject an unsupported bundle architecture
+        shell: bash
+        env:
+          BUNDLE_ARCH: ${{ inputs.bundle-arch }}
+        run: |
+          if [ "$BUNDLE_ARCH" != arm64 ]; then
+            echo "::error::unsupported macOS bundle architecture '$BUNDLE_ARCH': only arm64 bundles are built and tested"
+            exit 1
+          fi
+
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+
+      - name: Set up driver tools only
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          packages: ffmpeg
+          cache: false
+          cache-python: false
+          cache-node: false
+
+      - name: Install locked chat driver dependencies
+        shell: bash
+        run: just js-install-tests
+
+      - name: Start screen recording
+        uses: ./.github/actions/e2e-screen-record
+        with:
+          mode: start
+          output: ${{ runner.temp }}/e2e-logs/recording.mkv
+
+      - name: Install OLD signed bundle (${{ inputs.install-ref }})
+        run: |
+          set -euo pipefail
+          bash tests/install/macos-bundled-e2e.sh --phase install \
+            --manifest-url "$BUNDLE_MANIFEST" --arch "$BUNDLE_ARCH"
+        env:
+          BUNDLE_MANIFEST: ${{ inputs.bundle-manifest-url }}
+          BUNDLE_MANIFEST_SHA256: ${{ inputs.bundle-manifest-sha256 }}
+          BUNDLE_ARCH: ${{ inputs.bundle-arch }}
+          HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+
+      - name: Update to NEW via About -> Update now (${{ inputs.bundle-arch }})
+        run: |
+          set -euo pipefail
+          bash tests/install/macos-bundled-e2e.sh --phase update \
+            --manifest-url "$BUNDLE_MANIFEST" --arch "$BUNDLE_ARCH"
+        env:
+          BUNDLE_MANIFEST: ${{ inputs.bundle-manifest-url }}
+          BUNDLE_MANIFEST_SHA256: ${{ inputs.bundle-manifest-sha256 }}
+          BUNDLE_ARCH: ${{ inputs.bundle-arch }}
+          HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+
+      - name: Stop screen recording
+        if: always()
+        uses: ./.github/actions/e2e-screen-record
+        with:
+          mode: stop
+          output: ${{ runner.temp }}/e2e-logs/recording.mkv
+
+      - name: Remux recording for browser playback
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f "${{ runner.temp }}/e2e-logs/recording.mkv" ]; then
+            ffmpeg -y -hide_banner -loglevel error -i "${{ runner.temp }}/e2e-logs/recording.mkv" \
+              -c copy "${{ runner.temp }}/e2e-logs/recording.mp4"
+          fi
+
+      - name: Build artifact name
+        id: artifact
+        if: always()
+        run: |
+          echo "name=install-e2e-logs-${{ inputs.leg-id }}-bundle-${{ inputs.bundle-arch }}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: ${{ runner.temp }}/e2e-logs
+          retention-days: 14
+          if-no-files-found: ignore

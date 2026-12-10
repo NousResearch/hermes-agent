@@ -16,9 +16,10 @@ from typing import Any, Dict, Optional, TYPE_CHECKING
 from urllib.parse import urlparse
 from hermes_cli.auth_codex import _load_auth_store_maybe_locked, _refresh_payload_access_token
 from hermes_cli.auth_constants import (
-    AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_XAI_OAUTH_BASE_URL, DEVICE_CODE_GRANT_TYPE,
-    XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_DEVICE_CODE_URL,
-    XAI_OAUTH_DISCOVERY_URL, XAI_OAUTH_SCOPE, _FORM_JSON_HEADERS, _xai_err, httpx,
+    AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_XAI_API_BASE_URL, DEFAULT_XAI_GROK_CLIENT_VERSION,
+    DEFAULT_XAI_OAUTH_BASE_URL, DEVICE_CODE_GRANT_TYPE, XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+    XAI_GROK_PROXY_HOST, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_DEVICE_CODE_URL, XAI_OAUTH_DISCOVERY_URL,
+    XAI_OAUTH_SCOPE, _FORM_JSON_HEADERS, _xai_err, httpx,
 )
 from utils import env_float
 
@@ -202,16 +203,17 @@ def _is_xai_origin_host(host: str) -> bool:
     return host == "x.ai" or host.endswith(".x.ai")
 
 
-def _xai_url_problem(url: Any) -> tuple[Optional[str], str]:
+def _xai_url_problem(url: Any, *, allow_grok_proxy: bool = False) -> tuple[Optional[str], str]:
     """``(problem, host)`` — problem is ``"malformed"``, ``"authority"``, ``"scheme"``, ``"host"``,
-    ``"origin"`` or None when *url* is HTTPS on x.ai. Only ``"origin"`` reports a host; every other
+    ``"port"``, ``"origin"`` or None when *url* is HTTPS on x.ai (or ``cli-chat-proxy.grok.com``
+    when *allow_grok_proxy* is True). Only ``"origin"``/``"port"`` report a host; every other
     diagnostic stays URL-free, since a string that fails to parse as a URL can still hold a password."""
     if not isinstance(url, str):  # auth.json is hand-editable: a cached endpoint can be any JSON value
         return "malformed", ""
     try:
         parsed = urlparse(url)
         hostname = parsed.hostname
-        _ = parsed.port  # a non-numeric or out-of-range port only raises when read
+        port = parsed.port  # a non-numeric or out-of-range port only raises when read
     except ValueError:  # e.g. an unclosed IPv6 bracket after ``user:pass@``, or ``https://x.ai:abc``
         return "malformed", ""
     # HTTP clients disagree on where a backslash or userinfo ends the authority (Requests sends
@@ -224,6 +226,10 @@ def _xai_url_problem(url: Any) -> tuple[Optional[str], str]:
         return "scheme", host
     if not host:
         return "host", host
+    if allow_grok_proxy and host == XAI_GROK_PROXY_HOST:
+        if port not in (None, 443):
+            return "port", host
+        return None, host
     if not _is_xai_origin_host(host):
         return "origin", host
     return None, host
@@ -265,26 +271,91 @@ _XAI_BASE_URL_REJECTIONS = {
     "scheme": ("Refusing non-HTTPS xAI base_url override (xai-oauth bearer would "
                "be sent in cleartext); falling back to %(fallback)s."),
     "host": "Ignoring xAI base_url override with no hostname; using %(fallback)s instead.",
+    "port": ("Refusing xAI base_url override https://%(host)s with non-443 port; "
+             "falling back to %(fallback)s."),
     "origin": ("Refusing xAI base_url override https://%(host)s — not on the xAI origin "
-               "(expected x.ai or a *.x.ai subdomain). The xai-oauth bearer is only "
-               "valid against xAI's inference API; sending it elsewhere would leak "
-               "the credential. Falling back to %(fallback)s."),
+               "(expected %(expected)s). The xai-oauth bearer is only valid against xAI's "
+               "API; sending it elsewhere would leak the credential. Falling back to %(fallback)s."),
 }
 
 
-def _xai_validate_inference_base_url(value: str, *, fallback: str) -> str:
-    """Pin the OAuth inference base_url to ``*.x.ai``; warn and use *fallback* on rejection.
+def _xai_validate_inference_base_url(
+    value: str, *, fallback: str, allow_grok_proxy: bool = True,
+) -> str:
+    """Pin the xAI base_url to ``*.x.ai`` (plus ``cli-chat-proxy.grok.com`` when *allow_grok_proxy*
+    is True); warn and use *fallback* on rejection.
 
     Warn-not-raise: a bad env var must not deadlock auth, but the bearer must never leak elsewhere.
     """
     candidate = (value or "").strip().rstrip("/")
     if not candidate:
         return fallback
-    problem, host = _xai_url_problem(candidate)
+    problem, host = _xai_url_problem(candidate, allow_grok_proxy=allow_grok_proxy)
     if problem is None:
         return candidate
-    logger.warning(_XAI_BASE_URL_REJECTIONS[problem], {"host": host, "fallback": fallback})
+    expected = "x.ai, a *.x.ai subdomain, or cli-chat-proxy.grok.com" if allow_grok_proxy else "x.ai or a *.x.ai subdomain"
+    logger.warning(_XAI_BASE_URL_REJECTIONS[problem], {"host": host, "fallback": fallback, "expected": expected})
     return fallback
+
+
+# Headers required by xAI's Grok Build proxy (cli-chat-proxy.grok.com); without them the proxy
+# rejects requests with HTTP 426.
+XAI_GROK_PROXY_REQUIRED_HEADERS: dict[str, str] = {
+    "X-XAI-Token-Auth": "xai-grok-cli",
+    "x-authenticateresponse": "authenticate-response",
+    "x-grok-client-mode": "headless",
+    "x-grok-client-version": DEFAULT_XAI_GROK_CLIENT_VERSION,
+    "x-grok-client-identifier": "grok-shell",
+}
+
+
+def _is_xai_grok_proxy_url(base_url: Any) -> bool:
+    """True only for exact HTTPS ``cli-chat-proxy.grok.com`` (no userinfo, no non-443 port)."""
+    problem, host = _xai_url_problem(base_url, allow_grok_proxy=True)
+    return problem is None and host == XAI_GROK_PROXY_HOST
+
+
+def _configured_xai_grok_client_version() -> str:
+    """Read configured ``x-grok-client-version`` from ``model.extra_headers`` / ``model.default_headers``."""
+    try:
+        from hermes_cli.config import cfg_get, load_config
+        cfg = load_config()
+        for key in ("extra_headers", "default_headers"):
+            hdrs = cfg_get(cfg, "model", key)
+            if isinstance(hdrs, dict):
+                for k, v in hdrs.items():
+                    if str(k).lower() == "x-grok-client-version" and v is not None and (val := str(v).strip()):
+                        return val
+    except Exception:
+        logger.debug("xAI Grok client-version config lookup skipped", exc_info=True)
+    return ""
+
+
+def xai_grok_proxy_headers_for(base_url: str) -> dict[str, str]:
+    """Return required Grok Build proxy headers when *base_url* targets ``cli-chat-proxy.grok.com``."""
+    if not _is_xai_grok_proxy_url(base_url):
+        return {}
+    headers = dict(XAI_GROK_PROXY_REQUIRED_HEADERS)
+    if configured_version := _configured_xai_grok_client_version():
+        headers["x-grok-client-version"] = configured_version
+    return headers
+
+
+def apply_xai_grok_proxy_headers(client_kwargs: dict[str, Any], *, base_url: str = "") -> None:
+    """Add missing Grok Build proxy headers when targeting ``cli-chat-proxy.grok.com``.
+
+    Add-only (case-insensitive): caller- and user-supplied headers (such as a newer
+    ``x-grok-client-version`` via ``model.default_headers``) always win.
+    """
+    required = xai_grok_proxy_headers_for(base_url or str(client_kwargs.get("base_url") or ""))
+    if not required:
+        return
+    existing = dict(client_kwargs.get("default_headers") or {})
+    existing_lower = {str(k).lower() for k in existing}
+    for key, value in required.items():
+        if key.lower() not in existing_lower:
+            existing[key] = value
+    client_kwargs["default_headers"] = existing
 
 
 def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> dict[str, str]:
@@ -453,10 +524,14 @@ def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
 
 
 def _xai_oauth_inference_base_url() -> str:
-    return _xai_validate_inference_base_url(
-        os.getenv("HERMES_XAI_BASE_URL", "").strip().rstrip("/") or os.getenv("XAI_BASE_URL", "").strip().rstrip("/"),
-        fallback=DEFAULT_XAI_OAUTH_BASE_URL,
-    )
+    """Singleton/refresh inference URL, from the same profile-scoped, ``model.base_url``-aware source as
+    pool rows so a token refresh never moves an active route (staging.x.ai, scoped escape hatch)."""
+    from hermes_cli.runtime_provider import pool_row_route_override  # runtime_provider imports hermes_cli.auth
+    try:
+        return pool_row_route_override("xai-oauth", "") or DEFAULT_XAI_OAUTH_BASE_URL
+    except Exception:
+        logger.debug("xAI OAuth route override lookup failed; using the Grok proxy default", exc_info=True)
+        return DEFAULT_XAI_OAUTH_BASE_URL
 
 
 def resolve_xai_oauth_runtime_credentials(
@@ -706,7 +781,9 @@ def resolve_xai_http_credentials(
     if prefer_api_key and (explicit_key := str(_resolve_explicit_xai_api_key() or "").strip()):
         # Origin-pinned so a tampered env override can't exfiltrate the bearer; rejection -> default URL.
         override = _xai_base_url_override()
-        base_url = auth_mod._xai_validate_inference_base_url(override, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+        base_url = auth_mod._xai_validate_inference_base_url(
+            override, fallback=DEFAULT_XAI_API_BASE_URL, allow_grok_proxy=False,
+        )
         return {"provider": "xai", "api_key": explicit_key, "base_url": base_url}
 
     try:
@@ -719,17 +796,23 @@ def resolve_xai_http_credentials(
             entry = pool.select()
         access_token = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
         # The stored row URL comes from auth.json: pin it too so a stale or tampered row can't
-        # receive the bearer.
+        # receive the bearer. Direct media/search REST endpoints live on api.x.ai, not the chat proxy.
+        raw_entry_url = str(getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", "") or "")
+        if _is_xai_grok_proxy_url(raw_entry_url):
+            raw_entry_url = ""
         fallback_base_url = auth_mod._xai_validate_inference_base_url(
-            str(getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", "") or ""),
-            fallback=auth_mod.DEFAULT_XAI_OAUTH_BASE_URL,
+            raw_entry_url, fallback=DEFAULT_XAI_API_BASE_URL, allow_grok_proxy=False,
         )
-        base_url = auth_mod._xai_validate_inference_base_url(_xai_base_url_override(), fallback=fallback_base_url)
+        base_url = auth_mod._xai_validate_inference_base_url(
+            _xai_base_url_override(), fallback=fallback_base_url, allow_grok_proxy=False,
+        )
         if str(access_token).strip():
             return {"provider": "xai-oauth", "api_key": str(access_token).strip(), "base_url": base_url}
     except Exception:
         pass
 
     api_key = _resolve_explicit_xai_api_key()
-    base_url = auth_mod._xai_validate_inference_base_url(_xai_base_url_override(), fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    base_url = auth_mod._xai_validate_inference_base_url(
+        _xai_base_url_override(), fallback=DEFAULT_XAI_API_BASE_URL, allow_grok_proxy=False,
+    )
     return {"provider": "xai", "api_key": api_key, "base_url": base_url}

@@ -59,7 +59,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // Registry-scoped backend resolution: { connectionId, profile } → descriptor.
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: profiles => ipcRenderer.invoke('hermes:plugin-profile-routes', profiles),
-  revalidateConnection: () => ipcRenderer.invoke('hermes:connection:revalidate'),
+  revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
+    ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>
     ipcRenderer
       .invoke('hermes:gateway:ws-url', profile, options?.wake ? { wake: true } : undefined)
@@ -606,12 +607,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   userDevice: {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
-    setMode: mode => ipcRenderer.invoke('hermes:user-device:set-mode', mode),
-    authorize: params => ipcRenderer.invoke('hermes:user-device:authorize', params),
-    grant: (sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', sessionId, scope),
-    exec: params => ipcRenderer.invoke('hermes:user-device:exec', params),
-    cancel: params => ipcRenderer.invoke('hermes:user-device:cancel', params),
-    release: params => ipcRenderer.invoke('hermes:user-device:release', params),
+    setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
+    forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
+    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
+    grant: (agent, sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', agent, sessionId, scope),
+    exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
+    cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
+    release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),
     onChanged: callback => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:user-device:changed', listener)

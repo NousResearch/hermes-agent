@@ -1350,3 +1350,50 @@ def test_files_router_does_not_swallow_missing_file_safety_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent.file_safety", None)
     with _without_files_router(), pytest.raises(ModuleNotFoundError):
         importlib.import_module("hermes_cli.web_routers.files")
+
+
+@pytest.mark.parametrize(("size", "expected"), [((300, 200), (300, 200)), ((4000, 3000), (2048, 1536))])
+def test_a_pasted_heic_photo_is_stored_as_png(size, expected):
+    """An iPhone photo pasted on macOS arrives as HEIC bytes behind an ``image/png`` data URL; it is
+    transcoded to PNG instead of 400 "Unsupported image type", and only camera-sized shots shrink."""
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", size, (120, 90, 40)).save(heic, format="HEIF")
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    data, mime, ext = _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+
+    assert (mime, ext, data[:8]) == ("image/png", ".png", b"\x89PNG\r\n\x1a\n")
+    with Image.open(BytesIO(data)) as image:
+        assert image.size == expected
+
+
+def test_a_heic_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch):
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from fastapi import HTTPException
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", (64, 64)).save(heic, format="HEIF")
+    monkeypatch.setattr(_rt_files, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
+    load_calls = []
+    monkeypatch.setattr(pillow_heif.HeifImageFile, "load", lambda self: load_calls.append(self.size))
+    monkeypatch.setattr(Image.Image, "load", lambda self: load_calls.append(self.size))
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    with pytest.raises(HTTPException) as refused:
+        _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    assert refused.value.status_code == 400
+    assert load_calls == []

@@ -203,9 +203,11 @@ jobs:
       linux: ${{ steps.gen.outputs.linux }}
       windows: ${{ steps.gen.outputs.windows }}
       macos: ${{ steps.gen.outputs.macos }}
+      macos-gui: ${{ steps.gen.outputs.macos_gui }}
       linux-legs: ${{ steps.gen.outputs.linux-legs }}
       windows-legs: ${{ steps.gen.outputs.windows-legs }}
       macos-legs: ${{ steps.gen.outputs.macos-legs }}
+      macos-gui-legs: ${{ steps.gen.outputs.macos_gui-legs }}
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -220,8 +222,30 @@ jobs:
           set -euo pipefail
           matrices="$(node scripts/sandbox/generate-e2e-matrix.mjs \
             --tags '${{ needs.pick-releases.outputs.tags }}' --route "$ROUTE")"
+          # Older commits predate the macos_gui split; normalize a 3-key output so
+          # controller-side dispatch works identically across maintenance/historical SHAs.
+          matrices="$(echo "$matrices" | node -e '
+            let d = "";
+            process.stdin.on("data", c => d += c).on("end", () => {
+              const m = JSON.parse(d);
+              m.linux ||= { include: [] };
+              m.windows ||= { include: [] };
+              m.macos ||= { include: [] };
+              if (!m.macos_gui) {
+                const gui = [];
+                const cli = [];
+                for (const entry of m.macos.include || []) {
+                  if (entry.install_method === "desktop-installer@latest") gui.push(entry);
+                  else cli.push(entry);
+                }
+                m.macos = { include: cli };
+                m.macos_gui = { include: gui };
+              }
+              console.log(JSON.stringify(m));
+            });
+          ')"
           echo "$matrices"
-          for key in linux windows macos; do
+          for key in linux windows macos macos_gui; do
             echo "$key=$(echo "$matrices" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.stringify(JSON.parse(d)[process.argv[1]])))' "$key")" >> "$GITHUB_OUTPUT"
             echo "$key-legs=$(echo "$matrices" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d)[process.argv[1]].include.length))' "$key")" >> "$GITHUB_OUTPUT"
           done
@@ -273,7 +297,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.bundle-inputs.outputs.windows) }}
-    uses: ./.github/workflows/install-e2e-windows-run.yml
+    uses: ./.github/workflows/install-e2e-windows-bundled.yml
     with:
       commit: ${{ inputs.commit }}
       install-method: packaged-app
@@ -290,7 +314,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.bundle-inputs.outputs.macos) }}
-    uses: ./.github/workflows/install-e2e-macos-run.yml
+    uses: ./.github/workflows/install-e2e-macos-bundled.yml
     with:
       commit: ${{ inputs.commit }}
       install-method: packaged-app
@@ -345,8 +369,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos) }}
-    # Two driver arms: the OS-agnostic script driver (shared with linux)
-    # and the published-dmg GUI driver; the run workflow routes.
+    uses: ./.github/workflows/install-e2e-run.yml
+    with:
+      commit: ${{ inputs.commit }}
+      install-method: ${{ matrix.install_method }}
+      update-method: ${{ matrix.update_method }}
+      install-ref: ${{ matrix.install_ref }}
+      update-ref: ${{ matrix.update_ref }}
+      tag-has-desktop: ${{ matrix.tag_has_desktop }}
+      leg-id: ${{ matrix.leg_id }}
+      runner: blacksmith-6vcpu-macos-latest
+
+  macos-gui:
+    name: ${{ matrix.name }}
+    if: needs.generate-matrix.outputs.macos-gui-legs != '0'
+    needs: generate-matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos-gui) }}
     uses: ./.github/workflows/install-e2e-macos-run.yml
     with:
       commit: ${{ inputs.commit }}
@@ -393,7 +433,7 @@ jobs:
   source-gate:
     name: Source matrix gate
     if: always() && inputs.release == true
-    needs: [generate-matrix, linux, windows, macos]
+    needs: [generate-matrix, linux, windows, macos, macos-gui]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
@@ -402,13 +442,15 @@ jobs:
           LINUX: ${{ needs.linux.result }}
           WINDOWS: ${{ needs.windows.result }}
           MACOS: ${{ needs.macos.result }}
+          MACOS_GUI: ${{ needs.macos-gui.result }}
           LINUX_MATRIX: ${{ needs.generate-matrix.outputs.linux }}
           WINDOWS_MATRIX: ${{ needs.generate-matrix.outputs.windows }}
           MACOS_MATRIX: ${{ needs.generate-matrix.outputs.macos }}
+          MACOS_GUI_MATRIX: ${{ needs.generate-matrix.outputs.macos-gui }}
         run: |
           set -euo pipefail
           fail=0
-          for os_name in LINUX WINDOWS MACOS; do
+          for os_name in LINUX WINDOWS MACOS MACOS_GUI; do
             result="${!os_name}"
             matrix_var="${os_name}_MATRIX"
             matrix="${!matrix_var}"
@@ -426,16 +468,10 @@ jobs:
           fi
           echo "Source install/update matrix: all OS aggregates succeeded"
 
-  # The outcome, human-readable: the plan chart again, with each cell
-  # replaced by how that leg actually concluded. Per-leg conclusions are
-  # NOT reachable through `needs` (a matrix job's result collapses to one
-  # aggregate), so the table body comes from the run's own job list; the
-  # `needs` results only sequence this job after every leg and provide
-  # the per-OS aggregates.
   report:
     name: Result chart
     if: always()
-    needs: [leg-player, pick-releases, linux, windows, macos, bundle-inputs, windows-bundled, macos-bundled]
+    needs: [leg-player, pick-releases, linux, windows, macos, macos-gui, bundle-inputs, windows-bundled, macos-bundled]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:

@@ -15,8 +15,8 @@ Every credential channel is probed per route: the ``X-Hermes-Session-Token`` hea
 download links (no header can ride on a URL the OS shell opens), so the REAL token in ``?token=``
 must be refused everywhere else.
 
-Controls keep each negative honest: the scraped token (read out of ``index.html`` like the SPA does)
-opens every GET route and the chat WebSockets, and a cross-origin page holding the token is still
+Controls keep each negative honest: the provisioned token (the dashboard's pages carry none) opens
+every GET route and the chat WebSockets, and a cross-origin page holding the token is still
 refused (CSWSH / DNS rebinding).
 """
 

@@ -1,9 +1,11 @@
+import type { ReactNode } from 'react'
+
 import type { IconComponent } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 export interface SegmentedControlOption<T extends string> {
   id: T
-  label: string
+  label: ReactNode
   icon?: IconComponent
 }
 

@@ -19,6 +19,7 @@ from anthropic import _base_client
 
 from agent import anthropic_adapter
 from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer, _Run
+from run_agent import AIAgent
 
 _OK = json.dumps({
     "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
@@ -147,6 +148,22 @@ def test_explicit_port_zero_is_not_the_default_port(origins, monkeypatch):
             _ask(client)
 
     assert sent == ["sentinel.invalid"]
+
+
+def test_streaming_call_surfaces_the_refusal_once_retries_are_spent(origins, monkeypatch):
+    first, second = origins
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+    thread_errors = []
+    monkeypatch.setattr(threading, "excepthook", thread_errors.append)
+    agent = AIAgent(api_key="sentinel-api-key", base_url=first.url, provider="anthropic", model="m",
+                    api_mode="anthropic_messages", quiet_mode=True, skip_context_files=True, skip_memory=True)
+    first.redirects = [lambda: second.url]
+    with pytest.raises(anthropic.APIConnectionError, match="different origin"):
+        agent._interruptible_streaming_api_call({
+            "model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "sentinel-conversation"}]})
+
+    assert thread_errors == [] and second.seen == []
+    assert any("127.0.0.1 after 1 attempt" in str(msg) for _kind, msg in agent._retry_status_buffer)
 
 
 def test_abandoned_client_closes_its_connections(origins):

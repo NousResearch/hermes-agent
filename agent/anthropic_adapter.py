@@ -430,18 +430,19 @@ def _refuse_cross_origin_redirects(client):
 
     A 307/308 re-sends the method, the body (the conversation) and the headers, and httpx strips only
     ``Authorization`` when the origin changes: ``x-api-key``, ``ANTHROPIC_CUSTOM_HEADERS`` and a
-    provider's ``extra_headers`` would reach whatever host the endpoint names. The first request's
-    origin rides in the request extensions, which httpx copies onto each redirect request; a hop
-    elsewhere fails before it is sent. The hook goes on the SDK's own httpx client, so its transport
-    defaults and close-on-collection stay."""
+    provider's ``extra_headers`` would reach whatever host the endpoint names. The first request
+    rides in the request extensions, which httpx copies onto each redirect request; a hop to another
+    origin fails before it is sent, and the error carries that first (sent, already read) request
+    rather than the unsent hop, whose body stream retry diagnostics cannot read. The hook goes on
+    the SDK's own httpx client, so its transport defaults and close-on-collection stay."""
 
     def same_origin_only(request):
-        origin = _request_origin(request.url)
-        first = request.extensions.setdefault("hermes_request_origin", origin)
-        if first != origin:
+        first = request.extensions.setdefault("hermes_redirect_start", request)
+        start, origin = _request_origin(first.url), _request_origin(request.url)
+        if start != origin:
             raise _get_anthropic_sdk().APIConnectionError(
-                message="Refused a redirect from {}://{}:{} to a different origin ({}://{}:{})".format(*first, *origin),
-                request=request)
+                message="Refused a redirect from {}://{}:{} to a different origin ({}://{}:{})".format(*start, *origin),
+                request=first)
 
     hooks = client._client.event_hooks
     client._client.event_hooks = {**hooks, "request": [*hooks["request"], same_origin_only]}

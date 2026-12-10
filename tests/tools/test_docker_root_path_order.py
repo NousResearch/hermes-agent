@@ -377,6 +377,37 @@ def test_supervised_gateway_gets_the_hermes_local_bin_after_the_venv_bin(
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("uid", ["0", "10000"])
+def test_supervised_gateway_runs_the_hermes_from_a_path_override(tmp_path: Path, uid: str) -> None:
+    """A PATH passed to register_profile_gateway is the gateway's PATH, as given: its hermes runs,
+    while the user check and the drop still use the absolute tools."""
+    from hermes_cli.service_manager import S6ServiceManager
+
+    h = _Harness(tmp_path)
+    _forwarding_drop(h.fake)
+    override_log = tmp_path / "override.log"
+    override_bin = write_recorders(tmp_path / "override-bin", h.planted_log, {"id": "0", "s6-setuidgid": ""})
+    (override_bin / "hermes").write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$PATH" "$*" > "{override_log}"\n', encoding="utf-8")
+    (override_bin / "hermes").chmod(0o755)
+    image_bin = write_recorders(tmp_path / "image-bin", h.planted_log, {"hermes": ""})
+    override = f"{override_bin}:{SYSTEM_PATH}"
+    text = S6ServiceManager._render_run_script("default", {"PATH": override})
+    assert text.count("\ncd /opt/data\n") == 1
+    text = redirect_root_tools(text.replace("\ncd /opt/data\n", "\n"), h.fake)
+    script = tmp_path / "gateway-run"
+    script.write_text(text, encoding="utf-8")
+
+    proc = subprocess.run([_sh(), str(script)], capture_output=True, text=True, timeout=30, check=False,
+                          cwd=h.home, env={"PATH": f"{image_bin}:{SYSTEM_PATH}", "FAKE_UID": uid,
+                                           "HOME": str(h.home)})
+
+    assert proc.returncode == 0, proc.stderr
+    assert h.planted_runs() == [], h.planted_runs()
+    assert override_log.read_text(encoding="utf-8") == f"{override}\ngateway run --replace\n"
+
+
+@pytest.mark.platforms("posix")
 def test_main_wrapper_puts_the_hermes_local_bin_first_without_a_venv_bin(tmp_path: Path) -> None:
     h = _Harness(tmp_path)
     inherited = f"{h.planted}:{h.fake}:/usr/bin:/bin"

@@ -28,7 +28,13 @@ from typing import TYPE_CHECKING
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
-from hermes_cli.kanban_lane_skills import apply_review_lane_skill, review_lane_gate, review_lane_spawnable
+from hermes_cli.kanban_lane_skills import (
+    apply_review_lane_skill,
+    review_lane_gate,
+    review_lane_parks,
+    review_lane_spawnable,
+    review_skill_missing_policy,
+)
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
@@ -2112,19 +2118,23 @@ def _any_spawnable_review(
 
     Unimportable profiles fail open only when no allowlist is set. A
     review row that :func:`_dispatch_lane_task` would refuse this tick — its
-    assignee already at the per-profile cap, or respawn-guarded — cannot
-    consume the reservation, so it must not withhold capacity from an
-    otherwise ready task (one such row would pin ``ready_budget`` to 0).
+    assignee already at the per-profile cap, respawn-guarded, or parked by the
+    review-skill gate — cannot consume the reservation, so it must not withhold
+    capacity from an otherwise ready task (one such row would pin
+    ``ready_budget`` to 0).
     """
     if not review_rows:
         return False
     profile_exists = _profile_exists_fn()
     running = per_profile_running or {}
+    policy = review_skill_missing_policy()
     for row in review_rows:
         assignee = row["assignee"]
         if not assignee:
             continue
         if profile_exists is not None and not profile_exists(assignee):
+            continue
+        if review_lane_parks(assignee, policy=policy):
             continue
         if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
             continue

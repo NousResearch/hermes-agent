@@ -228,6 +228,11 @@ def apply_review_lane_skill(
     return skills
 
 
+def review_lane_parks(assignee: str, *, policy: Optional[str] = None) -> bool:
+    """True when :func:`review_lane_gate` would leave this assignee's review cards alone."""
+    return (policy or review_skill_missing_policy()) == SKIP and resolve_lane_skill(assignee).blocks_lane
+
+
 def review_lane_spawnable(conn: sqlite3.Connection, profile_exists: Callable[[str], bool]) -> bool:
     """:func:`has_spawnable_review`'s predicate: a review row the gate would claim.
 

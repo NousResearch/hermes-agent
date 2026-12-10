@@ -277,6 +277,26 @@ def test_has_spawnable_review_ignores_a_card_the_gate_would_park(
         assert kbd.has_spawnable_review(conn) is True
 
 
+def test_a_parked_review_card_does_not_reserve_ready_capacity(
+    kanban_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A card the gate parks can never consume the reservation, so it must not withhold a spawn
+    slot from ready work (one such row would pin the ready budget to 0)."""
+    _profile(tmp_path, monkeypatch, disabled=True)
+    _configure(monkeypatch)
+    monkeypatch.setattr(kbd, "_profile_exists_fn", lambda: (lambda _name: True))
+
+    with kbc.connect() as conn:
+        _review_card(conn, "reviewer")
+        rows = kbd._lane_rows(conn, "review")
+        assert kbd._any_spawnable_review(conn, rows) is False
+
+    _configure(monkeypatch, review_skill_missing="run")
+    with kbc.connect() as conn:
+        rows = kbd._lane_rows(conn, "review")
+        assert kbd._any_spawnable_review(conn, rows) is True
+
+
 # ---------------------------------------------------------------------------
 # Worker: the fail-soft that covers every path the dispatcher gate cannot see
 # ---------------------------------------------------------------------------

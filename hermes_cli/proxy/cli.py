@@ -15,7 +15,7 @@ from typing import Any
 from hermes_cli.config import get_env_value
 from hermes_cli.proxy.adapters import ADAPTERS, get_adapter
 from hermes_cli.proxy.server import (
-    AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, run_server
+    AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, PublicationError, run_server
 )
 from hermes_constants import display_hermes_home, get_hermes_home
 
@@ -94,6 +94,10 @@ def cmd_proxy_start(args: Any) -> int:
         asyncio.run(run_server(adapter, host=host, port=port, proxy_token=proxy_token, on_listening=publish))
     except KeyboardInterrupt:
         _err("\nproxy: stopped")
+    except PublicationError as exc:
+        _err(f"proxy: stopped: could not publish the API key to "
+             f"{display_hermes_home()}/{PROXY_TOKEN_FILE}: {exc}")
+        return 1
     except OSError as exc:
         _err(f"proxy: failed to bind {host}:{port}: {exc}")
         return 1

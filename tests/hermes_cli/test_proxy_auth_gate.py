@@ -10,6 +10,7 @@ requests are refused separately by the ``local_only`` middleware (test_proxy.py)
 
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
 import stat
@@ -23,7 +24,7 @@ from aiohttp import web
 
 from hermes_cli.proxy import cli as proxy_cli
 from hermes_cli.proxy.adapters.base import UpstreamAdapter, UpstreamCredential
-from hermes_cli.proxy.server import create_app
+from hermes_cli.proxy.server import PublicationError, create_app, run_server
 
 
 class FakeAdapter(UpstreamAdapter):
@@ -154,6 +155,44 @@ def test_a_start_that_cannot_bind_leaves_the_published_token_alone(tmp_path, mon
         assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host="127.0.0.1", port=port)) == 1
     assert published.read_text() == "running-proxy-token\n"
     assert "API key" not in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_a_publication_failure_closes_the_listener_and_is_not_a_bind_error():
+    """If publishing the token fails after the bind, run_server closes its listener before
+    raising PublicationError (not OSError), even when the caller's loop keeps running."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    def fail_to_publish():
+        raise PermissionError("read-only profile home")
+
+    with pytest.raises(PublicationError) as raised:
+        await run_server(FakeAdapter("http://127.0.0.1:1/v1"), host="127.0.0.1", port=port,
+                         shutdown_event=asyncio.Event(), proxy_token="sekrit",
+                         on_listening=fail_to_publish)
+    assert not isinstance(raised.value, OSError)
+    with socket.socket() as again:  # the listener is gone: nothing still holds or accepts on it
+        assert again.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_start_reports_a_publication_failure_as_such(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
+
+    def fail(*_args):
+        raise PermissionError("read-only profile home")
+
+    monkeypatch.setattr(proxy_cli, "_write_token_file", fail)
+    with socket.socket() as probe:  # a free port (0 would mean the default 8645 here)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host="127.0.0.1", port=port)) == 1
+    err = capsys.readouterr().err
+    assert "could not publish the API key" in err
+    assert "failed to bind" not in err
 
 
 def test_start_mints_a_fresh_token_and_publishes_it_owner_only(tmp_path, monkeypatch):

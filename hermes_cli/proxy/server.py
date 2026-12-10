@@ -52,6 +52,10 @@ MAX_REQUEST_BYTES = 10_000_000
 PROXY_TOKEN_ENV = "HERMES_PROXY_TOKEN"
 
 
+class PublicationError(RuntimeError):
+    """The listener bound, but publishing its caller token (``on_listening``) failed."""
+
+
 def _request_is_authorized(authorization: str, proxy_token: str) -> bool:
     """Constant-time check of an ``Authorization: Bearer`` value against the proxy token.
 
@@ -320,29 +324,34 @@ async def run_server(
     """Run the proxy in the current event loop until shutdown_event is set.
 
     ``on_listening`` runs once the socket is bound, so a start that fails to bind publishes nothing.
+    The runner is closed on every exit, including a bind or publication failure; a publication
+    failure is raised as :class:`PublicationError` so callers can tell it from a bind error.
     """
     _require_aiohttp()
     app = create_app(adapter, bound_host=host, proxy_token=proxy_token)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, host=host, port=port)
-    await site.start()
-    logger.info("proxy: listening on http://%s:%d/v1 -> %s", host, port, adapter.display_name)
-    if on_listening is not None:
-        on_listening()
-    stop_event = shutdown_event or asyncio.Event()
-    if shutdown_event is None:  # we own the loop's lifetime → wire signal handlers
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            try:
-                loop.add_signal_handler(sig, stop_event.set)  # windows-footgun: ok
-            except NotImplementedError:
-                pass  # Windows / restricted envs — Ctrl+C still raises KeyboardInterrupt
     try:
+        site = web.TCPSite(runner, host=host, port=port)
+        await site.start()
+        logger.info("proxy: listening on http://%s:%d/v1 -> %s", host, port, adapter.display_name)
+        if on_listening is not None:
+            try:
+                on_listening()
+            except Exception as exc:
+                raise PublicationError(str(exc)) from exc
+        stop_event = shutdown_event or asyncio.Event()
+        if shutdown_event is None:  # we own the loop's lifetime → wire signal handlers
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    loop.add_signal_handler(sig, stop_event.set)  # windows-footgun: ok
+                except NotImplementedError:
+                    pass  # Windows / restricted envs — Ctrl+C still raises KeyboardInterrupt
         await stop_event.wait()
     finally:
         logger.info("proxy: shutting down")
         await runner.cleanup()
 
 
-__all__ = ["AIOHTTP_AVAILABLE", "DEFAULT_HOST", "DEFAULT_PORT", "create_app", "run_server"]
+__all__ = ["AIOHTTP_AVAILABLE", "DEFAULT_HOST", "DEFAULT_PORT", "PublicationError", "create_app", "run_server"]

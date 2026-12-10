@@ -1,0 +1,24 @@
+# Template for NousResearch/hermes-agent → plugin-catalog/quota-watch.yaml
+#
+# Before opening the catalog PR (see catalog/PR-body.md):
+#   - repo / docs_url: the public repository URL.
+#   - sha: the v2.0.0 tag commit, full 40 hex, quoted: git rev-parse v2.0.0^{commit}
+#     (an all-digit SHA would otherwise parse as a YAML integer and fail validation).
+#   - check: python3 scripts/validate_plugin_catalog.py plugin-catalog/quota-watch.yaml
+name: quota-watch
+title: Quota Watch
+image: https://raw.githubusercontent.com/OrioQuezac/hermes-quota-watch/c278945bcb7dcf6b260a64926ba3cdc799f6cd57/assets/cover.jpg
+repo: https://github.com/OrioQuezac/hermes-quota-watch
+sha: "c278945bcb7dcf6b260a64926ba3cdc799f6cd57"   # tag v2.0.0
+description: "Live subscription-quota windows for every AI provider Hermes can route to, as a desktop page and a status-bar chip coloured by what is left, with a pin to choose the chip's provider and a picker limited to profiles where the plugin is enabled. Codex, Claude, Claude Code subscription, Copilot, OpenCode Go/Zen, Z.AI, Kimi, MiniMax, Nous, OpenRouter, DeepSeek. Disclosure — Derived from ai-usage-tracker. Read-only: calls each configured provider's quota endpoint (listed in the README) with the credentials already configured in Hermes, resolved in-process through Hermes and never sent to the page; the Claude Code subscription goes through its provider plugin's usage hook. Reads each profile's config.yaml (enabled plugins, timezone) and, read-only, its state.db to flag recently used providers. Stores only an in-memory 60 s cache and three UI preferences. No shell commands, background processes, telemetry or self-update."
+maintainer: OrioQuezac
+tier: community
+category: desktop
+requires_hermes: ">=0.21"
+platforms: [linux, macos]
+docs_url: https://github.com/OrioQuezac/hermes-quota-watch
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

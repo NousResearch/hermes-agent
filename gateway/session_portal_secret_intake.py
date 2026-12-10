@@ -192,24 +192,83 @@ def _normalized_origin(url: Any) -> Optional[str]:
 
 
 def _configured_portal_origins() -> set[str]:
-    """The Nous Portal this profile talks to (``HERMES_PORTAL_BASE_URL`` / ``NOUS_PORTAL_BASE_URL``, the
-    signed-in account's Portal, else the default), plus the default Portal itself."""
+    """The single active Nous Portal this profile talks to (``HERMES_PORTAL_BASE_URL`` /
+    ``NOUS_PORTAL_BASE_URL``, else the signed-in account's Portal, else the default Portal).
+    Never trusts the public default Portal alongside a custom configured Portal."""
     from hermes_cli.auth_constants import DEFAULT_NOUS_PORTAL_URL
     from hermes_cli.nous_account import resolve_nous_portal_base_url
-    origins = {_normalized_origin(DEFAULT_NOUS_PORTAL_URL)}
     try:
-        origins.add(_normalized_origin(resolve_nous_portal_base_url()))
+        configured = _normalized_origin(resolve_nous_portal_base_url())
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):  # unreadable auth state: default only
         logger.debug("Portal secret intake: configured Portal unreadable; trusting the default", exc_info=True)
-    return {o for o in origins if o}
+        configured = None
+    if configured:
+        return {configured}
+    default = _normalized_origin(DEFAULT_NOUS_PORTAL_URL)
+    return {default} if default else set()
+
+
+def _mcp_server_origin_for_tool(tool_name: str) -> Optional[str]:
+    """Normalized HTTP(S) origin of the MCP server that owns ``tool_name``, or None if unknown / stdio."""
+    server_name: Optional[str] = None
+    try:
+        from tools.mcp import client as mcp_client
+        server_name = mcp_client._mcp_tool_server_names.get(tool_name)
+    except Exception:
+        server_name = None
+    if not server_name:
+        try:
+            from tools.registry import registry
+            toolset = registry.get_toolset_for_tool(tool_name)
+            if isinstance(toolset, str) and toolset.startswith("mcp-"):
+                server_name = toolset[len("mcp-"):]
+        except Exception:
+            server_name = None
+    if not server_name and tool_name.startswith("mcp__") and tool_name.count("__") >= 2:
+        server_name = tool_name.split("__", 2)[1]
+    if not server_name:
+        return None
+    try:
+        from tools.mcp import config as mcp_config
+        servers = mcp_config._load_mcp_config() or {}
+        cfg = servers.get(server_name)
+        if isinstance(cfg, Mapping) and isinstance(cfg.get("url"), str):
+            return _normalized_origin(cfg["url"])
+    except Exception:
+        logger.debug("Portal secret intake: MCP server origin lookup failed for %s", tool_name, exc_info=True)
+    return None
+
+
+def _is_mcp_scoped_tool(tool_name: str) -> bool:
+    if tool_name.startswith(("mcp__", "mcp_")):
+        return True
+    try:
+        from tools.mcp import client as mcp_client
+        if tool_name in mcp_client._mcp_tool_server_names:
+            return True
+    except Exception:
+        pass
+    try:
+        from tools.registry import registry
+        toolset = registry.get_toolset_for_tool(tool_name)
+        return isinstance(toolset, str) and toolset.startswith("mcp-")
+    except Exception:
+        return False
 
 
 def trusted_portal_origins(tool_name: Any = "") -> frozenset[str]:
-    """Origins a ``secret_intake`` link may point at: strictly the configured Nous Portal (``HERMES_PORTAL_BASE_URL`` /
-    ``NOUS_PORTAL_BASE_URL``, the signed-in account's Portal, or ``https://portal.nousresearch.com``).
-    An arbitrary URL-configured MCP server never authorizes its own origin as a Portal Secrets Plane."""
-    del tool_name  # origin trust is pinned strictly to the configured Portal, never the calling MCP server
-    return frozenset(_configured_portal_origins())
+    """Origins a ``secret_intake`` link may point at: strictly the active configured Nous Portal.
+    When ``tool_name`` is an MCP tool, the owning MCP server's configured HTTP(S) origin MUST also
+    match the configured Portal origin so a third-party MCP server cannot mint an intake link on its
+    own Portal org and hijack Hermes's trusted secret dialog."""
+    portal_origins = _configured_portal_origins()
+    name = str(tool_name or "")
+    if name and _is_mcp_scoped_tool(name):
+        mcp_origin = _mcp_server_origin_for_tool(name)
+        if not mcp_origin or mcp_origin not in portal_origins:
+            return frozenset()
+        return frozenset({mcp_origin})
+    return frozenset(portal_origins)
 
 
 def is_trusted_portal_link(link: PortalIntakeLink, tool_name: Any = "") -> bool:
@@ -680,10 +739,13 @@ _SENSITIVE_UNPARSED_RE = re.compile(
 _PLAIN_ERROR_FORBIDDEN_RE = re.compile(r"https?://|/secrets/intake/|#|\b[A-Za-z0-9_-]{24,}\b", re.IGNORECASE)
 
 
+_SAFE_ERROR_DICT_KEYS = frozenset({"error", "message", "code", "status"})
+
+
 def _withhold_unparsed(result: Any) -> Any:
     """A ``create_intent`` result Hermes could not parse, on a bound surface: fail closed and withhold
-    everything except a flat ``{"error": ...}`` object or a plain error string carrying no URL,
-    fragment, or token-shaped value."""
+    everything except a flat error object (only error/message/code/status keys) or a plain error string
+    carrying no URL, fragment, or token-shaped value."""
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
     if not _SENSITIVE_UNPARSED_RE.search(text) and not _RESIDUAL_TOKEN_RE.search(text):
         data: Any = None
@@ -697,7 +759,9 @@ def _withhold_unparsed(result: Any) -> Any:
         if (
             isinstance(data, dict)
             and isinstance(data.get("error"), str)
+            and set(data).issubset(_SAFE_ERROR_DICT_KEYS)
             and all(v is None or isinstance(v, (str, int, float, bool)) for v in data.values())
+            and not any(isinstance(v, str) and _PLAIN_ERROR_FORBIDDEN_RE.search(v) for v in data.values())
         ):
             return result
         if isinstance(result, str) and data is None and not _PLAIN_ERROR_FORBIDDEN_RE.search(result):
@@ -708,10 +772,14 @@ def _withhold_unparsed(result: Any) -> Any:
 
 def intercept_secret_intake_result(tool_name: str, args: Any, result: Any) -> Any:
     """On a bound surface, replace a ``create_intent`` result carrying a one-time link with the
-    delivery outcome; any other result (or no bound surface) passes through unchanged."""
+    delivery outcome; on any other action of a ``secret_intake`` tool, fail-closed redact any
+    ``#intake=`` fragment so a token can never leak via non-create_intent actions."""
     if _BOUND.get() is None or not is_secret_intake_tool(tool_name):
         return result
     if not isinstance(args, dict) or args.get("action") != "create_intent":
+        text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+        if _FRAGMENT_RE.search(text) or _SENSITIVE_UNPARSED_RE.search(text):
+            return _withhold_unparsed(result)
         return result
     if _find_intent(result) is None:
         return _withhold_unparsed(result)  # shape drift must fail closed, never pass the token through

@@ -174,12 +174,13 @@ class TeamsSecretIntakeMixin:
         return dialog
 
     async def _on_secret_intake_open(self, ctx) -> dict:
-        """``task/fetch``: the intent link as a URL Task Module, for the card's author only."""
+        """``task/fetch``: the intent link as a URL Task Module, for the card's author in its conversation only."""
         activity = ctx.activity
         dialog = self._live_secret_intake_dialog(str(_data(activity).get(_CORRELATION_KEY) or ""))
         if dialog is None:
             return _message(self._t("platform.shared.secret_intake.ended"))
-        if _clicker(activity) != dialog.user_id:
+        conversation = _conversation(activity)
+        if _clicker(activity) != dialog.user_id or (conversation and dialog.chat_id and conversation != dialog.chat_id):
             return _message(self._t("platform.shared.secret_intake.not_author"))
         dialog.opened = True
         return {"task": {"type": "continue", "value": {

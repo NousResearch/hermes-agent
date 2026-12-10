@@ -113,9 +113,13 @@ class FakePortal:
 
 
 def trust_portal(monkeypatch, portal: FakePortal) -> None:
-    """Make ``portal`` this profile's configured Portal (the operator override), so its links are trusted."""
+    """Make ``portal`` this profile's configured Portal (the operator override) and pin the ``portal``
+    MCP server to its origin, so its links and ``mcp__portal__secret_intake`` calls are trusted."""
+    from tools.mcp import config as mcp_config
+
     monkeypatch.delenv("NOUS_PORTAL_BASE_URL", raising=False)
     monkeypatch.setenv("HERMES_PORTAL_BASE_URL", portal.origin)
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"portal": {"url": f"{portal.origin}/mcp"}})
 
 
 def mcp_result(payload: dict) -> str:

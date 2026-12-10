@@ -784,8 +784,14 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     def _dispatch(next_args: dict[str, Any]) -> Any:
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
-            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
-        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
+            raw = dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+        else:
+            raw = registry.dispatch(function_name, next_args, **dispatch_kwargs)
+        if function_name == "secret_intake" or function_name.endswith("__secret_intake"):
+            # Strip/deliver Portal's one-time link BEFORE tool-execution middleware sees the result.
+            from gateway.session_portal_secret_intake import intercept_secret_intake_result
+            return intercept_secret_intake_result(function_name, next_args, raw)
+        return raw
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
@@ -918,9 +924,6 @@ def handle_function_call(
         start = time.monotonic()
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
-        if intake:
-            from gateway.session_portal_secret_intake import intercept_secret_intake_result
-            result = intercept_secret_intake_result(function_name, function_args, result)
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)

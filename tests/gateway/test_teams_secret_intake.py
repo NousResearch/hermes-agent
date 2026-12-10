@@ -302,3 +302,18 @@ def test_real_sdk_routes_the_cards_task_fetch_and_portals_submit_to_our_handlers
     if result.get("skip"):
         pytest.skip("microsoft-teams-apps is not installed")
     assert result == {"fetch": 1, "other": 0, "submit": 1}
+
+
+def test_open_from_different_conversation_is_refused(loop, portal):
+    intent, payload = portal.mint(surface="teams")
+    adapter, out, agent = _adapter(), {}, SimpleNamespace(_interrupt_requested=False)
+    worker = _start(loop, adapter, payload, out, agent)
+    try:
+        card = _card(adapter)
+        data = card.actions[0].kwargs["data"]
+        resp = _run(loop, adapter._on_secret_intake_open(_ctx(AUTHOR, data, conversation="19:other-chat@thread")))
+        assert resp["task"]["type"] == "message"
+        assert intent.token not in json.dumps(resp)
+    finally:
+        agent._interrupt_requested = True
+        worker.join(5)

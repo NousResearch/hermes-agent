@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from scripts.code_health import gitio, replay
+from scripts.code_health import gitio, replay, ruff_runner, ts_measure
 from scripts.code_health.cli import run
-from scripts.code_health.compare import compare
-from scripts.code_health.measure import Measurer
+from scripts.code_health.compare import compare, module_renames
+from scripts.code_health.config import RULES, rule_applies
+from scripts.code_health.measure import Measurer, _executable_lines, _scan_python_comments
 from scripts.code_health.report import apply_allows
 from scripts.code_health.ruff_runner import resolve_ruff
 
@@ -268,3 +271,128 @@ def test_crlf_blob_measures_like_lf(tmp_path, monkeypatch):
         results[name] = sorted((f.rule, f.scope, f.line, f.allowed_reason) for f in findings)
     assert results["lf"] == [("BLE001", "other", 4, "boundary"), ("S110", "other", 4, "boundary")]
     assert results["crlf"] == results["lf"]
+
+
+def test_read_files_batch_matches_read_file_across_bom_missing_and_dirs(tmp_path):
+    repo, _ = _repo(tmp_path)
+    rev = _commit(repo, {
+        "pkg/plain.py": "x = 1\n",
+        "pkg/bom.py": "\ufeffy = 2\n",
+        "pkg/sub/nested.py": "z = 3\n",
+    })
+    paths = ["pkg/plain.py", "pkg/bom.py", "pkg/missing.py", "pkg/sub", "pkg/sub/nested.py", "pkg/plain.py"]
+    for tree in (rev, None):
+        batched = gitio.read_files(repo, tree, paths)
+        expected = {
+            p: text for p in dict.fromkeys(paths)
+            if (text := gitio.read_file(repo, tree, p)) is not None
+        }
+        # `git show rev:pkg/sub` prints a tree listing whereas `read_files` skips non-blobs like disk reads.
+        expected.pop("pkg/sub", None)
+        assert batched == expected
+
+
+def test_measure_pair_matches_serial_measure_and_active_rule_filter(tmp_path):
+    repo, base = _repo(tmp_path)
+    head = _commit(repo, {
+        "pkg/a.py": _LEGACY + "\n\n" + _SWALLOW + "\n\ndef added():\n    return 1\n",
+        "pkg/b.py": "import subprocess\n\n\ndef run(cmd):\n    try:\n        return subprocess.run(cmd)\n    except Exception:\n        pass\n",
+    })
+    measurer = Measurer(repo, resolve_ruff(repo), known_env=set(), first_party=frozenset())
+    changes = gitio.changed_files(repo, base, head)
+    base_paths = sorted({c.old for c in changes if c.old})
+    head_paths = sorted({c.new for c in changes if c.new})
+    head_rules = {r.id for r in RULES if any(rule_applies(r, p) for p in head_paths)}
+
+    s_base = measurer.measure_base(base, base_paths)
+    s_head = measurer.measure(head, head_paths)
+    p_base, p_head = measurer.measure_pair(base, base_paths, head, head_paths, active_rules=head_rules)
+
+    assert compare(p_base, p_head, changes) == compare(s_base, s_head, changes)
+    assert set(p_head["pkg/a.py"].units) == set(s_head["pkg/a.py"].units)
+    assert list(p_head["pkg/b.py"].hits.items()) == list(s_head["pkg/b.py"].hits.items())
+
+
+def test_parallel_ruff_chunks_and_ts_shards_match_single_batch(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    py_files = {f"pkg/m{i}.py": f"def f{i}(x):\n    try:\n        return x + {i}\n    except Exception:\n        pass\n"
+                for i in range(5)}
+    _commit(repo, py_files)
+    ruff = resolve_ruff(repo)
+    paths = sorted(py_files)
+    single = ruff_runner.run_ruff(ruff, repo, paths)
+    monkeypatch.setattr(ruff_runner, "_CHUNK", 2)
+    chunked = ruff_runner.run_ruff(ruff, repo, paths)
+    assert chunked == single
+
+    if shutil.which("node") is not None:
+        manifest = {"devDependencies": {"typescript": ts_measure.pinned_typescript(REPO)}}
+        ts_files = {f"web/m{i}.ts": f"export function f{i}(x: number): number {{\n  return x > {i} ? x : 0\n}}\n"
+                    for i in range(4)}
+        _commit(repo, {**ts_files, "package.json": json.dumps(manifest)})
+        ts_paths = sorted(ts_files)
+        single_ts = ts_measure.measure_ts(repo, repo, ts_paths)
+        monkeypatch.setattr(ts_measure, "_SHARD_MIN_FILES", 2)
+        monkeypatch.setattr(ts_measure, "_SHARD_TARGET_FILES", 1)
+        sharded_ts = ts_measure.measure_ts(repo, repo, ts_paths)
+        assert sharded_ts == single_ts
+
+
+@pytest.mark.platforms("linux")
+def test_fork_parallel_measure_pair_matches_serial_in_clean_process(tmp_path):
+    repo, base = _repo(tmp_path)
+    # 24 head files >= _FORK_MIN_PY exercises `_run_forked` in a single-threaded child process.
+    files = {f"pkg/f{i}.py": f"def fn{i}(x):\n    return x + {i}\n" for i in range(23)}
+    files["pkg/bad.py"] = _SWALLOW.replace("other", "fresh")
+    head = _commit(repo, files)
+    script = (
+        f"import json, sys; sys.path.insert(0, {str(REPO)!r}); "
+        "from pathlib import Path; "
+        "from scripts.code_health import gitio, measure, ruff_runner; "
+        "from scripts.code_health.compare import compare; "
+        f"repo = Path({str(repo)!r}); base, head = {base!r}, {head!r}; "
+        "changes = gitio.changed_files(repo, base, head); "
+        "bp = sorted({c.old for c in changes if c.old}); "
+        "hp = sorted({c.new for c in changes if c.new}); "
+        "assert measure._can_fork_parallel(len(hp) + len(bp)); "
+        "m = measure.Measurer(repo, ruff_runner.resolve_ruff(repo), known_env=set(), first_party=frozenset()); "
+        "fork_calls = []; orig_fork = m._run_forked; "
+        "m._run_forked = lambda *a, **kw: (fork_calls.append(1), orig_fork(*a, **kw))[1]; "
+        "pb, ph = m.measure_pair(base, bp, head, hp); "
+        "assert len(fork_calls) == 1; "
+        "measure._FORK_MIN_PY = 10_000; "
+        "sb, sh = m.measure_pair(base, bp, head, hp); "
+        "assert len(fork_calls) == 1; "
+        "assert compare(pb, ph, changes) == compare(sb, sh, changes); "
+        "assert sorted(p for p in ph if ph[p].lines) == hp; "
+        "print('OK')"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], cwd=repo, capture_output=True, text=True, timeout=120, check=False)
+    assert proc.returncode == 0 and proc.stdout.strip() == "OK", proc.stdout + proc.stderr
+
+
+def test_trie_rename_lazy_pair_moves_and_multibyte_executable_lines(tmp_path, monkeypatch):
+    renamed = module_renames({
+        "tools.approval": "approval.gate",
+        "tools.approval_context": "approval.context",
+        "tools.environments": "terminal_backends",
+        "tools.environments.base": "terminal_backends.environment",
+    })
+    assert renamed("import approval.gate") == "import tools.approval"
+    assert renamed("import approval.context") == "import tools.approval_context"
+    assert renamed("path = 'terminal_backends/environment.py'") == "path = 'tools/environments/base.py'"
+    assert renamed("path = 'terminal_backends/x.py'") == "path = 'tools/environments/x.py'"
+
+    # Without a moved-module candidate in `changes`, `changed_files` never enumerates the base tree.
+    repo, base = _repo(tmp_path)
+    _commit(repo, {"hermes_agent/compat/moves.py": 'MOVES: dict[str, str] = {"tools.x": "pkg.x"}\n'})
+    head = _commit(repo, {"pkg/a.py": _LEGACY + "\n\n" + _SWALLOW + "\nX = 1\n"})
+    monkeypatch.setattr(gitio, "tracked_files", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should stay lazy")))
+    assert any(c.new == "pkg/a.py" for c in gitio.changed_files(repo, base, head))
+
+    # Two string statements on one CRLF line where the first contains multibyte UTF-8 characters.
+    src = "'日本語 os.environ.copy()'; 'os.environ.copy()'\r\nx = os.environ.copy()  # comment\r\n"
+    _, spans = _scan_python_comments(src)
+    lines = _executable_lines(src, ast.parse(src), spans)
+    assert "os.environ.copy" not in lines[0]
+    assert "os.environ.copy()" in lines[1] and "comment" not in lines[1]

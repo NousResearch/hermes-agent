@@ -8,12 +8,15 @@ import json
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from scripts.code_health import gitio
 from scripts.code_health.compare import compare
-from scripts.code_health.config import in_scope
+from scripts.code_health.config import RULES, in_scope, rule_applies
 from scripts.code_health.measure import Measurer
 from scripts.code_health.report import (
     apply_allows,
@@ -22,6 +25,7 @@ from scripts.code_health.report import (
     verdict,
 )
 from scripts.code_health.ruff_runner import pinned_version, resolve_ruff
+from scripts.code_health.ts_measure import resolve_typescript
 
 _FOOTER = """
 Each function and file has its own cap: its value on main if it is already over target,
@@ -72,10 +76,50 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _resolve_context(
+    repo: Path,
+    base: str,
+    head: str | None,
+    *,
+    needs_ruff: bool,
+    needs_ts: bool,
+    head_rules: set[str],
+) -> tuple[list[str], set[str], frozenset[str], Path | None]:
+    tasks: dict[str, Callable[[], Any]] = {}
+    if needs_ruff:
+        tasks["ruff"] = lambda: resolve_ruff(repo)
+    if "HX002" in head_rules:
+        tasks["env"] = lambda: gitio.known_env_names(repo, base)
+    if "HX018" in head_rules:
+        tasks["fp_base"] = lambda: gitio.first_party_names(repo, base)
+        tasks["fp_head"] = lambda: gitio.first_party_names(repo, head)
+    if needs_ts:
+        tasks["ts"] = lambda: resolve_typescript(repo)
+    if len(tasks) <= 1:
+        done: dict[str, Any] = {k: fn() for k, fn in tasks.items()}
+    else:
+        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+            futs = {k: pool.submit(fn) for k, fn in tasks.items()}
+            done = {k: fut.result() for k, fut in futs.items()}
+    ruff: list[str] = done.get("ruff", [])  # type: ignore[assignment]
+    known_env: set[str] = done.get("env", set())  # type: ignore[assignment]
+    first_party: frozenset[str] = (
+        done["fp_base"] | done["fp_head"]  # type: ignore[operator]
+        if "fp_base" in done
+        else frozenset()
+    )
+    ts_dir: Path | None = done.get("ts")  # type: ignore[assignment]
+    return ruff, known_env, first_party, ts_dir
+
+
 def _report(repo: Path, head: str | None) -> int:
-    paths = [p for p in gitio.tracked_files(repo, head) if in_scope(p)]
-    measurer = Measurer(repo, resolve_ruff(repo), known_env=gitio.known_env_names(repo, head),
-                        first_party=gitio.first_party_names(repo, head))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_tracked = pool.submit(gitio.tracked_files, repo, head)
+        f_ruff = pool.submit(resolve_ruff, repo)
+        f_env = pool.submit(gitio.known_env_names, repo, head)
+        f_fp = pool.submit(gitio.first_party_names, repo, head)
+        paths = [p for p in f_tracked.result() if in_scope(p)]
+        measurer = Measurer(repo, f_ruff.result(), known_env=f_env.result(), first_party=f_fp.result())
     print(summarize_tree(measurer.measure(head, paths)))
     return 0
 
@@ -104,12 +148,15 @@ def run(repo: Path, base: str, head: str | None, as_json: bool = False,
         _skipped("code health: no measured files changed", as_json)
         return 0
     # Base files are measured too: a deleted .py still needs ruff on the base side.
-    needs_ruff = any(p.endswith(".py") for p in (*head_paths, *base_paths))
-    ruff = resolve_ruff(repo) if needs_ruff else []
-    measurer = Measurer(repo, ruff, known_env=gitio.known_env_names(repo, base),
-                        first_party=gitio.first_party_names(repo, base) | gitio.first_party_names(repo, head))
-    base_m = measurer.measure_base(base, base_paths)
-    head_m = measurer.measure(head, head_paths)
+    all_paths = (*head_paths, *base_paths)
+    needs_ruff = any(in_scope(p) == "py" for p in all_paths)
+    needs_ts = any(in_scope(p) == "ts" for p in all_paths)
+    head_rules = {r.id for r in RULES if any(rule_applies(r, p) for p in head_paths)}
+    ruff, known_env, first_party, ts_dir = _resolve_context(
+        repo, base, head, needs_ruff=needs_ruff, needs_ts=needs_ts, head_rules=head_rules,
+    )
+    measurer = Measurer(repo, ruff, known_env=known_env, first_party=first_party, ts_dir=ts_dir)
+    base_m, head_m = measurer.measure_pair(base, base_paths, head, head_paths, active_rules=head_rules)
     findings = compare(base_m, head_m, changes, gitio.module_moves(repo, head, changes))
     apply_allows(findings, head_m)
     blocking, advisory = verdict(findings)

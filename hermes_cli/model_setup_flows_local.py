@@ -10,7 +10,6 @@ bytes already on disk.
 
 from __future__ import annotations
 
-import asyncio
 import time
 
 _POLL_S = 0.2
@@ -95,6 +94,8 @@ def _follow_job(lm, job_id: str) -> str:
 
 def _start(lm, start) -> str | None:
     """Run a route handler that starts a job; its HTTP refusal becomes a printed line."""
+    import asyncio  # here, not at module top: main imports this module on every CLI start
+
     from fastapi import HTTPException
 
     try:

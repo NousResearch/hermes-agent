@@ -344,6 +344,27 @@ def _sess(params, rid):
     return (None, err) if err else (s, _wait_agent(s, rid))
 
 
+def _isolation_keeps_unbuilt(session: dict) -> bool:
+    """With ``dashboard.turn_isolation`` on, a session whose AIAgent was never built in-process routes its
+    turns to the compute host (``_session_uses_compute_host``). Pre-warming the agent (session.create / cold
+    resume, ~50 ms later) or building it for a polled read-only RPC flipped every Desktop chat back to
+    in-process before its first prompt, so isolation never engaged. Those paths skip the build instead;
+    anything that genuinely needs the in-process agent still builds it on demand via ``_sess``."""
+    try:
+        return bool(_session_uses_compute_host(session))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except Exception:  # health: allow BLE001 -- isolation probe must never break session resolution
+        return False
+
+
+def _sess_key_only(params, rid):
+    """Resolve a session for RPCs that only read ``session_key`` (process.list, approval.received/respond).
+    Desktop polls these for every open chat, so they must not build an isolation-routed session's agent."""
+    s, err = _sess_nowait(params, rid)
+    if err or _isolation_keeps_unbuilt(s):
+        return (None, err) if err else (s, None)
+    return _sess(params, rid)
+
+
 def _sess_building(params, rid):
     """Resolve a session and warm its agent build WITHOUT waiting — for the attach RPCs (image/file/pdf,
     clipboard.paste, image.detach), which only touch creation-time fields and run inline on the socket
@@ -557,7 +578,8 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
 
     def _run():
         if (session := _sessions.get(sid)) is not None:
-            _start_agent_build(sid, session)
+            if not _isolation_keeps_unbuilt(session):
+                _start_agent_build(sid, session)
             _maybe_notify_auto_prune(sid, session.get("profile_home"))
     timer = threading.Timer(delay, _run)
     timer.daemon = True
@@ -638,7 +660,8 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
             _emit("session.resume_progress", sid,
                   {"message_count": session["resume_message_count"], "phase": "history", "status": "complete"})
             _maybe_schedule_auto_continue(sid, session, stored_id)
-            _start_agent_build(sid, session)
+            if not _isolation_keeps_unbuilt(session):
+                _start_agent_build(sid, session)
         except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- reported as the resume failure
             if _sessions.get(sid) is not session:
                 return

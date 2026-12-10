@@ -1366,7 +1366,7 @@ def _(rid, params: dict) -> dict:
 
 @method("approval.received")
 def _(rid, params: dict) -> dict:
-    session, err = _sess(params, rid)
+    session, err = _sess_key_only(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     if err:
         return _owner_approvals(rid, "approval.received", params, err)
     if not isinstance(request_id := params.get("request_id"), str) or not request_id:
@@ -1377,7 +1377,7 @@ def _(rid, params: dict) -> dict:
 
 @method("approval.respond")
 def _(rid, params: dict) -> dict:
-    session, err = _sess(params, rid)
+    session, err = _sess_key_only(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     if err:
         # Session-not-found (4001) only: resolve by durable identity before failing.
         if (err.get("error") or {}).get("code") != 4001:

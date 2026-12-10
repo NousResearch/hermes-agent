@@ -1,7 +1,7 @@
 """Tools / toolsets / MCP servers / plugins / skills / learning graph / reload contracts
 (``tui_gateway/methods_tools.py``).
 
-Every ``mcp.servers.*``, ``mcp.catalog``, ``skills.manage`` and ``plugins.manage`` handler runs under
+Every ``mcp.servers.*``, ``mcp.catalog``, ``skills.manage``, ``plugins.manage`` and ``learning.*`` handler runs under
 ``_profile_scoped_rpc`` and the desktop routes them via ``requestGatewayForProfile`` /
 ``requestForBot``, so all of them accept the optional ``profile`` key.
 """
@@ -255,7 +255,7 @@ method("skills.reload", params=SkillsReloadParams, result=SkillsReloadResult,
 # ── learning graph (/journey) ─────────────────────────────────────────────────────────────────
 
 
-class LearningFramesParams(Params):
+class LearningFramesParams(ProfileParams):
     cols: int | None = None
     rows: int | None = None
     frames: int | None = None
@@ -322,7 +322,7 @@ method("learning.frames", params=LearningFramesParams, result=LearningFramesResu
        doc="Pre-render the /journey timeline (frames + legend/summary) so the TUI walks it locally.")
 
 
-class LearningNodeParams(Params):
+class LearningNodeParams(ProfileParams):
     id: str | None = None
 
 

@@ -279,6 +279,54 @@ class TestSlashOwnerScope:
         assert wire.out == [("url", "plan", "reply to U1"), ("public", "reply to U2")]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["refused", "refused-after-unsent-reply", "transcript"])
+    async def test_in_band_follow_up_preparation_notices_go_to_its_own_sender(self, adapter, monkeypatch, row):
+        """What preparing an in-band follow-up's text sends (a refused @ reference, an echoed
+        transcript) reaches the follow-up's sender, not the opening slash's private lane. A follow-up
+        refused there ends the chain: an opening reply that was not delivered yet is still sent on
+        the opener's own lane, never in the channel."""
+        from gateway.run import _dequeue_pending_event
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(
+            {"final_response": "reply to U2", "messages": []})
+        runner._intake_adapter_for = lambda source: adapter  # standalone: one adapter per platform
+        adapter.config.extra["group_sessions_per_user"] = False
+        turn_ctx._cleanup_adapter, turn_ctx._cleanup_msg_ids, turn_ctx._cleanup_progress = None, [], False
+
+        async def prepare(*, event, source, history, session_key):
+            await adapter.send(source.chat_id, "refused @ reference" if row != "transcript" else "transcript")
+            return "the follow-up" if row == "transcript" else None
+        runner._prepare_profile_scoped_inbound_message_text = prepare
+
+        async def dispatch(opening):
+            turn_ctx.source = opening.source
+            parked = wire.message("U2", "follow-up @file:x")
+            parked.message_id = "200.002"
+            adapter._pending_messages[turn_ctx.session_key] = parked
+            pending = _dequeue_pending_event(adapter, turn_ctx.session_key)  # the runner's drain
+            first = {"final_response": "reply to U1", "messages": []}
+
+            async def first_reply(*_args):
+                if row != "refused-after-unsent-reply":
+                    await adapter.send("C1", "reply to U1", metadata={"slack_team_id": "T1"})
+                    first["already_sent"] = True
+            runner._run_agent_deliver_first_response = first_reply
+            merged = await runner_type._run_agent_queued_followup(
+                runner, turn_ctx, adapter, pending.text, pending, "reply to U1", first, None)
+            return None if merged.get("already_sent") else merged["final_response"]
+
+        adapter._message_handler = dispatch
+        await wire.slash("/plan")
+        await wire.settle()
+        assert wire.out == {
+            "refused": [("url", "plan", "reply to U1"), ("public", "refused @ reference")],
+            "refused-after-unsent-reply": [("public", "refused @ reference"), ("url", "plan", "reply to U1")],
+            "transcript": [("url", "plan", "reply to U1"), ("public", "transcript"), ("public", "reply to U2")],
+        }[row]
+
+    @pytest.mark.asyncio
     async def test_in_band_command_turn_keeps_its_own_reply_owner(self, adapter, monkeypatch):
         """A /steer that becomes its own turn (no agent to steer yet) and is drained in-band by
         the opening slash's task answers in its own private lane, not the opener's: the turn the

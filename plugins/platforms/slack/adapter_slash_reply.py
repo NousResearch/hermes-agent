@@ -80,3 +80,13 @@ def reply_owner_bound(event: Any) -> Iterator[None]:
         yield
     finally:
         _slash_reply_context.reset(token)
+
+
+@contextlib.contextmanager
+def follow_up_owner_bound(event: Any) -> Iterator[Any]:
+    """Claim a follow-up the runner drains in-band (``claim_pending_turn``) and bind its owner (or
+    none) while its text is prepared, so a notice that sends reaches its sender; its processing hook
+    binds it for the turn, and a chain that ends before (refused) keeps the opener's owner."""
+    event = claim_pending_turn(event)
+    with reply_owner_bound(event):
+        yield event

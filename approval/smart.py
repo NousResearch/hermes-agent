@@ -73,15 +73,23 @@ def _user_request_enabled() -> bool:
 
 
 def _current_user_request(session_key: str) -> str:
-    """Newest user message of *session_key*, redacted and truncated; '' when unavailable.
+    """Newest user-authored message of *session_key*, redacted and truncated; '' when unavailable.
 
     Best-effort by design: this gates every flagged command, so a store problem must degrade to
     today's command-only prompt, never to an exception or a blocked tool call.
+
+    Only user-authored rows are credited. Compaction summaries, recovery nudges, and synthetic
+    notices ride ``role="user"`` rows, and a model-written summary can quote documents, tool
+    output, or injected text — quoting it as "the user's request" would let the compactor's (or
+    an attacker's) words authorize high-risk commands (arXiv 2611.32194). Selection goes through
+    ``session_rules.turns.user_originated_turn_view``, which recognizes summary handoffs by
+    metadata and content marker, keeps the live user portion of a merged row, and rejects
+    synthetic display kinds. No user-authored row in the window -> '' (command judged alone).
     """
     if not session_key:
         return ""
     try:
-        from hermes_state import SessionDB
+        from hermes_state import SessionDB  # health: allow PLC0415 -- lazy: a store import failure must degrade to the command-only prompt, not crash the approval path at module load
 
         # Opened per call, never cached: profiles swap HERMES_HOME at runtime, so a process-wide
         # handle would read another profile's transcript. Flagged commands are rare; the open is ms.
@@ -91,17 +99,28 @@ def _current_user_request(session_key: str) -> str:
                        type(exc).__name__, exc, exc_info=True)
         return ""
     try:
-        from agent.redact import redact_sensitive_text
+        from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy: a missing redactor must degrade to judging without the request (fail-closed), not crash at module load
     except Exception:
         # Without redaction the request could carry credentials into the guardian prompt; judge the
         # command alone rather than risk leaking them.
         logger.warning("Smart approvals: redaction unavailable, judging the command without the request",
                        exc_info=True)
         return ""
+    try:
+        from session_rules.turns import user_originated_turn_view  # health: allow PLC0415 -- lazy: a missing turn classifier must degrade to the command-only prompt rather than quote unverified rows
+    except Exception as exc:
+        # Without the turn classifier a summary row could be mistaken for the request; judge the
+        # command alone rather than risk quoting model-written text as the user's words.
+        logger.warning("Smart approvals: turn classifier unavailable (%s: %s), judging the command alone",
+                       type(exc).__name__, exc, exc_info=True)
+        return ""
     for row in reversed(rows or []):
         if (row.get("role") or "") != "user":
             continue
-        content = row.get("content")
+        view = user_originated_turn_view(row)
+        if view is None:
+            continue
+        content = view.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
         text = content.strip()

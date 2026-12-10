@@ -284,8 +284,10 @@ export function useComposerDraft({
 
       const base = mode === 'inline' ? draftRef.current.trimEnd() : draftRef.current
       const sep = mode === 'inline' ? (base ? ' ' : '') : base && !base.endsWith('\n') ? '\n\n' : ''
+      // A quote ends on a blank line so the reply typed next starts outside it.
+      const tail = mode === 'quote' ? '\n\n' : ''
 
-      paintDraft(`${base}${sep}${value}`)
+      paintDraft(`${base}${sep}${value}${tail}`)
 
       return true
     },

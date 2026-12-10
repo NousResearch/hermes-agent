@@ -72,6 +72,14 @@ afterEach(() => {
   delete desktopWindow.hermesDesktop
 })
 
+function selectText(node: Node, length: number) {
+  const range = node.ownerDocument!.createRange()
+  range.setStart(node, 0)
+  range.setEnd(node, length)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+}
+
 describe('resolveDomTarget', () => {
   it('resolves an anchor and its href', () => {
     const host = attach('<a href="https://example.com/x">link</a>')
@@ -99,6 +107,26 @@ describe('resolveDomTarget', () => {
 
     expect(resolveDomTarget(host.querySelector('textarea')).editable).toBeTruthy()
     expect(resolveDomTarget(host.querySelector('input')).editable).toBeNull()
+  })
+
+  it('resolves the composer that owns a selection in message text', () => {
+    const host = attach(
+      '<div data-composer-target="tile:abc"><div data-slot="aui_assistant-message-root"><p>quote me</p></div></div>'
+    )
+
+    selectText(host.querySelector('p')!.firstChild!, 5)
+
+    expect(resolveDomTarget(host.querySelector('p')).replyTarget).toBe('tile:abc')
+    window.getSelection()!.removeAllRanges()
+  })
+
+  it('offers no reply target for a selection outside message text', () => {
+    const host = attach('<div data-composer-target="main"><p>sidebar text</p></div>')
+
+    selectText(host.querySelector('p')!.firstChild!, 4)
+
+    expect(resolveDomTarget(host.querySelector('p')).replyTarget).toBeNull()
+    window.getSelection()!.removeAllRanges()
   })
 
   it('resolves the enclosing dialog as the menu portal container', () => {

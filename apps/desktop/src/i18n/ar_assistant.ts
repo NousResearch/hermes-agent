@@ -301,6 +301,7 @@ export const arAssistant = {
       stopReading: 'إيقاف القراءة',
       readAloud: 'قراءة بصوت عال',
       copyFullResponse: 'نسخ الرد الكامل',
+      reply: 'رد',
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
       contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
       failedTurnRetry: {

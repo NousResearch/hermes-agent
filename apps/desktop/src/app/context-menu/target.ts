@@ -7,6 +7,8 @@
  * image section still appears because the target carries both.
  */
 
+import type { ComposerTarget } from '@/app/chat/composer/focus'
+
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
 
 export interface ContextMenuDomTarget {
@@ -24,8 +26,35 @@ export interface ContextMenuDomTarget {
   /** True when the click landed on an `<img>` (imageUrl may still be empty
    *  for a broken image; Copy image works through coordinates either way). */
   onImage: boolean
+  /** Composer that owns the transcript the selection starts in, when the
+   *  selection is message text: where a quote-reply of it should land. */
+  replyTarget: ComposerTarget | null
   /** The live selection's text at the moment of the click. */
   selectionText: string
+}
+
+const MESSAGE_ROOT = '[data-slot="aui_assistant-message-root"], [data-slot="aui_user-message-root"]'
+
+/** The composer a quote of the current selection belongs to: the
+ *  `data-composer-target` of the chat surface (main chat or session tile)
+ *  whose transcript the selection starts in. Null outside message text. */
+function selectionReplyTarget(editable: HTMLElement | null): ComposerTarget | null {
+  const selection = window.getSelection()
+
+  if (editable || !selection || selection.isCollapsed || !selection.rangeCount) {
+    return null
+  }
+
+  const start = selection.getRangeAt(0).startContainer
+  const element = start instanceof Element ? start : start.parentElement
+
+  if (!element?.closest(MESSAGE_ROOT)) {
+    return null
+  }
+
+  const surface = element.closest<HTMLElement>('[data-composer-target]')
+
+  return surface?.dataset.composerTarget || null
 }
 
 /** Form fields and `contenteditable` hosts. Mirrors the keybind helper, but
@@ -59,6 +88,7 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
     linkUrl: linkUrl === '#' ? '' : linkUrl,
     imageUrl: image instanceof HTMLImageElement ? image.currentSrc || image.src : '',
     onImage: Boolean(image),
+    replyTarget: selectionReplyTarget(editable),
     selectionText: window.getSelection()?.toString().trim() ?? ''
   }
 }

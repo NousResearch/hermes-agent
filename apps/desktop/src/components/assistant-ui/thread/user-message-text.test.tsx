@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { referenceRe, WIRE_REFERENCE_KINDS } from '@/components/assistant-ui/reference-kinds'
 
-import { UserMessageText } from './user-message-text'
+import { splitQuotes, UserMessageText } from './user-message-text'
 
 afterEach(cleanup)
 
@@ -72,5 +72,48 @@ describe('a sent reference renders as the chip the composer showed', () => {
     expect(fence?.className).toContain('overflow-x-hidden')
     expect(fence?.className).toContain('whitespace-pre-wrap')
     expect(fence?.className).not.toContain('overflow-x-auto')
+  })
+})
+
+describe('quote-replies render as quote blocks', () => {
+  it('splits a quote from the reply typed under it', () => {
+    expect(splitQuotes('> the plan\n> is good\n\nwhy step 2?')).toEqual([
+      { kind: 'quote', text: 'the plan\nis good' },
+      { kind: 'prose', text: 'why step 2?' }
+    ])
+  })
+
+  it('leaves text without quotes as one prose block', () => {
+    expect(splitQuotes('a\n\nb')).toEqual([{ kind: 'prose', text: 'a\n\nb' }])
+  })
+
+  it('keeps a > line inside an unquoted code fence as code', () => {
+    expect(splitQuotes('```sh\necho hi > out.txt\n```')).toEqual([
+      { kind: 'prose', text: '```sh\necho hi > out.txt\n```' }
+    ])
+  })
+
+  it('renders the quote in a blockquote and the reply outside it', () => {
+    const { container } = render(<UserMessageText text={'> quoted answer\n\nmy follow-up'} />)
+
+    const quote = container.querySelector('[data-slot="aui_user-quote"]')
+
+    expect(quote?.textContent).toBe('quoted answer')
+    expect(container.textContent).toContain('my follow-up')
+    expect(container.textContent).not.toContain('>')
+  })
+
+  it('renders a quoted code fence as code inside the quote', () => {
+    const { container } = render(<UserMessageText text={'> ```ts\n> const a = 1\n> ```\n\nwhy?'} />)
+
+    const fence = container.querySelector('[data-slot="aui_user-quote"] [data-slot="aui_user-fence"]')
+
+    expect(fence?.textContent).toBe('const a = 1\n')
+  })
+
+  it('nests quotes of quotes', () => {
+    const { container } = render(<UserMessageText text={'> > original\n> reply\n\nmine'} />)
+
+    expect(container.querySelectorAll('[data-slot="aui_user-quote"]')).toHaveLength(2)
   })
 })

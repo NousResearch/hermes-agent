@@ -5384,6 +5384,7 @@ export const deOverrides = {
       stopReading: 'Vorlesen stoppen',
       readAloud: 'Vorlesen',
       copyFullResponse: 'Vollständige Antwort kopieren',
+      reply: 'Antworten',
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
       contentRefusedNotice:
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',

@@ -19,6 +19,7 @@ import {
   requestComposerSubmit,
   requestModelMenuToggle
 } from '@/app/chat/composer/focus'
+import { requestComposerQuote } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
@@ -1395,6 +1396,15 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const copy = t.assistant.thread
   const { reload: reloadMessage, disabled: reloadDisabled } = useActionBarReload()
   const touch = useStore($touchPointer)
+  const { target: composerTarget } = useComposerScope()
+
+  // Quote this reply into the composer that owns the transcript (a session
+  // tile's own composer, not the main chat's).
+  const reply = useCallback(() => {
+    if (requestComposerQuote(getMessageText(), composerTarget)) {
+      triggerHaptic('selection')
+    }
+  }, [composerTarget, getMessageText])
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
@@ -1473,6 +1483,9 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
               <GitForkIcon className="size-3.5" />
             </TooltipIconButton>
           )}
+          <TooltipIconButton onClick={reply} tooltip={copy.reply}>
+            <Codicon name="reply" size="0.875rem" />
+          </TooltipIconButton>
           {copyButton}
           {fullResponseAvailable && (
             <CopyButton appearance="icon" buttonSize="icon" label={copy.copyFullResponse} text={getFullResponseText} />
@@ -1491,6 +1504,12 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
               ariaLabel={copy.moreActions}
               items={kit => (
                 <>
+                  {renderActionItem(kit, {
+                    icon: 'reply',
+                    key: 'reply',
+                    label: copy.reply,
+                    onSelect: reply
+                  })}
                   {branchInNewChat &&
                     renderActionItem(kit, {
                       icon: 'git-branch',

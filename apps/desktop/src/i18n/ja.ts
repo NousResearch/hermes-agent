@@ -3739,6 +3739,7 @@ export const jaOverrides = {
       stopReading: '読み上げを停止',
       readAloud: '読み上げ',
       copyFullResponse: '回答全体をコピー',
+      reply: '返信',
       readAloudFullResponseHint: 'Shiftを押しながらクリック: 回答全体を読み上げ',
       contentRefusedNotice: 'このメッセージはモデルの安全フィルターによって拒否されました。別の内容でお試しください。',
       failedTurnRetry: {

@@ -308,6 +308,7 @@ export const zhHantAssistant = {
       stopReading: '停止朗讀',
       readAloud: '朗讀',
       copyFullResponse: '複製完整回覆',
+      reply: '回覆',
       readAloudFullResponseHint: '按住 Shift 點擊：朗讀完整回覆',
       contentRefusedNotice: '此訊息被模型的安全篩選器拒絕 — 請改用其他問題重試。',
       failedTurnRetry: {

@@ -658,13 +658,14 @@ def _profile_name_from_overlay_links(home: Path, root: Path) -> Optional[str]:
 
     Returns None when no member points into a named profile, or when members
     disagree (a mixed farm names no single profile) — callers fall back to
-    "default". Never raises.
+    "default". Only symlinks count; a member copied in as a real file says
+    nothing about its origin. Never raises.
     """
     try:
         from hermes_constants import _get_platform_default_hermes_home
 
         native_home = _get_platform_default_hermes_home()
-    except Exception:
+    except (OSError, RuntimeError):
         native_home = None
     candidates: list[Path] = []
     for base in (root, native_home):

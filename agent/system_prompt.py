@@ -282,19 +282,15 @@ def _profile_name_for_home(home: Path) -> str:
     try:
         from hermes_constants import get_default_hermes_root
         root = get_default_hermes_root()
-    except Exception:
+    except (ValueError, OSError, RuntimeError):
         return "default"
     try:
         rel = home.resolve().relative_to((root / "profiles").resolve())
         return rel.parts[0] if rel.parts else "default"
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):  # RuntimeError: a symlink loop, Python < 3.13
         pass
-    try:
-        from agent.file_safety import _profile_name_from_overlay_links
-
-        return _profile_name_from_overlay_links(home, root) or "default"
-    except Exception:
-        return "default"
+    from agent.file_safety import _profile_name_from_overlay_links
+    return _profile_name_from_overlay_links(home, root) or "default"
 
 
 def _tool_guidance_block(agent: Any) -> Optional[str]:

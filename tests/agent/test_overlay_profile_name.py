@@ -83,7 +83,7 @@ def test_real_profile_dir_unchanged(tmp_path, monkeypatch):
     from agent import system_prompt
     from agent.file_safety import _resolve_active_profile_name
 
-    native, profile, _ = _make_farm(tmp_path, monkeypatch)
+    _, profile, _ = _make_farm(tmp_path, monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(profile))
     assert system_prompt._profile_name_for_home(profile) == "evaluator"
     assert _resolve_active_profile_name() == "evaluator"

@@ -165,3 +165,30 @@ def test_ignored_leftover_url_is_logged_by_host_once(monkeypatch, caplog):
         _routes(monkeypatch, "https://openrouter.ai/api/v1?k=sentinel-query")
     warnings = [r.getMessage() for r in caplog.records if "Ignoring model.base_url" in r.getMessage()]
     assert len(warnings) == 1 and "openrouter.ai" in warnings[0] and "sentinel-query" not in warnings[0]
+
+
+@pytest.fixture
+def auth_registry_rows():
+    """Discovering a ``$HERMES_HOME`` profile writes its alias keys into the process-wide auth registry:
+    put the stored rows back afterwards so no later test in the worker sees them."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+
+    saved = list(dict.items(PROVIDER_REGISTRY))
+    yield
+    PROVIDER_REGISTRY.clear()
+    PROVIDER_REGISTRY.update(saved)
+
+
+def test_user_codex_profile_keeps_its_proxy_through_its_aliases(monkeypatch, auth_registry_rows):
+    """A ``$HERMES_HOME`` copy of the bundled openai-codex profile keeps its aliases; the auth registry rows
+    they add are still Codex, so the proxy it points at is not another provider's host."""
+    proxy = PROXIES[0]
+    plugin = Path(os.environ["HERMES_HOME"]) / "plugins" / "model-providers" / "openai-codex"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: openai-codex-provider\nkind: model-provider\nversion: 1.0.0\n")
+    (plugin / "__init__.py").write_text(
+        "from providers import register_provider\n"
+        "from providers.base import ProviderProfile\n"
+        "register_provider(ProviderProfile(name='openai-codex', aliases=('codex', 'openai_codex'),\n"
+        f"    api_mode='codex_responses', base_url='{proxy}', auth_type='oauth_external'))\n")
+    assert _routes(monkeypatch, proxy) == {"chat_pool": proxy, "aux_pool": proxy, "singleton": proxy}

@@ -17,9 +17,17 @@ def installed_plugins():
     return {**{manifest_key(m): m for m in discover_entrypoint_manifests()}, **directories}
 
 
-def managed(directory):
+def _marker_file(directory):
+    """The marker path when it can be a marker: a regular file, or a symlink (followed by ``read_text``;
+    dangling or pointing at a directory, it stays an unreadable marker). A directory of that name is not a
+    marker: it names no owner, so its folder is an ordinary local skill."""
     marker = directory / MARKER
-    if not marker.exists() and not marker.is_symlink():
+    return marker if marker.is_file() or marker.is_symlink() else None
+
+
+def managed(directory):
+    marker = _marker_file(directory)
+    if marker is None:
         return None
     try:
         data = json.loads(marker.read_text(encoding='utf-8-sig'))
@@ -49,6 +57,8 @@ def refuse(*paths, name=None):
         return
     for marker in root.rglob(MARKER):
         directory = marker.parent
+        if _marker_file(directory) is None:  # a folder of the marker's name is not a marker
+            continue
         if any(part.startswith('.') for part in directory.relative_to(root).parts):
             continue
         resolved = directory.resolve()

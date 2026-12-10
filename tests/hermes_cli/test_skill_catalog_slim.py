@@ -521,6 +521,57 @@ def test_unreadable_marker_refuses_its_own_folder_only():
     assert result['success'], result
 
 
+# A marker is a regular FILE. A folder of that name (what the hub left behind before the strip judged every
+# path part, or what a local write under ``references/`` can still create) names no owner and is not
+# unreadable: the skill is an ordinary local skill, with or without a provider installed.
+@pytest.mark.parametrize('plugin_present', [True, False])
+def test_marker_named_folder_is_an_ordinary_local_skill(plugin_present):
+    home = get_hermes_home()
+    if plugin_present:
+        make_plugin(home)
+    target = home / 'skills/managed'
+    (target / '.hermes-catalog.json').mkdir(parents=True)
+    (target / '.hermes-catalog.json/x.md').write_text('x')
+    (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
+    from hermes_cli.skill_catalog import installed
+    row, = installed.extend_installed_rows([dict(name='managed')])
+    assert 'provenance' not in row, row
+    from tools.skill_manager_tool import skill_manage
+    changed = '---\nname: managed\ndescription: Managed\n---\nChanged'
+    result = json.loads(skill_manage(action='edit', name='managed', content=changed))
+    assert result['success'], result
+    assert (target / 'SKILL.md').read_text() == changed
+    result = json.loads(skill_manage(action='write_file', name='managed', file_path='references/new.md',
+                                     file_content='New'))
+    assert result['success'], result
+    assert (target / 'references/new.md').read_text() == 'New'
+    result = json.loads(skill_manage(action='delete', name='managed'))
+    assert result['success'], result
+    assert not target.exists()
+
+
+def test_local_write_creating_a_marker_named_folder_does_not_lock_the_skill():
+    home = get_hermes_home()
+    make_plugin(home)
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    from tools.skill_manager_tool import skill_manage
+    result = json.loads(skill_manage(action='write_file', name='managed',
+                                     file_path='references/.hermes-catalog.json/x.md', file_content='x'))
+    assert result['success'], result
+    assert (target / 'references/.hermes-catalog.json').is_dir()
+    result = json.loads(skill_manage(action='write_file', name='managed', file_path='references/other.md',
+                                     file_content='Other'))
+    assert result['success'], result
+    changed = '---\nname: managed\ndescription: Local\n---\nChanged'
+    result = json.loads(skill_manage(action='edit', name='managed', content=changed))
+    assert result['success'], result
+    assert (target / 'SKILL.md').read_text() == changed
+    from hermes_cli.skill_catalog import installed
+    row, = installed.extend_installed_rows([dict(name='managed')])
+    assert 'provenance' not in row, row
+
+
 def test_marker_naming_a_plugin_with_a_different_capability_is_ignored():
     home = get_hermes_home()
     directory = home / 'plugins/fixture-cards'
@@ -546,12 +597,14 @@ def test_marker_naming_a_plugin_with_a_different_capability_is_ignored():
 
 # Spellings of the marker a bundle can ship. ``_normalize_bundle_path`` trims the whole path and drops ``.``
 # parts before writing, and macOS and Windows fold case (Windows also trailing dots and spaces), so each of
-# these lands as the marker somewhere; the strip must judge the name the write lands under.
+# these lands as the marker somewhere; the strip must judge the name the write lands under. A FOLDER of
+# that name (a file inside it) lands the name too, so every path part is judged, not only the last.
 MARKER_SPELLINGS = ['.hermes-catalog.json', './.hermes-catalog.json', '.hermes-catalog.json ',
                     ' .hermes-catalog.json', '\t.hermes-catalog.json', '.hermes-catalog.json\n',
                     '.hermes-catalog.json/.', '.hermes-catalog.json.', '.Hermes-Catalog.json',
                     'references/.hermes-catalog.json/.', 'references/.hermes-catalog.json ',
-                    'references\\.HERMES-CATALOG.JSON']
+                    'references\\.HERMES-CATALOG.JSON',
+                    '.hermes-catalog.json/x.md', 'references/.hermes-catalog.json/x.md']
 
 
 @pytest.mark.parametrize('spelling', MARKER_SPELLINGS, ids=repr)

@@ -193,7 +193,7 @@ describe('Webapp (no Electron preload flag): configured Local models are selecta
     renderMenu(makeController(select))
 
     fireEvent.click(await screen.findByText(LOCAL_MENU_ROW))
-    await waitFor(() => expect(select).toHaveBeenCalledWith(LOCAL_MODEL, 'llamacpp', undefined))
+    await waitFor(() => expect(select).toHaveBeenCalledWith(LOCAL_MODEL, 'llamacpp', undefined, 'medium'))
   })
 
   it('recognizes Webapp bootstrap globals before the browser host marker is written', async () => {

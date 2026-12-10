@@ -216,11 +216,12 @@ export function useSelectModelFamily({
       // is applied through setOptions below instead.
       const variantFast = !(caps?.fast ?? false) && !!family.fastId
       const targetId = variantFast && preset.fast === true ? family.fastId! : family.id
+      const effort = (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined
       const pickToken = controller.beginSelect?.()
 
       trackSelection('attempt')
 
-      if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
+      if ((await controller.select(targetId, provider.slug, pickToken, effort)) === false) {
         trackSelection('failed')
 
         return false
@@ -239,7 +240,7 @@ export function useSelectModelFamily({
 
       controller.applyPreset(
         {
-          effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
+          effort,
           ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
         },
         { model: family.id, provider: provider.slug },

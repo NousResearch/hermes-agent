@@ -212,14 +212,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
 
-            # A queued (/queue) chain answered the LAST message of the chain, so the outer final
-            # send (bracketed by the adapter against this event) must be ledgered under that
-            # message's id or it collides with an earlier turn's row carrying the same text. Reply
-            # routing is untouched: the anchor still comes from this event.
+            # A queued (/queue) chain answered the LAST message of the chain: the outer final send (bracketed
+            # against this event) is ledgered under that message's id, and only if that turn's reply is public.
             if isinstance(agent_result, dict):
                 _terminal_inbound = agent_result.get("queued_terminal_inbound_id")
                 if _terminal_inbound:
                     event.ledger_message_id = str(_terminal_inbound)
+                if "queued_terminal_reply_private" in agent_result:
+                    event._reply_private = agent_result["queued_terminal_reply_private"]
                 if "queued_terminal_notification_category" in agent_result:
                     event.metadata["notification_category"] = agent_result["queued_terminal_notification_category"]
                 if isinstance(agent_result.get("_notification_reply_muted"), bool):
@@ -1709,8 +1709,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # drain), via the adapter of its OWN source: only that profile's instance holds its reaction state.
         from gateway.run_turn_followup_ack import _followup_cancel_outcome, _run_followup_processing_hook
         await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
-        # The re-baseline sits inside the try: a /stop landing on its DB await must still close the marker
-        # (the helper's own ``except Exception`` does not catch cancellation).
+        await self._rotate_durable_active_turn(session_key, _turn_event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # The re-baseline sits inside the try: a /stop landing on its DB await must still close the marker.
         try:
             await self._refresh_agent_cache_message_count(session_key, session_id)
             # The follow-up is its own sender's turn: approvals it raises name that sender, not the opener.
@@ -1749,7 +1749,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 "queued_terminal_inbound_id": next_inbound_id,
                 "queued_terminal_display_kind": next_display_kind,
                 "queued_terminal_reply_expected": next_reply_expected,
-                "queued_terminal_source": next_source,
+                "queued_terminal_source": next_source, "queued_terminal_reply_private": self._reply_is_private(_turn_event),  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 "queued_terminal_notification_category": (
                     (pending_event.metadata or {}).get("notification_category", "result")
                     if pending_event is not None and pending_event.internal else "result"),

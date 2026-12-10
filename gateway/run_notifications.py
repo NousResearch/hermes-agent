@@ -335,7 +335,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             # turn's, so the completion path never sees the flag: ledger it now under THIS turn's
             # inbound id, through the same adapter-owned bracket the completion path uses.
             await self._ledger_uncertain_streamed_final(
-                MessageEvent(text="", source=source, ledger_message_id=inbound_message_id),
+                self._queued_ledger_event(source, inbound_message_id, session_key),
                 session_key, response, adapter)
         if not text_already_delivered:
             text_content = _strip_response_attachments_for_direct_send(response, adapter)
@@ -398,6 +398,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         )
         return True
 
+    def _queued_ledger_event(self, source: SessionSource, inbound_message_id: Optional[str],
+                             session_key: Optional[str]) -> MessageEvent:
+        """The ledger event of a queued-lane final stands for the turn running now, so it carries that
+        turn's private-reply verdict: a synthetic event has no reply owner of its own."""
+        event = MessageEvent(text="", source=source, ledger_message_id=inbound_message_id)
+        event._reply_private = bool(session_key) and self._running_turn_reply_is_private(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return event
+
     async def _send_queued_final_text(
         self, adapter, source: SessionSource, text_content: str, metadata: Optional[dict[str, Any]],
         event_message_id: Optional[str], session_key: Optional[str],
@@ -413,7 +421,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         the base contract and sends without a session key keep the plain send."""
         if session_key and isinstance(adapter, BasePlatformAdapter):
             result, _ = await adapter.send_final_ledgered(
-                MessageEvent(text="", source=source, ledger_message_id=inbound_message_id),
+                self._queued_ledger_event(source, inbound_message_id, session_key),
                 session_key, text_content, _mark_notify_metadata(metadata), reply_to=event_message_id)
         else:
             result = await adapter.send(source.chat_id, text_content, metadata=metadata)

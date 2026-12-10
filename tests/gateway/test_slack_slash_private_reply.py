@@ -1063,3 +1063,170 @@ class TestSlashRestartRecovery:
 
         assert marks == [keys["working hook"]]
         assert wire.out == [("public", "final")]
+
+
+async def _slash_turn_event(wire, adapter, command="/plan"):
+    """The event the real slash ingress hands the runner for *command* in channel C1."""
+    seen = []
+
+    async def dispatch(event):
+        seen.append(event)
+
+    adapter._message_handler = dispatch
+    await wire.slash(command)
+    await wire.settle()
+    return seen[0]
+
+
+def _record_ledger_rows(monkeypatch):
+    import gateway.delivery_ledger as ledger
+
+    rows = []
+    monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
+    monkeypatch.setattr(ledger, "record_obligation", lambda **kw: rows.append(kw["content"]))
+    for name in ("mark_attempting", "mark_delivered"):
+        monkeypatch.setattr(ledger, name, lambda _oid: None)
+    monkeypatch.setattr(ledger, "mark_failed", lambda _oid, _error: None)
+    return rows
+
+
+class TestSlashInBandTurnRecovery:
+    """Restart recovery judges the turn running now: the in-band follow-up the opener's task runs,
+    the terminal turn of a queued chain, and the queued-lane final sent for the running turn."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("private_opener", [False, True])
+    async def test_shutdown_mark_follows_the_in_band_follow_up(self, adapter, monkeypatch, private_opener):
+        """A channel slash follow-up running in a normal opener's task gets no shutdown resume
+        mark; a normal follow-up running in a channel slash opener's task gets one."""
+        from gateway.config import Platform
+        from tests.gateway.restart_test_helpers import make_restart_runner
+
+        wire = _SlashWire(adapter, monkeypatch)
+        private = await _slash_turn_event(wire, adapter)
+        normal = wire.message("U1", "ordinary text")
+        opener, follow_up = (private, normal) if private_opener else (normal, private)
+        runner, _ = make_restart_runner(adapter)
+        runner.adapters = {Platform.SLACK: adapter}
+        key = adapter._event_session_key(opener)
+        runner._running_agents[key] = MagicMock()
+        runner._session_state(key).turn.event = opener
+        marked = []
+        runner.session_store.mark_resume_pending = lambda sk, _why: marked.append(sk)
+        with runner._follow_up_turn_scope(key, opener.source, follow_up, follow_up.text):
+            await runner._mark_running_sessions_resume_pending("restart")
+        assert marked == ([key] if private_opener else [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("private_follow_up", [True, False])
+    async def test_durable_marker_follows_the_in_band_follow_up(
+            self, adapter, monkeypatch, tmp_path, private_follow_up):
+        """An unclean restart while the opener's task runs an in-band follow-up recovers the
+        session only when that follow-up answers publicly, whatever the opener was."""
+        from gateway.config import Platform
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        private = await _slash_turn_event(wire, adapter)
+        normal = wire.message("U1", "ordinary text")
+        opener, follow_up = (normal, private) if private_follow_up else (private, normal)
+        runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(None)
+        runner.session_store = store = _make_db_store(tmp_path)
+        runner.adapters = {Platform.SLACK: adapter}
+        runner._intake_adapter_for = runner._delivery_adapter_for = lambda source: adapter
+        entry = store.get_or_create_session(opener.source)
+        runner._session_key_for_source = lambda _source: entry.session_key
+        turn_ctx.source, turn_ctx.session_key, turn_ctx.session_id = opener.source, entry.session_key, entry.session_id
+        turn_ctx._cleanup_adapter, turn_ctx._cleanup_msg_ids, turn_ctx._cleanup_progress = None, [], False
+        recovered = []
+
+        async def in_band_turn(**_kw):  # the process dies while the follow-up's agent runs
+            store.append_to_transcript(entry.session_id, {"role": "user", "content": "follow-up prompt"})
+            recovered.append(await runner._recover_unclean_sessions())
+            return {"final_response": "done", "messages": []}
+
+        runner._run_agent = in_band_turn
+        try:
+            runner._session_state(entry.session_key).turn.event = opener
+            await runner._mark_durable_active_turn(opener, entry.session_key)
+            await runner_type._run_agent_queued_followup(
+                runner, turn_ctx, adapter, follow_up.text, follow_up, "first", {"messages": []}, None)
+        finally:
+            _close_store_handles(store)
+        assert recovered[0][0] == (0 if private_follow_up else 1), recovered
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("private_terminal", [True, False])
+    async def test_chain_final_is_ledgered_only_for_a_public_terminal_turn(
+            self, adapter, monkeypatch, tmp_path, private_terminal):
+        """The outer final of a queued chain answers the chain's last turn: opened by a normal
+        message, it gets no ledger row when that last turn is a channel slash invocation, and keeps
+        it when the last turn is a normal message."""
+        from gateway.run import _dequeue_pending_event
+        from tests.gateway.test_gateway_silence_tokens import _runner
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        adapter.config.extra["group_sessions_per_user"] = False
+        terminal = await _slash_turn_event(wire, adapter) if private_terminal else wire.message("U1", "last")
+        terminal.message_id = terminal.message_id or "200.002"
+        runner_type, chain, turn_ctx, _ = _chain_runner_and_ctx({"final_response": "terminal", "messages": []})
+        chain._intake_adapter_for = chain._delivery_adapter_for = lambda source: adapter
+        turn_ctx._cleanup_adapter, turn_ctx._cleanup_msg_ids, turn_ctx._cleanup_progress = None, [], False
+        opener = wire.message("U1", "chain opener")
+        opener.message_id = "200.001"
+        turn_ctx.source = opener.source
+        adapter._pending_messages[turn_ctx.session_key] = terminal
+        pending = _dequeue_pending_event(adapter, turn_ctx.session_key)
+        merged = await runner_type._run_agent_queued_followup(
+            chain, turn_ctx, adapter, pending.text, pending, "first", {"messages": []}, None)
+
+        outer = _runner(monkeypatch, tmp_path)
+        outer.adapters = {}
+        outer._run_agent = AsyncMock(return_value={
+            **{k: v for k, v in merged.items() if k != "queued_terminal_source"},
+            "tools": [], "history_offset": 0, "last_prompt_tokens": 0, "api_calls": 1, "failed": False,
+            "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "terminal"}]})
+        key = adapter._event_session_key(opener)
+        response = await outer._handle_message_with_agent(opener, opener.source, key, 1)
+        rows = _record_ledger_rows(monkeypatch)
+        await adapter.send_final_ledgered(opener, key, response, {"slack_team_id": "T1"}, reply_to=None)
+        assert rows == ([] if private_terminal else ["terminal"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lane", ["send", "uncertain-stream"])
+    @pytest.mark.parametrize("private_running", [True, False])
+    async def test_queued_lane_final_is_ledgered_only_for_a_public_running_turn(
+            self, adapter, monkeypatch, lane, private_running):
+        """A queued-lane final (sent, or counted as shown by a stream that timed out) is ledgered for
+        the running turn: none for a channel slash turn, one for a normal message turn."""
+        from types import SimpleNamespace
+
+        from gateway.config import Platform
+        from tests.gateway.restart_test_helpers import make_restart_runner
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner, _ = make_restart_runner(adapter)
+        runner.adapters = {Platform.SLACK: adapter}
+        rows = _record_ledger_rows(monkeypatch)
+        uncertain = lane == "uncertain-stream"
+
+        async def dispatch(running):  # the running turn's task sends the queued-lane final
+            running.text = "a rewritten agent prompt"
+            key = adapter._event_session_key(running)
+            runner._session_state(key).turn.event = running
+            assert await runner._deliver_queued_first_response(
+                "queued final", source=running.source, adapter=adapter, metadata={"slack_team_id": "T1"},
+                session_key=key, deliver_media=False, text_already_delivered=uncertain,
+                stream_consumer=SimpleNamespace(delivery_uncertain=True) if uncertain else None)
+
+        adapter._message_handler = dispatch
+        if private_running:
+            await wire.slash("/plan")
+        else:
+            await adapter.handle_message(wire.message("U1", "hello"))
+        await wire.settle()
+        assert rows == ([] if private_running else ["queued final"])
+        assert wire.out == ([] if uncertain else [("url", "plan", "queued final") if private_running
+                                                  else ("public", "queued final")])

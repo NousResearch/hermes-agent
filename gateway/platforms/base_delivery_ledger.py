@@ -48,7 +48,11 @@ def reply_is_private(adapter: Any, event: Any) -> bool:
     holds (Slack's native slash response_url, ``SlackAdapter.reply_is_private``). The delivery ledger
     and restart auto-resume deliver through the public lane, so both skip such a turn. An adapter
     without the hook answers False; a hook that raises answers True for that event (no recovery, the
-    live send and the shutdown loop go on)."""
+    live send and the shutdown loop go on). ``event._reply_private`` (the runner's verdict on the turn
+    a synthetic or chain-opening event stands for) wins over the hook."""
+    override = getattr(event, "_reply_private", None)
+    if isinstance(override, bool):
+        return override
     try:
         check = getattr(adapter, "reply_is_private", None)
         return bool(check is not None and check(event))

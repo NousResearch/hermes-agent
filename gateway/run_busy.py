@@ -405,6 +405,19 @@ class GatewayBusySessionMixin:
         event = pending_event if pending_event is not None else self._carry_over_event(session_key, source, pending)
         return scoped_turn_actor(event, self._session_state(session_key).turn)
 
+    async def _rotate_durable_active_turn(self, session_key: Optional[str], follow_up: Optional[MessageEvent]) -> None:
+        """The durable active-turn marker judges the turn about to run in-band, not the opener: a
+        follow-up with a private reply lane drops it, a normal one after a private opener sets it.
+        The token stays on the opener, whose cleanup clears it."""
+        state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        opener = state.turn.event if state is not None else None
+        if opener is None or follow_up is None:
+            return
+        if self._reply_is_private(follow_up):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            await self._clear_durable_active_turn(opener)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        elif not getattr(opener, "_gateway_active_turn_token", None):
+            await self._mark_durable_active_turn(opener, session_key, judged=follow_up)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
     def _queue_depth(self, session_key: str, *, adapter: Any = None) -> int:
         """Total pending /queue items for a session — slot + overflow."""
         depth = len(self._overflow_queue(session_key) or ())

@@ -1,8 +1,8 @@
 name: palimpsest
 repo: https://github.com/starhound/palimpsest-memory
-sha: "79fa0440312145ee7cad82e1cb7c98c81ebca9fb"
+sha: "71bcd00165504acd5575cbd6892906f4fb24b808"
 subdir: integrations/hermes/plugin
-version: "0.17.0"
+version: "0.17.2"
 description: >-
   Durable memory for a Palimpsest authority you host: vector, lexical, BSC and entity
   recall with per-revision retention, provenance and conflict review. Talks only to a
@@ -12,7 +12,7 @@ maintainer: starhound
 tier: community
 category: memory
 requires_hermes: ">=1.0.0"
-docs_url: https://github.com/starhound/palimpsest-memory/tree/79fa0440312145ee7cad82e1cb7c98c81ebca9fb/integrations/hermes
+docs_url: https://github.com/starhound/palimpsest-memory/tree/71bcd00165504acd5575cbd6892906f4fb24b808/integrations/hermes
 capabilities:
   provides_tools:
     - memory_health

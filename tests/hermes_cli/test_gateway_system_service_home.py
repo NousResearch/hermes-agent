@@ -8,6 +8,7 @@ save config there as the invoking account.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -310,6 +311,34 @@ def test_system_status_for_another_account_reads_no_profile_config_under_a_remot
     _cli("status", "--system")
 
     assert service_account.snapshot() == before  # no auth.lock in the service home or its profiles
+    assert f"run `hermes gateway status` as {SERVICE_USER}" in capsys.readouterr().out
+
+
+def test_system_status_for_another_account_skips_standalone_reason_profile_scan(
+        service_account, monkeypatch, capsys):
+    from gateway.status import _get_process_start_time
+
+    _install(False)
+    named = service_account.target_home / "profiles" / "other"
+    named.mkdir(parents=True)
+    (named / "config.yaml").write_text("gateway:\n  standalone: false\n", encoding="utf-8")
+    (service_account.target_home / "gateway_state.json").write_text(
+        json.dumps({
+            "gateway_state": "running",
+            "pid": os.getpid(),
+            "start_time": _get_process_start_time(os.getpid()),
+            "multiplex_standalone_reason": "duplicate bot credentials",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    for name, value in _select_remote_config_backend(monkeypatch).items():
+        monkeypatch.setenv(name, value)
+    before = service_account.snapshot()
+
+    _cli("status", "--system")
+
+    assert service_account.snapshot() == before  # no auth.lock in profiles/other
     assert f"run `hermes gateway status` as {SERVICE_USER}" in capsys.readouterr().out
 
 

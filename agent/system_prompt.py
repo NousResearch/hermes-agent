@@ -771,14 +771,18 @@ def _join_tier(parts: list[Optional[str]]) -> str:
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 
-def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) -> dict[str, str]:
+def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None, *,
+                              stable_only: bool = False) -> dict[str, str]:
     """Assemble the system prompt as three ordered cache tiers: ``stable`` (identity,
     guidance and the coding brief), ``context`` (caller ``system_message``, project
     context files, workspace snapshot and remaining workspace guidance) and
     ``volatile`` (skills index, memory, user profile, external memory block,
     timestamp line, runtime environment hints).  Worktree-dependent blocks follow project context so a
     shared context file can remain in the longest common prefix across worktrees.
-    Never re-rendered mid-session."""
+    Never re-rendered mid-session.
+
+    ``stable_only`` returns the same stable tier with ``context`` and ``volatile`` left empty,
+    without reading the context files, memory blocks or session DB that only those tiers use."""
     # Model context window scales the context-file caps; stable per conversation.
     _cc_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
     _ctx_len = _cc_len if isinstance(_cc_len, int) and _cc_len > 0 else None
@@ -801,10 +805,15 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Coding posture: the operating brief stays in the stable prefix. The
     # environment block contains the current cwd/backend and belongs after
     # project context, not ahead of a large shared AGENTS.md block.
-    environment_hints = _pb.build_environment_hints()
     coding_prefix_parts, coding_workspace_parts, coding_trailing_parts = _coding_parts(agent)
     stable_parts.extend(coding_prefix_parts)
     post_workspace_parts = _post_workspace_parts(agent)
+    if not coding_workspace_parts:
+        # Preserve the stable placement for non-workspace sessions; there is no
+        # worktree snapshot whose later position would improve their prefix.
+        stable_parts.extend([*coding_trailing_parts, *post_workspace_parts])
+    if stable_only:
+        return {"stable": _join_tier(stable_parts), "context": "", "volatile": ""}
     # ── Context tier (project/worktree-dependent, may change between sessions) ──
     context_parts: list[str] = []
     # ephemeral_system_prompt is injected at API-call time only, never cached.
@@ -813,10 +822,6 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     context_parts.extend(_context_files_part(agent, _ctx_len, _soul_loaded))
     if coding_workspace_parts:
         context_parts.extend([*coding_workspace_parts, *coding_trailing_parts, *post_workspace_parts])
-    else:
-        # Preserve the stable placement for non-workspace sessions; there is no
-        # worktree snapshot whose later position would improve their prefix.
-        stable_parts.extend([*coding_trailing_parts, *post_workspace_parts])
     # ── Volatile tier (most likely to differ on a rebuild; kept last so the stable prefix stays reusable) ──
     # Skills are runtime-mutable, so the index leads the volatile band: on a longest-prefix
     # backend an unchanged index stays inside the reused prefix; a changed one re-prefills from here.
@@ -830,6 +835,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     volatile_parts.append(_timestamp_line(agent))
     # Keep the renderer-owned runtime anchor after all user/plugin prose so quoted
     # host examples cannot shadow it during persisted-prompt validation.
+    environment_hints = _pb.build_environment_hints()
     if environment_hints:
         # Embedder hints are prose too; reserve the delimiter for the renderer.
         environment_hints = environment_hints.replace(_pb.RUNTIME_ENVIRONMENT_HEADING, "> " + _pb.RUNTIME_ENVIRONMENT_HEADING)
@@ -888,7 +894,7 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
     ):
         return
     try:
-        static = build_system_prompt_parts(agent, system_message=system_message)["stable"]
+        static = build_system_prompt_parts(agent, system_message=system_message, stable_only=True)["stable"]
         if static and stored.startswith(static):
             agent._cached_system_prompt_static = static
             agent._static_rebuild_failed_for = None

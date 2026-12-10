@@ -1,8 +1,8 @@
 /**
  * #163178: a bridge whose Signal sessions no longer decrypt must stop reading healthy.
  *
- * The message stubs come from Baileys' real decryptMessageNode + libsignal (an <enc type="msg">
- * for a sender with no session fails with "No session record", the error the issue's bridges looped
+ * The message stubs come from Baileys' real decryptMessageNode + libsignal (a well-formed <enc type="msg">
+ * for a sender with no session fails with "SessionNotFound", the failure the issue's bridges looped
  * on), so the classifier is held to what Baileys actually produces, not to a hand-written stub.
  * A success is a real pairwise decrypt (a second libsignal party encrypts to this identity), and the
  * group-call notice a real, never-connected socket synthesizes must not count as one.
@@ -28,6 +28,7 @@ state.creds.me = { id: ME };
 // makeSocket wraps the key store the same way.
 const keys = addTransactionCapability(state.keys, logger, DEFAULT_CONNECTION_CONFIG.transactionOpts);
 const changes = [];
+const strayDirs = [];
 const health = createDecryptHealth({ threshold: 3, onChange: change => changes.push(change) });
 // The libsignal repository a socket builds, wrapped as bridge.js wraps it.
 const repository = health.wrapRepository(DEFAULT_CONNECTION_CONFIG.makeSignalRepository({ creds: state.creds, keys }, logger));
@@ -39,7 +40,42 @@ async function upserted(id, content) {
   await decrypt();
   return fullMessage;
 }
-const desynced = id => upserted(id, { tag: 'enc', attrs: { v: '2', type: 'msg' }, content: Buffer.from('not a whisper message') });
+// A whisper message ("msg") from SENDER that this identity has no session for. libsignal 7 parses the bytes before
+// it looks up a session, so arbitrary bytes now fail as an invalid message; the ciphertext must be well formed.
+// It is encrypted inside an unrelated session pair (a prekey message, a reply, then the "msg" itself).
+let strayWhisper;
+async function desynced(id) {
+  strayWhisper ??= await (async () => {
+    const OTHER = '15550003333:1@s.whatsapp.net';
+    const party = async me => {
+      const partyDir = mkdtempSync(path.join(tmpdir(), 'wa-decrypt-stray-'));
+      strayDirs.push(partyDir);
+      const { state: partyState } = await useMultiFileAuthState(partyDir);
+      partyState.creds.me = { id: me };
+      const partyKeys = addTransactionCapability(partyState.keys, logger, DEFAULT_CONNECTION_CONFIG.transactionOpts);
+      return { state: partyState, keys: partyKeys,
+        repo: DEFAULT_CONNECTION_CONFIG.makeSignalRepository({ creds: partyState.creds, keys: partyKeys }, logger) };
+    };
+    const [from, to] = [await party(SENDER), await party(OTHER)];
+    const { preKeys: toPreKeys } = await getNextPreKeys({ creds: to.state.creds, keys: to.keys }, 1);
+    const [[toPreKeyId, toPreKey]] = Object.entries(toPreKeys);
+    await from.repo.injectE2ESession({ jid: OTHER, session: {
+      registrationId: to.state.creds.registrationId,
+      identityKey: generateSignalPubKey(to.state.creds.signedIdentityKey.public),
+      signedPreKey: { keyId: to.state.creds.signedPreKey.keyId, publicKey: generateSignalPubKey(to.state.creds.signedPreKey.keyPair.public),
+        signature: to.state.creds.signedPreKey.signature },
+      preKey: { keyId: Number(toPreKeyId), publicKey: generateSignalPubKey(toPreKey.public) },
+    } });
+    const first = await from.repo.encryptMessage({ jid: OTHER, data: encodeWAMessage({ conversation: 'hi' }) });
+    await to.repo.decryptMessage({ jid: SENDER, type: first.type, ciphertext: first.ciphertext });
+    const reply = await to.repo.encryptMessage({ jid: SENDER, data: encodeWAMessage({ conversation: 'hi' }) });
+    await from.repo.decryptMessage({ jid: OTHER, type: reply.type, ciphertext: reply.ciphertext });
+    const whisper = await from.repo.encryptMessage({ jid: OTHER, data: encodeWAMessage({ conversation: 'hi' }) });
+    assert.equal(whisper.type, 'msg');
+    return whisper.ciphertext;
+  })();
+  return upserted(id, { tag: 'enc', attrs: { v: '2', type: 'msg' }, content: strayWhisper });
+}
 
 // A second libsignal party with a real session to this identity, built from its prekey bundle.
 const senderDir = mkdtempSync(path.join(tmpdir(), 'wa-decrypt-sender-'));
@@ -80,7 +116,7 @@ try {
   // Failing only after `threshold` distinct messages fail with a session error; only a real decrypt recovers.
   {
     const first = await desynced('A1');
-    assert.match(first.messageStubParameters[0], /No session record/);
+    assert.match(first.messageStubParameters[0], /SessionNotFound/);
     health.observe(first);
     health.observe(await desynced('A1')); // a retry of the same message is not a second failure
     health.observe(await desynced('A2'));
@@ -116,5 +152,5 @@ try {
     assert.equal(health.snapshot().state, 'ok', fullMessage.messageStubParameters[0]);
   }
 } finally {
-  for (const d of [dir, senderDir]) rmSync(d, { recursive: true, force: true });
+  for (const d of [dir, senderDir, ...strayDirs]) rmSync(d, { recursive: true, force: true });
 }

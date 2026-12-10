@@ -106,7 +106,7 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
                     max={4}
                   />
                 ) : null}
-                <span className="min-w-0 truncate">{memberCount}</span>
+                <span className="min-w-0 truncate">{room.sourceLabel ? `${memberCount} · ${room.sourceLabel}` : memberCount}</span>
               </span>
             </span>
           </RowButton>
